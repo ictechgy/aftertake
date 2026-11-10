@@ -1,0 +1,205 @@
+"""Project folder layout and the file contract shared with the app (see DESIGN.md)."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+SCHEMA_VERSION = 1
+MARK_KINDS = ("noise", "beat", "melody", "ending", "other")
+
+
+class ProjectError(RuntimeError):
+    pass
+
+
+def projects_root() -> Path:
+    """`SONGSTUDIO_PROJECTS`, else `<repo>/projects` next to `engine/`."""
+    env = os.environ.get("SONGSTUDIO_PROJECTS")
+    if env:
+        return Path(env).expanduser()
+    return Path(__file__).resolve().parents[3] / "projects"
+
+
+def ffmpeg() -> str:
+    from songpipe.render import ffmpeg_exe
+
+    return ffmpeg_exe()
+
+
+# -- JSON -------------------------------------------------------------------------------------------
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    """Atomic replace: write a temp file in the same folder, then rename over the target."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+# -- audio ------------------------------------------------------------------------------------------
+def decode(path: Path, sr: int, channels: int = 2) -> np.ndarray:
+    """Float32 samples, shape (n, channels), resampled to `sr`."""
+    raw = subprocess.run(
+        [ffmpeg(), "-v", "error", "-i", str(path), "-f", "f32le", "-ac", str(channels), "-ar", str(sr), "-"],
+        capture_output=True, check=True,
+    ).stdout
+    return np.frombuffer(raw, np.float32).reshape(-1, channels).copy()
+
+
+def encode(samples: np.ndarray, path: Path, sr: int) -> None:
+    """24-bit PCM WAV, written to a temp name first so readers never see a half file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp.wav", dir=path.parent)
+    os.close(fd)
+    tmp = Path(name)
+    ch = samples.shape[1]
+    try:
+        subprocess.run(
+            [ffmpeg(), "-v", "error", "-y", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-",
+             "-c:a", "pcm_s24le", str(tmp)],
+            input=np.ascontiguousarray(samples, dtype=np.float32).tobytes(), check=True,
+        )
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def probe(path: Path) -> tuple[int, int]:
+    """(sample_rate, channels) from ffmpeg's stream line."""
+    err = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    m = re.search(r"Audio:.*?(\d+) Hz, (mono|stereo|(\d+) channels)", err)
+    if not m:
+        raise ProjectError(f"오디오 정보를 읽지 못했습니다: {path}")
+    ch = 1 if m.group(2) == "mono" else 2 if m.group(2) == "stereo" else int(m.group(3))
+    return int(m.group(1)), ch
+
+
+# -- project ----------------------------------------------------------------------------------------
+class Project:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        if not (self.root / "project.json").exists():
+            raise ProjectError(f"프로젝트가 아닙니다: {self.root}")
+
+    @classmethod
+    def open(cls, name_or_path: str) -> "Project":
+        p = Path(name_or_path).expanduser()
+        if p.is_absolute() or p.exists():
+            return cls(p)
+        base = projects_root()
+        if (base / name_or_path / "project.json").exists():
+            return cls(base / name_or_path)
+        hits = [d for d in list_projects() if name_or_path in d.name]
+        if len(hits) == 1:
+            return cls(hits[0])
+        if not hits:
+            raise ProjectError(f"프로젝트를 찾지 못했습니다: {name_or_path}")
+        raise ProjectError(f"여러 프로젝트가 맞습니다: {', '.join(h.name for h in hits)}")
+
+    # files
+    @property
+    def meta(self) -> dict:
+        return read_json(self.root / "project.json")
+
+    @property
+    def audio_path(self) -> Path:
+        return self.root / self.meta["audio"]
+
+    @property
+    def lyrics(self) -> dict:
+        return read_json(self.root / "lyrics.json", {"lines": []})
+
+    @property
+    def marks(self) -> list[dict]:
+        return read_json(self.root / "marks.json", {"marks": []}).get("marks", [])
+
+    @property
+    def app_settings(self) -> dict:
+        """app.json, written by the app: {lyrics_offset} (seconds added to every lyric time)."""
+        return read_json(self.root / "app.json", {}) or {}
+
+    @property
+    def lyrics_offset(self) -> float:
+        return float(self.app_settings.get("lyrics_offset", 0.0))
+
+    @property
+    def session(self) -> dict | None:
+        """session.json plus `app_running`: whether the app that wrote it is still alive."""
+        s = read_json(self.root / "session.json")
+        if s is None:
+            return None
+        pid = s.get("pid")
+        alive = False
+        if isinstance(pid, int) and pid > 0:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except ProcessLookupError:
+                alive = False
+            except PermissionError:
+                alive = True
+        return {**s, "app_running": alive}
+
+    @property
+    def candidates(self) -> list[dict]:
+        return read_json(self.root / "candidates.json", {"candidates": []}).get("candidates", [])
+
+    @contextlib.contextmanager
+    def lock(self):
+        """Exclusive lock for read-modify-write of engine-owned JSON (parallel MCP calls run in threads)."""
+        with open(self.root / ".engine.lock", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+    def save_candidates(self, items: list[dict]) -> None:
+        write_json(self.root / "candidates.json", {"schema_version": SCHEMA_VERSION, "candidates": items})
+
+    def words(self) -> list[dict]:
+        """Every lyric word with its line (1-based) and word index (0-based), app lyric offset applied."""
+        off = self.lyrics_offset
+        out = []
+        for li, line in enumerate(self.lyrics.get("lines", []), 1):
+            for wi, w in enumerate(line.get("words", [])):
+                out.append({**w, "s": round(w["s"] + off, 3), "e": round(w["e"] + off, 3), "line": li, "word": wi})
+        return out
+
+    def words_between(self, start: float, end: float, pad: float = 0.0) -> list[dict]:
+        return [w for w in self.words() if w["e"] >= start - pad and w["s"] <= end + pad]
+
+
+def list_projects() -> list[Path]:
+    base = projects_root()
+    if not base.exists():
+        return []
+    return sorted(d for d in base.iterdir() if (d / "project.json").exists())

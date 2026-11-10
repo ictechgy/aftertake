@@ -1,0 +1,50 @@
+import AVFoundation
+import XCTest
+@testable import SongStudio
+
+final class ModelTests: XCTestCase {
+    func testMarkRoundTripKeepsEngineFields() throws {
+        let json = """
+        {"schema_version":1,"marks":[{"id":"m1","start":1.5,"end":1.5,"kind":"noise","note":"칙","amount":"soft",
+        "keep":["melody"],"status":"open","created":"x","updated":"y",
+        "anchor":{"line":9,"word":0,"text":"어느새","word_start":1.58,"offset":-0.08,"est":false}}]}
+        """
+        let f = try JSONDecoder().decode(MarksFile.self, from: Data(json.utf8))
+        XCTAssertTrue(f.marks[0].isPoint)
+        XCTAssertEqual(f.marks[0].anchor?.offset, -0.08)
+        let back = try JSONDecoder().decode(MarksFile.self, from: JSONEncoder().encode(f))
+        XCTAssertEqual(back.marks, f.marks)
+    }
+
+    func testCandidatesDecodeWithEngineExtras() throws {
+        let json = """
+        {"schema_version":1,"candidates":[{"id":"a-1","slot":1,"label":"약하게","file":"candidates/a-1.wav",
+        "mark_id":null,"note":"","base":null,"region":[1.0,1.5],"changed":[[0.95,1.55]],
+        "aligned_by_samples":1200,"duration":6.0,"created":"t"}]}
+        """
+        let f = try JSONDecoder().decode(CandidatesFile.self, from: Data(json.utf8))
+        XCTAssertEqual(f.candidates[0].slot, 1)
+        XCTAssertEqual(f.candidates[0].changed?.first, [0.95, 1.55])
+    }
+
+    func testPCMCacheAndRMS() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("tone.wav")
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        buf.frameLength = 48000
+        for c in 0..<2 { for i in 0..<48000 { buf.floatChannelData![c][i] = 0.5 * sinf(Float(i) * 2 * .pi * 440 / 48000) } }
+        try file.write(from: buf)
+        file.close()
+        let pcm = try PCM.load(url, cacheDir: dir.appendingPathComponent(".cache"))
+        XCTAssertEqual(pcm.frames, 48000)
+        XCTAssertEqual(pcm.channels, 2)
+        XCTAssertEqual(pcm.rms(0, 48000), 0.5 / 2.0.squareRoot(), accuracy: 1e-3)
+        let again = try PCM.load(url, cacheDir: dir.appendingPathComponent(".cache"))   // from cache
+        XCTAssertEqual(again.sample(1000, 1), pcm.sample(1000, 1))
+        XCTAssertNotNil(Spectrogram.compute(pcm))
+    }
+}

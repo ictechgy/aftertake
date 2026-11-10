@@ -1,0 +1,187 @@
+"""Candidates: processed versions the app plays in sync with the original for A/B."""
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+
+import numpy as np
+
+from .project import Project, ProjectError, decode, encode, now_iso
+
+MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
+
+
+def _splice(orig: np.ndarray, region: np.ndarray, at: int, sr: int, xfade_ms: float) -> np.ndarray:
+    """The original with `region` laid in from sample `at`. A region running past the end extends the file."""
+    end = at + len(region)
+    out = np.zeros((max(len(orig), end), orig.shape[1]), np.float32)
+    out[:len(orig)] = orig
+    k = min(int(xfade_ms / 1000 * sr), len(region) // 2)
+    seg = region.astype(np.float32).copy()
+    if k > 0:
+        ramp = (np.sin(np.linspace(0, np.pi / 2, k)) ** 2).astype(np.float32)
+        seg[:k] = out[at:at + k] * (1 - ramp)[:, None] + seg[:k] * ramp[:, None]
+        if end <= len(orig):
+            seg[-k:] = seg[-k:] * (1 - ramp)[:, None] + out[end - k:end] * ramp[:, None]
+    out[at:end] = seg
+    return out
+
+
+def measure_lag(orig: np.ndarray, cand: np.ndarray, at: int, sr: int, span: float = 3.0) -> int:
+    """Samples by which `cand` (placed at `at`) runs late against the original: positive = late.
+
+    Cross-correlates a mono window from the start of the candidate (where processing usually leaves the
+    signal close to the original). Returns 0 when the match is weak.
+    """
+    max_lag = int(MAX_LAG * sr)
+    n = min(len(cand) - max_lag, len(orig) - at - 2 * max_lag, int(span * sr))
+    if n < sr // 4:
+        return 0
+    c = cand[max_lag:max_lag + n].mean(axis=1).astype(np.float64)
+    lo = at
+    o = orig[lo:lo + n + 2 * max_lag].mean(axis=1).astype(np.float64)
+    if len(o) < n + 2 * max_lag:
+        return 0
+    # corr[k] compares cand[max_lag:] with orig[at + k:], so a late candidate peaks at k = max_lag + lag
+    corr = np.correlate(o, c, mode="valid")
+    k = int(np.argmax(corr))
+    norm = np.sqrt(np.sum(c * c) * np.sum(o[k:k + n] ** 2)) + 1e-12
+    if corr[k] / norm < 0.5:
+        return 0
+    return max_lag - k
+
+
+def _safe_id(label: str) -> str:
+    stem = re.sub(r"[^\w\-]+", "-", label).strip("-")[:24] or "cand"
+    return f"{stem}-{uuid.uuid4().hex[:6]}"
+
+
+def changed_ranges(orig: np.ndarray, cand: np.ndarray, sr: int, block: float = 0.05,
+                   floor_db: float = -60.0, merge: float = 0.3) -> list[list[float]]:
+    """Where `cand` differs audibly from `orig`, as [start, end] seconds (for the timeline)."""
+    n = int(block * sr)
+    length = max(len(orig), len(cand))
+    a = np.zeros((length, orig.shape[1]), np.float32)
+    b = np.zeros_like(a)
+    a[:len(orig)] = orig
+    b[:len(cand)] = cand
+    blocks = length // n + 1
+    pad = blocks * n - length
+    err = np.mean((a - b).astype(np.float64) ** 2, axis=1)   # per-channel first: side changes count too
+    d = np.pad(err, (0, pad)).reshape(blocks, n)
+    db = 10 * np.log10(np.mean(d, axis=1) + 1e-20)
+    out: list[list[float]] = []
+    for i in np.flatnonzero(db > floor_db):
+        s0, s1 = i * block, min((i + 1) * block, length / sr)
+        if out and s0 - out[-1][1] <= merge:
+            out[-1][1] = round(s1, 3)
+        else:
+            out.append([round(s0, 3), round(s1, 3)])
+    return out
+
+
+def _next_slot(items: list[dict]) -> int | None:
+    used = {c.get("slot") for c in items}
+    return next((k for k in range(1, 10) if k not in used), None)
+
+
+def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
+                  note: str = "", offset: float | None = None, align: bool = True,
+                  xfade_ms: float = 10.0, base_candidate_id: str | None = None) -> dict:
+    """Register a processed take. A full-length file (offset None) must share the original's timeline. With
+    `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
+    laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
+    removes a small constant delay (e.g. afftdn adds 1200 samples) by cross-correlation, up to 60 ms."""
+    src = Path(file).expanduser()
+    if not src.exists():
+        raise ProjectError(f"파일이 없습니다: {src}")
+    meta = project.meta
+    sr, ch = meta["sample_rate"], meta["channels"]
+    if mark_id and not any(m.get("id") == mark_id for m in project.marks):
+        raise ProjectError(f"짚은 표시가 없습니다: {mark_id}")
+    items = project.candidates
+    base_path = project.audio_path
+    if base_candidate_id:
+        base = next((c for c in items if c["id"] == base_candidate_id), None)
+        if base is None:
+            raise ProjectError(f"기준 후보가 없습니다: {base_candidate_id}")
+        base_path = project.root / base["file"]
+    cand = decode(src, sr, ch)
+    orig = decode(project.audio_path, sr, ch)
+    base_audio = orig if base_path == project.audio_path else decode(base_path, sr, ch)
+    at = 0 if offset is None else int(round(offset * sr))
+    if offset is not None and not 0 <= offset <= meta["duration"]:
+        raise ProjectError(f"offset {offset}초가 곡 길이({meta['duration']}초) 밖입니다.")
+
+    lag = measure_lag(base_audio, cand, at, sr) if align else 0
+    if lag > 0:
+        cand = cand[lag:]
+        if offset is None and len(cand) < len(base_audio):
+            # the delay pushed the last `lag` samples out of the file: the base still has them
+            cand = np.concatenate([cand, base_audio[len(cand):len(cand) + lag]])
+    elif lag < 0:
+        if offset is not None:
+            at -= lag                      # the region starts later in the song than `offset` said
+            offset = at / sr
+        else:
+            cand = np.concatenate([base_audio[:-lag], cand])
+
+    region = None
+    if offset is not None:
+        region = [round(offset, 3), round(offset + len(cand) / sr, 3)]
+        cand = _splice(base_audio, cand, at, sr, xfade_ms)
+    elif len(cand) / sr < meta["duration"] - 0.5:
+        raise ProjectError(
+            f"후보가 원본보다 {meta['duration'] - len(cand) / sr:.2f}초 짧습니다. 구간 파일이면 offset(시작 초)을 주세요.")
+
+    cid = _safe_id(label)
+    rel = f"candidates/{cid}.wav"
+    encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
+    with project.lock():
+        items = project.candidates        # re-read: another call may have added one meanwhile
+        item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region,
+                     changed_ranges(orig, cand, sr), lag, len(cand) / sr)
+        project.save_candidates(items + [item])
+    return item
+
+
+def _item(cid, items, label, rel, mark_id, note, base, region, changed, lag, duration) -> dict:
+    return {"id": cid, "slot": _next_slot(items), "label": label, "file": rel, "mark_id": mark_id, "note": note,
+            "base": base, "region": region, "changed": changed,
+            "aligned_by_samples": lag, "duration": round(duration, 4), "created": now_iso()}
+
+
+def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
+                   candidate_id: str | None = None) -> dict:
+    """Cut [start - pad, end + pad] from the original (or a candidate) to a WAV in the project's work/ folder.
+    Returns the path and the exact `offset` (seconds, on a sample boundary) to pass back to add_candidate."""
+    meta = project.meta
+    sr, ch = meta["sample_rate"], meta["channels"]
+    src = project.audio_path
+    if candidate_id:
+        c = next((c for c in project.candidates if c["id"] == candidate_id), None)
+        if c is None:
+            raise ProjectError(f"후보가 없습니다: {candidate_id}")
+        src = project.root / c["file"]
+    audio = decode(src, sr, ch)
+    a = max(0, int(round((start - pad) * sr)))
+    b = min(len(audio), int(round((end + pad) * sr)))
+    if b <= a:
+        raise ProjectError("구간이 비었습니다.")
+    out = project.root / "work" / f"region-{a}-{b}{'-' + candidate_id if candidate_id else ''}.wav"
+    encode(audio[a:b], out, sr)
+    return {"path": str(out), "offset": a / sr, "offset_samples": a, "frames": b - a, "sample_rate": sr,
+            "source": candidate_id or "original"}
+
+
+def remove_candidate(project: Project, cid: str) -> bool:
+    with project.lock():
+        items = project.candidates
+        keep = [c for c in items if c["id"] != cid]
+        if len(keep) == len(items):
+            return False
+        gone = next(c for c in items if c["id"] == cid)
+        project.save_candidates(keep)
+    (project.root / gone["file"]).unlink(missing_ok=True)
+    return True

@@ -1,0 +1,182 @@
+import json
+
+import numpy as np
+import pytest
+
+from songstudio_engine import candidates as C
+from songstudio_engine.importer import word_timings
+from songstudio_engine.project import Project, ProjectError, decode, encode, write_json
+
+SR = 48000
+
+
+def _noise(sec, seed=0, ch=2):
+    rng = np.random.default_rng(seed)
+    return (rng.standard_normal((int(sec * SR), ch)) * 0.1).astype(np.float32)
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.setenv("SONGSTUDIO_PROJECTS", str(tmp_path))
+    root = tmp_path / "p"
+    audio = _noise(6.0)
+    encode(audio, root / "audio.wav", SR)
+    write_json(root / "project.json", {"schema_version": 1, "title": "t", "slug": "p", "audio": "audio.wav",
+                                       "sample_rate": SR, "channels": 2, "duration": 6.0,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "marks.json", {"schema_version": 1, "marks": [{"id": "m1", "start": 1.0, "end": 1.2,
+                                                                "kind": "noise", "note": ""}]})
+    write_json(root / "lyrics.json", {"lines": []})
+    return Project(root)
+
+
+def test_word_timings_matches_and_fills():
+    lines = ["잘 지내니 나는 그래"]
+    transcript = [{"w": " 잘", "s": 1.0, "e": 1.4}, {"w": " 지내니", "s": 1.4, "e": 2.0},
+                  {"w": " 그래", "s": 2.6, "e": 3.0}]
+    out = word_timings(lines, transcript, [(1.0, 3.2)], 4.0, cap_onsets=False)
+    ws = out[0]["words"]
+    assert [w["w"] for w in ws] == ["잘", "지내니", "나는", "그래"]
+    assert ws[0]["s"] == 1.0 and not ws[0]["est"]
+    assert ws[2]["est"] and 2.0 <= ws[2]["s"] < ws[2]["e"] <= 2.6  # filled between its neighbours
+    assert all(a["e"] <= b["s"] + 1e-6 for a, b in zip(ws, ws[1:]))
+
+
+def test_word_outside_lrc_line_is_estimated():
+    out = word_timings(["하나 둘"], [{"w": "하나", "s": 9.0, "e": 9.5}, {"w": "둘", "s": 1.5, "e": 1.8}],
+                       [(1.0, 2.0)], 10.0, cap_onsets=False)
+    assert out[0]["words"][0]["est"] and 1.0 <= out[0]["words"][0]["s"] <= 2.0
+
+
+def test_measure_lag_finds_afftdn_delay():
+    orig = _noise(5.0)
+    late = np.concatenate([np.zeros((1200, 2), np.float32), orig])
+    assert C.measure_lag(orig, late, 0, SR) == 1200
+    early = orig[300:]
+    assert C.measure_lag(orig, early, 0, SR) == -300
+
+
+def test_add_region_candidate_splices_and_aligns(project):
+    orig = decode(project.audio_path, SR, 2)
+    region = orig[int(2.0 * SR):int(3.0 * SR)] * 0.5
+    delayed = np.concatenate([np.zeros((1200, 2), np.float32), region])  # as if a denoiser ran on it
+    f = project.root / "r.wav"
+    encode(delayed, f, SR)
+    item = C.add_candidate(project, f, "약하게", "m1", offset=2.0)
+    assert item["aligned_by_samples"] == 1200
+    out = decode(project.root / item["file"], SR, 2)
+    assert len(out) == len(orig)
+    mid = slice(int(2.3 * SR), int(2.7 * SR))
+    assert np.allclose(out[mid], orig[mid] * 0.5, atol=1e-4)  # 24-bit rounding
+    assert np.allclose(out[:int(1.9 * SR)], orig[:int(1.9 * SR)], atol=1e-4)
+    saved = json.loads((project.root / "candidates.json").read_text())["candidates"]
+    assert saved[0]["id"] == item["id"] and saved[0]["region"][0] == 2.0
+
+
+def test_short_full_candidate_rejected_and_unknown_mark(project):
+    f = project.root / "short.wav"
+    encode(_noise(2.0), f, SR)
+    with pytest.raises(ProjectError):
+        C.add_candidate(project, f, "x")
+    with pytest.raises(ProjectError):
+        C.add_candidate(project, f, "x", mark_id="nope", offset=1.0)
+
+
+def test_remove_candidate(project):
+    f = project.root / "full.wav"
+    encode(decode(project.audio_path, SR, 2), f, SR)
+    item = C.add_candidate(project, f, "같음")
+    assert item["aligned_by_samples"] == 0
+    assert C.remove_candidate(project, item["id"])
+    assert not (project.root / item["file"]).exists()
+    assert project.candidates == []
+
+
+def test_slots_changed_ranges_and_stacking(project):
+    orig = decode(project.audio_path, SR, 2)
+    f1 = project.root / "r1.wav"
+    encode(orig[int(1.0 * SR):int(1.5 * SR)] * 0.25, f1, SR)
+    a = C.add_candidate(project, f1, "첫 수리", "m1", offset=1.0, align=False)
+    assert a["slot"] == 1
+    assert a["changed"] and a["changed"][0][0] >= 0.95 and a["changed"][-1][1] <= 1.55
+    f2 = project.root / "r2.wav"
+    encode(orig[int(4.0 * SR):int(4.5 * SR)] * 0.25, f2, SR)
+    b = C.add_candidate(project, f2, "둘째 수리", offset=4.0, align=False, base_candidate_id=a["id"])
+    assert b["slot"] == 2
+    out = decode(project.root / b["file"], SR, 2)
+    both = [r for r in b["changed"]]
+    assert any(r[0] < 1.5 for r in both) and any(r[0] >= 3.9 for r in both)  # first fix kept
+    C.remove_candidate(project, a["id"])
+    c = C.add_candidate(project, f1, "셋째", offset=1.0, align=False)
+    assert c["slot"] == 1  # freed slot reused, b keeps 2
+    assert len(out) == len(orig)
+
+
+def test_extract_region_roundtrip(project):
+    r = C.extract_region(project, 2.0, 2.5, pad=0.5)
+    assert r["offset_samples"] == int(1.5 * SR) and r["frames"] == int(1.5 * SR)
+    item = C.add_candidate(project, r["path"], "그대로", offset=r["offset"])
+    assert item["changed"] == [] and item["aligned_by_samples"] == 0
+
+
+def test_lyrics_offset_and_session_alive(project):
+    import os
+    write_json(project.root / "lyrics.json", {"lines": [{"text": "a", "start": 1, "end": 2,
+                                                         "words": [{"w": "a", "s": 1.0, "e": 1.5, "est": False}]}]})
+    write_json(project.root / "app.json", {"lyrics_offset": 0.25})
+    assert project.words()[0]["s"] == 1.25
+    write_json(project.root / "session.json", {"pid": os.getpid(), "playhead": 1.0})
+    assert project.session["app_running"] is True
+    write_json(project.root / "session.json", {"pid": 999999, "playhead": 1.0})
+    assert project.session["app_running"] is False
+
+
+def test_word_timings_never_inverted_and_ordered():
+    # first word matched just before the line start, last just after its end, a zero-gap pair in between
+    tr = [{"w": "가", "s": 9.6, "e": 9.85}, {"w": "나", "s": 10.00, "e": 10.02}, {"w": "다", "s": 10.02, "e": 10.5},
+          {"w": "라", "s": 15.1, "e": 15.3}]
+    out = word_timings(["가 나 다 마 라"], tr, [(10.0, 15.0)], 20.0, cap_onsets=False)
+    ws = out[0]["words"]
+    assert all(w["s"] <= w["e"] for w in ws)
+    assert all(a["s"] <= b["s"] and a["e"] <= b["s"] + 1e-6 for a, b in zip(ws, ws[1:]))
+    assert not ws[2]["est"]  # "다" right after "나" is kept, not dropped as going backwards
+
+
+def test_lag_near_song_end_and_early_region(project):
+    orig = decode(project.audio_path, SR, 2)
+    tail_start = 6.0 - 2.0
+    region = orig[int(tail_start * SR):]
+    late = np.concatenate([np.zeros((1200, 2), np.float32), region])
+    assert C.measure_lag(orig, late, int(tail_start * SR), SR) == 1200
+    # a region that is 300 samples early: it must move later, not gain 300 samples of silence
+    early = orig[int(2.0 * SR) + 300:int(3.0 * SR)]
+    f = project.root / "early.wav"
+    encode(early, f, SR)
+    item = C.add_candidate(project, f, "이른 구간", offset=2.0)
+    assert item["aligned_by_samples"] == -300
+    out = decode(project.root / item["file"], SR, 2)
+    assert np.allclose(out, orig, atol=1e-4)  # unchanged audio, correctly placed
+    assert item["changed"] == []
+
+
+def test_changed_ranges_sees_side_only_changes():
+    a = _noise(1.0)
+    b = a.copy()
+    b[int(0.5 * SR):int(0.6 * SR), 0] += 0.1
+    b[int(0.5 * SR):int(0.6 * SR), 1] -= 0.1   # anti-phase: the mono mix is unchanged
+    r = C.changed_ranges(a, b, SR)
+    assert r and r[0][0] <= 0.5 <= r[0][1]
+
+
+def test_parallel_add_candidate_gets_distinct_slots(project):
+    from concurrent.futures import ThreadPoolExecutor
+    orig = decode(project.audio_path, SR, 2)
+    files = []
+    for i in range(3):
+        f = project.root / f"p{i}.wav"
+        encode(orig[int(1.0 * SR):int(1.5 * SR)] * (0.3 + 0.2 * i), f, SR)
+        files.append(f)
+    with ThreadPoolExecutor(3) as ex:
+        items = list(ex.map(lambda f: C.add_candidate(project, f, f.stem, offset=1.0, align=False), files))
+    assert sorted(i["slot"] for i in items) == [1, 2, 3]
+    assert len(project.candidates) == 3

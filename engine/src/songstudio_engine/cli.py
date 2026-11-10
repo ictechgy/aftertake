@@ -1,0 +1,62 @@
+"""songstudio-engine: import songs, manage candidates, run the MCP server."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from .project import Project, ProjectError, list_projects, projects_root
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="songstudio-engine")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("import", help="songpipe 곡 폴더를 프로젝트로 가져오기(사본)")
+    a.add_argument("song_dir")
+    a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
+    a.add_argument("--slug")
+    a.add_argument("--force", action="store_true", help="이미 있으면 오디오와 가사만 다시 가져오기")
+
+    sub.add_parser("list", help="프로젝트 목록")
+
+    c = sub.add_parser("add-candidate", help="후보 등록")
+    c.add_argument("project")
+    c.add_argument("file")
+    c.add_argument("--label", required=True)
+    c.add_argument("--mark")
+    c.add_argument("--note", default="")
+    c.add_argument("--offset", type=float)
+
+    sub.add_parser("mcp", help="stdio MCP 서버 실행")
+    sub.add_parser("root", help="프로젝트 폴더 위치 출력")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "import":
+            from .importer import import_song
+
+            import_song(args.song_dir, args.suno_words, args.slug, args.force)
+        elif args.cmd == "list":
+            for d in list_projects():
+                p = Project(d)
+                print(f"{d.name}\t{p.meta['title']}\t짚음 {len(p.marks)}\t후보 {len(p.candidates)}")
+        elif args.cmd == "add-candidate":
+            from .candidates import add_candidate
+
+            item = add_candidate(Project.open(args.project), args.file, args.label, args.mark, args.note, args.offset)
+            print(json.dumps(item, ensure_ascii=False, indent=2))
+        elif args.cmd == "mcp":
+            from .mcp_server import run
+
+            run()
+        elif args.cmd == "root":
+            print(projects_root())
+    except ProjectError as e:
+        print(f"✗ {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

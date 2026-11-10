@@ -1,0 +1,102 @@
+import AppKit
+import SwiftUI
+
+@main
+struct SongStudioApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup("SongStudio") {
+            ContentView(model: model)
+                .onAppear {
+                    delegate.model = model
+                    if model.root == nil { model.openLastOrFirst() }
+                }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("songpipe 곡 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
+                Button("프로젝트 열기…") { Panels.openProject(model) }.keyboardShortcut("o")
+                Menu("프로젝트") {
+                    ForEach(model.projectList, id: \.path) { url in
+                        Button(url.lastPathComponent) { model.open(url) }
+                    }
+                }
+                Divider()
+                Button("프로젝트 폴더 Finder에서 보기") {
+                    if let r = model.root { NSWorkspace.shared.activateFileViewerSelecting([r]) }
+                }
+            }
+            CommandMenu("가사") {
+                Button("가사 0.01초 당기기") { model.nudgeLyrics(-0.01) }.keyboardShortcut("[", modifiers: [.command])
+                Button("가사 0.01초 밀기") { model.nudgeLyrics(0.01) }.keyboardShortcut("]", modifiers: [.command])
+                Button("가사 0.1초 당기기") { model.nudgeLyrics(-0.1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+                Button("가사 0.1초 밀기") { model.nudgeLyrics(0.1) }.keyboardShortcut("]", modifiers: [.command, .shift])
+                Button("가사 오프셋 되돌리기") { model.resetLyricsOffset() }
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // a bare `swift run` binary has no bundle: make it a regular app with a Dock icon and menu bar
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        // Debug: SONGSTUDIO_SNAPSHOT=/path.png [SONGSTUDIO_SNAPSHOT_DELAY=6] saves the window as an image.
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["SONGSTUDIO_SNAPSHOT"] {
+            let delay = Double(env["SONGSTUDIO_SNAPSHOT_DELAY"] ?? "6") ?? 6
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay - 1.5) { [weak self] in
+                guard let model = self?.model else { return }
+                // SONGSTUDIO_VIEW=a,b  SONGSTUDIO_ACTIVE=slot  SONGSTUDIO_SELECT=a,b  SONGSTUDIO_CURSOR=t
+                let pair = { (k: String) -> (Double, Double)? in
+                    let p = (env[k] ?? "").split(separator: ",").compactMap { Double($0) }
+                    return p.count == 2 ? (p[0], p[1]) : nil
+                }
+                if let v = pair("SONGSTUDIO_VIEW") { model.debugView = v }
+                if let a = env["SONGSTUDIO_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
+                if let s = pair("SONGSTUDIO_SELECT") { model.selection = s.0...s.1 }
+                if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
+                if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.snapshot(to: path) }
+        }
+    }
+
+    static func snapshot(to path: String) {
+        guard let view = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil })?.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { model?.flush() }
+    }
+}
+
+@MainActor
+enum Panels {
+    static func importSong(_ model: AppModel) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.message = "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 고르세요. 사본으로 가져오고, 원래 폴더는 바꾸지 않습니다."
+        p.directoryURL = Paths.repoRoot.deletingLastPathComponent().appendingPathComponent("songpipe/songs")
+        if p.runModal() == .OK, let url = p.url { model.importSong(url) }
+    }
+
+    static func openProject(_ model: AppModel) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.directoryURL = Paths.projectsRoot
+        if p.runModal() == .OK, let url = p.url { model.open(url) }
+    }
+}

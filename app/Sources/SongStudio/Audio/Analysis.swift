@@ -1,0 +1,143 @@
+import Accelerate
+import CoreGraphics
+import Foundation
+
+/// Min/max of the mono mix per block of `blockSize` frames, for drawing the waveform when zoomed out.
+struct Peaks {
+    let blockSize: Int
+    let mins: [Float]
+    let maxs: [Float]
+
+    init(_ pcm: PCM, blockSize: Int = 64) {
+        self.blockSize = blockSize
+        let n = (pcm.frames + blockSize - 1) / blockSize
+        var mins = [Float](repeating: 0, count: n)
+        var maxs = [Float](repeating: 0, count: n)
+        let ch = pcm.channels
+        let inv = 1 / Float(ch)
+        for b in 0..<n {
+            let a = b * blockSize, e = min(pcm.frames, a + blockSize)
+            var lo: Float = .greatestFiniteMagnitude, hi: Float = -.greatestFiniteMagnitude
+            for f in a..<e {
+                var m: Float = 0
+                for c in 0..<ch { m += pcm.base[f * ch + c] }
+                m *= inv
+                lo = min(lo, m); hi = max(hi, m)
+            }
+            mins[b] = lo; maxs[b] = hi
+        }
+        self.mins = mins
+        self.maxs = maxs
+    }
+}
+
+/// Log-frequency magnitude spectrogram as an indexed-color CGImage (one column per hop).
+struct Spectrogram {
+    let image: CGImage
+    let hop: Int
+    let sampleRate: Double
+    let rows: Int
+    let fMin: Double
+    let fMax: Double
+    /// Time (s) of the left edge of column 0: columns are centred on their FFT window.
+    let timeOffset: Double
+
+    /// Row (0 = top) for a frequency, for drawing a frequency scale.
+    func row(for hz: Double) -> Double {
+        let t = log(hz / fMin) / log(fMax / fMin)
+        return Double(rows) * (1 - t)
+    }
+
+    static func compute(_ pcm: PCM, fftSize: Int = 2048, hop: Int = 256, rows: Int = 256,
+                        fMin: Double = 40, fMax: Double = 20000, floorDB: Float = -75) -> Spectrogram? {
+        let log2n = vDSP_Length(log2(Double(fftSize)))
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return nil }
+        defer { vDSP_destroy_fftsetup(setup) }
+        let half = fftSize / 2
+        let cols = max(1, (pcm.frames - fftSize) / hop + 1)
+        let fMaxC = min(fMax, pcm.sampleRate / 2)
+
+        var window = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+
+        // row -> bin range (log spaced), each row averages the bins it covers
+        var rowLo = [Int](repeating: 0, count: rows), rowHi = [Int](repeating: 0, count: rows)
+        let binHz = pcm.sampleRate / Double(fftSize)
+        for r in 0..<rows {
+            let t0 = Double(rows - 1 - r) / Double(rows), t1 = Double(rows - r) / Double(rows)
+            let f0 = fMin * pow(fMaxC / fMin, t0), f1 = fMin * pow(fMaxC / fMin, t1)
+            let b0 = max(1, Int(f0 / binHz)), b1 = max(b0 + 1, Int(ceil(f1 / binHz)))
+            rowLo[r] = min(b0, half - 1); rowHi[r] = min(b1, half)
+        }
+
+        var dbs = [Float](repeating: -200, count: cols * rows)
+        var frame = [Float](repeating: 0, count: fftSize)
+        var re = [Float](repeating: 0, count: half), im = [Float](repeating: 0, count: half)
+        var mag = [Float](repeating: 0, count: half)
+        let ch = pcm.channels
+        let scale: Float = 1 / Float(fftSize)
+
+        for col in 0..<cols {
+            let start = col * hop
+            for i in 0..<fftSize {
+                let f = start + i
+                var m: Float = 0
+                if f < pcm.frames { for c in 0..<ch { m += pcm.base[f * ch + c] } }
+                frame[i] = m / Float(ch) * window[i]
+            }
+            re.withUnsafeMutableBufferPointer { rp in
+                im.withUnsafeMutableBufferPointer { ip in
+                    var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
+                    frame.withUnsafeBufferPointer { fp in
+                        fp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
+                            vDSP_ctoz($0, 2, &split, 1, vDSP_Length(half))
+                        }
+                    }
+                    vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                    vDSP_zvmags(&split, 1, &mag, 1, vDSP_Length(half))
+                }
+            }
+            for r in 0..<rows {
+                var acc: Float = 0
+                for b in rowLo[r]..<rowHi[r] { acc = max(acc, mag[b]) }
+                dbs[r * cols + col] = 10 * log10(acc * scale * scale + 1e-20)
+            }
+        }
+
+        // map [loudest - range, loudest] to 0...255 (range = -floorDB), so every song gets full contrast
+        let top = dbs.max() ?? 0
+        let range = -floorDB
+        var pixels = [UInt8](repeating: 0, count: cols * rows)
+        for i in 0..<dbs.count {
+            let v = (dbs[i] - (top - range)) / range
+            pixels[i] = UInt8(max(0, min(255, v * 255)))
+        }
+
+        // colormap: dark navy -> violet -> orange -> pale yellow
+        var table = [UInt8]()
+        for i in 0..<256 {
+            let t = Double(i) / 255
+            let stops: [(Double, (Double, Double, Double))] = [
+                (0.0, (0.05, 0.05, 0.10)), (0.35, (0.30, 0.10, 0.45)), (0.65, (0.85, 0.35, 0.25)),
+                (0.85, (0.98, 0.70, 0.30)), (1.0, (1.0, 0.98, 0.80)),
+            ]
+            var c = stops.last!.1
+            for k in 1..<stops.count where t <= stops[k].0 {
+                let (t0, c0) = stops[k - 1], (t1, c1) = stops[k]
+                let u = (t - t0) / (t1 - t0)
+                c = (c0.0 + (c1.0 - c0.0) * u, c0.1 + (c1.1 - c0.1) * u, c0.2 + (c1.2 - c0.2) * u)
+                break
+            }
+            table += [UInt8(c.0 * 255), UInt8(c.1 * 255), UInt8(c.2 * 255)]
+        }
+        guard let base = CGColorSpace(name: CGColorSpace.sRGB),
+              let space = CGColorSpace(indexedBaseSpace: base, last: 255, colorTable: table),
+              let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: cols, height: rows, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: cols,
+                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
+                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        return Spectrogram(image: image, hop: hop, sampleRate: pcm.sampleRate, rows: rows, fMin: fMin, fMax: fMaxC,
+                           timeOffset: Double(fftSize / 2 - hop / 2) / pcm.sampleRate)
+    }
+}

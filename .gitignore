@@ -1,0 +1,11 @@
+# per-song working copies (audio, marks, candidates)
+projects/
+build/
+.build/
+.swiftpm/
+__pycache__/
+*.pyc
+.venv/
+.omc/
+.DS_Store
+xcuserdata/
