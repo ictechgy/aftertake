@@ -289,7 +289,7 @@ private struct MarkDetail: View {
                               selection: Binding(get: { mark.amount }, set: { v in model.updateMark(mark.id) { $0.amount = v } }),
                               compact: true)
                 }
-                .help("Claude가 얼마나 세게 고칠지")
+                .help("AI가 얼마나 세게 고칠지")
             }
 
             // the one hand-drawn touch: the user's own note, on a slip of paper
@@ -368,10 +368,10 @@ private struct AskClaude: View {
                 HStack(spacing: 8) {
                     Button("고쳐 달라고 하기") { model.request(mark.id) }
                         .buttonStyle(PrimaryButtonStyle())
-                        .help("이 짚은 곳을 부탁 목록에 올려요. Claude Code에 \"부탁한 곳 고쳐 줘\"라고 하면 읽어 가요")
+                        .help("이 짚은 곳을 부탁 목록에 올려요. 연결한 AI(Claude Code, Codex 등)에 \"부탁한 곳 고쳐 줘\"라고 하면 읽어 가요")
                     Button("보낼 말 복사") { model.copyRequest(mark) }
                         .buttonStyle(OutlineButtonStyle())
-                        .help("Claude Code에 붙여 넣을 문장을 복사해요")
+                        .help("AI에 붙여 넣을 문장을 복사해요")
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -381,7 +381,7 @@ private struct AskClaude: View {
                     Button("부탁 취소") { model.cancelRequest(mark.id) }.buttonStyle(TextButtonStyle())
                 }
                 if model.answers(to: mark) == 0 {
-                    Text("Claude Code에 \"부탁한 곳 고쳐 줘\"라고 하면 고친 소리가 아래에 생겨요.")
+                    Text("연결한 AI에 \"부탁한 곳 고쳐 줘\"라고 하면 고친 소리가 아래에 생겨요.")
                         .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
                 }

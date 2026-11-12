@@ -22,7 +22,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 ┌───────────────┴───────────────────────────────────────────┐
 │ engine/ (Python, uv): songstudio-engine                    │
 │  - import: songpipe 곡 폴더 → 프로젝트(사본)              │
-│  - mcp: stdio MCP 서버. Claude Code가 띄운다              │
+│  - mcp: stdio MCP 서버. AI 도구(Claude Code 등)가 띄운다  │
 │  - (다음 단계) 처리 체인 렌더: songpipe와 실험 코드 재사용 │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -85,7 +85,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `remove_candidate(project, id)` | 후보 삭제 |
 | `import_song(song_dir, suno_words?)` | songpipe 곡 폴더를 사본으로 프로젝트화 |
 
-Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <songstudio>/engine songstudio-engine mcp`.
+Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <songstudio>/engine songstudio-engine mcp`. 같은 명령으로 Codex, Grok, Antigravity, OpenCode에도 등록한다(README). Devin은 `~/.claude.json`을 읽는다. 서버 안내문은 특정 AI를 가정하지 않고, 노래 원본 폴더와 비밀 폴더를 열지 말 것과 Suno 크레딧을 쓰기 전에 묻는 것을 적는다.
 
 ## 가사 단어 시각 (import)
 

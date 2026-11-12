@@ -1,6 +1,6 @@
 # SongStudio
 
-A macOS app for refining songs made with Suno. Point at the exact spot to fix on a timeline that shows the waveform, the spectrogram and the sung words. Then compare the original with Claude's processed candidates instantly, using the number keys. Claude Code reads what you marked over MCP and adds candidates.
+A macOS app for refining songs made with Suno. Point at the exact spot to fix on a timeline that shows the waveform, the spectrogram and the sung words. Then compare the original with an AI's processed candidates instantly, using the number keys. An AI coding tool (Claude Code, Codex, Grok, Antigravity, OpenCode, Devin) reads what you marked over MCP and adds candidates.
 
 It handles the "refine" step of songpipe (plan → Suno → lyric video → upload). It works only on copies of song folders and never changes the original folder. The design is in [DESIGN.md](DESIGN.md).
 
@@ -48,21 +48,32 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | Loudness match | On by default (보기 menu). Matches each candidate's loudness to the original over the loop range, so a quieter version doesn't lose the comparison just for being quieter |
 | Zoom | 전체 / − / + in the top bar, pinch, `⌘`+scroll, `=`/`-`. `F` fits the whole song |
 | Lyric timing | **가사** menu: `⌘[` / `⌘]` move by 0.01 s (`⇧` for 0.1 s) |
-| Ask Claude | **고쳐 달라고 하기** puts the mark on the request list; then tell Claude Code "부탁한 곳 고쳐 줘". Or **보낼 말 복사** and paste the sentence into Claude Code |
+| Ask an AI | **고쳐 달라고 하기** puts the mark on the request list; then tell any connected AI "부탁한 곳 고쳐 줘". Or **보낼 말 복사** and paste the sentence into it |
 | Strengths | A fix made at three strengths shows as one row with **약하게 \| 보통 \| 세게**. Click one to switch to it at the same spot |
 | What a fix removed | While a fixed version plays, **뺀 소리 듣기** (or `R`) plays only what it took out (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **고친 소리 듣기**, goes back |
 | Melody check | A fixed version whose notes changed shows **멜로디가 달라졌을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
 | Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
-## Connect Claude Code (MCP)
+## Connect an AI (MCP)
+
+The engine is a stdio MCP server, so any tool that speaks MCP can use it. Register it once per tool:
 
 ```bash
-claude mcp add -s user songstudio -- uv run --project ~/aftertake/engine songstudio-engine mcp
+UV=$(command -v uv); E=~/aftertake/engine
+claude mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp       # Claude Code
+codex mcp add songstudio -- $UV run --project $E songstudio-engine mcp                # Codex
+grok mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp         # Grok
+agy mcp add songstudio $UV run --project $E songstudio-engine mcp                     # Antigravity
+opencode mcp add --global songstudio -- $UV run --project $E songstudio-engine mcp    # OpenCode
 ```
 
-If you run Claude from another settings folder (for example the Orca app), register it there too.
+- Use the full path to `uv`: a tool started from the Dock may not have your shell's `PATH`.
+- Devin reads Claude Code's `~/.claude.json`, so it needs nothing extra.
+- If you run Claude from another settings folder (for example the Orca app), register it there too.
+- For Codex, add `tool_timeout_sec = 600` under `[mcp_servers.songstudio]` in `~/.codex/config.toml`. The default 60 seconds can be too short for `import_song`.
+- A session that was already open sees the server, or a new tool, only after a restart.
 
-What Claude Code can do:
+What the AI can do:
 - `get_requests`: the marks you asked to have fixed (고쳐 달라고 하기), across all projects
 - `get_marks` / `get_project`: read the marks, with the words inside and around each one
 - `get_selection`: what you are listening to in the app now. When the app is closed, this reports `app_running: false`
@@ -72,7 +83,7 @@ What Claude Code can do:
 - `check_candidates`: run the melody check on candidates made before it existed
 - `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
 
-Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell Claude "부탁한 곳 고쳐 줘". Claude reads the requests and adds one fix at three strengths. You click the row under 들어 보기, switch 약하게 / 보통 / 세게, press `R` to hear what each one removed, and press 고르기 on the one you like.
+Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell the AI "부탁한 곳 고쳐 줘". It reads the requests and adds one fix at three strengths. You click the row under 들어 보기, switch 약하게 / 보통 / 세게, press `R` to hear what each one removed, and press 고르기 on the one you like.
 
 ## Tests
 

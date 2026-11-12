@@ -1,4 +1,4 @@
-"""stdio MCP server: lets Claude Code read what the user pointed at in SongStudio and hand back candidates."""
+"""stdio MCP server: lets an AI coding tool (Claude Code, Codex, Grok, ...) read what the user pointed at in SongStudio and hand back candidates."""
 from __future__ import annotations
 
 import functools
@@ -24,7 +24,9 @@ mcp = MCPServer(
         "mark_id set; skip marks that already have a candidate made after the request unless the user asks again. "
         "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
         "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
-        "or remove it before telling the user it is ready."
+        "or remove it before telling the user it is ready. "
+        "Work only on the files these tools return. Do not open the songpipe song folder, <private-secrets-dir>, or "
+        "the user's local media folders. Ask the user before anything that spends Suno credits."
     ),
 )
 

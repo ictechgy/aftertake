@@ -539,7 +539,7 @@ final class AppModel: ObservableObject {
     func copyRequest(_ m: Mark) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(requestText(for: m), forType: .string)
-        status = "보낼 말을 복사했어요. Claude Code에 붙여 넣으세요"
+        status = "보낼 말을 복사했어요. AI에 붙여 넣으세요"
     }
 
     /// What a mark is waiting for, for the list on the right.
