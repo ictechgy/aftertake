@@ -59,6 +59,7 @@ final class TimelineContainer: NSView {
         model.$looping.sink(receiveValue: later).store(in: &bag)
         model.$showSpectrum.sink(receiveValue: later).store(in: &bag)
         model.$searches.sink(receiveValue: later).store(in: &bag)
+        model.$selectionBand.sink(receiveValue: later).store(in: &bag)
         model.$dismissedSuggestions.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
@@ -132,6 +133,7 @@ final class TimelineContentView: NSView {
     private(set) var pps: Double = 10
     private var dragStart: CGFloat?
     private var dragging = false
+    private var boxStartY: CGFloat?   // a drag that started on the frequency view makes a box
     private var draggingMark: (id: String, edge: Int, grab: Double)?   // edge: 0 = move, -1 = start, 1 = end
 
     init(model: AppModel) {
@@ -235,6 +237,7 @@ final class TimelineContentView: NSView {
         if model.showSpectrum { drawSpectrogram(ctx, L.spectro, model.spectrograms[slot] ?? model.spectrograms[0]) }
         drawMarkBands(ctx, L, model)
         drawSelection(ctx, L, model)
+        drawMarkBoxes(ctx, L, model)
         drawWave(ctx, L.wave, model: model, slot: slot)
         drawLyrics(ctx, L.lyricsLane, model)
         drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
@@ -471,8 +474,63 @@ final class TimelineContentView: NSView {
         }
     }
 
+    // MARK: frequency boxes
+
+    private var specRange: (lo: Double, hi: Double) {
+        let sp = model?.spectrograms[0]
+        return (sp?.fMin ?? 40, sp?.fMax ?? 20000)
+    }
+
+    /// Frequency (Hz) at a height in the frequency lane (log scale, low at the bottom), and back.
+    func hz(atY y: CGFloat, in r: CGRect) -> Double {
+        let (lo, hi) = specRange
+        let frac = 1 - Double((y - r.minY) / max(1, r.height))
+        return lo * pow(hi / lo, min(1, max(0, frac)))
+    }
+
+    func y(forHz f: Double, in r: CGRect) -> CGFloat {
+        let (lo, hi) = specRange
+        let frac = log(max(lo, min(hi, f)) / lo) / log(hi / lo)
+        return r.minY + CGFloat(1 - frac) * r.height
+    }
+
+    private func bandRect(_ a: Double, _ b: Double, _ band: ClosedRange<Double>, _ r: CGRect) -> CGRect {
+        var x0 = x(a), x1 = x(b)
+        if x1 - x0 < 6 { let m = (x0 + x1) / 2; x0 = m - 3; x1 = m + 3 }
+        let top = y(forHz: band.upperBound, in: r), bottom = y(forHz: band.lowerBound, in: r)
+        return CGRect(x: x0, y: top, width: x1 - x0, height: max(2, bottom - top))
+    }
+
+    /// Marks with a band: a box on the frequency view. The selection's box is drawn by drawSelection.
+    private func drawMarkBoxes(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        guard model.showSpectrum, L.spectro.height > 10 else { return }
+        for m in model.marks {
+            guard let band = m.band else { continue }
+            let r = bandRect(m.start, m.end, band, L.spectro)
+            guard r.maxX >= 0, r.minX <= bounds.width else { continue }
+            let col = Theme.mark(m)
+            ctx.setStrokeColor(col.withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.7).cgColor)
+            ctx.setLineWidth(m.id == model.selectedMarkID ? 2 : 1.25)
+            ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+        }
+    }
+
     private func drawSelection(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
         guard let s = model.selection else { return }
+        if let band = model.selectionBand, model.showSpectrum {
+            // a box: shade it on the frequency view, and only mark the time span above
+            let r = bandRect(s.lowerBound, s.upperBound, band, L.spectro)
+            ctx.setFillColor(Theme.selection.cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.7).cgColor)
+            ctx.setLineWidth(1)
+            ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+            let a = x(s.lowerBound), b = x(s.upperBound), top = L.lyricsLane.minY
+            ctx.setFillColor(Theme.ink.withAlphaComponent(0.3).cgColor)
+            ctx.fill(CGRect(x: a, y: top, width: 1, height: L.spectro.minY - top))
+            ctx.fill(CGRect(x: b, y: top, width: 1, height: L.spectro.minY - top))
+            return
+        }
         let a = x(s.lowerBound), b = x(s.upperBound)
         let top = L.lyricsLane.minY
         ctx.setFillColor(Theme.selection.cgColor)
@@ -546,6 +604,7 @@ final class TimelineContentView: NSView {
             }
         }
         dragStart = max(p.x, TimelineLayout.gutter)
+        boxStartY = model.showSpectrum && L.spectro.contains(p) ? p.y : nil
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -570,14 +629,27 @@ final class TimelineContentView: NSView {
         if dragging {
             let a = min(max(0, t(min(s, p.x))), duration), b = min(max(0, t(max(s, p.x))), duration)
             guard b > a else { return }
-            model.selectedMarkID = nil
-            model.selection = a...b
+            if let y0 = boxStartY {
+                // dragged on the frequency view: a box, time and frequency. The band is set before the open
+                // mark is let go, so a band being soloed hands over to the box instead of switching solo off.
+                let r = layout.spectro
+                let yy = min(max(p.y, r.minY), r.maxY)
+                var f0 = min(hz(atY: y0, in: r), hz(atY: yy, in: r)), f1 = max(hz(atY: y0, in: r), hz(atY: yy, in: r))
+                if f1 / f0 < 1.06 { let c = (f0 * f1).squareRoot(); f0 = c / 1.03; f1 = c * 1.03 }   // never empty
+                model.selection = a...b
+                model.selectionBand = f0...f1
+                model.selectedMarkID = nil
+            } else {
+                model.selectedMarkID = nil
+                model.selection = a...b
+                if model.selectionBand != nil { model.selectionBand = nil }
+            }
         }
     }
 
     override func mouseUp(with e: NSEvent) {
         guard let model else { return }
-        defer { dragStart = nil; draggingMark = nil }
+        defer { dragStart = nil; draggingMark = nil; boxStartY = nil }
         if draggingMark != nil { return }
         let p = convert(e.locationInWindow, from: nil)
         if dragging {
@@ -638,6 +710,7 @@ final class TimelineContentView: NSView {
         case 46: model.addMark()                                          // M
         case 50: model.toggleAB()                                         // `
         case 15: model.toggleRemoved()                                    // R: what the fix took out
+        case 11: model.toggleBandSolo()                                   // B: only the band
         case 24, 69: zoom(by: 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 27, 78: zoom(by: 1 / 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 3: fitAll()                                                  // F

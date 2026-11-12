@@ -48,8 +48,12 @@ final class AppModel: ObservableObject {
         get { clock.time }
         set { clock.time = newValue }
     }
-    @Published var selection: ClosedRange<Double>?
-    @Published var selectedMarkID: String?
+    @Published var selection: ClosedRange<Double>? { didSet { if selection == nil, selectionBand != nil { selectionBand = nil } } }
+    /// A box dragged on the frequency view: the selection's frequency band (Hz). M makes a mark with it.
+    @Published var selectionBand: ClosedRange<Double>? { didSet { applyBand() } }
+    @Published var selectedMarkID: String? { didSet { if oldValue != selectedMarkID { applyBand() } } }
+    /// 이 대역만 듣기 (B): play only the band of the selection or the open mark.
+    @Published private(set) var bandSolo = false
     /// True right after the user picked a mark (pin, row, drag); a plain timeline click clears it, so the
     /// arrow keys and Delete act on a mark only when the user is working on that mark, not after moving away.
     private(set) var markFocused = false
@@ -106,6 +110,7 @@ final class AppModel: ObservableObject {
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
         hearingRemoved = false
+        bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
@@ -187,6 +192,7 @@ final class AppModel: ObservableObject {
         guard let f = files else { return }
         _ = f.changed("marks.json")
         marks = f.read(MarksFile.self, "marks.json")?.marks ?? []
+        applyBand()   // the open mark's band may have changed or gone
     }
 
     private func reloadCandidates() {
@@ -397,6 +403,7 @@ final class AppModel: ObservableObject {
     func playWord(_ w: FlatWord) {
         selectedMarkID = nil
         selection = w.s...w.e
+        selectionBand = nil
         cursor = w.s
         player?.seek(w.s)
         looping = true
@@ -448,10 +455,13 @@ final class AppModel: ObservableObject {
         if let s = selection, s.upperBound - s.lowerBound > 0.005 { (a, b) = (s.lowerBound, s.upperBound) }
         else { (a, b) = (cursor, cursor) }
         let now = ISO.now()
-        let m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
+        var m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
                      start: a.rounded(toPlaces: 4), end: b.rounded(toPlaces: 4), kind: lastKind, note: "",
                      amount: .normal, keep: ["melody", "timing"], anchor: anchor(for: a), status: "open",
                      chosen_candidate_id: nil, created: now, updated: now)
+        if let band = selectionBand, b > a {
+            m.fmin = band.lowerBound.rounded(); m.fmax = band.upperBound.rounded()
+        }
         marks.append(m)
         marks.sort { $0.start < $1.start }
         selectedMarkID = m.id
@@ -473,6 +483,7 @@ final class AppModel: ObservableObject {
         marks[i] = m
         saveMarks()
         if looping { applyLoop() }
+        if m.id == selectedMarkID { applyBand() }
     }
 
     func setKind(_ id: String, _ k: MarkKind) {
@@ -551,6 +562,7 @@ final class AppModel: ObservableObject {
         s += "위치: \(describe(m)) (\(range))\n"
         s += "문제: \(m.kind.label), 고칠 세기: \(m.amount.label)\n"
         if !m.note.isEmpty { s += "메모: \(m.note)\n" }
+        if let b = m.band { s += "주파수: \(Fmt.band(b)) (이 대역만 고쳐 줘. extract_region의 band_path, add_candidate의 band_only)\n" }
         s += "songstudio MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 짚은 곳 \(m.id)를 읽고, 멜로디는 그대로 둔 채 "
         s += "고친 소리를 add_candidate로 넣어 줘."
         return s
@@ -620,8 +632,36 @@ final class AppModel: ObservableObject {
     }
 
     var heardLabel: String {
-        guard activeSlot != 0, let c = candidate(slot: activeSlot) else { return "원본" }
-        return (hearingRemoved ? "뺀 소리: " : "") + title(of: c)
+        let band = bandSolo ? soloBand.map { " · \(Fmt.band($0))만" } ?? "" : ""
+        guard activeSlot != 0, let c = candidate(slot: activeSlot) else { return "원본" + band }
+        return (hearingRemoved ? "뺀 소리: " : "") + title(of: c) + band
+    }
+
+    // MARK: frequency bands
+
+    /// The band 이 대역만 듣기 plays: a box being selected, else the open mark's band.
+    var soloBand: ClosedRange<Double>? { selectionBand ?? selectedMark?.band }
+
+    func toggleBandSolo() {
+        if bandSolo { bandSolo = false; applyBand(); status = "모든 소리를 들어요"; return }
+        guard let b = soloBand else {
+            status = "대역이 있는 짚은 곳이나 주파수 그림의 네모에서 쓸 수 있어요"
+            return
+        }
+        bandSolo = true
+        applyBand()
+        status = "\(Fmt.band(b))만 들어요 (B로 끄기)"
+    }
+
+    /// The player follows the band; with no band left (another mark, the box cleared) solo turns itself off.
+    private func applyBand() {
+        if bandSolo, soloBand == nil { bandSolo = false }
+        player?.setBand(bandSolo ? soloBand : nil)
+    }
+
+    func clearBand(_ id: String) {
+        updateMark(id) { $0.fmin = nil; $0.fmax = nil }
+        status = "대역을 지웠어요"
     }
 
     /// A fixed version's name with its strength: "칙 소리 줄임 · 세게".
@@ -772,7 +812,7 @@ final class AppModel: ObservableObject {
         Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
              start: s.start.rounded(toPlaces: 4), end: s.end.rounded(toPlaces: 4), kind: src.kind, note: src.note,
              amount: src.amount, keep: src.keep, anchor: anchor(for: s.start), status: "open",
-             chosen_candidate_id: nil, created: now, updated: now)
+             chosen_candidate_id: nil, created: now, updated: now, fmin: src.fmin, fmax: src.fmax)
     }
 
     /// 짚기: the suggestion becomes a mark like the one it was found from (problem, strength, note; not asked yet).
@@ -820,6 +860,7 @@ final class AppModel: ObservableObject {
     func listenAt(_ start: Double, _ end: Double) {
         let r = max(0, start - 0.2)...(end + 0.2)
         selection = r
+        selectionBand = nil
         markFocused = false   // the open mark is elsewhere: Delete and the arrow keys must not act on it
         setActive(0)
         cursor = r.lowerBound
@@ -852,7 +893,8 @@ final class AppModel: ObservableObject {
 
     private func writeSession() {
         guard let f = files else { return }
-        let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4)) }
+        let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4),
+                                                    fmin: selectionBand?.lowerBound.rounded(), fmax: selectionBand?.upperBound.rounded()) }
         let active = activeSlot == 0 ? "original" : (candidate(slot: activeSlot)?.id ?? "original")
         f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
                             selection: sel, active_source: active, active_label: activeLabel,
@@ -910,6 +952,15 @@ enum Fmt {
         let t = max(0, t)
         let m = Int(t / 60), s = t - Double(m * 60)
         return ms ? String(format: "%d:%06.3f", m, s) : String(format: "%d:%04.1f", m, s)
+    }
+
+    /// "2.1–6.0kHz", "300Hz–1.2kHz".
+    static func band(_ b: ClosedRange<Double>) -> String {
+        func f(_ hz: Double, unit: Bool) -> String {
+            hz >= 1000 ? String(format: "%.1f", hz / 1000) + (unit ? "kHz" : "") : "\(Int(hz.rounded()))Hz"
+        }
+        let bothK = b.lowerBound >= 1000
+        return "\(f(b.lowerBound, unit: !bothK))–\(f(b.upperBound, unit: true))"
     }
 
     /// m:ss, for the ruler and anything shown to a person at song scale.

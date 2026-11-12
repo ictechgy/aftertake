@@ -12,6 +12,9 @@ final class Player {
 
     private let engine = AVAudioEngine()
     private var node: AVAudioSourceNode!
+    /// 이 대역만 듣기: two high-passes at the band's bottom and two low-passes at its top (24 dB/octave each
+    /// side), bypassed unless a band is soloed.
+    private let eq = AVAudioUnitEQ(numberOfBands: 4)
     private let state = RenderState()
     let sampleRate: Double
     let channels: Int
@@ -27,7 +30,13 @@ final class Player {
         }
         state.fadeFrames = max(1, Int(sampleRate * 0.005))
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: fmt)
+        engine.attach(eq)
+        for (i, b) in eq.bands.enumerated() {
+            b.filterType = i < 2 ? .highPass : .lowPass
+            b.bypass = true
+        }
+        engine.connect(node, to: eq, format: fmt)
+        engine.connect(eq, to: engine.mainMixerNode, format: fmt)
         engine.prepare()
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                                queue: .main) { [weak self] _ in
@@ -51,6 +60,25 @@ final class Player {
     }
 
     func source(_ slot: Int) -> PCM? { state.with { $0.sources[slot] } }
+
+    /// Hear only `band` (Hz), or everything with nil.
+    func setBand(_ band: ClosedRange<Double>?) {
+        let nyquist = Float(sampleRate / 2 * 0.95)
+        for (i, b) in eq.bands.enumerated() {
+            guard let band else { b.bypass = true; continue }
+            // at the engine's 1/6-octave edges, so the band itself is not turned down (each section is -3 dB
+            // at its frequency, two together -6 dB)
+            let edge = pow(2.0, 1.0 / 6)
+            b.frequency = min(nyquist, max(20, Float(i < 2 ? band.lowerBound / edge : band.upperBound * edge)))
+            b.bypass = false
+        }
+    }
+
+    var soloedBand: ClosedRange<Double>? {
+        guard let lo = eq.bands.first, !lo.bypass, let hi = eq.bands.last else { return nil }
+        let edge = pow(2.0, 1.0 / 6)
+        return Double(lo.frequency) * edge...Double(hi.frequency) / edge
+    }
 
     var isPlaying: Bool { state.with { $0.playing } }
 

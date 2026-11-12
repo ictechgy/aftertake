@@ -39,23 +39,24 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `lyrics.json` | 엔진(import) | `{schema_version, source: "suno"|"whisper"(+"+lrc"), lines: [{text, start, end, words: [{w, s, e, est}]}]}` |
 | `marks.json` | 앱 | `{schema_version, marks: [Mark]}` |
 | `app.json` | 앱 | `{schema_version, lyrics_offset, dismissed_suggestions?}`: 가사 전체를 당기거나 미는 초, 사용자가 "아니에요"라고 한 제안 id |
-| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end}?, active_source, active_label, residual, loop, updated}` |
+| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end,fmin?,fmax?}?, active_source, active_label, residual, loop, updated}` |
 | `candidates.json` | 엔진(MCP) | `{schema_version, candidates: [Candidate]}` |
 | `candidates/<id>.wav` | 엔진(MCP) | 원본과 같은 시간축(같은 0초, 같은 템포)의 전체 길이 파일. 끝 처리는 더 길어도 된다 |
 | `work/` | 엔진(MCP) | `extract_region`이 자른 구간 파일 |
 | `suggestions.json` | 엔진(similar) | `{schema_version, searches: [{mark_id, mark, algorithm, at, template, suggestions: [{id, start, end, score}]}]}`: 비슷한 곳 찾기 결과 |
 | `.cache/` | 앱 | 소스별 float32 원시 PCM(mmap용), 스펙트로그램 |
 
-**Mark**: `{id, start, end, kind, note, amount, keep, anchor, status, chosen_candidate_id, created, updated, requested?}`
+**Mark**: `{id, start, end, kind, note, amount, keep, anchor, status, chosen_candidate_id, created, updated, requested?, fmin?, fmax?}`
 - `start == end`이면 점 표시다(「칙」 같은 짧은 소리).
 - `kind`: `noise`(잡음), `beat`(박자), `melody`(멜로디), `ending`(끝), `other`.
 - `amount`: `soft` | `normal` | `hard`. 얼마나 세게 고치길 원하는지.
 - `keep`: 바꾸면 안 되는 것. 기본 `["melody", "timing"]`.
+- `fmin`, `fmax`: 문제가 있는 주파수 대역(Hz, 둘 다 있거나 둘 다 없음). 주파수 그림에서 네모로 끌어 짚으면 생긴다. 대역의 경계는 통과 대역의 끝이고, 엔진은 그 바깥 1/6옥타브에 걸쳐 부드럽게 줄인다.
 - `anchor`: 가장 가까운 단어. `{line, word, text, word_start, offset, est}`(line은 1부터, word는 줄 안 0부터). 예: 「어느새」 시작 0.08초 앞이면 `offset: -0.08`.
 - `status`: `open` | `resolved`. `chosen_candidate_id`: 사용자가 고른 후보 id, 원본을 그대로 두기로 했으면 `"original"`.
 - `requested`: 사용자가 앱에서 "고쳐 달라고 하기"를 누른 시각(없으면 `null`). Claude Code는 `get_requests`로 읽는다.
 
-**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, group, strength, melody, aligned_by_samples, duration, created}`
+**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, group, strength, melody, band?, aligned_by_samples, duration, created}`
 - `slot`: 1~9. 한 번 정하면 바뀌지 않는다(키 번호이자 사용자가 말하는 번호). 빈 번호를 재사용한다.
 - `base`: 이 후보가 얹힌 기준 후보(없으면 원본). 고친 것을 쌓아 갈 때 쓴다.
 - `region`: 구간 파일로 받았으면 끼운 범위. `changed`: 원본과 들리게 다른 범위 목록(타임라인 표시용).
@@ -71,6 +72,15 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 알고리즘(`stand-out-v1`, `engine/src/songstudio_engine/similar.py`): 5ms마다 40개 대역(150Hz~20kHz, 로그 간격) 세기(dB, 채널 파워 합)를 잰다. 각 프레임이 바로 앞과 바로 뒤 음악(간격 max(20ms, 길이의 0.75배), 폭 max(60ms, 길이))보다 3dB 넘게 솟은 만큼만 남긴다. 드럼은 앞보다는 솟지만 자기 꼬리보다는 솟지 않고, 칙이나 딸깍은 양쪽보다 솟는다. 80ms 이상이면 ±0.5초 중앙값보다도 솟아야 한다. 이 "솟은 모양"을 곡 전체에 밀어 코사인 유사도를 재고, 겹치지 않는 상위 12곳(유사도 0.55 이상, 솟은 크기가 원래의 1/3 이상)을 낸다. 곡 하나에 0.2~0.4초.
 - 기준은 「네가 불행했음 좋겠어」 사본에 일부러 넣은 결함 12개로 쟀다(주변 음악보다 10dB 작게, 점은 최대 30ms 어긋나게). 상위 12개 안에 나머지 11개 중: 칙 같은 40ms 잡음(3~10kHz)과 120ms 금속성 울림은 약 2/3, 3ms 딸깍은 짚은 딸깍이 또렷할 때만. 놓치는 것은 큰 드럼 밑이나 큰 타격 뒤 약 0.1초 안(꼬리가 더 큼)이다. 나머지는 ㅅ·ㅊ 발음, 심벌처럼 같은 식으로 솟는 소리라 사용자가 듣고 뺀다. 점수는 순위일 뿐 확률이 아니다(맞는 곳 대략 0.65~0.95, 다른 소리 0.45~0.8).
 - 못 하는 것: 1초보다 긴 표시(긴 잡음 구간. 주변 중앙값이 그 잡음 자체가 되어 솟지 않는다. 다음에 질감 비교로 따로 한다).
+- `band`: 대역만 고친 후보(`band_only`)의 대역 `[fmin, fmax]`.
+
+**주파수 대역** (`engine/src/songstudio_engine/bands.py`)
+- `split_band`: 0위상 FFT 마스크(대역 안 1, 경계 밖 1/6옥타브 올림 코사인)로 대역과 나머지로 나눈다. 대역 + 나머지 = 원래 소리.
+- `extract_region`은 대역이 있는 표시면 대역만 남긴 파일(`band_path`)도 쓴다. AI는 그 파일을 고쳐 `add_candidate(band_only=true)`로 넣는다.
+- `band_only`: 지연은 기준 소리의 같은 대역과 맞춰 잰다. 그다음 고친 대역과 원래 대역의 **차이만** 다시 대역으로 걸러 기준에 더한다(y = x + 대역(고친 것 − 대역(x))). 그래서 아무것도 안 고치면 원래와 같고, 처리가 대역 밖에 만든 소리(배음, 페이드의 퍼짐)는 들어오지 않는다.
+- 비슷한 곳 찾기는 대역이 있는 표시면 그 대역 안의 띠(최소 2개)만 비교한다.
+- 앱의 "이 대역만 듣기"(`B`)는 재생 경로 끝의 AVAudioUnitEQ다. 대역 아래쪽에 고역 통과 2단, 위쪽에 저역 통과 2단(한쪽 24dB/옥타브)을 엔진과 같은 1/6옥타브 바깥에 둔다. 원본, 고친 소리, 뺀 소리 모두 같은 필터로 듣는다. 표시를 바꾸거나 네모가 사라져 대역이 없어지면 저절로 꺼진다.
+
 - `session.json`의 `residual`: 앱이 고친 소리 대신 "뺀 소리"(원본 − 고친 소리)를 들려주는 중이면 true.
 
 규칙
@@ -89,8 +99,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `get_requests(project?)` | 부탁받은 표시(열려 있고 `requested`가 있는 것). 모든 프로젝트를 훑고, 표시마다 후보 수와 부탁 이후 후보 수를 붙인다. 사용자가 "부탁한 곳 고쳐 줘"라고 하면 쓴다 |
 | `get_lyrics(project, start?, end?)` | 구간 안 단어와 시각(앱의 가사 오프셋 반영) |
 | `get_selection(project)` | 앱의 선택 구간, 재생 위치, 듣는 소스, `app_running` |
-| `extract_region(project, mark_id \| start,end, pad, candidate_id?)` | 구간을 잘라 WAV로. 돌려준 `offset`을 그대로 `add_candidate`에 넘긴다 |
-| `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?, group?, strength?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정, 멜로디 지킴 확인 결과(`melody`)를 돌려준다 |
+| `extract_region(project, mark_id \| start,end, pad, candidate_id?)` | 구간을 잘라 WAV로. 돌려준 `offset`을 그대로 `add_candidate`에 넘긴다. 대역이 있는 표시면 `band`, `band_path`(대역만)도 준다 |
+| `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?, group?, strength?, band_only?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정, 멜로디 지킴 확인 결과(`melody`)를 돌려준다. `band_only`면 표시의 대역 안 변화만 넣는다 |
 | `check_candidates(project, force?)` | 멜로디 확인이 없는 옛 후보(또는 전부)를 다시 잰다 |
 | `find_similar(project, mark_id, limit?)` | 비슷한 곳 찾기. `suggestions.json`에 저장하고 `{template, suggestions}`를 돌려준다. 앱의 "곡 전체에서 찾기"는 같은 일을 CLI `songstudio-engine similar <project> <mark_id>`로 한다 |
 | `remove_candidate(project, id)` | 후보 삭제 |
@@ -128,10 +138,12 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
   - 핀치나 ⌘+스크롤: 확대(커서 기준). 두 손가락 가로 스크롤: 이동
 - 키
   - `Space` 재생/정지. `L` 반복. `0` 원본. `1`~`9` 후보 슬롯. `` ` `` 원본과 마지막 후보 사이를 오간다
-  - `M` 짚기: 선택이 있으면 구간, 없으면 커서 위치에 점. 종류는 마지막 값을 유지하고, 메모는 비워도 된다
+  - `M` 짚기: 선택이 있으면 구간, 없으면 커서 위치에 점. 종류는 마지막 값을 유지하고, 메모는 비워도 된다. 주파수 그림에서 끌어 만든 네모가 있으면 대역도 함께 짚는다
+  - `B` 이 대역만 듣기(열린 표시의 대역, 또는 네모). 다시 누르면 모두 듣기. 위의 "듣는 소리"에 "· 3.0–10.0kHz만"이 붙는다
   - 표시를 고른 상태에서 `←`/`→`는 10ms, `Shift`를 함께 누르면 1ms 옮긴다. `Esc`는 선택을 닫는다. `F` 전체 보기
 - 오른쪽 "짚은 곳": 줄마다 위치(가사 기준), 문제, 상태(부탁 전 / 부탁했어요 / 고친 소리 N개 / 골랐어요 / 원본 그대로). 줄을 누르면 그 아래에 펼쳐진다
-  - 문제, 고칠 세기, 손글씨 메모
+  - 문제, 고칠 세기, 주파수(대역, "이 대역만 듣기", "지우기". 없으면 네모로 짚는 법 안내), 손글씨 메모
+  - 주파수 그림을 켜면(⌘2) 그 줄에서 끌기는 네모 선택(시간 × 주파수)이고, 대역이 있는 표시는 그 위에 빨간 테두리 네모로 보인다
   - Claude에게: "고쳐 달라고 하기"(`requested` 기록, Claude Code에 "부탁한 곳 고쳐 줘"라고 하면 `get_requests`로 읽음), "보낼 말 복사"(위치, 문제, 세기, 메모, 프로젝트와 표시 id를 담은 문장)
   - 들어 보기: 원본과 고친 소리. 줄을 누르면 그 자리를 반복해서 들려주고(듣는 줄은 회색 바탕과 "듣는 중"), 오른쪽 "고르기"가 결정이다. "골랐어요"를 다시 누르면 취소된다. 원본의 "고르기"는 원본 그대로 두기
   - 세기 묶음은 한 줄에 `약하게 | 보통 | 세게`. 누르면 그 세기로 바로 바꿔 듣는다(뺀 소리를 듣던 중이면 뺀 소리 그대로)
@@ -164,6 +176,8 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 2026-11-12 뺀 소리 듣기, 세기 묶음, 멜로디 지킴 확인을 넣고 DeepSeek와 Codex가 리뷰했다. 고친 것: MCP `add_candidate`가 새 인자를 받지 않아 모든 호출이 실패하던 문제(Codex), 플레이어 전환이 실패해도 "뺀 소리 듣는 중"으로 남던 문제(둘 다), 듣던 뺀 소리의 후보가 지워지면 원본 전체로 튀던 문제(Codex, 이제 무음에서 페이드), 원본 쪽 크기만 보고 비교 프레임을 고르던 문제(DeepSeek, 이제 곡 기준 바닥과 새 소리 규칙), 좌우 반대 위상 소리를 못 보던 문제와 0.15초 안쪽 음 변화를 놓치던 문제(Codex). 반영하지 않은 것: 짧아진 끝을 멜로디 변화로 치기(끝 처리와 구별 불가), 옥타브 비교(Suno 재생성에서 드묾, 한계로 적음), 렌더 함수 무한 재귀 의심(DeepSeek. 오버로드가 맞게 풀린다. 이름만 `tapValue`로 바꿈), 모노 파일에서 깨짐(DeepSeek. decode는 늘 (n, ch)).
 
 2026-11-12 비슷한 곳 찾기 설계를 Codex와 Grok에게 물었다(GLM은 실행 환경 오류로 답 없음). 둘 다 같은 점: ±0.15초에서 가장 센 소리를 기준으로 고르면 스네어를 잡는다(실측으로도 그랬다 → 25ms 거리 가중, ±0.05초), 다시 찾을 때 id가 바뀌면 뺀 제안이 되살아난다(→ 자리 기준 id 유지), 긴 잡음 구간은 같은 방식으로 안 된다(→ 1초 제한, 다음에 질감 비교), 제안은 표시가 아니고 겹침은 표시 규칙. Codex: 기준 소리를 들려줄 것(→ "이 소리로 찾았어요"), 모두 짚기 되돌리기. Grok: 앱이 suggestions.json을 다시 읽어야 한다(→ 폴링에 추가), 받을 때 문제·메모·세기를 옮기고 부탁은 하지 않는다. 구현 뒤 Codex와 DeepSeek가 코드를 리뷰했다. 고친 것: 타임라인의 제안 핀을 누른 뒤 Delete를 누르면 멀리 있는 원래 표시가 지워지던 문제(Codex), 제안을 들은 뒤 원래 표시의 소리를 누르면 제안 자리를 계속 반복하던 문제(Codex), 다시 찾을 때 두 제안이 같은 id를 받던 문제(Codex, DeepSeek), 엔진이 이미 짚은 자리를 파일에서 빼서 되돌리기 뒤에 제안이 돌아오지 않던 문제(Codex), 다른 소리로 바꿔도 "듣는 중"이 남던 문제(Codex). 반영하지 않은 것: 제안을 들은 뒤 반복이 켜진 채 남는 것(DeepSeek. 고친 소리 듣기와 같은 동작), 반영하지 않은 설계: 결함 종류별 다른 특징(Codex, Grok. 하나의 "솟은 모양"으로 세 종류를 시험에서 함께 잡아서 v1은 하나로 둠), median+k·MAD 문턱(시험에서 맞는 곳과 다른 소리의 점수가 겹쳐 고정 바닥 0.55와 순위로 둠).
+
+2026-11-12 주파수 대역 짚기 설계를 Codex에게 물었다(Grok은 답 없음). 반영한 것: 고친 대역을 그대로 더하지 말고 원래와의 차이만 대역으로 걸러 더할 것(아무것도 안 고치면 그대로, 대역 밖에 생긴 소리 차단), EQ 듣기는 경계에서 6dB 줄어드니 필터를 경계 바깥에 둘 것, 둘 다 있거나 둘 다 없는 대역. 구현 뒤 Codex와 DeepSeek가 코드를 리뷰했다. 고친 것: 대역만 남긴 파일이 24비트 정수로 저장되어 ±1을 넘는 대역이 잘리던 문제(Codex. 이제 32비트 실수), 곡 끝을 넘는 꼬리가 대역을 거치지 않던 문제(Codex, DeepSeek), 대역을 듣는 중에 새 네모를 그리면 듣기가 꺼지던 문제(Codex), marks.json을 다시 읽은 뒤 대역 듣기가 옛 대역에 남던 문제(Codex). 사실이 아니었던 것: 짚은 뒤 네모가 남는다(DeepSeek. 선택을 비우면 네모도 지워지고 테스트가 확인한다). 의도한 동작: 대역을 듣는 중 다른 표시를 열면 그 표시의 대역으로 넘어간다(DeepSeek). 설계에서 반영하지 않은 것: 정확한 대역 듣기용 오프라인 렌더(EQ 듣기는 확인용으로 충분하다고 봄), 부분적으로 걸친 띠에 가중치(비슷한 곳 찾기는 띠 중심으로 안팎을 나눔).
 
 ## 다음 단계 (v0 이후, 순서대로)
 

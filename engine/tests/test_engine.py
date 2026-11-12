@@ -406,3 +406,72 @@ def test_find_similar_keeps_marked_places_in_the_file(project):
     assert not any(abs(s["start"] - 3.63) < 0.06 for s in shown["suggestions"])      # m2 is there already
     stored = json.loads((project.root / "suggestions.json").read_text())["searches"][0]["suggestions"]
     assert any(abs(s["start"] - 3.63) < 0.03 for s in stored)                        # back if m2 is deleted
+
+
+def _tones(sec, freqs, amp=0.1):
+    t = np.arange(int(sec * SR)) / SR
+    x = sum(amp * np.sin(2 * np.pi * f * t) for f in freqs)
+    return np.stack([x, x], axis=1).astype(np.float32)
+
+
+def test_split_band_is_exact_and_separates():
+    from songstudio_engine.bands import split_band
+
+    x = _tones(1.0, [440]) + _tones(1.0, [4000]) + _noise(1.0) * 0.1
+    band, rest = split_band(x, SR, 2000, 8000)
+    assert np.allclose(band + rest, x, atol=1e-6)
+    b4, _ = split_band(_tones(1.0, [4000]), SR, 2000, 8000)
+    b440, _ = split_band(_tones(1.0, [440]), SR, 2000, 8000)
+    assert np.sqrt((b4 ** 2).mean()) > 0.99 * 0.1 / np.sqrt(2)
+    assert np.sqrt((b440 ** 2).mean()) < 1e-4
+
+
+def test_band_only_candidate_changes_only_the_band(project):
+    from songstudio_engine import mcp_server
+    from songstudio_engine.bands import split_band
+
+    encode(_tones(6.0, [440]) + _noise(6.0, seed=5) * 0.5, project.audio_path, SR)   # noise: a delay is measurable
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 2.0, "end": 3.0, "kind": "noise", "note": "", "fmin": 3000, "fmax": 8000},
+        {"id": "m2", "start": 4.0, "end": 4.1, "kind": "noise", "note": ""}]})
+    cut = mcp_server.extract_region(str(project.root), mark_id="m1")
+    assert cut["band"] == [3000.0, 8000.0] and cut["band_path"].endswith(".wav")
+    band = decode(__import__("pathlib").Path(cut["band_path"]), SR, 2)
+    quieter = np.concatenate([np.zeros((1200, 2), np.float32), band * 0.25])   # a fix with a denoiser's delay
+    f = project.root / "b.wav"
+    encode(quieter, f, SR)
+    item = mcp_server.add_candidate(str(project.root), str(f), "높은 소리 줄임", mark_id="m1",
+                                    offset=cut["offset"], band_only=True)
+    assert item["aligned_by_samples"] == 1200 and item["band"] == [3000.0, 8000.0]
+    orig = decode(project.audio_path, SR, 2)
+    out = decode(project.root / item["file"], SR, 2)
+    mid = slice(int(2.2 * SR), int(2.8 * SR))
+    low_o, _ = split_band(orig, SR, 20, 2000)            # well below the band and its 1/6-octave edge
+    low_c, _ = split_band(out, SR, 20, 2000)
+    assert np.allclose(low_c[mid], low_o[mid], atol=2e-4)                    # outside the band untouched
+    ob, _ = split_band(orig, SR, 3500, 7000)
+    cb, _ = split_band(out, SR, 3500, 7000)
+    assert np.sqrt((cb[mid] ** 2).mean()) < 0.3 * np.sqrt((ob[mid] ** 2).mean())   # the band turned down
+    assert item["melody"]["kept"] is not False
+    same = mcp_server.add_candidate(str(project.root), cut["band_path"], "그대로", mark_id="m1",
+                                    offset=cut["offset"], band_only=True, align=False)
+    assert same["changed"] == []                                            # a no-op changes nothing
+    loud = np.sign(_tones(6.0, [4000])) * 0.95                               # a square wave's band peaks above 1
+    encode(loud, project.audio_path, SR)
+    cut2 = mcp_server.extract_region(str(project.root), mark_id="m1")
+    same2 = mcp_server.add_candidate(str(project.root), cut2["band_path"], "그대로", mark_id="m1",
+                                     offset=cut2["offset"], band_only=True, align=False)
+    assert same2["changed"] == []
+    with pytest.raises(ProjectError):                                       # no band on m2
+        C.add_candidate(project, f, "x", "m2", offset=4.0, band_only=True)
+
+
+def test_similar_inside_a_band_ignores_sounds_outside_it():
+    from songstudio_engine.similar import search
+
+    times = [1.13, 3.61, 6.08, 8.59, 10.6]
+    audio = _song_with_bursts(times)
+    res = search(audio, SR, 1.15, 1.15, band=(3000.0, 10000.0))
+    found = [s["start"] for s in res["suggestions"]]
+    assert sum(any(abs(f - 0.02 - k) < 0.03 for f in found) for k in times[1:]) == 4
+    assert all(any(abs(f - 0.02 - k) < 0.03 for k in times) for f in found[:4])

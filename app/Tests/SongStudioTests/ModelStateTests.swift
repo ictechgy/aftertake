@@ -185,5 +185,31 @@ final class ModelStateTests: XCTestCase {
         model.deleteMark(src.id)                                        // no source, no suggestions
         XCTAssertTrue(model.allSuggestions.isEmpty)
     }
+
+    func testBoxMarksKeepTheirBandAndSoloFollowsTheOpenMark() throws {
+        let d = try makeProject("band")
+        let model = AppModel()
+        model.open(d)
+        model.selection = 0.2...0.4
+        model.selectionBand = 2000...6000
+        model.addMark()
+        let boxed = try XCTUnwrap(model.marks.first)
+        XCTAssertEqual(boxed.band, 2000...6000)
+        XCTAssertNil(model.selectionBand)                                  // the box went into the mark
+        XCTAssertTrue(model.requestText(for: boxed).contains("2.0–6.0kHz"))
+        model.toggleBandSolo()
+        XCTAssertTrue(model.bandSolo)
+        XCTAssertTrue(model.heardLabel.hasSuffix("2.0–6.0kHz만"))
+        model.cursor = 0.8
+        model.selection = nil
+        model.addMark()                                                    // a plain mark, now open: no band
+        XCTAssertNil(model.marks.last?.band)
+        XCTAssertFalse(model.bandSolo)                                     // solo turned itself off
+        model.clearBand(boxed.id)
+        XCTAssertNil(model.marks.first { $0.id == boxed.id }?.band)
+        XCTAssertEqual(Fmt.band(300...1200), "300Hz–1.2kHz")
+        let json = #"{"id":"m","start":1,"end":1,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":"","fmin":3000,"fmax":8000}"#
+        XCTAssertEqual(try JSONDecoder().decode(Mark.self, from: Data(json.utf8)).band, 3000...8000)
+    }
 }
 

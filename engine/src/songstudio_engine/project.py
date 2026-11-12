@@ -73,8 +73,9 @@ def decode(path: Path, sr: int, channels: int = 2) -> np.ndarray:
     return np.frombuffer(raw, np.float32).reshape(-1, channels).copy()
 
 
-def encode(samples: np.ndarray, path: Path, sr: int) -> None:
-    """24-bit PCM WAV, written to a temp name first so readers never see a half file."""
+def encode(samples: np.ndarray, path: Path, sr: int, float32: bool = False) -> None:
+    """24-bit PCM WAV (32-bit float with `float32`, for intermediate files that may go past ±1), written to a
+    temp name first so readers never see a half file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".tmp.wav", dir=path.parent)
     os.close(fd)
@@ -83,7 +84,7 @@ def encode(samples: np.ndarray, path: Path, sr: int) -> None:
     try:
         subprocess.run(
             [ffmpeg(), "-v", "error", "-y", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-",
-             "-c:a", "pcm_s24le", str(tmp)],
+             "-c:a", "pcm_f32le" if float32 else "pcm_s24le", str(tmp)],
             input=np.ascontiguousarray(samples, dtype=np.float32).tobytes(), check=True,
         )
         os.chmod(tmp, 0o644)

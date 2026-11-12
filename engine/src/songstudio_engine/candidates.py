@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .bands import check_band, mark_band, split_band
 from .checks import melody_check
 from .project import Project, ProjectError, decode, encode, now_iso
 
@@ -91,13 +92,16 @@ def _next_slot(items: list[dict]) -> int | None:
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
                   note: str = "", offset: float | None = None, align: bool = True,
                   xfade_ms: float = 10.0, base_candidate_id: str | None = None,
-                  group: str | None = None, strength: str | None = None) -> dict:
+                  group: str | None = None, strength: str | None = None, band_only: bool = False) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
     removes a small constant delay (e.g. afftdn adds 1200 samples) by cross-correlation, up to 60 ms.
     `group` + `strength` (soft/normal/hard) mark one recipe made at three strengths: the app shows the group
-    as one row with a 약하게 | 보통 | 세게 switch."""
+    as one row with a 약하게 | 보통 | 세게 switch.
+    `band_only`: the file is only the mark's frequency band (fmin..fmax), processed, as cut by extract_region's
+    `band_path`. Only the change inside the band is kept (the difference from the base's band, put through the
+    band again), so nothing outside the band moves; the delay is measured against the base's own band."""
     if strength is not None and strength not in STRENGTHS:
         raise ProjectError(f"strength는 {', '.join(STRENGTHS)} 중 하나여야 합니다: {strength}")
     if strength is not None and not group:
@@ -107,8 +111,14 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
         raise ProjectError(f"파일이 없습니다: {src}")
     meta = project.meta
     sr, ch = meta["sample_rate"], meta["channels"]
-    if mark_id and not any(m.get("id") == mark_id for m in project.marks):
+    mark = next((m for m in project.marks if m.get("id") == mark_id), None) if mark_id else None
+    if mark_id and mark is None:
         raise ProjectError(f"짚은 표시가 없습니다: {mark_id}")
+    band = mark_band(mark)
+    if band_only and band is None:
+        raise ProjectError("band_only는 주파수 대역(fmin, fmax)이 있는 짚은 곳(mark_id)에만 쓸 수 있습니다.")
+    if band is not None:
+        band = check_band(*band, sr)
     items = project.candidates
     base_path = project.audio_path
     if base_candidate_id:
@@ -123,18 +133,30 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     if offset is not None and not 0 <= offset <= meta["duration"]:
         raise ProjectError(f"offset {offset}초가 곡 길이({meta['duration']}초) 밖입니다.")
 
-    lag = measure_lag(base_audio, cand, at, sr) if align else 0
-    if lag > 0:
-        cand = cand[lag:]
-        if offset is None and len(cand) < len(base_audio):
-            # the delay pushed the last `lag` samples out of the file: the base still has them
-            cand = np.concatenate([cand, base_audio[len(cand):len(cand) + lag]])
-    elif lag < 0:
+    if band_only:
+        # shift in the band domain, then add the base's audio outside the band back
+        cand, at, lag = _band_to_full(base_audio, cand, at, sr, band, align)
         if offset is not None:
-            at -= lag                      # the region starts later in the song than `offset` said
             offset = at / sr
         else:
-            cand = np.concatenate([base_audio[:-lag], cand])
+            full = base_audio.copy()
+            if at + len(cand) > len(full):
+                full = np.concatenate([full, np.zeros((at + len(cand) - len(full), full.shape[1]), np.float32)])
+            full[at:at + len(cand)] = cand
+            cand = full
+    else:
+        lag = measure_lag(base_audio, cand, at, sr) if align else 0
+        if lag > 0:
+            cand = cand[lag:]
+            if offset is None and len(cand) < len(base_audio):
+                # the delay pushed the last `lag` samples out of the file: the base still has them
+                cand = np.concatenate([cand, base_audio[len(cand):len(cand) + lag]])
+        elif lag < 0:
+            if offset is not None:
+                at -= lag                      # the region starts later in the song than `offset` said
+                offset = at / sr
+            else:
+                cand = np.concatenate([base_audio[:-lag], cand])
 
     region = None
     if offset is not None:
@@ -153,8 +175,38 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
         items = project.candidates        # re-read: another call may have added one meanwhile
         item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
                      len(cand) / sr, group, strength, melody)
+        if band_only:
+            item["band"] = [band[0], band[1]]
         project.save_candidates(items + [item])
     return item
+
+
+def _band_to_full(base: np.ndarray, cand: np.ndarray, at: int, sr: int, band: tuple[float, float],
+                  align: bool) -> tuple[np.ndarray, int, int]:
+    """A processed band file placed at `at` in `base` -> the full-band audio for that span: the processed band
+    plus the base's audio outside the band. Returns (audio, at, lag). The delay is measured on the band."""
+    max_lag = int(MAX_LAG * sr)
+    lag = 0
+    if align:
+        a = max(0, at - max_lag)
+        seg = base[a:at + len(cand) + max_lag]
+        seg_band, _ = split_band(seg, sr, *band)
+        lag = measure_lag(seg_band, cand, at - a, sr)
+    if lag > 0:
+        cand = cand[lag:]
+    elif lag < 0:
+        at -= lag
+    end = min(len(base), at + len(cand))
+    if end <= at:
+        raise ProjectError("대역 파일이 곡 밖에 있습니다.")
+    # Only the change is put through the band: y = x + band(processed - band(x)). A no-op gives back x, and
+    # anything the processing made outside the band (harmonics, a fade's splatter) is filtered out.
+    # Past the song's end the base is silence, so a tail is filtered the same way.
+    span = np.zeros((len(cand), base.shape[1]), np.float32)
+    span[:end - at] = base[at:end]
+    orig_band, _ = split_band(span, sr, *band)
+    delta, _ = split_band(cand.astype(np.float32) - orig_band, sr, *band)
+    return (span + delta).astype(np.float32), at, lag
 
 
 def _item(cid, items, label, rel, mark_id, note, base, region, changed, lag, duration, group, strength,
@@ -190,7 +242,7 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
 
 
 def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
-                   candidate_id: str | None = None) -> dict:
+                   candidate_id: str | None = None, band: tuple[float, float] | None = None) -> dict:
     """Cut [start - pad, end + pad] from the original (or a candidate) to a WAV in the project's work/ folder.
     Returns the path and the exact `offset` (seconds, on a sample boundary) to pass back to add_candidate."""
     meta = project.meta
@@ -208,8 +260,15 @@ def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
         raise ProjectError("구간이 비었습니다.")
     out = project.root / "work" / f"region-{a}-{b}{'-' + candidate_id if candidate_id else ''}.wav"
     encode(audio[a:b], out, sr)
-    return {"path": str(out), "offset": a / sr, "offset_samples": a, "frames": b - a, "sample_rate": sr,
-            "source": candidate_id or "original"}
+    res = {"path": str(out), "offset": a / sr, "offset_samples": a, "frames": b - a, "sample_rate": sr,
+           "source": candidate_id or "original"}
+    if band is not None:
+        lo, hi = check_band(*band, sr)
+        part, _ = split_band(audio[a:b], sr, lo, hi)
+        bout = out.with_name(out.stem + f"-band-{round(lo)}-{round(hi)}.wav")
+        encode(part, bout, sr, float32=True)     # a band alone can peak above the full mix: no clipping
+        res.update({"band": [lo, hi], "band_path": str(bout)})
+    return res
 
 
 def remove_candidate(project: Project, cid: str) -> bool:

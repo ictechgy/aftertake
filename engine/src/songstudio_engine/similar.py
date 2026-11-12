@@ -41,6 +41,10 @@ def _grid(sr: int) -> tuple[int, int]:
     return nfft, hop
 
 
+def band_edges(sr: int) -> np.ndarray:
+    return np.geomspace(LO_HZ, min(HI_HZ, sr / 2 * 0.98), BANDS + 1)
+
+
 def band_db(audio: np.ndarray, sr: int) -> np.ndarray:
     """(frames, BANDS) band power in dB, channel powers added (a sound only in one side still counts)."""
     nfft, hop = _grid(sr)
@@ -49,7 +53,7 @@ def band_db(audio: np.ndarray, sr: int) -> np.ndarray:
         x = np.pad(x, ((0, nfft - len(x)), (0, 0)))
     n = 1 + (len(x) - nfft) // hop
     f = np.fft.rfftfreq(nfft, 1 / sr)
-    edges = np.geomspace(LO_HZ, min(HI_HZ, sr / 2 * 0.98), BANDS + 1)
+    edges = band_edges(sr)
     bi = np.digitize(f, edges) - 1
     onehot = np.zeros((len(f), BANDS), np.float32)
     ok = (bi >= 0) & (bi < BANDS)
@@ -109,7 +113,7 @@ def _cosine(c: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[tuple[float, float]] = (),
-           limit: int = LIMIT, floor: float = FLOOR) -> dict:
+           limit: int = LIMIT, floor: float = FLOOR, band: tuple[float, float] | None = None) -> dict:
     """Find places like [start, end] (start == end: a point at a short sound).
 
     Returns {"template": [s, e], "suggestions": [{"start", "end", "score"}]} with times on the same footing
@@ -120,9 +124,18 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     if end - start > MAX_LEN:
         raise ProjectError(f"{MAX_LEN:g}초보다 긴 표시는 아직 비슷한 곳을 찾지 못해요. 짧게 다시 짚어 주세요")
     d = band_db(audio, sr)
+    keep = np.ones(BANDS, bool)
+    if band is not None:
+        # a mark with a frequency band: look only at what stands out inside it (at least the two nearest bands)
+        edges = band_edges(sr)
+        centres = np.sqrt(edges[:-1] * edges[1:])
+        keep = (centres >= band[0]) & (centres <= band[1])
+        if keep.sum() < 2:
+            keep[np.argsort(np.abs(np.log(centres / np.sqrt(band[0] * band[1]))))[:2]] = True
     frame = lambda t: int(round((t - nfft / 2 / sr) * fps))    # frame whose centre is at t
     if end - start < 1e-6:
         c0 = stand_out(d, 1, fps)
+        c0[:, ~keep] = 0
         e = np.convolve(c0.sum(axis=1), np.ones(3), "same")
         lo, hi = max(0, frame(start - NEAR)), min(len(d), frame(start + NEAR) + 1)
         if hi <= lo or e[lo:hi].max() <= 0:
@@ -144,6 +157,7 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
         a, b = max(0, frame(start)), min(len(d), frame(end) + 1)
     length = b - a
     c = stand_out(d, length, fps)
+    c[:, ~keep] = 0
     a0, b0 = max(0, a - 2), min(len(d), b + 2)
     t = c[a0:b0]
     if not t.any():
@@ -204,11 +218,15 @@ def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
     others = [(float(m["start"]), float(m["end"])) for m in project.marks if m.get("id") != mark_id]
     # Places already marked are kept in the file (the app hides them while the mark is there, and shows them
     # again if it is deleted), so search past them: the user still gets `limit` new places.
-    res = search(audio, sr, float(mark["start"]), float(mark["end"]), (), min(MAX_STORED, limit + len(others)))
+    from .bands import mark_band
+
+    res = search(audio, sr, float(mark["start"]), float(mark["end"]), (), min(MAX_STORED, limit + len(others)),
+                 band=mark_band(mark))
     entry = {
         "mark_id": mark_id,
         "mark": [mark["start"], mark["end"]],
         "algorithm": ALGORITHM,
+        "band": mark_band(mark) and list(mark_band(mark)),
         "at": now_iso(),
         "template": res["template"],
         "suggestions": [],

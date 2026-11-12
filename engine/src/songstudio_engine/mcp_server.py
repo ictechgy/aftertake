@@ -25,6 +25,9 @@ mcp = MCPServer(
         "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
         "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
         "or remove it before telling the user it is ready. "
+        "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
+        "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
+        "add_candidate with band_only=true, and everything outside the band stays as it was. "
         "Work only on the files these tools return. Do not open the songpipe song folder, <private-secrets-dir>, or "
         "the user's local media folders. Ask the user before anything that spends Suno credits."
     ),
@@ -182,7 +185,7 @@ def get_selection(project: str) -> dict:
 def add_candidate(project: str, file: str, label: str, mark_id: str | None = None, note: str = "",
                   offset: float | None = None, align: bool = True, xfade_ms: float = 10.0,
                   base_candidate_id: str | None = None, group: str | None = None,
-                  strength: str | None = None) -> dict:
+                  strength: str | None = None, band_only: bool = False) -> dict:
     """Add a processed version for the user to A/B in the app. It gets a fixed slot number 1-9 (the key the
     user presses), and `changed` lists where it differs from the original.
 
@@ -206,11 +209,14 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     (e.g. "칙 소리 줄임"). The app shows them as one row with a 약하게 | 보통 | 세게 switch. Center the three on
     the mark's `amount`. The user can also hear what each one removed (original minus candidate), so a fix
     that takes out voice or drums shows itself.
+    band_only: the file is only the mark's frequency band (its fmin..fmax), processed: cut it with
+    extract_region's `band_path`, keep `offset`. The engine adds back the base's audio outside the band, so only
+    the band changes. Needs mark_id of a mark with fmin/fmax.
     Returns the candidate with `changed` and `melody`: {kept, similarity, differs}. kept false means the
     pitch content changed in `differs` (seconds): the melody was not kept.
     """
     return C.add_candidate(Project.open(project), file, label, mark_id, note, offset, align, xfade_ms,
-                           base_candidate_id, group, strength)
+                           base_candidate_id, group, strength, band_only)
 
 
 @mcp.tool()
@@ -238,16 +244,22 @@ def extract_region(project: str, start: float | None = None, end: float | None =
                    mark_id: str | None = None, pad: float = 0.5, candidate_id: str | None = None) -> dict:
     """Cut a region (a mark's range, or start/end seconds) plus `pad` seconds each side to a WAV you can
     process. Returns {path, offset, ...}: pass `offset` unchanged to add_candidate with the processed file.
-    candidate_id: cut from that candidate instead of the original."""
+    candidate_id: cut from that candidate instead of the original.
+    For a mark with a frequency band (fmin/fmax), it also returns `band` and `band_path`: the same region with
+    only that band. Process band_path and add it with add_candidate(..., band_only=True, mark_id=...)."""
+    from .bands import mark_band
+
     p = Project.open(project)
+    band = None
     if mark_id:
         mk = next((m for m in p.marks if m.get("id") == mark_id), None)
         if mk is None:
             raise ValueError(f"짚은 표시가 없습니다: {mark_id}")
         start, end = mk["start"], mk["end"]
+        band = mark_band(mk)
     if start is None or end is None:
         raise ValueError("mark_id 또는 start와 end가 필요합니다.")
-    return C.extract_region(p, start, end, pad, candidate_id)
+    return C.extract_region(p, start, end, pad, candidate_id, band)
 
 
 @mcp.tool()

@@ -290,6 +290,25 @@ private struct MarkDetail: View {
                               compact: true)
                 }
                 .help("AI가 얼마나 세게 고칠지")
+                LabeledRow("주파수") {
+                    if let band = mark.band {
+                        HStack(spacing: 10) {
+                            Text(Fmt.band(band)).font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink))
+                            let solo = model.bandSolo && model.soloBand == band
+                            Button(solo ? "모두 듣기" : "이 대역만 듣기") { model.toggleBandSolo() }
+                                .buttonStyle(TextButtonStyle(size: 11.5, ink: true))
+                                .help(solo ? "모든 소리를 다시 들어요 (B)" : "이 주파수 대역만 남기고 들어요. 고친 소리를 들을 때도 그대로예요 (B)")
+                            Button("지우기") { model.clearBand(mark.id) }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                                .help("대역 없이 이 시간 전체를 짚은 것으로 돼요")
+                        }
+                    } else {
+                        Text(model.showSpectrum ? "주파수 그림에서 네모로 끌어 짚으면 대역도 함께 짚어요"
+                                                : "주파수 그림(⌘2)에서 네모로 끌어 짚으면 대역도 함께 짚어요")
+                            .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             // the one hand-drawn touch: the user's own note, on a slip of paper

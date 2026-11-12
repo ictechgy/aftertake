@@ -81,8 +81,15 @@ struct Mark: Codable, Equatable, Identifiable {
     var created: String
     var updated: String
     var requested: String? = nil       // when the user pressed 고쳐 달라고 하기 (Claude reads these via get_requests)
+    /// Optional frequency band (Hz) the problem lives in, drawn as a box on the frequency view.
+    var fmin: Double? = nil
+    var fmax: Double? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
+    var band: ClosedRange<Double>? {
+        guard let a = fmin, let b = fmax, b > a else { return nil }
+        return a...b
+    }
 }
 
 struct MarksFile: Codable {
@@ -107,6 +114,8 @@ struct Candidate: Codable, Equatable, Identifiable {
     var strength: String? = nil
     /// The engine's check that the notes stayed the same where the sound changed.
     var melody: MelodyCheck? = nil
+    /// Set when only this frequency band (Hz) was changed (made with band_only).
+    var band: [Double]? = nil
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
     /// Notes changed somewhere (false when kept or not checked).
@@ -153,7 +162,7 @@ struct SuggestionsFile: Codable {
 }
 
 struct SessionFile: Codable {
-    struct Range: Codable { var start: Double; var end: Double }
+    struct Range: Codable { var start: Double; var end: Double; var fmin: Double? = nil; var fmax: Double? = nil }
     var schema_version: Int = schemaVersion
     var pid: Int32
     var playhead: Double
