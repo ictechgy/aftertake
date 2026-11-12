@@ -475,3 +475,87 @@ def test_similar_inside_a_band_ignores_sounds_outside_it():
     found = [s["start"] for s in res["suggestions"]]
     assert sum(any(abs(f - 0.02 - k) < 0.03 for f in found) for k in times[1:]) == 4
     assert all(any(abs(f - 0.02 - k) < 0.03 for k in times) for f in found[:4])
+
+
+def test_default_cards_follow_the_mark_and_chains_are_checked():
+    from songstudio_engine.chain import check_chain, default_chain, describe
+
+    on = lambda ch: [c["kind"] for c in ch if c["on"]]
+    assert on(default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})) == ["declick"]
+    hard = default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})
+    assert hard[0]["amount"] == 0.8 and hard[2]["amount"] == 0.48              # declick full, denoise gentler
+    assert on(default_chain({"start": 1, "end": 3, "kind": "noise"})) == ["denoise"]
+    assert on(default_chain({"start": 1, "end": 3, "kind": "noise", "fmin": 3000, "fmax": 8000})) == ["deshimmer", "eq"]
+    assert on(default_chain({"start": 1, "end": 1, "kind": "noise", "fmin": 3000, "fmax": 8000})) == ["declick"]
+    assert on(default_chain({"start": 1, "end": 3, "kind": "melody"})) == []
+    assert [c["kind"] for c in check_chain([{"kind": "eq"}, {"kind": "declick", "amount": 0.2}])] == ["declick", "eq"]
+    for bad in ([{"kind": "reverb"}], [{"kind": "eq", "amount": 2}], [{"kind": "eq"}, {"kind": "eq"}]):
+        with pytest.raises(ProjectError):
+            check_chain(bad)
+    assert describe([{"kind": "declick", "on": True, "amount": 0.5}, {"kind": "eq", "on": False, "amount": 1}]) == "클릭 50"
+
+
+def test_declick_card_takes_out_the_burst_and_leaves_the_beat():
+    from songstudio_engine.chain import process
+
+    times = [1.13, 3.61]
+    dirty = _song_with_bursts(times, sec=5.0)
+    clean = _song_with_bursts([], sec=5.0)
+    a, b = int(0.13 * SR), int(2.13 * SR)                       # 1 s each side of the burst at 1.13
+    x, c = dirty[a:b], clean[a:b]
+    y = process(x, SR, [{"kind": "declick", "on": True, "amount": 0.5}], focus=(1.0, 1.0))
+    burst = slice(int(1.0 * SR), int(1.05 * SR))
+    rms = lambda v: float(np.sqrt((v ** 2).mean()))
+    assert rms(y[burst] - c[burst]) < 0.35 * rms(x[burst] - c[burst])
+    away = np.r_[0:int(0.8 * SR), int(1.25 * SR):len(x)]       # the beat elsewhere is untouched
+    assert rms(y[away] - x[away]) < 1e-4
+
+
+def test_tonal_card_notches_a_whine_but_not_a_held_note():
+    from songstudio_engine.chain import process
+
+    whine = _tones(4.0, [3150], amp=0.05) + _noise(4.0) * 0.05
+    y = process(whine, SR, [{"kind": "tonal", "on": True, "amount": 1.0}])   # 12 dB
+    spec = lambda v: np.abs(np.fft.rfft(v[SR:3 * SR, 0]))
+    k = int(3150 * 2)                                           # 2 s of audio: 0.5 Hz per bin
+    assert spec(y)[k - 4:k + 5].max() < 0.3 * spec(whine)[k - 4:k + 5].max()
+    note = _tones(4.0, [440], amp=0.2) + _noise(4.0) * 0.02     # a held sung note is left alone
+    y2 = process(note, SR, [{"kind": "tonal", "on": True, "amount": 0.8}])
+    assert np.allclose(y2, note, atol=1e-4)
+
+
+def test_render_replaces_the_users_card_candidate_and_keeps_drafts(project):
+    from songstudio_engine import mcp_server
+    from songstudio_engine.chain import render
+
+    encode(_song_with_bursts([1.13, 3.61], sec=6.0), project.audio_path, SR)
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.15, "end": 1.15, "kind": "noise", "amount": "normal", "note": "",
+         "chain": [{"kind": "declick", "on": True, "amount": 0.4}]}]})
+    first = render(project, "m1")
+    assert first["id"] == "cards-m1" and first["cards"] and first["chain"][0]["amount"] == 0.4
+    assert first["note"] == "클릭 40" and first["melody"]["kept"] is not False
+    second = render(project, "m1", [{"kind": "declick", "on": True, "amount": 0.9}])
+    assert second["id"] == "cards-m1" and second["slot"] == first["slot"] and second["file"] != first["file"]
+    assert not (project.root / first["file"]).exists()
+    draft = mcp_server.render_chain(str(project.root), "m1", [{"kind": "declick", "on": True, "amount": 0.5}],
+                                    "AI 초안: 칙 줄임")
+    assert draft["id"] != "cards-m1" and draft["cards"] is False and draft["label"] == "AI 초안: 칙 줄임"
+    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text())["candidates"]]
+    assert ids.count("cards-m1") == 1 and len(ids) == 2
+    gone = render(project, "m1", [{"kind": "eq", "on": False, "amount": 0.5}])   # all off: the card sound goes
+    assert gone["removed"]
+    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text())["candidates"]]
+    assert ids == [draft["id"]] and not (project.root / second["file"]).exists()
+    with pytest.raises(Exception):                              # an AI draft with nothing on is an error
+        mcp_server.render_chain(str(project.root), "m1", [{"kind": "eq", "on": False, "amount": 0.5}])
+
+
+def test_denoise_card_stays_aligned_on_opposite_phase_stereo():
+    from songstudio_engine.chain import process
+
+    n = _noise(3.0, ch=1)[:, 0]
+    x = np.stack([n, -n], axis=1)                                   # a part only in the sides
+    y = process(x, SR, [{"kind": "denoise", "on": True, "amount": 0.3}])
+    lag = int(np.argmax(np.correlate(y[SR:SR + 4800, 0], x[SR - 2400:SR + 7200, 0], "valid")))
+    assert abs(lag - 2400) <= 2                                     # no leftover delay

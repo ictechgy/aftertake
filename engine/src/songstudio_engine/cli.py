@@ -33,6 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("mark_id")
     f.add_argument("--limit", type=int, default=12)
 
+    r = sub.add_parser("render", help="짚은 곳의 처리 카드로 고친 소리 만들기")
+    r.add_argument("project")
+    r.add_argument("mark_id")
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -56,6 +60,11 @@ def main(argv: list[str] | None = None) -> int:
 
             entry = find_similar(Project.open(args.project), args.mark_id, args.limit)
             print(f"비슷한 곳 {len(entry['suggestions'])}개")
+        elif args.cmd == "render":
+            from .chain import render
+
+            item = render(Project.open(args.project), args.mark_id)
+            print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리 {item['slot']}번: {item['note']}")
         elif args.cmd == "mcp":
             from .mcp_server import run
 

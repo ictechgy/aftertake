@@ -84,6 +84,8 @@ struct Mark: Codable, Equatable, Identifiable {
     /// Optional frequency band (Hz) the problem lives in, drawn as a box on the frequency view.
     var fmin: Double? = nil
     var fmax: Double? = nil
+    /// The user's processing cards for this spot (nil: not touched yet, the defaults apply).
+    var chain: [ChainCard]? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
     var band: ClosedRange<Double>? {
@@ -116,10 +118,45 @@ struct Candidate: Codable, Equatable, Identifiable {
     var melody: MelodyCheck? = nil
     /// Set when only this frequency band (Hz) was changed (made with band_only).
     var band: [Double]? = nil
+    /// Made from processing cards: `cards` true for the user's own (one per mark, replaced on each change),
+    /// false for an AI's draft that can be opened as cards.
+    var chain: [ChainCard]? = nil
+    var cards: Bool? = nil
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
     /// Notes changed somewhere (false when kept or not checked).
     var melodyChanged: Bool { melody?.kept == false }
+}
+
+/// One processing card: which fix, whether it is on, and its 세기 (0...1).
+struct ChainCard: Codable, Equatable, Identifiable {
+    var kind: String
+    var on: Bool
+    var amount: Double
+    var id: String { kind }
+}
+
+/// The cards, always in this order (the engine runs them so).
+enum CardKind: String, CaseIterable {
+    case declick, tonal, denoise, deshimmer, eq
+    var label: String {
+        switch self {
+        case .declick: return "클릭·칙"
+        case .tonal: return "고정음"
+        case .denoise: return "바탕 잡음"
+        case .deshimmer: return "쇳소리"
+        case .eq: return "EQ"
+        }
+    }
+    func hint(band: Bool) -> String {
+        switch self {
+        case .declick: return "짚은 자리에서 툭 튀는 소리"
+        case .tonal: return "계속 울리는 삐, 웅 소리"
+        case .denoise: return "쉬 하고 깔린 잡음"
+        case .deshimmer: return band ? "짚은 대역에서 날카롭게 울리는 소리" : "4kHz 위에서 날카롭게 울리는 소리"
+        case .eq: return band ? "짚은 대역을 낮춤" : "6kHz 위를 낮춤"
+        }
+    }
 }
 
 struct MelodyCheck: Codable, Equatable {

@@ -46,17 +46,18 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `suggestions.json` | 엔진(similar) | `{schema_version, searches: [{mark_id, mark, algorithm, at, template, suggestions: [{id, start, end, score}]}]}`: 비슷한 곳 찾기 결과 |
 | `.cache/` | 앱 | 소스별 float32 원시 PCM(mmap용), 스펙트로그램 |
 
-**Mark**: `{id, start, end, kind, note, amount, keep, anchor, status, chosen_candidate_id, created, updated, requested?, fmin?, fmax?}`
+**Mark**: `{id, start, end, kind, note, amount, keep, anchor, status, chosen_candidate_id, created, updated, requested?, fmin?, fmax?, chain?}`
 - `start == end`이면 점 표시다(「칙」 같은 짧은 소리).
 - `kind`: `noise`(잡음), `beat`(박자), `melody`(멜로디), `ending`(끝), `other`.
 - `amount`: `soft` | `normal` | `hard`. 얼마나 세게 고치길 원하는지.
 - `keep`: 바꾸면 안 되는 것. 기본 `["melody", "timing"]`.
+- `chain`: 사용자의 처리 카드 `[{kind, on, amount}]`. 한 번도 안 건드렸으면 없고, 그때는 기본 카드(아래)를 쓴다.
 - `fmin`, `fmax`: 문제가 있는 주파수 대역(Hz, 둘 다 있거나 둘 다 없음). 주파수 그림에서 네모로 끌어 짚으면 생긴다. 대역의 경계는 통과 대역의 끝이고, 엔진은 그 바깥 1/6옥타브에 걸쳐 부드럽게 줄인다.
 - `anchor`: 가장 가까운 단어. `{line, word, text, word_start, offset, est}`(line은 1부터, word는 줄 안 0부터). 예: 「어느새」 시작 0.08초 앞이면 `offset: -0.08`.
 - `status`: `open` | `resolved`. `chosen_candidate_id`: 사용자가 고른 후보 id, 원본을 그대로 두기로 했으면 `"original"`.
 - `requested`: 사용자가 앱에서 "고쳐 달라고 하기"를 누른 시각(없으면 `null`). Claude Code는 `get_requests`로 읽는다.
 
-**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, group, strength, melody, band?, aligned_by_samples, duration, created}`
+**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, group, strength, melody, band?, chain?, cards?, aligned_by_samples, duration, created}`
 - `slot`: 1~9. 한 번 정하면 바뀌지 않는다(키 번호이자 사용자가 말하는 번호). 빈 번호를 재사용한다.
 - `base`: 이 후보가 얹힌 기준 후보(없으면 원본). 고친 것을 쌓아 갈 때 쓴다.
 - `region`: 구간 파일로 받았으면 끼운 범위. `changed`: 원본과 들리게 다른 범위 목록(타임라인 표시용).
@@ -73,6 +74,21 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 기준은 「네가 불행했음 좋겠어」 사본에 일부러 넣은 결함 12개로 쟀다(주변 음악보다 10dB 작게, 점은 최대 30ms 어긋나게). 상위 12개 안에 나머지 11개 중: 칙 같은 40ms 잡음(3~10kHz)과 120ms 금속성 울림은 약 2/3, 3ms 딸깍은 짚은 딸깍이 또렷할 때만. 놓치는 것은 큰 드럼 밑이나 큰 타격 뒤 약 0.1초 안(꼬리가 더 큼)이다. 나머지는 ㅅ·ㅊ 발음, 심벌처럼 같은 식으로 솟는 소리라 사용자가 듣고 뺀다. 점수는 순위일 뿐 확률이 아니다(맞는 곳 대략 0.65~0.95, 다른 소리 0.45~0.8).
 - 못 하는 것: 1초보다 긴 표시(긴 잡음 구간. 주변 중앙값이 그 잡음 자체가 되어 솟지 않는다. 다음에 질감 비교로 따로 한다).
 - `band`: 대역만 고친 후보(`band_only`)의 대역 `[fmin, fmax]`.
+- `chain`, `cards`: 처리 카드로 만든 후보. `cards: true`는 사용자의 카드 소리로, 표시마다 하나이고 id는 `cards-<mark_id>`로 고정된다(다시 만들 때마다 같은 id·같은 슬롯, 새 파일. 고른 것이 그대로 따라간다). `cards: false`는 AI 초안이고, 앱에서 "카드로 열기"를 누르면 그 `chain`이 표시의 카드로 복사된다.
+
+**처리 카드** (`engine/src/songstudio_engine/chain.py`)
+- 순서는 고정: 클릭·칙(`declick`) → 고정음(`tonal`) → 바탕 잡음(`denoise`) → 쇳소리(`deshimmer`) → EQ(`eq`). 카드마다 켜기/끄기와 세기 0~1. 세기 0은 처리하지 않는다.
+  - 클릭·칙: STFT(512/128)에서 각 칸이 60~100ms 앞과 뒤의 평균보다 모두 솟은 만큼(문턱 10−6·세기 dB)을 눌러 준다. 짚은 자리 ±60ms 안에서만 한다(주변 드럼은 그대로). ffmpeg adeclick은 40ms짜리 칙을 전혀 줄이지 못해서 쓰지 않는다. 시험 곡 사본에 넣은 칙은 오차가 원래의 10~15%로(중앙값 43%), 깨끗한 자리에 쓰면 변화는 중앙값 −33dB.
+  - 고정음: 프레임의 90% 이상에서 주변보다 6dB 넘게 솟고 평균 10dB 넘게 솟은 주파수를 최대 3개, 깊이 12·세기 dB로 좁게 판다. 80~1000Hz(노래 음역)는 대역이 그곳을 가리킬 때만. 기본은 늘 꺼짐.
+  - 바탕 잡음: ffmpeg afftdn `nr = 2 + 14·세기^1.5` dB(짧은 노래 구간에서 세게 걸면 목소리를 잡음으로 본다). 지연은 상호상관으로 맞춘다.
+  - 쇳소리: STFT(2048/512)에서 300Hz 폭 평균보다 6dB 넘게 솟은 칸을 그 평균 아래로는 깎지 않고, 최대 8·세기 dB, 시간으로 5프레임 평활. 4kHz 위(대역이 있으면 그 대역 아래 절반부터).
+  - EQ: 대역이 있으면 그 대역을, 없으면 6kHz 위를 최대 12·세기 dB 낮춘다.
+- 대역이 있으면 모든 카드의 변화 중 대역 안의 것만 남긴다(`x + 대역(y − x)`).
+- 렌더: 표시 ±2초를 처리해(잡음 정리가 자리 잡게) ±0.75초만 남기고, 변화는 양끝 50ms에 걸쳐 들어오고 나간다. 그다음 구간 후보로 넣는다(멜로디 확인 포함). 0.2~0.5초.
+- 기본 카드(`default_chain`, 앱의 `defaultChain`과 같다): 잡음 문제에서 점이나 0.3초 미만이면 클릭·칙(대역이 있으면 그 안에서), 대역이 있는 긴 구간이면 쇳소리와 EQ, 아니면 바탕 잡음. 다른 문제는 모두 꺼짐. 세기는 고칠 세기(약하게 0.3, 보통 0.5, 세게 0.8)에 카드별 비율(클릭 1, 고정음 0.5, 나머지 0.6)을 곱한다.
+- 앱: 스위치를 바꾸거나 슬라이더를 놓으면 0.3초 뒤 CLI `songstudio-engine render <project> <mark_id>`를 부른다(marks.json을 먼저 쓴다). 한 번에 하나만 돌고, 도는 동안 바뀐 표시는 끝나고 한 번 더 만든다. 새 소리가 다 읽힐 때까지 이전 소리를 계속 들려준다. 그 표시에서 원본을 듣고 있었으면 새 소리로 넘어가고, 다른 고친 소리를 듣고 있었으면 그대로 둔다. 실패하면 이전 소리와 카드 설정이 남고 이유를 보여 준다. 카드를 모두 끄면 엔진이 카드 소리를 지운다.
+
+- `session.json`의 `residual`:
 
 **주파수 대역** (`engine/src/songstudio_engine/bands.py`)
 - `split_band`: 0위상 FFT 마스크(대역 안 1, 경계 밖 1/6옥타브 올림 코사인)로 대역과 나머지로 나눈다. 대역 + 나머지 = 원래 소리.
@@ -102,6 +118,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `extract_region(project, mark_id \| start,end, pad, candidate_id?)` | 구간을 잘라 WAV로. 돌려준 `offset`을 그대로 `add_candidate`에 넘긴다. 대역이 있는 표시면 `band`, `band_path`(대역만)도 준다 |
 | `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?, group?, strength?, band_only?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정, 멜로디 지킴 확인 결과(`melody`)를 돌려준다. `band_only`면 표시의 대역 안 변화만 넣는다 |
 | `check_candidates(project, force?)` | 멜로디 확인이 없는 옛 후보(또는 전부)를 다시 잰다 |
+| `render_chain(project, mark_id, chain, label?)` | 처리 카드로 AI 초안을 만든다(따로 된 후보, `cards: false`). 사용자는 "카드로 열기"로 가져와 세기를 바꾼다. 앱의 카드 소리는 CLI `render`로 만든다 |
 | `find_similar(project, mark_id, limit?)` | 비슷한 곳 찾기. `suggestions.json`에 저장하고 `{template, suggestions}`를 돌려준다. 앱의 "곡 전체에서 찾기"는 같은 일을 CLI `songstudio-engine similar <project> <mark_id>`로 한다 |
 | `remove_candidate(project, id)` | 후보 삭제 |
 | `import_song(song_dir, suno_words?)` | songpipe 곡 폴더를 사본으로 프로젝트화 |
@@ -150,6 +167,7 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
   - 고친 소리를 듣는 중이면 "뺀 소리 듣기"(`R`): 원본에서 이 고친 소리가 뺀 것만 들려준다. 목소리나 악기가 들리면 너무 세게 고친 것이다. 원본으로 돌아가면 뺀 소리 모드도 끝난다
   - 멜로디 지킴 확인에서 걸린 후보는 줄 아래 빨간 글씨 "멜로디가 달라졌을 수 있어요 (시각)", 그 후보를 들을 때 가사 줄 아래에 빨간 점선
   - 짚은 곳에 묶이지 않은 후보는 "따로 만든 고친 소리"
+  - 직접 고치기: 처리 카드 다섯 장(스위치, 이름, 쉬운 설명, 켜면 세기 슬라이더와 숫자). "이대로 만들기"(처음), "처음대로"(바꾼 뒤). 잡음이 아닌 문제에는 "카드로 고치기 어려워요. AI에게 부탁해 보세요". 만든 소리는 들어 보기의 "카드로 고친 소리". AI 초안 줄에는 "카드로 열기"
   - 비슷한 곳: "곡 전체에서 찾기"(엔진 CLI 실행, 짚은 곳을 먼저 저장). 결과는 시간 순 목록. 줄을 누르면 원본을 그 자리 앞뒤 0.2초로 반복해 들려주고(짚은 곳은 열린 채), "짚기" / "아니에요", "모두 짚기"(한 번 되돌릴 수 있음). "이 소리로 찾았어요: 시각 듣기"로 엔진이 고른 기준 소리를 들어 본다. 1초보다 긴 짚은 곳에는 버튼 대신 안내
   - 타임라인 눈금 줄의 빈 빨간 원이 남은 제안이다(듣는 중이면 채워짐). 누르면 그 제안을 낸 짚은 곳이 열리고 그 자리를 들려준다
 - 처음 한 번 말풍선(짚기 안내). 짚은 곳이 생기거나 누르면 다시 나오지 않는다
@@ -179,10 +197,11 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 
 2026-11-12 주파수 대역 짚기 설계를 Codex에게 물었다(Grok은 답 없음). 반영한 것: 고친 대역을 그대로 더하지 말고 원래와의 차이만 대역으로 걸러 더할 것(아무것도 안 고치면 그대로, 대역 밖에 생긴 소리 차단), EQ 듣기는 경계에서 6dB 줄어드니 필터를 경계 바깥에 둘 것, 둘 다 있거나 둘 다 없는 대역. 구현 뒤 Codex와 DeepSeek가 코드를 리뷰했다. 고친 것: 대역만 남긴 파일이 24비트 정수로 저장되어 ±1을 넘는 대역이 잘리던 문제(Codex. 이제 32비트 실수), 곡 끝을 넘는 꼬리가 대역을 거치지 않던 문제(Codex, DeepSeek), 대역을 듣는 중에 새 네모를 그리면 듣기가 꺼지던 문제(Codex), marks.json을 다시 읽은 뒤 대역 듣기가 옛 대역에 남던 문제(Codex). 사실이 아니었던 것: 짚은 뒤 네모가 남는다(DeepSeek. 선택을 비우면 네모도 지워지고 테스트가 확인한다). 의도한 동작: 대역을 듣는 중 다른 표시를 열면 그 표시의 대역으로 넘어간다(DeepSeek). 설계에서 반영하지 않은 것: 정확한 대역 듣기용 오프라인 렌더(EQ 듣기는 확인용으로 충분하다고 봄), 부분적으로 걸친 띠에 가중치(비슷한 곳 찾기는 띠 중심으로 안팎을 나눔).
 
+2026-11-12 처리 카드 설계를 Codex, Grok, GLM에게 물었다. 셋이 같은 점: 고정음 카드는 길게 끄는 노래 음을 잡으니 기본 끔·얕게·개수 제한, 쇳소리는 주변 평균 아래로 깎지 말고 얕게·시간 평활, 짧은 구간의 afftdn은 목소리를 잡음으로 보니 약하게, 렌더 중엔 이전 소리를 유지하고 실패해도 남길 것, 같은 표시의 카드 소리는 슬롯 고정, 자동 전환은 그 자리를 듣고 있을 때만. 반영: 위 수치, 카드 소리 id 고정(고른 것도 따라감), ±2초 문맥 처리 후 자르기(GLM), 양끝 50ms 페이드(Codex, Grok), 카드를 다 끄면 지우기(Codex, Grok), 카드별 시작 세기. 갈린 것: 대역이 있을 때 클릭 수리도 대역 안으로 제한할지(Grok은 대역 밖 클릭이 남는다고 반대) → 사용자가 그린 네모를 따른다. 반영하지 않은 것: 렌더마다 판(rev) 번호(GLM, Grok. 앱이 한 번에 하나만 돌리고 끝난 뒤 최신 카드로 다시 만들어서 늦은 결과가 이길 수 없음), afftdn 잡음 견본 고정(Codex. 다음에), 쇳소리를 넓은 대역 다이내믹 EQ로(Codex, Grok. 지금 방식으로 시험에서 멜로디 변화가 없었다). 구현 뒤 코드 리뷰(DeepSeek, Codex. Codex는 도중에 사용량 한도로 멈췄지만 재현한 것까지 받음). 고친 것: 좌우 반대 위상 소리에서 바탕 잡음 카드의 지연을 못 맞추던 문제(Codex. 이제 큰 채널로 잰다), 카드 소리를 만드는 중 프로젝트를 바꾸면 만들기가 영영 멈추던 문제(Codex), AI 초안 두 개를 동시에 만들면 임시 파일이 겹치던 문제(Codex), 자동 전환이 다른 표시로 옮긴 뒤 늦게 걸리던 문제(DeepSeek). 사실이 아니었던 것: 지연 부호가 반대(DeepSeek. 실제 정렬 시험 통과), 대기 중인 표시가 하나만 다시 만들어진다(DeepSeek. 끝날 때마다 하나씩 꺼내 모두 돈다). 시험 결과 ffmpeg adeclick은 40ms 칙을 줄이지 못해, 비슷한 곳 찾기와 같은 "양옆보다 솟은 것" 방식으로 바꿨다.
+
 ## 다음 단계 (v0 이후, 순서대로)
 
-1. 처리 체인: `chain.json`(처리 목록과 매개변수). 엔진이 구간을 렌더해 후보처럼 들려준다. 처리별로 켜고 끄기, 슬라이더는 놓을 때 다시 계산
-   - 주파수별 상한 수리(깨끗한 이웃 구간 기준), afftdn 잡음 정리(1200샘플 지연 보정), 스템 기반 끝 처리, 템포 흔들림 줄이기
+1. 처리 체인: 카드로 들어갔다(위). 남은 것: 주파수별 상한 수리(깨끗한 이웃 구간 기준), 스템 기반 끝 처리, 템포 흔들림 줄이기
 2. 테이크 비교: 같은 가사 줄을 테이크끼리 나란히, 구간을 골라 잇기
 3. 내보내기: 최종 WAV → `songpipe attach` / `lyrics` / `render`
 4. Suno 연동(a): 생성, 스템, 다운로드. 크레딧이 드는 호출은 매번 확인

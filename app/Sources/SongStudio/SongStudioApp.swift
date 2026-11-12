@@ -75,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
                 if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
                 if let id = env["SONGSTUDIO_SELECT_MARK"] { model.selectMark(id, reveal: false) }
+                if env["SONGSTUDIO_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.snapshot(to: path) }
         }

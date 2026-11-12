@@ -211,5 +211,39 @@ final class ModelStateTests: XCTestCase {
         let json = #"{"id":"m","start":1,"end":1,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":"","fmin":3000,"fmax":8000}"#
         XCTAssertEqual(try JSONDecoder().decode(Mark.self, from: Data(json.utf8)).band, 3000...8000)
     }
+
+    func testCardsStartFromTheMarkAndKeepTheUsersChanges() throws {
+        let d = try makeProject("cards")
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.3
+        model.addMark()
+        let m = try XCTUnwrap(model.marks.first)
+        let on = { (cs: [ChainCard]) in cs.filter(\.on).map(\.kind) }
+        XCTAssertEqual(on(model.cards(for: m)), ["declick"])                       // a point of noise
+        XCTAssertEqual(model.cards(for: m).map(\.kind), CardKind.allCases.map(\.rawValue))
+        model.updateMark(m.id) { $0.amount = .hard }
+        XCTAssertEqual(model.cards(for: model.marks[0]).first?.amount, 0.8)
+        model.setCard(m.id, .denoise, on: true, render: false)
+        model.setCard(m.id, .declick, amount: 0.237, render: false)
+        let mine = try XCTUnwrap(model.marks[0].chain)
+        XCTAssertEqual(on(mine), ["declick", "denoise"])
+        XCTAssertEqual(mine[0].amount, 0.24)
+        model.updateMark(m.id) { $0.amount = .soft }                                // the user's cards stay
+        XCTAssertEqual(model.cards(for: model.marks[0])[0].amount, 0.24)
+        var draft = Candidate(id: "d", slot: 2, label: "AI 초안", file: "x.wav", mark_id: m.id)
+        draft.chain = [ChainCard(kind: "eq", on: true, amount: 0.6)]
+        draft.cards = false
+        model.openCards(from: draft)
+        XCTAssertEqual(on(model.cards(for: model.marks[0])), ["eq"])
+        var ranged = m
+        ranged.end = 2; ranged.fmin = 3000; ranged.fmax = 8000
+        XCTAssertEqual(on(AppModel.defaultChain(for: ranged)), ["deshimmer", "eq"])
+        ranged.kind = .melody
+        XCTAssertEqual(on(AppModel.defaultChain(for: ranged)), [])
+        let json = #"{"id":"cards-m","slot":3,"label":"카드로 고친 소리","file":"c.wav","cards":true,"chain":[{"kind":"declick","on":true,"amount":0.4}]}"#
+        let c = try JSONDecoder().decode(Candidate.self, from: Data(json.utf8))
+        XCTAssertEqual(c.chain?.first?.amount, 0.4); XCTAssertEqual(c.cards, true)
+    }
 }
 

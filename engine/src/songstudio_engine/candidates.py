@@ -92,7 +92,9 @@ def _next_slot(items: list[dict]) -> int | None:
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
                   note: str = "", offset: float | None = None, align: bool = True,
                   xfade_ms: float = 10.0, base_candidate_id: str | None = None,
-                  group: str | None = None, strength: str | None = None, band_only: bool = False) -> dict:
+                  group: str | None = None, strength: str | None = None, band_only: bool = False,
+                  extra: dict | None = None, replace: str | None = None,
+                  candidate_id: str | None = None) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
@@ -166,18 +168,31 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
         raise ProjectError(
             f"후보가 원본보다 {meta['duration'] - len(cand) / sr:.2f}초 짧습니다. 구간 파일이면 offset(시작 초)을 주세요.")
 
-    cid = _safe_id(label)
-    rel = f"candidates/{cid}.wav"
+    cid = candidate_id or _safe_id(label)
+    # a fixed id (the user's card render) still gets a new file each time, so the app reloads the audio
+    rel = f"candidates/{cid}.wav" if candidate_id is None else f"candidates/{cid}-{uuid.uuid4().hex[:6]}.wav"
     changed = changed_ranges(orig, cand, sr)
     melody = melody_check(orig, cand, sr, changed)
     encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
+    gone = None
+    replace = replace or candidate_id     # a fixed id always replaces its previous version
     with project.lock():
         items = project.candidates        # re-read: another call may have added one meanwhile
+        if replace:
+            # a new version of a candidate (the user's card render): it takes over the old one's slot
+            gone = next((c for c in items if c["id"] == replace), None)
+            items = [c for c in items if c["id"] != replace]
         item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
                      len(cand) / sr, group, strength, melody)
+        if gone is not None and gone.get("slot") is not None:
+            item["slot"] = gone["slot"]
         if band_only:
             item["band"] = [band[0], band[1]]
+        if extra:
+            item.update(extra)
         project.save_candidates(items + [item])
+    if gone is not None:
+        (project.root / gone["file"]).unlink(missing_ok=True)
     return item
 
 

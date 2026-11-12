@@ -342,6 +342,8 @@ private struct MarkDetail: View {
                 AskClaude(model: model, mark: mark)
             }
 
+            CardsSection(model: model, mark: mark)
+
             Text("들어 보기").font(.system(size: 13, weight: .semibold)).padding(.top, 2)
             VStack(spacing: 0) {
                 ListenRow(model: model, members: [], markID: mark.id, chosenID: mark.chosen_candidate_id,
@@ -375,6 +377,91 @@ private struct MarkDetail: View {
         guard editingID == mark.id, note != mark.note else { return }
         let n = note
         model.updateMark(mark.id) { $0.note = n }
+    }
+}
+
+/// 직접 고치기: the processing cards, in their fixed order. A switch or a released slider makes the
+/// "카드로 고친 소리" again (it replaces the previous one, in the same slot).
+private struct CardsSection: View {
+    @ObservedObject var model: AppModel
+    let mark: Mark
+    @State private var dragging: [String: Double] = [:]   // slider values while held
+
+    var body: some View {
+        let cards = model.cards(for: mark)
+        let rendering = model.renderingMarkID == mark.id
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("직접 고치기").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if rendering {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("만드는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    }
+                } else if mark.chain != nil {
+                    Button("처음대로") { model.resetCards(mark.id) }
+                        .buttonStyle(TextButtonStyle(size: 11.5))
+                        .help("이 짚은 곳의 문제와 세기에 맞는 처음 카드로 돌려요")
+                } else if model.cardCandidate(for: mark.id) == nil, cards.contains(where: { $0.on }) {
+                    Button("이대로 만들기") { model.scheduleRender(mark.id) }
+                        .buttonStyle(OutlineButtonStyle())
+                        .help("켜진 카드로 고친 소리를 만들어 들어 보기에 넣어요")
+                }
+            }
+            if mark.kind != .noise {
+                Text("멜로디·박자·끝 문제는 카드로 고치기 어려워요. AI에게 부탁해 보세요.")
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(cards.enumerated()), id: \.element.id) { i, c in
+                    if i > 0 { RowDivider() }
+                    if let kind = CardKind(rawValue: c.kind) { row(kind, c) }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            if let c = model.cardCandidate(for: mark.id), let slot = c.slot {
+                Text("카드로 고친 소리는 아래 들어 보기에 있어요 (\(slot) 키). 바꾸면 그 자리에서 새로 만들어요.")
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func row(_ kind: CardKind, _ c: ChainCard) -> some View {
+        let value = dragging[c.kind] ?? c.amount
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Toggle("", isOn: Binding(get: { c.on }, set: { model.setCard(mark.id, kind, on: $0) }))
+                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                Text(kind.label).font(.system(size: 12.5, weight: c.on ? .semibold : .regular))
+                    .foregroundStyle(Color(c.on ? Theme.ink : Theme.sub))
+                Text(kind.hint(band: mark.band != nil)).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+            }
+            if c.on {
+                HStack(spacing: 8) {
+                    Text("세기").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Slider(value: Binding(get: { value }, set: { dragging[c.kind] = $0 }), in: 0...1) { editing in
+                        if !editing, let v = dragging[c.kind] {
+                            dragging[c.kind] = nil
+                            model.setCard(mark.id, kind, amount: v)
+                        }
+                    }
+                    .controlSize(.small)
+                    .tint(Color(Theme.ink))
+                    Text("\(Int((value * 100).rounded()))").font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Color(Theme.sub)).frame(width: 24, alignment: .trailing)
+                }
+                .padding(.leading, 40)
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(kind.label), \(c.on ? "켜짐" : "꺼짐")")
     }
 }
 
@@ -605,6 +692,11 @@ private struct ListenRow: View {
                     }
                 } else if heard {
                     Text("듣는 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                }
+                if let c, c.chain != nil, c.cards != true, c.mark_id != nil {
+                    Button("카드로 열기") { model.openCards(from: c) }
+                        .buttonStyle(TextButtonStyle(size: 11, ink: true))
+                        .help("이 소리를 만든 카드 설정을 위의 직접 고치기로 가져와요. 세기를 바꿔 다시 만들 수 있어요")
                 }
                 if let c, c.melodyChanged {
                     Text(Self.melodyWarning(c))

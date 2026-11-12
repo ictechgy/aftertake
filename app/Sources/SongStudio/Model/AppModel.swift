@@ -33,6 +33,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var searches: [SimilarSearch] = []
     @Published private(set) var dismissedSuggestions: Set<String> = []
     @Published private(set) var searchingMarkID: String?
+    /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
+    @Published private(set) var renderingMarkID: String?
+    private var renderAgain: Set<String> = []
+    private var renderWork: [String: DispatchWorkItem] = [:]
+    /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark
+    /// listening to the original.
+    private var autoListen: (slot: Int, markID: String, candidateID: String)?
     @Published var status: String = ""
     @Published private(set) var projectList: [URL] = []
 
@@ -112,6 +119,9 @@ final class AppModel: ObservableObject {
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
+        // a render of the previous project finishing later is ignored (files !== f); start clean here
+        renderingMarkID = nil; renderAgain = []; autoListen = nil
+        renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions()
@@ -206,7 +216,11 @@ final class AppModel: ObservableObject {
         for slot in 1...9 {
             if let c = wanted[slot] {
                 let path = f.url(c.file).path
-                if slotCandidate[slot] != c.id || loadingSlots[slot] != path {
+                if slotCandidate[slot] == c.id, loadingSlots[slot] != path {
+                    // a new render of the same candidate (the user's cards): keep playing the previous one
+                    // until the new audio has loaded; loadSource swaps it in place
+                    loadSource(slot: slot, file: f.url(c.file))
+                } else if slotCandidate[slot] != c.id || loadingSlots[slot] != path {
                     if slotCandidate[slot] != nil { clearSlot(slot) }   // never play the old audio under a new label
                     slotCandidate[slot] = c.id
                     loadSource(slot: slot, file: f.url(c.file))
@@ -244,6 +258,12 @@ final class AppModel: ObservableObject {
                     self.analysisVersion += 1
                     if slot == 0 { self.status = "" }
                     self.applyGains()
+                    if let a = self.autoListen, a.slot == slot {
+                        self.autoListen = nil
+                        if self.selectedMarkID == a.markID, self.activeSlot == 0, self.slotCandidate[slot] == a.candidateID {
+                            self.setActive(slot)
+                        }
+                    }
                 }
                 let sp = Spectrogram.compute(pcm)
                 DispatchQueue.main.async {
@@ -728,6 +748,126 @@ final class AppModel: ObservableObject {
         let w = DispatchWorkItem { target?.write(MarksFile(marks: snapshot), "marks.json") }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    // MARK: 처리 카드
+
+    /// The cards a mark starts with (the engine's default_chain): its kind, length and band decide which are
+    /// on, its 고칠 세기 how strong.
+    static func defaultChain(for m: Mark) -> [ChainCard] {
+        let amt: Double = m.amount == .soft ? 0.3 : m.amount == .hard ? 0.8 : 0.5
+        // the broad cards start gentler (the engine's START)
+        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .denoise: 0.6, .deshimmer: 0.6, .eq: 0.6]
+        var on: Set<CardKind> = []
+        if m.kind == .noise {
+            if m.isPoint || m.end - m.start < 0.3 { on = [.declick] }   // a short sound, inside the band if any
+            else if m.band != nil { on = [.deshimmer, .eq] }
+            else { on = [.denoise] }
+        }
+        return CardKind.allCases.map {
+            ChainCard(kind: $0.rawValue, on: on.contains($0), amount: (amt * (start[$0] ?? 1) * 100).rounded() / 100)
+        }
+    }
+
+    func cards(for m: Mark) -> [ChainCard] {
+        let mine = m.chain ?? Self.defaultChain(for: m)
+        return CardKind.allCases.map { k in mine.first { $0.kind == k.rawValue } ?? ChainCard(kind: k.rawValue, on: false, amount: 0.5) }
+    }
+
+    /// The user's own card render for a mark, if made.
+    func cardCandidate(for markID: String) -> Candidate? { candidates.first { $0.id == "cards-\(markID)" } }
+
+    /// Change one card. `render` false while a slider is being dragged; true on release or a switch.
+    func setCard(_ markID: String, _ kind: CardKind, on: Bool? = nil, amount: Double? = nil, render: Bool = true) {
+        guard let m = marks.first(where: { $0.id == markID }) else { return }
+        var chain = cards(for: m)
+        guard let i = chain.firstIndex(where: { $0.kind == kind.rawValue }) else { return }
+        if let on { chain[i].on = on }
+        if let amount { chain[i].amount = (min(1, max(0, amount)) * 100).rounded() / 100 }
+        updateMark(markID) { $0.chain = chain }
+        if render { scheduleRender(markID) }
+    }
+
+    /// 처음대로: back to the defaults for this spot.
+    func resetCards(_ markID: String) {
+        updateMark(markID) { $0.chain = nil }
+        scheduleRender(markID)
+    }
+
+    /// 카드로 열기: take an AI draft's cards as this spot's own, to adjust. Nothing is rendered until a change.
+    func openCards(from c: Candidate) {
+        guard let id = c.mark_id, let chain = c.chain else { return }
+        updateMark(id) { $0.chain = chain }
+        status = "\(c.label)의 카드를 열었어요. 세기를 바꾸면 새로 만들어요"
+    }
+
+    /// Debounced and coalesced: one render at a time; a change during a render renders once more after it.
+    func scheduleRender(_ markID: String) {
+        renderWork[markID]?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.startRender(markID) }
+        renderWork[markID] = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
+    }
+
+    private func startRender(_ markID: String) {
+        renderWork[markID] = nil
+        guard let f = files, let m = marks.first(where: { $0.id == markID }) else { return }
+        if renderingMarkID != nil { renderAgain.insert(markID); return }
+        // with every card off the engine removes the card sound (nothing to make)
+        if !cards(for: m).contains(where: { $0.on && $0.amount > 0 }), cardCandidate(for: markID) == nil {
+            status = "켜진 카드가 없어요"
+            return
+        }
+        guard let uv = Paths.uv else { status = "uv를 찾지 못했습니다"; return }
+        marksWork?.cancel()
+        f.write(MarksFile(marks: marks), "marks.json")      // the engine reads the cards from marks.json
+        renderingMarkID = markID
+        status = "카드로 고친 소리를 만드는 중…"
+        let engine = Paths.engineDir.path, root = f.root.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "songstudio-engine", "render", root, markID]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            var ok = false
+            var text = ""
+            do {
+                try p.run()
+                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                text = "✗ 실행하지 못했어요: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                guard let self, self.files === f else { return }
+                self.renderingMarkID = nil
+                if ok, text.contains("모두 꺼서") {
+                    self.reloadCandidates()
+                    self.status = "카드를 모두 꺼서 카드로 고친 소리를 지웠어요"
+                } else if ok {
+                    self.reloadCandidates()
+                    if let c = self.cardCandidate(for: markID), let slot = c.slot {
+                        self.status = "카드로 고친 소리를 만들었어요 (\(slot)번)"
+                        // hearing the original at this spot: switch to the new sound (not if another fix is playing)
+                        if self.selectedMarkID == markID, self.activeSlot == 0 {
+                            if self.loadedSlots.contains(slot), self.slotCandidate[slot] == c.id { self.setActive(slot) }
+                            else { self.autoListen = (slot, markID, c.id) }
+                        }
+                    }
+                } else {
+                    // the previous render stays as it was
+                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+                    self.status = "만들지 못했어요: " + (last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "")
+                }
+                if let next = self.renderAgain.first {
+                    self.renderAgain.remove(next)
+                    self.startRender(next)
+                }
+            }
+        }
     }
 
     // MARK: 비슷한 곳 찾기

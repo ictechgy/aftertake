@@ -25,6 +25,9 @@ mcp = MCPServer(
         "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
         "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
         "or remove it before telling the user it is ready. "
+        "For common defects, draft with render_chain (the app's processing cards: declick, tonal, denoise, "
+        "deshimmer, eq, each with an amount 0-1): the user can open your draft as cards and adjust the sliders "
+        "themselves. Use your own processing and add_candidate when the cards cannot do it. "
         "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
         "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
         "add_candidate with band_only=true, and everything outside the band stays as it was. "
@@ -237,6 +240,23 @@ def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
     from .similar import find_similar as _find
 
     return _find(Project.open(project), mark_id, limit)
+
+
+@mcp.tool()
+def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI 초안") -> dict:
+    """Draft a fix with the app's processing cards. chain: [{kind, on, amount}], kind one of
+    declick (클릭·칙: pulls down what jumps above the sound on both sides, at the marked spot only),
+    tonal (고정음: notches steady hum/whine tones, never 80-1000 Hz unless the mark's band covers it),
+    denoise (광대역 잡음: ffmpeg afftdn), deshimmer (쉬머/공진: cuts narrow peaks above 4 kHz or in the band),
+    eq (the mark's band, or above 6 kHz, turned down by up to 12 dB). amount 0-1 (0.3 gentle, 0.5 normal,
+    0.8 strong). They always run in that order; with a band, only the change inside it is kept.
+    It becomes a candidate of its own with `chain`; the app shows "카드로 열기" so the user can take it as
+    the starting point and adjust it. label: short Korean, plain words (e.g. "AI 초안: 칙 줄임").
+    Returns the candidate (with melody check), like add_candidate. The mark's own cards (`chain` in
+    get_marks) are the user's; read them, never assume they are yours."""
+    from .chain import render
+
+    return render(Project.open(project), mark_id, chain, label, draft=True)
 
 
 @mcp.tool()
