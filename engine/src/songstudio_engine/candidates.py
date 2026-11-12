@@ -7,9 +7,11 @@ from pathlib import Path
 
 import numpy as np
 
+from .checks import melody_check
 from .project import Project, ProjectError, decode, encode, now_iso
 
 MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
+STRENGTHS = ("soft", "normal", "hard")
 
 
 def _splice(orig: np.ndarray, region: np.ndarray, at: int, sr: int, xfade_ms: float) -> np.ndarray:
@@ -88,11 +90,18 @@ def _next_slot(items: list[dict]) -> int | None:
 
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
                   note: str = "", offset: float | None = None, align: bool = True,
-                  xfade_ms: float = 10.0, base_candidate_id: str | None = None) -> dict:
+                  xfade_ms: float = 10.0, base_candidate_id: str | None = None,
+                  group: str | None = None, strength: str | None = None) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
-    removes a small constant delay (e.g. afftdn adds 1200 samples) by cross-correlation, up to 60 ms."""
+    removes a small constant delay (e.g. afftdn adds 1200 samples) by cross-correlation, up to 60 ms.
+    `group` + `strength` (soft/normal/hard) mark one recipe made at three strengths: the app shows the group
+    as one row with a 약하게 | 보통 | 세게 switch."""
+    if strength is not None and strength not in STRENGTHS:
+        raise ProjectError(f"strength는 {', '.join(STRENGTHS)} 중 하나여야 합니다: {strength}")
+    if strength is not None and not group:
+        raise ProjectError("strength를 줄 때는 같은 처리의 세 가지 세기를 묶을 group 이름도 주세요.")
     src = Path(file).expanduser()
     if not src.exists():
         raise ProjectError(f"파일이 없습니다: {src}")
@@ -137,19 +146,47 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
 
     cid = _safe_id(label)
     rel = f"candidates/{cid}.wav"
+    changed = changed_ranges(orig, cand, sr)
+    melody = melody_check(orig, cand, sr, changed)
     encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
     with project.lock():
         items = project.candidates        # re-read: another call may have added one meanwhile
-        item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region,
-                     changed_ranges(orig, cand, sr), lag, len(cand) / sr)
+        item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
+                     len(cand) / sr, group, strength, melody)
         project.save_candidates(items + [item])
     return item
 
 
-def _item(cid, items, label, rel, mark_id, note, base, region, changed, lag, duration) -> dict:
+def _item(cid, items, label, rel, mark_id, note, base, region, changed, lag, duration, group, strength,
+          melody) -> dict:
     return {"id": cid, "slot": _next_slot(items), "label": label, "file": rel, "mark_id": mark_id, "note": note,
-            "base": base, "region": region, "changed": changed,
-            "aligned_by_samples": lag, "duration": round(duration, 4), "created": now_iso()}
+            "base": base, "region": region, "changed": changed, "group": group, "strength": strength,
+            "melody": melody, "aligned_by_samples": lag, "duration": round(duration, 4), "created": now_iso()}
+
+
+def check_candidates(project: Project, force: bool = False) -> list[dict]:
+    """Run the melody check on candidates that do not have one yet (all of them with `force`)."""
+    sr, ch = project.meta["sample_rate"], project.meta["channels"]
+    orig = decode(project.audio_path, sr, ch)
+    results: dict[str, dict] = {}
+    for c in project.candidates:
+        if c.get("melody") is not None and not force:
+            continue
+        f = project.root / c["file"]
+        if not f.exists():
+            continue
+        cand = decode(f, sr, ch)
+        changed = c.get("changed")
+        if changed is None:
+            changed = changed_ranges(orig, cand, sr)
+        results[c["id"]] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed)}
+    with project.lock():
+        items = project.candidates
+        for c in items:
+            if c["id"] in results:
+                c.update(results[c["id"]])
+        project.save_candidates(items)
+    return [{"id": c["id"], "label": c["label"], "melody": c.get("melody")} for c in items]
 
 
 def extract_region(project: Project, start: float, end: float, pad: float = 0.5,

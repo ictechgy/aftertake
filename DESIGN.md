@@ -39,7 +39,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `lyrics.json` | 엔진(import) | `{schema_version, source: "suno"|"whisper"(+"+lrc"), lines: [{text, start, end, words: [{w, s, e, est}]}]}` |
 | `marks.json` | 앱 | `{schema_version, marks: [Mark]}` |
 | `app.json` | 앱 | `{schema_version, lyrics_offset}`: 가사 전체를 당기거나 미는 초 |
-| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end}?, active_source, loop, updated}` |
+| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end}?, active_source, active_label, residual, loop, updated}` |
 | `candidates.json` | 엔진(MCP) | `{schema_version, candidates: [Candidate]}` |
 | `candidates/<id>.wav` | 엔진(MCP) | 원본과 같은 시간축(같은 0초, 같은 템포)의 전체 길이 파일. 끝 처리는 더 길어도 된다 |
 | `work/` | 엔진(MCP) | `extract_region`이 자른 구간 파일 |
@@ -54,11 +54,14 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - `status`: `open` | `resolved`. `chosen_candidate_id`: 사용자가 고른 후보 id, 원본을 그대로 두기로 했으면 `"original"`.
 - `requested`: 사용자가 앱에서 "고쳐 달라고 하기"를 누른 시각(없으면 `null`). Claude Code는 `get_requests`로 읽는다.
 
-**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, aligned_by_samples, duration, created}`
+**Candidate**: `{id, slot, label, file, mark_id, note, base, region, changed, group, strength, melody, aligned_by_samples, duration, created}`
 - `slot`: 1~9. 한 번 정하면 바뀌지 않는다(키 번호이자 사용자가 말하는 번호). 빈 번호를 재사용한다.
 - `base`: 이 후보가 얹힌 기준 후보(없으면 원본). 고친 것을 쌓아 갈 때 쓴다.
 - `region`: 구간 파일로 받았으면 끼운 범위. `changed`: 원본과 들리게 다른 범위 목록(타임라인 표시용).
 - `aligned_by_samples`: 등록할 때 상호상관으로 맞춘 지연(afftdn이면 약 1200).
+- `group`, `strength`: 한 처리를 세 가지 세기로 만든 묶음. `strength`는 `soft`/`normal`/`hard`이고, `strength`를 주면 `group`도 있어야 한다. 앱은 같은 표시·같은 묶음을 한 줄로 보여 주고 `약하게 | 보통 | 세게`로 바꿔 듣는다. 같은 세기가 두 번 오면 새것이 묶음에 들어가고 옛것은 따로 한 줄이 된다.
+- `melody`: 멜로디 지킴 확인 `{kept, similarity, differs}`. 바뀐 범위(앞뒤 0.1초)에서 원본과 후보의 음높이 그림(200~2000Hz를 12음으로 접은 크로마. 채널마다 크기를 더해서 좌우 반대 위상 소리도 센다. 프레임마다 코사인 유사도)을 비교한다. 비교는 두 쪽 다 곡의 큰 소리 대비 3%를 넘는 프레임만 한다(빈 곳의 잡음을 지운 것은 판단하지 않음). 유사도 0.85 아래가 0.06초 넘게 이어지거나, 원본이 거의 조용한데 후보가 10배 넘게 큰 소리를 냈으면(새 소리) `differs`에 넣고 `kept: false`. 비교할 소리가 없으면 `kept: null`. 기준은 「네가 불행했음 좋겠어」로 쟀다: 잡음 정리, 칙 소리 수리, 4kHz 저역 통과, 300Hz 저역 깎기는 0.92 이상, 반음의 절반만 바꿔도 대부분 0.65 아래. 못 잡는 것: 음을 통째로 지우거나 줄인 것(페이드와 구별이 안 됨. 앱의 "뺀 소리"로 듣는다), 정확히 한 옥타브 옮긴 것, 원본보다 짧아진 끝(끝 처리가 일부러 자르는 경우와 같음).
+- `session.json`의 `residual`: 앱이 고친 소리 대신 "뺀 소리"(원본 − 고친 소리)를 들려주는 중이면 true.
 
 규칙
 - 파일마다 쓰는 쪽은 하나다. 쓰기는 임시 파일 → rename. 후보는 WAV를 먼저 쓰고 JSON을 마지막에 쓴다. 앱은 JSON이 가리키는 WAV가 있을 때만 읽는다.
@@ -77,7 +80,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `get_lyrics(project, start?, end?)` | 구간 안 단어와 시각(앱의 가사 오프셋 반영) |
 | `get_selection(project)` | 앱의 선택 구간, 재생 위치, 듣는 소스, `app_running` |
 | `extract_region(project, mark_id \| start,end, pad, candidate_id?)` | 구간을 잘라 WAV로. 돌려준 `offset`을 그대로 `add_candidate`에 넘긴다 |
-| `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정 |
+| `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?, group?, strength?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정, 멜로디 지킴 확인 결과(`melody`)를 돌려준다 |
+| `check_candidates(project, force?)` | 멜로디 확인이 없는 옛 후보(또는 전부)를 다시 잰다 |
 | `remove_candidate(project, id)` | 후보 삭제 |
 | `import_song(song_dir, suno_words?)` | songpipe 곡 폴더를 사본으로 프로젝트화 |
 
@@ -97,6 +101,7 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 - 반복은 프레임 카운터가 구간 끝에서 처음으로 돌아가며, 경계에서 5ms 크로스페이드를 한다.
 - 재생 위치는 렌더 스레드의 프레임 카운터에서 출력 지연을 빼서 표시한다.
 - 음량 맞춤(토글): 반복 구간의 RMS를 원본에 맞춰 후보의 이득을 정한다. 작아진 후보가 손해 보지 않게 한다.
+- 뺀 소리: 듣는 대상("탭")은 슬롯 0~9 또는 `removed(slot)` = 10~19다. 뺀 소리는 렌더 스레드에서 원본 − 후보를 바로 계산한다(파일 없음). 음량 맞춤을 걸지 않은 원래 크기로 들려준다. 전환은 일반 소스와 같은 크로스페이드를 쓴다.
 
 ## 앱 화면
 
@@ -118,6 +123,9 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
   - 문제, 고칠 세기, 손글씨 메모
   - Claude에게: "고쳐 달라고 하기"(`requested` 기록, Claude Code에 "부탁한 곳 고쳐 줘"라고 하면 `get_requests`로 읽음), "보낼 말 복사"(위치, 문제, 세기, 메모, 프로젝트와 표시 id를 담은 문장)
   - 들어 보기: 원본과 고친 소리. 줄을 누르면 그 자리를 반복해서 들려주고(듣는 줄은 회색 바탕과 "듣는 중"), 오른쪽 "고르기"가 결정이다. "골랐어요"를 다시 누르면 취소된다. 원본의 "고르기"는 원본 그대로 두기
+  - 세기 묶음은 한 줄에 `약하게 | 보통 | 세게`. 누르면 그 세기로 바로 바꿔 듣는다(뺀 소리를 듣던 중이면 뺀 소리 그대로)
+  - 고친 소리를 듣는 중이면 "뺀 소리 듣기"(`R`): 원본에서 이 고친 소리가 뺀 것만 들려준다. 목소리나 악기가 들리면 너무 세게 고친 것이다. 원본으로 돌아가면 뺀 소리 모드도 끝난다
+  - 멜로디 지킴 확인에서 걸린 후보는 줄 아래 빨간 글씨 "멜로디가 달라졌을 수 있어요 (시각)", 그 후보를 들을 때 가사 줄 아래에 빨간 점선
   - 짚은 곳에 묶이지 않은 후보는 "따로 만든 고친 소리"
 - 처음 한 번 말풍선(짚기 안내). 짚은 곳이 생기거나 누르면 다시 나오지 않는다
 - 가사 오프셋: 메뉴에서 0.01초 단위로 당기거나 민다
@@ -139,6 +147,8 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 2026-11-12 UI/UX 리뷰(Codex, Antigravity, Grok, Qwen, GLM, DeepSeek. Devin은 빈 응답). 여섯 곳이 모두 꼽은 것: Claude에게 부탁하는 길과 진행 상태가 없음, 듣기(점)와 고르기가 헷갈림, 전체 보기 가사가 숫자 줄처럼 보임, 파형 위아래 빈 공간. 반영한 것: 부탁하기와 복사 두 가지, 듣는 줄 표시와 "고르기 → 골랐어요"(다시 누르면 취소), 원본 그대로 고르기, 줄 번호 삭제, 파형 높이 고정, 바뀐 구간만 검게, 핀 전용 줄, 짚기를 주 버튼으로, 듣는 소리 전환 버튼, 펼쳐지는 상세, "고칠 세기", 클릭해도 선택 유지, 확대 버튼, 처음 한 번 말풍선, 밤 메모 색, 분할 버튼 접근성.
 
 같은 날 바뀐 코드를 Codex가 리뷰했다. 고친 것: 왼쪽 여백에서 끌면 생기던 크래시, 슬롯 없는(10번째부터) 후보가 원본을 틀면서 골라지던 문제, 복사한 요청문이 slug만 담아 다른 프로젝트를 가리킬 수 있던 문제(이제 폴더 경로), 고른 후보가 지워지면 취소할 길이 없던 문제(상세에 "다시 고르기"), 같은 초에 만든 후보가 새 부탁의 답으로 세어지던 문제(양쪽 시각을 밀리초로), 멈춘 반복 안을 클릭하면 시작점으로 돌아가던 문제, 바뀐 곳이 없는 후보가 통째로 검게 그려지던 문제. 직접 찾은 것: 클릭해도 선택이 남게 바꾼 뒤 화살표와 Delete가 엉뚱하게 짚은 곳을 옮기거나 지울 수 있어서, 짚은 곳을 막 고른 때만 듣게 했다.
+
+2026-11-12 뺀 소리 듣기, 세기 묶음, 멜로디 지킴 확인을 넣고 DeepSeek와 Codex가 리뷰했다. 고친 것: MCP `add_candidate`가 새 인자를 받지 않아 모든 호출이 실패하던 문제(Codex), 플레이어 전환이 실패해도 "뺀 소리 듣는 중"으로 남던 문제(둘 다), 듣던 뺀 소리의 후보가 지워지면 원본 전체로 튀던 문제(Codex, 이제 무음에서 페이드), 원본 쪽 크기만 보고 비교 프레임을 고르던 문제(DeepSeek, 이제 곡 기준 바닥과 새 소리 규칙), 좌우 반대 위상 소리를 못 보던 문제와 0.15초 안쪽 음 변화를 놓치던 문제(Codex). 반영하지 않은 것: 짧아진 끝을 멜로디 변화로 치기(끝 처리와 구별 불가), 옥타브 비교(Suno 재생성에서 드묾, 한계로 적음), 렌더 함수 무한 재귀 의심(DeepSeek. 오버로드가 맞게 풀린다. 이름만 `tapValue`로 바꿈), 모노 파일에서 깨짐(DeepSeek. decode는 늘 (n, ch)).
 
 ## 다음 단계 (v0 이후, 순서대로)
 

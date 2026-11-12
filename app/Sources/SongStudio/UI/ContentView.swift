@@ -192,9 +192,9 @@ private struct MarksPanel: View {
                 if !loose.isEmpty {
                     Text("따로 만든 고친 소리").font(.system(size: 13, weight: .semibold)).padding(.top, 6)
                     Card {
-                        ForEach(Array(loose.enumerated()), id: \.element.id) { i, c in
+                        ForEach(Array(AppModel.listenItems(loose).enumerated()), id: \.element.id) { i, item in
                             if i > 0 { RowDivider() }
-                            ListenRow(model: model, title: c.label, candidate: c, markID: nil, chosen: false, choose: nil)
+                            ListenRow(model: model, members: item.members, markID: nil, chosenID: nil, choose: nil)
                         }
                     }
                 }
@@ -325,12 +325,12 @@ private struct MarkDetail: View {
 
             Text("들어 보기").font(.system(size: 13, weight: .semibold)).padding(.top, 2)
             VStack(spacing: 0) {
-                ListenRow(model: model, title: "원본", candidate: nil, markID: mark.id,
-                          chosen: mark.chosen_candidate_id == "original", choose: { model.choose(nil, for: mark.id) })
-                ForEach(fixes) { c in
+                ListenRow(model: model, members: [], markID: mark.id, chosenID: mark.chosen_candidate_id,
+                          choose: { model.choose($0, for: mark.id) })
+                ForEach(AppModel.listenItems(fixes)) { item in
                     RowDivider()
-                    ListenRow(model: model, title: c.label, candidate: c, markID: mark.id,
-                              chosen: mark.chosen_candidate_id == c.id, choose: { model.choose(c, for: mark.id) })
+                    ListenRow(model: model, members: item.members, markID: mark.id, chosenID: mark.chosen_candidate_id,
+                              choose: { model.choose($0, for: mark.id) })
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
@@ -402,60 +402,117 @@ private struct LabeledRow<Content: View>: View {
     }
 }
 
-/// One sound at a spot. Clicking the row plays it there (the playing row is shaded and says 듣는 중);
-/// 고르기 on the right is the separate decision, and 골랐어요 clicked again undoes it.
+/// One sound at a spot: the original (no members), a fixed version, or one recipe at several strengths
+/// with a 약하게 | 보통 | 세게 switch. Clicking the row plays it there (the playing row is shaded);
+/// 고르기 on the right is the separate decision, and 골랐어요 clicked again undoes it. While a fixed version
+/// plays, 뺀 소리 듣기 plays what it took out: voice or drums in there mean the fix was too strong.
 private struct ListenRow: View {
     @ObservedObject var model: AppModel
-    let title: String
-    let candidate: Candidate?
+    let members: [Candidate]
     let markID: String?
-    let chosen: Bool
-    let choose: (() -> Void)?
+    let chosenID: String?
+    let choose: ((Candidate?) -> Void)?
+
+    /// The member shown: the one playing, else the chosen one, else 보통, else the first.
+    private var current: Candidate? {
+        members.first { $0.slot != nil && $0.slot == model.activeSlot }
+            ?? members.first { $0.id == chosenID }
+            ?? members.first { $0.strengthLevel == .normal }
+            ?? members.first
+    }
 
     var body: some View {
-        let slot = candidate?.slot ?? 0
-        let playable = candidate == nil || candidate?.slot != nil   // past 9 fixed versions there is no key to play it on
-        let ready = playable && (candidate == nil || model.loadedSlots.contains(slot))
+        let c = current
+        let slot = c?.slot ?? 0
+        let playable = c == nil || c?.slot != nil   // past 9 fixed versions there is no key to play it on
+        let ready = playable && (c == nil || model.loadedSlots.contains(slot))
         let heard = playable && model.activeSlot == slot
-        HStack(spacing: 10) {
+        let removed = heard && c != nil && model.hearingRemoved
+        let chosen = c == nil ? chosenID == "original" : chosenID == c?.id
+        let title = c.map { members.count > 1 ? $0.label : model.title(of: $0) } ?? "원본"
+        HStack(alignment: .top, spacing: 10) {
             PlayGlyph(playing: false)
                 .fill(Color(heard ? Theme.ink : Theme.sub).opacity(heard ? 1 : 0.55))
                 .frame(width: 9, height: 9)
-                .frame(width: 12)
-            VStack(alignment: .leading, spacing: 1) {
+                .frame(width: 12, height: 17)
+            VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(.system(size: 13, weight: heard ? .semibold : .regular))
                     .foregroundStyle(Color(Theme.ink)).lineLimit(2)
-                if heard { Text("듣는 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)) }
+                if members.count > 1, let c {
+                    Segmented(items: members.map { ($0.id, $0.strengthLevel?.label ?? $0.label) },
+                              selection: Binding(get: { c.id }, set: { id in
+                                  if let m = members.first(where: { $0.id == id }) {
+                                      model.listen(to: m, at: markID, removed: nil)
+                                  }
+                              }), compact: true)
+                    .help("세기만 바꿔 들어요. 뺀 소리를 듣는 중이면 그대로 뺀 소리로 바꿔요")
+                    if let other = members.first(where: { $0.id == chosenID }), other.id != c.id {
+                        Text("\(other.strengthLevel?.label ?? other.label)(으)로 골랐어요")
+                            .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    }
+                }
+                if heard, let c {
+                    HStack(spacing: 8) {
+                        Text(removed ? "뺀 소리 듣는 중" : "듣는 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        Button(removed ? "고친 소리 듣기" : "뺀 소리 듣기") {
+                            model.listen(to: c, at: markID, removed: !removed)
+                        }
+                        .buttonStyle(TextButtonStyle(size: 11, ink: true))
+                        .help(removed ? "고친 소리로 돌아가요 (R)" : "원본에서 이 고친 소리가 뺀 것만 들어요. 목소리나 악기가 들리면 너무 세게 고친 거예요 (R)")
+                    }
+                    if removed {
+                        Text("목소리나 악기가 들리면 너무 세게 고친 거예요.")
+                            .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if heard {
+                    Text("듣는 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                }
+                if let c, c.melodyChanged {
+                    Text(Self.melodyWarning(c))
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.accent))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("바뀐 곳에서 원본과 음높이 그림을 비교했더니 달라요. 이 고친 소리는 음이 바뀌었을 수 있어요")
+                }
             }
             Spacer(minLength: 6)
-            if !playable {
-                Text("들을 자리 없음").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-            } else if !ready {
-                ProgressView().controlSize(.small)
-            } else if chosen, let id = markID {
-                Button { model.reopen(id) } label: {
-                    Text("골랐어요").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+            Group {
+                if !playable {
+                    Text("들을 자리 없음").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                } else if !ready {
+                    ProgressView().controlSize(.small)
+                } else if chosen, let id = markID {
+                    Button { model.reopen(id) } label: {
+                        Text("골랐어요").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                    }
+                    .buttonStyle(.plain)
+                    .help("다시 누르면 고르기를 취소해요")
+                } else if let choose {
+                    Button("고르기") { choose(c) }
+                        .buttonStyle(OutlineButtonStyle())
+                        .help(c == nil ? "고치지 않고 원본 그대로 둬요" : "이 소리로 정해요")
                 }
-                .buttonStyle(.plain)
-                .help("다시 누르면 고르기를 취소해요")
-            } else if let choose {
-                Button("고르기", action: choose)
-                    .buttonStyle(OutlineButtonStyle())
-                    .help(candidate == nil ? "고치지 않고 원본 그대로 둬요" : "이 소리로 정해요")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(heard ? Color(Theme.panel) : Color.clear)
         .contentShape(Rectangle())
-        .onTapGesture { if ready || !playable { model.listen(to: candidate, at: markID) } }
-        .help(help(slot: slot))
+        .onTapGesture { if ready || !playable { model.listen(to: c, at: markID) } }
+        .help(help(c, slot: slot))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(heard ? "\(title), 듣는 중" : title)
+        .accessibilityLabel(heard ? "\(title), \(removed ? "뺀 소리 " : "")듣는 중" : title)
     }
 
-    private func help(slot: Int) -> String {
+    static func melodyWarning(_ c: Candidate) -> String {
+        let spans = (c.melody?.differs ?? []).filter { $0.count == 2 }
+        guard let first = spans.first else { return "멜로디가 달라졌을 수 있어요" }
+        let more = spans.count > 1 ? " 외 \(spans.count - 1)곳" : ""
+        return "멜로디가 달라졌을 수 있어요 (\(Fmt.time(first[0]))–\(Fmt.time(first[1]))\(more))"
+    }
+
+    private func help(_ c: Candidate?, slot: Int) -> String {
         var parts: [String] = []
-        if let n = candidate?.note, !n.isEmpty { parts.append(n) }
+        if let n = c?.note, !n.isEmpty { parts.append(n) }
         parts.append(slot == 0 ? "0 키로도 들을 수 있어요" : "\(slot) 키로도 들을 수 있어요")
         return parts.joined(separator: "\n")
     }

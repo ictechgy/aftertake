@@ -27,6 +27,20 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(f.candidates[0].changed?.first, [0.95, 1.55])
     }
 
+    func testCandidateStrengthAndMelodyCheckDecode() throws {
+        let json = """
+        {"candidates":[{"id":"a","slot":1,"label":"칙 줄임","file":"c/a.wav","group":"g","strength":"hard",
+        "melody":{"kept":false,"similarity":0.41,"differs":[[33.1,33.5]]}},
+        {"id":"b","slot":2,"label":"x","file":"c/b.wav","strength":"loudest","melody":{"kept":null,"similarity":null,"differs":[]}}]}
+        """
+        let f = try JSONDecoder().decode(CandidatesFile.self, from: Data(json.utf8))
+        XCTAssertEqual(f.candidates[0].strengthLevel, .hard)
+        XCTAssertTrue(f.candidates[0].melodyChanged)
+        XCTAssertEqual(f.candidates[0].melody?.differs?.first, [33.1, 33.5])
+        XCTAssertNil(f.candidates[1].strengthLevel, "an unknown strength does not drop the whole list")
+        XCTAssertFalse(f.candidates[1].melodyChanged)
+    }
+
     func testPCMCacheAndRMS() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -50,6 +50,8 @@ final class AppModel: ObservableObject {
     /// arrow keys and Delete act on a mark only when the user is working on that mark, not after moving away.
     private(set) var markFocused = false
     @Published private(set) var activeSlot = 0
+    /// Hearing what the active fixed version took out (original minus it) instead of the fixed version.
+    @Published private(set) var hearingRemoved = false
     @Published private(set) var lastCandidateSlot: Int?
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
@@ -99,6 +101,7 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
+        hearingRemoved = false
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates()
@@ -275,18 +278,32 @@ final class AppModel: ObservableObject {
         scheduleSession()
     }
 
+    /// Switch to a slot (0 = original). In removed mode a fixed version's slot plays what it took out;
+    /// going back to the original ends removed mode.
     func setActive(_ slot: Int) {
         guard let p = player else { return }
         if slot != 0 && !loadedSlots.contains(slot) {
             status = "\(slot)번 후보가 없습니다"
             return
         }
-        if p.setActive(slot) {
+        if slot == 0 { hearingRemoved = false }
+        if p.setActive(hearingRemoved ? Player.removed(slot) : slot) {
             activeSlot = slot
             if slot != 0 { lastCandidateSlot = slot }
             applyGains()
             scheduleSession()
+        } else if hearingRemoved {
+            hearingRemoved = false   // the player did not switch: do not claim the removed sound is playing
         }
+    }
+
+    /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
+    func toggleRemoved() {
+        let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? candidates.compactMap { $0.slot }.min())
+        guard let slot, loadedSlots.contains(slot) else { status = "고친 소리가 없어요"; return }
+        hearingRemoved.toggle()
+        setActive(slot)
+        if hearingRemoved { status = "뺀 소리: 목소리나 악기가 들리면 너무 세게 고친 거예요" }
     }
 
     /// `: original <-> the last candidate heard.
@@ -298,7 +315,7 @@ final class AppModel: ObservableObject {
     func candidate(slot: Int) -> Candidate? { candidates.first { $0.slot == slot } }
 
     var activeLabel: String {
-        activeSlot == 0 ? "원본" : "\(activeSlot). \(candidate(slot: activeSlot)?.label ?? "")"
+        activeSlot == 0 ? "원본" : "\(hearingRemoved ? "뺀 소리: " : "")\(activeSlot). \(candidate(slot: activeSlot).map(title(of:)) ?? "")"
     }
 
     /// The range to repeat: the selection, else the selected mark (a point gets ±0.2 s).
@@ -341,7 +358,7 @@ final class AppModel: ObservableObject {
     }
 
     var gainNote: String? {
-        guard loudnessMatch, activeSlot != 0 else { return nil }
+        guard loudnessMatch, activeSlot != 0, !hearingRemoved else { return nil }
         return String(format: "%+.1f dB", 20 * log10(Double(appliedGains[activeSlot])))
     }
 
@@ -530,7 +547,7 @@ final class AppModel: ObservableObject {
 
     func state(of m: Mark) -> MarkState {
         if m.status == "resolved" { return m.chosen_candidate_id == "original" ? .keptOriginal : .chosen }
-        let n = candidates(for: m.id).count
+        let n = Self.listenItems(candidates(for: m.id)).count   // three strengths of one fix count once
         if n > 0 { return .fixes(n) }
         return m.requested == nil ? .fresh : .requested
     }
@@ -566,19 +583,80 @@ final class AppModel: ObservableObject {
     }
 
     /// Listen to a fixed version at its mark: select the mark, switch the sound, loop the spot, play.
-    func listen(to c: Candidate?, at markID: String?) {
+    /// removed: true plays what it took out, false the fixed version itself, nil keeps the current mode
+    /// (switching strengths while listening to what was removed).
+    func listen(to c: Candidate?, at markID: String?, removed: Bool? = false) {
         if let c, c.slot == nil {
             status = "고친 소리가 9개를 넘어 들을 자리가 없어요. 안 쓰는 걸 지워 달라고 하세요"
             return
         }
         if let id = markID, selectedMarkID != id { selectMark(id) }
+        if let removed { hearingRemoved = removed && c != nil }
         setActive(c?.slot ?? 0)
         if markID != nil, !looping { looping = true }
         if !isPlaying { togglePlay() }
     }
 
     var heardLabel: String {
-        activeSlot == 0 ? "원본" : (candidate(slot: activeSlot)?.label ?? "원본")
+        guard activeSlot != 0, let c = candidate(slot: activeSlot) else { return "원본" }
+        return (hearingRemoved ? "뺀 소리: " : "") + title(of: c)
+    }
+
+    /// A fixed version's name with its strength: "칙 소리 줄임 · 세게".
+    func title(of c: Candidate) -> String {
+        guard let s = c.strengthLevel, c.group != nil, !c.label.hasSuffix(s.label) else { return c.label }
+        return "\(c.label) · \(s.label)"
+    }
+
+    /// The listen list: fixed versions in order, one recipe at several strengths folded into one row.
+    enum ListenItem: Identifiable, Equatable {
+        case single(Candidate)
+        case strengths([Candidate])   // soft, normal, hard order; one per strength
+
+        var id: String {
+            switch self {
+            case .single(let c): return c.id
+            case .strengths(let cs): return "g:" + cs.map(\.id).joined(separator: ",")
+            }
+        }
+        var members: [Candidate] {
+            switch self {
+            case .single(let c): return [c]
+            case .strengths(let cs): return cs
+            }
+        }
+    }
+
+    /// Groups by (mark, group). Within a group the newest candidate of each strength wins; an older one of
+    /// the same strength stays as its own row, and a group left with one strength is a plain row.
+    static func listenItems(_ cs: [Candidate]) -> [ListenItem] {
+        var newest: [String: Candidate] = [:]      // "mark|group|strength" -> candidate
+        func key(_ c: Candidate) -> String? {
+            guard let g = c.group, let s = c.strengthLevel else { return nil }
+            return "\(c.mark_id ?? "")|\(g)|\(s.rawValue)"
+        }
+        for c in cs { if let k = key(c) { newest[k] = c } }
+        var groups: [String: [Candidate]] = [:]
+        for c in cs where key(c).map({ newest[$0]?.id == c.id }) ?? false {
+            groups["\(c.mark_id ?? "")|\(c.group!)", default: []].append(c)
+        }
+        let order = MarkAmount.allCases
+        var out: [ListenItem] = []
+        var placed = Set<String>()
+        for c in cs {
+            if let g = c.group, c.strengthLevel != nil, let members = groups["\(c.mark_id ?? "")|\(g)"],
+               members.contains(where: { $0.id == c.id }), members.count > 1 {
+                let gk = "\(c.mark_id ?? "")|\(g)"
+                if placed.insert(gk).inserted {
+                    out.append(.strengths(members.sorted {
+                        order.firstIndex(of: $0.strengthLevel!)! < order.firstIndex(of: $1.strengthLevel!)!
+                    }))
+                }
+            } else {
+                out.append(.single(c))
+            }
+        }
+        return out
     }
 
     private func saveMarks() {
@@ -604,7 +682,8 @@ final class AppModel: ObservableObject {
         let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4)) }
         let active = activeSlot == 0 ? "original" : (candidate(slot: activeSlot)?.id ?? "original")
         f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
-                            selection: sel, active_source: active, active_label: activeLabel, loop: looping,
+                            selection: sel, active_source: active, active_label: activeLabel,
+                            residual: hearingRemoved && activeSlot != 0, loop: looping,
                             updated: ISO.now()), "session.json")
     }
 

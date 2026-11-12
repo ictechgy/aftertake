@@ -109,4 +109,30 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(ISO.parse("2026-11-12T10:00:00+09:00"), ISO.parse("2026-11-12T10:00:00+0900"))
         XCTAssertNotNil(ISO.parse("2026-11-12T10:00:00+0900"))
     }
+
+    private func cand(_ id: String, mark: String? = "m1", group: String? = nil, strength: String? = nil) -> Candidate {
+        Candidate(id: id, slot: nil, label: "칙 줄임", file: "candidates/\(id).wav", mark_id: mark, note: nil, base: nil,
+                  region: nil, changed: nil, duration: nil, created: nil, group: group, strength: strength)
+    }
+
+    func testStrengthsFoldIntoOneRowInSoftNormalHardOrder() {
+        let items = AppModel.listenItems([
+            cand("a"),
+            cand("h", group: "g", strength: "hard"),
+            cand("s", group: "g", strength: "soft"),
+            cand("n", group: "g", strength: "normal"),
+            cand("n2", group: "g", strength: "normal"),          // made again: the newer 보통 wins
+            cand("x", group: "lonely", strength: "soft"),       // a group of one is a plain row
+            cand("o", mark: "m2", group: "g", strength: "soft"),  // same group name at another mark: separate
+        ])
+        XCTAssertEqual(items.map { $0.members.map(\.id) }, [["a"], ["s", "n2", "h"], ["n"], ["x"], ["o"]])
+    }
+
+    func testStrengthIsPartOfTheTitleOnlyOutsideItsGroupRow() {
+        let m = AppModel()
+        XCTAssertEqual(m.title(of: cand("s", group: "g", strength: "soft")), "칙 줄임 · 약하게")
+        XCTAssertEqual(m.title(of: cand("a")), "칙 줄임")
+        XCTAssertEqual(m.title(of: cand("q", strength: "soft")), "칙 줄임", "no group: the engine would have refused it")
+    }
 }
+

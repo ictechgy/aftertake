@@ -80,10 +80,13 @@ struct OutlineButtonStyle: ButtonStyle {
 }
 
 struct TextButtonStyle: ButtonStyle {
+    var size: CGFloat = 12
+    var ink = false   // for the one action in a row that should read as clickable, not as a note
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12))
-            .foregroundStyle(Color(Theme.sub))
+            .font(.system(size: size, weight: ink ? .medium : .regular))
+            .foregroundStyle(Color(ink ? Theme.ink : Theme.sub))
+            .underline(ink, color: Color(Theme.ink).opacity(0.35))
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
     }

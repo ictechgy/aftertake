@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if let v = pair("SONGSTUDIO_VIEW") { model.debugView = v }
                 if let a = env["SONGSTUDIO_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
+                if env["SONGSTUDIO_REMOVED"] == "1" { model.toggleRemoved() }
                 if let s = pair("SONGSTUDIO_SELECT") { model.selection = s.0...s.1 }
                 if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
                 if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }

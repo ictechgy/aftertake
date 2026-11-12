@@ -101,4 +101,47 @@ final class RenderTests: XCTestCase {
         let out = render(st, 600)
         XCTAssertEqual(out.min()!, 0.5, accuracy: 1e-6, "no dip toward silence at the seam")
     }
+
+    func testRemovedTapPlaysOriginalMinusCandidateUngained() {
+        let st = RenderState()
+        let ramp = (0..<4800).map { Float($0) / 4800 }
+        st.with { s in
+            s.sources[0] = pcm(ramp)
+            s.sources[2] = pcm(ramp.map { $0 * 0.75 })          // the fix kept 3/4 of the signal
+            s.gains[2] = 4                                       // loudness match must not touch what was removed
+            s.recomputeLength()
+            s.playing = true
+            s.position = 1000
+            XCTAssertFalse(s.has(Player.removed(0)), "the original has nothing removed")
+            XCTAssertFalse(s.has(Player.removed(3)), "an empty slot has nothing removed")
+            XCTAssertTrue(s.has(Player.removed(2)))
+            s.active = Player.removed(2); s.previous = s.active
+        }
+        let out = render(st, 10)
+        XCTAssertEqual(out[0], ramp[1000] * 0.25, accuracy: 1e-6)
+        XCTAssertEqual(out[9], ramp[1009] * 0.25, accuracy: 1e-6)
+    }
+
+    func testClearingTheCandidateUnderARemovedTapFadesInInsteadOfJumping() {
+        let st = RenderState()
+        let one = [Float](repeating: 0.8, count: 4800)
+        st.with { s in
+            s.sources[0] = pcm(one)
+            s.sources[3] = pcm(one.map { $0 * 0.9 })            // removed sound: 0.08
+            s.recomputeLength()
+            s.fadeFrames = 240
+            s.playing = true
+            s.position = 100
+            s.active = Player.removed(3); s.previous = s.active
+        }
+        XCTAssertEqual(render(st, 4)[0], 0.08, accuracy: 1e-5)
+        st.with { s in                                            // AppModel.clearSlot: back to original, slot gone
+            s.previous = s.active; s.active = 0; s.fadeLeft = s.fadeFrames
+            s.sources[3] = nil
+        }
+        let out = render(st, 240)
+        XCTAssertLessThan(out[0], 0.02, "starts from silence, not the full original")
+        XCTAssertEqual(out[239], 0.8, accuracy: 0.01)
+    }
 }
+

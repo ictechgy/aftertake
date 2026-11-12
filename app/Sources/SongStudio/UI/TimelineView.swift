@@ -235,6 +235,7 @@ final class TimelineContentView: NSView {
         drawSelection(ctx, L, model)
         drawWave(ctx, L.wave, model: model, slot: slot)
         drawLyrics(ctx, L.lyricsLane, model)
+        drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
         drawRuler(ctx, L)
         drawMarkPins(ctx, L, model)
         ctx.restoreGState()
@@ -347,6 +348,22 @@ final class TimelineContentView: NSView {
             ctx.clip(to: spans.map { CGRect(x: x($0[0]) - 1, y: r.minY, width: max(2, x($0[1]) - x($0[0]) + 2), height: r.height) })
         }
         drawWaveShape(ctx, r, model: model, slot: slot, color: Theme.candidate.withAlphaComponent(0.9))
+        ctx.restoreGState()
+    }
+
+    /// Where the heard fixed version changed the notes: a dotted accent line along the bottom of the lyrics,
+    /// under the words whose melody moved.
+    private func drawMelodyChanges(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
+        guard slot != 0, let differs = model.candidate(slot: slot)?.melody?.differs, !differs.isEmpty else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(Theme.accent.cgColor)
+        ctx.setLineWidth(2)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        for d in differs where d.count == 2 {
+            ctx.move(to: CGPoint(x: x(d[0]), y: r.maxY - 3))
+            ctx.addLine(to: CGPoint(x: max(x(d[0]) + 2, x(d[1])), y: r.maxY - 3))
+        }
+        ctx.strokePath()
         ctx.restoreGState()
     }
 
@@ -587,6 +604,7 @@ final class TimelineContentView: NSView {
         case 37: model.looping.toggle()                                   // L
         case 46: model.addMark()                                          // M
         case 50: model.toggleAB()                                         // `
+        case 15: model.toggleRemoved()                                    // R: what the fix took out
         case 24, 69: zoom(by: 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 27, 78: zoom(by: 1 / 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 3: fitAll()                                                  // F

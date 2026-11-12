@@ -102,6 +102,21 @@ struct Candidate: Codable, Equatable, Identifiable {
     var changed: [[Double]]?
     var duration: Double?
     var created: String?
+    /// One recipe made at three strengths shares a group; strength is "soft" | "normal" | "hard".
+    var group: String? = nil
+    var strength: String? = nil
+    /// The engine's check that the notes stayed the same where the sound changed.
+    var melody: MelodyCheck? = nil
+
+    var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
+    /// Notes changed somewhere (false when kept or not checked).
+    var melodyChanged: Bool { melody?.kept == false }
+}
+
+struct MelodyCheck: Codable, Equatable {
+    var kept: Bool?
+    var similarity: Double?
+    var differs: [[Double]]?
 }
 
 struct CandidatesFile: Codable {
@@ -121,6 +136,7 @@ struct SessionFile: Codable {
     var selection: Range?
     var active_source: String   // "original" or a candidate id
     var active_label: String
+    var residual: Bool? = nil   // true: hearing what the active candidate removed (original minus candidate)
     var loop: Bool
     var updated: String
 }

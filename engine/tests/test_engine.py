@@ -210,3 +210,101 @@ def test_now_iso_has_milliseconds_so_same_second_orders():
     t = now_iso()
     assert "." in t and M._when(t) is not None
     assert M._when("2026-11-12T10:00:00.100+09:00") < M._when("2026-11-12T10:00:00.900+09:00")
+
+
+def _melody(notes, sec_per_note=0.4, noise=0.0, seed=1):
+    """A sung-like line: harmonic tones at the given MIDI notes, optionally over noise."""
+    out = []
+    for n in notes:
+        f0 = 440.0 * 2 ** ((n - 69) / 12)
+        t = np.arange(int(sec_per_note * SR)) / SR
+        tone = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, 6)) * 0.2
+        out.append(tone * np.hanning(len(t)) ** 0.2)
+    x = np.concatenate(out).astype(np.float32)
+    if noise:
+        x = x + np.random.default_rng(seed).standard_normal(len(x)).astype(np.float32) * noise
+    return np.stack([x, x], 1)
+
+
+def test_melody_check_passes_denoise_and_flags_changed_notes():
+    from songstudio_engine.checks import melody_check
+    clean = _melody([60, 62, 64, 65, 67, 69, 67, 64])
+    noisy = _melody([60, 62, 64, 65, 67, 69, 67, 64], noise=0.03)
+    whole = [[np.float64(0.0), np.float64(len(clean) / SR)]]   # as changed_ranges gives them
+    kept = melody_check(noisy, clean, SR, whole)       # "denoised": noise gone, notes the same
+    assert kept["kept"] is True and kept["similarity"] > 0.9
+    moved = _melody([60, 62, 64, 66, 68, 69, 67, 64])  # notes 4 and 5 a semitone up
+    bad = melody_check(clean, moved, SR, whole)
+    assert bad["kept"] is False
+    s, e = bad["differs"][0]
+    assert all(type(v) is float for d in bad["differs"] for v in d)   # plain JSON numbers, not numpy
+    assert 1.0 <= s < 1.4 and 1.6 < e <= 2.2           # the two changed notes sit at 1.2-2.0 s
+    gap = np.concatenate([clean, _melody([60], sec_per_note=1.0, noise=0.0) * 0])   # a rest after the line
+    hiss = gap.copy()
+    hiss[len(clean):] += np.random.default_rng(3).standard_normal((len(gap) - len(clean), 1)).astype(np.float32) * 0.002
+    rest = [[len(clean) / SR, len(gap) / SR]]
+    assert melody_check(hiss, gap, SR, rest)["kept"] is not False   # hiss cleaned out of a rest is no new melody
+    sung = gap.copy()
+    sung[len(clean):] = _melody([72], sec_per_note=1.0)
+    added = melody_check(gap, sung, SR, rest)                    # a note appeared where the song rested
+    assert added["kept"] is False and added["differs"][0][0] >= len(clean) / SR - 0.15
+    faded = clean.copy()
+    faded[int(2.4 * SR):] *= np.linspace(1, 0.05, len(clean) - int(2.4 * SR))[:, None].astype(np.float32)
+    assert melody_check(clean, faded, SR, [[2.4, len(clean) / SR]])["kept"] is not False   # a fade is not a new melody
+    silent = np.zeros_like(clean)
+    assert melody_check(silent, silent, SR, whole)["kept"] is None
+    assert melody_check(clean, moved, SR, [])["kept"] is None
+
+
+def test_strength_group_is_validated_and_stored(project):
+    orig = decode(project.audio_path, SR, 2)
+    f = project.root / "r.wav"
+    encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.7, f, SR)
+    with pytest.raises(ProjectError):
+        C.add_candidate(project, f, "칙 줄임", "m1", offset=2.0, align=False, strength="soft")   # no group
+    with pytest.raises(ProjectError):
+        C.add_candidate(project, f, "칙 줄임", "m1", offset=2.0, align=False, group="g", strength="loud")
+    item = C.add_candidate(project, f, "칙 줄임", "m1", offset=2.0, align=False, group="g", strength="soft")
+    assert item["group"] == "g" and item["strength"] == "soft"
+    assert item["melody"]["kept"] in (True, None)       # quieter noise, nothing to compare as notes
+
+
+def test_check_candidates_fills_old_candidates(project):
+    orig = decode(project.audio_path, SR, 2)
+    f = project.root / "r.wav"
+    encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.5, f, SR)
+    item = C.add_candidate(project, f, "x", offset=2.0, align=False)
+    items = project.candidates
+    for c in items:
+        c.pop("melody")                                  # as written before the check existed
+    project.save_candidates(items)
+    out = C.check_candidates(project)
+    assert [c["id"] for c in out] == [item["id"]] and "kept" in out[0]["melody"]
+    assert "melody" in project.candidates[0]
+
+
+def test_mcp_add_candidate_takes_group_and_strength(project):
+    import inspect
+    from songstudio_engine import mcp_server
+    assert {"group", "strength"} <= set(inspect.signature(mcp_server.add_candidate).parameters)
+    orig = decode(project.audio_path, SR, 2)
+    f = project.root / "r.wav"
+    encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.7, f, SR)
+    plain = mcp_server.add_candidate("p", str(f), "줄임", "m1", offset=2.0, align=False)
+    grouped = mcp_server.add_candidate("p", str(f), "줄임", "m1", offset=2.0, align=False, group="g", strength="hard")
+    assert plain["group"] is None and grouped["strength"] == "hard"
+
+
+def test_melody_check_hears_the_stereo_sides_and_short_changes():
+    from songstudio_engine.checks import melody_check
+    mid = _melody([60] * 6)[:, :1]
+    a4, b4 = _melody([69] * 6)[:, :1], _melody([71] * 6)[:, :1]
+    orig = np.concatenate([mid + a4, mid - a4], 1)          # A4 only in the sides
+    cand = np.concatenate([mid + b4, mid - b4], 1)
+    whole = [[0.0, len(orig) / SR]]
+    assert melody_check(orig, cand, SR, whole)["kept"] is False
+    line = _melody([60, 62, 64, 65, 67, 69])
+    short = line.copy()
+    k0 = int(1.0 * SR); k1 = k0 + int(0.15 * SR)                # 0.15 s sung a whole tone higher
+    short[k0:k1] = _melody([66], sec_per_note=0.15)
+    assert melody_check(line, short, SR, [[1.0, 1.15]])["kept"] is False

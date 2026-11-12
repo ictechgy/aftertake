@@ -4,8 +4,11 @@ import os
 
 /// One AVAudioSourceNode reads every source at the same frame, so A/B switches are sample-locked.
 /// Source switches and loop wraps use short linear crossfades on the render thread.
+/// What is heard is a "tap": a slot 0...9, or `removed(slot)` = 10...19, the original minus that candidate
+/// (what the fix took out), at its natural level.
 final class Player {
     static let slotCount = 10   // 0 = original, 1...9 = candidate slots
+    static func removed(_ slot: Int) -> Int { slot + slotCount }
 
     private let engine = AVAudioEngine()
     private var node: AVAudioSourceNode!
@@ -74,14 +77,14 @@ final class Player {
         state.with { $0.position = f; $0.cancelFade() }
     }
 
-    /// Switch what is heard. Crossfades over 5 ms; returns false when that slot has no audio.
+    /// Switch what is heard (a slot, or `removed(slot)`). Crossfades over 5 ms; false when there is no audio.
     @discardableResult
-    func setActive(_ slot: Int) -> Bool {
+    func setActive(_ tap: Int) -> Bool {
         state.with { s in
-            guard s.sources[slot] != nil else { return false }
-            if slot != s.active {
+            guard s.has(tap) else { return false }
+            if tap != s.active {
                 s.previous = s.active
-                s.active = slot
+                s.active = tap
                 s.fadeLeft = s.fadeFrames
             }
             return true
@@ -133,6 +136,21 @@ final class RenderState {
         }
         mutating func cancelFade() { fadeLeft = 0 }
 
+        func has(_ tap: Int) -> Bool {
+            if tap < Player.slotCount { return sources[tap] != nil }
+            let slot = tap - Player.slotCount
+            return slot > 0 && slot < Player.slotCount && sources[0] != nil && sources[slot] != nil
+        }
+
+        /// The tap as `a * gain - b`: a slot is (source, its gain, nil); removed is (original, 1, candidate).
+        func parts(_ tap: Int) -> (PCM?, Float, PCM?) {
+            if tap < Player.slotCount { return (sources[tap], gains[tap], nil) }
+            // a removed tap whose candidate was just cleared is silence, so the switch away fades in
+            // instead of jumping from the quiet removed sound to the full original
+            guard let cand = sources[tap - Player.slotCount] else { return (nil, 1, nil) }
+            return (sources[0], 1, cand)
+        }
+
         /// The frame now audible: render position minus `latency`, wrapped into the loop however short it is.
         func heard(latency: Int) -> Int {
             let p = position - latency
@@ -165,6 +183,12 @@ final class RenderState {
         return p.sample(frame, ch)
     }
 
+    @inline(__always)
+    private static func tapValue(_ t: (PCM?, Float, PCM?), _ frame: Int, _ ch: Int) -> Float {
+        let v = value(t.0, frame, ch) * t.1
+        return t.2 == nil ? v : v - value(t.2, frame, ch)
+    }
+
     func render(_ n: Int, _ out: UnsafeMutableAudioBufferListPointer) {
         os_unfair_lock_lock(&lock)
         defer { os_unfair_lock_unlock(&lock) }
@@ -176,8 +200,7 @@ final class RenderState {
         // no allocation on the render thread: at most two output channels
         let p0 = out[0].mData!.assumingMemoryBound(to: Float.self)
         let p1 = chans > 1 ? out[1].mData!.assumingMemoryBound(to: Float.self) : p0
-        let cur = s.sources[s.active], prev = s.sources[s.previous]
-        let gCur = s.gains[s.active], gPrev = s.gains[s.previous]
+        let cur = s.parts(s.active), prev = s.parts(s.previous)
         let F = s.fadeFrames
         for i in 0..<n {
             if let l = s.loop, s.position >= l.upperBound {
@@ -199,11 +222,11 @@ final class RenderState {
             }
             let fade: Float = s.fadeLeft > 0 ? Float(s.fadeLeft) / Float(F) : 0
             for c in 0..<min(chans, 2) {
-                var v = Self.value(cur, s.position, c) * gCur
-                if seamMix > 0 { v = v * (1 - seamMix) + Self.value(cur, seamFrame, c) * gCur * seamMix }
+                var v = Self.tapValue(cur, s.position, c)
+                if seamMix > 0 { v = v * (1 - seamMix) + Self.tapValue(cur, seamFrame, c) * seamMix }
                 if fade > 0 {
-                    var pv = Self.value(prev, s.position, c) * gPrev
-                    if seamMix > 0 { pv = pv * (1 - seamMix) + Self.value(prev, seamFrame, c) * gPrev * seamMix }
+                    var pv = Self.tapValue(prev, s.position, c)
+                    if seamMix > 0 { pv = pv * (1 - seamMix) + Self.tapValue(prev, seamFrame, c) * seamMix }
                     v = v * (1 - fade) + pv * fade
                 }
                 if c == 0 { p0[i] = v } else { p1[i] = v }

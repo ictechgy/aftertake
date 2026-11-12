@@ -49,6 +49,9 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | Zoom | 전체 / − / + in the top bar, pinch, `⌘`+scroll, `=`/`-`. `F` fits the whole song |
 | Lyric timing | **가사** menu: `⌘[` / `⌘]` move by 0.01 s (`⇧` for 0.1 s) |
 | Ask Claude | **고쳐 달라고 하기** puts the mark on the request list; then tell Claude Code "부탁한 곳 고쳐 줘". Or **보낼 말 복사** and paste the sentence into Claude Code |
+| Strengths | A fix made at three strengths shows as one row with **약하게 \| 보통 \| 세게**. Click one to switch to it at the same spot |
+| What a fix removed | While a fixed version plays, **뺀 소리 듣기** (or `R`) plays only what it took out (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **고친 소리 듣기**, goes back |
+| Melody check | A fixed version whose notes changed shows **멜로디가 달라졌을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
 | Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
 ## Connect Claude Code (MCP)
@@ -65,9 +68,11 @@ What Claude Code can do:
 - `get_selection`: what you are listening to in the app now. When the app is closed, this reports `app_running: false`
 - `extract_region`: cut a mark's range to a WAV for processing
 - `add_candidate`: register a processed file as a candidate. Delays such as afftdn's 1200 samples are found and corrected automatically. A region file is laid into the original with crossfades. To stack fixes, pass `base_candidate_id`
+  Pass `group` and `strength` (`soft`/`normal`/`hard`) to make one fix at three strengths. Each candidate comes back with `melody`: `kept: false` means the notes changed, at the times in `differs`
+- `check_candidates`: run the melody check on candidates made before it existed
 - `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
 
-Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell Claude "부탁한 곳 고쳐 줘". Claude reads the requests and adds candidates in different strengths. You click each row under 들어 보기 (or press `1`/`2`/`3`) and press 고르기 on the one you like.
+Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell Claude "부탁한 곳 고쳐 줘". Claude reads the requests and adds one fix at three strengths. You click the row under 들어 보기, switch 약하게 / 보통 / 세게, press `R` to hear what each one removed, and press 고르기 on the one you like.
 
 ## Tests
 
@@ -86,7 +91,7 @@ Pass environment variables at launch and the app saves its own window as an imag
 open --env SONGSTUDIO_SNAPSHOT=/tmp/shot.png --env SONGSTUDIO_VIEW=29.2,31.2 --env SONGSTUDIO_ACTIVE=1 build/SongStudio.app
 ```
 
-You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
+You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
 
 ## Rules
 

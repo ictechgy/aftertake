@@ -21,7 +21,10 @@ mcp = MCPServer(
         "app. Keep the melody: prefer local processing over regenerating with Suno. "
         "When the user says something like '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
         "the marks where the user pressed 고쳐 달라고 하기 in the app. Add one or more candidates per mark with "
-        "mark_id set; skip marks that already have a candidate made after the request unless the user asks again."
+        "mark_id set; skip marks that already have a candidate made after the request unless the user asks again. "
+        "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
+        "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
+        "or remove it before telling the user it is ready."
     ),
 )
 
@@ -176,7 +179,8 @@ def get_selection(project: str) -> dict:
 @mcp.tool()
 def add_candidate(project: str, file: str, label: str, mark_id: str | None = None, note: str = "",
                   offset: float | None = None, align: bool = True, xfade_ms: float = 10.0,
-                  base_candidate_id: str | None = None) -> dict:
+                  base_candidate_id: str | None = None, group: str | None = None,
+                  strength: str | None = None) -> dict:
     """Add a processed version for the user to A/B in the app. It gets a fixed slot number 1-9 (the key the
     user presses), and `changed` lists where it differs from the original.
 
@@ -195,9 +199,23 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     mark_id: the mark this answers, if any.
     base_candidate_id: lay the region into this candidate instead of the original, to stack fixes (e.g. the
     candidate the user already chose for an earlier mark).
+    group, strength: for one recipe at three strengths, add three candidates with the same `group` (any short
+    name, e.g. "declick-m1") and `strength` "soft", "normal", "hard", and the same label without the strength
+    (e.g. "칙 소리 줄임"). The app shows them as one row with a 약하게 | 보통 | 세게 switch. Center the three on
+    the mark's `amount`. The user can also hear what each one removed (original minus candidate), so a fix
+    that takes out voice or drums shows itself.
+    Returns the candidate with `changed` and `melody`: {kept, similarity, differs}. kept false means the
+    pitch content changed in `differs` (seconds): the melody was not kept.
     """
     return C.add_candidate(Project.open(project), file, label, mark_id, note, offset, align, xfade_ms,
-                           base_candidate_id)
+                           base_candidate_id, group, strength)
+
+
+@mcp.tool()
+def check_candidates(project: str, force: bool = False) -> list[dict]:
+    """Run the melody check on candidates made before it existed (or on all with force). Returns each
+    candidate's id, label and melody {kept, similarity, differs}."""
+    return C.check_candidates(Project.open(project), force)
 
 
 @mcp.tool()
