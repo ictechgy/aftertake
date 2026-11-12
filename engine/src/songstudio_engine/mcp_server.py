@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from . import candidates as C
 from .importer import import_song as _import_song
+from .importer import retime_lyrics as _retime_lyrics
 from .project import Project, ProjectError, list_projects as _list
 
 mcp = MCPServer(
@@ -295,6 +296,17 @@ def import_song(song_dir: str, suno_words: str | None = None) -> dict:
     logs: list[str] = []
     d = _import_song(song_dir, suno_words, log=logs.append)
     return {"project": d.name, "folder": str(d), "log": logs}
+
+
+@mcp.tool()
+def retime_lyrics(project: str, suno_alignment: str) -> dict:
+    """Replace the project's lyric word timings with Suno's own alignment (more exact than Whisper, which runs
+    early). Get it with the Suno MCP `audio-lyrics-alignment` tool (free) for the clip the user confirmed is this
+    song, then pass the result here as a JSON string or a saved file path. The lyric text stays; an alignment
+    that matches under 60% of the words is refused as probably another take."""
+    logs: list[str] = []
+    out = _retime_lyrics(Project.open(project), suno_alignment, log=logs.append)
+    return {**out, "log": logs}
 
 
 def run() -> None:

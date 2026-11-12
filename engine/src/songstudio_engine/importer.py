@@ -10,9 +10,49 @@ from pathlib import Path
 from songpipe import lyrics as L
 from songpipe.song import parse_song
 
-from .project import SCHEMA_VERSION, ProjectError, decode, now_iso, probe, projects_root, write_json
+from .project import SCHEMA_VERSION, ProjectError, decode, now_iso, probe, projects_root, read_json, write_json
 
 AUDIO_NAMES = ("audio.wav", "audio.flac", "audio.mp3", "audio.m4a")
+
+# Suno section tags -> the names the app shows. Style tags like [Soft, Intimate] are not sections.
+_SECTIONS = [("final chorus", "마지막 후렴"), ("pre-chorus", "프리코러스"), ("prechorus", "프리코러스"),
+             ("post-chorus", "후렴 뒤"), ("chorus", "후렴"), ("hook", "후렴"), ("refrain", "후렴"),
+             ("verse", "절"), ("bridge", "브릿지"), ("intro", "전주"), ("outro", "후주"), ("interlude", "간주"),
+             ("solo", "간주"), ("break", "간주")]
+
+
+def _section_name(tag: str) -> str | None:
+    t = tag.strip().strip("[]").strip().casefold()
+    for key, name in _SECTIONS:
+        if t.startswith(key) or (key == "solo" and t.endswith("solo")):
+            if name == "절":
+                num = re.search(r"\d+", t)
+                return f"{num.group()}절" if num else "절"
+            return name
+    return None
+
+
+def line_sections(lyrics_text: str) -> list[str | None]:
+    """The section of each display line (same order as songpipe's lyric_lines): the last section tag above it."""
+    out, current = [], None
+    for ln in lyrics_text.splitlines():
+        if not ln.strip():
+            continue
+        if L._TAG_LINE.match(ln):
+            current = _section_name(ln) or current
+            continue
+        out.append(current)
+    return out
+
+
+def _sections_for(project, lines: list[str]) -> list[str | None] | None:
+    """Sections from the project's song.md when its lyric lines are the project's lines, else None."""
+    try:
+        song = parse_song((Path(project.meta["source"]["song_dir"]) / "song.md").read_text(encoding="utf-8"))
+    except (OSError, KeyError, ValueError):
+        return None
+    secs = line_sections(song.lyrics)
+    return secs if L.lyric_lines(song) == lines and len(secs) == len(lines) else None
 
 
 def _transcript_units(words: list[dict], cap_onsets: bool) -> tuple[list[str], list[float], list[float]]:
@@ -168,6 +208,8 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
             transcript = L.suno_words(Path(suno_words).expanduser().read_text(encoding="utf-8"))
             source, cap = "suno", False
             shutil.copy2(Path(suno_words).expanduser(), dst / "suno-alignment.json")
+            spans = None   # Suno knows where its own words are; lyrics.lrc lines came from Whisper and run early
+
         elif (src / "build" / "transcript.json").exists():
             transcript = json.loads((src / "build" / "transcript.json").read_text(encoding="utf-8"))["words"]
             source, cap = "whisper", True
@@ -177,6 +219,11 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
             log("가사 시각 정보가 없어 가사 없이 가져옵니다.")
         else:
             lyrics["lines"] = word_timings(lines, transcript, spans, duration, cap)
+            secs = line_sections(song.lyrics)
+            if len(secs) == len(lyrics["lines"]):
+                for ln, sec in zip(lyrics["lines"], secs):
+                    if sec:
+                        ln["section"] = sec
             lyrics["source"] = source + ("+lrc" if spans else "")
             est = sum(w["est"] for ln in lyrics["lines"] for w in ln["words"])
             n = sum(len(ln["words"]) for ln in lyrics["lines"])
@@ -195,3 +242,42 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
     (dst / "candidates").mkdir(exist_ok=True)
     log(f"프로젝트: {dst}")
     return dst
+
+
+def retime_lyrics(project, suno_words: str, log=print) -> dict:
+    """Replace a project's word timings with Suno's own lyric alignment, keeping the lyric text.
+
+    `suno_words` is a path to the saved `audio-lyrics-alignment` result (or `start end word` lines), or that
+    text itself. Whisper word times on a full mix run early by up to a second; Suno's are where the words are
+    sung. Refuses an alignment that matches less than 60% of the words: that is most likely another take.
+    """
+    lines = [ln["text"] for ln in project.lyrics.get("lines", [])]
+    if not lines:
+        raise ProjectError("이 프로젝트에는 가사가 없습니다.")
+    src = str(suno_words).strip()
+    text = src if src[:1] in "{[" or "\n" in src else Path(src).expanduser().read_text(encoding="utf-8")
+    try:
+        transcript = L.suno_words(text)
+    except L.LyricsError as e:
+        raise ProjectError(str(e)) from None
+    new = word_timings(lines, transcript, None, float(project.meta["duration"]), False)
+    secs = _sections_for(project, lines) or [ln.get("section") for ln in project.lyrics["lines"]]
+    for ln, sec in zip(new, secs):
+        if sec:
+            ln["section"] = sec
+    n = sum(len(ln["words"]) for ln in new)
+    est = sum(w["est"] for ln in new for w in ln["words"])
+    if n and (n - est) / n < 0.6:
+        raise ProjectError(f"가사와 맞는 단어가 {n - est}/{n}개뿐입니다. 다른 테이크의 정렬 같습니다(곡 ID를 확인하세요).")
+    old = read_json(project.root / "lyrics.json", {"lines": []})
+    shifts = [w2["s"] - w1["s"] for l1, l2 in zip(old.get("lines", []), new) if len(l1.get("words", [])) == len(l2["words"])
+              for w1, w2 in zip(l1["words"], l2["words"])]
+    (project.root / "suno-alignment.json").write_text(text, encoding="utf-8")
+    write_json(project.root / "lyrics.json", {"schema_version": SCHEMA_VERSION, "source": "suno", "lines": new})
+    out = {"words": n, "estimated": est,
+           "median_shift": round(sorted(shifts)[len(shifts) // 2], 3) if shifts else None}
+    log(f"가사 시각을 Suno 정렬로 바꿨습니다: 단어 {n}개(추정 {est}개)"
+        + (f", 예전보다 가운데값 {out['median_shift']:+.2f}초" if shifts else ""))
+    if project.lyrics_offset:
+        log(f"앱의 가사 오프셋이 {project.lyrics_offset:+.2f}초로 남아 있습니다. 필요 없으면 앱에서 0으로 돌리세요.")
+    return out

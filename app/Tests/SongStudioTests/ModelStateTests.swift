@@ -30,6 +30,42 @@ final class ModelStateTests: XCTestCase {
         try JSONDecoder().decode(MarksFile.self, from: Data(contentsOf: d.appendingPathComponent("marks.json"))).marks
     }
 
+    func testLineSpansFollowWordsAndAnchorsFollowTiming() throws {
+        let d = try makeProject("lyrics")
+        let lyrics = #"{"source":"suno","lines":[{"text":"a b","start":0.0,"end":0.9,"section":"1절","words":[{"w":"a","s":0.2,"e":0.4,"est":false},{"w":"b","s":0.5,"e":0.7,"est":false}]}]}"#
+        try lyrics.write(to: d.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        let line = try XCTUnwrap(model.lineSpans.first)
+        XCTAssertEqual(line.s, 0.2)                 // where it is sung, not the line's own (earlier) start
+        XCTAssertEqual(line.e, 0.7)
+        XCTAssertEqual(line.section, "1절")
+        XCTAssertEqual(model.lineSpan(at: 0.6)?.text, "a b")
+        model.cursor = 0.55
+        model.addMark()
+        XCTAssertEqual(model.marks.first?.anchor?.text, "b")
+        XCTAssertEqual(model.marks.first?.anchor?.offset ?? 0, 0.05, accuracy: 1e-9)
+        model.nudgeLyrics(0.1)                      // the words move; the mark stays and its description follows
+        XCTAssertEqual(model.marks.first?.start, 0.55)
+        XCTAssertEqual(model.marks.first?.anchor?.offset ?? 0, -0.05, accuracy: 1e-9)
+        model.resetLyricsOffset()
+    }
+
+    func testOpeningAnotherProjectWithLyricsDoesNotTakeTheOldMarks() throws {
+        let a = try makeProject("la"), b = try makeProject("lb")
+        let lyrics = { (w: String) in #"{"lines":[{"text":"\#(w)","start":0.1,"end":0.9,"words":[{"w":"\#(w)","s":0.1,"e":0.9,"est":false}]}]}"# }
+        try lyrics("x").write(to: a.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        try lyrics("y").write(to: b.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        let mark = #"{"schema_version":1,"marks":[{"id":"ma","start":0.5,"end":0.5,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]}"#
+        try mark.write(to: a.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(a)                    // the stored mark has no anchor yet: opening fills it in and saves
+        model.open(b)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(try marks(b).map(\.id), [])
+        XCTAssertEqual(try marks(a).first?.anchor?.text, "x")
+    }
+
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {
         let a = try makeProject("a"), b = try makeProject("b")
         let model = AppModel()
@@ -199,7 +235,7 @@ final class ModelStateTests: XCTestCase {
         XCTAssertTrue(model.requestText(for: boxed).contains("2.0–6.0kHz"))
         model.toggleBandSolo()
         XCTAssertTrue(model.bandSolo)
-        XCTAssertTrue(model.heardLabel.hasSuffix("2.0–6.0kHz만"))
+        XCTAssertEqual(model.soloBand, 2000...6000)                         // what the top bar shows as "…만"
         model.cursor = 0.8
         model.selection = nil
         model.addMark()                                                    // a plain mark, now open: no band

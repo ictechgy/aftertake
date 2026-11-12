@@ -119,6 +119,33 @@ def test_extract_region_roundtrip(project):
     assert item["changed"] == [] and item["aligned_by_samples"] == 0
 
 
+def test_line_sections_from_tags():
+    from songstudio_engine.importer import line_sections
+    text = "[Intro]\n[Clean Guitar]\n\n[Verse 1]\n[Soft]\n하나\n둘\n\n[Pre-Chorus]\n셋\n[Chorus]\n넷\n[Guitar Solo]\n[Final Chorus]\n다섯"
+    assert line_sections(text) == ["1절", "1절", "프리코러스", "후렴", "마지막 후렴"]
+
+
+def test_retime_lyrics_from_suno(project):
+    from songstudio_engine.importer import retime_lyrics
+    write_json(project.root / "lyrics.json", {"lines": [
+        {"text": "잘 지내니", "start": 0.5, "end": 2.0, "words": [{"w": "잘", "s": 0.5, "e": 1.0, "est": False},
+                                                              {"w": "지내니", "s": 1.0, "e": 2.0, "est": False}]}]})
+    align = {"words": [{"word": "[Verse]\n잘", "start_s": 1.3, "end_s": 1.7, "success": True},
+                       {"word": " 지", "start_s": 1.76, "end_s": 1.84, "success": True},
+                       {"word": "내", "start_s": 2.17, "end_s": 2.58, "success": True},
+                       {"word": "니", "start_s": 2.64, "end_s": 2.8, "success": True}]}
+    out = retime_lyrics(project, json.dumps(align), log=lambda *_: None)
+    ws = project.lyrics["lines"][0]["words"]
+    assert [(w["w"], w["s"], w["e"], w["est"]) for w in ws] == [("잘", 1.3, 1.7, False), ("지내니", 1.76, 2.8, False)]
+    assert project.lyrics["source"] == "suno" and out["estimated"] == 0
+    assert (project.root / "suno-alignment.json").exists()
+    # another take's alignment (different words) is refused and lyrics.json is left alone
+    other = {"words": [{"word": "전혀", "start_s": 1.0, "end_s": 1.5}, {"word": " 다른", "start_s": 1.6, "end_s": 2.0}]}
+    with pytest.raises(ProjectError):
+        retime_lyrics(project, json.dumps(other), log=lambda *_: None)
+    assert project.lyrics["lines"][0]["words"][0]["s"] == 1.3
+
+
 def test_lyrics_offset_and_session_alive(project):
     import os
     write_json(project.root / "lyrics.json", {"lines": [{"text": "a", "start": 1, "end": 2,

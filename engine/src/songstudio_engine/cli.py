@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("project")
     r.add_argument("mark_id")
 
+    t = sub.add_parser("lyrics", help="가사 시각을 Suno 가사 정렬(audio-lyrics-alignment 결과)로 바꾸기")
+    t.add_argument("project")
+    t.add_argument("--suno", required=True, help="정렬 결과 JSON 파일 (또는 '시작 끝 단어' 줄)")
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -65,6 +69,10 @@ def main(argv: list[str] | None = None) -> int:
 
             item = render(Project.open(args.project), args.mark_id)
             print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리 {item['slot']}번: {item['note']}")
+        elif args.cmd == "lyrics":
+            from .importer import retime_lyrics
+
+            retime_lyrics(Project.open(args.project), args.suno)
         elif args.cmd == "mcp":
             from .mcp_server import run
 

@@ -17,16 +17,39 @@ enum Theme {
     static let line = dyn(0xEBEBEE, 0x38383A)        // separators
     static let ink = dyn(0x1C1C1E, 0xF2F2F7)         // body text, primary button
     static let sub = dyn(0x8E8E93, 0x98989F)         // secondary text, lane names
-    static let wave = dyn(0xA4A4AA, 0x6E6E74)        // the original's waveform (grey)
-    static let candidate = dyn(0x1C1C1E, 0xF2F2F7)   // a fixed version being heard (ink)
+    // Colour only answers a question about the song (2026-11-13 redesign, after "너무 칙칙함"):
+    // blue = the song as it is, green = fixed / chosen, red = an open problem. Chrome stays ink and grey.
+    static let wave = dyn(0x7D96DB, 0x6680C8)        // the original's waveform
+    static let candidate = dyn(0x3F8F66, 0x66B78D)   // where the heard fixed version differs; 골랐어요
+    static let fixed = candidate
     static let selection = dyn(0x1C1C1E, 0xF2F2F7, alpha: 0.07)
     static let playhead = dyn(0x1C1C1E, 0xF2F2F7)
+    static let lyricInk = dyn(0x3A3A3C, 0xD1D1D6)    // lyric text, a step softer than body text
+    static let lyricBar = dyn(0xE6EBF7, 0x2B3140)    // where a word or line is sung (a breath of the song's blue)
+    static let lyricNow = dyn(0x1C1C1E, 0xF2F2F7)    // the word / line being sung
     static let paper = dyn(0xFBF6E9, 0x2C2A26)       // handwritten note (night: warm dark grey, not muddy)
     static let paperInk = dyn(0x4A4032, 0xF5ECD7)
 
     /// The one accent: open marks. Resolved marks turn grey.
     static let accent = NSColor(srgbRed: 0xE5 / 255.0, green: 0x65 / 255.0, blue: 0x5B / 255.0, alpha: 1)
     static func mark(_ m: Mark) -> NSColor { m.status == "resolved" ? sub : accent }
+
+    /// A small dot beside the kind's name (never a pin fill: five pin colours read as a candy box).
+    static func kind(_ k: MarkKind) -> NSColor {
+        switch k {
+        case .noise: return dyn(0xC07A3A, 0xD18A54)
+        case .beat: return dyn(0x5B7FD6, 0x7D9BE8)
+        case .melody: return dyn(0x7E6BB0, 0x9C8CC9)
+        case .ending: return dyn(0x4E8E8B, 0x6FB0AD)
+        case .other: return sub
+        }
+    }
+
+    /// Spectrogram ramp, quiet → loud: the waveform's blue, deepening (light) or brightening (dark). No rainbow.
+    static func spectrumStops(dark: Bool) -> [(Double, Double, Double)] {
+        dark ? [(0x1C, 0x1C, 0x1E), (0x2E, 0x41, 0x60), (0x4C, 0x6C, 0x9C), (0x9D, 0xB9, 0xE8), (0xE8, 0xEF, 0xFB)]
+             : [(0xFF, 0xFF, 0xFF), (0xC9, 0xD8, 0xEF), (0x7F, 0xA0, 0xD6), (0x3E, 0x66, 0xA8), (0x1E, 0x33, 0x66)]
+    }
 
     static func isDark(_ view: NSView?) -> Bool {
         (view?.effectiveAppearance ?? NSApp.effectiveAppearance).bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -140,6 +163,17 @@ struct PlayGlyph: Shape {
             p.addLine(to: CGPoint(x: r.minX + r.width * 0.26, y: r.maxY - r.height * 0.12))
             p.closeSubpath()
         }
+        return p
+    }
+}
+
+/// A small hand-drawn "open this" chevron pointing right (rotate 90° when open).
+struct Chevron: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + r.width * 0.22, y: r.minY + r.height * 0.08))
+        p.addLine(to: CGPoint(x: r.maxX - r.width * 0.12, y: r.midY + r.height * 0.02))
+        p.addLine(to: CGPoint(x: r.minX + r.width * 0.25, y: r.maxY - r.height * 0.1))
         return p
     }
 }

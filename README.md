@@ -32,7 +32,7 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 ```
 
 - The audio is copied as-is into `projects/<slug>/audio.wav`. The app's time axis follows this file. The Suno Studio clock was off by about 2.3 seconds, but here the file and the screen use the same clock.
-- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, from the `audio-lyrics-alignment` result). Otherwise they come from songpipe's Whisper words and `lyrics.lrc`. Estimated words are shown dimmed.
+- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, from the `audio-lyrics-alignment` result). Otherwise they come from songpipe's Whisper words and `lyrics.lrc`. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `songstudio-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`. Lines also get their section (1절, 후렴 …) from song.md's tags.
 
 ## Using the app
 
@@ -41,20 +41,20 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | Play/pause | `Space` |
 | Move | Click (the open mark stays open). Click a word to jump to it; double-click a word to select and loop that word |
 | Select a range | Drag |
-| Mark | **짚기** button or `M`. With a selection it marks a range; without one, a point at the cursor. The mark opens in the right panel: 문제 (kind), 고칠 세기 (strength) and a note |
+| Mark | **짚기** button or `M`. With a selection it marks a range; without one, a point at the cursor. The mark opens in the right panel: 문제 (kind), a note, then 고치기 with two ways (AI에게 부탁 with 얼마나, or 카드로 고치기) |
 | Move a mark | Select it, then `←`/`→` moves 10 ms (`Shift` for 1 ms). You can also drag it or its edges |
 | Loop | `L`. Loops the selection, or the selected mark (a point mark loops 0.2 s on each side) |
-| Switch sound | Click a row under 들어 보기, or `0` original, `1`–`9` candidates. The **듣는 소리** button (or `` ` ``) flips between the original and the last candidate. Switching uses a 5 ms crossfade at the same position |
+| Switch sound | Click a row under 들어 보기, or `0` original, `1`–`9` candidates. The **지금 원본 \| 고친 소리** switch in the top bar (or `` ` ``) flips between the original and the last candidate. Switching uses a 5 ms crossfade at the same position |
 | Loudness match | On by default (보기 menu). Matches each candidate's loudness to the original over the loop range, so a quieter version doesn't lose the comparison just for being quieter |
 | Zoom | 전체 / − / + in the top bar, pinch, `⌘`+scroll, `=`/`-`. `F` fits the whole song |
 | Lyric timing | **가사** menu: `⌘[` / `⌘]` move by 0.01 s (`⇧` for 0.1 s) |
 | Ask an AI | **고쳐 달라고 하기** puts the mark on the request list; then tell any connected AI "부탁한 곳 고쳐 줘". Or **보낼 말 복사** and paste the sentence into it |
 | Strengths | A fix made at three strengths shows as one row with **약하게 \| 보통 \| 세게**. Click one to switch to it at the same spot |
 | What a fix removed | While a fixed version plays, **뺀 소리 듣기** (or `R`) plays only what it took out (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **고친 소리 듣기**, goes back |
-| Frequency band | With the frequency view on (`⌘2`), drag a box on it and press `M`: the mark keeps that band too. In the mark's detail, **이 대역만 듣기** (or `B`) plays only that band, original and fixes alike |
+| Frequency band | With the frequency view on (`⌘2`), drag a box on it and press `M`: the mark keeps that band too. In the mark's detail, **이 높이만 듣기** (or `B`) plays only that band, original and fixes alike |
 | Melody check | A fixed version whose notes changed shows **멜로디가 달라졌을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
-| Fix it yourself | In a mark's detail, **직접 고치기** has five cards in a fixed order: 클릭·칙, 고정음, 바탕 잡음, 쇳소리, EQ. Switch one on or move its 세기 slider, and when you let go the app makes **카드로 고친 소리** (one per mark, same key each time) and plays it if you were listening to the original there. A fix an AI drafted with cards has **카드로 열기** to take its settings as a starting point |
-| Find similar spots | In a mark's detail, **곡 전체에서 찾기** looks for the same sound elsewhere (marks up to 1 s). Each place is a suggestion (a hollow pin on the ruler): click it to hear it, then **짚기** to mark it like the original or **아니에요** to drop it. **모두 짚기** can be undone once |
+| Fix it yourself | In a mark's detail, **고치기 → 카드로 고치기** has five cards in a fixed order: 클릭·칙, 고정음, 바탕 잡음, 쇳소리, EQ. Switch one on or move its 세기 slider, and when you let go the app makes **카드로 고친 소리** (one per mark, same key each time) and plays it if you were listening to the original there. A fix an AI drafted with cards has **카드로 열기** to take its settings as a starting point |
+| Find similar spots | In a mark's detail, open **같은 소리 찾기** and press **곡 전체에서 찾기** looks for the same sound elsewhere (marks up to 1 s). Each place is a suggestion (a grey hollow diamond on the ruler while that mark is open): click it to hear it, then **짚기** to mark it like the original or **아니에요** to drop it. **모두 짚기** can be undone once |
 | Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
 ## Connect an AI (MCP)
@@ -87,6 +87,7 @@ What the AI can do:
 - `render_chain`: draft a fix with the app's cards (`declick`, `tonal`, `denoise`, `deshimmer`, `eq`, each with an amount 0-1). The user can open the draft as cards and adjust it
 - `find_similar`: search the song for sounds like a mark's. The results show up in the app as suggestions for the user to accept or drop
 - Marks with `fmin`/`fmax` (Hz) have a frequency band: `extract_region` also returns `band_path` (that band only); process it and add it with `add_candidate(..., band_only=true)`, and nothing outside the band changes
+- `retime_lyrics`: replace word timings with Suno's own alignment (refuses one that matches under 60% of the words)
 - `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
 
 Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell the AI "부탁한 곳 고쳐 줘". It reads the requests and adds one fix at three strengths. You click the row under 들어 보기, switch 약하게 / 보통 / 세게, press `R` to hear what each one removed, and press 고르기 on the one you like.

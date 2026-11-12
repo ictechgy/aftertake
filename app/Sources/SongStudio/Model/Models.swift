@@ -25,6 +25,7 @@ struct LyricLine: Codable, Equatable {
     var start: Double
     var end: Double
     var words: [Word]
+    var section: String?   // "1절", "후렴", … from the song's [Verse 1] / [Chorus] tags
 }
 
 struct LyricsFile: Codable, Equatable {

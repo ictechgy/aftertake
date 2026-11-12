@@ -12,6 +12,16 @@ struct FlatWord: Identifiable, Equatable {
     var est: Bool
 }
 
+/// A lyric line where it is actually sung: from its first word's start to its last word's end.
+struct LineSpan: Equatable {
+    var index: Int       // 0-based line number
+    var text: String
+    var section: String?
+    var s: Double
+    var e: Double
+    var words: Range<Int>   // indices into AppModel.words
+}
+
 /// The playhead, kept apart from AppModel so only the views that show time redraw at 60 Hz.
 @MainActor
 final class PlayClock: ObservableObject {
@@ -26,6 +36,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var meta: ProjectMeta?
     @Published private(set) var lines: [LyricLine] = []
     @Published private(set) var words: [FlatWord] = []
+    @Published private(set) var lineSpans: [LineSpan] = []
     @Published private(set) var marks: [Mark] = []
     @Published private(set) var candidates: [Candidate] = []
     @Published private(set) var lyricsOffset: Double = 0
@@ -72,8 +83,12 @@ final class AppModel: ObservableObject {
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
     @Published var loudnessMatch = true { didSet { applyGains() } }
     /// The frequency picture is for hunting clicks; off unless asked for.
+    /// A screenshot run (SONGSTUDIO_SNAPSHOT) leaves the user's saved view settings alone.
+    static let debugRun = ProcessInfo.processInfo.environment["SONGSTUDIO_SNAPSHOT"] != nil
+    /// One-time bubbles: not in screenshot runs unless SONGSTUDIO_HINTS=1 asks to check them.
+    static let showsHints = !debugRun || ProcessInfo.processInfo.environment["SONGSTUDIO_HINTS"] == "1"
     @Published var showSpectrum = UserDefaults.standard.bool(forKey: "showSpectrum") {
-        didSet { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") }
+        didSet { if !Self.debugRun { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") } }
     }
     @Published private(set) var appliedGains = [Float](repeating: 1, count: Player.slotCount)
     @Published private(set) var isPlaying = false
@@ -116,6 +131,9 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
+        // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
+        // words re-anchors marks and saves them, which would write them into this project
+        marks = []; lyricsOffset = 0
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
@@ -189,13 +207,34 @@ final class AppModel: ObservableObject {
 
     private func rebuildWords() {
         var out: [FlatWord] = []
+        var spans: [LineSpan] = []
         for (li, line) in lines.enumerated() {
+            let first = out.count
             for (wi, w) in line.words.enumerated() {
                 out.append(FlatWord(id: out.count, line: li + 1, index: wi, text: w.w,
                                     s: w.s + lyricsOffset, e: w.e + lyricsOffset, est: w.est))
             }
+            let ws = out[first..<out.count]
+            spans.append(LineSpan(index: li, text: line.text, section: line.section,
+                                  s: ws.first?.s ?? line.start + lyricsOffset,
+                                  e: max(ws.map(\.e).max() ?? line.end + lyricsOffset, ws.first?.s ?? line.start + lyricsOffset),
+                                  words: first..<out.count))
         }
         words = out
+        lineSpans = spans
+        refreshAnchors()
+    }
+
+    /// Marks describe their place by the nearest word. When the word times change (Suno timings replace
+    /// Whisper's, or the lyrics offset moves) the mark stays where it is and only that description follows.
+    private func refreshAnchors() {
+        guard !words.isEmpty, !marks.isEmpty else { return }
+        var changed = false
+        for i in marks.indices {
+            let a = anchor(for: marks[i].start)
+            if a != marks[i].anchor { marks[i].anchor = a; changed = true }
+        }
+        if changed { saveMarks() }
     }
 
     private func reloadMarks() {
@@ -419,6 +458,7 @@ final class AppModel: ObservableObject {
     // MARK: words
 
     func word(at t: Double) -> FlatWord? { words.first { $0.s <= t && t < $0.e } }
+    func lineSpan(at t: Double) -> LineSpan? { lineSpans.first { $0.s <= t && t < $0.e } }
 
     func playWord(_ w: FlatWord) {
         selectedMarkID = nil
@@ -651,10 +691,11 @@ final class AppModel: ObservableObject {
         if !isPlaying { togglePlay() }
     }
 
-    var heardLabel: String {
-        let band = bandSolo ? soloBand.map { " · \(Fmt.band($0))만" } ?? "" : ""
-        guard activeSlot != 0, let c = candidate(slot: activeSlot) else { return "원본" + band }
-        return (hearingRemoved ? "뺀 소리: " : "") + title(of: c) + band
+    /// The fixed side of the 원본 | 고친 소리 switch: the one playing, else the last one heard, else the first.
+    var fixedLabel: String {
+        let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? candidates.compactMap(\.slot).min() ?? 0)
+        guard let c = candidate(slot: slot) else { return "고친 소리" }
+        return (activeSlot != 0 && hearingRemoved ? "뺀 소리: " : "") + "\(slot). " + title(of: c)
     }
 
     // MARK: frequency bands
@@ -901,6 +942,12 @@ final class AppModel: ObservableObject {
     /// Every visible suggestion with the mark it came from, for the timeline.
     var allSuggestions: [(markID: String, suggestion: Suggestion)] {
         searches.flatMap { s in suggestions(for: s.mark_id).map { (markID: s.mark_id, suggestion: $0) } }
+    }
+
+    /// On the timeline only the open mark's suggestions show, so the ruler isn't full of guesses.
+    var shownSuggestions: [(markID: String, suggestion: Suggestion)] {
+        guard let id = selectedMarkID else { return [] }
+        return suggestions(for: id).map { (markID: id, suggestion: $0) }
     }
 
     func findSimilar(_ markID: String) {

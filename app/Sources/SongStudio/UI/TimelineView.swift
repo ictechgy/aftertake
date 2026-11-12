@@ -9,7 +9,7 @@ struct TimelineLayout {
     let showSpectrum: Bool
     static let gutter: CGFloat = 48   // lane names live here; time starts to its right
     static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
-    static let lyrics: CGFloat = 56
+    static let lyrics: CGFloat = 68   // section names, then lyrics, then the line being sung
     static let gap: CGFloat = 8
 
     static let waveMax: CGFloat = 260   // the sound lane sits right under the lyrics at a fixed height
@@ -108,12 +108,7 @@ final class PlayheadOverlay: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let c = content, let model = c.model, let ctx = NSGraphicsContext.current?.cgContext else { return }
         let L = c.layout
-        // the word being sung: underlined (drawing over it would hide the mark band behind it)
-        if c.showsWords, let w = model.word(at: model.cursor) {
-            let a = c.x(w.s), b = c.x(w.e)
-            ctx.setFillColor(Theme.ink.cgColor)
-            ctx.fill(CGRect(x: a + 4, y: L.lyricsLane.minY + 38, width: max(2, b - a - 8), height: 2))
-        }
+        drawSung(ctx, c, model, L.lyricsLane)
         let x = c.x(model.cursor)
         guard x >= TimelineLayout.gutter - 1, x <= bounds.width + 1 else { return }
         ctx.setFillColor(Theme.playhead.cgColor)
@@ -124,6 +119,41 @@ final class PlayheadOverlay: NSView {
         ctx.addLine(to: CGPoint(x: x, y: TimelineLayout.ruler))
         ctx.closePath()
         ctx.fillPath()
+    }
+
+    /// What is being sung now. Zoomed in: the word's bar turns to the "now" colour. Zoomed out: the line's bar
+    /// fills up to the playhead, and the whole line is shown on a plate at its start, the current word underlined.
+    private func drawSung(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel, _ r: CGRect) {
+        let t = model.cursor
+        if c.showsWords {
+            guard let w = model.word(at: t) else { return }
+            ctx.setFillColor(Theme.lyricNow.cgColor)
+            ctx.fill(CGRect(x: c.x(w.s), y: r.minY + TimelineContentView.wordBar - 0.5, width: max(2, c.x(w.e) - c.x(w.s)), height: 3))
+            return
+        }
+        guard let line = model.lineSpan(at: t) else { return }
+        let a = c.x(line.s)
+        let box = CGRect(x: a, y: r.minY + TimelineContentView.boxTop, width: max(3, c.x(line.e) - a),
+                         height: TimelineContentView.boxHeight)
+        ctx.setFillColor(Theme.lyricNow.withAlphaComponent(0.22).cgColor)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: a, y: box.minY, width: max(2, c.x(t) - a), height: box.height),
+                           cornerWidth: 3, cornerHeight: 3, transform: nil))
+        ctx.fillPath()
+        let attrs = c.textAttrs(color: Theme.ink, size: 12.5, weight: .semibold)
+        let size = (line.text as NSString).size(withAttributes: attrs)
+        let x0 = min(max(a, TimelineLayout.gutter + 4), bounds.width - size.width - 8)   // keep the whole line on screen
+        let y0 = r.minY + TimelineContentView.plateTop
+        (line.text as NSString).draw(at: CGPoint(x: x0, y: y0), withAttributes: attrs)
+        // underline the word being sung inside the full line (its place in the text, not its time)
+        if let w = model.words[line.words].first(where: { $0.s <= t && t < $0.e }) {
+            let parts = line.text.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+            guard w.index < parts.count else { return }
+            let before = parts[..<w.index].map { $0 + " " }.joined()
+            let wx = x0 + (before as NSString).size(withAttributes: attrs).width
+            let ww = (parts[w.index] as NSString).size(withAttributes: attrs).width
+            ctx.setFillColor(Theme.lyricNow.cgColor)
+            ctx.fill(CGRect(x: wx, y: y0 + 17, width: max(2, ww), height: 1.5))
+        }
     }
 }
 
@@ -281,32 +311,72 @@ final class TimelineContentView: NSView {
         }
     }
 
+    /// Lyric text sits exactly where it is sung. Zoomed in, each word starts at its own time and runs at most to
+    /// the next word; a thin bar under it shows how long it is sung. Zoomed out, each line is a box from its first
+    /// sung word to its last, with as much of its text as fits inside (then "…"); the line being sung is shown
+    /// whole on the row below by the playhead overlay, so it never covers another line.
+    static let boxTop: CGFloat = 19, boxHeight: CGFloat = 20, plateTop: CGFloat = 45
+    static let wordText: CGFloat = 21, wordBar: CGFloat = 46
+
     private func drawLyrics(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
         let v0 = viewStart, v1 = viewStart + Double(contentWidth) / pps
         if showsWords {
-            for w in model.words where w.e >= v0 && w.s <= v1 {
-                let a = x(w.s), b = x(w.e)
-                let box = CGRect(x: a, y: r.minY + 14, width: max(1, b - a - 2), height: 26)
-                ctx.setFillColor(Theme.line.cgColor)
-                ctx.fill(CGRect(x: a, y: r.minY + 16, width: w.index == 0 ? 1.5 : 1, height: 22))
-                drawText(w.text, at: CGPoint(x: a + 5, y: r.minY + 18), color: w.est ? Theme.sub : Theme.ink, size: 15, clip: box)
+            let ws = model.words
+            for (k, w) in ws.enumerated() where w.e >= v0 && w.s <= v1 + 1 {
+                let a = x(w.s)
+                let limit = k + 1 < ws.count ? x(ws[k + 1].s) - 3 : a + 400
+                ctx.setFillColor(Theme.lyricBar.cgColor)
+                ctx.fill(CGRect(x: a, y: r.minY + Self.wordBar, width: max(2, x(w.e) - a), height: 2))
+                if w.index == 0 {
+                    ctx.setFillColor(Theme.line.cgColor)
+                    ctx.fill(CGRect(x: a - 4, y: r.minY + 19, width: 1, height: 32))
+                }
+                drawText(w.text, at: CGPoint(x: a, y: r.minY + Self.wordText), color: w.est ? Theme.sub : Theme.lyricInk, size: 14,
+                         clip: CGRect(x: a, y: r.minY, width: max(0, limit - a), height: r.height))
             }
         } else {
-            // whole lines, placed left to right: a line gets its text (up to 240 pt, cut with "…") when it starts
-            // clear of the previous text; lines that would collide are skipped, so nothing overlaps
-            let attrs = textAttrs(color: Theme.ink, size: 13)
-            var free: CGFloat = -.infinity
-            for line in model.lines {
-                let s = line.start + model.lyricsOffset
-                guard line.end + model.lyricsOffset >= v0, s <= v1 else { continue }
-                let a = x(s)
-                guard a >= free else { continue }
-                let w = min((line.text as NSString).size(withAttributes: attrs).width, 240)
-                ctx.setFillColor(Theme.line.cgColor)
-                ctx.fill(CGRect(x: a, y: r.minY + 18, width: 1, height: 20))
-                drawTruncated(line.text, in: CGRect(x: a + 5, y: r.minY + 20, width: w + 1, height: 18), attrs: attrs)
-                free = a + 5 + w + 18
+            let attrs = textAttrs(color: Theme.lyricInk, size: 12)
+            for line in model.lineSpans where line.e >= v0 && line.s <= v1 {
+                let a = x(line.s), b = max(x(line.e), a + 3)
+                let box = CGRect(x: a, y: r.minY + Self.boxTop, width: b - a, height: Self.boxHeight)
+                ctx.setFillColor(Theme.lyricBar.cgColor)
+                ctx.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
+                ctx.fillPath()
+                guard box.width >= 40 else { continue }   // under ~2 letters: the box alone says where it is
+                drawTruncated(line.text, in: CGRect(x: a + 4, y: box.minY + 3, width: box.width - 7, height: 16), attrs: attrs)
             }
+        }
+        drawSections(ctx, model)
+    }
+
+    /// Where 1절, 후렴, … start: a small name on the lyrics lane's top row and a hairline down through the lanes.
+    private func drawSections(_ ctx: CGContext, _ model: AppModel) {
+        let L = layout
+        var last: String?
+        var free: CGFloat = -.infinity
+        // the section the view starts inside keeps its name at the left edge until the next one pushes it out
+        if let current = model.lineSpans.last(where: { $0.s <= viewStart && $0.section != nil })?.section {
+            let attrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)
+            let next = model.lineSpans.first(where: { $0.s > viewStart && $0.section != current && $0.section != nil })
+                .map { x($0.s) - 6 } ?? .infinity
+            let w = (current as NSString).size(withAttributes: attrs).width
+            let at = min(TimelineLayout.gutter + 4, next - w - 10)
+            if at + w > TimelineLayout.gutter {
+                drawText(current, at: CGPoint(x: at, y: L.lyricsLane.minY + 2), color: Theme.sub, size: 10.5, weight: .medium)
+                free = at + w + 6
+                last = current
+            }
+        }
+        for line in model.lineSpans {
+            defer { last = line.section ?? last }
+            guard let sec = line.section, sec != last else { continue }
+            let a = x(line.s) - 6
+            guard a >= TimelineLayout.gutter - 80, a <= bounds.width else { continue }
+            ctx.setFillColor(Theme.line.cgColor)
+            ctx.fill(CGRect(x: a, y: L.lyricsLane.minY + 2, width: 1, height: L.wave.maxY - L.lyricsLane.minY - 2))
+            guard a + 4 >= free else { continue }
+            drawText(sec, at: CGPoint(x: a + 4, y: L.lyricsLane.minY + 2), color: Theme.sub, size: 10.5, weight: .medium)
+            free = a + 4 + (sec as NSString).size(withAttributes: textAttrs(color: Theme.sub, size: 10.5, weight: .medium)).width + 6
         }
     }
 
@@ -429,23 +499,25 @@ final class TimelineContentView: NSView {
 
     /// 비슷한 곳: a hollow pin per suggestion still to look at (a range also gets a thin bar). The one
     /// being heard is filled.
+    /// The open mark's suggestions: small hollow grey diamonds (red is only for what the user marked).
     private func drawSuggestionPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        let col = Theme.accent
-        for (_, s) in model.allSuggestions {
+        let col = Theme.sub
+        for (_, s) in model.shownSuggestions {
             let a = x(s.start), b = x(s.end)
             guard b >= -10, a <= bounds.width + 10 else { continue }
             let heard = model.isHearing(s.start, s.end)
             if b - a > 2 {
-                ctx.setFillColor(col.withAlphaComponent(0.45).cgColor)
+                ctx.setFillColor(col.withAlphaComponent(0.5).cgColor)
                 ctx.fill(CGRect(x: a, y: L.rulerLane.maxY - 5, width: b - a, height: 1.5))
             }
-            let d: CGFloat = 10
-            let pin = CGRect(x: a - d / 2, y: L.rulerLane.maxY - 8 - d, width: d, height: d)
-            ctx.setFillColor((heard ? col : Theme.bg).cgColor)
-            ctx.fillEllipse(in: pin)
-            ctx.setStrokeColor(col.cgColor)
+            let d: CGFloat = 5.5, cy = L.rulerLane.maxY - 13
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: a, y: cy - d)); ctx.addLine(to: CGPoint(x: a + d, y: cy))
+            ctx.addLine(to: CGPoint(x: a, y: cy + d)); ctx.addLine(to: CGPoint(x: a - d, y: cy)); ctx.closePath()
+            ctx.setFillColor((heard ? Theme.ink : Theme.bg).cgColor)
+            ctx.setStrokeColor((heard ? Theme.ink : col).cgColor)
             ctx.setLineWidth(1.5)
-            ctx.strokeEllipse(in: pin.insetBy(dx: 0.75, dy: 0.75))
+            ctx.drawPath(using: .fillStroke)
         }
     }
 
@@ -557,6 +629,27 @@ final class TimelineContentView: NSView {
 
     // MARK: mouse
 
+    private var hoverArea: NSTrackingArea?
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    /// Zoomed out a line box is too short for its words: hovering shows the whole line.
+    override func mouseMoved(with e: NSEvent) {
+        guard let model else { return }
+        let p = convert(e.locationInWindow, from: nil)
+        var tip: String?
+        if !showsWords, layout.lyricsLane.contains(p),
+           let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
+            tip = line.text
+        }
+        if toolTip != tip { toolTip = tip }
+    }
+
     private func markHit(_ p: CGPoint) -> (Mark, Int)? {
         guard let model else { return nil }
         let inRuler = p.y <= layout.rulerLane.maxY + 2
@@ -586,7 +679,7 @@ final class TimelineContentView: NSView {
             return
         }
         if p.y <= L.rulerLane.maxY + 2,
-           let hit = model.allSuggestions.min(by: { abs(x($0.suggestion.start) - p.x) < abs(x($1.suggestion.start) - p.x) }),
+           let hit = model.shownSuggestions.min(by: { abs(x($0.suggestion.start) - p.x) < abs(x($1.suggestion.start) - p.x) }),
            abs(x(hit.suggestion.start) - p.x) <= 7 {
             // a suggestion: open the mark it came from and hear the place
             if model.selectedMarkID != hit.markID { model.selectMark(hit.markID, reveal: false) }
@@ -594,12 +687,13 @@ final class TimelineContentView: NSView {
             return
         }
         if L.lyricsLane.contains(p) {
-            if showsWords, let w = model.words.first(where: { x($0.s) <= p.x && p.x < x($0.e) }) {
+            // a word or line owns the stretch from its start to the next one's start (where its text can be)
+            if showsWords, let w = model.words.last(where: { x($0.s) <= p.x }), p.x < x(w.e) + 200 {
                 if e.clickCount >= 2 { model.playWord(w) } else { model.clickTo(w.s) }
                 return
             }
-            if !showsWords, let line = model.lines.lastIndex(where: { x($0.start + model.lyricsOffset) <= p.x }) {
-                model.clickTo(model.lines[line].start + model.lyricsOffset)
+            if !showsWords, let line = model.lineSpans.last(where: { x($0.s) <= p.x }) {
+                model.clickTo(line.s)
                 return
             }
         }

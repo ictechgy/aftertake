@@ -53,11 +53,13 @@ final class Spectrogram {
     func image(dark: Bool) -> CGImage? {
         if let img = images[dark] { return img }
         var table = [UInt8]()
+        let stops = Theme.spectrumStops(dark: dark)
         for i in 0..<256 {
-            let t = pow(Double(i) / 255, dark ? 2.0 : 1.6)   // keep quiet parts quiet
-            let (bg, ink): (Double, Double) = dark ? (28, 175) : (255, 40)
-            let v = UInt8(max(0, min(255, bg + (ink - bg) * t)))
-            table += [v, v, v]
+            let t = pow(Double(i) / 255, dark ? 1.7 : 1.5) * Double(stops.count - 1)   // keep quiet parts quiet
+            let k = min(Int(t), stops.count - 2), f = t - Double(k)
+            let (a, b) = (stops[k], stops[k + 1])
+            table += [a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f]
+                .map { UInt8(max(0, min(255, $0.rounded()))) }
         }
         guard let base = CGColorSpace(name: CGColorSpace.sRGB),
               let space = CGColorSpace(indexedBaseSpace: base, last: 255, colorTable: table),
