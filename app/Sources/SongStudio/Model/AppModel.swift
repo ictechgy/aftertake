@@ -46,15 +46,25 @@ final class AppModel: ObservableObject {
     }
     @Published var selection: ClosedRange<Double>?
     @Published var selectedMarkID: String?
+    /// True right after the user picked a mark (pin, row, drag); a plain timeline click clears it, so the
+    /// arrow keys and Delete act on a mark only when the user is working on that mark, not after moving away.
+    private(set) var markFocused = false
     @Published private(set) var activeSlot = 0
     @Published private(set) var lastCandidateSlot: Int?
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
-    @Published var loudnessMatch = false { didSet { applyGains() } }
+    /// On by default: a quieter fixed version should not lose the comparison for being quieter.
+    @Published var loudnessMatch = true { didSet { applyGains() } }
+    /// The frequency picture is for hunting clicks; off unless asked for.
+    @Published var showSpectrum = UserDefaults.standard.bool(forKey: "showSpectrum") {
+        didSet { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") }
+    }
     @Published private(set) var appliedGains = [Float](repeating: 1, count: Player.slotCount)
     @Published private(set) var isPlaying = false
     @Published var lastKind: MarkKind = .noise
     /// Bumped to ask the timeline to scroll a time into view.
     @Published var revealRequest: (time: Double, serial: Int) = (0, 0)
+    /// Bumped to ask the timeline to zoom (top bar buttons).
+    @Published var zoomRequest: (command: ZoomCommand, serial: Int) = (.fit, 0)
     /// Debug (SONGSTUDIO_VIEW=a,b): viewport to show.
     @Published var debugView: (Double, Double)?
 
@@ -107,6 +117,12 @@ final class AppModel: ObservableObject {
 
     func openLastOrFirst() {
         projectList = Paths.listProjects()
+        if let debug = ProcessInfo.processInfo.environment["SONGSTUDIO_OPEN"] {   // debug: open this folder, remember nothing
+            let last = UserDefaults.standard.string(forKey: "lastProject")
+            open(URL(fileURLWithPath: debug))
+            UserDefaults.standard.set(last, forKey: "lastProject")
+            return
+        }
         if let p = UserDefaults.standard.string(forKey: "lastProject"),
            FileManager.default.fileExists(atPath: p + "/project.json") {
             open(URL(fileURLWithPath: p))
@@ -296,7 +312,7 @@ final class AppModel: ObservableObject {
         guard let p = player else { return }
         if looping, let r = loopRange {
             p.setLoop(r)
-            if !p.isPlaying { p.seek(r.lowerBound); cursor = r.lowerBound }
+            if !p.isPlaying, !r.contains(cursor) { p.seek(r.lowerBound); cursor = r.lowerBound }
         } else {
             p.setLoop(nil)
         }
@@ -329,6 +345,15 @@ final class AppModel: ObservableObject {
         return String(format: "%+.1f dB", 20 * log10(Double(appliedGains[activeSlot])))
     }
 
+    /// A plain click on the timeline: move there. The selected mark stays open on the right
+    /// (only a new drag or Esc closes it), so moving the playhead does not lose the work in progress.
+    func clickTo(_ t: Double) {
+        selection = nil
+        markFocused = false
+        seek(t)
+        selectionChanged()
+    }
+
     func selectionChanged() {
         if looping { applyLoop() } else if loudnessMatch { applyGains() }
         scheduleSession()
@@ -349,6 +374,7 @@ final class AppModel: ObservableObject {
     }
 
     func reveal(_ t: Double) { revealRequest = (t, revealRequest.serial + 1) }
+    func zoom(_ c: ZoomCommand) { zoomRequest = (c, zoomRequest.serial + 1) }
 
     func nudgeLyrics(_ delta: Double) {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 3)
@@ -392,6 +418,7 @@ final class AppModel: ObservableObject {
         marks.append(m)
         marks.sort { $0.start < $1.start }
         selectedMarkID = m.id
+        markFocused = true
         selection = nil
         saveMarks()
         selectionChanged()
@@ -424,7 +451,12 @@ final class AppModel: ObservableObject {
 
     func selectMark(_ id: String?, reveal shouldReveal: Bool = true) {
         selectedMarkID = id
-        guard let m = selectedMark else { return }
+        markFocused = id != nil
+        guard let m = selectedMark else {
+            if looping { applyLoop() }
+            scheduleSession()
+            return
+        }
         selection = nil
         let t = m.isPoint ? max(0, m.start - 0.2) : m.start
         cursor = t
@@ -441,24 +473,112 @@ final class AppModel: ObservableObject {
         if let m = selectedMark { status = "\(describe(m))" }
     }
 
-    func choose(_ c: Candidate, for markID: String?) {
-        guard let id = markID ?? c.mark_id ?? selectedMarkID else {
-            status = "고를 표시가 없습니다. 표시를 먼저 고르세요"
+    /// Record the choice for a mark: a fixed version, or `nil` to keep the original there.
+    func choose(_ c: Candidate?, for markID: String?) {
+        guard let id = markID ?? c?.mark_id ?? selectedMarkID else {
+            status = "짚은 곳을 먼저 고르세요"
             return
         }
-        updateMark(id) { $0.chosen_candidate_id = c.id; $0.status = "resolved" }
-        status = "「\(c.label)」을(를) 골랐습니다"
+        updateMark(id) { $0.chosen_candidate_id = c?.id ?? "original"; $0.status = "resolved" }
+        status = c.map { "골랐어요: \($0.label)" } ?? "원본 그대로 두기로 했어요"
     }
 
-    func reopen(_ id: String) { updateMark(id) { $0.status = "open"; $0.chosen_candidate_id = nil } }
+    func chosenLabel(_ m: Mark) -> String? {
+        guard m.status == "resolved" else { return nil }
+        if m.chosen_candidate_id == "original" { return "원본 그대로" }
+        return candidates.first { $0.id == m.chosen_candidate_id }?.label ?? "지금은 없는 고친 소리"
+    }
 
-    func describe(_ m: Mark) -> String {
-        var s = m.isPoint ? Fmt.time(m.start, ms: true) : "\(Fmt.time(m.start, ms: true))–\(Fmt.time(m.end, ms: true))"
-        if let a = m.anchor {
-            let dir = a.offset < 0 ? "앞" : "뒤"
-            s += abs(a.offset) < 0.005 ? " 「\(a.text)」 시작" : String(format: " 「%@」 시작 %.2f초 %@", a.text, abs(a.offset), dir)
-        }
+    func reopen(_ id: String) {
+        updateMark(id) { $0.status = "open"; $0.chosen_candidate_id = nil }
+        status = "고르기를 취소했어요"
+    }
+
+    // MARK: asking Claude
+
+    /// 고쳐 달라고 하기: the mark is flagged in marks.json; Claude Code finds it with get_requests.
+    func request(_ id: String) {
+        updateMark(id) { $0.requested = ISO.now() }
+        status = "부탁했어요"
+    }
+
+    func cancelRequest(_ id: String) {
+        updateMark(id) { $0.requested = nil }
+        status = "부탁을 취소했어요"
+    }
+
+    /// The same request as a sentence to paste into Claude Code.
+    func requestText(for m: Mark) -> String {
+        let range = m.isPoint ? Fmt.time(m.start) : "\(Fmt.time(m.start))–\(Fmt.time(m.end))"
+        var s = "SongStudio 「\(title)」의 \(number(of: m))번 짚은 곳을 고쳐 줘.\n"
+        s += "위치: \(describe(m)) (\(range))\n"
+        s += "문제: \(m.kind.label), 고칠 세기: \(m.amount.label)\n"
+        if !m.note.isEmpty { s += "메모: \(m.note)\n" }
+        s += "songstudio MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 짚은 곳 \(m.id)를 읽고, 멜로디는 그대로 둔 채 "
+        s += "고친 소리를 add_candidate로 넣어 줘."
         return s
+    }
+
+    func copyRequest(_ m: Mark) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(requestText(for: m), forType: .string)
+        status = "보낼 말을 복사했어요. Claude Code에 붙여 넣으세요"
+    }
+
+    /// What a mark is waiting for, for the list on the right.
+    enum MarkState: Equatable { case fresh, requested, fixes(Int), chosen, keptOriginal }
+
+    func state(of m: Mark) -> MarkState {
+        if m.status == "resolved" { return m.chosen_candidate_id == "original" ? .keptOriginal : .chosen }
+        let n = candidates(for: m.id).count
+        if n > 0 { return .fixes(n) }
+        return m.requested == nil ? .fresh : .requested
+    }
+
+    /// Fixed versions for a mark made after the user asked (none yet means Claude has not answered).
+    func answers(to m: Mark) -> Int {
+        guard let asked = m.requested.flatMap({ ISO.parse($0) }) else { return 0 }
+        return candidates(for: m.id).filter { c in c.created.flatMap { ISO.parse($0) }.map { $0 >= asked } ?? false }.count
+    }
+
+    /// Where a mark is, in words: "「어느새」 바로 앞", "「어느새」 0.4초 뒤", "「어느새」에서".
+    func describe(_ m: Mark) -> String {
+        guard let a = m.anchor else { return Fmt.clock(m.start) }
+        let off = a.offset
+        if !m.isPoint, m.end >= a.word_start, m.start <= a.word_start + 0.05 {
+            return "「\(a.text)」에서"
+        }
+        if abs(off) < 0.15 { return off < 0 ? "「\(a.text)」 바로 앞" : "「\(a.text)」 시작" }
+        if off > 0, let w = words.first(where: { $0.line == a.line && $0.index == a.word }), m.start < w.e {
+            return "「\(a.text)」 중간"
+        }
+        return String(format: "「%@」 %.1f초 %@", a.text, abs(off), off < 0 ? "앞" : "뒤")
+    }
+
+    func number(of m: Mark) -> Int { (marks.firstIndex { $0.id == m.id } ?? 0) + 1 }
+
+    /// Fixed versions made for a mark; `nil` gives the ones not tied to any mark.
+    func candidates(for markID: String?) -> [Candidate] {
+        candidates.filter { c in
+            if let id = markID { return c.mark_id == id }
+            return c.mark_id == nil || !marks.contains { $0.id == c.mark_id }
+        }
+    }
+
+    /// Listen to a fixed version at its mark: select the mark, switch the sound, loop the spot, play.
+    func listen(to c: Candidate?, at markID: String?) {
+        if let c, c.slot == nil {
+            status = "고친 소리가 9개를 넘어 들을 자리가 없어요. 안 쓰는 걸 지워 달라고 하세요"
+            return
+        }
+        if let id = markID, selectedMarkID != id { selectMark(id) }
+        setActive(c?.slot ?? 0)
+        if markID != nil, !looping { looping = true }
+        if !isPlaying { togglePlay() }
+    }
+
+    var heardLabel: String {
+        activeSlot == 0 ? "원본" : (candidate(slot: activeSlot)?.label ?? "원본")
     }
 
     private func saveMarks() {
@@ -531,11 +651,19 @@ final class AppModel: ObservableObject {
     }
 }
 
+enum ZoomCommand { case fit, zoomIn, zoomOut }
+
 enum Fmt {
     static func time(_ t: Double, ms: Bool = false) -> String {
         let t = max(0, t)
         let m = Int(t / 60), s = t - Double(m * 60)
         return ms ? String(format: "%d:%06.3f", m, s) : String(format: "%d:%04.1f", m, s)
+    }
+
+    /// m:ss, for the ruler and anything shown to a person at song scale.
+    static func clock(_ t: Double) -> String {
+        let t = max(0, t)
+        return String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
     }
 }
 

@@ -31,9 +31,11 @@ struct Peaks {
     }
 }
 
-/// Log-frequency magnitude spectrogram as an indexed-color CGImage (one column per hop).
-struct Spectrogram {
-    let image: CGImage
+/// Log-frequency magnitude spectrogram (one column per hop), kept as 8-bit levels and turned into a quiet
+/// grayscale image for the current appearance: louder is darker on white, lighter on black.
+final class Spectrogram {
+    let levels: Data
+    let width: Int
     let hop: Int
     let sampleRate: Double
     let rows: Int
@@ -41,6 +43,32 @@ struct Spectrogram {
     let fMax: Double
     /// Time (s) of the left edge of column 0: columns are centred on their FFT window.
     let timeOffset: Double
+    private var images: [Bool: CGImage] = [:]
+
+    init(levels: Data, width: Int, hop: Int, sampleRate: Double, rows: Int, fMin: Double, fMax: Double, timeOffset: Double) {
+        self.levels = levels; self.width = width; self.hop = hop; self.sampleRate = sampleRate
+        self.rows = rows; self.fMin = fMin; self.fMax = fMax; self.timeOffset = timeOffset
+    }
+
+    func image(dark: Bool) -> CGImage? {
+        if let img = images[dark] { return img }
+        var table = [UInt8]()
+        for i in 0..<256 {
+            let t = pow(Double(i) / 255, dark ? 2.0 : 1.6)   // keep quiet parts quiet
+            let (bg, ink): (Double, Double) = dark ? (28, 175) : (255, 40)
+            let v = UInt8(max(0, min(255, bg + (ink - bg) * t)))
+            table += [v, v, v]
+        }
+        guard let base = CGColorSpace(name: CGColorSpace.sRGB),
+              let space = CGColorSpace(indexedBaseSpace: base, last: 255, colorTable: table),
+              let provider = CGDataProvider(data: levels as CFData),
+              let img = CGImage(width: width, height: rows, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                                space: space, bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
+                                decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+        images[dark] = img
+        return img
+    }
 
     /// Row (0 = top) for a frequency, for drawing a frequency scale.
     func row(for hz: Double) -> Double {
@@ -113,31 +141,7 @@ struct Spectrogram {
             pixels[i] = UInt8(max(0, min(255, v * 255)))
         }
 
-        // colormap: dark navy -> violet -> orange -> pale yellow
-        var table = [UInt8]()
-        for i in 0..<256 {
-            let t = Double(i) / 255
-            let stops: [(Double, (Double, Double, Double))] = [
-                (0.0, (0.05, 0.05, 0.10)), (0.35, (0.30, 0.10, 0.45)), (0.65, (0.85, 0.35, 0.25)),
-                (0.85, (0.98, 0.70, 0.30)), (1.0, (1.0, 0.98, 0.80)),
-            ]
-            var c = stops.last!.1
-            for k in 1..<stops.count where t <= stops[k].0 {
-                let (t0, c0) = stops[k - 1], (t1, c1) = stops[k]
-                let u = (t - t0) / (t1 - t0)
-                c = (c0.0 + (c1.0 - c0.0) * u, c0.1 + (c1.1 - c0.1) * u, c0.2 + (c1.2 - c0.2) * u)
-                break
-            }
-            table += [UInt8(c.0 * 255), UInt8(c.1 * 255), UInt8(c.2 * 255)]
-        }
-        guard let base = CGColorSpace(name: CGColorSpace.sRGB),
-              let space = CGColorSpace(indexedBaseSpace: base, last: 255, colorTable: table),
-              let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let image = CGImage(width: cols, height: rows, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: cols,
-                                  space: space, bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
-                                  decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { return nil }
-        return Spectrogram(image: image, hop: hop, sampleRate: pcm.sampleRate, rows: rows, fMin: fMin, fMax: fMaxC,
-                           timeOffset: Double(fftSize / 2 - hop / 2) / pcm.sampleRate)
+        return Spectrogram(levels: Data(pixels), width: cols, hop: hop, sampleRate: pcm.sampleRate, rows: rows,
+                           fMin: fMin, fMax: fMaxC, timeOffset: Double(fftSize / 2 - hop / 2) / pcm.sampleRate)
     }
 }

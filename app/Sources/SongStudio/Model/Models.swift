@@ -77,9 +77,10 @@ struct Mark: Codable, Equatable, Identifiable {
     var keep: [String]
     var anchor: Anchor?
     var status: String          // "open" | "resolved"
-    var chosen_candidate_id: String?
+    var chosen_candidate_id: String?   // a candidate id, or "original" to keep the original
     var created: String
     var updated: String
+    var requested: String? = nil       // when the user pressed 고쳐 달라고 하기 (Claude reads these via get_requests)
 
     var isPoint: Bool { end - start < 0.0005 }
 }
@@ -125,11 +126,25 @@ struct SessionFile: Codable {
 }
 
 enum ISO {
+    /// Milliseconds, so a request and a candidate made in the same second still order correctly.
     static let formatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         f.timeZone = .current
         return f
     }()
+    private static let plain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
     static func now() -> String { formatter.string(from: Date()) }
+    /// Parses with or without milliseconds, and the older engine's "+0900" offsets.
+    static func parse(_ s: String) -> Date? {
+        if let d = formatter.date(from: s) ?? plain.date(from: s) { return d }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
+        return f.date(from: s)
+    }
 }

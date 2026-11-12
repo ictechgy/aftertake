@@ -8,7 +8,7 @@ import os
 import re
 import subprocess
 import tempfile
-import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -59,7 +59,8 @@ def write_json(path: Path, data) -> None:
 
 
 def now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    """Local time with milliseconds and offset, e.g. 2026-11-12T10:00:00.123+09:00 (same shape as the app)."""
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 # -- audio ------------------------------------------------------------------------------------------

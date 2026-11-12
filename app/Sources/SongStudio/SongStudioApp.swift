@@ -28,6 +28,12 @@ struct SongStudioApp: App {
                     if let r = model.root { NSWorkspace.shared.activateFileViewerSelecting([r]) }
                 }
             }
+            CommandGroup(after: .toolbar) {
+                Toggle("주파수 그림 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
+                    .keyboardShortcut("2", modifiers: [.command])
+                Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
+                Divider()
+            }
             CommandMenu("가사") {
                 Button("가사 0.01초 당기기") { model.nudgeLyrics(-0.01) }.keyboardShortcut("[", modifiers: [.command])
                 Button("가사 0.01초 밀기") { model.nudgeLyrics(0.01) }.keyboardShortcut("]", modifiers: [.command])
@@ -48,6 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         // Debug: SONGSTUDIO_SNAPSHOT=/path.png [SONGSTUDIO_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
+        if let a = env["SONGSTUDIO_APPEARANCE"] {   // debug: light | dark
+            NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
+        }
         if let path = env["SONGSTUDIO_SNAPSHOT"] {
             let delay = Double(env["SONGSTUDIO_SNAPSHOT_DELAY"] ?? "6") ?? 6
             DispatchQueue.main.asyncAfter(deadline: .now() + delay - 1.5) { [weak self] in
@@ -62,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let s = pair("SONGSTUDIO_SELECT") { model.selection = s.0...s.1 }
                 if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
                 if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
+                if let id = env["SONGSTUDIO_SELECT_MARK"] { model.selectMark(id, reveal: false) }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.snapshot(to: path) }
         }

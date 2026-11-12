@@ -39,16 +39,17 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | Action | How |
 |---|---|
 | Play/pause | `Space` |
-| Move | Click. Click a word to jump to it; double-click a word to select and loop that word |
+| Move | Click (the open mark stays open). Click a word to jump to it; double-click a word to select and loop that word |
 | Select a range | Drag |
-| Mark | `M`. With a selection it marks a range; without one, a point at the cursor. Set kind, strength, what to keep and a note in the right panel |
+| Mark | **짚기** button or `M`. With a selection it marks a range; without one, a point at the cursor. The mark opens in the right panel: 문제 (kind), 고칠 세기 (strength) and a note |
 | Move a mark | Select it, then `←`/`→` moves 10 ms (`Shift` for 1 ms). You can also drag it or its edges |
 | Loop | `L`. Loops the selection, or the selected mark (a point mark loops 0.2 s on each side) |
-| Switch sound | `0` original, `1`–`9` candidates, `` ` `` back and forth between the original and the last candidate. Switching uses a 5 ms crossfade at the same position |
-| Loudness match | "음량 맞춤" button. Matches each candidate's loudness to the original over the loop range, so a quieter version doesn't lose the comparison just for being quieter |
-| Zoom | Pinch, `⌘`+scroll, `=`/`-`. `F` fits the whole song |
+| Switch sound | Click a row under 들어 보기, or `0` original, `1`–`9` candidates. The **듣는 소리** button (or `` ` ``) flips between the original and the last candidate. Switching uses a 5 ms crossfade at the same position |
+| Loudness match | On by default (보기 menu). Matches each candidate's loudness to the original over the loop range, so a quieter version doesn't lose the comparison just for being quieter |
+| Zoom | 전체 / − / + in the top bar, pinch, `⌘`+scroll, `=`/`-`. `F` fits the whole song |
 | Lyric timing | **가사** menu: `⌘[` / `⌘]` move by 0.01 s (`⇧` for 0.1 s) |
-| Choose | "이걸로" next to a candidate. The mark records the chosen candidate and is marked resolved |
+| Ask Claude | **고쳐 달라고 하기** puts the mark on the request list; then tell Claude Code "부탁한 곳 고쳐 줘". Or **보낼 말 복사** and paste the sentence into Claude Code |
+| Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
 ## Connect Claude Code (MCP)
 
@@ -59,13 +60,14 @@ claude mcp add -s user songstudio -- uv run --project ~/aftertake/engine songstu
 If you run Claude from another settings folder (for example the Orca app), register it there too.
 
 What Claude Code can do:
+- `get_requests`: the marks you asked to have fixed (고쳐 달라고 하기), across all projects
 - `get_marks` / `get_project`: read the marks, with the words inside and around each one
 - `get_selection`: what you are listening to in the app now. When the app is closed, this reports `app_running: false`
 - `extract_region`: cut a mark's range to a WAV for processing
 - `add_candidate`: register a processed file as a candidate. Delays such as afftdn's 1200 samples are found and corrected automatically. A region file is laid into the original with crossfades. To stack fixes, pass `base_candidate_id`
 - `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
 
-Example flow: mark spots in the app, then tell Claude "고쳐 줘" (fix them). Claude reads the marks and adds three candidates in different strengths. You compare them with `1`/`2`/`3` and press "이걸로" on the one you like.
+Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell Claude "부탁한 곳 고쳐 줘". Claude reads the requests and adds candidates in different strengths. You click each row under 들어 보기 (or press `1`/`2`/`3`) and press 고르기 on the one you like.
 
 ## Tests
 
@@ -84,7 +86,7 @@ Pass environment variables at launch and the app saves its own window as an imag
 open --env SONGSTUDIO_SNAPSHOT=/tmp/shot.png --env SONGSTUDIO_VIEW=29.2,31.2 --env SONGSTUDIO_ACTIVE=1 build/SongStudio.app
 ```
 
-You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
+You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
 
 ## Rules
 

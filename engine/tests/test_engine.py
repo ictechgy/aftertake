@@ -180,3 +180,33 @@ def test_parallel_add_candidate_gets_distinct_slots(project):
         items = list(ex.map(lambda f: C.add_candidate(project, f, f.stem, offset=1.0, align=False), files))
     assert sorted(i["slot"] for i in items) == [1, 2, 3]
     assert len(project.candidates) == 3
+
+
+def test_requests_list_open_asked_marks_and_count_answers(project, tmp_path):
+    from songstudio_engine import mcp_server as M
+
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.0, "end": 1.2, "kind": "noise", "note": "", "status": "open",
+         "requested": "2026-11-12T10:00:00+09:00"},
+        {"id": "m2", "start": 2.0, "end": 2.2, "kind": "noise", "note": "", "status": "open"},
+        {"id": "m3", "start": 3.0, "end": 3.2, "kind": "noise", "note": "", "status": "resolved",
+         "requested": "2026-11-12T09:00:00+09:00", "chosen_candidate_id": "original"},
+    ]})
+    project.save_candidates([
+        {"id": "c1", "slot": 1, "label": "a", "file": "x.wav", "mark_id": "m1", "created": "2026-11-12T09:59:00+0900"},
+        {"id": "c2", "slot": 2, "label": "b", "file": "y.wav", "mark_id": "m1", "created": "2026-11-12T10:01:00+0900"},
+    ])
+    assert [m["id"] for m in M._filter_marks(project.marks, "requested")] == ["m1"]
+    out = M.get_requests()
+    assert len(out) == 1 and out[0]["project"] == "p"
+    (r,) = out[0]["marks"]
+    assert r["id"] == "m1" and r["candidates"] == 2 and r["candidates_since_request"] == 1
+
+
+def test_now_iso_has_milliseconds_so_same_second_orders():
+    from songstudio_engine import mcp_server as M
+    from songstudio_engine.project import now_iso
+
+    t = now_iso()
+    assert "." in t and M._when(t) is not None
+    assert M._when("2026-11-12T10:00:00.100+09:00") < M._when("2026-11-12T10:00:00.900+09:00")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+from datetime import datetime
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -17,7 +18,10 @@ mcp = MCPServer(
         "timeline (kind: noise, beat, melody, ending, other, with a note). Times are seconds in the project's "
         "audio.wav, which is a copy of the songpipe song audio; never edit files in the songpipe song folder. "
         "To propose a fix, render a WAV and call add_candidate; the user compares it with the original in the "
-        "app. Keep the melody: prefer local processing over regenerating with Suno."
+        "app. Keep the melody: prefer local processing over regenerating with Suno. "
+        "When the user says something like '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
+        "the marks where the user pressed 고쳐 달라고 하기 in the app. Add one or more candidates per mark with "
+        "mark_id set; skip marks that already have a candidate made after the request unless the user asks again."
     ),
 )
 
@@ -92,11 +96,57 @@ def get_marks(project: str, status: str | None = None) -> list[dict]:
 
     Fields: kind (noise/beat/melody/ending/other), note, amount (soft/normal/hard: how strongly the user wants
     it fixed), keep (what must not change, e.g. ["melody", "timing"]), anchor (the nearest word: line, word
-    index, text, word_start, offset from it), status (open/resolved), chosen_candidate_id. A mark with
-    start == end is a point. status: filter, e.g. "open"."""
+    index, text, word_start, offset from it), status (open/resolved), chosen_candidate_id (a candidate id, or
+    "original" when the user chose to keep the original), requested (time the user asked for a fix in the app,
+    or null). A mark with start == end is a point.
+    status: filter, "open", "resolved", or "requested" (asked for and still open)."""
     p = Project.open(project)
-    marks = [mk for mk in p.marks if status is None or mk.get("status", "open") == status]
-    return [{**mk, **_ctx(p, mk["start"], mk["end"])} for mk in marks]
+    return [{**mk, **_ctx(p, mk["start"], mk["end"])} for mk in _filter_marks(p.marks, status)]
+
+
+def _filter_marks(marks: list[dict], status: str | None) -> list[dict]:
+    if status == "requested":
+        return [mk for mk in marks if mk.get("requested") and mk.get("status", "open") == "open"]
+    return [mk for mk in marks if status is None or mk.get("status", "open") == status]
+
+
+def _when(s: str | None):
+    """ISO time from the app ("+09:00") or the engine ("+0900"), or None."""
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def _requests(p: Project) -> list[dict]:
+    """Open marks the user asked to have fixed, with how many candidates already answer each."""
+    out = []
+    cands = p.candidates
+    for mk in _filter_marks(p.marks, "requested"):
+        mine = [c for c in cands if c.get("mark_id") == mk["id"]]
+        asked = _when(mk["requested"])
+        since = [c for c in mine if asked is None or ((t := _when(c.get("created"))) is not None and t >= asked)]
+        out.append({**mk, **_ctx(p, mk["start"], mk["end"]),
+                    "candidates": len(mine), "candidates_since_request": len(since)})
+    return out
+
+
+@mcp.tool()
+def get_requests(project: str | None = None) -> list[dict]:
+    """What the user asked to have fixed: marks where they pressed 고쳐 달라고 하기 in the app and have not
+    chosen a result yet, across all projects (or one). Each item: project slug and title, plus the mark with
+    the words around it, `candidates` (how many already answer it) and `candidates_since_request`.
+    Work on the ones with candidates_since_request == 0 first."""
+    dirs = [Project.open(project).root] if project else _list()
+    out = []
+    for d in dirs:
+        p = Project(d)
+        reqs = _requests(p)
+        if reqs:
+            out.append({"project": p.meta["slug"], "title": p.meta["title"], "marks": reqs})
+    return out
 
 
 @mcp.tool()
@@ -138,8 +188,10 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     least 0.5 s of unchanged audio on each side so the crossfade lands on matching signal.
     align: measure and remove a small constant delay against the original (up to 60 ms), e.g. the 1200
     samples ffmpeg afftdn adds. The result reports `aligned_by_samples`.
-    label: short Korean name the user will see, e.g. "「어」 앞 칙 약하게". For strength variants, add one
-    candidate per strength with labels like "약하게 / 중간 / 세게" so the user can A/B them in one pass.
+    label: short Korean name the user will see, in plain words about the sound, never tool or filter
+    names (no "afftdn", "adeclick", dB values): e.g. "칙 소리 약하게 줄임", "잡음 조금 정리". Put the
+    technical recipe in `note`; the app shows it only as a tooltip. For strength variants, add one
+    candidate per strength with labels like "약하게 / 보통 / 세게" so the user can A/B them in one pass.
     mark_id: the mark this answers, if any.
     base_candidate_id: lay the region into this candidate instead of the original, to stack fixes (e.g. the
     candidate the user already chose for an earlier mark).

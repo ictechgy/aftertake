@@ -2,46 +2,35 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Lanes, top to bottom: ruler, marks, changed ranges, spectrogram, waveform, lyric words.
+/// Lanes, top to bottom: time ruler (with mark pins), lyrics, sound (waveform), and optionally frequency.
+/// Marks are light bands across the lanes with a pin in the ruler.
 struct TimelineLayout {
     let bounds: CGRect
-    static let ruler: CGFloat = 18
-    static let marks: CGFloat = 20
-    static let changed: CGFloat = 7
-    static let lyrics: CGFloat = 46
+    let showSpectrum: Bool
+    static let gutter: CGFloat = 48   // lane names live here; time starts to its right
+    static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
+    static let lyrics: CGFloat = 56
+    static let gap: CGFloat = 8
 
-    var marksLane: CGRect { CGRect(x: 0, y: Self.ruler, width: bounds.width, height: Self.marks) }
-    var changedLane: CGRect { CGRect(x: 0, y: marksLane.maxY, width: bounds.width, height: Self.changed) }
-    private var bodyTop: CGFloat { changedLane.maxY }
-    private var bodyHeight: CGFloat { max(40, bounds.height - bodyTop - Self.lyrics) }
-    var spectro: CGRect { CGRect(x: 0, y: bodyTop, width: bounds.width, height: (bodyHeight * 0.6).rounded()) }
-    var wave: CGRect { CGRect(x: 0, y: spectro.maxY, width: bounds.width, height: bodyHeight - spectro.height) }
-    var lyrics: CGRect { CGRect(x: 0, y: wave.maxY, width: bounds.width, height: Self.lyrics) }
-}
+    static let waveMax: CGFloat = 260   // the sound lane sits right under the lyrics at a fixed height
+    static let waveWithSpectrum: CGFloat = 160
 
-enum Palette {
-    static func kind(_ k: MarkKind) -> NSColor {
-        switch k {
-        case .noise: return NSColor(calibratedRed: 0.95, green: 0.35, blue: 0.35, alpha: 1)
-        case .beat: return NSColor(calibratedRed: 0.30, green: 0.65, blue: 0.95, alpha: 1)
-        case .melody: return NSColor(calibratedRed: 0.70, green: 0.45, blue: 0.95, alpha: 1)
-        case .ending: return NSColor(calibratedRed: 0.35, green: 0.80, blue: 0.55, alpha: 1)
-        case .other: return NSColor(calibratedWhite: 0.65, alpha: 1)
-        }
+    var rulerLane: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: Self.ruler) }
+    var lyricsLane: CGRect { CGRect(x: 0, y: Self.ruler, width: bounds.width, height: Self.lyrics) }
+    private var rest: CGFloat { max(60, bounds.height - lyricsLane.maxY - Self.gap) }
+    var wave: CGRect {
+        let h = min(rest, showSpectrum ? Self.waveWithSpectrum : Self.waveMax)
+        return CGRect(x: 0, y: lyricsLane.maxY + Self.gap, width: bounds.width, height: max(30, h))
     }
-    static let bg = NSColor(calibratedRed: 0.075, green: 0.078, blue: 0.09, alpha: 1)
-    static let lane = NSColor(calibratedRed: 0.11, green: 0.115, blue: 0.13, alpha: 1)
-    static let wave = NSColor(calibratedRed: 0.55, green: 0.80, blue: 0.95, alpha: 1)
-    static let waveCandidate = NSColor(calibratedRed: 0.98, green: 0.72, blue: 0.40, alpha: 1)
-    static let text = NSColor(calibratedWhite: 0.92, alpha: 1)
-    static let dim = NSColor(calibratedWhite: 0.55, alpha: 1)
-    static let selection = NSColor(calibratedRed: 0.40, green: 0.70, blue: 1.0, alpha: 0.20)
-    static let playhead = NSColor(calibratedRed: 1.0, green: 0.85, blue: 0.30, alpha: 1)
+    var spectro: CGRect {
+        guard showSpectrum else { return .zero }
+        let y = wave.maxY + Self.gap * 2
+        return CGRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y))
+    }
 }
 
 struct TimelineRepresentable: NSViewRepresentable {
     @ObservedObject var model: AppModel
-
     func makeNSView(context: Context) -> TimelineContainer { TimelineContainer(model: model) }
     func updateNSView(_ view: TimelineContainer, context: Context) {}
 }
@@ -59,14 +48,16 @@ final class TimelineContainer: NSView {
         addSubview(content)
         addSubview(overlay)
         let redraw: () -> Void = { [weak self] in self?.content.needsDisplay = true; self?.overlay.needsDisplay = true }
-        model.$marks.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$selection.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$selectedMarkID.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$activeSlot.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$analysisVersion.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$words.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$candidates.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
-        model.$looping.sink { _ in DispatchQueue.main.async(execute: redraw) }.store(in: &bag)
+        let later = { (_: Any) in DispatchQueue.main.async(execute: redraw) }
+        model.$marks.sink(receiveValue: later).store(in: &bag)
+        model.$selection.sink(receiveValue: later).store(in: &bag)
+        model.$selectedMarkID.sink(receiveValue: later).store(in: &bag)
+        model.$activeSlot.sink(receiveValue: later).store(in: &bag)
+        model.$analysisVersion.sink(receiveValue: later).store(in: &bag)
+        model.$words.sink(receiveValue: later).store(in: &bag)
+        model.$candidates.sink(receiveValue: later).store(in: &bag)
+        model.$looping.sink(receiveValue: later).store(in: &bag)
+        model.$showSpectrum.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
             guard let v else { return }
@@ -77,6 +68,17 @@ final class TimelineContainer: NSView {
                 guard let self else { return }
                 if model.isPlaying { self.content.follow(t) }
                 self.overlay.needsDisplay = true
+            }
+        }.store(in: &bag)
+        model.$zoomRequest.dropFirst().sink { [weak self] z in
+            DispatchQueue.main.async {
+                guard let c = self?.content else { return }
+                let px = c.x(model.cursor).clamped(TimelineLayout.gutter, c.bounds.width)
+                switch z.command {
+                case .fit: c.fitAll()
+                case .zoomIn: c.zoom(by: 1.6, around: px)
+                case .zoomOut: c.zoom(by: 1 / 1.6, around: px)
+                }
             }
         }.store(in: &bag)
         model.$revealRequest.sink { [weak self] r in
@@ -101,26 +103,29 @@ final class PlayheadOverlay: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }   // clicks go to the content view
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let c = content, let model = c.model else { return }
-        let x = c.x(model.cursor)
-        guard x >= -1, x <= bounds.width + 1 else { return }
-        let ctx = NSGraphicsContext.current!.cgContext
-        ctx.setFillColor(Palette.playhead.cgColor)
-        ctx.fill(CGRect(x: x - 0.5, y: TimelineLayout.ruler, width: 1.5, height: bounds.height - TimelineLayout.ruler))
-        // current word highlight
-        if let w = model.word(at: model.cursor) {
-            let l = TimelineLayout(bounds: bounds).lyrics
-            let r = CGRect(x: c.x(w.s), y: l.minY + 3, width: max(2, c.x(w.e) - c.x(w.s)), height: l.height - 6)
-            ctx.setStrokeColor(Palette.playhead.withAlphaComponent(0.9).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+        guard let c = content, let model = c.model, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let L = c.layout
+        // the word being sung: underlined (drawing over it would hide the mark band behind it)
+        if c.showsWords, let w = model.word(at: model.cursor) {
+            let a = c.x(w.s), b = c.x(w.e)
+            ctx.setFillColor(Theme.ink.cgColor)
+            ctx.fill(CGRect(x: a + 4, y: L.lyricsLane.minY + 38, width: max(2, b - a - 8), height: 2))
         }
+        let x = c.x(model.cursor)
+        guard x >= TimelineLayout.gutter - 1, x <= bounds.width + 1 else { return }
+        ctx.setFillColor(Theme.playhead.cgColor)
+        ctx.fill(CGRect(x: x - 0.75, y: TimelineLayout.ruler, width: 1.5, height: bounds.height - TimelineLayout.ruler))
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: x - 5, y: TimelineLayout.ruler - 7))
+        ctx.addLine(to: CGPoint(x: x + 5, y: TimelineLayout.ruler - 7))
+        ctx.addLine(to: CGPoint(x: x, y: TimelineLayout.ruler))
+        ctx.closePath()
+        ctx.fillPath()
     }
 }
 
 final class TimelineContentView: NSView {
     weak var model: AppModel?
-    /// Viewport: seconds at the left edge, pixels per second.
     private(set) var viewStart: Double = 0
     private(set) var pps: Double = 10
     private var dragStart: CGFloat?
@@ -137,40 +142,61 @@ final class TimelineContentView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func viewDidMoveToWindow() { window?.makeFirstResponder(self) }
+    override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+
+    var layout: TimelineLayout { TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false) }
 
     // MARK: coordinates
 
     var duration: Double { max(model?.duration ?? 1, 0.1) }
-    var minPPS: Double { Double(max(bounds.width, 100)) / duration }
+    var contentWidth: CGFloat { max(100, bounds.width - TimelineLayout.gutter) }
+    var minPPS: Double { Double(contentWidth) / duration }
     let maxPPS: Double = 40_000   // 1 ms = 40 px
 
-    func x(_ t: Double) -> CGFloat { CGFloat((t - viewStart) * pps) }
-    func t(_ x: CGFloat) -> Double { viewStart + Double(x) / pps }
+    func x(_ t: Double) -> CGFloat { TimelineLayout.gutter + CGFloat((t - viewStart) * pps) }
+    func t(_ x: CGFloat) -> Double { viewStart + Double(x - TimelineLayout.gutter) / pps }
+
+    /// Words are drawn one by one once a typical word has room; otherwise whole lines.
+    var showsWords: Bool { pps >= 45 }
 
     private func clampView() {
         pps = min(maxPPS, max(minPPS, pps))
-        let visible = Double(bounds.width) / pps
+        let visible = Double(contentWidth) / pps
         viewStart = min(max(0, viewStart), max(0, duration - visible))
     }
 
-    func fitAll() {
-        pps = minPPS
-        viewStart = 0
+    private func redrawAll() {
         needsDisplay = true
+        superview?.subviews.forEach { $0.needsDisplay = true }
     }
 
+    func fitAll() { pps = minPPS; viewStart = 0; redrawAll() }
+
+    func setView(_ a: Double, _ b: Double) {
+        guard b > a else { return }
+        pps = Double(contentWidth) / (b - a)
+        viewStart = a
+        clampView()
+        redrawAll()
+    }
+
+    /// Bring `time` into view; zoom in to about 6 s around it when the whole song is shown.
     func reveal(_ time: Double) {
-        let visible = Double(bounds.width) / pps
-        if time < viewStart || time > viewStart + visible {
+        let visible = Double(contentWidth) / pps
+        if visible > 30 {
+            pps = Double(contentWidth) / 6
+            viewStart = time - 2
+            clampView()
+            redrawAll()
+        } else if time < viewStart || time > viewStart + visible {
             viewStart = time - visible * 0.25
             clampView()
-            needsDisplay = true
+            redrawAll()
         }
     }
 
-    /// While playing, page forward when the playhead leaves the view.
     func follow(_ time: Double) {
-        let visible = Double(bounds.width) / pps
+        let visible = Double(contentWidth) / pps
         if time > viewStart + visible * 0.95 || time < viewStart {
             viewStart = time - visible * 0.05
             clampView()
@@ -189,89 +215,148 @@ final class TimelineContentView: NSView {
         let anchor = t(px)
         pps *= factor
         clampView()
-        viewStart = anchor - Double(px) / pps
+        viewStart = anchor - Double(px - TimelineLayout.gutter) / pps
         clampView()
-        needsDisplay = true
-        superview?.subviews.forEach { $0.needsDisplay = true }
+        redrawAll()
     }
 
     // MARK: drawing
 
     override func draw(_ dirtyRect: NSRect) {
         guard let model, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let L = TimelineLayout(bounds: bounds)
-        ctx.setFillColor(Palette.bg.cgColor)
+        let L = layout
+        ctx.setFillColor(Theme.bg.cgColor)
         ctx.fill(bounds)
-        for lane in [L.marksLane, L.lyrics] {
-            ctx.setFillColor(Palette.lane.cgColor)
-            ctx.fill(lane)
-        }
         let slot = model.loadedSlots.contains(model.activeSlot) ? model.activeSlot : 0
-        drawSpectrogram(ctx, L.spectro, model.spectrograms[slot] ?? model.spectrograms[0])
-        drawWave(ctx, L.wave, slot: slot, model: model)
-        drawRuler(ctx, L)
-        drawChanged(ctx, L.changedLane, model)
-        drawMarks(ctx, L, model)
-        drawWords(ctx, L.lyrics, model)
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: TimelineLayout.gutter, y: 0, width: contentWidth, height: bounds.height))
+        if model.showSpectrum { drawSpectrogram(ctx, L.spectro, model.spectrograms[slot] ?? model.spectrograms[0]) }
+        drawMarkBands(ctx, L, model)
         drawSelection(ctx, L, model)
-        if model.status.isEmpty, model.player?.source(0) == nil, model.root != nil {
-            drawText("오디오 읽는 중…", at: CGPoint(x: 12, y: L.spectro.midY), color: Palette.dim, size: 13)
+        drawWave(ctx, L.wave, model: model, slot: slot)
+        drawLyrics(ctx, L.lyricsLane, model)
+        drawRuler(ctx, L)
+        drawMarkPins(ctx, L, model)
+        ctx.restoreGState()
+        drawLaneNames(ctx, L)
+        if model.player?.source(0) == nil, model.root != nil {
+            drawText("소리를 읽는 중…", at: CGPoint(x: 64, y: L.wave.midY - 8), color: Theme.sub, size: 13)
+        }
+    }
+
+    private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
+        var names: [(String, CGRect)] = [("가사", L.lyricsLane), ("소리", L.wave)]
+        if model?.showSpectrum ?? false { names.append(("주파수", L.spectro)) }
+        ctx.setFillColor(Theme.line.cgColor)
+        ctx.fill(CGRect(x: TimelineLayout.gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
+        for (name, r) in names where r.height > 0 {
+            let attrs = textAttrs(color: Theme.sub, size: 11.5, weight: .medium)
+            let size = (name as NSString).size(withAttributes: attrs)
+            (name as NSString).draw(at: CGPoint(x: TimelineLayout.gutter - 8 - size.width, y: r.midY - size.height / 2),
+                                    withAttributes: attrs)
         }
     }
 
     private func drawRuler(_ ctx: CGContext, _ L: TimelineLayout) {
-        let visible = Double(bounds.width) / pps
+        ctx.setFillColor(Theme.line.cgColor)
+        ctx.fill(CGRect(x: TimelineLayout.gutter, y: L.rulerLane.maxY - 1, width: contentWidth, height: 1))
+        let visible = Double(contentWidth) / pps
         let steps: [Double] = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60]
-        let step = steps.first { $0 * pps >= 70 } ?? 60
+        let step = steps.first { $0 * pps >= 80 } ?? 60
         var tt = (viewStart / step).rounded(.down) * step
-        ctx.setFillColor(NSColor(calibratedWhite: 1, alpha: 0.18).cgColor)
         while tt <= viewStart + visible {
             let px = x(tt)
-            ctx.fill(CGRect(x: px, y: 10, width: 1, height: 8))
-            let label = step < 0.01 ? String(format: "%.3f", tt.truncatingRemainder(dividingBy: 60))
-                : step < 1 ? Fmt.time(tt, ms: true) : Fmt.time(tt).replacingOccurrences(of: ".0", with: "")
-            drawText(label, at: CGPoint(x: px + 3, y: 2), color: Palette.dim, size: 9.5)
+            ctx.setFillColor(Theme.line.cgColor)
+            ctx.fill(CGRect(x: px, y: L.rulerLane.maxY - 5, width: 1, height: 5))
+            let label = step < 1 ? Fmt.time(tt, ms: step < 0.1) : Fmt.clock(tt)
+            drawText(label, at: CGPoint(x: px + 3, y: 5), color: Theme.sub, size: 10, mono: true)
             tt += step
         }
     }
 
+    private func drawLyrics(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
+        let v0 = viewStart, v1 = viewStart + Double(contentWidth) / pps
+        if showsWords {
+            for w in model.words where w.e >= v0 && w.s <= v1 {
+                let a = x(w.s), b = x(w.e)
+                let box = CGRect(x: a, y: r.minY + 14, width: max(1, b - a - 2), height: 26)
+                ctx.setFillColor(Theme.line.cgColor)
+                ctx.fill(CGRect(x: a, y: r.minY + 16, width: w.index == 0 ? 1.5 : 1, height: 22))
+                drawText(w.text, at: CGPoint(x: a + 5, y: r.minY + 18), color: w.est ? Theme.sub : Theme.ink, size: 15, clip: box)
+            }
+        } else {
+            // whole lines, placed left to right: a line gets its text (up to 240 pt, cut with "…") when it starts
+            // clear of the previous text; lines that would collide are skipped, so nothing overlaps
+            let attrs = textAttrs(color: Theme.ink, size: 13)
+            var free: CGFloat = -.infinity
+            for line in model.lines {
+                let s = line.start + model.lyricsOffset
+                guard line.end + model.lyricsOffset >= v0, s <= v1 else { continue }
+                let a = x(s)
+                guard a >= free else { continue }
+                let w = min((line.text as NSString).size(withAttributes: attrs).width, 240)
+                ctx.setFillColor(Theme.line.cgColor)
+                ctx.fill(CGRect(x: a, y: r.minY + 18, width: 1, height: 20))
+                drawTruncated(line.text, in: CGRect(x: a + 5, y: r.minY + 20, width: w + 1, height: 18), attrs: attrs)
+                free = a + 5 + w + 18
+            }
+        }
+    }
+
+    private func drawTruncated(_ s: String, in rect: CGRect, attrs: [NSAttributedString.Key: Any]) {
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byTruncatingTail
+        var a = attrs
+        a[.paragraphStyle] = para
+        (s as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: a)
+    }
+
     private func drawSpectrogram(_ ctx: CGContext, _ r: CGRect, _ sp: Spectrogram?) {
-        guard let sp else { return }
+        guard let sp, r.height > 10, let image = sp.image(dark: Theme.isDark(self)) else { return }
         let colDur = Double(sp.hop) / sp.sampleRate
         let c0 = max(0, Int(((viewStart - sp.timeOffset) / colDur).rounded(.down)))
-        let visible = Double(bounds.width) / pps
-        let c1 = min(sp.image.width, Int(((viewStart + visible - sp.timeOffset) / colDur).rounded(.up)) + 1)
-        guard c1 > c0, let crop = sp.image.cropping(to: CGRect(x: c0, y: 0, width: c1 - c0, height: sp.rows)) else { return }
+        let visible = Double(contentWidth) / pps
+        let c1 = min(sp.width, Int(((viewStart + visible - sp.timeOffset) / colDur).rounded(.up)) + 1)
+        guard c1 > c0, let crop = image.cropping(to: CGRect(x: c0, y: 0, width: c1 - c0, height: sp.rows)) else { return }
         let x0 = x(sp.timeOffset + Double(c0) * colDur), x1 = x(sp.timeOffset + Double(c1) * colDur)
         ctx.saveGState()
         ctx.clip(to: r)
         ctx.interpolationQuality = pps > 200 ? .none : .medium
-        // CGContext draws images bottom-up; this view is flipped
         ctx.translateBy(x: 0, y: r.maxY)
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(crop, in: CGRect(x: x0, y: 0, width: x1 - x0, height: r.height))
         ctx.restoreGState()
-        // frequency guides
-        for hz in [100.0, 1000, 5000, 10000] where hz < sp.fMax {
+        for hz in [100.0, 1000, 5000] where hz < sp.fMax {
             let y = r.minY + CGFloat(sp.row(for: hz) / Double(sp.rows)) * r.height
-            ctx.setFillColor(NSColor(calibratedWhite: 1, alpha: 0.10).cgColor)
-            ctx.fill(CGRect(x: 0, y: y, width: bounds.width, height: 0.5))
-            drawText(hz >= 1000 ? "\(Int(hz / 1000))k" : "\(Int(hz))", at: CGPoint(x: 3, y: y - 11),
-                     color: NSColor(calibratedWhite: 1, alpha: 0.35), size: 9)
+            drawText(hz >= 1000 ? "\(Int(hz / 1000))kHz" : "\(Int(hz))Hz", at: CGPoint(x: bounds.width - 44, y: y - 7),
+                     color: Theme.sub, size: 9)
         }
     }
 
-    private func drawWave(_ ctx: CGContext, _ r: CGRect, slot: Int, model: AppModel) {
-        ctx.setFillColor(NSColor(calibratedWhite: 1, alpha: 0.06).cgColor)
+    private func drawWave(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
+        ctx.setFillColor(Theme.line.cgColor)
         ctx.fill(CGRect(x: 0, y: r.midY, width: bounds.width, height: 0.5))
+        drawWaveShape(ctx, r, model: model, slot: 0, color: Theme.wave)
+        // a fixed version being heard: drawn in ink only where it differs, so the change is the dark part
+        guard slot != 0 else { return }
+        let changed = model.candidate(slot: slot)?.changed   // nil: unknown, draw it all; []: nothing differs
+        let spans = (changed ?? []).filter { $0.count == 2 }
+        if changed != nil, spans.isEmpty { return }
+        ctx.saveGState()
+        if !spans.isEmpty {
+            ctx.clip(to: spans.map { CGRect(x: x($0[0]) - 1, y: r.minY, width: max(2, x($0[1]) - x($0[0]) + 2), height: r.height) })
+        }
+        drawWaveShape(ctx, r, model: model, slot: slot, color: Theme.candidate.withAlphaComponent(0.9))
+        ctx.restoreGState()
+    }
+
+    private func drawWaveShape(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int, color: NSColor) {
         guard let pcm = model.player?.source(slot) else { return }
-        let color = slot == 0 ? Palette.wave : Palette.waveCandidate
-        let mid = r.midY, half = r.height / 2 * 0.95
+        let mid = r.midY, half = r.height / 2 * 0.92
         let sr = pcm.sampleRate
         let width = Int(bounds.width)
-        let framesPerPx = sr / pps
-        ctx.setFillColor(color.withAlphaComponent(0.85).cgColor)
-        if framesPerPx > 64, let pk = model.peaks[slot] {
+        ctx.setFillColor(color.cgColor)
+        if sr / pps > 64, let pk = model.peaks[slot] {
             for px in 0..<width {
                 let a = Int(t(CGFloat(px)) * sr) / pk.blockSize, b = Int(t(CGFloat(px + 1)) * sr) / pk.blockSize
                 guard a < pk.mins.count, b >= 0 else { continue }
@@ -281,9 +366,8 @@ final class TimelineContentView: NSView {
                 ctx.fill(CGRect(x: CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
             }
         } else {
-            // zoomed in: draw the samples themselves (mono mix)
             ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(1)
+            ctx.setLineWidth(1.2)
             let f0 = max(0, Int(t(0) * sr) - 1), f1 = min(pcm.frames - 1, Int(t(bounds.width) * sr) + 1)
             guard f1 > f0 else { return }
             ctx.beginPath()
@@ -298,131 +382,91 @@ final class TimelineContentView: NSView {
         }
     }
 
-    /// Where candidates differ from the original: every candidate faint, the one being heard bright.
-    private func drawChanged(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
-        let sorted = model.candidates.sorted { ($0.slot == model.activeSlot ? 1 : 0) < ($1.slot == model.activeSlot ? 1 : 0) }
-        for c in sorted {
-            let on = c.slot != nil && c.slot == model.activeSlot
-            let color = Palette.waveCandidate.withAlphaComponent(on ? 0.95 : 0.3).cgColor
-            for span in c.changed ?? [] where span.count == 2 {
-                let a = x(span[0]), b = x(span[1])
-                guard b >= 0, a <= bounds.width else { continue }
-                ctx.setFillColor(color)   // drawing the label text below changes the fill color
-                ctx.fill(CGRect(x: a, y: r.minY + 1, width: max(2, b - a), height: r.height - 2))
-                if on || b - a > 30, let slot = c.slot {
-                    drawText("\(slot)", at: CGPoint(x: a + 2, y: r.minY - 3), color: .black, size: 8)
+    private func drawMarkBands(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let top = L.lyricsLane.minY, bottom = bounds.height
+        for m in model.marks {
+            let a = x(m.start), b = x(m.end)
+            guard b >= -10, a <= bounds.width + 10 else { continue }
+            let col = Theme.mark(m)
+            let selected = m.id == model.selectedMarkID
+            if m.isPoint {
+                ctx.setFillColor(col.withAlphaComponent(selected ? 0.9 : 0.5).cgColor)
+                ctx.fill(CGRect(x: a - (selected ? 1 : 0.5), y: top, width: selected ? 2 : 1, height: bottom - top))
+            } else {
+                ctx.setFillColor(col.withAlphaComponent(selected ? 0.14 : 0.07).cgColor)
+                ctx.fill(CGRect(x: a, y: top, width: max(2, b - a), height: bottom - top))
+                if selected {
+                    ctx.setFillColor(col.withAlphaComponent(0.7).cgColor)
+                    ctx.fill(CGRect(x: a, y: top, width: 1, height: bottom - top))
+                    ctx.fill(CGRect(x: b - 1, y: top, width: 1, height: bottom - top))
                 }
             }
         }
     }
 
-    /// Debug: show [a, b] seconds.
-    func setView(_ a: Double, _ b: Double) {
-        guard b > a else { return }
-        pps = Double(bounds.width) / (b - a)
-        viewStart = a
-        clampView()
-        needsDisplay = true
-        superview?.subviews.forEach { $0.needsDisplay = true }
-    }
-
-    private func drawMarks(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        let lane = L.marksLane
-        for m in model.marks {
+    /// A pin per mark in the ruler with its number; a range also gets a bar.
+    private func drawMarkPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        for (i, m) in model.marks.enumerated() {
             let a = x(m.start), b = x(m.end)
             guard b >= -10, a <= bounds.width + 10 else { continue }
-            let col = Palette.kind(m.kind)
+            let col = Theme.mark(m)
             let selected = m.id == model.selectedMarkID
-            let alpha: CGFloat = m.status == "resolved" ? 0.45 : 1
-            if m.isPoint {
-                ctx.setFillColor(col.withAlphaComponent(alpha).cgColor)
-                ctx.beginPath()
-                ctx.move(to: CGPoint(x: a - 6, y: lane.minY + 2))
-                ctx.addLine(to: CGPoint(x: a + 6, y: lane.minY + 2))
-                ctx.addLine(to: CGPoint(x: a, y: lane.maxY - 2))
-                ctx.closePath()
-                ctx.fillPath()
-                ctx.setFillColor(col.withAlphaComponent(selected ? 0.9 : 0.45 * alpha).cgColor)
-                ctx.fill(CGRect(x: a - 0.5, y: lane.maxY, width: selected ? 1.5 : 1, height: L.wave.maxY - lane.maxY))
-            } else {
-                let rr = CGRect(x: a, y: lane.minY + 3, width: max(3, b - a), height: lane.height - 6)
-                ctx.setFillColor(col.withAlphaComponent(0.75 * alpha).cgColor)
-                ctx.fill(rr)
-                ctx.setFillColor(col.withAlphaComponent((selected ? 0.16 : 0.07) * alpha).cgColor)
-                ctx.fill(CGRect(x: a, y: lane.maxY, width: max(1, b - a), height: L.wave.maxY - lane.maxY))
+            let y = L.rulerLane.maxY - 4
+            if !m.isPoint {
+                ctx.setFillColor(col.withAlphaComponent(0.8).cgColor)
+                ctx.fill(CGRect(x: a, y: y - 2, width: max(2, b - a), height: 3))
             }
-            if selected {
-                ctx.setStrokeColor(NSColor.white.cgColor)
-                ctx.setLineWidth(1.5)
-                ctx.stroke(CGRect(x: a - (m.isPoint ? 7 : 1), y: lane.minY + 1, width: max(3, b - a) + (m.isPoint ? 14 : 2),
-                                  height: lane.height - 2))
-            }
-            if b - a > 40 || m.isPoint {
-                let label = m.kind.label + (m.status == "resolved" ? " ✓" : "")
-                drawText(label, at: CGPoint(x: (m.isPoint ? a + 8 : a + 4), y: lane.minY + 3), color: .white, size: 10)
-            }
-        }
-    }
-
-    private func drawWords(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
-        let visible0 = viewStart, visible1 = viewStart + Double(bounds.width) / pps
-        var lastLine = -1
-        for w in model.words where w.e >= visible0 && w.s <= visible1 {
-            let a = x(w.s), b = x(w.e)
-            let box = CGRect(x: a, y: r.minY + 3, width: max(1, b - a), height: r.height - 6)
-            ctx.setFillColor((w.est ? NSColor(calibratedWhite: 1, alpha: 0.04) : NSColor(calibratedWhite: 1, alpha: 0.09)).cgColor)
-            ctx.fill(box.insetBy(dx: 0.5, dy: 0))
-            ctx.setFillColor(NSColor(calibratedWhite: 1, alpha: 0.25).cgColor)
-            ctx.fill(CGRect(x: a, y: r.minY + 3, width: 1, height: r.height - 6))
-            if w.line != lastLine {
-                drawText("\(w.line)", at: CGPoint(x: a + 2, y: r.minY + 3), color: Palette.dim, size: 8.5)
-                lastLine = w.line
-            }
-            let attrs = textAttrs(color: w.est ? Palette.dim : Palette.text, size: 13)
-            let size = (w.text as NSString).size(withAttributes: attrs)
-            if size.width < box.width - 2 || pps > 60 {
-                ctx.saveGState()
-                ctx.clip(to: box)
-                (w.text as NSString).draw(at: CGPoint(x: a + 3, y: r.minY + 18), withAttributes: attrs)
-                ctx.restoreGState()
-            }
+            let d: CGFloat = selected ? 16 : 14
+            let pin = CGRect(x: a - d / 2, y: L.rulerLane.maxY - 6 - d, width: d, height: d)
+            ctx.setFillColor(Theme.bg.cgColor)
+            ctx.fillEllipse(in: pin.insetBy(dx: -1.5, dy: -1.5))
+            ctx.setFillColor(col.cgColor)
+            ctx.fillEllipse(in: pin)
+            let label = "\(i + 1)" as NSString
+            let attrs = textAttrs(color: .white, size: 9.5, weight: .bold, mono: true)
+            let sz = label.size(withAttributes: attrs)
+            label.draw(at: CGPoint(x: pin.midX - sz.width / 2, y: pin.midY - sz.height / 2), withAttributes: attrs)
         }
     }
 
     private func drawSelection(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
         guard let s = model.selection else { return }
         let a = x(s.lowerBound), b = x(s.upperBound)
-        ctx.setFillColor(Palette.selection.cgColor)
-        ctx.fill(CGRect(x: a, y: TimelineLayout.ruler, width: max(1, b - a), height: bounds.height - TimelineLayout.ruler))
-        ctx.setFillColor(NSColor(calibratedRed: 0.4, green: 0.7, blue: 1, alpha: 0.8).cgColor)
-        ctx.fill(CGRect(x: a, y: TimelineLayout.ruler, width: 1, height: bounds.height))
-        ctx.fill(CGRect(x: b, y: TimelineLayout.ruler, width: 1, height: bounds.height))
-        if model.looping {
-            drawText("반복", at: CGPoint(x: a + 4, y: L.spectro.minY + 3), color: .white, size: 10)
-        }
+        let top = L.lyricsLane.minY
+        ctx.setFillColor(Theme.selection.cgColor)
+        ctx.fill(CGRect(x: a, y: top, width: max(1, b - a), height: bounds.height - top))
+        ctx.setFillColor(Theme.ink.withAlphaComponent(0.45).cgColor)
+        ctx.fill(CGRect(x: a, y: top, width: 1, height: bounds.height - top))
+        ctx.fill(CGRect(x: b, y: top, width: 1, height: bounds.height - top))
     }
 
-    private func textAttrs(color: NSColor, size: CGFloat) -> [NSAttributedString.Key: Any] {
-        [.foregroundColor: color, .font: NSFont.systemFont(ofSize: size, weight: .medium)]
+    // MARK: text
+
+    func textAttrs(color: NSColor, size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool = false) -> [NSAttributedString.Key: Any] {
+        [.foregroundColor: color,
+         .font: mono ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)]
     }
 
-    private func drawText(_ s: String, at p: CGPoint, color: NSColor, size: CGFloat) {
-        (s as NSString).draw(at: p, withAttributes: textAttrs(color: color, size: size))
+    func drawText(_ s: String, at p: CGPoint, color: NSColor, size: CGFloat, weight: NSFont.Weight = .regular,
+                  mono: Bool = false, clip: CGRect? = nil) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if let clip { ctx.saveGState(); ctx.clip(to: clip) }
+        (s as NSString).draw(at: p, withAttributes: textAttrs(color: color, size: size, weight: weight, mono: mono))
+        if clip != nil { ctx.restoreGState() }
     }
 
     // MARK: mouse
 
     private func markHit(_ p: CGPoint) -> (Mark, Int)? {
         guard let model else { return nil }
-        let L = TimelineLayout(bounds: bounds)
-        guard p.y >= L.marksLane.minY, p.y <= L.marksLane.maxY else { return nil }
+        let inRuler = p.y <= layout.rulerLane.maxY + 2
         for m in model.marks.reversed() {
             let a = x(m.start), b = x(m.end)
             if m.isPoint {
-                if abs(p.x - a) <= 7 { return (m, 0) }
-            } else if p.x >= a - 4 && p.x <= b + 4 {
-                if abs(p.x - a) <= 4 { return (m, -1) }
-                if abs(p.x - b) <= 4 { return (m, 1) }
+                if abs(p.x - a) <= (inRuler ? 9 : 3) { return (m, 0) }
+            } else if inRuler, p.x >= a - 8, p.x <= b + 5 {
+                if abs(p.x - a) <= 8 { return (m, -1) }
+                if abs(p.x - b) <= 5 { return (m, 1) }
                 return (m, 0)
             }
         }
@@ -433,24 +477,25 @@ final class TimelineContentView: NSView {
         guard let model else { return }
         window?.makeFirstResponder(self)
         let p = convert(e.locationInWindow, from: nil)
-        let L = TimelineLayout(bounds: bounds)
+        let L = layout
         dragging = false
         draggingMark = nil
         if let (m, edge) = markHit(p) {
-            model.selectMark(m.id, reveal: false)   // keep the view still under the mouse while dragging
+            model.selectMark(m.id, reveal: false)
             draggingMark = (m.id, edge, t(p.x) - m.start)
             return
         }
-        if p.y >= L.lyrics.minY, let w = model.words.first(where: { x($0.s) <= p.x && p.x < x($0.e) }) {
-            if e.clickCount >= 2 { model.playWord(w) } else {
-                model.selectedMarkID = nil
-                model.selection = nil
-                model.seek(w.s)
-                model.selectionChanged()
+        if L.lyricsLane.contains(p) {
+            if showsWords, let w = model.words.first(where: { x($0.s) <= p.x && p.x < x($0.e) }) {
+                if e.clickCount >= 2 { model.playWord(w) } else { model.clickTo(w.s) }
+                return
             }
-            return
+            if !showsWords, let line = model.lines.lastIndex(where: { x($0.start + model.lyricsOffset) <= p.x }) {
+                model.clickTo(model.lines[line].start + model.lyricsOffset)
+                return
+            }
         }
-        dragStart = p.x
+        dragStart = max(p.x, TimelineLayout.gutter)
     }
 
     override func mouseDragged(with e: NSEvent) {
@@ -473,9 +518,10 @@ final class TimelineContentView: NSView {
         guard let s = dragStart else { return }
         if abs(p.x - s) > 3 { dragging = true }
         if dragging {
-            let a = t(min(s, p.x)), b = t(max(s, p.x))
+            let a = min(max(0, t(min(s, p.x))), duration), b = min(max(0, t(max(s, p.x))), duration)
+            guard b > a else { return }
             model.selectedMarkID = nil
-            model.selection = max(0, a)...min(duration, b)
+            model.selection = a...b
         }
     }
 
@@ -488,10 +534,7 @@ final class TimelineContentView: NSView {
             if let s = model.selection { model.seek(s.lowerBound) }
             model.selectionChanged()
         } else if dragStart != nil {
-            model.selectedMarkID = nil
-            model.selection = nil
-            model.seek(t(p.x))
-            model.selectionChanged()
+            model.clickTo(t(p.x))
         }
         dragging = false
     }
@@ -505,8 +548,7 @@ final class TimelineContentView: NSView {
         let dx = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY
         viewStart -= Double(dx) / pps * (e.hasPreciseScrollingDeltas ? 1 : 8)
         clampView()
-        needsDisplay = true
-        superview?.subviews.forEach { $0.needsDisplay = true }
+        redrawAll()
     }
 
     override func magnify(with e: NSEvent) {
@@ -523,11 +565,11 @@ final class TimelineContentView: NSView {
         case 49: model.togglePlay(); return                         // space
         case 123, 124:                                              // left, right
             let dir: Double = e.keyCode == 123 ? -1 : 1
-            if model.selectedMarkID != nil { model.nudgeSelectedMark(dir * (shift ? 0.001 : 0.01)) }
+            if model.selectedMarkID != nil, model.markFocused { model.nudgeSelectedMark(dir * (shift ? 0.001 : 0.01)) }
             else { model.seek(model.cursor + dir * (shift ? 0.1 : 1)) }
             return
         case 51, 117:                                               // delete
-            if let id = model.selectedMarkID { model.deleteMark(id) }
+            if let id = model.selectedMarkID, model.markFocused { model.deleteMark(id) }
             return
         case 53:                                                    // escape
             model.selectedMarkID = nil
@@ -544,10 +586,10 @@ final class TimelineContentView: NSView {
         switch e.keyCode {
         case 37: model.looping.toggle()                                   // L
         case 46: model.addMark()                                          // M
-        case 50: model.toggleAB()                                         // ` (₩ on Korean layouts)
-        case 24, 69: zoom(by: 1.6, around: x(model.cursor).clamped(0, bounds.width))    // = / keypad +
-        case 27, 78: zoom(by: 1 / 1.6, around: x(model.cursor).clamped(0, bounds.width)) // - / keypad -
-        case 3: fitAll(); superview?.subviews.forEach { $0.needsDisplay = true }          // F
+        case 50: model.toggleAB()                                         // `
+        case 24, 69: zoom(by: 1.6, around: x(model.cursor).clamped(0, bounds.width))
+        case 27, 78: zoom(by: 1 / 1.6, around: x(model.cursor).clamped(0, bounds.width))
+        case 3: fitAll()                                                  // F
         default: super.keyDown(with: e)
         }
     }

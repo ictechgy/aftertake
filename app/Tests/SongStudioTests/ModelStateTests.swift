@@ -55,4 +55,58 @@ final class ModelStateTests: XCTestCase {
         XCTAssertNil(s.selection)
         XCTAssertEqual(try marks(a).first?.start ?? -1, 0.2, accuracy: 1e-6)
     }
+
+    func testAskingChoosingAndUndoing() throws {
+        let a = try makeProject("d")
+        let model = AppModel()
+        model.open(a)
+        model.cursor = 0.5
+        model.addMark()
+        let id = try XCTUnwrap(model.selectedMarkID)
+        XCTAssertEqual(model.state(of: model.marks[0]), .fresh)
+
+        model.request(id)
+        XCTAssertEqual(model.state(of: model.marks[0]), .requested)
+        XCTAssertTrue(model.requestText(for: model.marks[0]).contains(id))
+
+        model.clickTo(0.9)              // moving the playhead keeps the spot open, but keys no longer act on it
+        XCTAssertEqual(model.selectedMarkID, id)
+        XCTAssertFalse(model.markFocused)
+        model.selectMark(id)
+        XCTAssertTrue(model.markFocused)
+
+        model.choose(nil, for: id)      // keep the original
+        XCTAssertEqual(model.state(of: model.marks[0]), .keptOriginal)
+        model.reopen(id)
+        XCTAssertEqual(model.state(of: model.marks[0]), .requested)
+
+        model.flush()
+        let saved = try XCTUnwrap(try marks(a).first)
+        XCTAssertNotNil(saved.requested)
+        XCTAssertEqual(saved.status, "open")
+    }
+
+    func testClickInsidePausedLoopStaysWhereClicked() throws {
+        let a = try makeProject("e")
+        let model = AppModel()
+        model.open(a)
+        model.selection = 0.2...0.8
+        model.looping = true            // paused: jumps to the loop start
+        XCTAssertEqual(model.cursor, 0.2, accuracy: 1e-9)
+        model.seek(0.5)                 // a click inside the loop must not snap back to 0.2
+        model.selectionChanged()
+        XCTAssertEqual(model.cursor, 0.5, accuracy: 1e-9)
+    }
+
+    func testISOKeepsMilliseconds() {
+        let a = ISO.now()
+        XCTAssertTrue(a.contains("."), a)
+        XCTAssertNotNil(ISO.parse("2026-11-12T10:00:00.123+09:00"))
+        XCTAssertLessThan(ISO.parse("2026-11-12T10:00:00.100+09:00")!, ISO.parse("2026-11-12T10:00:00.900+09:00")!)
+    }
+
+    func testISOParsesAppAndEngineOffsets() {
+        XCTAssertEqual(ISO.parse("2026-11-12T10:00:00+09:00"), ISO.parse("2026-11-12T10:00:00+0900"))
+        XCTAssertNotNil(ISO.parse("2026-11-12T10:00:00+0900"))
+    }
 }
