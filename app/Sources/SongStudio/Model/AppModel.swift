@@ -29,6 +29,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var marks: [Mark] = []
     @Published private(set) var candidates: [Candidate] = []
     @Published private(set) var lyricsOffset: Double = 0
+    /// 비슷한 곳 찾기: the engine's searches (suggestions.json), what the user dismissed, and the mark being searched.
+    @Published private(set) var searches: [SimilarSearch] = []
+    @Published private(set) var dismissedSuggestions: Set<String> = []
+    @Published private(set) var searchingMarkID: String?
     @Published var status: String = ""
     @Published private(set) var projectList: [URL] = []
 
@@ -102,9 +106,10 @@ final class AppModel: ObservableObject {
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
         hearingRemoved = false
+        searches = []; dismissedSuggestions = []; searchingMarkID = nil
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
-        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates()
+        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -142,6 +147,13 @@ final class AppModel: ObservableObject {
         if f.changed("candidates.json") { reloadCandidates() }
         if f.changed("marks.json") { reloadMarks() }
         if f.changed("app.json") { reloadSettings() }
+        if f.changed("suggestions.json") { reloadSuggestions() }
+    }
+
+    private func reloadSuggestions() {
+        guard let f = files else { return }
+        _ = f.changed("suggestions.json")
+        searches = f.read(SuggestionsFile.self, "suggestions.json")?.searches ?? []
     }
 
     private func reloadLyrics() {
@@ -154,7 +166,9 @@ final class AppModel: ObservableObject {
     private func reloadSettings() {
         guard let f = files else { return }
         _ = f.changed("app.json")
-        lyricsOffset = f.read(AppSettingsFile.self, "app.json")?.lyrics_offset ?? 0
+        let settings = f.read(AppSettingsFile.self, "app.json")
+        lyricsOffset = settings?.lyrics_offset ?? 0
+        dismissedSuggestions = Set(settings?.dismissed_suggestions ?? [])
         rebuildWords()
     }
 
@@ -395,12 +409,18 @@ final class AppModel: ObservableObject {
 
     func nudgeLyrics(_ delta: Double) {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 3)
-        files?.write(AppSettingsFile(lyrics_offset: lyricsOffset), "app.json")
+        writeSettings()
         rebuildWords()
         status = String(format: "가사 오프셋 %+.2f초", lyricsOffset)
     }
 
     func resetLyricsOffset() { nudgeLyrics(-lyricsOffset) }
+
+    private func writeSettings() {
+        files?.write(AppSettingsFile(lyrics_offset: lyricsOffset,
+                                     dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted()),
+                     "app.json")
+    }
 
     // MARK: marks
 
@@ -591,6 +611,8 @@ final class AppModel: ObservableObject {
             return
         }
         if let id = markID, selectedMarkID != id { selectMark(id) }
+        // a preview of a suggestion elsewhere may still be the loop: listening at a mark means the mark
+        if markID != nil, selection != nil { selection = nil; selectionChanged() }
         if let removed { hearingRemoved = removed && c != nil }
         setActive(c?.slot ?? 0)
         if markID != nil, !looping { looping = true }
@@ -666,6 +688,157 @@ final class AppModel: ObservableObject {
         let w = DispatchWorkItem { target?.write(MarksFile(marks: snapshot), "marks.json") }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    // MARK: 비슷한 곳 찾기
+
+    /// Marks longer than this are not searched (the engine refuses them too).
+    static let similarMaxLength = 1.0
+
+    /// Marks made by the last 모두 짚기, so it can be undone in one step.
+    @Published private(set) var lastAcceptedAll: [String] = []
+
+    func search(for markID: String) -> SimilarSearch? { searches.first { $0.mark_id == markID } }
+
+    /// What is left to look at for a mark's search, in time order.
+    func suggestions(for markID: String) -> [Suggestion] {
+        guard marks.contains(where: { $0.id == markID }), let s = search(for: markID) else { return [] }
+        return Self.visible(s.suggestions, marks: marks, dismissed: dismissedSuggestions)
+    }
+
+    /// The engine keeps places already marked in the file (so deleting a mark brings its place back), and so
+    /// stores more than it suggests: show the best `limit` of the rest.
+    static let suggestionLimit = 12
+
+    /// Not dismissed and not already a mark. Overlap is a display rule: a mark made later hides a suggestion,
+    /// deleting that mark shows it again.
+    static func visible(_ list: [Suggestion], marks: [Mark], dismissed: Set<String>, pad: Double = 0.05) -> [Suggestion] {
+        Array(list.filter { s in
+            !dismissed.contains(s.id) && !marks.contains { m in s.start < m.end + pad && s.end > m.start - pad }
+        }.sorted { $0.score > $1.score }.prefix(suggestionLimit)).sorted { $0.start < $1.start }
+    }
+
+    /// Every visible suggestion with the mark it came from, for the timeline.
+    var allSuggestions: [(markID: String, suggestion: Suggestion)] {
+        searches.flatMap { s in suggestions(for: s.mark_id).map { (markID: s.mark_id, suggestion: $0) } }
+    }
+
+    func findSimilar(_ markID: String) {
+        guard searchingMarkID == nil, let f = files, let m = marks.first(where: { $0.id == markID }) else { return }
+        guard let uv = Paths.uv else { status = "uv를 찾지 못했습니다"; return }
+        if m.end - m.start > Self.similarMaxLength {
+            status = "1초보다 긴 짚은 곳은 아직 비슷한 곳을 찾지 못해요"
+            return
+        }
+        // the engine reads marks.json: write the latest now rather than after the debounce
+        marksWork?.cancel()
+        f.write(MarksFile(marks: marks), "marks.json")
+        searchingMarkID = markID
+        status = "비슷한 곳을 찾는 중…"
+        let engine = Paths.engineDir.path, root = f.root.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "songstudio-engine", "similar", root, markID]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            var ok = false
+            var text = ""
+            do {
+                try p.run()
+                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                text = "✗ 실행하지 못했어요: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                guard let self, self.files === f else { return }
+                self.searchingMarkID = nil
+                self.reloadSuggestions()
+                if ok {
+                    let n = self.suggestions(for: markID).count
+                    self.status = n > 0 ? "비슷한 곳 \(n)개를 찾았어요. 들어 보고 같은 소리면 짚기를 누르세요" : "비슷한 곳을 찾지 못했어요"
+                } else {
+                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "찾지 못했어요"
+                }
+            }
+        }
+    }
+
+    private func mark(from s: Suggestion, like src: Mark, now: String) -> Mark {
+        Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
+             start: s.start.rounded(toPlaces: 4), end: s.end.rounded(toPlaces: 4), kind: src.kind, note: src.note,
+             amount: src.amount, keep: src.keep, anchor: anchor(for: s.start), status: "open",
+             chosen_candidate_id: nil, created: now, updated: now)
+    }
+
+    /// 짚기: the suggestion becomes a mark like the one it was found from (problem, strength, note; not asked yet).
+    func acceptSuggestion(_ s: Suggestion, from markID: String) {
+        guard let src = marks.first(where: { $0.id == markID }) else { return }
+        let m = mark(from: s, like: src, now: ISO.now())
+        marks.append(m)
+        marks.sort { $0.start < $1.start }
+        lastAcceptedAll = []
+        saveMarks()
+        status = "짚음: \(describe(m))"
+    }
+
+    func acceptAllSuggestions(from markID: String) {
+        guard let src = marks.first(where: { $0.id == markID }) else { return }
+        let now = ISO.now()
+        let made = suggestions(for: markID).map { mark(from: $0, like: src, now: now) }
+        guard !made.isEmpty else { return }
+        marks.append(contentsOf: made)
+        marks.sort { $0.start < $1.start }
+        lastAcceptedAll = made.map(\.id)
+        saveMarks()
+        status = "\(made.count)곳을 짚었어요"
+    }
+
+    func undoAcceptAll() {
+        let ids = Set(lastAcceptedAll)
+        guard !ids.isEmpty else { return }
+        marks.removeAll { ids.contains($0.id) }
+        if let s = selectedMarkID, ids.contains(s) { selectedMarkID = nil }
+        lastAcceptedAll = []
+        saveMarks()
+        status = "모두 짚기를 되돌렸어요"
+    }
+
+    /// 아니에요: not the same sound. Remembered in app.json, so searching again does not bring it back.
+    func dismissSuggestion(_ s: Suggestion) {
+        dismissedSuggestions.insert(s.id)
+        writeSettings()
+        if isHearing(s.start, s.end) { selection = nil; selectionChanged() }
+        status = "목록에서 뺐어요"
+    }
+
+    /// Repeat the original around a place (a suggestion, or the sound a search used); the open mark stays open.
+    func listenAt(_ start: Double, _ end: Double) {
+        let r = max(0, start - 0.2)...(end + 0.2)
+        selection = r
+        markFocused = false   // the open mark is elsewhere: Delete and the arrow keys must not act on it
+        setActive(0)
+        cursor = r.lowerBound
+        player?.seek(r.lowerBound)
+        reveal(start)
+        if !looping { looping = true }
+        if !isPlaying { togglePlay() }
+        selectionChanged()
+    }
+
+    func isHearing(_ start: Double, _ end: Double) -> Bool {
+        guard activeSlot == 0, let s = selection else { return false }
+        return abs(s.lowerBound - max(0, start - 0.2)) < 0.001 && abs(s.upperBound - (end + 0.2)) < 0.001
+    }
+
+    /// Where a time or range is, in words, as for a mark.
+    func describe(_ start: Double, _ end: Double) -> String {
+        describe(Mark(id: "", start: start, end: end, kind: .other, note: "", amount: .normal, keep: [],
+                      anchor: anchor(for: start), status: "open", chosen_candidate_id: nil, created: "", updated: ""))
     }
 
     // MARK: session

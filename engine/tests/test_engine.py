@@ -308,3 +308,101 @@ def test_melody_check_hears_the_stereo_sides_and_short_changes():
     k0 = int(1.0 * SR); k1 = k0 + int(0.15 * SR)                # 0.15 s sung a whole tone higher
     short[k0:k1] = _melody([66], sec_per_note=0.15)
     assert melody_check(line, short, SR, [[1.0, 1.15]])["kept"] is False
+
+
+def _song_with_bursts(times, sec=12.0, seed=3):
+    """A beat (decaying noise hits every 0.5 s) over a chord, plus 40 ms 3-10 kHz bursts at `times`."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(sec * SR)) / SR
+    x = sum(0.05 * np.sin(2 * np.pi * f * t) for f in (220, 277, 330))
+    hit = rng.standard_normal(int(0.25 * SR)) * np.exp(-np.arange(int(0.25 * SR)) / (0.04 * SR)) * 0.3
+    for k in np.arange(0.25, sec - 0.5, 0.5):
+        i = int(k * SR)
+        x[i:i + len(hit)] += hit
+    n = int(0.04 * SR)
+    for k in times:
+        b = rng.standard_normal(n)
+        spec = np.fft.rfft(b)
+        f = np.fft.rfftfreq(n, 1 / SR)
+        spec[(f < 3000) | (f > 10000)] = 0
+        b = np.fft.irfft(spec, n) * np.hanning(n)
+        i = int(k * SR)
+        x[i:i + n] += 0.15 * b / np.abs(b).max()
+    return np.stack([x, x * 0.9], axis=1).astype(np.float32)
+
+
+def test_similar_finds_the_other_bursts_not_the_beat():
+    from songstudio_engine.similar import search
+
+    # Between beats (a burst right on a drum's tail does not stand out: a known limit, see similar.py).
+    times = [1.13, 3.61, 6.08, 8.59, 10.6]
+    audio = _song_with_bursts(times)
+    res = search(audio, SR, 1.13 + 0.02, 1.13 + 0.02)          # point placed 20 ms late
+    assert 1.1 <= res["template"][0] <= 1.2
+    found = [s["start"] for s in res["suggestions"]]
+    hits = [k for k in times[1:] if any(abs(f - 0.02 - k) < 0.03 for f in found)]
+    assert len(hits) == 4
+    # the best ones are the bursts, not the beat
+    assert all(any(abs(f - 0.02 - k) < 0.03 for k in times) for f in found[:4])
+    assert all(isinstance(s["start"], float) and s["start"] == s["end"] for s in res["suggestions"])
+    # an existing mark is not suggested again
+    res2 = search(audio, SR, 1.15, 1.15, exclude=[(5.87, 5.87)])
+    assert not any(abs(s["start"] - 0.02 - 5.87) < 0.06 for s in res2["suggestions"])
+
+
+def test_similar_rejects_long_marks_and_silence():
+    from songstudio_engine.similar import search
+
+    audio = _song_with_bursts([])
+    with pytest.raises(ProjectError):
+        search(audio, SR, 1.0, 3.0)
+    quiet = np.zeros((SR * 4, 2), np.float32)
+    with pytest.raises(ProjectError):
+        search(quiet, SR, 2.0, 2.0)
+
+
+def test_find_similar_saves_suggestions_and_keeps_ids(project):
+    from songstudio_engine import mcp_server
+    from songstudio_engine.similar import find_similar
+
+    times = [1.13, 3.61, 5.87]
+    encode(_song_with_bursts(times, sec=6.0), project.audio_path, SR)
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.15, "end": 1.15, "kind": "noise", "note": ""},
+        {"id": "m2", "start": 5.0, "end": 5.2, "kind": "noise", "note": ""}]})
+    first = find_similar(project, "m1")
+    assert first["mark_id"] == "m1" and first["algorithm"]
+    assert any(abs(s["start"] - 3.63) < 0.03 for s in first["suggestions"])
+    again = mcp_server.find_similar(str(project.root), "m1")
+    assert [s["id"] for s in again["suggestions"]] == [s["id"] for s in first["suggestions"]]
+    saved = json.loads((project.root / "suggestions.json").read_text())
+    assert [x["mark_id"] for x in saved["searches"]] == ["m1"]
+    with pytest.raises(Exception):
+        find_similar(project, "nope")
+
+
+def test_similar_ids_stay_with_their_place_and_never_repeat():
+    from songstudio_engine.similar import assign_ids
+
+    before = [{"id": "m@2002", "start": 2.002, "end": 2.002}]
+    out = assign_ids("m", before, [{"start": 1.977, "end": 1.977, "score": 0.9},
+                                   {"start": 2.026, "end": 2.026, "score": 0.8}])
+    ids = [o["id"] for o in out]
+    assert len(set(ids)) == 2 and ids.count("m@2002") == 1
+    again = assign_ids("m", [{"id": "m@1000", "start": 1.0, "end": 1.0}],
+                       [{"start": 1.0, "end": 1.0, "score": 0.9}, {"start": 1.0004, "end": 1.0004, "score": 0.5}])
+    assert [o["id"] for o in again] == ["m@1000", "m@1000-1"]
+
+
+def test_find_similar_keeps_marked_places_in_the_file(project):
+    from songstudio_engine.similar import find_similar
+
+    times = [1.13, 3.61, 5.37]
+    encode(_song_with_bursts(times, sec=6.0), project.audio_path, SR)
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.15, "end": 1.15, "kind": "noise", "note": ""},
+        {"id": "m2", "start": 3.63, "end": 3.63, "kind": "noise", "note": ""}]})
+    shown = find_similar(project, "m1")
+    assert not any(abs(s["start"] - 3.63) < 0.06 for s in shown["suggestions"])      # m2 is there already
+    stored = json.loads((project.root / "suggestions.json").read_text())["searches"][0]["suggestions"]
+    assert any(abs(s["start"] - 3.63) < 0.03 for s in stored)                        # back if m2 is deleted

@@ -58,6 +58,8 @@ final class TimelineContainer: NSView {
         model.$candidates.sink(receiveValue: later).store(in: &bag)
         model.$looping.sink(receiveValue: later).store(in: &bag)
         model.$showSpectrum.sink(receiveValue: later).store(in: &bag)
+        model.$searches.sink(receiveValue: later).store(in: &bag)
+        model.$dismissedSuggestions.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
             guard let v else { return }
@@ -237,6 +239,7 @@ final class TimelineContentView: NSView {
         drawLyrics(ctx, L.lyricsLane, model)
         drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
         drawRuler(ctx, L)
+        drawSuggestionPins(ctx, L, model)
         drawMarkPins(ctx, L, model)
         ctx.restoreGState()
         drawLaneNames(ctx, L)
@@ -421,6 +424,28 @@ final class TimelineContentView: NSView {
         }
     }
 
+    /// 비슷한 곳: a hollow pin per suggestion still to look at (a range also gets a thin bar). The one
+    /// being heard is filled.
+    private func drawSuggestionPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let col = Theme.accent
+        for (_, s) in model.allSuggestions {
+            let a = x(s.start), b = x(s.end)
+            guard b >= -10, a <= bounds.width + 10 else { continue }
+            let heard = model.isHearing(s.start, s.end)
+            if b - a > 2 {
+                ctx.setFillColor(col.withAlphaComponent(0.45).cgColor)
+                ctx.fill(CGRect(x: a, y: L.rulerLane.maxY - 5, width: b - a, height: 1.5))
+            }
+            let d: CGFloat = 10
+            let pin = CGRect(x: a - d / 2, y: L.rulerLane.maxY - 8 - d, width: d, height: d)
+            ctx.setFillColor((heard ? col : Theme.bg).cgColor)
+            ctx.fillEllipse(in: pin)
+            ctx.setStrokeColor(col.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: pin.insetBy(dx: 0.75, dy: 0.75))
+        }
+    }
+
     /// A pin per mark in the ruler with its number; a range also gets a bar.
     private func drawMarkPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
         for (i, m) in model.marks.enumerated() {
@@ -500,6 +525,14 @@ final class TimelineContentView: NSView {
         if let (m, edge) = markHit(p) {
             model.selectMark(m.id, reveal: false)
             draggingMark = (m.id, edge, t(p.x) - m.start)
+            return
+        }
+        if p.y <= L.rulerLane.maxY + 2,
+           let hit = model.allSuggestions.min(by: { abs(x($0.suggestion.start) - p.x) < abs(x($1.suggestion.start) - p.x) }),
+           abs(x(hit.suggestion.start) - p.x) <= 7 {
+            // a suggestion: open the mark it came from and hear the place
+            if model.selectedMarkID != hit.markID { model.selectMark(hit.markID, reveal: false) }
+            model.listenAt(hit.suggestion.start, hit.suggestion.end)
             return
         }
         if L.lyricsLane.contains(p) {

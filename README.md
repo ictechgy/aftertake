@@ -52,6 +52,7 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | Strengths | A fix made at three strengths shows as one row with **약하게 \| 보통 \| 세게**. Click one to switch to it at the same spot |
 | What a fix removed | While a fixed version plays, **뺀 소리 듣기** (or `R`) plays only what it took out (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **고친 소리 듣기**, goes back |
 | Melody check | A fixed version whose notes changed shows **멜로디가 달라졌을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
+| Find similar spots | In a mark's detail, **곡 전체에서 찾기** looks for the same sound elsewhere (marks up to 1 s). Each place is a suggestion (a hollow pin on the ruler): click it to hear it, then **짚기** to mark it like the original or **아니에요** to drop it. **모두 짚기** can be undone once |
 | Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
 ## Connect an AI (MCP)
@@ -81,6 +82,7 @@ What the AI can do:
 - `add_candidate`: register a processed file as a candidate. Delays such as afftdn's 1200 samples are found and corrected automatically. A region file is laid into the original with crossfades. To stack fixes, pass `base_candidate_id`
   Pass `group` and `strength` (`soft`/`normal`/`hard`) to make one fix at three strengths. Each candidate comes back with `melody`: `kept: false` means the notes changed, at the times in `differs`
 - `check_candidates`: run the melody check on candidates made before it existed
+- `find_similar`: search the song for sounds like a mark's. The results show up in the app as suggestions for the user to accept or drop
 - `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
 
 Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, then tell the AI "부탁한 곳 고쳐 줘". It reads the requests and adds one fix at three strengths. You click the row under 들어 보기, switch 약하게 / 보통 / 세게, press `R` to hear what each one removed, and press 고르기 on the one you like.

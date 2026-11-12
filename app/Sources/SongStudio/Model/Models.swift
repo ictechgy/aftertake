@@ -126,6 +126,30 @@ struct CandidatesFile: Codable {
 struct AppSettingsFile: Codable {
     var schema_version: Int = schemaVersion
     var lyrics_offset: Double = 0
+    /// Suggestions (비슷한 곳) the user said are not the same sound.
+    var dismissed_suggestions: [String]? = nil
+}
+
+/// A place the engine found that sounds like a mark (비슷한 곳 찾기). Not a mark until the user accepts it.
+struct Suggestion: Codable, Equatable, Identifiable {
+    var id: String
+    var start: Double
+    var end: Double
+    var score: Double
+}
+
+/// One search, from one mark. `template` is the stretch of sound the engine actually used.
+struct SimilarSearch: Codable, Equatable {
+    var mark_id: String
+    var mark: [Double]?
+    var algorithm: String?
+    var at: String?
+    var template: [Double]?
+    var suggestions: [Suggestion]
+}
+
+struct SuggestionsFile: Codable {
+    var searches: [SimilarSearch]
 }
 
 struct SessionFile: Codable {

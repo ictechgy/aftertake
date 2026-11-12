@@ -28,6 +28,11 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--note", default="")
     c.add_argument("--offset", type=float)
 
+    f = sub.add_parser("similar", help="짚은 곳과 비슷한 곳 찾기 (suggestions.json에 저장)")
+    f.add_argument("project")
+    f.add_argument("mark_id")
+    f.add_argument("--limit", type=int, default=12)
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -46,6 +51,11 @@ def main(argv: list[str] | None = None) -> int:
 
             item = add_candidate(Project.open(args.project), args.file, args.label, args.mark, args.note, args.offset)
             print(json.dumps(item, ensure_ascii=False, indent=2))
+        elif args.cmd == "similar":
+            from .similar import find_similar
+
+            entry = find_similar(Project.open(args.project), args.mark_id, args.limit)
+            print(f"비슷한 곳 {len(entry['suggestions'])}개")
         elif args.cmd == "mcp":
             from .mcp_server import run
 

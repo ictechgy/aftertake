@@ -336,6 +336,8 @@ private struct MarkDetail: View {
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
+            SimilarSection(model: model, mark: mark)
+
             HStack {
                 Spacer()
                 Button("이 짚은 곳 지우기") { model.deleteMark(mark.id) }
@@ -354,6 +356,123 @@ private struct MarkDetail: View {
         guard editingID == mark.id, note != mark.note else { return }
         let n = note
         model.updateMark(mark.id) { $0.note = n }
+    }
+}
+
+/// 비슷한 곳 찾기: the engine looks for the same sound elsewhere; each place is a suggestion to hear, then
+/// 짚기 (make it a mark like this one) or 아니에요 (drop it).
+private struct SimilarSection: View {
+    @ObservedObject var model: AppModel
+    let mark: Mark
+
+    var body: some View {
+        let search = model.search(for: mark.id)
+        let list = model.suggestions(for: mark.id)
+        let searching = model.searchingMarkID == mark.id
+        let tooLong = mark.end - mark.start > AppModel.similarMaxLength
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("비슷한 곳").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if searching {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("찾는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    }
+                } else if !tooLong, search == nil {
+                    Button("곡 전체에서 찾기") { model.findSimilar(mark.id) }
+                        .buttonStyle(OutlineButtonStyle())
+                        .disabled(model.searchingMarkID != nil)
+                        .help("이 소리와 비슷하게 튀는 곳을 곡 전체에서 찾아요. 찾은 곳은 들어 보고 직접 짚어요")
+                } else if !tooLong {
+                    Button("다시 찾기") { model.findSimilar(mark.id) }
+                        .buttonStyle(TextButtonStyle())
+                        .disabled(model.searchingMarkID != nil)
+                        .help("짚은 곳을 옮겼으면 다시 찾아요. 아니라고 한 곳은 다시 나오지 않아요")
+                }
+            }
+            if tooLong {
+                Text("1초보다 짧게 짚은 소리만 찾을 수 있어요.")
+                    .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            } else if let search {
+                if let t = search.template, t.count == 2 {
+                    HStack(spacing: 6) {
+                        Text("이 소리로 찾았어요: \(Fmt.time(t[0], ms: true))").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        Button(model.isHearing(t[0], t[1]) ? "듣는 중" : "듣기") { model.listenAt(t[0], t[1]) }
+                            .buttonStyle(TextButtonStyle(size: 11, ink: true))
+                            .help("엔진이 기준으로 쓴 소리예요. 짚은 소리와 다르면 짚은 곳을 그 소리에 맞게 옮기고 다시 찾아요")
+                    }
+                }
+                if list.isEmpty {
+                    Text(search.suggestions.isEmpty ? "비슷한 곳을 찾지 못했어요." : "찾은 곳을 모두 확인했어요.")
+                        .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(list.enumerated()), id: \.element.id) { i, s in
+                            if i > 0 { RowDivider() }
+                            SuggestionRow(model: model, markID: mark.id, s: s)
+                        }
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("ㅅ·ㅊ 발음이나 심벌처럼 비슷하게 튀는 다른 소리도 섞여 있어요.")
+                            .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        if list.count > 1 {
+                            Button("모두 짚기") { model.acceptAllSuggestions(from: mark.id) }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                                .help("남은 \(list.count)곳을 모두 이 짚은 곳처럼 짚어요")
+                        }
+                    }
+                }
+                if !model.lastAcceptedAll.isEmpty {
+                    Button("방금 짚은 \(model.lastAcceptedAll.count)곳 되돌리기") { model.undoAcceptAll() }
+                        .buttonStyle(TextButtonStyle(size: 11.5))
+                }
+            } else {
+                Text("같은 소리가 다른 데서도 나면, 곡 전체에서 찾아 줘요.")
+                    .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct SuggestionRow: View {
+    @ObservedObject var model: AppModel
+    let markID: String
+    let s: Suggestion
+
+    var body: some View {
+        let heard = model.isHearing(s.start, s.end)
+        HStack(spacing: 10) {
+            PlayGlyph(playing: false)
+                .fill(Color(heard ? Theme.ink : Theme.sub).opacity(heard ? 1 : 0.55))
+                .frame(width: 9, height: 9)
+                .frame(width: 12, height: 17)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(model.describe(s.start, s.end)).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
+                    .foregroundStyle(Color(Theme.ink)).lineLimit(1)
+                Text(heard ? "듣는 중 · \(Fmt.time(s.start))" : Fmt.time(s.start))
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+            }
+            Spacer(minLength: 6)
+            Button("아니에요") { model.dismissSuggestion(s) }
+                .buttonStyle(TextButtonStyle(size: 11.5))
+                .help("같은 소리가 아니에요. 목록에서 빼요")
+            Button("짚기") { model.acceptSuggestion(s, from: markID) }
+                .buttonStyle(OutlineButtonStyle())
+                .help("이 곳도 같은 문제로 짚어요")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(heard ? Color(Theme.panel) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture { model.listenAt(s.start, s.end) }
+        .help("눌러서 원본을 이 자리에서 반복해 들어요")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.describe(s.start, s.end))
     }
 }
 

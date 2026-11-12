@@ -221,6 +221,19 @@ def check_candidates(project: str, force: bool = False) -> list[dict]:
 
 
 @mcp.tool()
+def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
+    """비슷한 곳 찾기: search the whole song for sounds like the one at a mark (a 「칙」, a click, a burst of
+    shimmer; marks up to 1 s). Results are saved for the app, which shows them as suggestions the user
+    accepts as marks or dismisses; they are not marks yet. Returns {template: [s, e] (the sound used),
+    suggestions: [{id, start, end, score}]}, best first. score ranks similarity; it is not a probability,
+    and some suggestions will be other sounds that stand out the same way (sibilants, cymbals). Use it when
+    the user asks for it or says a defect repeats; tell the user to check the suggestions in the app."""
+    from .similar import find_similar as _find
+
+    return _find(Project.open(project), mark_id, limit)
+
+
+@mcp.tool()
 def extract_region(project: str, start: float | None = None, end: float | None = None,
                    mark_id: str | None = None, pad: float = 0.5, candidate_id: str | None = None) -> dict:
     """Cut a region (a mark's range, or start/end seconds) plus `pad` seconds each side to a WAV you can

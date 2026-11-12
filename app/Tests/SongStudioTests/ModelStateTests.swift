@@ -134,5 +134,56 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(m.title(of: cand("a")), "칙 줄임")
         XCTAssertEqual(m.title(of: cand("q", strength: "soft")), "칙 줄임", "no group: the engine would have refused it")
     }
+
+    func testSuggestionsHideDismissedAndMarkedPlacesInTimeOrder() {
+        let list = [Suggestion(id: "a", start: 5.0, end: 5.0, score: 0.9),
+                    Suggestion(id: "b", start: 2.0, end: 2.0, score: 0.7),
+                    Suggestion(id: "c", start: 3.03, end: 3.03, score: 0.8),   // 30 ms from a mark: that mark
+                    Suggestion(id: "d", start: 4.0, end: 4.0, score: 0.6)]
+        var m = Mark(id: "m", start: 3.0, end: 3.0, kind: .noise, note: "", amount: .normal, keep: [], anchor: nil,
+                     status: "open", chosen_candidate_id: nil, created: "", updated: "")
+        XCTAssertEqual(AppModel.visible(list, marks: [m], dismissed: ["d"]).map(\.id), ["b", "a"])
+        m.start = 9; m.end = 9                                          // the mark moved away: c comes back
+        XCTAssertEqual(AppModel.visible(list, marks: [m], dismissed: []).map(\.id), ["b", "c", "d", "a"])
+    }
+
+    func testFindAcceptDismissAndUndoAll() throws {
+        let d = try makeProject("sim")
+        let search = #"{"schema_version":1,"searches":[{"mark_id":"m1","template":[0.2,0.21],"suggestions":[{"id":"m1@500","start":0.5,"end":0.5,"score":0.9},{"id":"m1@700","start":0.7,"end":0.7,"score":0.8},{"id":"m1@900","start":0.9,"end":0.9,"score":0.7}]}]}"#
+        try search.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.2
+        model.addMark()
+        let src = try XCTUnwrap(model.marks.first)
+        // the search file names the mark m1; point it at the mark we just made
+        let renamed = search.replacingOccurrences(of: "m1", with: src.id)
+        try renamed.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        model.open(d)
+        model.updateMark(src.id) { $0.note = "칙"; $0.amount = .hard }
+        XCTAssertEqual(model.suggestions(for: src.id).map(\.start), [0.5, 0.7, 0.9])
+        model.acceptSuggestion(model.suggestions(for: src.id)[0], from: src.id)
+        let made = try XCTUnwrap(model.marks.first { $0.start == 0.5 })
+        XCTAssertEqual(made.note, "칙"); XCTAssertEqual(made.amount, .hard); XCTAssertNil(made.requested)
+        model.dismissSuggestion(model.suggestions(for: src.id)[0])      // 0.7
+        XCTAssertEqual(model.suggestions(for: src.id).map(\.start), [0.9])
+        let settings = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertEqual(settings.dismissed_suggestions ?? [], ["\(src.id)@700"])
+        model.acceptAllSuggestions(from: src.id)
+        XCTAssertEqual(model.marks.count, 3)
+        XCTAssertTrue(model.suggestions(for: src.id).isEmpty)
+        model.undoAcceptAll()
+        XCTAssertEqual(model.marks.map(\.start), [0.2, 0.5])
+        model.selectMark(src.id)
+        model.listenAt(0.9, 0.9)                                        // a preview elsewhere
+        XCTAssertFalse(model.markFocused)                               // Delete must not hit the source mark
+        XCTAssertTrue(model.isHearing(0.9, 0.9))
+        model.listen(to: nil, at: src.id)                               // back to the mark: its loop, not 0.9's
+        XCTAssertNil(model.selection)
+        XCTAssertFalse(model.isHearing(0.9, 0.9))
+        model.stop()
+        model.deleteMark(src.id)                                        // no source, no suggestions
+        XCTAssertTrue(model.allSuggestions.isEmpty)
+    }
 }
 
