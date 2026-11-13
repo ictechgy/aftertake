@@ -7,6 +7,8 @@ struct Peaks {
     let blockSize: Int
     let mins: [Float]
     let maxs: [Float]
+    /// The loudest absolute value anywhere (for drawing a part at its own scale).
+    let top: Float
 
     init(_ pcm: PCM, blockSize: Int = 64) {
         self.blockSize = blockSize
@@ -28,6 +30,7 @@ struct Peaks {
         }
         self.mins = mins
         self.maxs = maxs
+        self.top = max(maxs.max() ?? 0, -(mins.min() ?? 0))
     }
 }
 

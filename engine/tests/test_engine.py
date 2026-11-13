@@ -688,3 +688,163 @@ def test_deess_card_cuts_only_the_jump_at_the_mark():
     def lv(z, a, b): return 10 * np.log10((z[int(a * SR):int(b * SR)] ** 2).mean() + 1e-15)
     assert lv(hy, 2.0, 2.08) - lv(hb, 2.0, 2.08) < -2                         # the marked burst came down
     assert abs(lv(hy, 3.0, 3.08) - lv(hb, 3.0, 3.08)) < 0.1                   # the other one did not
+
+
+# -- stems ------------------------------------------------------------------------------------------
+def _bandnoise(n, lo, hi, seed):
+    from songstudio_engine.bands import split_band
+    rng = np.random.default_rng(seed)
+    b, _ = split_band(rng.standard_normal((n, 2)), SR, lo, hi)
+    return b / (np.abs(b).max() + 1e-9)
+
+
+def _song(sec, seed=0, s_at=()):
+    """A tiny song: sung syllables (a harmonic tone that comes and goes) and a beat (a low thump and a
+    hi-hat every half second). `s_at`: times (s) of an ㅅ burst in the voice."""
+    rng = np.random.default_rng(seed)
+    n = int(sec * SR)
+    voc, inst = np.zeros((n, 2)), np.zeros((n, 2))
+    t0 = 0.3
+    while t0 < sec - 0.8:
+        L = int(rng.uniform(0.25, 0.6) * SR)
+        f = 220 * 2 ** (rng.integers(0, 8) / 12)
+        env = np.sin(np.linspace(0, np.pi, L)) ** 0.5 * rng.uniform(0.5, 1)
+        k = np.arange(L) / SR
+        for h in (1, 2, 3, 4):
+            voc[int(t0 * SR):int(t0 * SR) + L] += (0.12 / h * np.sin(2 * np.pi * f * h * k) * env)[:, None]
+        t0 += L / SR + rng.uniform(0.05, 0.3)
+    for t in s_at:
+        b = _bandnoise(int(0.08 * SR), 5000, 7500, int(t * 10)) * 0.3
+        voc[int(t * SR):int(t * SR) + len(b)] += b
+    for k in range(int(sec / 0.5)):
+        a, L = int(k * 0.5 * SR), int(0.12 * SR)
+        if a + L >= n:
+            break
+        inst[a:a + L] += (np.exp(-np.arange(L) / SR * 30) * np.sin(2 * np.pi * 55 * np.arange(L) / SR) * 0.5)[:, None]
+        h = _bandnoise(int(0.05 * SR), 7500, 10000, seed * 1000 + k) * 0.15
+        inst[a + int(0.25 * SR):a + int(0.25 * SR) + len(h)] += h
+    return voc.astype(np.float32), inst.astype(np.float32)
+
+
+def _stem_project(tmp_path, mix, stems):
+    """A project whose original is `mix`, plus raw stem files {name: audio} in tmp_path/raw."""
+    root = tmp_path / "s"
+    encode(mix.astype(np.float32), root / "audio.wav", SR, float32=True)
+    write_json(root / "project.json", {"schema_version": 1, "title": "t", "slug": "s", "audio": "audio.wav",
+                                       "sample_rate": SR, "channels": 2, "duration": len(mix) / SR,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "lyrics.json", {"lines": []})
+    raw = tmp_path / "raw"
+    for name, x in stems.items():
+        encode(x.astype(np.float32), raw / f"{name}.wav", SR, float32=True)
+    return Project(root), raw
+
+
+def _mark(t0, t1, stem=None, cards=("deess",)):
+    m = {"id": "m1", "start": t0, "end": t1, "kind": "noise", "note": "",
+         "chain": [{"kind": k, "on": True, "amount": 1.0} for k in cards]}
+    if stem:
+        m["stem"] = stem
+    return m
+
+
+def test_import_stems_lines_up_levels_and_picks_the_take(tmp_path):
+    from songstudio_engine.stems import import_stems
+    voc, inst = _song(30, seed=1)
+    mix = voc + inst
+    n = len(mix)
+    late = np.concatenate([np.zeros((300, 2), np.float32), voc * 0.5])[:n]     # 300 samples late, 6 dB down
+    other, _ = _song(30, seed=9)                                               # a take that is another performance
+    p, raw = _stem_project(tmp_path, mix, {"vocals-1": other, "vocals-2": late, "instrumental-1": inst,
+                                           "brass-1": _noise(30, seed=14) * 1e-4})
+    data = import_stems(p, raw, log=lambda *_: None)
+    parts = {q["part"]: q for q in data["parts"]}
+    v = parts["vocals"]
+    assert v["take"] == 2 and v["fix"] and abs(v["gain"] - 2.0) < 0.05
+    assert v["pieces"] == [{"start": 0.0, "end": 30.0, "lag": 300}]
+    assert [t["take"] for t in v["takes"]] == [1, 2] and not v["takes"][0]["fix"]
+    assert parts["brass"].get("silent") and "file" not in parts["brass"]
+    assert data["leftover_db"] < -30                                          # vocals + instrumental = the mix
+    got = decode(p.root / v["file"], SR, 2)
+    assert np.allclose(got[1000:-1000], voc[1000:-1000], atol=2e-3)            # shifted and level-matched
+
+
+def test_time_map_finds_a_stretch_made_apart():
+    from songstudio_engine.stems import apply_map, time_map
+    voc, inst = _song(40, seed=2)
+    mix = voc + inst
+    stem = voc.copy()
+    a, b, lag = 12 * SR, 25 * SR, 2257                                          # 12-25 s runs 47 ms late
+    stem[a:b] = np.concatenate([np.zeros((lag, 2), np.float32), voc[a:b - lag]])
+    pieces = time_map(mix, stem, SR, (300, 4000))
+    assert [p["lag"] for p in pieces] == [0, lag, 0]
+    assert abs(pieces[1]["start"] - 12) <= 0.5 and abs(pieces[1]["end"] - 25) <= 0.5
+    fixed = apply_map(stem, pieces, len(mix), SR)
+    mid = slice(14 * SR, 23 * SR)
+    assert np.allclose(fixed[mid], voc[mid], atol=1e-5)
+    # pieces that all keep the stem where it is give the stem back, seams included
+    same = apply_map(stem, [{**q, "lag": 0} for q in pieces], len(mix), SR)
+    assert np.allclose(same, stem, atol=1e-6)
+
+
+def test_guided_fix_follows_stem_gains_not_its_phase():
+    from songstudio_engine.chain import _istft, _stft
+    from songstudio_engine.stems import guided
+    n = 2 * SR
+    voc = _bandnoise(n, 5000, 7000, 21) * 0.3
+    hat = _bandnoise(n, 8000, 10000, 22) * 0.3
+    mix = (voc + hat).astype(np.float32)
+    # the stem has the vocal's spectrum but scrambled phase (a generative stem need not match the waveform)
+    spec, win, n_out, n_pad = _stft(voc, 1024, 256)
+    rng = np.random.default_rng(3)
+    xs = _istft(np.abs(spec) * np.exp(2j * np.pi * rng.random(spec.shape)), win, n_out, n_pad, 1024, 256)
+    assert np.array_equal(guided(mix, xs, xs.copy(), SR), mix)                # no change in, no change out
+    y = guided(mix, xs, xs * 0.5, SR, others=hat)                            # the fix halves the stem
+    from songstudio_engine.bands import split_band
+    def lv(z, lo, hi):
+        b, _ = split_band(z[SR // 4:-SR // 4], SR, lo, hi)
+        return 10 * np.log10((b.astype(np.float64) ** 2).mean() + 1e-20)
+    assert lv(y, 5200, 6800) - lv(mix, 5200, 6800) < -4                       # the vocal's band came down
+    assert abs(lv(y, 8200, 9800) - lv(mix, 8200, 9800)) < 0.5                 # the hi-hat did not move
+    deep = guided(mix, xs, xs * 0.0, SR, others=hat)                         # a cut to nothing stops at -12 dB
+    assert lv(deep, 5200, 6800) - lv(mix, 5200, 6800) > -13
+
+
+def test_render_on_vocal_stem_spares_the_hihat(tmp_path):
+    from songstudio_engine.bands import split_band
+    from songstudio_engine.chain import render
+    from songstudio_engine.stems import import_stems
+    voc, inst = _song(8, seed=3, s_at=(3.25,))                                 # an ㅅ right on a hi-hat (every .5 s +.25)
+    mix = voc + inst
+    p, raw = _stem_project(tmp_path, mix, {"vocals": voc, "instrumental": inst})
+    import_stems(p, raw, log=lambda *_: None)
+    def level(z, lo, hi):
+        b, _ = split_band(z, SR, lo, hi)
+        seg = b[int(3.25 * SR):int(3.30 * SR)].astype(np.float64)
+        return 10 * np.log10((seg ** 2).mean() + 1e-20)
+    out = {}
+    for stem in (None, "vocals"):
+        write_json(p.root / "marks.json", {"schema_version": 1, "marks": [_mark(3.25, 3.33, stem)]})
+        item = render(p, "m1")
+        out[stem] = decode(p.root / item["file"], SR, 2)
+    item_v = item
+    assert item_v["stem"]["part"] == "vocals" and item_v["stem"]["ok"] and item_v["note"].startswith("보컬에만")
+    y = out["vocals"]
+    assert level(y, 5200, 7200) - level(mix, 5200, 7200) < -3                 # the ㅅ came down
+    assert abs(level(y, 8600, 9800) - level(mix, 8600, 9800)) < 1.0           # the hi-hat stayed
+    assert level(out[None], 8600, 9800) - level(mix, 8600, 9800) < -2         # a whole-song de-ess takes it too
+    far = slice(0, int(2 * SR))
+    assert np.allclose(y[far], mix[far], atol=1e-4)                           # nothing away from the mark
+
+
+def test_render_on_stem_refuses_a_sound_only_the_stem_has(tmp_path):
+    from songstudio_engine.chain import render
+    from songstudio_engine.stems import import_stems
+    voc, inst = _song(8, seed=4)
+    stem_only, _ = _song(8, seed=4, s_at=(3.6,))                              # the stem has an ㅅ the song lacks
+    p, raw = _stem_project(tmp_path, voc + inst, {"vocals": stem_only, "instrumental": inst})
+    import_stems(p, raw, log=lambda *_: None)
+    write_json(p.root / "marks.json", {"schema_version": 1, "marks": [_mark(3.6, 3.68, "vocals")]})
+    with pytest.raises(ProjectError, match="빗나가요"):
+        render(p, "m1")
+    assert p.candidates == []

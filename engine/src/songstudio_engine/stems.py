@@ -1,0 +1,487 @@
+"""Stems (악기별 소리): per-instrument copies of the song, lined up with the original.
+
+Suno's Get Stems makes them (through the official API, by the AI session, after the user agrees to the cost).
+They are generative: they need not add up to the mix, their phase need not match the part inside it, and the
+mix is limited while they are not. So:
+
+- the original stays the reference. Listening plays `base·original + Σ coef·stem` (만 듣기, 빼기); all parts in
+  is the original itself.
+- a fix on one stem never adds the stem's waveform. `guided` takes the gain the fix gave the stem in each STFT
+  bin and turns the mix down by it, weighted by that stem's share of the bin. An unchanged stem gives back the
+  original exactly.
+- trust is judged on loudness shape, not phase: how well the stem's band energies follow the mix's over time
+  (`mag_r`). Song-wide it decides whether a part can be fixed on at all (`fix`); per mark, whether this spot.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import numpy as np
+
+from .project import Project, ProjectError, decode, encode, now_iso, read_json, write_json
+
+PARTS = {
+    "vocals": "보컬", "backing_vocals": "코러스", "instrumental": "반주", "drums": "드럼", "bass": "베이스",
+    "guitar": "기타", "keyboard": "건반", "percussion": "타악기", "strings": "현악", "synth": "신스",
+    "fx": "효과음", "brass": "금관", "woodwinds": "목관",
+}
+ORDER = list(PARTS)
+# the band each part is lined up in (broadband correlation locks onto the snare)
+BANDS = {"vocals": (300, 4000), "backing_vocals": (300, 4000), "bass": (40, 200)}
+DEFAULT_BAND = (100, 8000)
+MAX_LAG = 0.1          # seconds searched each way for a stem's delay (more can lock onto the next phrase)
+SILENT_DB = -45.0      # a part this far under the mix is a part the song doesn't have
+FIX_MAG_R = 0.7        # song-wide loudness-shape match a part needs before a fix may be made on it
+DRIFT_MS = 5.0         # median distance of the loud blocks' delays from the global one, in ms
+MARK_REFUSE = 0.6      # per mark: under this the stem does not follow the song there; the fix is refused
+MARK_WARN = 0.8        # per mark: under this the fix is made with a warning
+MIN_PIECE = 3.0        # seconds: shorter pieces are not believed
+SAME_LAG = 24          # samples (0.5 ms): delays closer than this are one piece
+MAX_CUT_DB = 12.0      # a stem card never turns a bin of the song down by more than this
+
+
+def _part_of(name: str) -> tuple[str, int]:
+    """'vocals-2.wav' -> ('vocals', 2); 'Backing Vocals.mp3' -> ('backing_vocals', 1)."""
+    stem = Path(name).stem.lower()
+    m = re.match(r"(.+?)[\s_-]*(?:take)?[\s_-]*(\d)?$", stem)
+    base, take = (m.group(1), int(m.group(2) or 1)) if m else (stem, 1)
+    key = re.sub(r"[\s-]+", "_", base.strip())
+    if key not in PARTS:
+        raise ProjectError(f"어떤 악기인지 모르는 파일입니다: {name} (이름은 {', '.join(ORDER)} 중 하나, 뒤에 -1/-2 테이크)")
+    return key, take
+
+
+def _mid(x: np.ndarray) -> np.ndarray:
+    """(L+R)/2: a side-only or flipped part does not vanish from it the way it can from a plain sum."""
+    return x.astype(np.float64).mean(axis=1)
+
+
+def _bandpass(m: np.ndarray, sr: int, band) -> np.ndarray:
+    """The band of a mono signal (the same mask as split_band), on an FFT padded to a power of two: a song
+    length is rarely a fast FFT size, and the zero padding keeps the ends from wrapping into each other."""
+    from .bands import band_mask
+    n = len(m)
+    size = 1 << max(1, (2 * n - 1).bit_length() - 1)
+    if size < n + sr // 10:
+        size *= 2
+    spec = np.fft.rfft(m.astype(np.float64), size)
+    return np.fft.irfft(spec * band_mask(size, sr, *band), size)[:n]
+
+
+def db(x: np.ndarray) -> float:
+    return float(10 * np.log10(np.mean(np.asarray(x, np.float64) ** 2) + 1e-20))
+
+
+def global_lag(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND,
+               max_lag: float = MAX_LAG) -> dict:
+    """The stem's delay against the mix, from the band-limited mids. {lag (samples the stem runs late), r (the
+    normalised peak), locked (a clear peak: |r| >= 0.35 and 1.5x the best one more than 10 ms away), flip}."""
+    a, b = _bandpass(_mid(mix), sr, band), _bandpass(_mid(stem), sr, band)
+    n = len(a) + len(b)
+    size = 1 << (n - 1).bit_length()
+    corr = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)), size)
+    k = int(max_lag * sr)
+    lags = np.concatenate([np.arange(0, k + 1), np.arange(-k, 0)])
+    vals = np.concatenate([corr[:k + 1], corr[-k:]])
+    i = int(np.argmax(np.abs(vals)))
+    norm = np.sqrt(np.sum(a * a) * np.sum(b * b)) + 1e-12
+    r = float(vals[i] / norm)
+    far = np.abs(lags - lags[i]) > int(0.01 * sr)
+    rival = float(np.max(np.abs(vals[far]))) / norm if far.any() else 0.0
+    locked = bool(abs(r) >= 0.35 and abs(r) >= 1.5 * rival)
+    return {"lag": -int(lags[i]) if locked else 0, "r": round(r, 3), "rival": round(rival, 3), "locked": locked,
+            "flip": bool(locked and r < 0)}
+
+
+def shift(stem: np.ndarray, lag: int, length: int) -> np.ndarray:
+    """The stem moved earlier by `lag` samples (later when negative), cut or padded to `length`."""
+    if lag > 0:
+        stem = stem[lag:]
+    elif lag < 0:
+        stem = np.concatenate([np.zeros((-lag, stem.shape[1]), np.float32), stem])
+    out = np.zeros((length, stem.shape[1]), np.float32)
+    n = min(length, len(stem))
+    out[:n] = stem[:n]
+    return out
+
+
+def _block_lag(a: np.ndarray, b: np.ndarray, s0: int, n: int, k: int) -> tuple[int, float] | None:
+    """Delay (samples the stem runs late) and normalised peak of stem block b[s0:s0+n] against a, ±k."""
+    if s0 - k < 0 or s0 + n + k > len(a):
+        return None
+    seg = b[s0:s0 + n]
+    es = float(np.dot(seg, seg))
+    if es <= 0:
+        return None
+    ref = a[s0 - k:s0 + n + k]
+    size = 1 << (len(ref) + n - 1).bit_length()
+    c = np.fft.irfft(np.fft.rfft(ref, size) * np.conj(np.fft.rfft(seg, size)), size)[:2 * k + 1]
+    j = int(np.argmax(np.abs(c)))
+    norm = np.sqrt(es * float(np.dot(ref[j:j + n], ref[j:j + n]))) + 1e-12
+    return k - j, float(c[j] / norm)
+
+
+def time_map(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND, search: float = 0.1,
+             block: float = 2.0, hop: float = 1.0, min_r: float = 0.4) -> list[dict]:
+    """Where the stem sits against the mix, piece by piece: [{start, end, lag}] (seconds, samples late).
+
+    Suno's stems can be lined up for most of the song and ~50 ms late in some stretches (seen on 「네가
+    불행했음 좋겠어」: 40-60 s and 130-195 s), as if those stretches were made apart. Each 2 s block gets its
+    own delay where the match is clear (|r| >= min_r); blocks without one take their neighbours'; runs of the
+    same delay become pieces, and each change is placed to the nearest 0.25 s by which delay fits better there."""
+    a, b = _bandpass(_mid(mix), sr, band), _bandpass(_mid(stem), sr, band)
+    n, h, k = int(block * sr), int(hop * sr), int(search * sr)
+    level = np.sqrt(np.mean(b ** 2)) + 1e-12
+    starts = list(range(k, max(k + 1, len(b) - n - k), h))
+    lags: list[int | None] = []
+    for s0 in starts:
+        seg = b[s0:s0 + n]
+        got = _block_lag(a, b, s0, n, k) if np.sqrt(np.mean(seg ** 2)) >= level * 0.2 else None
+        lags.append(got[0] if got and abs(got[1]) >= min_r else None)
+    known = [i for i, v in enumerate(lags) if v is not None]
+    if len(known) < max(3, len(lags) // 10):
+        # too few clear blocks to say where the stem sits: leave it where it is; mag_r judges it
+        return [{"start": 0.0, "end": round(len(stem) / sr, 3), "lag": 0}]
+    for i in range(len(lags)):                       # fill the gaps from the nearest known block
+        if lags[i] is None:
+            lags[i] = lags[min(known, key=lambda j: abs(j - i))]
+    # one odd block between two that agree is noise, not a piece
+    for i in range(1, len(lags) - 1):
+        if abs(lags[i - 1] - lags[i + 1]) <= SAME_LAG and abs(lags[i] - lags[i - 1]) > SAME_LAG:
+            lags[i] = lags[i - 1]
+    pieces = [[0, lags[0]]]                          # [start sample, lag]
+    for i in range(1, len(lags)):
+        if abs(lags[i] - pieces[-1][1]) > SAME_LAG:
+            pieces.append([starts[i], lags[i]])
+    # a piece under MIN_PIECE is a block straddling a change (or a repeat fooling the search): fold it into
+    # the piece before it; the change itself is placed below
+    p = 1
+    while p < len(pieces):
+        end = pieces[p + 1][0] if p + 1 < len(pieces) else len(b)
+        if end - pieces[p][0] < MIN_PIECE * sr:
+            del pieces[p]
+            if p < len(pieces) and abs(pieces[p][1] - pieces[p - 1][1]) <= SAME_LAG:
+                del pieces[p]                        # the neighbours now agree: one piece
+        else:
+            p += 1
+    # place each change: fine 0.25 s blocks across the overlap, first one that fits the new delay better
+    fine = int(0.25 * sr)
+    for p in range(1, len(pieces)):
+        old, new = pieces[p - 1][1], pieces[p][1]
+        # never before the previous change, never past the next piece's own start
+        lo = max(pieces[p - 1][0] + fine, pieces[p][0] - n)
+        hi = min(len(b) - fine, pieces[p][0] + n, pieces[p + 1][0] - fine if p + 1 < len(pieces) else len(b))
+        best = pieces[p][0]
+        for s0 in range(lo, hi, fine // 2):
+            seg, e = b[s0:s0 + fine], float(np.dot(b[s0:s0 + fine], b[s0:s0 + fine]))
+            if e <= 0 or s0 - max(abs(old), abs(new)) < 0 or s0 + fine + max(abs(old), abs(new)) > len(a):
+                continue
+            fit = lambda lag: abs(float(np.dot(a[s0 - lag:s0 - lag + fine], seg)))   # noqa: E731
+            if fit(new) > fit(old):
+                best = s0
+                break
+        pieces[p][0] = best
+    pieces = [q for i, q in enumerate(pieces) if i == 0 or q[0] > pieces[i - 1][0]]
+    out = []
+    for p, (s0, lag) in enumerate(pieces):
+        end = pieces[p + 1][0] if p + 1 < len(pieces) else len(stem)
+        out.append({"start": round(s0 / sr, 3), "end": round(end / sr, 3), "lag": int(lag)})
+    return out
+
+
+def apply_map(stem: np.ndarray, pieces: list[dict], length: int, sr: int, xfade: float = 0.01) -> np.ndarray:
+    """The stem with each piece moved by its own delay (earlier by `lag`), joined with short crossfades
+    centred on each change (the weights of neighbouring pieces always add up to 1)."""
+    out = np.zeros((length, stem.shape[1]), np.float32)
+    total = np.zeros(length, np.float32)
+    k = max(1, int(xfade * sr))
+    t = np.arange(length)
+    for p in pieces:
+        a, b = int(round(p["start"] * sr)), int(round(p["end"] * sr))
+        w = np.ones(length, np.float32)
+        if a > 0:
+            w = np.minimum(w, np.clip((t - (a - k)) / (2 * k), 0, 1))
+        if b < length:
+            w = np.minimum(w, np.clip(((b + k) - t) / (2 * k), 0, 1))
+        lo, hi = max(0, a - k), min(length, b + k)
+        if hi > lo:
+            out[lo:hi] += shift(stem, p["lag"], length)[lo:hi] * w[lo:hi, None]
+            total[lo:hi] += w[lo:hi]
+    # the weights already add up to 1 where pieces meet; dividing keeps it so even if two changes crowd
+    return out / np.maximum(total, 1e-6)[:, None]
+
+
+def _band_energies(m: np.ndarray, sr: int, band, n: int = 2048) -> np.ndarray:
+    """(frames, sub-bands) energies in dB: third-octave-ish sub-bands across `band`, hop n/2."""
+    hop = n // 2
+    frames = 1 + max(0, len(m) - n) // hop
+    if frames < 2:
+        return np.zeros((0, 0))
+    idx = np.arange(n)[None, :] + hop * np.arange(frames)[:, None]
+    spec = np.abs(np.fft.rfft(m[idx] * np.hanning(n)[None, :], axis=1)) ** 2
+    f = np.fft.rfftfreq(n, 1 / sr)
+    edges = np.geomspace(band[0], band[1], max(2, int(np.log2(band[1] / band[0]) * 3)) + 1)
+    cols = [spec[:, (f >= lo) & (f < hi)].sum(axis=1) for lo, hi in zip(edges, edges[1:]) if ((f >= lo) & (f < hi)).any()]
+    return 10 * np.log10(np.stack(cols, axis=1) + 1e-12)
+
+
+def mag_r(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND, n: int = 2048) -> float | None:
+    """How well the stem's loudness follows the mix's over time in `band`, phase aside: per sub-band, the
+    correlation of the two energy curves (dB) over the frames where the stem sounds, averaged over the
+    sub-bands where the stem has something, weighted by its energy there. A sub-band only another part plays
+    (a hi-hat above the voice) does not count against the stem. None when the stem is silent."""
+    a, b = _band_energies(_mid(mix), sr, band, n), _band_energies(_mid(stem), sr, band, n)
+    if a.size == 0 or b.size == 0:
+        return None
+    live = b.max(axis=1) > b.max() - 50                  # frames where the stem has something
+    if live.sum() < 4:
+        return None
+    a, b = a[live], b[live]
+    mean_b = 10 * np.log10((10 ** (b / 10)).mean(axis=0) + 1e-20)
+    use = mean_b >= mean_b.max() - 30                    # sub-bands where the stem plays
+    rs, ws = [], []
+    for j in np.flatnonzero(use):
+        x, y = a[:, j], b[:, j]
+        if x.std() < 1e-6 or y.std() < 1e-6:
+            continue
+        rs.append(float(np.corrcoef(x, y)[0, 1]))
+        ws.append(float(10 ** (mean_b[j] / 10)))
+    if not rs:
+        return None
+    return float(np.average(rs, weights=ws))
+
+
+def fit_gain(mix: np.ndarray, stem: np.ndarray) -> float:
+    """Least-squares gain of the stem in the mix over both channels: argmin |mix - g·stem|²."""
+    s = stem.astype(np.float64)
+    den = float(np.sum(s * s))
+    return float(np.sum(mix.astype(np.float64) * s) / den) if den > 0 else 0.0
+
+
+def level_gain(mix: np.ndarray, stem: np.ndarray, sr: int, band, locked: bool) -> float:
+    """The scalar that brings the stem to its level in the mix. Phase-locked: the waveform least squares
+    (unbiased by the other parts). Otherwise: from band energies on the stem's louder half of the frames,
+    taking the lower quartile of mix/stem so the other parts in the band inflate it less."""
+    if locked:
+        g = fit_gain(_bandpass(_mid(mix), sr, band)[:, None], _bandpass(_mid(stem), sr, band)[:, None])
+        if g > 0:
+            return g
+    a, b = _band_energies(_mid(mix), sr, band), _band_energies(_mid(stem), sr, band)
+    if b.size == 0:
+        return 1.0
+    ea, eb = (10 ** (a / 10)).sum(axis=1), (10 ** (b / 10)).sum(axis=1)
+    loud = eb >= np.median(eb)
+    if not loud.any() or eb[loud].max() <= 0:
+        return 1.0
+    return float(np.sqrt(np.percentile(ea[loud] / np.maximum(eb[loud], 1e-20), 25)))
+
+
+def block_drift_ms(mix: np.ndarray, stem: np.ndarray, sr: int, band, block: float = 10.0,
+                   search: float = 0.02) -> float | None:
+    """Median distance (ms) of the loud 10 s blocks' own delays from 0, for an already lined-up stem."""
+    n, k = int(block * sr), int(search * sr)
+    a, b = _bandpass(_mid(mix), sr, band), _bandpass(_mid(stem), sr, band)
+    level = np.sqrt(np.mean(b ** 2)) + 1e-12
+    lags = []
+    for s0 in range(k, len(b) - n - k, n):
+        if np.sqrt(np.mean(b[s0:s0 + n] ** 2)) < level * 0.5:
+            continue
+        got = _block_lag(a, b, s0, n, k)
+        if got and abs(got[1]) >= 0.2:
+            lags.append(abs(got[0]) / sr * 1000)
+    return round(float(np.median(lags)), 2) if lags else None
+
+
+def measure(mix: np.ndarray, raw: np.ndarray, sr: int, part: str) -> dict:
+    """Line one raw stem up with the mix and judge it. Returns the shifted, level-matched stem under "audio"."""
+    band = BANDS.get(part, DEFAULT_BAND)
+    lagged = global_lag(mix, raw, sr, band)
+    pieces = time_map(mix, raw, sr, band)
+    s = apply_map(raw, pieces, len(mix), sr)
+    locked = lagged["locked"] or len(pieces) > 1
+    if lagged["flip"]:
+        s = -s
+    gain = level_gain(mix, s, sr, band, locked)
+    s = (s * gain).astype(np.float32)
+    shape = mag_r(mix, s, sr, band)
+    drift = block_drift_ms(mix, s, sr, band)
+    fix = shape is not None and shape >= FIX_MAG_R and (drift is None or drift <= DRIFT_MS)
+    return {"audio": s, "lag": lagged["lag"], "r": lagged["r"], "rival": lagged["rival"], "locked": locked,
+            "flip": lagged["flip"], "pieces": pieces,
+            "gain": round(gain, 3), "mag_r": None if shape is None else round(shape, 3), "drift_ms": drift,
+            "fix": bool(fix)}
+
+
+def import_stems(project: Project, folder: str | Path, source: dict | None = None, log=print) -> dict:
+    """Read stem files (`<part>[-<take>].wav|mp3`, e.g. vocals-1.wav, instrumental-2.wav) from `folder`, line
+    each up with the original, keep the better-matching take of each part, drop parts the song doesn't have,
+    and write stems/<part>.wav (shifted and level-matched, float) + stems.json."""
+    folder = Path(folder).expanduser()
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".flac", ".m4a"))
+    if not files:
+        raise ProjectError(f"스템 파일이 없습니다: {folder}")
+    meta = project.meta
+    sr, ch = int(meta["sample_rate"]), int(meta["channels"])
+    mix = decode(project.audio_path, sr, ch)
+    mix_db = db(mix)
+    takes: dict[str, list[dict]] = {}
+    for f in files:
+        part, take = _part_of(f.name)
+        raw = decode(f, sr, ch)
+        m = measure(mix, raw, sr, part)
+        # silence is judged on the file as Suno made it (the level match would lift a near-silent part)
+        m.update(part=part, take=take, source_file=f.name, level_db=round(db(raw) - mix_db, 1))
+        takes.setdefault(part, []).append(m)
+        moved = ", ".join(f"{p['start']:.0f}-{p['end']:.0f}초 {p['lag']}샘플" for p in m["pieces"] if p["lag"])
+        log(f"  {PARTS[part]} {take}: 지연 {m['lag']}샘플, 따로 맞춘 구간 {moved or '없음'}, "
+            f"크기 ×{m['gain']}, 모양 일치 {m['mag_r']}, 흔들림 {m['drift_ms']}ms, 곡 대비 {m['level_db']}dB, "
+            f"{'고치기 가능' if m['fix'] else '듣기만'}")
+    keys = ("part", "take", "source_file", "lag", "r", "rival", "locked", "flip", "pieces", "gain", "mag_r",
+            "drift_ms", "fix", "level_db")
+    parts = []
+    for part in sorted(takes, key=ORDER.index):
+        cands = takes[part]
+        # the take whose loudness follows the song best, then the one that lines up in phase
+        best = max(cands, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
+        entry = {k: best[k] for k in keys}
+        entry["name"] = PARTS[part]
+        entry["takes"] = [{k: m[k] for k in ("take", "source_file", "gain", "mag_r", "r", "fix")}
+                          for m in sorted(cands, key=lambda m: m["take"])]
+        if best["level_db"] < SILENT_DB:
+            entry["silent"] = True
+            entry["fix"] = False
+            log(f"  {PARTS[part]}: 거의 소리가 없어 뺍니다")
+        else:
+            entry["file"] = f"stems/{part}.wav"
+            encode(best["audio"], project.root / entry["file"], sr, float32=True)  # level-matched: may pass ±1
+        parts.append(entry)
+    total = np.zeros_like(mix)
+    for p in parts:
+        if p.get("file"):
+            total += next(m for m in takes[p["part"]] if m["take"] == p["take"])["audio"]
+    data = {"schema_version": 1, "at": now_iso(), "source": source or {}, "parts": parts,
+            # how much of the mix the kept stems leave unexplained (dB under the mix; lower is a closer sum)
+            "leftover_db": round(db(mix - total) - mix_db, 1)}
+    keep = {p.get("file") for p in parts}
+    for f in (project.root / "stems").glob("*.wav"):
+        if f"stems/{f.name}" not in keep:
+            f.unlink()                                   # a part dropped since the last import
+    write_json(project.root / "stems.json", data)
+    log(f"스템 {sum(1 for p in parts if p.get('file'))}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
+    return data
+
+
+def read(project: Project) -> dict | None:
+    return read_json(project.root / "stems.json")
+
+
+def stem_entry(project: Project, part: str) -> dict:
+    data = read(project)
+    if not data:
+        raise ProjectError("이 프로젝트에는 악기별 소리(스템)가 없습니다.")
+    entry = next((p for p in data["parts"] if p["part"] == part and p.get("file")), None)
+    if entry is None:
+        have = ", ".join(p["part"] for p in data["parts"] if p.get("file"))
+        raise ProjectError(f"스템이 없습니다: {part} (있는 것: {have})")
+    return entry
+
+
+def others_of(project: Project, part: str, sr: int, ch: int, length: int) -> np.ndarray | None:
+    """The other stems added up, when they make a complete set (the two-way split: vocals + instrumental);
+    None otherwise (then the mix itself stands in for everything else)."""
+    data = read(project) or {}
+    have = {p["part"]: p for p in data.get("parts", []) if p.get("file")}
+    pair = {"vocals": "instrumental", "instrumental": "vocals"}
+    other = pair.get(part)
+    if other is None or other not in have or len(have) != 2:
+        return None
+    x = decode(project.root / have[other]["file"], sr, ch)
+    return x[:length] if len(x) >= length else np.concatenate([x, np.zeros((length - len(x), ch), np.float32)])
+
+
+def _gains(x, xs, ys, others, n):
+    """Per-bin (frames, bins) gain change W·(G - 1) from the mids, and the mix's STFT to apply it to."""
+    from .chain import _stft
+
+    hop = n // 4
+    X, win, n_out, n_pad = _stft(x, n, hop)
+    S, *_ = _stft(_mid(xs)[:, None], n, hop)
+    F, *_ = _stft(_mid(ys)[:, None], n, hop)
+    S, F = np.abs(S[:, :, 0]), np.abs(F[:, :, 0])
+    eps = 1e-6 * (S.max() + 1e-12)
+    G = np.clip((F + eps) / (S + eps), 10 ** (-MAX_CUT_DB / 20), 1.0)
+    ps = S ** 2
+    if others is not None:
+        O, *_ = _stft(_mid(others)[:, None], n, hop)
+        W = ps / (ps + np.abs(O[:, :, 0]) ** 2 + 1e-20)
+    else:
+        Xm, *_ = _stft(_mid(x)[:, None], n, hop)
+        W = np.minimum(1.0, ps / (np.abs(Xm[:, :, 0]) ** 2 + 1e-20))
+    return W * (G - 1.0), X, (win, n_out, n_pad, hop)
+
+
+def guided(x: np.ndarray, xs: np.ndarray, ys: np.ndarray, sr: int, others: np.ndarray | None = None,
+           n: int = 1024) -> np.ndarray:
+    """Apply a fix made on a stem to the mix, through the stem's gains rather than its waveform.
+
+    Per STFT bin: the gain the fix gave the stem, G = |fixed| / |stem| (between -12 dB and 1: cards only cut),
+    weighted by how much of the mix in that bin is this stem, W, turns the mix down: Y = X·(1 + W·(G - 1)).
+    W = |S|² / (|S|² + |others|²) when the other stems are known (the two-way split), else min(1, |S|²/|X|²).
+    G and W come from the mids and the same gain goes to both channels, so the stereo image stays.
+    The change is added to the untouched mix, so a fix that does nothing gives back x exactly."""
+    from .chain import _istft
+
+    change, X, (win, n_out, n_pad, hop) = _gains(x, xs, ys, others, n)
+    if not np.any(change):
+        return x.astype(np.float32)
+    return (x + _istft(X * change[:, :, None], win, n_out, n_pad, n, hop)).astype(np.float32)
+
+
+def card_band(chain: list[dict], band, sr: int) -> tuple[float, float]:
+    """The band the on cards actually change (where the per-mark match is judged)."""
+    if band:
+        return float(band[0]), float(band[1])
+    kinds = {c["kind"] for c in chain if c["on"] and c["amount"] > 0}
+    if kinds == {"deess"}:
+        return 5000.0, 10000.0
+    if kinds <= {"deess", "deshimmer"}:
+        return 4000.0, min(16000.0, sr / 2 * 0.95)
+    return 1000.0, min(16000.0, sr / 2 * 0.95)
+
+
+def check_spot(mix: np.ndarray, xs: np.ndarray, ys: np.ndarray, sr: int, band, focus: tuple[float, float]) -> dict:
+    """May a fix on this stem go into the song here? {mag_r, overlap, ok, warn, why}.
+
+    mag_r: the stem's loudness shape against the mix's in the card's band over this stretch. overlap: of the
+    frames where the fix cuts the stem, the share where the song is loud in that band too (a cut on a sound
+    only the stem has would carve a hole in the song)."""
+    r = mag_r(mix, xs, sr, band, n=1024)
+    n, hop = 1024, 256
+    a, b = int(max(0, (focus[0] - 0.05) * sr)), int(min(len(mix), (focus[1] + 0.05) * sr))
+    seg_m, seg_s, seg_f = (_bandpass(_mid(z[a:b]), sr, band) for z in (mix, xs, ys))
+    frames = 1 + max(0, len(seg_m) - n) // hop
+    overlap = None
+    if frames >= 1 and len(seg_m) >= n:
+        idx = np.arange(n)[None, :] + hop * np.arange(frames)[:, None]
+        e = lambda z: (z[idx] ** 2).sum(axis=1)                          # noqa: E731
+        em, es, ef = e(seg_m), e(seg_s), e(seg_f)
+        cut = ef < es * 10 ** (-1 / 10)                                    # the fix took at least 1 dB here
+        ctx = _bandpass(_mid(mix[max(0, a - sr):min(len(mix), b + sr)]), sr, band)
+        cf = 1 + max(0, len(ctx) - n) // hop
+        cidx = np.arange(n)[None, :] + hop * np.arange(cf)[:, None]
+        loud_ref = float(np.median((ctx[cidx] ** 2).sum(axis=1)))         # a typical frame around the spot
+        if cut.any():
+            overlap = float(np.mean(em[cut] >= loud_ref))
+    if r is None:
+        return {"mag_r": None, "overlap": overlap, "ok": False, "warn": False,
+                "why": "이 자리에서는 이 악기 소리가 거의 없어서 여기서 고칠 수 없어요"}
+    if r < MARK_REFUSE or (overlap is not None and overlap < 0.5):
+        return {"mag_r": round(r, 3), "overlap": overlap, "ok": False, "warn": False,
+                "why": "이 자리에서는 이 악기 소리가 원곡과 달라서, 여기서만 고치면 빗나가요. 곡 전체로 고쳐 주세요"}
+    warn = r < MARK_WARN
+    return {"mag_r": round(r, 3), "overlap": overlap, "ok": True, "warn": warn,
+            "why": "이 자리에서는 이 악기 소리가 원곡과 조금 달라요. 뺀 소리에 모음이 남는지 들어 보세요" if warn else None}
+
+
+STEM_CARDS = ("declick", "deess", "deshimmer")   # denoise, tonal and EQ stay whole-song (see DESIGN.md)

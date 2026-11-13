@@ -44,6 +44,12 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("project")
     t.add_argument("--suno", required=True, help="정렬 결과 JSON 파일 (또는 '시작 끝 단어' 줄)")
 
+    st = sub.add_parser("stems", help="Suno 스템 파일(<악기>-<테이크>.wav)을 원곡에 맞춰 가져오기")
+    st.add_argument("project")
+    st.add_argument("folder")
+    st.add_argument("--clip-id")
+    st.add_argument("--mode", choices=["two", "twelve"])
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -81,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
             from .importer import retime_lyrics
 
             retime_lyrics(Project.open(args.project), args.suno)
+        elif args.cmd == "stems":
+            from .stems import import_stems
+
+            import_stems(Project.open(args.project), args.folder, {"clip_id": args.clip_id, "mode": args.mode})
         elif args.cmd == "mcp":
             from .mcp_server import run
 

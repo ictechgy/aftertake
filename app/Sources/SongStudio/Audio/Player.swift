@@ -10,8 +10,11 @@ final class Player {
     static let slotCount = 10   // 0 = original, 1...9 = candidate slots
     static func removed(_ slot: Int) -> Int { slot + slotCount }
 
-    private let engine = AVAudioEngine()
+    /// Made on the first play: until then nothing holds the output device (opening a project, or a test that
+    /// makes many models, never binds one; binding while earlier engines tear down can stall in coreaudiod).
+    private var engine: AVAudioEngine?
     private var node: AVAudioSourceNode!
+    private let format: AVAudioFormat
     /// 이 대역만 듣기: two high-passes at the band's bottom and two low-passes at its top (24 dB/octave each
     /// side), bypassed unless a band is soloed.
     private let eq = AVAudioUnitEQ(numberOfBands: 4)
@@ -22,31 +25,41 @@ final class Player {
     init(sampleRate: Double, channels: Int) {
         self.sampleRate = sampleRate
         self.channels = max(1, min(2, channels))
-        let fmt = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(self.channels))!
+        format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(self.channels))!
         let st = state
-        node = AVAudioSourceNode(format: fmt) { _, _, frameCount, abl -> OSStatus in
+        node = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
             st.render(Int(frameCount), UnsafeMutableAudioBufferListPointer(abl))
             return noErr
         }
         state.fadeFrames = max(1, Int(sampleRate * 0.005))
-        engine.attach(node)
-        engine.attach(eq)
         for (i, b) in eq.bands.enumerated() {
             b.filterType = i < 2 ? .highPass : .lowPass
             b.bypass = true
         }
-        engine.connect(node, to: eq, format: fmt)
-        engine.connect(eq, to: engine.mainMixerNode, format: fmt)
-        engine.prepare()
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+    }
+
+    deinit { engine?.stop() }
+
+    private func makeEngine() -> AVAudioEngine {
+        if let engine { return engine }
+        let e = AVAudioEngine()
+        e.attach(node)
+        e.attach(eq)
+        e.connect(node, to: eq, format: format)
+        e.connect(eq, to: e.mainMixerNode, format: format)
+        e.prepare()
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
                                                queue: .main) { [weak self] _ in
             guard let self else { return }
             // output device changed: the engine stopped itself; restart if we were playing
-            if self.isPlaying { try? self.engine.start() }
+            if self.isPlaying { try? self.engine?.start() }
         }
+        engine = e
+        return e
     }
 
-    deinit { engine.stop() }
+    /// Seconds of output latency, once the engine exists.
+    private var latencyFrames: Int { Int((engine?.outputNode.presentationLatency ?? 0) * sampleRate) }
 
     // MARK: control (main thread)
 
@@ -83,7 +96,8 @@ final class Player {
     var isPlaying: Bool { state.with { $0.playing } }
 
     func play() {
-        if !engine.isRunning { try? engine.start() }
+        let e = makeEngine()
+        if !e.isRunning { try? e.start() }
         state.with {
             if $0.position >= $0.length, $0.loop == nil { $0.position = 0 }
             $0.playing = true
@@ -92,7 +106,7 @@ final class Player {
 
     /// Stops where the listener is (the render position minus output latency), so play resumes there.
     func pause() {
-        let lat = Int(engine.outputNode.presentationLatency * sampleRate)
+        let lat = latencyFrames
         state.with { s in
             guard s.playing else { return }
             s.playing = false
@@ -135,9 +149,30 @@ final class Player {
 
     func setGain(_ slot: Int, _ gain: Float) { state.with { $0.gains[slot] = gain } }
 
+    // MARK: stems (악기별 듣기)
+    static let stemCount = 13
+
+    func setStem(_ i: Int, _ pcm: PCM?) {
+        var old: PCM? = pcm
+        state.with { swap(&old, &$0.stems[i]) }
+        old = nil
+    }
+
+    func stem(_ i: Int) -> PCM? { state.with { $0.stems[i] } }
+
+    /// What is heard becomes `base · tap + Σ coef[i] · stem[i]`. Normal: base 1, all 0. Hearing some parts
+    /// (만 듣기, or every part but some for 빼기): base 0, those parts 1. Changes glide over 5 ms.
+    /// A removed tap (what a fix took out) is never mixed with stems.
+    func setStemMix(base: Float, coefs: [Float]) {
+        state.with { s in
+            s.baseTarget = base
+            for i in 0..<Player.stemCount { s.coefTarget[i] = i < coefs.count ? coefs[i] : 0 }
+        }
+    }
+
     /// Seconds of the audio now leaving the speakers (render position minus output latency).
     var currentTime: Double {
-        let lat = Int(engine.outputNode.presentationLatency * sampleRate)
+        let lat = latencyFrames
         let pos = state.with { s in s.playing ? s.heard(latency: lat) : s.position }
         return Double(pos) / sampleRate
     }
@@ -156,6 +191,11 @@ final class RenderState {
         var position = 0
         var length = 0
         var loop: Range<Int>?
+        var stems = [PCM?](repeating: nil, count: Player.stemCount)
+        var base: Float = 1, baseTarget: Float = 1
+        var coef = [Float](repeating: 0, count: Player.stemCount)
+        var coefTarget = [Float](repeating: 0, count: Player.stemCount)
+        var stemsActive: Bool { base != 1 || baseTarget != 1 || coef.contains { $0 != 0 } || coefTarget.contains { $0 != 0 } }
 
         mutating func recomputeLength() {
             var m = 0
@@ -230,6 +270,16 @@ final class RenderState {
         let p1 = chans > 1 ? out[1].mData!.assumingMemoryBound(to: Float.self) : p0
         let cur = s.parts(s.active), prev = s.parts(s.previous)
         let F = s.fadeFrames
+        // stems mix into what is heard, except a removed tap (and the fade from or to one stays plain too)
+        let mixStems = s.stemsActive && s.active < Player.slotCount && s.previous < Player.slotCount
+        let step = 1 / Float(F)
+        @inline(__always) func glide(_ v: inout Float, _ t: Float) {
+            if v < t { v = min(t, v + step) } else if v > t { v = max(t, v - step) }
+        }
+        func glideStems() {
+            glide(&s.base, s.baseTarget)
+            for k in 0..<Player.stemCount where s.coef[k] != s.coefTarget[k] { glide(&s.coef[k], s.coefTarget[k]) }
+        }
         for i in 0..<n {
             if let l = s.loop, s.position >= l.upperBound {
                 // the seam below already played the loop's first F frames under the tail
@@ -257,8 +307,16 @@ final class RenderState {
                     if seamMix > 0 { pv = pv * (1 - seamMix) + Self.tapValue(prev, seamFrame, c) * seamMix }
                     v = v * (1 - fade) + pv * fade
                 }
+                if mixStems {
+                    v *= s.base
+                    for k in 0..<Player.stemCount where s.coef[k] != 0 {
+                        v += s.coef[k] * Self.value(s.stems[k], s.position, c)
+                    }
+                    v = max(-1, min(1, v))   // level-matched stems added up can pass full scale
+                }
                 if c == 0 { p0[i] = v } else { p1[i] = v }
             }
+            if mixStems { glideStems() }
             if s.fadeLeft > 0 { s.fadeLeft -= 1 }
             s.position += 1
         }

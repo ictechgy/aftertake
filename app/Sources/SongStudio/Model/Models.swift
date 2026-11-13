@@ -87,6 +87,8 @@ struct Mark: Codable, Equatable, Identifiable {
     var fmax: Double? = nil
     /// The user's processing cards for this spot (nil: not touched yet, the defaults apply).
     var chain: [ChainCard]? = nil
+    /// Fix only this instrument (a part in stems.json, e.g. "vocals"); nil fixes the whole song.
+    var stem: String? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
     var band: ClosedRange<Double>? {
@@ -123,6 +125,8 @@ struct Candidate: Codable, Equatable, Identifiable {
     /// false for an AI's draft that can be opened as cards.
     var chain: [ChainCard]? = nil
     var cards: Bool? = nil
+    /// Made on one instrument's stem: which, how much of the song there it is, and a warning when too little.
+    var stem: StemFit? = nil
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
     /// Notes changed somewhere (false when kept or not checked).
@@ -263,4 +267,34 @@ enum ISO {
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZ"
         return f.date(from: s)
     }
+}
+
+/// stems.json (engine): per-instrument copies of the song, lined up and level-matched with the original.
+struct StemsFile: Codable, Equatable {
+    var parts: [StemPart]
+    var leftover_db: Double? = nil
+    /// The parts that have audio, in the engine's order.
+    var present: [StemPart] { parts.filter { $0.file != nil } }
+}
+
+struct StemPart: Codable, Equatable, Identifiable {
+    var part: String
+    var name: String
+    var file: String? = nil
+    var silent: Bool? = nil
+    /// Its loudness follows the song well enough to fix on (song-wide `mag_r`); else listen only.
+    var fix: Bool? = nil
+    var mag_r: Double? = nil
+    var gain: Double? = nil
+    var take: Int? = nil
+    var id: String { part }
+}
+
+struct StemFit: Codable, Equatable {
+    var part: String
+    var name: String
+    var mag_r: Double? = nil
+    var ok: Bool? = nil
+    var warn: Bool? = nil
+    var why: String? = nil
 }

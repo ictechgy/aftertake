@@ -277,6 +277,12 @@ def process(x: np.ndarray, sr: int, chain: list[dict], band: tuple[float, float]
     return y
 
 
+def _fit_len(x: np.ndarray, n: int) -> np.ndarray:
+    if len(x) >= n:
+        return x[:n]
+    return np.concatenate([x, np.zeros((n - len(x), x.shape[1]), np.float32)])
+
+
 def render(project: Project, mark_id: str, chain: list[dict] | None = None, label: str | None = None,
            draft: bool = False) -> dict:
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
@@ -301,10 +307,35 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     audio = decode(project.audio_path, sr, ch)
     s, e = float(mark["start"]), float(mark["end"])
     ca, cb = max(0, int(round((s - CONTEXT) * sr))), min(len(audio), int(round((e + CONTEXT) * sr)))
-    y = process(audio[ca:cb], sr, chain, band, (s - ca / sr, e - ca / sr))
     a, b = max(ca, int(round((s - PAD) * sr))), min(cb, int(round((e + PAD) * sr)))
     x = audio[a:b]
-    y = y[a - ca:b - ca]
+    part = mark.get("stem")
+    fit = None
+    if part:
+        # fix one instrument: process its stem, then turn the mix down bin by bin by what the fix took from
+        # the stem, weighted by that stem's share of the mix (see stems.guided)
+        from .stems import STEM_CARDS, card_band, check_spot, guided, others_of, stem_entry
+        entry = stem_entry(project, part)
+        if not entry.get("fix"):
+            raise ProjectError(f"{entry['name']} 소리는 원곡과 잘 맞지 않아 듣기에만 써요. 곡 전체로 고쳐 주세요.")
+        stem = _fit_len(decode(project.root / entry["file"], sr, ch), len(audio))
+        rest = others_of(project, part, sr, ch, len(audio))
+        on_stem = [c for c in chain if c["kind"] in STEM_CARDS]
+        if not any(c["on"] and c["amount"] > 0 for c in on_stem):
+            raise ProjectError("한 악기에서는 클릭·칙, 치찰음, 쉬머 카드만 써요. 그중 하나를 켜 주세요.")
+        xs = stem[ca:cb]
+        focus = (s - ca / sr, e - ca / sr)
+        ys = process(xs, sr, on_stem, band, focus)
+        spot = check_spot(audio[ca:cb], xs, ys, sr, card_band(on_stem, band, sr), focus)
+        if not spot["ok"]:
+            raise ProjectError(spot["why"])
+        clicks = any(c["kind"] == "declick" and c["on"] for c in on_stem)
+        y = guided(audio[ca:cb], xs, ys, sr, None if rest is None else rest[ca:cb], n=512 if clicks else 1024)
+        y = y[a - ca:b - ca]
+        fit = {"part": part, "name": entry["name"], **spot}
+        chain = on_stem
+    else:
+        y = process(audio[ca:cb], sr, chain, band, (s - ca / sr, e - ca / sr))[a - ca:b - ca]
     # the change fades in and out over EDGE_FADE at both ends, so the splice never steps
     k = min(int(EDGE_FADE * sr), len(y) // 2)
     w = np.ones(len(y), np.float32)
@@ -318,8 +349,9 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     old = None if draft else next((c for c in project.candidates if c["id"] == cid), None)
     try:
         item = add_candidate(project, f, label or ("AI 초안" if draft else "카드로 고친 소리"), mark_id,
-                             note=describe(chain), offset=a / sr, align=False,
-                             extra={"chain": chain, "cards": not draft},
+                             note=(f"{fit['name']}에만: " if fit else "") + describe(chain), offset=a / sr,
+                             align=False,
+                             extra={"chain": chain, "cards": not draft, **({"stem": fit} if fit else {})},
                              replace=old["id"] if old else None, candidate_id=cid)
     finally:
         f.unlink(missing_ok=True)

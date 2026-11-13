@@ -32,6 +32,12 @@ mcp = MCPServer(
         "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
         "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
         "add_candidate with band_only=true, and everything outside the band stays as it was. "
+        "Stems (악기별 소리): the user can ask you to split the song with the Suno MCP `audio-stems-create` (mode "
+        "two = vocals + instrumental, 10 credits; twelve = 12 parts, 50 credits). Confirm the clip ID and the cost "
+        "with the user first, and ask again before any download that needs a credit. Save the files as "
+        "<part>-<take>.wav (vocals-1.wav, instrumental-2.wav, drums-1.wav ...) in one folder outside the project "
+        "and call import_stems. A mark with `stem` (e.g. \"vocals\") is fixed on that instrument only: "
+        "render_chain does it through the stem's gains, so the rest of the song stays. "
         "Work only on the files these tools return. Do not open the songpipe song folder, <private-secrets-dir>, or "
         "the user's local media folders. Ask the user before anything that spends Suno credits."
     ),
@@ -98,8 +104,18 @@ def get_project(project: str) -> dict:
                   for i, ln in enumerate(p.lyrics.get("lines", []), 1)],
         "marks": [{**mk, **_ctx(p, mk["start"], mk["end"])} for mk in p.marks],
         "candidates": p.candidates,
+        "stems": _stems_summary(p),
         "app_session": p.session,
     }
+
+
+def _stems_summary(p: Project) -> list[dict] | None:
+    from .stems import read
+    data = read(p)
+    if not data:
+        return None
+    return [{k: q.get(k) for k in ("part", "name", "file", "fix", "mag_r", "gain", "lag", "take", "silent")}
+            for q in data["parts"]]
 
 
 @mcp.tool()
@@ -305,10 +321,26 @@ def checkup(project: str) -> dict:
     a section louder/quieter than its repeats, lows cancelling between left and right, clipping, a cut-off top,
     an abrupt ending). Writes checkup.json; the app lists them as suggestions the user accepts (becomes a mark
     with a proposed band and cards) or dismisses. Never treat a finding as a decision: tell the user what was
-    found and let them listen. Also returns whole-song tools (e.g. gentle shimmer reduction above 8 kHz)."""
+    found and let them listen."""
     from .checkup import checkup as _checkup
 
     return _checkup(Project.open(project))
+
+
+@mcp.tool()
+def import_stems(project: str, folder: str, clip_id: str | None = None, mode: str | None = None) -> dict:
+    """Bring Suno stems into a project: every file in `folder` named <part>[-<take>].wav|mp3 (parts: vocals,
+    backing_vocals, instrumental, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass,
+    woodwinds). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
+    near-silent parts are dropped. Writes stems/ and stems.json; the app shows them as lanes the user can
+    hear alone or leave out, and marks can then be fixed on one instrument. Returns, per part, the delay,
+    level, whether its loudness follows the song well enough to fix on (`fix`, from `mag_r`), and how much of the mix the kept stems leave
+    unexplained (`leftover_db`)."""
+    from .stems import import_stems as _import
+
+    logs: list[str] = []
+    data = _import(Project.open(project), folder, {"clip_id": clip_id, "mode": mode}, log=logs.append)
+    return {**data, "log": logs}
 
 
 @mcp.tool()

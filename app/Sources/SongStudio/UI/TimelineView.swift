@@ -7,6 +7,7 @@ import SwiftUI
 struct TimelineLayout {
     let bounds: CGRect
     let showSpectrum: Bool
+    var stemCount: Int = 0
     static let gutter: CGFloat = 48   // lane names live here; time starts to its right
     static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
     static let lyrics: CGFloat = 68   // section names, then lyrics, then the line being sung
@@ -18,13 +19,23 @@ struct TimelineLayout {
     var rulerLane: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: Self.ruler) }
     var lyricsLane: CGRect { CGRect(x: 0, y: Self.ruler, width: bounds.width, height: Self.lyrics) }
     private var rest: CGFloat { max(60, bounds.height - lyricsLane.maxY - Self.gap) }
+    /// 악기별 소리: one thin row per part under the sound lane (thinner when there are many).
+    var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 22 }
+    private var stemsHeight: CGFloat { stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.gap : 0 }
     var wave: CGRect {
-        let h = min(rest, showSpectrum ? Self.waveWithSpectrum : Self.waveMax)
+        let h = min(rest - stemsHeight, showSpectrum ? Self.waveWithSpectrum : Self.waveMax)
         return CGRect(x: 0, y: lyricsLane.maxY + Self.gap, width: bounds.width, height: max(30, h))
+    }
+    var stemsLane: CGRect {
+        guard stemCount > 0 else { return .zero }
+        return CGRect(x: 0, y: wave.maxY + Self.gap, width: bounds.width, height: CGFloat(stemCount) * stemRow)
+    }
+    func stemRect(_ i: Int) -> CGRect {
+        CGRect(x: 0, y: stemsLane.minY + CGFloat(i) * stemRow, width: bounds.width, height: stemRow)
     }
     var spectro: CGRect {
         guard showSpectrum else { return .zero }
-        let y = wave.maxY + Self.gap * 2
+        let y = (stemCount > 0 ? stemsLane.maxY : wave.maxY) + Self.gap * 2
         return CGRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y))
     }
 }
@@ -61,6 +72,9 @@ final class TimelineContainer: NSView {
         model.$searches.sink(receiveValue: later).store(in: &bag)
         model.$selectionBand.sink(receiveValue: later).store(in: &bag)
         model.$dismissedSuggestions.sink(receiveValue: later).store(in: &bag)
+        model.$stems.sink(receiveValue: later).store(in: &bag)
+        model.$soloStems.sink(receiveValue: later).store(in: &bag)
+        model.$mutedStems.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
             guard let v else { return }
@@ -178,7 +192,10 @@ final class TimelineContentView: NSView {
     override func viewDidMoveToWindow() { window?.makeFirstResponder(self) }
     override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
 
-    var layout: TimelineLayout { TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false) }
+    var layout: TimelineLayout {
+        TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false,
+                       stemCount: min(Player.stemCount, model?.stems?.present.count ?? 0))
+    }
 
     // MARK: coordinates
 
@@ -269,6 +286,7 @@ final class TimelineContentView: NSView {
         drawSelection(ctx, L, model)
         drawMarkBoxes(ctx, L, model)
         drawWave(ctx, L.wave, model: model, slot: slot)
+        drawStems(ctx, L, model)
         drawLyrics(ctx, L.lyricsLane, model)
         drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
         drawRuler(ctx, L)
@@ -283,6 +301,7 @@ final class TimelineContentView: NSView {
 
     private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
         var names: [(String, CGRect)] = [("가사", L.lyricsLane), ("소리", L.wave)]
+        for (i, part) in (model?.stems?.present ?? []).prefix(L.stemCount).enumerated() { names.append((part.name, L.stemRect(i))) }
         if model?.showSpectrum ?? false { names.append(("주파수", L.spectro)) }
         ctx.setFillColor(Theme.line.cgColor)
         ctx.fill(CGRect(x: TimelineLayout.gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
@@ -441,6 +460,37 @@ final class TimelineContentView: NSView {
         }
         ctx.strokePath()
         ctx.restoreGState()
+    }
+
+    /// One thin row per instrument, in the same blue as the song. A part left out is faint; parts heard alone
+    /// are full and the rest faint.
+    private func drawStems(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        guard L.stemCount > 0 else { return }
+        let solo = model.soloStems, muted = model.mutedStems
+        for (i, part) in (model.stems?.present ?? []).prefix(L.stemCount).enumerated() {
+            let r = L.stemRect(i).insetBy(dx: 0, dy: 1.5)
+            let heard = solo.isEmpty ? !muted.contains(part.part) : solo.contains(part.part)
+            ctx.setFillColor(Theme.line.cgColor)
+            ctx.fill(CGRect(x: 0, y: r.midY, width: bounds.width, height: 0.5))
+            guard let pk = model.stemPeaks[part.part] else { continue }
+            drawPeaks(ctx, r, pk, sampleRate: model.player?.stem(model.stemIndex(part.part) ?? 0)?.sampleRate ?? 48000,
+                      color: Theme.wave.withAlphaComponent(heard ? 0.85 : 0.25))
+        }
+    }
+
+    /// Each instrument row is scaled to its own loudest moment, so a quiet part is still readable.
+    private func drawPeaks(_ ctx: CGContext, _ r: CGRect, _ pk: Peaks, sampleRate sr: Double, color: NSColor) {
+        let top = max(pk.top, 1e-4)
+        let mid = r.midY, half = r.height / 2 * 0.95 / CGFloat(top)
+        ctx.setFillColor(color.cgColor)
+        for px in 0..<Int(bounds.width) {
+            let a = Int(t(CGFloat(px)) * sr) / pk.blockSize, b = Int(t(CGFloat(px + 1)) * sr) / pk.blockSize
+            guard a < pk.mins.count, b >= 0 else { continue }
+            var lo: Float = 0, hi: Float = 0
+            for i in max(0, a)...min(pk.mins.count - 1, max(a, b)) { lo = min(lo, pk.mins[i]); hi = max(hi, pk.maxs[i]) }
+            let y0 = mid - CGFloat(hi) * half, y1 = mid - CGFloat(lo) * half
+            ctx.fill(CGRect(x: CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
+        }
     }
 
     private func drawWaveShape(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int, color: NSColor) {

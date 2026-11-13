@@ -48,6 +48,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var checkup: CheckupFile?
     @Published private(set) var dismissedFindings: Set<String> = []
     @Published private(set) var checkingUp = false
+    /// 악기별 소리 (stems.json): the parts, which are loaded, and what the user is listening to.
+    @Published private(set) var stems: StemsFile?
+    @Published private(set) var loadedStems: Set<String> = []
+    private(set) var stemPeaks: [String: Peaks] = [:]
+    private var stemFiles: [String: String] = [:]          // part -> file path loaded or loading
+    @Published private(set) var soloStems: Set<String> = []
+    @Published private(set) var mutedStems: Set<String> = []
     /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
     @Published private(set) var renderingMarkID: String?
     private var renderAgain: Set<String> = []
@@ -142,12 +149,14 @@ final class AppModel: ObservableObject {
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false
+        stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadCheckup()
+        reloadStems()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -187,6 +196,118 @@ final class AppModel: ObservableObject {
         if f.changed("app.json") { reloadSettings() }
         if f.changed("suggestions.json") { reloadSuggestions() }
         if f.changed("checkup.json") { reloadCheckup() }
+        if f.changed("stems.json") { reloadStems() }
+    }
+
+    // MARK: 악기별 소리
+
+    /// The player's stem index of a part (its place among the parts that have audio).
+    func stemIndex(_ part: String) -> Int? {
+        guard let i = stems?.present.firstIndex(where: { $0.part == part }), i < Player.stemCount else { return nil }
+        return i
+    }
+
+    private func reloadStems() {
+        guard let f = files, let root else { return }
+        _ = f.changed("stems.json")
+        let new = f.read(StemsFile.self, "stems.json")
+        let reindexed = new?.present.map(\.part) != stems?.present.map(\.part)
+        stems = new
+        let present = new?.present ?? []
+        let names = Set(present.map(\.part))
+        soloStems.formIntersection(names); mutedStems.formIntersection(names)
+        if reindexed {
+            // indices moved: reload every part so no index plays another part's audio
+            for i in 0..<Player.stemCount { player?.setStem(i, nil) }
+            stemFiles = [:]; loadedStems = []; stemPeaks = [:]
+        }
+        let cache = root.appendingPathComponent(".cache/stems")
+        for part in present {
+            guard let rel = part.file, let i = stemIndex(part.part) else { continue }
+            let url = f.url(rel)
+            if stemFiles[part.part] == url.path { continue }
+            stemFiles[part.part] = url.path
+            work.async { [weak self] in
+                guard let pcm = try? PCM.load(url, cacheDir: cache) else {
+                    DispatchQueue.main.async { self?.status = "악기 소리를 읽지 못했어요: \(part.name)" }
+                    return
+                }
+                let pk = Peaks(pcm)
+                DispatchQueue.main.async {
+                    guard let self, self.files === f, self.stemFiles[part.part] == url.path else { return }
+                    self.player?.setStem(i, pcm)
+                    self.stemPeaks[part.part] = pk
+                    self.loadedStems.insert(part.part)
+                    self.analysisVersion += 1
+                    self.applyStemMix()
+                }
+            }
+        }
+        applyStemMix()
+        analysisVersion += 1
+    }
+
+    /// 만 듣기: hear only the chosen parts (several can be on). Clears 빼기.
+    func toggleSolo(_ part: String) {
+        if soloStems.contains(part) { soloStems.remove(part) } else { soloStems.insert(part); mutedStems = [] }
+        applyStemMix()
+    }
+
+    /// 빼기: hear the other parts (Suno's own stems, not the song minus this one: a generative stem does not
+    /// cancel out of the song). Clears 만 듣기.
+    func toggleMute(_ part: String) {
+        if mutedStems.contains(part) { mutedStems.remove(part) } else { mutedStems.insert(part); soloStems = [] }
+        applyStemMix()
+    }
+
+    func hearAllStems() { soloStems = []; mutedStems = []; applyStemMix() }
+
+    var stemListening: String? {
+        let names = { (set: Set<String>) in (self.stems?.present ?? []).filter { set.contains($0.part) }.map(\.name).joined(separator: "·") }
+        if !soloStems.isEmpty { return "\(names(soloStems))만 듣는 중" }
+        if !mutedStems.isEmpty { return "\(names(mutedStems)) 빼고 듣는 중" }
+        return nil
+    }
+
+    private func applyStemMix() {
+        guard let p = player else { return }
+        var coefs = [Float](repeating: 0, count: Player.stemCount)
+        var base: Float = 1
+        let present = stems?.present ?? []
+        if !soloStems.isEmpty {
+            base = 0
+            for part in present where soloStems.contains(part.part) { if let i = stemIndex(part.part) { coefs[i] = 1 } }
+        } else if !mutedStems.isEmpty {
+            base = 0
+            for part in present where !mutedStems.contains(part.part) { if let i = stemIndex(part.part) { coefs[i] = 1 } }
+        }
+        p.setStemMix(base: base, coefs: coefs)
+    }
+
+    /// Parts a fix can be made on: those with audio that line up with the song.
+    var fixableStems: [StemPart] { (stems?.present ?? []).filter { $0.fix ?? false } }
+
+    /// The cards that work on one instrument (the engine's STEM_CARDS); the rest stay whole-song.
+    static let stemCards: Set<CardKind> = [.declick, .deess, .deshimmer]
+
+    /// 어느 소리에서 고칠까요: the whole song (nil) or one part. Re-renders when cards are on.
+    func setMarkStem(_ markID: String, _ part: String?) {
+        guard let m = marks.first(where: { $0.id == markID }), m.stem != part else { return }
+        updateMark(markID) { $0.stem = part }
+        if cards(for: m).contains(where: { $0.on && $0.amount > 0 }) { scheduleRender(markID) }
+    }
+
+    /// The sentence to give an AI so it makes the stems through Suno (the app never calls Suno itself).
+    func stemsRequestText(mode: String) -> String {
+        let slug = root?.lastPathComponent ?? ""
+        let what = mode == "twelve" ? "12갈래(보컬, 코러스, 드럼, 베이스, 기타, 건반 등, 50크레딧)" : "보컬과 반주 2갈래(10크레딧)"
+        return "SongStudio 프로젝트 \(slug)(「\(title)」)의 원곡을 Suno에서 \(what)로 나눠 줘. 크레딧을 쓰기 전에 곡 ID와 비용을 나한테 확인하고, 받은 파일을 songstudio-engine stems로 가져와 줘."
+    }
+
+    func copyStemsRequest(mode: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(stemsRequestText(mode: mode), forType: .string)
+        status = "보낼 말을 복사했어요. Claude Code 같은 AI 창에 붙여 넣으세요"
     }
 
     private func reloadCheckup() {

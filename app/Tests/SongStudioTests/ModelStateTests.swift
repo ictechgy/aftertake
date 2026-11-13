@@ -104,6 +104,44 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(saved.dismissed_findings, ["sibilance-0.7"])
     }
 
+    func testStemsListenAndAMarkCanBeFixedOnOneInstrument() throws {
+        let d = try makeProject("stems")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        for part in ["vocals", "instrumental"] {
+            try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/\(part).wav"))
+        }
+        let json = #"""
+        {"schema_version":1,"parts":[
+          {"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"mag_r":0.74,"gain":1.0,"take":2},
+          {"part":"instrumental","name":"반주","file":"stems/instrumental.wav","fix":false,"mag_r":0.5,"gain":1.0,"take":1},
+          {"part":"brass","name":"금관","silent":true,"fix":false,"take":1}],"leftover_db":-30}
+        """#
+        try json.write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.stems?.present.map(\.part), ["vocals", "instrumental"])     // a silent part has no lane
+        XCTAssertEqual(model.stemIndex("instrumental"), 1)
+        XCTAssertEqual(model.fixableStems.map(\.part), ["vocals"])                      // only parts that line up
+        XCTAssertNil(model.stemListening)
+        model.toggleSolo("vocals")
+        XCTAssertEqual(model.stemListening, "보컬만 듣는 중")
+        model.toggleMute("instrumental")                                                 // leaving out ends 만 듣기
+        XCTAssertEqual(model.soloStems, [])
+        XCTAssertEqual(model.stemListening, "반주 빼고 듣는 중")
+        model.hearAllStems()
+        XCTAssertNil(model.stemListening)
+        model.selection = 0.2...0.3
+        model.addMark()
+        let id = try XCTUnwrap(model.marks.first?.id)
+        model.setKind(id, .beat)                     // no cards on: choosing the instrument renders nothing
+        model.setMarkStem(id, "vocals")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(try marks(d).first?.stem, "vocals")
+        model.setMarkStem(id, nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertNil(try marks(d).first?.stem)
+    }
+
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {
         let a = try makeProject("a"), b = try makeProject("b")
         let model = AppModel()

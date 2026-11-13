@@ -91,6 +91,12 @@ private struct TopBar: View {
                 if let band = model.bandSolo ? model.soloBand : nil {
                     Text("\(Fmt.band(band))만").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                 }
+                if let listening = model.stemListening {
+                    Text(listening).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                    Button("모두 듣기") { model.hearAllStems() }
+                        .buttonStyle(TextButtonStyle(size: 11.5, ink: true))
+                        .help("모든 악기를 다시 함께 들어요")
+                }
             }
 
             Spacer(minLength: 12)
@@ -207,6 +213,7 @@ private struct MarksPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 CheckupSection(model: model)
+                StemsSection(model: model)
                 HStack(alignment: .firstTextBaseline) {
                     Text("짚은 곳").font(.system(size: 15, weight: .semibold))
                     if !model.marks.isEmpty {
@@ -469,6 +476,21 @@ private struct CardsSection: View {
                         .help("켜진 카드로 고친 소리를 만들어 들어 보기에 넣어요")
                 }
             }
+            let parts = model.fixableStems
+            if !parts.isEmpty {
+                HStack(spacing: 8) {
+                    Text("어느 소리에서").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                    Segmented(items: [("", "곡 전체")] + parts.map { ($0.part, $0.name) },
+                              selection: Binding(get: { mark.stem ?? "" },
+                                                 set: { model.setMarkStem(mark.id, $0.isEmpty ? nil : $0) }),
+                              compact: true)
+                }
+                .help("한 악기를 고르면 그 악기 소리에서만 고쳐요. 예: 보컬의 ㅅ만 줄이고 하이햇은 그대로")
+                if let fit = model.cardCandidate(for: mark.id)?.stem, fit.part == mark.stem, let why = fit.why {
+                    Text(why).font(.system(size: 11)).foregroundStyle(Color(Theme.accent))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if mark.kind != .noise {
                 Text("멜로디·박자·끝 문제는 카드로 고치기 어려워요. AI에게 부탁해 보세요.")
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
@@ -504,17 +526,21 @@ private struct CardsSection: View {
 
     private func row(_ kind: CardKind, _ c: ChainCard) -> some View {
         let value = dragging[c.kind] ?? c.amount
+        // on one instrument only some cards work; the others wait, untouched, for 곡 전체
+        let wholeOnly = mark.stem != nil && !AppModel.stemCards.contains(kind)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Toggle("", isOn: Binding(get: { c.on }, set: { model.setCard(mark.id, kind, on: $0) }))
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                Text(kind.label).font(.system(size: 12.5, weight: c.on ? .semibold : .regular))
-                    .foregroundStyle(Color(c.on ? Theme.ink : Theme.sub))
-                Text(kind.hint(band: mark.band != nil)).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                Text(kind.label).font(.system(size: 12.5, weight: c.on && !wholeOnly ? .semibold : .regular))
+                    .foregroundStyle(Color(c.on && !wholeOnly ? Theme.ink : Theme.sub))
+                Text(wholeOnly ? "곡 전체에서만 써요" : kind.hint(band: mark.band != nil))
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                     .lineLimit(1)
                 Spacer(minLength: 4)
             }
-            if c.on {
+            .disabled(wholeOnly)
+            if c.on && !wholeOnly {
                 HStack(spacing: 8) {
                     Text("세기").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                     Slider(value: Binding(get: { value }, set: { dragging[c.kind] = $0 }), in: 0...1) { editing in
@@ -534,6 +560,78 @@ private struct CardsSection: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(kind.label), \(c.on ? "켜짐" : "꺼짐")")
+    }
+}
+
+/// 악기별 소리: the song split into instruments (Suno's stems, brought in by an AI). Listening only:
+/// 만 듣기 / 빼기 per part. A fix on one instrument is chosen per mark in its cards.
+private struct StemsSection: View {
+    @ObservedObject var model: AppModel
+    @State private var opened: Bool?
+
+    var body: some View {
+        let parts = model.stems?.present ?? []
+        let open = opened ?? (model.selectedMarkID == nil && !parts.isEmpty)
+        VStack(alignment: .leading, spacing: 8) {
+            Button { opened = !open } label: {
+                HStack(spacing: 6) {
+                    Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        .frame(width: 7, height: 9)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                    Text("악기별 소리").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                    if !parts.isEmpty {
+                        Text("\(parts.count)").font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                if parts.isEmpty {
+                    Text("곡을 보컬, 반주(또는 드럼, 베이스 …)로 나눠 따로 듣고, 한 악기에서만 고칠 수 있어요. 나누기는 Suno가 해서 AI에게 부탁해야 하고 크레딧이 들어요.")
+                        .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button("보컬·반주로 (10)") { model.copyStemsRequest(mode: "two") }
+                            .buttonStyle(OutlineButtonStyle())
+                            .help("AI에게 보낼 말을 복사해요. Suno 크레딧 10을 써요. AI가 쓰기 전에 다시 물어봐요")
+                        Button("12갈래로 (50)") { model.copyStemsRequest(mode: "twelve") }
+                            .buttonStyle(TextButtonStyle(size: 12))
+                            .help("보컬, 코러스, 드럼, 베이스, 기타, 건반 … 으로 나눠 달라는 말을 복사해요. Suno 크레딧 50")
+                    }
+                } else {
+                    Card {
+                        ForEach(Array(parts.enumerated()), id: \.element.id) { i, p in
+                            if i > 0 { RowDivider() }
+                            row(p)
+                        }
+                    }
+                    Text("Suno가 새로 만든 소리라 원곡과 똑같지 않아요. 만 듣기·빼기는 그 소리로 들려줘요. 한 악기에서 고쳐도 고친 소리는 늘 원곡 위에 만들어요.")
+                        .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func row(_ p: StemPart) -> some View {
+        let solo = model.soloStems.contains(p.part), muted = model.mutedStems.contains(p.part)
+        return HStack(spacing: 8) {
+            Text(p.name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
+            if !(p.fix ?? false) {
+                Text("듣기만").font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
+                    .help("이 악기 소리는 원곡과 크기 흐름이 잘 맞지 않아서 듣기에만 써요. 고치기는 곡 전체로 해요")
+            }
+            Spacer(minLength: 6)
+            Button("만 듣기") { model.toggleSolo(p.part) }
+                .buttonStyle(OutlineButtonStyle(on: solo))
+                .help("Suno가 나눈 \(p.name) 소리만 들어요. 곡 안에서보다 깨끗하거나 다르게 들릴 수 있어요")
+            Button("빼기") { model.toggleMute(p.part) }
+                .buttonStyle(OutlineButtonStyle(on: muted))
+                .help("Suno가 나눈 나머지 소리만 들어요")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .disabled(!model.loadedStems.contains(p.part))
     }
 }
 
