@@ -10,7 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from . import candidates as C
 from .importer import import_song as _import_song
 from .importer import retime_lyrics as _retime_lyrics
-from .project import Project, ProjectError, list_projects as _list
+from .project import Project, ProjectError, list_projects as _list, read_json
 
 mcp = MCPServer(
     "songstudio",
@@ -36,8 +36,15 @@ mcp = MCPServer(
         "two = vocals + instrumental, 10 credits; twelve = 12 parts, 50 credits). Confirm the clip ID and the cost "
         "with the user first, and ask again before any download that needs a credit. Save the files as "
         "<part>-<take>.wav (vocals-1.wav, instrumental-2.wav, drums-1.wav ...) in one folder outside the project "
-        "and call import_stems. A mark with `stem` (e.g. \"vocals\") is fixed on that instrument only: "
+        "and call import_stems (pass `clips`, each file's audio_id). After a twelve split, adding the vocals take "
+        "of an earlier two split as another take (vocals-3.wav ...) lets the take picker keep the one that follows "
+        "the song best. A mark with `stem` (e.g. \"vocals\") is fixed on that instrument only: "
         "render_chain does it through the stem's gains, so the rest of the song stays. "
+        "Notes (음표): import_stems also writes melody.json, the vocal and bass notes measured from the stems. "
+        "For notes of every pitched part (piano, guitar chords too), transcribe each kept stem with the Suno MCP "
+        "`audio-midi` on that stem's own clip (get_project stems[].clip_id; free for a stem from Get Stems, needs "
+        "Premier; never transcribe the whole song, which costs 10 credits, without asking), save the files as "
+        "<part>.mid in one folder outside the project and call import_midi. "
         "Work only on the files these tools return. Do not open the songpipe song folder, <private-secrets-dir>, or "
         "the user's local media folders. Ask the user before anything that spends Suno credits."
     ),
@@ -114,7 +121,12 @@ def _stems_summary(p: Project) -> list[dict] | None:
     data = read(p)
     if not data:
         return None
-    return [{k: q.get(k) for k in ("part", "name", "file", "fix", "mag_r", "gain", "lag", "take", "silent")}
+    clips = (data.get("source") or {}).get("clips") or {}
+    notes = {t["part"]: (t["source"], len(t["notes"]))
+             for t in (read_json(p.root / "melody.json") or {}).get("tracks", [])}
+    return [{**{k: q.get(k) for k in ("part", "name", "file", "fix", "mag_r", "gain", "lag", "take", "silent")},
+             "clip_id": clips.get(q.get("source_file")),
+             "notes": {"source": notes[q["part"]][0], "count": notes[q["part"]][1]} if q["part"] in notes else None}
             for q in data["parts"]]
 
 
@@ -328,19 +340,39 @@ def checkup(project: str) -> dict:
 
 
 @mcp.tool()
-def import_stems(project: str, folder: str, clip_id: str | None = None, mode: str | None = None) -> dict:
+def import_stems(project: str, folder: str, clip_id: str | None = None, mode: str | None = None,
+                 clips: dict[str, str] | None = None) -> dict:
     """Bring Suno stems into a project: every file in `folder` named <part>[-<take>].wav|mp3 (parts: vocals,
     backing_vocals, instrumental, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass,
     woodwinds). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
     near-silent parts are dropped. Writes stems/ and stems.json; the app shows them as lanes the user can
     hear alone or leave out, and marks can then be fixed on one instrument. Returns, per part, the delay,
     level, whether its loudness follows the song well enough to fix on (`fix`, from `mag_r`), and how much of the mix the kept stems leave
-    unexplained (`leftover_db`)."""
+    unexplained (`leftover_db`). Also measures the vocal and bass notes (melody.json, shown as a piano roll).
+    clips: each file's Suno clip id ({"vocals-1.wav": "<audio_id>", ...}, from audio-stems-create), so the
+    kept take's clip can later be transcribed with audio-midi (see import_midi)."""
     from .stems import import_stems as _import
 
     logs: list[str] = []
-    data = _import(Project.open(project), folder, {"clip_id": clip_id, "mode": mode}, log=logs.append)
+    source = {"clip_id": clip_id, "mode": mode, **({"clips": clips} if clips else {})}
+    data = _import(Project.open(project), folder, source, log=logs.append)
+    data = {**data, "parts": [{k: v for k, v in q.items() if k != "pieces"} for q in data["parts"]]}
     return {**data, "log": logs}
+
+
+@mcp.tool()
+def import_midi(project: str, folder: str) -> dict:
+    """Bring Suno MIDI transcriptions of the project's stems in, for the piano-roll view (음표). `folder` holds
+    <part>.mid files (vocals.mid, keyboard.mid, guitar.mid ...), each made with the Suno MCP `audio-midi` from
+    the clip of the take the project kept (get_project stems[].clip_id: free for a Get Stems stem on Premier).
+    Times are moved onto the song with the stem's alignment. Drum tracks are left out. View only: nothing
+    changes the sound. Returns the parts with notes and how they were found."""
+    from .melody import import_midi as _import
+
+    logs: list[str] = []
+    data = _import(Project.open(project), folder, log=logs.append) or {"tracks": []}
+    return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
+                       for t in data["tracks"]], "log": logs}
 
 
 @mcp.tool()

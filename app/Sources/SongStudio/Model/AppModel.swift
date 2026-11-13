@@ -50,6 +50,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var checkingUp = false
     /// 악기별 소리 (stems.json): the parts, which are loaded, and what the user is listening to.
     @Published private(set) var stems: StemsFile?
+    /// 음표 (melody.json) and the part shown in the piano-roll lane (nil: lane hidden).
+    @Published private(set) var melody: MelodyFile?
+    @Published var notePart: String?
     @Published private(set) var loadedStems: Set<String> = []
     private(set) var stemPeaks: [String: Peaks] = [:]
     private var stemFiles: [String: String] = [:]          // part -> file path loaded or loading
@@ -150,13 +153,14 @@ final class AppModel: ObservableObject {
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
+        melody = nil; notePart = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadCheckup()
-        reloadStems()
+        reloadStems(); reloadMelody()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -197,6 +201,7 @@ final class AppModel: ObservableObject {
         if f.changed("suggestions.json") { reloadSuggestions() }
         if f.changed("checkup.json") { reloadCheckup() }
         if f.changed("stems.json") { reloadStems() }
+        if f.changed("melody.json") { reloadMelody() }
     }
 
     // MARK: 악기별 소리
@@ -225,8 +230,9 @@ final class AppModel: ObservableObject {
         for part in present {
             guard let rel = part.file, let i = stemIndex(part.part) else { continue }
             let url = f.url(rel)
-            if stemFiles[part.part] == url.path { continue }
-            stemFiles[part.part] = url.path
+            let key = url.path + "|" + (new?.at ?? "")
+            if stemFiles[part.part] == key { continue }
+            stemFiles[part.part] = key
             work.async { [weak self] in
                 guard let pcm = try? PCM.load(url, cacheDir: cache) else {
                     DispatchQueue.main.async { self?.status = "악기 소리를 읽지 못했어요: \(part.name)" }
@@ -234,7 +240,7 @@ final class AppModel: ObservableObject {
                 }
                 let pk = Peaks(pcm)
                 DispatchQueue.main.async {
-                    guard let self, self.files === f, self.stemFiles[part.part] == url.path else { return }
+                    guard let self, self.files === f, self.stemFiles[part.part] == key else { return }
                     self.player?.setStem(i, pcm)
                     self.stemPeaks[part.part] = pk
                     self.loadedStems.insert(part.part)
@@ -309,6 +315,28 @@ final class AppModel: ObservableObject {
         NSPasteboard.general.setString(stemsRequestText(mode: mode), forType: .string)
         status = "보낼 말을 복사했어요. Claude Code 같은 AI 창에 붙여 넣으세요"
     }
+
+    /// The vocal's notes show by default; a part that lost its notes hides the lane.
+    private func reloadMelody() {
+        guard let f = files else { return }
+        _ = f.changed("melody.json")
+        let had = melody != nil
+        melody = f.read(MelodyFile.self, "melody.json")
+        // first notes, or the shown part lost its notes: show the vocal (or the first part). A lane the user
+        // hid stays hidden.
+        var lost = false
+        if let p = notePart, melody?.track(p) == nil { notePart = nil; lost = true }
+        if notePart == nil, !had || lost, let first = melody?.track("vocals") ?? melody?.tracks.first {
+            notePart = first.part
+        }
+    }
+
+    /// 음표: show this part's notes in the piano-roll lane, or hide the lane when it is already shown.
+    func toggleNotes(_ part: String) {
+        notePart = notePart == part ? nil : part
+    }
+
+    var noteTrack: MelodyTrack? { notePart.flatMap { melody?.track($0) } }
 
     private func reloadCheckup() {
         guard let f = files else { return }

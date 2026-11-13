@@ -38,6 +38,8 @@ MARK_REFUSE = 0.6      # per mark: under this the stem does not follow the song 
 MARK_WARN = 0.8        # per mark: under this the fix is made with a warning
 MIN_PIECE = 3.0        # seconds: shorter pieces are not believed
 SAME_LAG = 24          # samples (0.5 ms): delays closer than this are one piece
+MOVE_MARGIN = 0.15     # how much better a block must fit away from the stem's usual delay before it moves
+GAIN_LIMIT = 2.0       # a stem's level is matched within ±6 dB: Suno makes the parts at their level in the song
 MAX_CUT_DB = 12.0      # a stem card never turns a bin of the song down by more than this
 
 
@@ -106,8 +108,10 @@ def shift(stem: np.ndarray, lag: int, length: int) -> np.ndarray:
     return out
 
 
-def _block_lag(a: np.ndarray, b: np.ndarray, s0: int, n: int, k: int) -> tuple[int, float] | None:
-    """Delay (samples the stem runs late) and normalised peak of stem block b[s0:s0+n] against a, ±k."""
+def _block_lag(a: np.ndarray, b: np.ndarray, s0: int, n: int, k: int,
+               ref_lag: int | None = None) -> tuple[int, float] | tuple[int, float, float] | None:
+    """Delay (samples the stem runs late) and normalised peak of stem block b[s0:s0+n] against a, ±k.
+    With `ref_lag`, also the normalised correlation at that delay."""
     if s0 - k < 0 or s0 + n + k > len(a):
         return None
     seg = b[s0:s0 + n]
@@ -117,9 +121,14 @@ def _block_lag(a: np.ndarray, b: np.ndarray, s0: int, n: int, k: int) -> tuple[i
     ref = a[s0 - k:s0 + n + k]
     size = 1 << (len(ref) + n - 1).bit_length()
     c = np.fft.irfft(np.fft.rfft(ref, size) * np.conj(np.fft.rfft(seg, size)), size)[:2 * k + 1]
+    seg_ref = ref
     j = int(np.argmax(np.abs(c)))
-    norm = np.sqrt(es * float(np.dot(ref[j:j + n], ref[j:j + n]))) + 1e-12
-    return k - j, float(c[j] / norm)
+    norm = np.sqrt(es * float(np.dot(seg_ref[j:j + n], seg_ref[j:j + n]))) + 1e-12
+    if ref_lag is None:
+        return k - j, float(c[j] / norm)
+    j0 = k - ref_lag
+    norm0 = np.sqrt(es * float(np.dot(seg_ref[j0:j0 + n], seg_ref[j0:j0 + n]))) + 1e-12
+    return k - j, float(c[j] / norm), float(c[j0] / norm0)
 
 
 def time_map(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND, search: float = 0.1,
@@ -135,10 +144,24 @@ def time_map(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND, sear
     level = np.sqrt(np.mean(b ** 2)) + 1e-12
     starts = list(range(k, max(k + 1, len(b) - n - k), h))
     lags: list[int | None] = []
+    blocks = []
     for s0 in starts:
         seg = b[s0:s0 + n]
-        got = _block_lag(a, b, s0, n, k) if np.sqrt(np.mean(seg ** 2)) >= level * 0.2 else None
-        lags.append(got[0] if got and abs(got[1]) >= min_r else None)
+        blocks.append(_block_lag(a, b, s0, n, k, ref_lag=0) if np.sqrt(np.mean(seg ** 2)) >= level * 0.2 else None)
+    clear = [g[0] for g in blocks if g and abs(g[1]) >= min_r]
+    home = int(np.median(clear)) if clear else 0
+    for s0, got in zip(starts, blocks):
+        if not got or abs(got[1]) < min_r:
+            lags.append(None)
+            continue
+        lag, r = got[0], abs(got[1])
+        if abs(lag - home) > SAME_LAG:
+            # a block away from where most of the stem sits must fit clearly better there; a periodic part
+            # (the bass) otherwise locks onto a repeat ~0.1 s away
+            r_home = abs(_block_lag(a, b, s0, n, k, ref_lag=home)[2])
+            if r - r_home < MOVE_MARGIN:
+                lag = home
+        lags.append(lag)
     known = [i for i, v in enumerate(lags) if v is not None]
     if len(known) < max(3, len(lags) // 10):
         # too few clear blocks to say where the stem sits: leave it where it is; mag_r judges it
@@ -165,23 +188,25 @@ def time_map(mix: np.ndarray, stem: np.ndarray, sr: int, band=DEFAULT_BAND, sear
                 del pieces[p]                        # the neighbours now agree: one piece
         else:
             p += 1
-    # place each change: fine 0.25 s blocks across the overlap, first one that fits the new delay better
+    # place each change: over fine 0.25 s blocks across the overlap, where the blocks after it fit the new
+    # delay better than the old by the most (one quiet block cannot move it)
     fine = int(0.25 * sr)
     for p in range(1, len(pieces)):
         old, new = pieces[p - 1][1], pieces[p][1]
         # never before the previous change, never past the next piece's own start
         lo = max(pieces[p - 1][0] + fine, pieces[p][0] - n)
         hi = min(len(b) - fine, pieces[p][0] + n, pieces[p + 1][0] - fine if p + 1 < len(pieces) else len(b))
-        best = pieces[p][0]
-        for s0 in range(lo, hi, fine // 2):
+        spots, gain = [], []
+        for s0 in range(lo, hi, fine):
             seg, e = b[s0:s0 + fine], float(np.dot(b[s0:s0 + fine], b[s0:s0 + fine]))
             if e <= 0 or s0 - max(abs(old), abs(new)) < 0 or s0 + fine + max(abs(old), abs(new)) > len(a):
                 continue
             fit = lambda lag: abs(float(np.dot(a[s0 - lag:s0 - lag + fine], seg)))   # noqa: E731
-            if fit(new) > fit(old):
-                best = s0
-                break
-        pieces[p][0] = best
+            spots.append(s0)
+            gain.append(fit(new) - fit(old))
+        if spots:
+            after = np.cumsum(gain[::-1])[::-1]          # what switching at each spot gains from there on
+            pieces[p][0] = spots[int(np.argmax(after))]
     pieces = [q for i, q in enumerate(pieces) if i == 0 or q[0] > pieces[i - 1][0]]
     out = []
     for p, (s0, lag) in enumerate(pieces):
@@ -302,7 +327,8 @@ def measure(mix: np.ndarray, raw: np.ndarray, sr: int, part: str) -> dict:
     locked = lagged["locked"] or len(pieces) > 1
     if lagged["flip"]:
         s = -s
-    gain = level_gain(mix, s, sr, band, locked)
+    # an unlocked quiet part shares its band with louder ones: the energy ratio would lift it to their level
+    gain = float(np.clip(level_gain(mix, s, sr, band, locked), 1 / GAIN_LIMIT, GAIN_LIMIT))
     s = (s * gain).astype(np.float32)
     shape = mag_r(mix, s, sr, band)
     drift = block_drift_ms(mix, s, sr, band)
@@ -369,6 +395,11 @@ def import_stems(project: Project, folder: str | Path, source: dict | None = Non
             f.unlink()                                   # a part dropped since the last import
     write_json(project.root / "stems.json", data)
     log(f"스템 {sum(1 for p in parts if p.get('file'))}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
+    # MIDI transcriptions belong to the takes they were made from: new stems make them stale
+    for f in (project.root / "midi").glob("*.mid"):
+        f.unlink()
+    from . import melody
+    melody.build(project, log)
     return data
 
 

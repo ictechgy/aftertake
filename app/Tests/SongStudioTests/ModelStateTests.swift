@@ -142,6 +142,38 @@ final class ModelStateTests: XCTestCase {
         XCTAssertNil(try marks(d).first?.stem)
     }
 
+    func testNotesShowTheVocalFirstAndFollowTheFile() throws {
+        let d = try makeProject("notes")
+        let json = #"""
+        {"schema_version":1,"hop":0.01,"tracks":[
+          {"part":"bass","name":"베이스","source":"pitch","notes":[{"s":0.1,"e":0.4,"pitch":40,"cents":-3}]},
+          {"part":"vocals","name":"보컬","source":"suno","notes":[{"s":0.1,"e":0.3,"pitch":64,"vel":90},
+            {"s":0.3,"e":0.5,"pitch":67,"vel":80}],"contour":[null,64.1,64.0,null]}]}
+        """#
+        try json.write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.notePart, "vocals")                         // the sung line, even when not first
+        XCTAssertEqual(model.noteTrack?.contour?.count, 4)
+        XCTAssertEqual(model.noteTrack?.range, 63...76)                  // at least an octave, a row of room
+        XCTAssertEqual(MelodyTrack.name(60), "C4")
+        model.toggleNotes("bass")
+        XCTAssertEqual(model.noteTrack?.name, "베이스")
+        model.toggleNotes("bass")                                        // pressing it again hides the lane
+        XCTAssertNil(model.noteTrack)
+        model.toggleNotes("bass")
+        // the engine drops the bass: the lane goes with it
+        try #"{"schema_version":1,"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"pitch","notes":[]}]}"#
+            .write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertEqual(model.notePart, "vocals")                         // the shown part lost its notes
+        model.toggleNotes("vocals")                                      // hidden by the user: stays hidden
+        try #"{"schema_version":1,"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"suno","notes":[]}]}"#
+            .write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertNil(model.notePart)
+    }
+
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {
         let a = try makeProject("a"), b = try makeProject("b")
         let model = AppModel()

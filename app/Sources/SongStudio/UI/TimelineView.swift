@@ -8,6 +8,8 @@ struct TimelineLayout {
     let bounds: CGRect
     let showSpectrum: Bool
     var stemCount: Int = 0
+    /// 음표: semitone rows in the piano-roll lane (0: lane hidden).
+    var noteRows: Int = 0
     static let gutter: CGFloat = 48   // lane names live here; time starts to its right
     static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
     static let lyrics: CGFloat = 68   // section names, then lyrics, then the line being sung
@@ -22,20 +24,33 @@ struct TimelineLayout {
     /// 악기별 소리: one thin row per part under the sound lane (thinner when there are many).
     var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 22 }
     private var stemsHeight: CGFloat { stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.gap : 0 }
+    /// 음표: one part's notes as a piano roll, between the sound and the instruments, about 8 points a semitone.
+    var showNotes: Bool { noteRows > 0 }
+    /// It gives way when the window is short, so the sound lane keeps at least 60 points.
+    var notesHeight: CGFloat {
+        let want = min(240, max(96, CGFloat(noteRows) * 8 + 4))
+        return max(48, min(want, rest - stemsHeight - Self.gap - 60))
+    }
+    private var notesSpace: CGFloat { showNotes ? notesHeight + Self.gap : 0 }
     var wave: CGRect {
-        let h = min(rest - stemsHeight, showSpectrum ? Self.waveWithSpectrum : Self.waveMax)
+        let h = min(rest - stemsHeight - notesSpace, showSpectrum ? Self.waveWithSpectrum : Self.waveMax)
         return CGRect(x: 0, y: lyricsLane.maxY + Self.gap, width: bounds.width, height: max(30, h))
+    }
+    var notesLane: CGRect {
+        guard showNotes else { return .zero }
+        return CGRect(x: 0, y: wave.maxY + Self.gap, width: bounds.width, height: notesHeight)
     }
     var stemsLane: CGRect {
         guard stemCount > 0 else { return .zero }
-        return CGRect(x: 0, y: wave.maxY + Self.gap, width: bounds.width, height: CGFloat(stemCount) * stemRow)
+        let top = showNotes ? notesLane.maxY : wave.maxY
+        return CGRect(x: 0, y: top + Self.gap, width: bounds.width, height: CGFloat(stemCount) * stemRow)
     }
     func stemRect(_ i: Int) -> CGRect {
         CGRect(x: 0, y: stemsLane.minY + CGFloat(i) * stemRow, width: bounds.width, height: stemRow)
     }
     var spectro: CGRect {
         guard showSpectrum else { return .zero }
-        let y = (stemCount > 0 ? stemsLane.maxY : wave.maxY) + Self.gap * 2
+        let y = (stemCount > 0 ? stemsLane.maxY : showNotes ? notesLane.maxY : wave.maxY) + Self.gap * 2
         return CGRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - y))
     }
 }
@@ -75,6 +90,8 @@ final class TimelineContainer: NSView {
         model.$stems.sink(receiveValue: later).store(in: &bag)
         model.$soloStems.sink(receiveValue: later).store(in: &bag)
         model.$mutedStems.sink(receiveValue: later).store(in: &bag)
+        model.$melody.sink(receiveValue: later).store(in: &bag)
+        model.$notePart.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
             guard let v else { return }
@@ -194,7 +211,8 @@ final class TimelineContentView: NSView {
 
     var layout: TimelineLayout {
         TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false,
-                       stemCount: min(Player.stemCount, model?.stems?.present.count ?? 0))
+                       stemCount: min(Player.stemCount, model?.stems?.present.count ?? 0),
+                       noteRows: model?.noteTrack?.range.count ?? 0)
     }
 
     // MARK: coordinates
@@ -287,6 +305,7 @@ final class TimelineContentView: NSView {
         drawMarkBoxes(ctx, L, model)
         drawWave(ctx, L.wave, model: model, slot: slot)
         drawStems(ctx, L, model)
+        drawNotes(ctx, L.notesLane, model)
         drawLyrics(ctx, L.lyricsLane, model)
         drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
         drawRuler(ctx, L)
@@ -301,6 +320,7 @@ final class TimelineContentView: NSView {
 
     private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
         var names: [(String, CGRect)] = [("가사", L.lyricsLane), ("소리", L.wave)]
+        if let t = model?.noteTrack { names.append(("\(t.name)\n음표", L.notesLane)) }
         for (i, part) in (model?.stems?.present ?? []).prefix(L.stemCount).enumerated() { names.append((part.name, L.stemRect(i))) }
         if model?.showSpectrum ?? false { names.append(("주파수", L.spectro)) }
         ctx.setFillColor(Theme.line.cgColor)
@@ -475,6 +495,70 @@ final class TimelineContentView: NSView {
             guard let pk = model.stemPeaks[part.part] else { continue }
             drawPeaks(ctx, r, pk, sampleRate: model.player?.stem(model.stemIndex(part.part) ?? 0)?.sampleRate ?? 48000,
                       color: Theme.wave.withAlphaComponent(heard ? 0.85 : 0.25))
+        }
+    }
+
+    /// 음표: the shown part's notes as a piano roll (low at the bottom). Black-key rows are shaded, each C has a
+    /// line and its name, and a note wide enough carries its name. The vocal's measured pitch is a thin line,
+    /// so slides and vibrato show around the notes.
+    private func drawNotes(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
+        guard let track = model.noteTrack, r.height > 20 else { return }
+        let range = track.range
+        let rows = CGFloat(range.count)
+        let rowH = (r.height - 4) / rows
+        func y(_ pitch: Double) -> CGFloat { r.maxY - 2 - CGFloat(pitch - Double(range.lowerBound) + 0.5) * rowH }
+        let black: Set<Int> = [1, 3, 6, 8, 10]
+        let left = TimelineLayout.gutter
+        for p in range {
+            let row = CGRect(x: left, y: y(Double(p)) - rowH / 2, width: bounds.width - left, height: rowH)
+            if black.contains(((p % 12) + 12) % 12) {
+                ctx.setFillColor(Theme.line.withAlphaComponent(0.35).cgColor)
+                ctx.fill(row)
+            }
+            if p % 12 == 0 {
+                ctx.setFillColor(Theme.line.cgColor)
+                ctx.fill(CGRect(x: left, y: row.maxY - 0.5, width: row.width, height: 0.5))
+                drawText(MelodyTrack.name(p), at: CGPoint(x: left + 3, y: row.maxY - 12), color: Theme.sub, size: 9)
+            }
+        }
+        let t0 = t(left), t1 = t(bounds.width)
+        let heard = model.soloStems.isEmpty ? !model.mutedStems.contains(track.part) : model.soloStems.contains(track.part)
+        let fill = Theme.wave.withAlphaComponent(heard ? 0.8 : 0.35)
+        let attrs = textAttrs(color: Theme.bg, size: min(9, max(7, rowH)), weight: .semibold)
+        for n in track.notes where n.e >= t0 && n.s <= t1 {
+            // the rare note outside the shown range sits on the edge row, fainter
+            let inside = range.contains(n.pitch)
+            let p = Double(min(max(n.pitch, range.lowerBound), range.upperBound))
+            let a = x(n.s), b = max(a + 2, x(n.e) - 1)
+            let box = CGRect(x: a, y: y(p) - rowH / 2 + 0.5, width: b - a, height: max(2, rowH - 1))
+            ctx.setFillColor((inside ? fill : fill.withAlphaComponent(0.3)).cgColor)
+            ctx.addPath(CGPath(roundedRect: box, cornerWidth: min(2, box.height / 2), cornerHeight: min(2, box.height / 2), transform: nil))
+            ctx.fillPath()
+            let label = MelodyTrack.name(n.pitch) as NSString
+            let size = label.size(withAttributes: attrs)
+            if box.width > size.width + 6, rowH >= 7 {
+                label.draw(at: CGPoint(x: box.minX + 3, y: box.midY - size.height / 2), withAttributes: attrs)
+            }
+        }
+        if let c = track.contour, let hop = model.melody?.hop, hop > 0 {
+            ctx.saveGState()
+            ctx.clip(to: r)
+            ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.45).cgColor)
+            ctx.setLineWidth(1)
+            let i0 = max(0, Int(t0 / hop) - 1), i1 = min(c.count - 1, Int(t1 / hop) + 1)
+            if i1 > i0 {
+                let step = max(1, Int(Double(i1 - i0) / Double(bounds.width)))   // about one point per pixel
+                var last: Double?
+                for i in stride(from: i0, through: i1, by: step) {
+                    guard let m = c[i] else { last = nil; continue }
+                    let pt = CGPoint(x: x(Double(i) * hop), y: y(m))
+                    // a leap of more than half an octave between frames is a new phrase or an octave slip
+                    if let l = last, abs(m - l) < 6 { ctx.addLine(to: pt) } else { ctx.move(to: pt) }
+                    last = m
+                }
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
         }
     }
 

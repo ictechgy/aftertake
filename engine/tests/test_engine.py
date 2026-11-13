@@ -5,7 +5,7 @@ import pytest
 
 from songstudio_engine import candidates as C
 from songstudio_engine.importer import word_timings
-from songstudio_engine.project import Project, ProjectError, decode, encode, write_json
+from songstudio_engine.project import Project, ProjectError, decode, encode, read_json, write_json
 
 SR = 48000
 
@@ -848,3 +848,136 @@ def test_render_on_stem_refuses_a_sound_only_the_stem_has(tmp_path):
     with pytest.raises(ProjectError, match="빗나가요"):
         render(p, "m1")
     assert p.candidates == []
+
+
+# --- 음표 (melody.json) ---
+
+def _sung(seq, sec, vibrato=0.3):
+    """A sung line: harmonic tones at MIDI pitches [(start, end, pitch)], with vibrato (semitones)."""
+    x = np.zeros(int(sec * SR))
+    for s, e, p in seq:
+        t = np.arange(int((e - s) * SR)) / SR
+        f = 440 * 2 ** ((p - 69) / 12) * 2 ** (vibrato / 12 * np.sin(2 * np.pi * 5.5 * t))
+        ph = 2 * np.pi * np.cumsum(f) / SR
+        y = sum(np.sin(k * ph) / k for k in range(1, 8))
+        env = np.minimum(1, np.minimum(t / 0.03, (e - s - t) / 0.05))
+        x[int(s * SR):int(s * SR) + len(y)] += 0.3 * y * env
+    return x + 0.003 * np.random.default_rng(0).standard_normal(len(x))
+
+
+def test_melody_finds_sung_notes_and_repeated_ones():
+    from songstudio_engine.melody import track
+    # E4 twice with a short gap, then a held G4 and an octave-and-more leap down and up
+    seq = [(0.2, 0.6, 60), (0.6, 1.0, 62), (1.0, 1.5, 64), (1.6, 2.0, 64), (2.0, 2.8, 67), (3.0, 3.4, 55),
+           (3.4, 4.0, 79)]
+    got = track(_sung(seq, 4.5), SR, "vocals")["notes"]
+    assert [n["pitch"] for n in got] == [p for *_, p in seq]
+    for n, (s, e, _) in zip(got, seq):
+        assert abs(n["s"] - s) < 0.05 and abs(n["e"] - e) < 0.05
+        assert abs(n["cents"]) < 15
+
+
+def _smf(tracks, div=480, tempo=None):
+    """A format-1 MIDI file: tracks are lists of (tick, bytes) events; tempo [(tick, us per quarter)]."""
+    def vlq(v):
+        out = [v & 0x7F]
+        v >>= 7
+        while v:
+            out.insert(0, 0x80 | (v & 0x7F))
+            v >>= 7
+        return bytes(out)
+
+    def chunk(evs):
+        body, last = b"", 0
+        for t, ev in sorted(evs, key=lambda e: e[0]):
+            body += vlq(t - last) + ev
+            last = t
+        body += b"\x00\xff\x2f\x00"
+        return b"MTrk" + len(body).to_bytes(4, "big") + body
+
+    first = [(t, b"\xff\x51\x03" + us.to_bytes(3, "big")) for t, us in (tempo or [])]
+    data = b"MThd" + (6).to_bytes(4, "big") + (1).to_bytes(2, "big") + (len(tracks) + 1).to_bytes(2, "big") \
+        + div.to_bytes(2, "big") + chunk(first)
+    return data + b"".join(chunk(t) for t in tracks)
+
+
+def test_midi_reader_follows_tempo_changes_and_running_status(tmp_path):
+    from songstudio_engine import midi
+    # 120 bpm, then 60 bpm from beat 2: a quarter is 0.5 s, then 1 s
+    notes = [(0, b"\x90\x3c\x64"), (480, b"\x3c\x00"),            # running status: note on with vel 0 = off
+             (960, b"\x90\x40\x50"), (1440, b"\x80\x40\x00")]
+    drums = [(0, b"\x99\x24\x64"), (240, b"\x89\x24\x00")]
+    f = tmp_path / "a.mid"
+    f.write_bytes(_smf([notes, drums], tempo=[(0, 500000), (960, 1000000)]))
+    tr = midi.read(f)
+    assert len(tr) == 2 and tr[1]["is_drum"] and not tr[0]["is_drum"]
+    a, b = tr[0]["notes"]
+    assert (a["pitch"], a["s"], a["e"]) == (60, 0.0, 0.5)
+    assert (b["pitch"], b["s"], b["e"]) == (64, 1.0, 2.0) and b["vel"] == 0x50
+    # a note left sounding when the track ends lasts to the end
+    hang = tmp_path / "c.mid"
+    hang.write_bytes(_smf([[(0, b"\x90\x3c\x64"), (960, b"\x90\x3e\x64"), (960, b"\x80\x3e\x00")]]))
+    (n,) = [x for x in midi.read(hang)[0]["notes"] if x["pitch"] == 60]
+    assert (n["s"], n["e"]) == (0.0, 1.0)
+    bad = tmp_path / "b.mid"
+    bad.write_bytes(b"RIFF....")
+    with pytest.raises(midi.MidiError):
+        midi.read(bad)
+
+
+def test_midi_notes_move_with_the_stem_alignment():
+    from songstudio_engine.melody import to_song_time
+    pieces = [{"start": 0.0, "end": 10.0, "lag": 0}, {"start": 10.0, "end": 20.0, "lag": 2400}]
+    assert to_song_time(5.0, pieces, 48000) == 5.0
+    # the stem ran 50 ms late there: its 15.05 s is the song's 15.0 s
+    assert abs(to_song_time(15.05, pieces, 48000) - 15.0) < 1e-9
+
+
+def test_import_stems_writes_notes_and_import_midi_replaces_them(tmp_path):
+    from songstudio_engine.melody import import_midi
+    from songstudio_engine.stems import import_stems
+    seq = [(0.5 + 0.6 * k, 0.5 + 0.6 * k + 0.5, 57 + (k * 5) % 12) for k in range(15)]
+    v = _sung(seq, 10.0)
+    voc = np.stack([v, v], axis=1)
+    inst = _noise(10, seed=3) * 0.02
+    p, raw = _stem_project(tmp_path, voc + inst, {"vocals-1": voc, "drums-1": inst})
+    import_stems(p, raw, log=lambda *_: None)
+    mel = read_json(p.root / "melody.json")
+    assert [t["part"] for t in mel["tracks"]] == ["vocals"]            # drums have no notes to show
+    t = mel["tracks"][0]
+    assert t["source"] == "pitch" and [n["pitch"] for n in t["notes"]] == [q for *_, q in seq]
+    assert len(t["contour"]) >= int(10 / mel["hop"])
+
+    folder = tmp_path / "mid"
+    folder.mkdir()
+    (folder / "vocals.mid").write_bytes(_smf([[(0, b"\x90\x45\x64"), (480, b"\x80\x45\x00")]]))
+    mel = import_midi(p, folder, log=lambda *_: None)
+    t = mel["tracks"][0]
+    assert t["source"] == "suno" and [(n["pitch"], n["s"], n["e"]) for n in t["notes"]] == [(69, 0.0, 0.5)]
+    assert "contour" in t                                              # the sung line still shows
+
+    (folder / "piano.mid").write_bytes((folder / "vocals.mid").read_bytes())
+    with pytest.raises(ProjectError, match="악기"):
+        import_midi(p, folder, log=lambda *_: None)
+    (folder / "piano.mid").unlink()
+    (folder / "bass.mid").write_bytes((folder / "vocals.mid").read_bytes())
+    with pytest.raises(ProjectError, match="bass"):
+        import_midi(p, folder, log=lambda *_: None)
+
+    # new stems make the transcription stale: it is dropped and the notes are measured again
+    import_stems(p, raw, log=lambda *_: None)
+    assert not list((p.root / "midi").glob("*.mid"))
+    assert read_json(p.root / "melody.json")["tracks"][0]["source"] == "pitch"
+
+
+def test_a_quiet_part_is_not_lifted_to_the_loud_parts_level(tmp_path):
+    from songstudio_engine.stems import GAIN_LIMIT, import_stems
+    voc, inst = _song(20, seed=4)
+    loud = _bandnoise(len(voc), 300, 4000, 30) * 0.3              # a loud guitar that is always there
+    quiet = _bandnoise(len(voc), 300, 4000, 31) * 0.01            # a faint pad under it
+    other = _bandnoise(len(voc), 300, 4000, 32) * 0.01            # Suno's version of it: same level, not the same wave
+    p, raw = _stem_project(tmp_path, voc + inst + loud + quiet, {"vocals-1": voc, "synth-1": other})
+    data = import_stems(p, raw, log=lambda *_: None)
+    synth = next(q for q in data["parts"] if q["part"] == "synth")
+    assert synth["gain"] <= GAIN_LIMIT
+    assert data["leftover_db"] < 0                               # the parts together are not louder than the song

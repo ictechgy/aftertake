@@ -609,6 +609,13 @@ private struct StemsSection: View {
                     Text("Suno가 새로 만든 소리라 원곡과 똑같지 않아요. 만 듣기·빼기는 그 소리로 들려줘요. 한 악기에서 고쳐도 고친 소리는 늘 원곡 위에 만들어요.")
                         .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
+                    if let t = model.noteTrack {
+                        Text(t.source == "suno"
+                             ? "\(t.name) 음표는 Suno가 이 소리를 MIDI로 옮긴 거예요. 박자에 맞춰 정리돼서 실제 소리보다 조금 이르거나 늦을 수 있어요. 보기만 해요."
+                             : "\(t.name) 음표는 소리에서 음높이를 재서 만든 거예요. 가는 선이 실제로 부른 음높이예요. 보기만 해요.")
+                            .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -623,6 +630,11 @@ private struct StemsSection: View {
                     .help("이 악기 소리는 원곡과 크기 흐름이 잘 맞지 않아서 듣기에만 써요. 고치기는 곡 전체로 해요")
             }
             Spacer(minLength: 6)
+            if model.melody?.track(p.part) != nil {
+                Button("음표") { model.toggleNotes(p.part) }
+                    .buttonStyle(OutlineButtonStyle(on: model.notePart == p.part))
+                    .help("\(p.name)의 음을 타임라인에 피아노 롤로 보여줘요")
+            }
             Button("만 듣기") { model.toggleSolo(p.part) }
                 .buttonStyle(OutlineButtonStyle(on: solo))
                 .help("Suno가 나눈 \(p.name) 소리만 들어요. 곡 안에서보다 깨끗하거나 다르게 들릴 수 있어요")

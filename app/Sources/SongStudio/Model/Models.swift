@@ -271,6 +271,8 @@ enum ISO {
 
 /// stems.json (engine): per-instrument copies of the song, lined up and level-matched with the original.
 struct StemsFile: Codable, Equatable {
+    /// When the engine wrote it: a new import may reuse the same file names with new sound.
+    var at: String? = nil
     var parts: [StemPart]
     var leftover_db: Double? = nil
     /// The parts that have audio, in the engine's order.
@@ -288,6 +290,43 @@ struct StemPart: Codable, Equatable, Identifiable {
     var gain: Double? = nil
     var take: Int? = nil
     var id: String { part }
+}
+
+/// 음표 (melody.json, engine-owned): per stem part, its notes in song time, for the piano roll. View only.
+struct MelodyFile: Codable, Equatable {
+    var hop: Double = 0.01
+    var tracks: [MelodyTrack]
+    func track(_ part: String) -> MelodyTrack? { tracks.first { $0.part == part } }
+}
+
+struct MelodyTrack: Codable, Equatable, Identifiable {
+    var part: String
+    var name: String
+    /// "suno": Suno's MIDI transcription of the stem; "pitch": measured from the stem's sound
+    var source: String
+    var notes: [Note]
+    /// The sung pitch every `hop` seconds (MIDI, fractional), nil where there is no clear pitch. Vocals only.
+    var contour: [Double?]? = nil
+    var id: String { part }
+
+    struct Note: Codable, Equatable {
+        var s: Double
+        var e: Double
+        var pitch: Int
+        var vel: Int? = nil
+        var cents: Int? = nil
+    }
+
+    /// The pitch range worth showing: almost every note, plus a little room.
+    var range: ClosedRange<Int> {
+        let ps = notes.map(\.pitch).sorted()
+        guard !ps.isEmpty else { return 57...72 }
+        let lo = ps[Int(Double(ps.count - 1) * 0.02)], hi = ps[Int(Double(ps.count - 1) * 0.98)]
+        return (lo - 1)...max(lo + 12, hi + 1)
+    }
+
+    static let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    static func name(_ pitch: Int) -> String { "\(names[((pitch % 12) + 12) % 12])\(pitch / 12 - 1)" }
 }
 
 struct StemFit: Codable, Equatable {

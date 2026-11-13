@@ -50,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--clip-id")
     st.add_argument("--mode", choices=["two", "twelve"])
 
+    mi = sub.add_parser("midi", help="스템의 Suno MIDI(<악기>.mid)를 가져와 음표 만들기")
+    mi.add_argument("project")
+    mi.add_argument("folder")
+    me = sub.add_parser("melody", help="악기별 소리에서 음표 다시 만들기 (melody.json)")
+    me.add_argument("project")
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -91,6 +97,14 @@ def main(argv: list[str] | None = None) -> int:
             from .stems import import_stems
 
             import_stems(Project.open(args.project), args.folder, {"clip_id": args.clip_id, "mode": args.mode})
+        elif args.cmd == "midi":
+            from .melody import import_midi
+
+            import_midi(Project.open(args.project), args.folder)
+        elif args.cmd == "melody":
+            from .melody import build
+
+            build(Project.open(args.project))
         elif args.cmd == "mcp":
             from .mcp_server import run
 

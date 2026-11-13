@@ -78,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if env["SONGSTUDIO_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
                 if let part = env["SONGSTUDIO_SOLO"] { model.toggleSolo(part) }                          // 악기별 소리
                 if let part = env["SONGSTUDIO_MUTE"] { model.toggleMute(part) }
+                if let part = env["SONGSTUDIO_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
                 if let id = env["SONGSTUDIO_ACCEPT_FINDING"],
                    let f = model.checkup?.findings.first(where: { $0.id == id }) {
                     model.acceptFinding(f)                                                               // 곡 점검
