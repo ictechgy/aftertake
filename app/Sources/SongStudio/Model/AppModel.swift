@@ -153,7 +153,7 @@ final class AppModel: ObservableObject {
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
-        melody = nil; notePart = nil
+        melody = nil; notePart = nil; pickedNote = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
@@ -329,6 +329,37 @@ final class AppModel: ObservableObject {
         if notePart == nil, !had || lost, let first = melody?.track("vocals") ?? melody?.tracks.first {
             notePart = first.part
         }
+        // a picked note the new notes no longer have is let go
+        if let pk = pickedNote, !(melody?.track(pk.part)?.notes.contains { $0.pitch == pk.pitch && pk.span.contains($0.s + 0.01) } ?? false) {
+            pickedNote = nil
+        }
+    }
+
+    /// The note picked in the 음표 lane. It counts only while the selection is still its span.
+    @Published private(set) var pickedNote: PickedNote?
+    var activePickedNote: PickedNote? { pickedNote.flatMap { $0.span == selection ? $0 : nil } }
+
+    /// A note in the 음표 lane: select its time (Suno's MIDI starts a little before the sound, so a little after
+    /// the note is kept too) and move there. `mark`: make it a mark right away (a double click).
+    func pickNote(_ n: MelodyTrack.Note, part: String, mark: Bool = false) {
+        // within the song: a note Suno's MIDI runs past the end still gives a valid (maybe empty) span
+        let start = max(0, n.s - 0.01).rounded(toPlaces: 4)
+        var end = n.e + 0.04
+        if duration > 0 { end = min(end, duration) }
+        let span = start...max(start, end.rounded(toPlaces: 4))
+        selectedMarkID = nil
+        markFocused = false
+        selection = span
+        selectionBand = nil
+        pickedNote = PickedNote(part: part, pitch: n.pitch, span: span)
+        seek(span.lowerBound)
+        selectionChanged()
+        if mark { addMark() }
+    }
+
+    /// The mark made on this note, if any (its span covers the note, give or take a frame).
+    func mark(on n: MelodyTrack.Note, part: String, among list: [Mark]? = nil) -> Mark? {
+        (list ?? marks).first { $0.pitch_part == part && $0.pitch == n.pitch && $0.start <= n.s + 0.02 && n.e <= $0.end + 0.02 }
     }
 
     /// 음표: show this part's notes in the piano-roll lane, or hide the lane when it is already shown.
@@ -685,6 +716,13 @@ final class AppModel: ObservableObject {
         if let band = selectionBand, b > a {
             m.fmin = band.lowerBound.rounded(); m.fmax = band.upperBound.rounded()
         }
+        if let n = activePickedNote {
+            // one note of one instrument: fix it on that instrument when its sound lines up with the song
+            m.pitch = n.pitch
+            m.pitch_part = n.part
+            if fixableStems.contains(where: { $0.part == n.part }) { m.stem = n.part }
+        }
+        pickedNote = nil
         marks.append(m)
         marks.sort { $0.start < $1.start }
         selectedMarkID = m.id
@@ -785,6 +823,10 @@ final class AppModel: ObservableObject {
         s += "위치: \(describe(m)) (\(range))\n"
         s += "문제: \(m.kind.label), 고칠 세기: \(m.amount.label)\n"
         if !m.note.isEmpty { s += "메모: \(m.note)\n" }
+        if let p = m.pitch, let part = m.pitch_part {
+            let name = melody?.track(part)?.name ?? stems?.parts.first { $0.part == part }?.name ?? part
+            s += "음: \(name)의 \(MelodyTrack.name(p)) 한 음\n"
+        }
         if let b = m.band { s += "주파수: \(Fmt.band(b)) (이 대역만 고쳐 줘. extract_region의 band_path, add_candidate의 band_only)\n" }
         s += "songstudio MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 짚은 곳 \(m.id)를 읽고, 멜로디는 그대로 둔 채 "
         s += "고친 소리를 add_candidate로 넣어 줘."
@@ -815,6 +857,12 @@ final class AppModel: ObservableObject {
 
     /// Where a mark is, in words: "「어느새」 바로 앞", "「어느새」 0.4초 뒤", "「어느새」에서".
     func describe(_ m: Mark) -> String {
+        let place = describePlace(m)
+        guard let p = m.pitch else { return place }
+        return "\(place) · \(MelodyTrack.name(p))"
+    }
+
+    private func describePlace(_ m: Mark) -> String {
         guard let a = m.anchor else { return Fmt.clock(m.start) }
         let off = a.offset
         if !m.isPoint, m.end >= a.word_start, m.start <= a.word_start + 0.05 {

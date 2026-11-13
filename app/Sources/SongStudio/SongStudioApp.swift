@@ -73,12 +73,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let b = pair("SONGSTUDIO_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with SONGSTUDIO_SELECT
                 if env["SONGSTUDIO_SPECTRUM"] == "1" { model.showSpectrum = true }
                 if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
+                if let part = env["SONGSTUDIO_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
+                if let t = env["SONGSTUDIO_PICK"].flatMap(Double.init), let track = model.noteTrack,
+                   let n = track.notes.first(where: { $0.s <= t && t < $0.e }) {
+                    model.pickNote(n, part: track.part)                                                  // 음 고르기
+                }
                 if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
                 if let id = env["SONGSTUDIO_SELECT_MARK"] { model.selectMark(id, reveal: false) }
                 if env["SONGSTUDIO_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
                 if let part = env["SONGSTUDIO_SOLO"] { model.toggleSolo(part) }                          // 악기별 소리
                 if let part = env["SONGSTUDIO_MUTE"] { model.toggleMute(part) }
-                if let part = env["SONGSTUDIO_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
                 if let id = env["SONGSTUDIO_ACCEPT_FINDING"],
                    let f = model.checkup?.findings.first(where: { $0.id == id }) {
                     model.acceptFinding(f)                                                               // 곡 점검

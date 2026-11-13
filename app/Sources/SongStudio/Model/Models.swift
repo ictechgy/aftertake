@@ -89,12 +89,22 @@ struct Mark: Codable, Equatable, Identifiable {
     var chain: [ChainCard]? = nil
     /// Fix only this instrument (a part in stems.json, e.g. "vocals"); nil fixes the whole song.
     var stem: String? = nil
+    /// Made by picking a note in the 음표 lane: that note (MIDI number) of that part (melody.json).
+    var pitch: Int? = nil
+    var pitch_part: String? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
     var band: ClosedRange<Double>? {
         guard let a = fmin, let b = fmax, b > a else { return nil }
         return a...b
     }
+}
+
+/// A note picked in the 음표 lane: a click selects its time, and a mark made from it remembers the note.
+struct PickedNote: Equatable {
+    var part: String
+    var pitch: Int
+    var span: ClosedRange<Double>
 }
 
 struct MarksFile: Codable {

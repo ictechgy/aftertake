@@ -230,6 +230,19 @@ def test_requests_list_open_asked_marks_and_count_answers(project, tmp_path):
     assert r["id"] == "m1" and r["candidates"] == 2 and r["candidates_since_request"] == 1
 
 
+def test_a_mark_made_on_a_note_carries_its_name(project):
+    from songstudio_engine import mcp_server as M
+
+    write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.0, "end": 1.3, "kind": "noise", "note": "", "status": "open",
+         "pitch": 63, "pitch_part": "vocals", "stem": "vocals"},
+        {"id": "m2", "start": 2.0, "end": 2.2, "kind": "noise", "note": "", "status": "open"},
+    ]})
+    a, b = M.get_marks("p")
+    assert a["pitch_name"] == "D#4" and a["pitch_part"] == "vocals"
+    assert "pitch_name" not in b
+
+
 def test_now_iso_has_milliseconds_so_same_second_orders():
     from songstudio_engine import mcp_server as M
     from songstudio_engine.project import now_iso

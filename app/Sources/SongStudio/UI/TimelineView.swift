@@ -92,6 +92,7 @@ final class TimelineContainer: NSView {
         model.$mutedStems.sink(receiveValue: later).store(in: &bag)
         model.$melody.sink(receiveValue: later).store(in: &bag)
         model.$notePart.sink(receiveValue: later).store(in: &bag)
+        model.$pickedNote.sink(receiveValue: later).store(in: &bag)
         model.$root.sink { [weak self] _ in DispatchQueue.main.async { self?.content.fitAll() } }.store(in: &bag)
         model.$debugView.sink { [weak self] v in
             guard let v else { return }
@@ -501,12 +502,37 @@ final class TimelineContentView: NSView {
     /// 음표: the shown part's notes as a piano roll (low at the bottom). Black-key rows are shaded, each C has a
     /// line and its name, and a note wide enough carries its name. The vocal's measured pitch is a thin line,
     /// so slides and vibrato show around the notes.
+    /// The piano roll's rows: their height and the middle of a pitch's row (a fractional pitch for the sung line).
+    private struct NoteRows {
+        let r: CGRect, range: ClosedRange<Int>, rowH: CGFloat
+        init(_ r: CGRect, _ range: ClosedRange<Int>) {
+            self.r = r; self.range = range; rowH = (r.height - 4) / CGFloat(range.count)
+        }
+        func y(_ pitch: Double) -> CGFloat { r.maxY - 2 - CGFloat(pitch - Double(range.lowerBound) + 0.5) * rowH }
+        /// A note outside the shown range sits on the edge row.
+        func row(_ pitch: Int) -> Int { min(max(pitch, range.lowerBound), range.upperBound) }
+    }
+
+    private func noteBox(_ n: MelodyTrack.Note, _ g: NoteRows) -> CGRect {
+        let a = x(n.s), b = max(a + 2, x(n.e) - 1)
+        return CGRect(x: a, y: g.y(Double(g.row(n.pitch))) - g.rowH / 2 + 0.5, width: b - a, height: max(2, g.rowH - 1))
+    }
+
+    /// The note under a point in the 음표 lane (a little slack around short or thin boxes).
+    func noteHit(_ p: CGPoint) -> MelodyTrack.Note? {
+        guard let model, let track = model.noteTrack, layout.notesLane.contains(p), p.x > TimelineLayout.gutter else { return nil }
+        let g = NoteRows(layout.notesLane, track.range)
+        return track.notes
+            .filter { noteBox($0, g).insetBy(dx: -2, dy: -max(0, (6 - g.rowH) / 2)).contains(p) }
+            .min { abs(noteBox($0, g).midY - p.y) < abs(noteBox($1, g).midY - p.y) }
+    }
+
     private func drawNotes(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
         guard let track = model.noteTrack, r.height > 20 else { return }
         let range = track.range
-        let rows = CGFloat(range.count)
-        let rowH = (r.height - 4) / rows
-        func y(_ pitch: Double) -> CGFloat { r.maxY - 2 - CGFloat(pitch - Double(range.lowerBound) + 0.5) * rowH }
+        let g = NoteRows(r, range)
+        let rowH = g.rowH
+        func y(_ pitch: Double) -> CGFloat { g.y(pitch) }
         let black: Set<Int> = [1, 3, 6, 8, 10]
         let left = TimelineLayout.gutter
         for p in range {
@@ -525,15 +551,29 @@ final class TimelineContentView: NSView {
         let heard = model.soloStems.isEmpty ? !model.mutedStems.contains(track.part) : model.soloStems.contains(track.part)
         let fill = Theme.wave.withAlphaComponent(heard ? 0.8 : 0.35)
         let attrs = textAttrs(color: Theme.bg, size: min(9, max(7, rowH)), weight: .semibold)
+        let picked = model.activePickedNote.flatMap { $0.part == track.part ? $0 : nil }
+        let noteMarks = model.marks.filter { $0.pitch_part == track.part && $0.pitch != nil }
         for n in track.notes where n.e >= t0 && n.s <= t1 {
             // the rare note outside the shown range sits on the edge row, fainter
             let inside = range.contains(n.pitch)
-            let p = Double(min(max(n.pitch, range.lowerBound), range.upperBound))
-            let a = x(n.s), b = max(a + 2, x(n.e) - 1)
-            let box = CGRect(x: a, y: y(p) - rowH / 2 + 0.5, width: b - a, height: max(2, rowH - 1))
+            let box = noteBox(n, g)
+            let path = CGPath(roundedRect: box, cornerWidth: min(2, box.height / 2), cornerHeight: min(2, box.height / 2), transform: nil)
             ctx.setFillColor((inside ? fill : fill.withAlphaComponent(0.3)).cgColor)
-            ctx.addPath(CGPath(roundedRect: box, cornerWidth: min(2, box.height / 2), cornerHeight: min(2, box.height / 2), transform: nil))
+            ctx.addPath(path)
             ctx.fillPath()
+            // the picked note, and notes the user marked: an outline in the mark's colour
+            let isPicked = picked.map { $0.pitch == n.pitch && $0.span.lowerBound <= n.s + 0.02 && n.e <= $0.span.upperBound + 0.02 } ?? false
+            if let m = model.mark(on: n, part: track.part, among: noteMarks) {
+                ctx.setStrokeColor(Theme.mark(m).withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.75).cgColor)
+                ctx.setLineWidth(m.id == model.selectedMarkID ? 2 : 1.25)
+                ctx.addPath(CGPath(roundedRect: box.insetBy(dx: -1, dy: -1), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+                ctx.strokePath()
+            } else if isPicked {
+                ctx.setStrokeColor(Theme.ink.cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(CGPath(roundedRect: box.insetBy(dx: -1, dy: -1), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
+                ctx.strokePath()
+            }
             let label = MelodyTrack.name(n.pitch) as NSString
             let size = label.size(withAttributes: attrs)
             if box.width > size.width + 6, rowH >= 7 {
@@ -780,6 +820,8 @@ final class TimelineContentView: NSView {
         if !showsWords, layout.lyricsLane.contains(p),
            let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
             tip = line.text
+        } else if let n = noteHit(p) {
+            tip = "\(MelodyTrack.name(n.pitch)) · 누르면 이 음을 골라요, 두 번 누르면 짚어요"
         }
         if toolTip != tip { toolTip = tip }
     }
@@ -818,6 +860,15 @@ final class TimelineContentView: NSView {
             // a suggestion: open the mark it came from and hear the place
             if model.selectedMarkID != hit.markID { model.selectMark(hit.markID, reveal: false) }
             model.listenAt(hit.suggestion.start, hit.suggestion.end)
+            return
+        }
+        if let n = noteHit(p), let part = model.notePart {
+            if let m = model.mark(on: n, part: part) {
+                model.selectMark(m.id, reveal: false)            // a note already marked opens its mark
+            } else {
+                // one click selects the note (M makes it a mark), a double click marks it right away
+                model.pickNote(n, part: part, mark: e.clickCount == 2)
+            }
             return
         }
         if L.lyricsLane.contains(p) {

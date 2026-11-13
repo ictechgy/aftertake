@@ -174,6 +174,64 @@ final class ModelStateTests: XCTestCase {
         XCTAssertNil(model.notePart)
     }
 
+    func testPickingANoteMarksThatNoteOnItsInstrument() throws {
+        let d = try makeProject("picknote")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        for part in ["vocals", "keyboard"] {
+            try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/\(part).wav"))
+        }
+        try #"""
+        {"schema_version":1,"parts":[
+          {"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"gain":1.0,"take":1},
+          {"part":"keyboard","name":"건반","file":"stems/keyboard.wav","fix":false,"gain":1.0,"take":1}]}
+        """#.write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        try #"""
+        {"schema_version":1,"hop":0.01,"tracks":[
+          {"part":"vocals","name":"보컬","source":"suno","notes":[{"s":0.2,"e":0.4,"pitch":63}]},
+          {"part":"keyboard","name":"건반","source":"suno","notes":[{"s":0.1,"e":0.6,"pitch":51}]}]}
+        """#.write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        let sung = try XCTUnwrap(model.noteTrack?.notes.first)
+        model.pickNote(sung, part: "vocals")
+        XCTAssertEqual(model.selection, 0.19...0.44)            // a little after: Suno's notes start early
+        XCTAssertEqual(model.cursor, 0.19, accuracy: 1e-9)
+        XCTAssertNil(model.selectedMarkID)                        // picking only selects
+        model.addMark()                                           // M
+        var m = try XCTUnwrap(model.marks.first)
+        XCTAssertEqual(m.pitch, 63)
+        XCTAssertEqual(m.pitch_part, "vocals")
+        XCTAssertEqual(m.stem, "vocals")                          // fixed on the voice alone
+        XCTAssertTrue(model.describe(m).hasSuffix("D#4"))
+        XCTAssertTrue(model.requestText(for: m).contains("음: 보컬의 D#4 한 음"))
+        XCTAssertEqual(model.mark(on: sung, part: "vocals")?.id, m.id)         // clicking it again opens this mark
+        XCTAssertNil(model.mark(on: sung, part: "keyboard"))
+        // a part that does not line up with the song: the note is kept, the fix is on the whole song
+        let chord = try XCTUnwrap(model.melody?.track("keyboard")?.notes.first)
+        model.pickNote(chord, part: "keyboard", mark: true)       // a double click
+        m = try XCTUnwrap(model.marks.first { $0.pitch_part == "keyboard" })
+        XCTAssertEqual(m.pitch, 51)
+        XCTAssertNil(m.stem)
+        XCTAssertNil(model.activePickedNote)
+        // a pick no longer counts once the selection moved on
+        model.pickNote(sung, part: "vocals")
+        model.selection = 1.0...1.5
+        model.addMark()
+        XCTAssertNil(model.marks.first { $0.start == 1.0 }?.pitch)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(try marks(d).compactMap(\.pitch).sorted(), [51, 63])
+        // a note Suno's MIDI runs past the end of the song: a valid span, not a crash
+        let past = MelodyTrack.Note(s: model.duration + 0.5, e: model.duration + 0.8, pitch: 60)
+        model.pickNote(past, part: "vocals")
+        XCTAssertEqual(model.selection?.lowerBound, model.selection?.upperBound)
+        // a picked note the new notes no longer have is let go
+        model.pickNote(sung, part: "vocals")
+        try #"{"schema_version":1,"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"suno","notes":[{"s":0.2,"e":0.4,"pitch":65}]}]}"#
+            .write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        XCTAssertNil(model.activePickedNote)
+    }
+
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {
         let a = try makeProject("a"), b = try makeProject("b")
         let model = AppModel()

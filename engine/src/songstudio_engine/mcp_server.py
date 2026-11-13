@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from . import candidates as C
+from .melody import name as name_of_pitch
 from .importer import import_song as _import_song
 from .importer import retime_lyrics as _retime_lyrics
 from .project import Project, ProjectError, list_projects as _list, read_json
@@ -40,6 +41,11 @@ mcp = MCPServer(
         "of an earlier two split as another take (vocals-3.wav ...) lets the take picker keep the one that follows "
         "the song best. A mark with `stem` (e.g. \"vocals\") is fixed on that instrument only: "
         "render_chain does it through the stem's gains, so the rest of the song stays. "
+        "A mark with `pitch` (MIDI number, `pitch_name` e.g. D#4) and `pitch_part` was made by picking one note "
+        "of that part in the notes view: the problem is on that note, and its start/end are the note's span "
+        "(10 ms before it starts to 40 ms after it ends, as Suno's MIDI runs a little early). As with any mark, "
+        "keep what `keep` lists (melody and timing by default). `stem` is set too only when that part lines up "
+        "with the song well enough to fix on it; without it, fix the whole song there. "
         "Notes (음표): import_stems also writes melody.json, the vocal and bass notes measured from the stems. "
         "For notes of every pitched part (piano, guitar chords too), transcribe each kept stem with the Suno MCP "
         "`audio-midi` on that stem's own clip (get_project stems[].clip_id; free for a stem from Get Stems, needs "
@@ -82,6 +88,14 @@ def _ctx(p: Project, start: float, end: float, pad: float = 1.5) -> dict:
     }
 
 
+def _mark(p: Project, mk: dict) -> dict:
+    """A mark as the tools give it: the words around it, and the note's name when it was made on one note."""
+    out = {**mk, **_ctx(p, mk["start"], mk["end"])}
+    if isinstance(mk.get("pitch"), int):
+        out["pitch_name"] = name_of_pitch(mk["pitch"])
+    return out
+
+
 @mcp.tool()
 def list_projects() -> list[dict]:
     """SongStudio projects: slug, title, duration, number of marks and candidates."""
@@ -109,7 +123,7 @@ def get_project(project: str) -> dict:
         "lines": [{"n": i, "text": ln["text"], "start": round(ln["start"] + p.lyrics_offset, 3),
                    "end": round(ln["end"] + p.lyrics_offset, 3)}
                   for i, ln in enumerate(p.lyrics.get("lines", []), 1)],
-        "marks": [{**mk, **_ctx(p, mk["start"], mk["end"])} for mk in p.marks],
+        "marks": [_mark(p, mk) for mk in p.marks],
         "candidates": p.candidates,
         "stems": _stems_summary(p),
         "app_session": p.session,
@@ -138,10 +152,11 @@ def get_marks(project: str, status: str | None = None) -> list[dict]:
     it fixed), keep (what must not change, e.g. ["melody", "timing"]), anchor (the nearest word: line, word
     index, text, word_start, offset from it), status (open/resolved), chosen_candidate_id (a candidate id, or
     "original" when the user chose to keep the original), requested (time the user asked for a fix in the app,
-    or null). A mark with start == end is a point.
+    or null). A mark with start == end is a point. Optional: fmin/fmax (a frequency band), stem (fix on that
+    instrument only), pitch/pitch_part/pitch_name (made on one note of that part in the notes view, e.g. D#4).
     status: filter, "open", "resolved", or "requested" (asked for and still open)."""
     p = Project.open(project)
-    return [{**mk, **_ctx(p, mk["start"], mk["end"])} for mk in _filter_marks(p.marks, status)]
+    return [_mark(p, mk) for mk in _filter_marks(p.marks, status)]
 
 
 def _filter_marks(marks: list[dict], status: str | None) -> list[dict]:
@@ -168,7 +183,7 @@ def _requests(p: Project) -> list[dict]:
         mine = [c for c in cands if c.get("mark_id") == mk["id"]]
         asked = _when(mk["requested"])
         since = [c for c in mine if asked is None or ((t := _when(c.get("created"))) is not None and t >= asked)]
-        out.append({**mk, **_ctx(p, mk["start"], mk["end"]),
+        out.append({**_mark(p, mk),
                     "candidates": len(mine), "candidates_since_request": len(since)})
     return out
 

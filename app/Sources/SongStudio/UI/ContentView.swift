@@ -337,6 +337,18 @@ private struct MarkDetail: View {
                 Segmented(items: MarkKind.allCases.map { ($0, $0.label) },
                           selection: Binding(get: { mark.kind }, set: { model.setKind(mark.id, $0) }), compact: true)
             }
+            if let p = mark.pitch, let part = mark.pitch_part {
+                LabeledRow("음") {
+                    HStack(spacing: 10) {
+                        Text("\(model.melody?.track(part)?.name ?? part) \(MelodyTrack.name(p))")
+                            .font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink))
+                        if model.notePart != part, model.melody?.track(part) != nil {
+                            Button("음표 보기") { model.toggleNotes(part) }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                        }
+                    }
+                }
+            }
             if let band = mark.band {
                 LabeledRow("주파수") {
                     HStack(spacing: 10) {
@@ -611,8 +623,8 @@ private struct StemsSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let t = model.noteTrack {
                         Text(t.source == "suno"
-                             ? "\(t.name) 음표는 Suno가 이 소리를 MIDI로 옮긴 거예요. 박자에 맞춰 정리돼서 실제 소리보다 조금 이르거나 늦을 수 있어요. 보기만 해요."
-                             : "\(t.name) 음표는 소리에서 음높이를 재서 만든 거예요. 가는 선이 실제로 부른 음높이예요. 보기만 해요.")
+                             ? "\(t.name) 음표는 Suno가 이 소리를 MIDI로 옮긴 거예요. 박자에 맞춰 정리돼서 실제 소리보다 조금 이르거나 늦을 수 있어요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요."
+                             : "\(t.name) 음표는 소리에서 음높이를 재서 만든 거예요. 가는 선이 실제로 부른 음높이예요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요.")
                             .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
                     }
