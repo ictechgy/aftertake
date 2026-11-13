@@ -4,6 +4,7 @@ Order (each card sees what the cards before it left):
     declick  클릭       what jumps above the sound on both sides, pulled down bin by bin, at the marked spot
     tonal    고정음     narrow notches at steady tones that stand above their neighbours (hum, whine)
     denoise  광대역 잡음 ffmpeg afftdn
+    deess    치찰음     5-10 kHz turned down where it jumps above the voice's own 1-3 kHz body (ㅅ·ㅈ·ㅊ)
     deshimmer 쉬머/공진  per-frame cut of narrow peaks above ~1.5 kHz that stick out of the smoothed spectrum
     eq       EQ         the mark's band turned down, or a gentle high shelf when it has none
 
@@ -22,13 +23,14 @@ from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
 from .project import Project, ProjectError, decode, encode, ffmpeg
 
-CARDS = ("declick", "tonal", "denoise", "deshimmer", "eq")
-NAMES = {"declick": "클릭", "tonal": "고정음", "denoise": "광대역 잡음", "deshimmer": "쉬머/공진", "eq": "EQ"}
+CARDS = ("declick", "tonal", "denoise", "deess", "deshimmer", "eq")
+NAMES = {"declick": "클릭", "tonal": "고정음", "denoise": "광대역 잡음", "deess": "치찰음", "deshimmer": "쉬머/공진",
+         "eq": "EQ"}
 PAD = 0.75        # seconds of the result on each side of the mark
 CONTEXT = 2.0     # seconds processed on each side, then trimmed to PAD (afftdn and others settle in)
 AMOUNT = {"soft": 0.3, "normal": 0.5, "hard": 0.8}
 # Where each card starts relative to the mark's 고칠 세기: the broad ones start gentler (they touch more).
-START = {"declick": 1.0, "tonal": 0.5, "denoise": 0.6, "deshimmer": 0.6, "eq": 0.6}
+START = {"declick": 1.0, "tonal": 0.5, "denoise": 0.6, "deess": 1.0, "deshimmer": 0.6, "eq": 0.6}
 EDGE_FADE = 0.05  # seconds over which the change fades in and out at the ends of the rendered stretch
 
 
@@ -126,6 +128,33 @@ def declick(x, sr, a, focus=None):
     k = np.array([0.25, 0.5, 0.25])                                   # soften edges in time
     cut = np.apply_along_axis(lambda c: np.convolve(c, k, "same"), 0, cut)
     gain = 10 ** (-cut / 20)
+    return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
+
+
+def deess(x, sr, a, focus=None):
+    """치찰음: where 5-10 kHz jumps above the voice's own 1-3 kHz body more than it usually does around there
+    (the ±0.4 s median of that ratio), turn 5-10 kHz down by the jump, at most 10 dB * a. Only inside `focus`
+    (the marked syllable ± 30 ms) when given; cymbals that keep ringing don't jump, so they are left alone."""
+    from .similar import _running_median
+
+    n, hop = 1024, 256
+    spec, win, n_out, n_pad = _stft(x, n, hop)
+    p = (np.abs(spec) ** 2).sum(axis=2)
+    f = np.fft.rfftfreq(n, 1 / sr)
+    fps = sr / hop
+    hi = 10 * np.log10(p[:, (f >= 5000) & (f < 10000)].sum(axis=1) + 1e-12)
+    body = 10 * np.log10(p[:, (f >= 1000) & (f < 3000)].sum(axis=1) + 1e-12)
+    ratio = (hi - body)[:, None]
+    excess = (ratio - _running_median(ratio, fps, half=0.4, step=4))[:, 0]
+    thr = 6.0 - 3.0 * a                                               # dB above the usual: 6 .. 3
+    cut = np.clip(excess - thr, 0, None) * (0.5 + 0.5 * a)
+    cut = np.minimum(cut, 10.0 * a)
+    centre = (np.arange(len(cut)) * hop - n + n / 2) / sr
+    if focus is not None:
+        cut[(centre < focus[0] - 0.03) | (centre > focus[1] + 0.03)] = 0
+    cut = np.convolve(cut, np.ones(5) / 5, "same")                     # no lisp: ease in and out
+    shape = np.clip((f - 4000) / 1000, 0, 1) * np.clip((11000 - f) / 1000, 0, 1)   # 5-10 kHz, soft edges
+    gain = 10 ** (-(cut[:, None] * shape[None, :]) / 20)
     return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
 
 
@@ -234,6 +263,8 @@ def process(x: np.ndarray, sr: int, chain: list[dict], band: tuple[float, float]
             y = eq(y, sr, a, band)
         elif k == "declick":
             y = declick(y, sr, a, focus)
+        elif k == "deess":
+            y = deess(y, sr, a, focus)
         elif k == "deshimmer" and band:
             y = deshimmer(y, sr, a, lo=max(150.0, band[0] / 2))
         elif k == "tonal":

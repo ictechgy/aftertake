@@ -586,3 +586,105 @@ def test_denoise_card_stays_aligned_on_opposite_phase_stereo():
     y = process(x, SR, [{"kind": "denoise", "on": True, "amount": 0.3}])
     lag = int(np.argmax(np.correlate(y[SR:SR + 4800, 0], x[SR - 2400:SR + 7200, 0], "valid")))
     assert abs(lag - 2400) <= 2                                     # no leftover delay
+
+
+# --- 곡 전체 점검 -----------------------------------------------------------------------------------------
+
+def _song_project(tmp_path, audio, lines=None, name="c"):
+    root = tmp_path / name
+    encode(audio.astype(np.float32), root / "audio.wav", SR)
+    write_json(root / "project.json", {"schema_version": 1, "title": "t", "slug": name, "audio": "audio.wav",
+                                       "sample_rate": SR, "channels": 2, "duration": len(audio) / SR,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "marks.json", {"schema_version": 1, "marks": []})
+    write_json(root / "lyrics.json", {"lines": lines or []})
+    return Project(root)
+
+
+def _fade_out(a, sec=1.0):
+    a = a.copy()
+    n = int(sec * SR)
+    a[-n:] *= np.linspace(1, 0, n)[:, None]
+    return a
+
+
+def test_checkup_clean_noise_finds_nothing(tmp_path):
+    from songstudio_engine.checkup import checkup
+    p = _song_project(tmp_path, _fade_out(_noise(40.0, seed=4)))
+    r = checkup(p)
+    assert r["findings"] == []
+    assert {c["check"] for c in r["checks"]} >= {"clipping", "stereo", "resonance", "ending"}
+    assert (p.root / "checkup.json").exists()
+
+
+def test_checkup_finds_planted_problems(tmp_path):
+    from songstudio_engine.checkup import checkup
+    t = np.arange(int(60 * SR)) / SR
+    a = _noise(60.0, seed=5) * 0.5
+    a += (0.02 * np.sin(2 * np.pi * 3100 * t))[:, None]                     # a ring through the whole song
+    lo = 0.3 * np.sin(2 * np.pi * 60 * t[: 2 * SR])                         # 2 s of bass, left and right opposite
+    a[20 * SR:22 * SR, 0] += lo
+    a[20 * SR:22 * SR, 1] -= lo
+    a[40 * SR:40 * SR + 10] = 1.0                                           # a flat top at full scale
+    r = checkup(_song_project(tmp_path, a))                                 # ends while still sounding
+    found = {d["check"]: d for d in r["findings"]}
+    assert abs((found["resonance"]["fmin"] + found["resonance"]["fmax"]) / 2 - 3100) < 20
+    assert found["resonance"]["chain"][0]["kind"] == "tonal"
+    assert 19.5 < found["stereo"]["start"] < 20.5 and found["stereo"]["fmax"] == 120
+    assert 39.9 < found["clipping"]["start"] < 40.1
+    assert found["ending"]["kind"] == "ending"
+
+
+def test_checkup_level_compares_sections_of_the_same_kind(tmp_path):
+    from songstudio_engine.checkup import checkup
+    a = _fade_out(_noise(40.0, seed=6))
+    a[25 * SR:35 * SR] *= 2.5                                               # 2절 ~8 dB louder than 1절
+    a[12 * SR:20 * SR] *= 2.5                                               # a louder 후렴 is style: alone, no peer
+    def line(text, s, e, sec):
+        return {"text": text, "start": s, "end": e, "section": sec, "words": [{"w": text, "s": s, "e": e, "est": False}]}
+    lines = [line("가", 2, 9, "1절"), line("나", 12, 19, "후렴"), line("다", 26, 34, "2절")]
+    r = checkup(_song_project(tmp_path, a, lines))
+    levels = [d for d in r["findings"] if d["check"] == "level"]
+    assert levels and all("절" in d["title"] for d in levels)
+    assert any(25 < d["start"] < 27 and "큰" in d["title"] for d in levels)
+
+
+def test_checkup_sibilance_only_on_sibilant_syllables(tmp_path):
+    from songstudio_engine.checkup import checkup
+    rng = np.random.default_rng(7)
+    a = np.zeros((int(30 * SR), 2))
+    lines, words = [], []
+    for k in range(12):
+        s = 1.0 + 2.2 * k
+        n = int(0.5 * SR)
+        t = np.arange(n) / SR
+        a[int(s * SR):int(s * SR) + n] += (0.2 * np.sin(2 * np.pi * 1500 * t))[:, None]      # the vowel body
+        hiss = rng.standard_normal(int(0.08 * SR))
+        hiss = np.diff(np.diff(hiss, prepend=0), prepend=0)                                 # tilted up: mostly highs
+        level = 0.4 if k == 5 else 0.04                                                     # one harsh 'ㅅ'
+        a[int(s * SR):int(s * SR) + len(hiss)] += (level * hiss)[:, None]
+        w = "사" if k % 2 == 0 or k == 5 else "가"
+        words.append({"w": w, "s": s, "e": s + 0.5, "est": False})
+    a[int((1 + 2.2 * 6) * SR):int((1 + 2.2 * 6) * SR) + int(0.08 * SR)] *= 10              # loud, but 'ㄱ': not sibilant
+    lines = [{"text": " ".join(w["w"] for w in words), "start": 1, "end": 28, "words": words}]
+    r = checkup(_song_project(tmp_path, a, lines))
+    sib = [d for d in r["findings"] if d["check"] == "sibilance"]
+    assert len(sib) == 1 and abs(sib[0]["start"] - (1 + 2.2 * 5 - 0.03)) < 0.01
+    assert sib[0]["chain"] == [{"kind": "deess", "on": True, "amount": 0.4}]
+
+
+def test_deess_card_cuts_only_the_jump_at_the_mark():
+    from songstudio_engine.bands import split_band
+    from songstudio_engine.chain import deess
+    rng = np.random.default_rng(8)
+    t = np.arange(4 * SR) / SR
+    x = np.stack([0.2 * np.sin(2 * np.pi * 1500 * t)] * 2, axis=1)
+    burst = np.diff(rng.standard_normal(int(0.08 * SR)), prepend=0) * 0.3
+    x[2 * SR:2 * SR + len(burst)] += burst[:, None]
+    x[3 * SR:3 * SR + len(burst)] += burst[:, None]                         # same burst outside the focus
+    y = deess(x.astype(np.float32), SR, 0.5, focus=(2.0, 2.1))
+    hb, _ = split_band(x, SR, 5000, 10000)
+    hy, _ = split_band(y, SR, 5000, 10000)
+    def lv(z, a, b): return 10 * np.log10((z[int(a * SR):int(b * SR)] ** 2).mean() + 1e-15)
+    assert lv(hy, 2.0, 2.08) - lv(hb, 2.0, 2.08) < -2                         # the marked burst came down
+    assert abs(lv(hy, 3.0, 3.08) - lv(hb, 3.0, 3.08)) < 0.1                   # the other one did not

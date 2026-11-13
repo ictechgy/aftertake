@@ -66,6 +66,44 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(try marks(a).first?.anchor?.text, "x")
     }
 
+    func testCheckupFindingsAreSuggestionsUntilAccepted() throws {
+        let d = try makeProject("checkup")
+        let json = #"""
+        {"schema_version":1,"algorithm":"checkup-v1","at":"","checks":[{"check":"sibilance","name":"ㅅ·ㅈ·ㅊ 소리","found":2,"ran":true}],
+         "findings":[
+          {"id":"sibilance-0.2","check":"sibilance","scope":"place","start":0.2,"end":0.38,"fmin":5000,"fmax":10000,"score":12,"kind":"noise",
+           "title":"'스' 소리가 날카로운 것 같아요","detail":"12dB","chain":[{"kind":"deess","on":true,"amount":0.5}]},
+          {"id":"sibilance-0.7","check":"sibilance","scope":"place","start":0.7,"end":0.88,"fmin":5000,"fmax":10000,"score":11,"kind":"noise",
+           "title":"'진' 소리","detail":"11dB","chain":[{"kind":"deess","on":true,"amount":0.5}]},
+          {"id":"top","check":"top","scope":"song","score":2,"kind":"other","title":"고음이 없어요","detail":"보고만"},
+          {"id":"stereo-0.5","check":"stereo","scope":"place","start":0.5,"end":0.6,"fmin":20,"fmax":120,"score":1,"kind":"other",
+           "title":"낮은 소리","detail":""}]}
+        """#
+        try json.write(to: d.appendingPathComponent("checkup.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.shownFindings.map(\.id), ["sibilance-0.2", "sibilance-0.7", "top", "stereo-0.5"])
+        XCTAssertTrue(model.marks.isEmpty)                                 // nothing becomes a mark by itself
+        let f = try XCTUnwrap(model.shownFindings.first)
+        let id = try XCTUnwrap(model.acceptFinding(f))
+        let m = try XCTUnwrap(model.marks.first { $0.id == id })
+        XCTAssertEqual(m.band, 5000...10000)
+        XCTAssertEqual(m.note, f.title)
+        XCTAssertEqual(model.cards(for: m).filter(\.on).map(\.kind), ["deess"])
+        XCTAssertEqual(model.cards(for: m).map(\.kind), CardKind.allCases.map(\.rawValue))
+        XCTAssertEqual(model.shownFindings.map(\.id), ["sibilance-0.7", "top", "stereo-0.5"])   // marked now: off the list
+        XCTAssertNil(model.acceptFinding(model.shownFindings[1]))          // a note about the song can't be a mark
+        model.dismissFinding(model.shownFindings[0])
+        XCTAssertEqual(model.shownFindings.map(\.id), ["top", "stereo-0.5"])
+        // no cards proposed: all off, not the usual defaults (which would put EQ on the band)
+        let sid = try XCTUnwrap(model.acceptFinding(model.shownFindings[1]))
+        let low = try XCTUnwrap(model.marks.first { $0.id == sid })
+        XCTAssertTrue(model.cards(for: low).allSatisfy { !$0.on })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        let saved = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertEqual(saved.dismissed_findings, ["sibilance-0.7"])
+    }
+
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {
         let a = try makeProject("a"), b = try makeProject("b")
         let model = AppModel()

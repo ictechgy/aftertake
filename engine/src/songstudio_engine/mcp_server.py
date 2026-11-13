@@ -27,7 +27,7 @@ mcp = MCPServer(
         "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
         "or remove it before telling the user it is ready. "
         "For common defects, draft with render_chain (the app's processing cards: declick, tonal, denoise, "
-        "deshimmer, eq, each with an amount 0-1): the user can open your draft as cards and adjust the sliders "
+        "deess, deshimmer, eq, each with an amount 0-1): the user can open your draft as cards and adjust the sliders "
         "themselves. Use your own processing and add_candidate when the cards cannot do it. "
         "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
         "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
@@ -248,7 +248,8 @@ def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI
     """Draft a fix with the app's processing cards. chain: [{kind, on, amount}], kind one of
     declick (클릭·칙: pulls down what jumps above the sound on both sides, at the marked spot only),
     tonal (고정음: notches steady hum/whine tones, never 80-1000 Hz unless the mark's band covers it),
-    denoise (광대역 잡음: ffmpeg afftdn), deshimmer (쉬머/공진: cuts narrow peaks above 4 kHz or in the band),
+    denoise (광대역 잡음: ffmpeg afftdn), deess (치찰음: 5-10 kHz down where it jumps above the voice's body,
+    at the marked syllable only), deshimmer (쉬머/공진: cuts narrow peaks above 4 kHz or in the band),
     eq (the mark's band, or above 6 kHz, turned down by up to 12 dB). amount 0-1 (0.3 gentle, 0.5 normal,
     0.8 strong). They always run in that order; with a band, only the change inside it is kept.
     It becomes a candidate of its own with `chain`; the app shows "카드로 열기" so the user can take it as
@@ -296,6 +297,18 @@ def import_song(song_dir: str, suno_words: str | None = None) -> dict:
     logs: list[str] = []
     d = _import_song(song_dir, suno_words, log=logs.append)
     return {"project": d.name, "folder": str(d), "log": logs}
+
+
+@mcp.tool()
+def checkup(project: str) -> dict:
+    """곡 전체 점검: measure problems common in AI songs (harsh ㅅ·ㅈ·ㅊ, a ring that runs through the song,
+    a section louder/quieter than its repeats, lows cancelling between left and right, clipping, a cut-off top,
+    an abrupt ending). Writes checkup.json; the app lists them as suggestions the user accepts (becomes a mark
+    with a proposed band and cards) or dismisses. Never treat a finding as a decision: tell the user what was
+    found and let them listen. Also returns whole-song tools (e.g. gentle shimmer reduction above 8 kHz)."""
+    from .checkup import checkup as _checkup
+
+    return _checkup(Project.open(project))
 
 
 @mcp.tool()

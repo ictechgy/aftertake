@@ -44,6 +44,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var searches: [SimilarSearch] = []
     @Published private(set) var dismissedSuggestions: Set<String> = []
     @Published private(set) var searchingMarkID: String?
+    /// 곡 전체 점검: the engine's findings (checkup.json), what the user dismissed, and whether it is running.
+    @Published private(set) var checkup: CheckupFile?
+    @Published private(set) var dismissedFindings: Set<String> = []
+    @Published private(set) var checkingUp = false
     /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
     @Published private(set) var renderingMarkID: String?
     private var renderAgain: Set<String> = []
@@ -137,12 +141,13 @@ final class AppModel: ObservableObject {
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
+        checkup = nil; dismissedFindings = []; checkingUp = false
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         _ = f.changed("project.json")
-        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions()
+        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadCheckup()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -181,6 +186,13 @@ final class AppModel: ObservableObject {
         if f.changed("marks.json") { reloadMarks() }
         if f.changed("app.json") { reloadSettings() }
         if f.changed("suggestions.json") { reloadSuggestions() }
+        if f.changed("checkup.json") { reloadCheckup() }
+    }
+
+    private func reloadCheckup() {
+        guard let f = files else { return }
+        _ = f.changed("checkup.json")
+        checkup = f.read(CheckupFile.self, "checkup.json")
     }
 
     private func reloadSuggestions() {
@@ -202,6 +214,7 @@ final class AppModel: ObservableObject {
         let settings = f.read(AppSettingsFile.self, "app.json")
         lyricsOffset = settings?.lyrics_offset ?? 0
         dismissedSuggestions = Set(settings?.dismissed_suggestions ?? [])
+        dismissedFindings = Set(settings?.dismissed_findings ?? [])
         rebuildWords()
     }
 
@@ -485,7 +498,8 @@ final class AppModel: ObservableObject {
 
     private func writeSettings() {
         files?.write(AppSettingsFile(lyrics_offset: lyricsOffset,
-                                     dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted()),
+                                     dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted(),
+                                     dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted()),
                      "app.json")
     }
 
@@ -798,7 +812,7 @@ final class AppModel: ObservableObject {
     static func defaultChain(for m: Mark) -> [ChainCard] {
         let amt: Double = m.amount == .soft ? 0.3 : m.amount == .hard ? 0.8 : 0.5
         // the broad cards start gentler (the engine's START)
-        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .denoise: 0.6, .deshimmer: 0.6, .eq: 0.6]
+        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .denoise: 0.6, .deess: 1.0, .deshimmer: 0.6, .eq: 0.6]
         var on: Set<CardKind> = []
         if m.kind == .noise {
             if m.isPoint || m.end - m.start < 0.3 { on = [.declick] }   // a short sound, inside the band if any
@@ -1041,6 +1055,93 @@ final class AppModel: ObservableObject {
         writeSettings()
         if isHearing(s.start, s.end) { selection = nil; selectionChanged() }
         status = "목록에서 뺐어요"
+    }
+
+    // MARK: 곡 전체 점검
+
+    /// Findings still to look at: not dismissed, and (for short places) not already marked.
+    var shownFindings: [Finding] {
+        (checkup?.findings ?? []).filter { f in
+            guard !dismissedFindings.contains(f.id) else { return false }
+            guard f.isPlace, let s = f.start, let e = f.end, e - s < 5 else { return true }
+            return !marks.contains { $0.start - 0.05 <= e && s <= $0.end + 0.05 }
+        }
+    }
+
+    func runCheckup() {
+        guard !checkingUp, let f = files else { return }
+        guard let uv = Paths.uv else { status = "uv를 찾지 못했습니다"; return }
+        checkingUp = true
+        status = "곡 전체를 점검하는 중…"
+        let engine = Paths.engineDir.path, root = f.root.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "songstudio-engine", "checkup", root]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            var ok = false
+            var text = ""
+            do {
+                try p.run()
+                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                text = "✗ 실행하지 못했어요: \(error.localizedDescription)"
+            }
+            DispatchQueue.main.async {
+                guard let self, self.files === f else { return }
+                self.checkingUp = false
+                self.reloadCheckup()
+                if ok {
+                    let n = self.shownFindings.count
+                    self.status = n > 0 ? "확인해 볼 곳 \(n)개를 찾았어요. 들어 보고 정하세요" : "이 점검으로는 찾지 못했어요"
+                } else {
+                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "점검하지 못했어요"
+                }
+            }
+        }
+    }
+
+    /// Accept a finding: it becomes an ordinary mark with the finding's band and cards, opened, and its cards are
+    /// rendered so it can be heard against the original right away. A finding that proposes no cards starts with
+    /// all of them off (the usual defaults would put EQ on its band: a high cut on 8-16 kHz).
+    @discardableResult
+    func acceptFinding(_ f: Finding) -> String? {
+        guard f.isPlace, let s = f.start, let e = f.end else { return nil }
+        let now = ISO.now()
+        var m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
+                     start: s.rounded(toPlaces: 4), end: max(s, e).rounded(toPlaces: 4), kind: f.kind, note: f.title,
+                     amount: .normal, keep: ["melody", "timing"], anchor: anchor(for: s), status: "open",
+                     chosen_candidate_id: nil, created: now, updated: now)
+        if let lo = f.fmin, let hi = f.fmax, hi > lo { m.fmin = lo; m.fmax = hi }
+        let proposed = f.chain ?? []
+        m.chain = CardKind.allCases.map { k in
+            proposed.first { $0.kind == k.rawValue } ?? ChainCard(kind: k.rawValue, on: false, amount: 0.5)
+        }
+        marks.append(m)
+        marks.sort { $0.start < $1.start }
+        saveMarks()
+        selectMark(m.id)
+        if m.chain?.contains(where: { $0.on }) == true { scheduleRender(m.id) }
+        status = "짚음: \(describe(m))"
+        return m.id
+    }
+
+    func dismissFinding(_ f: Finding) {
+        dismissedFindings.insert(f.id)
+        writeSettings()
+        if let s = f.start, let e = f.end, isHearing(s, min(e, s + 6)) { selection = nil; selectionChanged() }
+        status = "목록에서 뺐어요"
+    }
+
+    /// Hear a finding on the original (at most its first 6 s).
+    func listenFinding(_ f: Finding) {
+        guard let s = f.start, let e = f.end else { return }
+        listenAt(s, min(e, s + 6))
     }
 
     /// Repeat the original around a place (a suggestion, or the sound a search used); the open mark stays open.

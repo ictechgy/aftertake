@@ -53,7 +53,8 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 | What a fix removed | While a fixed version plays, **뺀 소리 듣기** (or `R`) plays only what it took out (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **고친 소리 듣기**, goes back |
 | Frequency band | With the frequency view on (`⌘2`), drag a box on it and press `M`: the mark keeps that band too. In the mark's detail, **이 높이만 듣기** (or `B`) plays only that band, original and fixes alike |
 | Melody check | A fixed version whose notes changed shows **멜로디가 달라졌을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
-| Fix it yourself | In a mark's detail, **고치기 → 카드로 고치기** has five cards in a fixed order: 클릭·칙, 고정음, 바탕 잡음, 쇳소리, EQ. Switch one on or move its 세기 slider, and when you let go the app makes **카드로 고친 소리** (one per mark, same key each time) and plays it if you were listening to the original there. A fix an AI drafted with cards has **카드로 열기** to take its settings as a starting point |
+| Song checkup | **곡 점검 → 점검하기** at the top of the right panel measures problems common in AI songs over the whole song: harsh ㅅ·ㅈ·ㅊ, a ring that runs through the song, a section louder or quieter than its repeats, lows cancelling between left and right, clipping, a cut-off top end, an abrupt ending. Each result is a suggestion: click it to hear the spot, **짚기** to make it a mark (with the right band and cards, rendered right away) or **아니에요**. Nothing is changed until you choose. An empty result means only that these checks found nothing |
+| Fix it yourself | In a mark's detail, **고치기 → 카드로 고치기** has six cards in a fixed order: 클릭·칙, 고정음, 바탕 잡음, 치찰음, 쇳소리, EQ. Switch one on or move its 세기 slider, and when you let go the app makes **카드로 고친 소리** (one per mark, same key each time) and plays it if you were listening to the original there. A fix an AI drafted with cards has **카드로 열기** to take its settings as a starting point |
 | Find similar spots | In a mark's detail, open **같은 소리 찾기** and press **곡 전체에서 찾기** looks for the same sound elsewhere (marks up to 1 s). Each place is a suggestion (a grey hollow diamond on the ruler while that mark is open): click it to hear it, then **짚기** to mark it like the original or **아니에요** to drop it. **모두 짚기** can be undone once |
 | Choose | **고르기** next to a sound. On 원본 it means "leave it as is". Click **골랐어요** again to undo |
 
@@ -84,7 +85,8 @@ What the AI can do:
 - `add_candidate`: register a processed file as a candidate. Delays such as afftdn's 1200 samples are found and corrected automatically. A region file is laid into the original with crossfades. To stack fixes, pass `base_candidate_id`
   Pass `group` and `strength` (`soft`/`normal`/`hard`) to make one fix at three strengths. Each candidate comes back with `melody`: `kept: false` means the notes changed, at the times in `differs`
 - `check_candidates`: run the melody check on candidates made before it existed
-- `render_chain`: draft a fix with the app's cards (`declick`, `tonal`, `denoise`, `deshimmer`, `eq`, each with an amount 0-1). The user can open the draft as cards and adjust it
+- `render_chain`: draft a fix with the app's cards (`declick`, `tonal`, `denoise`, `deess`, `deshimmer`, `eq`, each with an amount 0-1). The user can open the draft as cards and adjust it
+- `checkup`: the whole-song checkup (same as the app's 점검하기). Findings are suggestions for the user
 - `find_similar`: search the song for sounds like a mark's. The results show up in the app as suggestions for the user to accept or drop
 - Marks with `fmin`/`fmax` (Hz) have a frequency band: `extract_region` also returns `band_path` (that band only); process it and add it with `add_candidate(..., band_only=true)`, and nothing outside the band changes
 - `retime_lyrics`: replace word timings with Suno's own alignment (refuses one that matches under 60% of the words)
@@ -109,7 +111,7 @@ Pass environment variables at launch and the app saves its own window as an imag
 open --env SONGSTUDIO_SNAPSHOT=/tmp/shot.png --env SONGSTUDIO_VIEW=29.2,31.2 --env SONGSTUDIO_ACTIVE=1 build/SongStudio.app
 ```
 
-You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_SPECTRUM=1` (frequency view on), `SONGSTUDIO_RENDER=1` (render the selected mark's cards), `SONGSTUDIO_BAND=lo,hi` (Hz, a box with `SONGSTUDIO_SELECT`), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
+You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_SPECTRUM=1` (frequency view on), `SONGSTUDIO_RENDER=1` (render the selected mark's cards), `SONGSTUDIO_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding or tool from checkup.json), `SONGSTUDIO_HINTS=1` (show the one-time bubbles in a screenshot run), `SONGSTUDIO_BAND=lo,hi` (Hz, a box with `SONGSTUDIO_SELECT`), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
 
 ## Rules
 

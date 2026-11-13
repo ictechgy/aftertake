@@ -206,6 +206,7 @@ private struct MarksPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                CheckupSection(model: model)
                 HStack(alignment: .firstTextBaseline) {
                     Text("짚은 곳").font(.system(size: 15, weight: .semibold))
                     if !model.marks.isEmpty {
@@ -533,6 +534,131 @@ private struct CardsSection: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(kind.label), \(c.on ? "켜짐" : "꺼짐")")
+    }
+}
+
+/// 곡 점검: problems common in AI songs, measured over the whole song. Findings are suggestions: 듣기 (tap the
+/// row), 짚기 (becomes a mark with the proposed band and cards, rendered right away) or 아니에요.
+private struct CheckupSection: View {
+    @ObservedObject var model: AppModel
+    @State private var opened: Bool?
+    @State private var all = false
+
+    var body: some View {
+        let list = model.shownFindings
+        let places = list.filter(\.isPlace), notes = list.filter { !$0.isPlace }
+        // folded while a mark is open, so its details stay in view; the user's own choice wins
+        let open = opened ?? (model.selectedMarkID == nil && (model.checkup == nil || !list.isEmpty))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Button { opened = !open } label: {
+                    HStack(spacing: 6) {
+                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 7, height: 9)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Text("곡 점검").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                        if !list.isEmpty {
+                            Text("\(list.count)").font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if model.checkingUp {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("점검하는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    }
+                } else if model.checkup != nil {
+                    Button("다시 점검") { model.runCheckup() }
+                        .buttonStyle(TextButtonStyle())
+                        .help("곡을 고친 뒤 다시 재요. 아니라고 한 것은 다시 나오지 않아요")
+                }
+            }
+            if open {
+                if model.checkup == nil {
+                    Text("AI 곡에 흔한 문제를 곡 전체에서 찾아 봐요. 따가운 ㅅ·ㅈ·ㅊ, 계속 울리는 소리, 반복 구간끼리 다른 크기, 잘린 소리, 갑자기 끝나는 곳 같은 것들이에요.")
+                        .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.checkingUp {
+                        Button("점검하기") { model.runCheckup() }
+                            .buttonStyle(OutlineButtonStyle())
+                            .help("곡 전체를 재요. 소리는 바꾸지 않고, 찾은 곳을 들어 보고 정하게 보여 줘요")
+                    }
+                } else {
+                    if places.isEmpty && notes.isEmpty {
+                        Text("이 점검으로는 찾지 못했어요. 그래도 귀에 걸리는 곳이 있으면 짚어 주세요.")
+                            .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !places.isEmpty {
+                        Card {
+                            ForEach(Array((all ? places : Array(places.prefix(5))).enumerated()), id: \.element.id) { i, f in
+                                if i > 0 { RowDivider() }
+                                FindingRow(model: model, f: f)
+                            }
+                        }
+                        if places.count > 5 {
+                            Button(all ? "줄여 보기" : "\(places.count - 5)곳 더 보기") { all.toggle() }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                        }
+                    }
+                    ForEach(notes) { f in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(f.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
+                                Text(f.detail).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 6)
+                            Button("알겠어요") { model.dismissFinding(f) }.buttonStyle(TextButtonStyle(size: 11.5))
+                        }
+                    }
+                    if let checks = model.checkup?.checks {
+                        Text("잰 것: " + checks.filter(\.ran).map(\.name).joined(separator: ", "))
+                            .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct FindingRow: View {
+    @ObservedObject var model: AppModel
+    let f: Finding
+
+    var body: some View {
+        let heard = f.start.map { s in model.isHearing(s, min(f.end ?? s, s + 6)) } ?? false
+        HStack(spacing: 10) {
+            PlayGlyph(playing: false)
+                .fill(Color(heard ? Theme.ink : Theme.sub).opacity(heard ? 1 : 0.55))
+                .frame(width: 9, height: 9)
+                .frame(width: 12, height: 17)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(f.title).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
+                    .foregroundStyle(Color(Theme.ink)).fixedSize(horizontal: false, vertical: true)
+                Text("\(Fmt.time(f.start ?? 0)) · \(f.detail)")
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Button("아니에요") { model.dismissFinding(f) }
+                .buttonStyle(TextButtonStyle(size: 11.5))
+                .help("문제가 아니에요. 목록에서 빼요")
+            Button("짚기") { model.acceptFinding(f) }
+                .buttonStyle(OutlineButtonStyle())
+                .help(f.chain == nil ? "이 곳을 짚어요. 고치는 건 AI에게 부탁하거나 카드로 해요"
+                                     : "이 곳을 짚고, 맞는 카드로 고친 소리를 바로 만들어요")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(heard ? Color(Theme.panel) : Color.clear)
+        .contentShape(Rectangle())
+        .onTapGesture { model.listenFinding(f) }
+        .help("눌러서 원본을 이 자리에서 들어요")
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(f.title)
     }
 }
 

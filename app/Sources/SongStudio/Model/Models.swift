@@ -139,12 +139,13 @@ struct ChainCard: Codable, Equatable, Identifiable {
 
 /// The cards, always in this order (the engine runs them so).
 enum CardKind: String, CaseIterable {
-    case declick, tonal, denoise, deshimmer, eq
+    case declick, tonal, denoise, deess, deshimmer, eq
     var label: String {
         switch self {
         case .declick: return "클릭·칙"
         case .tonal: return "고정음"
         case .denoise: return "바탕 잡음"
+        case .deess: return "치찰음"
         case .deshimmer: return "쇳소리"
         case .eq: return "EQ"
         }
@@ -154,6 +155,7 @@ enum CardKind: String, CaseIterable {
         case .declick: return "짚은 자리에서 툭 튀는 소리"
         case .tonal: return "계속 울리는 삐, 웅 소리"
         case .denoise: return "쉬 하고 깔린 잡음"
+        case .deess: return "ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리"
         case .deshimmer: return band ? "짚은 대역에서 날카롭게 울리는 소리" : "4kHz 위에서 날카롭게 울리는 소리"
         case .eq: return band ? "짚은 대역을 낮춤" : "6kHz 위를 낮춤"
         }
@@ -175,6 +177,33 @@ struct AppSettingsFile: Codable {
     var lyrics_offset: Double = 0
     /// Suggestions (비슷한 곳) the user said are not the same sound.
     var dismissed_suggestions: [String]? = nil
+    /// 곡 점검 findings the user said are not a problem.
+    var dismissed_findings: [String]? = nil
+}
+
+/// 곡 전체 점검 (checkup.json, written by the engine). A finding is a suggestion: accepting it makes a mark.
+struct Finding: Codable, Equatable, Identifiable {
+    var id: String
+    var check: String
+    var scope: String            // "place" (has start/end) or "song" (a note about the whole song)
+    var start: Double?
+    var end: Double?
+    var fmin: Double?
+    var fmax: Double?
+    var score: Double?
+    var kind: MarkKind
+    var title: String
+    var detail: String
+    var chain: [ChainCard]?
+    var isPlace: Bool { scope != "song" && start != nil && end != nil }
+}
+
+struct CheckupFile: Codable, Equatable {
+    struct Check: Codable, Equatable { var check: String; var name: String; var found: Int; var ran: Bool }
+    var algorithm: String?
+    var at: String?
+    var checks: [Check]
+    var findings: [Finding]
 }
 
 /// A place the engine found that sounds like a mark (비슷한 곳 찾기). Not a mark until the user accepts it.

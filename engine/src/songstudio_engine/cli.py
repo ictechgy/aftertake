@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("project")
     r.add_argument("mark_id")
 
+    k = sub.add_parser("checkup", help="곡 전체 점검 (checkup.json에 저장, 제안만)")
+    k.add_argument("project")
+
     t = sub.add_parser("lyrics", help="가사 시각을 Suno 가사 정렬(audio-lyrics-alignment 결과)로 바꾸기")
     t.add_argument("project")
     t.add_argument("--suno", required=True, help="정렬 결과 JSON 파일 (또는 '시작 끝 단어' 줄)")
@@ -69,6 +72,11 @@ def main(argv: list[str] | None = None) -> int:
 
             item = render(Project.open(args.project), args.mark_id)
             print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리 {item['slot']}번: {item['note']}")
+        elif args.cmd == "checkup":
+            from .checkup import checkup
+
+            r = checkup(Project.open(args.project))
+            print(f"찾은 것 {len(r['findings'])}개")
         elif args.cmd == "lyrics":
             from .importer import retime_lyrics
 
