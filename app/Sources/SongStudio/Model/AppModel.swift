@@ -1315,6 +1315,10 @@ final class AppModel: ObservableObject {
                      amount: .normal, keep: ["melody", "timing"], anchor: anchor(for: s), status: "open",
                      chosen_candidate_id: nil, created: now, updated: now)
         if let lo = f.fmin, let hi = f.fmax, hi > lo { m.fmin = lo; m.fmax = hi }
+        if let p = f.pitch, let part = f.pitch_part {
+            m.pitch = p; m.pitch_part = part
+            if fixableStems.contains(where: { $0.part == part }) { m.stem = part }
+        }
         let proposed = f.chain ?? []
         m.chain = CardKind.allCases.map { k in
             proposed.first { $0.kind == k.rawValue } ?? ChainCard(kind: k.rawValue, on: false, amount: 0.5)
@@ -1338,6 +1342,8 @@ final class AppModel: ObservableObject {
     /// Hear a finding on the original (at most its first 6 s).
     func listenFinding(_ f: Finding) {
         guard let s = f.start, let e = f.end else { return }
+        // 음정: show that part's notes, so the sung line is seen against its note
+        if let part = f.pitch_part, melody?.track(part) != nil { notePart = part }
         listenAt(s, min(e, s + 6))
     }
 

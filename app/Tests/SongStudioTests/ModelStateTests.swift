@@ -230,6 +230,19 @@ final class ModelStateTests: XCTestCase {
             .write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))
         XCTAssertNil(model.activePickedNote)
+        // 곡 점검 음정: accepting a finding marks its note, on the voice
+        try #"""
+        {"schema_version":1,"checks":[{"check":"pitch","name":"음정","found":1,"ran":true}],"findings":[
+          {"id":"pitch-0.7","check":"pitch","scope":"place","start":0.7,"end":0.9,"score":48,"kind":"melody",
+           "pitch":65,"pitch_part":"vocals","title":"음이 조금 낮은 것 같아요","detail":"F4보다 48센트 낮게 머물러요"}]}
+        """#.write(to: d.appendingPathComponent("checkup.json"), atomically: true, encoding: .utf8)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        let f = try XCTUnwrap(model.shownFindings.first)
+        let fid = try XCTUnwrap(model.acceptFinding(f))
+        let fm = try XCTUnwrap(model.marks.first { $0.id == fid })
+        XCTAssertEqual(fm.pitch, 65)
+        XCTAssertEqual(fm.stem, "vocals")
+        XCTAssertEqual(fm.kind, .melody)
     }
 
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {

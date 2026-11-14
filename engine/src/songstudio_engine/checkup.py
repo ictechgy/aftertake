@@ -23,6 +23,11 @@ Antigravity and GLM, and measuring 「네가 불행했음 좋겠어」):
                than 20 places becomes one note instead of a list.
     top        (song note) the highs stop at a wall below 16 kHz, like a low-bitrate file. Report only.
     ending     the song stops while still sounding.
+    pitch      (needs melody.json with the vocal's pitch line) a sung note that holds steady (the middle 30-90% of
+               the note within 45 cents, quartile to quartile) 35-90 cents away from its note, after taking off
+               the song's own tuning (the median of all notes). Slides and vibrato do not hold steady; more than
+               90 cents is the note being read wrong, not sung wrong. 2026-11-14, 「네가 불행했음 좋겠어」: half the
+               410 measured notes within 6 cents; 31 between 30 and 90 cents, of which 5 held steady.
 
 Left out on purpose: 2-4 kHz peaks judged per window (in this song the strongest were a guitar in the solo
 and the outro), clicks without a marked example (every snare stands out), shimmer (on this song the repair's own
@@ -39,9 +44,11 @@ from .project import Project, ProjectError, decode, now_iso, read_json, write_js
 
 ALGORITHM = "checkup-v1"
 SIBILANT = {9, 10, 12, 13, 14}           # Hangul initials ㅅ ㅆ ㅈ ㅉ ㅊ
-MAX_PLACES = {"sibilance": 3, "resonance": 2, "level": 3, "stereo": 3, "clipping": 5, "ending": 1}
+MAX_PLACES = {"sibilance": 3, "resonance": 2, "level": 3, "stereo": 3, "clipping": 5, "ending": 1, "pitch": 5}
 CHECKS = {"sibilance": "ㅅ·ㅈ·ㅊ 소리", "resonance": "계속 울리는 소리", "level": "구간 크기", "stereo": "낮은 소리 좌우",
-          "clipping": "소리 잘림", "top": "고음", "ending": "곡 끝"}
+          "clipping": "소리 잘림", "top": "고음", "ending": "곡 끝", "pitch": "음정"}
+PITCH_MIN, PITCH_MAX, PITCH_STEADY = 35, 90, 45   # cents
+PITCH_NOTE = 0.2                                  # seconds: shorter notes are passing ones
 
 
 def _initial(ch: str) -> int | None:
@@ -284,6 +291,54 @@ def check_ending(x, sr, lines=(), off=0.0) -> list[dict]:
     return []
 
 
+def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] | None:
+    """Notes sung steadily off their pitch (cents, against the song's own tuning). None: nothing to measure (no
+    vocal pitch line, or no note long and clear enough). Notes and the pitch line are both in song time (the
+    lyrics offset moves only the words)."""
+    from .melody import name
+
+    mel = read_json(project.root / "melody.json", None) or {}
+    hop = float(mel.get("hop") or 0.01)
+    track = next((t for t in mel.get("tracks", []) if t.get("part") == "vocals" and t.get("contour")), None)
+    if track is None or hop <= 0:
+        return None
+    end_of_song = float(project.meta.get("duration") or 1e9)
+    c = track["contour"]
+    measured = []
+    for n in track["notes"]:
+        d = n["e"] - n["s"]
+        if d < PITCH_NOTE:
+            continue
+        frames = [v for v in c[int((n["s"] + 0.3 * d) / hop):int((n["e"] - 0.1 * d) / hop)] if v is not None]
+        if len(frames) < 8:
+            continue
+        q1, med, q3 = np.percentile(frames, [25, 50, 75])
+        dev = ((med - n["pitch"]) * 100 + 600) % 1200 - 600        # an octave slip is not a wrong note
+        measured.append((n, dev, (q3 - q1) * 100))
+    if not measured:
+        return None
+    tuning = float(np.median([dev for _, dev, _ in measured]))
+    out = []
+    for n, dev, spread in measured:
+        cents = dev - tuning
+        if spread > PITCH_STEADY or not PITCH_MIN <= abs(cents) <= PITCH_MAX:
+            continue
+        word = _word_of(lines, n["s"] + 0.03, off)
+        where = f"「{word}」" if word else "이"
+        start = max(0.0, n["s"] - 0.01)
+        if start >= end_of_song:
+            continue
+        # the song tuned off A440 as a whole is not a wrong note: say what was taken off
+        tuned = (f". 이 곡은 전체가 {abs(tuning):.0f}센트 {'높게' if tuning > 0 else '낮게'} 불려서 그만큼 빼고 쟀어요"
+                 if abs(tuning) >= 10 else "")
+        out.append({"check": "pitch", "start": round(start, 3), "end": round(min(n["e"] + 0.04, end_of_song), 3),
+                    "score": round(abs(cents)), "kind": "melody", "pitch": int(n["pitch"]), "pitch_part": "vocals",
+                    "title": f"{where} 음이 조금 {'높은' if cents > 0 else '낮은'} 것 같아요",
+                    "detail": f"{name(int(n['pitch']))}보다 {abs(cents):.0f}센트 {'높게' if cents > 0 else '낮게'} 머물러요 "
+                              f"(반음이 100센트){tuned}"})
+    return out
+
+
 def checkup(project: Project) -> dict:
     meta = project.meta
     sr = int(meta["sample_rate"])
@@ -305,6 +360,8 @@ def checkup(project: Project) -> dict:
         "top": check_top(P, f),
         "ending": check_ending(x, sr, lines, off),
     }
+    pitch = check_pitch(project, lines, off)
+    found["pitch"] = pitch or []
     findings = []
     ids: set[str] = set()
     for check, items in found.items():
@@ -324,7 +381,8 @@ def checkup(project: Project) -> dict:
     findings.sort(key=lambda d: (d["scope"] != "place", -d["score"]))
     result = {"schema_version": 1, "algorithm": ALGORITHM, "at": now_iso(),
               "checks": [{"check": c, "name": CHECKS[c], "found": len(found[c]),
-                          "ran": not (c in ("sibilance", "level") and not lines)} for c in CHECKS],
+                          "ran": not (c in ("sibilance", "level") and not lines) and not (c == "pitch" and pitch is None)}
+                         for c in CHECKS],
               "findings": findings}
     write_json(project.root / "checkup.json", result)
     return result

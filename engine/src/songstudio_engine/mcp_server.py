@@ -346,8 +346,9 @@ def import_song(song_dir: str, suno_words: str | None = None) -> dict:
 def checkup(project: str) -> dict:
     """곡 전체 점검: measure problems common in AI songs (harsh ㅅ·ㅈ·ㅊ, a ring that runs through the song,
     a section louder/quieter than its repeats, lows cancelling between left and right, clipping, a cut-off top,
-    an abrupt ending). Writes checkup.json; the app lists them as suggestions the user accepts (becomes a mark
-    with a proposed band and cards) or dismisses. Never treat a finding as a decision: tell the user what was
+    an abrupt ending, and, when stems gave the vocal's notes, a note sung steadily off its pitch). Writes
+    checkup.json; the app lists them as suggestions the user accepts (becomes a mark with a proposed band and
+    cards, or the note) or dismisses. Never treat a finding as a decision: tell the user what was
     found and let them listen."""
     from .checkup import checkup as _checkup
 

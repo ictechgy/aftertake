@@ -648,6 +648,48 @@ def test_checkup_finds_planted_problems(tmp_path):
     assert found["ending"]["kind"] == "ending"
 
 
+def test_checkup_pitch_finds_steady_off_notes_only(project):
+    from songstudio_engine.checkup import check_pitch, checkup
+
+    assert check_pitch(project, [], 0.0) is None                            # no pitch line: not measured
+    hop, notes, contour = 0.01, [], [None] * 600
+    rng = np.random.default_rng(3)
+
+    def sing(s, e, pitch, line):
+        notes.append({"s": s, "e": e, "pitch": pitch})
+        for i in range(int(s / hop), int(e / hop)):
+            contour[i] = line(i * hop)
+
+    for k in range(8):                                                      # the song's own tuning: +15 cents
+        sing(0.3 * k, 0.3 * k + 0.25, 64, lambda t: 64.15 + rng.normal(0, 0.03))
+    sing(2.6, 2.9, 64, lambda t: 63.6)                                      # steady, 55 cents under the tuning
+    sing(3.0, 3.4, 64, lambda t: 63.5 + 0.8 * np.sin(2 * np.pi * 6 * t))    # wide vibrato: expression
+    sing(3.5, 3.8, 64, lambda t: 62.8)                                      # 130 cents: the note read wrong
+    sing(4.0, 4.1, 64, lambda t: 63.4)                                      # too short to judge
+    write_json(project.root / "melody.json", {"schema_version": 1, "hop": hop, "tracks": [
+        {"part": "vocals", "name": "보컬", "source": "suno", "notes": notes, "contour": contour}]})
+    r = checkup(project)
+    (f,) = [f for f in r["findings"] if f["check"] == "pitch"]
+    assert (f["start"], f["end"]) == (2.59, 2.94)                            # the note's span, as a picked note
+    assert f["pitch"] == 64 and f["pitch_part"] == "vocals" and f["kind"] == "melody"
+    assert 50 <= f["score"] <= 60 and "낮" in f["title"] and "E4" in f["detail"]
+    assert {"check": "pitch", "name": "음정", "found": 1, "ran": True} in r["checks"]
+    assert "센트 높게 불려서" in f["detail"]                                # the song's +15 cents, taken off
+    # a pitch line with no clear frames: not measured, rather than "found nothing"
+    write_json(project.root / "melody.json", {"schema_version": 1, "hop": hop, "tracks": [
+        {"part": "vocals", "name": "보컬", "source": "suno", "notes": notes, "contour": [None] * 600}]})
+    assert check_pitch(project, [], 0.0) is None
+    # a note running past the end of the song is cut to the song
+    late = [{"s": 5.5, "e": 6.5, "pitch": 64}] + [{"s": 0.3 * k, "e": 0.3 * k + 0.25, "pitch": 64} for k in range(8)]
+    line = [64.0] * 600 + [None] * 100
+    for i in range(550, 650):
+        line[i] = 63.4
+    write_json(project.root / "melody.json", {"schema_version": 1, "hop": hop, "tracks": [
+        {"part": "vocals", "name": "보컬", "source": "suno", "notes": late, "contour": line}]})
+    (g,) = check_pitch(project, [], 0.0)
+    assert g["start"] == 5.49 and g["end"] == 6.0
+
+
 def test_checkup_level_compares_sections_of_the_same_kind(tmp_path):
     from songstudio_engine.checkup import checkup
     a = _fade_out(_noise(40.0, seed=6))

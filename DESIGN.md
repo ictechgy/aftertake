@@ -43,7 +43,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `candidates.json` | 엔진(MCP) | `{schema_version, candidates: [Candidate]}` |
 | `candidates/<id>.wav` | 엔진(MCP) | 원본과 같은 시간축(같은 0초, 같은 템포)의 전체 길이 파일. 끝 처리는 더 길어도 된다 |
 | `work/` | 엔진(MCP) | `extract_region`이 자른 구간 파일 |
-| `checkup.json` | 엔진(checkup) | `{schema_version, algorithm, at, checks: [{check, name, found, ran}], findings: [Finding]}`. Finding: `{id, check, scope: "place"|"song", start?, end?, fmin?, fmax?, score, kind, title, detail, chain?}`: 곡 전체 점검 결과(제안). `chain`은 받으면 표시에 넣을 카드(없으면 모두 끈 채) |
+| `checkup.json` | 엔진(checkup) | `{schema_version, algorithm, at, checks: [{check, name, found, ran}], findings: [Finding]}`. Finding: `{id, check, scope: "place"|"song", start?, end?, fmin?, fmax?, score, kind, title, detail, chain?, pitch?, pitch_part?}`: 곡 전체 점검 결과(제안). `pitch`, `pitch_part`는 음정 결과의 음(받으면 짚은 곳에 그대로). `chain`은 받으면 표시에 넣을 카드(없으면 모두 끈 채) |
 | `stems.json` | 엔진(stems) | `{schema_version, at, source: {clip_id, mode, group_id?, clips?: {파일 이름: 스템 clip id}}, parts: [StemPart], leftover_db}`: 악기별 소리. 아래 "악기별 소리" |
 | `melody.json` | 엔진(melody) | `{schema_version, at, hop, tracks: [{part, name, source: "suno"\|"pitch", notes: [{s, e, pitch, vel?, cents?}], contour?}]}`: 악기별 음표. 아래 "음표" |
 | `midi/<part>.mid` | 엔진(melody) | 남긴 테이크의 Suno MIDI 사본(스템 시간 그대로). 새 스템을 가져오면 지운다 |
@@ -110,6 +110,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - 소리 잘림: ±0.999 이상이 4샘플 넘게 이어지는 곳(리미터 천장은 그 아래). 20곳이 넘으면 목록 대신 곡 메모 하나.
   - 고음(곡 메모): 장기 스펙트럼이 2~8kHz보다 35dB 낮아지는 첫 주파수가 16kHz 아래이고 그 앞뒤 1kHz에서 12dB 넘게 꺾이면. 알리기만 한다(되살리는 처리는 없다).
   - 곡 끝: 마지막 가사가 파일 끝까지 이어지거나, 마지막 50ms가 −45dBFS보다 크고 앞 1초보다 3dB 넘게 줄지 않았으면.
+  - 음정(`melody.json`에 보컬 음높이 곡선이 있고 잴 만한 음이 하나라도 있을 때만. 없으면 "재지 않음". 음과 곡선은 둘 다 곡 시간이고 가사 오프셋은 가사에만 걸린다): 0.2초 넘는 보컬 음의 가운데(30~90%)에서 잰 음높이의 중앙값이 그 음에서 35~90센트 떨어지고, 사분위 폭이 45센트 안(떨림, 미끄러짐 없이 머묾)인 것, 많아야 5곳. 센트는 곡 전체 음의 중앙값(그 곡의 조율)을 뺀 값이고, 그 값이 10센트를 넘으면 설명에 뺐다고 적는다. 구간은 음 고르기와 같고(앞 10ms, 뒤 40ms) 곡 끝에서 자른다. 90센트 넘게 떨어진 것은 잘못 부른 게 아니라 음을 잘못 읽은 것이라 뺀다. 받으면 문제는 멜로디, 그 음(`pitch`, `pitch_part`)과 보컬에서 고치기. 카드는 없다(음정을 바꾸는 처리는 아직 없다). 들으면 음표 줄이 그 악기로 바뀐다. 시험 곡에서 잰 음 410개의 절반이 6센트 안, 30~90센트가 31개, 그중 머문 것 5개(「부계정으로」 −64, 「한심한」 −58, 「정답이」 −48, 「다」 −44, 「자존심에」 +38).
 - 넣지 않은 것: 구간마다 재는 2~4kHz 봉우리(시험 곡에서 가장 센 것은 솔로와 후주의 기타였다), 견본 없는 클릭(스네어가 다 걸린다), 쉬머. 쉬머는 목록도 곡 전체 처리도 넣지 않았다. 이 곡에서 쇳소리 카드의 조건이 프레임의 99.8%에서 맞아, 곡 전체에 걸면 늘 조금씩 고역을 깎는 처리가 되고 멜로디 확인(200~2000Hz)으로는 알 수 없다(Grok의 측정, Antigravity와 Qwen도 반대. DeepSeek과 GLM은 8kHz 위 약하게는 찬성). 한 번 만들어 봤을 때 4분 곡에 7초였다. 쉬머가 거슬리는 구간은 짚어서 쇳소리 카드로.
 - 절대 자동으로 하지 않는 것: 짚기, 처리, 곡 전체 EQ·고역 깎기·리미터·음량 맞추기, 다른 테이크나 Suno 재생성 호출.
 
@@ -355,3 +356,8 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
   - 리뷰 전에 직접 찾은 것: 세 번 누르면 두 번 짚혔고, 이미 짚은 음을 다시 짚을 수 있었다. 두 번 누를 때만 짚고, 짚은 음을 누르면 그 짚은 곳이 열린다.
 - 사실이 아니었던 것: 음표를 누른 뒤 `dragStart`가 남아 손을 뗄 때 고른 구간이 풀린다(DeepSeek). `mouseUp`이 늘 비운다. 두 번 누르기가 느린 한 번 누르기 두 번으로 잡히면 짚힌다(Qwen). 그때 `clickCount`는 1이다.
 - 하지 않은 것: 음표 주변 누르는 여유(DeepSeek은 넓히자, Qwen은 이웃 음을 잘못 잡는다고 함. 지금처럼 가로 2pt, 줄이 6pt보다 낮을 때만 세로로 둔다). MIDI 번호 0~127 검사(Qwen. `melody.json`은 엔진이 MIDI에서 쓴다). `schema_version` 올리기(Qwen. 새 칸은 모두 없어도 된다).
+
+2026-11-14 음정 점검. 다음 할 일로 "음이 어긋난 곳 찾기"를 하기 전에 시험 곡 보컬을 먼저 쟀다. 음이 대체로 정확해서(절반이 6센트 안) 고치는 처리보다 들어 볼 곳을 찾는 점검부터 넣었다. 음정을 바꾸는 처리는 사용자가 듣고 어긋나게 들린다고 하면 만든다.
+- 구현 뒤 DeepSeek, Qwen 리뷰. 고친 것: 잴 음이 하나도 없어도 "찾지 못했어요"로 보이던 것(이제 "재지 않음". 둘 다), 곡 끝을 넘는 음의 구간(DeepSeek), 곡 전체 조율을 뺀 것을 설명에 적기(Qwen), `hop`이 0 이하인 파일(DeepSeek).
+- 사실이 아니었던 것: 음과 곡선의 시간이 가사 오프셋만큼 어긋난다(DeepSeek. 둘 다 곡 시간이다). 시험의 떨림이 문턱 근처라 불안하다(Qwen. ±80센트 떨림의 사분위 폭은 113센트).
+- 하지 않은 것: 어긋난 음이 절반을 넘으면 중앙값이 그쪽으로 간다(DeepSeek). 그때는 그게 그 곡의 조율이라고 본다. ±30센트 안팎의 떨림은 사분위 폭이 45센트 안이라 머문 음으로 친다(DeepSeek). 가운데가 어긋났으면 어긋나게 들린다고 본다. 크게 어긋난 것부터 5곳(DeepSeek은 작은 것도 중요하다고 함).

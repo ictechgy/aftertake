@@ -209,6 +209,9 @@ struct Finding: Codable, Equatable, Identifiable {
     var title: String
     var detail: String
     var chain: [ChainCard]?
+    /// 음정: the note sung off its pitch (MIDI number) and its part.
+    var pitch: Int? = nil
+    var pitch_part: String? = nil
     var isPlace: Bool { scope != "song" && start != nil && end != nil }
 }
 
