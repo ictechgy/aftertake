@@ -61,6 +61,13 @@ final class ProjectFiles {
 }
 
 enum Paths {
+    /// The environment for engine commands the app runs: the engine words its errors in the app's language.
+    static var engineEnvironment: [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["SONGSTUDIO_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
+        return env
+    }
+
     /// `SONGSTUDIO_PROJECTS`, a saved choice, or `<repo>/projects` next to the app's repo.
     static var projectsRoot: URL {
         if let env = ProcessInfo.processInfo.environment["SONGSTUDIO_PROJECTS"] {

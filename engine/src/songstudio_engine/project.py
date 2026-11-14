@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .messages import t as tr
+
 SCHEMA_VERSION = 1
 MARK_KINDS = ("noise", "beat", "melody", "ending", "other")
 
@@ -99,7 +101,7 @@ def probe(path: Path) -> tuple[int, int]:
     err = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
     m = re.search(r"Audio:.*?(\d+) Hz, (mono|stereo|(\d+) channels)", err)
     if not m:
-        raise ProjectError(f"오디오 정보를 읽지 못했습니다: {path}")
+        raise ProjectError(tr("오디오 정보를 읽지 못했습니다: {path}", path=path))
     ch = 1 if m.group(2) == "mono" else 2 if m.group(2) == "stereo" else int(m.group(3))
     return int(m.group(1)), ch
 
@@ -109,7 +111,7 @@ class Project:
     def __init__(self, root: Path):
         self.root = Path(root)
         if not (self.root / "project.json").exists():
-            raise ProjectError(f"프로젝트가 아닙니다: {self.root}")
+            raise ProjectError(tr("프로젝트가 아닙니다: {path}", path=self.root))
 
     @classmethod
     def open(cls, name_or_path: str) -> "Project":
@@ -123,8 +125,8 @@ class Project:
         if len(hits) == 1:
             return cls(hits[0])
         if not hits:
-            raise ProjectError(f"프로젝트를 찾지 못했습니다: {name_or_path}")
-        raise ProjectError(f"여러 프로젝트가 맞습니다: {', '.join(h.name for h in hits)}")
+            raise ProjectError(tr("프로젝트를 찾지 못했습니다: {name}", name=name_or_path))
+        raise ProjectError(tr("여러 프로젝트가 맞습니다: {names}", names=", ".join(h.name for h in hits)))
 
     # files
     @property

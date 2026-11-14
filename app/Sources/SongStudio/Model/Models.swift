@@ -38,11 +38,11 @@ enum MarkKind: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .noise: return "잡음"
-        case .beat: return "박자"
-        case .melody: return "멜로디"
-        case .ending: return "끝"
-        case .other: return "기타"
+        case .noise: return String(localized: "잡음")
+        case .beat: return String(localized: "박자")
+        case .melody: return String(localized: "멜로디")
+        case .ending: return String(localized: "끝")
+        case .other: return String(localized: "mark.kind.other", defaultValue: "기타", comment: "A mark whose problem is none of the others (not the guitar)")
         }
     }
 }
@@ -52,9 +52,9 @@ enum MarkAmount: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .soft: return "약하게"
-        case .normal: return "보통"
-        case .hard: return "세게"
+        case .soft: return String(localized: "약하게")
+        case .normal: return String(localized: "보통")
+        case .hard: return String(localized: "세게")
         }
     }
 }
@@ -139,6 +139,22 @@ struct Candidate: Codable, Equatable, Identifiable {
     var stem: StemFit? = nil
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
+    /// The label in the app's language: the engine's own defaults are known; an AI's label is as written.
+    var shownLabel: String {
+        switch label {
+        case "카드로 고친 소리": return String(localized: "카드로 고친 소리")
+        case "AI 초안": return String(localized: "AI 초안")
+        default: return label
+        }
+    }
+    /// The note in the app's language: a card fix is described from its cards (the engine writes Korean).
+    var shownNote: String? {
+        guard let chain else { return note }
+        let on = chain.filter(\.on).compactMap { c in CardKind(rawValue: c.kind).map { "\($0.label) \(Int((c.amount * 100).rounded()))" } }
+        let cards = on.isEmpty ? String(localized: "모두 끔") : on.joined(separator: " · ")
+        guard let stem else { return cards }
+        return String(localized: "\(stem.shown)에만: \(cards)")
+    }
     /// Notes changed somewhere (false when kept or not checked).
     var melodyChanged: Bool { melody?.kept == false }
 }
@@ -156,22 +172,22 @@ enum CardKind: String, CaseIterable {
     case declick, tonal, denoise, deess, deshimmer, eq
     var label: String {
         switch self {
-        case .declick: return "클릭·칙"
-        case .tonal: return "고정음"
-        case .denoise: return "바탕 잡음"
-        case .deess: return "치찰음"
-        case .deshimmer: return "쇳소리"
+        case .declick: return String(localized: "클릭·칙")
+        case .tonal: return String(localized: "고정음")
+        case .denoise: return String(localized: "바탕 잡음")
+        case .deess: return String(localized: "치찰음")
+        case .deshimmer: return String(localized: "쇳소리")
         case .eq: return "EQ"
         }
     }
     func hint(band: Bool) -> String {
         switch self {
-        case .declick: return "짚은 자리에서 툭 튀는 소리"
-        case .tonal: return "계속 울리는 삐, 웅 소리"
-        case .denoise: return "쉬 하고 깔린 잡음"
-        case .deess: return "ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리"
-        case .deshimmer: return band ? "짚은 대역에서 날카롭게 울리는 소리" : "4kHz 위에서 날카롭게 울리는 소리"
-        case .eq: return band ? "짚은 대역을 낮춤" : "6kHz 위를 낮춤"
+        case .declick: return String(localized: "짚은 자리에서 툭 튀는 소리")
+        case .tonal: return String(localized: "계속 울리는 삐, 웅 소리")
+        case .denoise: return String(localized: "쉬 하고 깔린 잡음")
+        case .deess: return String(localized: "ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리")
+        case .deshimmer: return band ? String(localized: "짚은 대역에서 날카롭게 울리는 소리") : String(localized: "4kHz 위에서 날카롭게 울리는 소리")
+        case .eq: return band ? String(localized: "짚은 대역을 낮춤") : String(localized: "6kHz 위를 낮춤")
         }
     }
 }
@@ -209,10 +225,97 @@ struct Finding: Codable, Equatable, Identifiable {
     var title: String
     var detail: String
     var chain: [ChainCard]?
+    /// The title and detail as a key and arguments, so the app can say them in its language.
+    var msg: FindingMsg? = nil
     /// 음정: the note sung off its pitch (MIDI number) and its part.
     var pitch: Int? = nil
     var pitch_part: String? = nil
     var isPlace: Bool { scope != "song" && start != nil && end != nil }
+    var shownTitle: String { msg.flatMap { FindingText.text($0)?.title } ?? title }
+    var shownDetail: String { msg.flatMap { FindingText.text($0)?.detail } ?? detail }
+}
+
+struct FindingMsg: Codable, Equatable {
+    var key: String
+    var args: [String: Arg] = [:]
+
+    enum Arg: Codable, Equatable {
+        case text(String), number(Double), none
+        init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if c.decodeNil() { self = .none }
+            else if let d = try? c.decode(Double.self) { self = .number(d) }
+            else { self = .text(try c.decode(String.self)) }
+        }
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.singleValueContainer()
+            switch self {
+            case .text(let s): try c.encode(s)
+            case .number(let d): try c.encode(d)
+            case .none: try c.encodeNil()
+            }
+        }
+    }
+
+    func text(_ k: String) -> String? { if case .text(let s)? = args[k] { return s }; return nil }
+    func number(_ k: String) -> Double { if case .number(let d)? = args[k] { return d }; return 0 }
+    func int(_ k: String) -> Int { Int(number(k).rounded()) }
+    /// A number with `digits` decimals, as text (so every language shows it the same way).
+    func fixed(_ k: String, _ digits: Int) -> String { String(format: "%.\(digits)f", number(k)) }
+}
+
+/// 곡 점검 findings in the app's language, from the engine's key and arguments (checkup.py). Lyrics and the
+/// song's own section names are passed through; section names the importer made are translated.
+enum FindingText {
+    static func text(_ m: FindingMsg) -> (title: String, detail: String)? {
+        switch m.key {
+        case "sibilance":
+            let word = m.text("word") ?? "", syl = m.text("syllable") ?? ""
+            return (String(localized: "「\(word)」의 '\(syl)' 소리가 날카로운 것 같아요"),
+                    String(localized: "이 곡의 다른 ㅅ·ㅈ·ㅊ보다 \(m.int("db"))dB 세요"))
+        case "level.louder", "level.quieter":
+            let sec = Names.section(m.text("section") ?? ""), kind = Names.section(m.text("kind") ?? "")
+            let db = m.fixed("db", 1)
+            return m.key == "level.louder"
+                ? (String(localized: "\(sec) 구간이 다른 \(kind)보다 큰 것 같아요"), String(localized: "같은 \(kind)끼리 견주면 \(db)dB 커요"))
+                : (String(localized: "\(sec) 구간이 다른 \(kind)보다 작은 것 같아요"), String(localized: "같은 \(kind)끼리 견주면 \(db)dB 작아요"))
+        case "stereo":
+            return (String(localized: "낮은 소리가 좌우에서 서로 지우는 것 같아요"),
+                    String(localized: "\(m.fixed("seconds", 1))초 동안 베이스가 얇게 들릴 수 있어요(한쪽 스피커로 들으면 더)"))
+        case "clipping.song":
+            return (String(localized: "소리가 천장에 닿아 잘린 곳이 \(m.int("count"))군데예요"),
+                    String(localized: "곡 전체가 세게 눌려 있어요. 처리로 되살리긴 어려워요"))
+        case "clipping":
+            return (String(localized: "소리가 천장에 닿아 잘린 것 같아요"), String(localized: "찌그러진 곳 \(m.int("count"))군데"))
+        case "resonance":
+            return (String(localized: "\(m.fixed("khz", 1))kHz에서 계속 울리는 소리가 있는 것 같아요"),
+                    String(localized: "10초 구간 \(m.int("blocks"))곳에서 같은 높이로 울려요"))
+        case "top":
+            return (String(localized: "\(m.int("khz"))kHz 위 고음이 거의 없어요"),
+                    String(localized: "잘라낸 듯 막혀 있어요. 처리로 되살리긴 어려워요. 다른 테이크나 원본 파일을 확인해 보세요"))
+        case "ending.word":
+            return (String(localized: "마지막 가사를 부르다 끊기는 것 같아요"),
+                    String(localized: "「\(m.text("word") ?? "")」 부분이 곡 끝까지 이어져요"))
+        case "ending.abrupt":
+            return (String(localized: "소리가 남은 채 뚝 끝나는 것 같아요"), String(localized: "일부러 끊은 끝이면 그대로 두세요"))
+        case "pitch.low", "pitch.high":
+            let low = m.key == "pitch.low", note = m.text("note") ?? "", cents = m.int("cents")
+            let title: String
+            if let word = m.text("word") {
+                title = low ? String(localized: "「\(word)」 음이 조금 낮은 것 같아요") : String(localized: "「\(word)」 음이 조금 높은 것 같아요")
+            } else {
+                title = low ? String(localized: "음이 조금 낮은 것 같아요") : String(localized: "음이 조금 높은 것 같아요")
+            }
+            var detail = low ? String(localized: "\(note)보다 \(cents)센트 낮게 머물러요 (반음이 100센트)")
+                             : String(localized: "\(note)보다 \(cents)센트 높게 머물러요 (반음이 100센트)")
+            let tuning = m.int("tuning")
+            if tuning > 0 { detail += String(localized: ". 이 곡은 전체가 \(tuning)센트 높게 불려서 그만큼 빼고 쟀어요") }
+            if tuning < 0 { detail += String(localized: ". 이 곡은 전체가 \(-tuning)센트 낮게 불려서 그만큼 빼고 쟀어요") }
+            return (title, detail)
+        default:
+            return nil
+        }
+    }
 }
 
 struct CheckupFile: Codable, Equatable {
@@ -295,6 +398,8 @@ struct StemsFile: Codable, Equatable {
 struct StemPart: Codable, Equatable, Identifiable {
     var part: String
     var name: String
+    /// The part's name in the app's language (the engine writes Korean).
+    var shown: String { Names.part(part, fallback: name) }
     var file: String? = nil
     var silent: Bool? = nil
     /// Its loudness follows the song well enough to fix on (song-wide `mag_r`); else listen only.
@@ -315,6 +420,7 @@ struct MelodyFile: Codable, Equatable {
 struct MelodyTrack: Codable, Equatable, Identifiable {
     var part: String
     var name: String
+    var shown: String { Names.part(part, fallback: name) }
     /// "suno": Suno's MIDI transcription of the stem; "pitch": measured from the stem's sound
     var source: String
     var notes: [Note]
@@ -349,4 +455,69 @@ struct StemFit: Codable, Equatable {
     var ok: Bool? = nil
     var warn: Bool? = nil
     var why: String? = nil
+    /// silent | differs | close: `why` in the app's language.
+    var why_key: String? = nil
+    var shown: String { Names.part(part, fallback: name) }
+    var shownWhy: String? {
+        switch why_key {
+        case "silent": return String(localized: "이 자리에서는 이 악기 소리가 거의 없어서 여기서 고칠 수 없어요")
+        case "differs": return String(localized: "이 자리에서는 이 악기 소리가 원곡과 달라서, 여기서만 고치면 빗나가요. 곡 전체로 고쳐 주세요")
+        case "close": return String(localized: "이 자리에서는 이 악기 소리가 원곡과 조금 달라요. 뺀 소리에 모음이 남는지 들어 보세요")
+        default: return why
+        }
+    }
+}
+
+/// Names the engine writes in Korean, shown in the app's language: instrument parts, song sections, checks.
+enum Names {
+    static func part(_ id: String, fallback: String) -> String {
+        switch id {
+        case "vocals": return String(localized: "보컬")
+        case "backing_vocals": return String(localized: "코러스")
+        case "instrumental": return String(localized: "반주")
+        case "drums": return String(localized: "드럼")
+        case "bass": return String(localized: "베이스")
+        case "guitar": return String(localized: "part.guitar", defaultValue: "기타", comment: "The guitar part (not 'other')")
+        case "keyboard": return String(localized: "건반")
+        case "percussion": return String(localized: "타악기")
+        case "strings": return String(localized: "현악")
+        case "synth": return String(localized: "신스")
+        case "fx": return String(localized: "효과음")
+        case "brass": return String(localized: "금관")
+        case "woodwinds": return String(localized: "목관")
+        default: return fallback
+        }
+    }
+
+    /// The importer's section names ("1절", "후렴", …) from the song's [Verse 1] / [Chorus] tags.
+    static func section(_ s: String) -> String {
+        if s.hasSuffix("절"), let n = Int(s.dropLast()) { return String(localized: "\(n)절") }
+        switch s {
+        case "절": return String(localized: "절")
+        case "후렴": return String(localized: "후렴")
+        case "마지막 후렴": return String(localized: "마지막 후렴")
+        case "프리코러스": return String(localized: "프리코러스")
+        case "후렴 뒤": return String(localized: "후렴 뒤")
+        case "브릿지": return String(localized: "브릿지")
+        case "전주": return String(localized: "전주")
+        case "후주": return String(localized: "후주")
+        case "간주": return String(localized: "간주")
+        default: return s
+        }
+    }
+
+    /// 곡 점검's checks (checkup.json `checks[].check`).
+    static func check(_ id: String, fallback: String) -> String {
+        switch id {
+        case "sibilance": return String(localized: "ㅅ·ㅈ·ㅊ 소리")
+        case "resonance": return String(localized: "계속 울리는 소리")
+        case "level": return String(localized: "구간 크기")
+        case "stereo": return String(localized: "낮은 소리 좌우")
+        case "clipping": return String(localized: "소리 잘림")
+        case "top": return String(localized: "고음")
+        case "ending": return String(localized: "곡 끝")
+        case "pitch": return String(localized: "음정")
+        default: return fallback
+        }
+    }
 }

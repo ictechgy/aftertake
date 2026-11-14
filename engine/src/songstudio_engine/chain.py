@@ -21,6 +21,7 @@ import numpy as np
 
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
+from .messages import t as tr
 from .project import Project, ProjectError, decode, encode, ffmpeg
 
 CARDS = ("declick", "tonal", "denoise", "deess", "deshimmer", "eq")
@@ -291,11 +292,11 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     candidate of its own. The candidate carries `chain` so the app can open it as cards."""
     mark = next((m for m in project.marks if m.get("id") == mark_id), None)
     if mark is None:
-        raise ProjectError(f"짚은 곳이 없습니다: {mark_id}")
+        raise ProjectError(tr("짚은 곳이 없습니다: {id}", id=mark_id))
     chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
     if not any(c["on"] and c["amount"] > 0 for c in chain):
         if draft:
-            raise ProjectError("켜진 카드가 없습니다.")
+            raise ProjectError(tr("켜진 카드가 없습니다."))
         # the user turned every card off: their card sound goes away
         remove_candidate(project, f"cards-{mark_id}")
         return {"id": f"cards-{mark_id}", "removed": True}
@@ -317,18 +318,18 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         from .stems import STEM_CARDS, card_band, check_spot, guided, others_of, stem_entry
         entry = stem_entry(project, part)
         if not entry.get("fix"):
-            raise ProjectError(f"{entry['name']} 소리는 원곡과 잘 맞지 않아 듣기에만 써요. 곡 전체로 고쳐 주세요.")
+            raise ProjectError(tr("{name} 소리는 원곡과 잘 맞지 않아 듣기에만 써요. 곡 전체로 고쳐 주세요.", name=entry["name"]))
         stem = _fit_len(decode(project.root / entry["file"], sr, ch), len(audio))
         rest = others_of(project, part, sr, ch, len(audio))
         on_stem = [c for c in chain if c["kind"] in STEM_CARDS]
         if not any(c["on"] and c["amount"] > 0 for c in on_stem):
-            raise ProjectError("한 악기에서는 클릭·칙, 치찰음, 쉬머 카드만 써요. 그중 하나를 켜 주세요.")
+            raise ProjectError(tr("한 악기에서는 클릭·칙, 치찰음, 쉬머 카드만 써요. 그중 하나를 켜 주세요."))
         xs = stem[ca:cb]
         focus = (s - ca / sr, e - ca / sr)
         ys = process(xs, sr, on_stem, band, focus)
         spot = check_spot(audio[ca:cb], xs, ys, sr, card_band(on_stem, band, sr), focus)
         if not spot["ok"]:
-            raise ProjectError(spot["why"])
+            raise ProjectError(tr(spot["why"]))
         clicks = any(c["kind"] == "declick" and c["on"] for c in on_stem)
         y = guided(audio[ca:cb], xs, ys, sr, None if rest is None else rest[ca:cb], n=512 if clicks else 1024)
         y = y[a - ca:b - ca]

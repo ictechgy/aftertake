@@ -22,6 +22,11 @@ scripts/build-app.sh --open       # build/SongStudio.app
 
 - The first launch asks for "Desktop folder" access. Allow it once. The build is signed with a development certificate, so rebuilding won't ask again.
 - Needs macOS 15 or later and Xcode (Swift 6).
+- The app is in Korean, English, Japanese and Chinese (Simplified) and follows the Mac's language (System Settings › General › Language & Region, or per app). Other languages get English.
+
+### Translations
+
+Korean text in the code is the key. After adding or changing text, run `scripts/sync-strings.sh` (adds new keys to `app/Localizable.xcstrings`), add the English, Japanese and Chinese to `app/translations.py`, then `scripts/apply-translations.py` (writes them in and checks the placeholders). `build-app.sh` runs the sync and warns about anything untranslated.
 
 ## Bring in a song
 
@@ -105,6 +110,8 @@ Example flow: mark spots in the app and press 고쳐 달라고 하기 on each, t
 (cd app && swift test)
 ```
 
+`LocalizationTests` fails if any text is missing a language.
+
 The app tests check playback offline: switching between sources has no step larger than the crossfade allows, the loop seam doesn't click, and a source shorter than the others is silent past its end.
 
 ## Debugging
@@ -115,7 +122,7 @@ Pass environment variables at launch and the app saves its own window as an imag
 open --env SONGSTUDIO_SNAPSHOT=/tmp/shot.png --env SONGSTUDIO_VIEW=29.2,31.2 --env SONGSTUDIO_ACTIVE=1 build/SongStudio.app
 ```
 
-You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_SPECTRUM=1` (frequency view on), `SONGSTUDIO_RENDER=1` (render the selected mark's cards), `SONGSTUDIO_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `SONGSTUDIO_SOLO=<part>` / `SONGSTUDIO_MUTE=<part>` (악기별 소리 만 듣기 / 빼기), `SONGSTUDIO_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `SONGSTUDIO_PICK=<seconds>` (음표 줄에서 그 시각의 음을 고름, `SONGSTUDIO_MARK=1`과 함께면 짚음), `SONGSTUDIO_HINTS=1` (show the one-time bubbles in a screenshot run), `SONGSTUDIO_BAND=lo,hi` (Hz, a box with `SONGSTUDIO_SELECT`), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`.
+You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_SPECTRUM=1` (frequency view on), `SONGSTUDIO_RENDER=1` (render the selected mark's cards), `SONGSTUDIO_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `SONGSTUDIO_SOLO=<part>` / `SONGSTUDIO_MUTE=<part>` (악기별 소리 만 듣기 / 빼기), `SONGSTUDIO_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `SONGSTUDIO_PICK=<seconds>` (음표 줄에서 그 시각의 음을 고름, `SONGSTUDIO_MARK=1`과 함께면 짚음), `SONGSTUDIO_HINTS=1` (show the one-time bubbles in a screenshot run), `SONGSTUDIO_BAND=lo,hi` (Hz, a box with `SONGSTUDIO_SELECT`), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`. To see another language, add `--args -AppleLanguages "(en)"` (or `ja`, `zh-Hans`) after the app path.
 
 ## Rules
 

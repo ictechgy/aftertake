@@ -315,20 +315,28 @@ final class TimelineContentView: NSView {
         ctx.restoreGState()
         drawLaneNames(ctx, L)
         if model.player?.source(0) == nil, model.root != nil {
-            drawText("소리를 읽는 중…", at: CGPoint(x: 64, y: L.wave.midY - 8), color: Theme.sub, size: 13)
+            drawText(String(localized: "소리를 읽는 중…"), at: CGPoint(x: 64, y: L.wave.midY - 8), color: Theme.sub, size: 13)
         }
     }
 
     private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
-        var names: [(String, CGRect)] = [("가사", L.lyricsLane), ("소리", L.wave)]
-        if let t = model?.noteTrack { names.append(("\(t.name)\n음표", L.notesLane)) }
-        for (i, part) in (model?.stems?.present ?? []).prefix(L.stemCount).enumerated() { names.append((part.name, L.stemRect(i))) }
-        if model?.showSpectrum ?? false { names.append(("주파수", L.spectro)) }
+        var names: [(String, CGRect)] = [(String(localized: "가사"), L.lyricsLane), (String(localized: "소리"), L.wave)]
+        if let t = model?.noteTrack { names.append((String(localized: "\(t.shown)\n음표"), L.notesLane)) }
+        for (i, part) in (model?.stems?.present ?? []).prefix(L.stemCount).enumerated() { names.append((part.shown, L.stemRect(i))) }
+        if model?.showSpectrum ?? false { names.append((String(localized: "주파수"), L.spectro)) }
         ctx.setFillColor(Theme.line.cgColor)
         ctx.fill(CGRect(x: TimelineLayout.gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
         for (name, r) in names where r.height > 0 {
-            let attrs = textAttrs(color: Theme.sub, size: 11.5, weight: .medium)
-            let size = (name as NSString).size(withAttributes: attrs)
+            // a long name in another language shrinks to fit the gutter rather than run off its left edge
+            var fontSize: CGFloat = 11.5
+            var attrs = textAttrs(color: Theme.sub, size: fontSize, weight: .medium)
+            var size = (name as NSString).size(withAttributes: attrs)
+            let room = TimelineLayout.gutter - 10
+            if size.width > room {
+                fontSize = max(7.5, fontSize * room / size.width)
+                attrs = textAttrs(color: Theme.sub, size: fontSize, weight: .medium)
+                size = (name as NSString).size(withAttributes: attrs)
+            }
             (name as NSString).draw(at: CGPoint(x: TimelineLayout.gutter - 8 - size.width, y: r.midY - size.height / 2),
                                     withAttributes: attrs)
         }
@@ -821,7 +829,7 @@ final class TimelineContentView: NSView {
            let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
             tip = line.text
         } else if let n = noteHit(p) {
-            tip = "\(MelodyTrack.name(n.pitch)) · 누르면 이 음을 골라요, 두 번 누르면 짚어요"
+            tip = String(localized: "\(MelodyTrack.name(n.pitch)) · 누르면 이 음을 골라요, 두 번 누르면 짚어요")
         }
         if toolTip != tip { toolTip = tip }
     }

@@ -10,6 +10,7 @@ from pathlib import Path
 from songpipe import lyrics as L
 from songpipe.song import parse_song
 
+from .messages import t as tr
 from .project import SCHEMA_VERSION, ProjectError, decode, now_iso, probe, projects_root, read_json, write_json
 
 AUDIO_NAMES = ("audio.wav", "audio.flac", "audio.mp3", "audio.m4a")
@@ -181,15 +182,15 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
                 force: bool = False, log=print) -> Path:
     src = Path(song_dir).expanduser().resolve()
     if not (src / "song.md").exists():
-        raise ProjectError(f"songpipe 곡 폴더가 아닙니다(song.md 없음): {src}")
+        raise ProjectError(tr("songpipe 곡 폴더가 아닙니다(song.md 없음): {path}", path=src))
     audio = next((src / n for n in AUDIO_NAMES if (src / n).exists()), None)
     if audio is None:
-        raise ProjectError(f"오디오가 아직 없습니다: {src}")
+        raise ProjectError(tr("오디오가 아직 없습니다: {path}", path=src))
     song = parse_song((src / "song.md").read_text(encoding="utf-8"))
 
     dst = projects_root() / (slug or _slug(src))
     if (dst / "project.json").exists() and not force:
-        raise ProjectError(f"이미 있는 프로젝트입니다: {dst} (다시 가져오려면 --force. 짚은 표시와 후보는 남깁니다)")
+        raise ProjectError(tr("이미 있는 프로젝트입니다: {path} (다시 가져오려면 --force. 짚은 표시와 후보는 남깁니다)", path=dst))
     dst.mkdir(parents=True, exist_ok=True)
 
     sr, ch = probe(audio)

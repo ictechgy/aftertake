@@ -29,6 +29,11 @@ Antigravity and GLM, and measuring 「네가 불행했음 좋겠어」):
                90 cents is the note being read wrong, not sung wrong. 2026-11-14, 「네가 불행했음 좋겠어」: half the
                410 measured notes within 6 cents; 31 between 30 and 90 cents, of which 5 held steady.
 
+Every finding also carries `msg` {key, args}: the app shows it in the user's language (the Korean `title` and
+`detail` are for the AI and older apps). Keys: sibilance, level.louder/quieter, stereo, clipping, clipping.song,
+resonance, top, ending.word, ending.abrupt, pitch.high/low. Args are raw values (lyrics and section names as
+written, numbers unformatted).
+
 Left out on purpose: 2-4 kHz peaks judged per window (in this song the strongest were a guitar in the solo
 and the outro), clicks without a marked example (every snare stands out), shimmer (on this song the repair's own
 condition holds in 99.8% of frames: a list or a whole-song pass would be a constant small high cut that the
@@ -40,6 +45,7 @@ import re
 
 import numpy as np
 
+from .messages import t as tr
 from .project import Project, ProjectError, decode, now_iso, read_json, write_json
 
 ALGORITHM = "checkup-v1"
@@ -126,6 +132,7 @@ def check_sibilance(project, lines, P, f, ht) -> list[dict]:
                     "fmin": 5000, "fmax": 10000, "score": round(over, 1), "kind": "noise",
                     "title": f"「{word}」의 '{ch}' 소리가 날카로운 것 같아요",
                     "detail": f"이 곡의 다른 ㅅ·ㅈ·ㅊ보다 {over:.0f}dB 세요",
+                    "msg": {"key": "sibilance", "args": {"word": word, "syllable": ch, "db": round(over)}},
                     "chain": [{"kind": "deess", "on": True, "amount": 0.4}]})
     return out
 
@@ -164,8 +171,10 @@ def check_level(lines, m, sr, off) -> list[dict]:
             if abs(d) > 4:
                 out.append({"check": "level", "start": round(s, 3), "end": round(e, 3), "score": round(abs(d), 1),
                             "kind": "other",
-                            "title": f"{name}이 다른 {kind}보다 {'큰' if d > 0 else '작은'} 것 같아요",
-                            "detail": f"같은 {kind}끼리 견주면 {abs(d):.1f}dB {'커요' if d > 0 else '작아요'}"})
+                            "title": f"{name} 구간이 다른 {kind}보다 {'큰' if d > 0 else '작은'} 것 같아요",
+                            "detail": f"같은 {kind}끼리 견주면 {abs(d):.1f}dB {'커요' if d > 0 else '작아요'}",
+                            "msg": {"key": "level.louder" if d > 0 else "level.quieter",
+                                    "args": {"section": name, "kind": kind, "db": round(abs(d), 1)}}})
     return out
 
 
@@ -196,7 +205,8 @@ def check_stereo(x, sr) -> list[dict]:
         if e - s >= 0.5 + 0.25:   # at least two overlapping windows: 0.75 s
             out.append({"check": "stereo", "start": round(s, 3), "end": round(e, 3), "fmin": 20, "fmax": 120,
                         "score": round(e - s, 1), "kind": "other", "title": "낮은 소리가 좌우에서 서로 지우는 것 같아요",
-                        "detail": f"{e - s:.1f}초 동안 베이스가 얇게 들릴 수 있어요(한쪽 스피커로 들으면 더)"})
+                        "detail": f"{e - s:.1f}초 동안 베이스가 얇게 들릴 수 있어요(한쪽 스피커로 들으면 더)",
+                        "msg": {"key": "stereo", "args": {"seconds": round(e - s, 1)}}})
         k = j
     return out
 
@@ -216,9 +226,11 @@ def check_clipping(x, sr) -> list[dict]:
     if len(clusters) > 20:
         return [{"check": "clipping", "scope": "song", "score": float(len(clusters)), "kind": "noise",
                  "title": f"소리가 천장에 닿아 잘린 곳이 {len(clusters)}군데예요",
-                 "detail": "곡 전체가 세게 눌려 있어요. 처리로 되살리긴 어려워요"}]
+                 "detail": "곡 전체가 세게 눌려 있어요. 처리로 되살리긴 어려워요",
+                 "msg": {"key": "clipping.song", "args": {"count": len(clusters)}}}]
     return [{"check": "clipping", "start": round(s / sr - 0.02, 3), "end": round(e / sr + 0.02, 3), "score": float(n),
-             "kind": "noise", "title": "소리가 천장에 닿아 잘린 것 같아요", "detail": f"찌그러진 곳 {n}군데"}
+             "kind": "noise", "title": "소리가 천장에 닿아 잘린 것 같아요", "detail": f"찌그러진 곳 {n}군데",
+             "msg": {"key": "clipping", "args": {"count": n}}}
             for s, e, n in clusters]
 
 
@@ -255,6 +267,7 @@ def check_resonance(m, sr) -> list[dict]:
                     "score": round(float(np.mean([v for _, v in blocks])), 1), "kind": "noise",
                     "title": f"{hz / 1000:.1f}kHz에서 계속 울리는 소리가 있는 것 같아요",
                     "detail": f"10초 구간 {len(blocks)}곳에서 같은 높이로 울려요",
+                    "msg": {"key": "resonance", "args": {"khz": round(hz / 1000, 1), "blocks": len(blocks)}},
                     "chain": [{"kind": "tonal", "on": True, "amount": 0.5}]})
     return out
 
@@ -271,7 +284,8 @@ def check_top(P, f) -> list[dict]:
         return []
     return [{"check": "top", "scope": "song", "score": round(16 - edge / 1000, 1), "kind": "other",
              "title": f"{edge / 1000:.0f}kHz 위 고음이 거의 없어요",
-             "detail": "잘라낸 듯 막혀 있어요. 처리로 되살리긴 어려워요. 다른 테이크나 원본 파일을 확인해 보세요"}]
+             "detail": "잘라낸 듯 막혀 있어요. 처리로 되살리긴 어려워요. 다른 테이크나 원본 파일을 확인해 보세요",
+             "msg": {"key": "top", "args": {"khz": round(edge / 1000)}}}]
 
 
 def check_ending(x, sr, lines=(), off=0.0) -> list[dict]:
@@ -280,14 +294,16 @@ def check_ending(x, sr, lines=(), off=0.0) -> list[dict]:
     if words and float(words[-1]["e"]) + off >= dur - 0.05:
         return [{"check": "ending", "start": round(max(0.0, dur - 1.5), 3), "end": round(dur, 3), "score": 10.0,
                  "kind": "ending", "title": "마지막 가사를 부르다 끊기는 것 같아요",
-                 "detail": f"「{words[-1]['w']}」이 곡 끝까지 이어져요"}]
+                 "detail": f"「{words[-1]['w']}」 부분이 곡 끝까지 이어져요",
+                 "msg": {"key": "ending.word", "args": {"word": words[-1]["w"]}}}]
     last, prev = x[-int(0.05 * sr):], x[-int(1.05 * sr):-int(0.05 * sr)]
     lv = 10 * np.log10((last.astype(np.float64) ** 2).mean() + 1e-15)
     pv = 10 * np.log10((prev.astype(np.float64) ** 2).mean() + 1e-15)
     if lv > -45 and lv - pv > -3:
         return [{"check": "ending", "start": round(max(0.0, dur - 1.5), 3), "end": round(dur, 3), "score": round(lv + 45, 1),
                  "kind": "ending", "title": "소리가 남은 채 뚝 끝나는 것 같아요",
-                 "detail": "일부러 끊은 끝이면 그대로 두세요"}]
+                 "detail": "일부러 끊은 끝이면 그대로 두세요",
+                 "msg": {"key": "ending.abrupt", "args": {}}}]
     return []
 
 
@@ -335,7 +351,10 @@ def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] |
                     "score": round(abs(cents)), "kind": "melody", "pitch": int(n["pitch"]), "pitch_part": "vocals",
                     "title": f"{where} 음이 조금 {'높은' if cents > 0 else '낮은'} 것 같아요",
                     "detail": f"{name(int(n['pitch']))}보다 {abs(cents):.0f}센트 {'높게' if cents > 0 else '낮게'} 머물러요 "
-                              f"(반음이 100센트){tuned}"})
+                              f"(반음이 100센트){tuned}",
+                    "msg": {"key": "pitch.high" if cents > 0 else "pitch.low",
+                            "args": {"word": word, "note": name(int(n["pitch"])), "cents": round(abs(cents)),
+                                     "tuning": round(tuning) if abs(tuning) >= 10 else 0}}})
     return out
 
 
@@ -346,7 +365,7 @@ def checkup(project: Project) -> dict:
     if x.shape[1] == 1:
         x = np.repeat(x, 2, axis=1)
     if len(x) < sr * 2:
-        raise ProjectError("곡이 너무 짧아 점검할 수 없습니다.")
+        raise ProjectError(tr("곡이 너무 짧아 점검할 수 없습니다."))
     m = x.mean(axis=1).astype(np.float64)
     lines = project.lyrics.get("lines", [])
     off = project.lyrics_offset

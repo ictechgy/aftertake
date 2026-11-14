@@ -112,7 +112,7 @@ enum Panels {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
-        p.message = "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 고르세요. 사본으로 가져오고, 원래 폴더는 바꾸지 않습니다."
+        p.message = String(localized: "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 고르세요. 사본으로 가져오고, 원래 폴더는 바꾸지 않습니다.")
         p.directoryURL = Paths.repoRoot.deletingLastPathComponent().appendingPathComponent("songpipe/songs")
         if p.runModal() == .OK, let url = p.url { model.importSong(url) }
     }

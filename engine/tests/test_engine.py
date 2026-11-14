@@ -1,4 +1,5 @@
 import json
+import re
 
 import numpy as np
 import pytest
@@ -675,6 +676,7 @@ def test_checkup_pitch_finds_steady_off_notes_only(project):
     assert 50 <= f["score"] <= 60 and "낮" in f["title"] and "E4" in f["detail"]
     assert {"check": "pitch", "name": "음정", "found": 1, "ran": True} in r["checks"]
     assert "센트 높게 불려서" in f["detail"]                                # the song's +15 cents, taken off
+    assert f["msg"]["key"] == "pitch.low" and f["msg"]["args"]["note"] == "E4" and 13 <= f["msg"]["args"]["tuning"] <= 17
     # a pitch line with no clear frames: not measured, rather than "found nothing"
     write_json(project.root / "melody.json", {"schema_version": 1, "hop": hop, "tracks": [
         {"part": "vocals", "name": "보컬", "source": "suno", "notes": notes, "contour": [None] * 600}]})
@@ -1036,3 +1038,22 @@ def test_a_quiet_part_is_not_lifted_to_the_loud_parts_level(tmp_path):
     synth = next(q for q in data["parts"] if q["part"] == "synth")
     assert synth["gain"] <= GAIN_LIMIT
     assert data["leftover_db"] < 0                               # the parts together are not louder than the song
+
+
+def test_messages_follow_the_apps_language(monkeypatch):
+    from songstudio_engine.messages import TABLE, lang, t
+
+    monkeypatch.delenv("SONGSTUDIO_LANG", raising=False)
+    assert t("짚은 곳이 없습니다: {id}", id="m1") == "짚은 곳이 없습니다: m1"           # the AI and the CLI: Korean
+    monkeypatch.setenv("SONGSTUDIO_LANG", "en")
+    assert t("짚은 곳이 없습니다: {id}", id="m1") == "No such mark: m1"
+    monkeypatch.setenv("SONGSTUDIO_LANG", "zh-Hans-CN")
+    assert lang() == "zh-Hans"
+    monkeypatch.setenv("SONGSTUDIO_LANG", "fr")
+    assert lang() == "ko"
+    monkeypatch.setenv("SONGSTUDIO_LANG", "ja")
+    assert t("처음 보는 문장") == "처음 보는 문장"                                     # not in the table: as is
+    for ko, tr in TABLE.items():                                                     # every language, same fields
+        fields = sorted(re.findall(r"{(\w+)}", ko))
+        for code in ("en", "ja", "zh-Hans"):
+            assert sorted(re.findall(r"{(\w+)}", tr[code])) == fields, (ko, code)

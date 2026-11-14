@@ -29,7 +29,7 @@ struct ContentView: View {
         .overlayPreferenceValue(ABSwitchAnchor.self) { anchor in
             GeometryReader { g in
                 if let anchor, !abHintSeen, AppModel.showsHints, !model.candidates.isEmpty {
-                    Bubble(text: "고친 소리가 생겼어요. 여기서 원본과 바꿔 들어 보세요 (` 키).") { abHintSeen = true }
+                    Bubble(text: String(localized: "고친 소리가 생겼어요. 여기서 원본과 바꿔 들어 보세요 (` 키).")) { abHintSeen = true }
                         .fixedSize()
                         .offset(x: g[anchor].minX, y: g[anchor].maxY + 8)
                 }
@@ -64,8 +64,8 @@ private struct TopBar: View {
                     .background(Circle().fill(Color(Theme.ink)))
             }
             .buttonStyle(.plain)
-            .help(model.isPlaying ? "멈추기 (Space)" : "재생 (Space)")
-            .accessibilityLabel(model.isPlaying ? "멈추기" : "재생")
+            .help(model.isPlaying ? String(localized: "멈추기 (Space)") : String(localized: "재생 (Space)"))
+            .accessibilityLabel(model.isPlaying ? String(localized: "멈추기") : String(localized: "재생"))
 
             Text(Fmt.time(clock.time))
                 .font(.system(size: 14, design: .monospaced))
@@ -79,7 +79,7 @@ private struct TopBar: View {
                     Text("원본").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
                         .help("고친 소리가 생기면 여기서 원본과 바꿔 들어요")
                 } else {
-                    Segmented(items: [(0, "원본"), (1, model.fixedLabel)],
+                    Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
                               selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
                                                  set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
                               compact: true)
@@ -304,18 +304,18 @@ private struct MarkRow: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture { model.selectMark(selected ? nil : mark.id) }
-        .help(selected ? "다시 누르면 닫혀요" : "")
+        .help(selected ? String(localized: "다시 누르면 닫혀요") : "")
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     static func label(_ s: AppModel.MarkState) -> String {
         switch s {
-        case .fresh: return "부탁 전"
-        case .requested: return "부탁했어요"
-        case .fixes(let n): return "고친 소리 \(n)개"
-        case .chosen: return "골랐어요"
-        case .keptOriginal: return "원본 그대로"
+        case .fresh: return String(localized: "부탁 전")
+        case .requested: return String(localized: "부탁했어요")
+        case .fixes(let n): return String(localized: "고친 소리 \(n)개")
+        case .chosen: return String(localized: "골랐어요")
+        case .keptOriginal: return String(localized: "원본 그대로")
         }
     }
 }
@@ -340,7 +340,7 @@ private struct MarkDetail: View {
             if let p = mark.pitch, let part = mark.pitch_part {
                 LabeledRow("음") {
                     HStack(spacing: 10) {
-                        Text("\(model.melody?.track(part)?.name ?? part) \(MelodyTrack.name(p))")
+                        Text(verbatim: "\(model.melody?.track(part)?.shown ?? Names.part(part, fallback: part)) \(MelodyTrack.name(p))")
                             .font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink))
                         if model.notePart != part, model.melody?.track(part) != nil {
                             Button("음표 보기") { model.toggleNotes(part) }
@@ -354,9 +354,9 @@ private struct MarkDetail: View {
                     HStack(spacing: 10) {
                         Text(Fmt.band(band)).font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink))
                         let solo = model.bandSolo && model.soloBand == band
-                        Button(solo ? "모두 듣기" : "이 높이만 듣기") { model.toggleBandSolo() }
+                        Button(solo ? String(localized: "모두 듣기") : String(localized: "이 높이만 듣기")) { model.toggleBandSolo() }
                             .buttonStyle(TextButtonStyle(size: 11.5, ink: true))
-                            .help(solo ? "모든 소리를 다시 들어요 (B)" : "짚은 높이(주파수 대역)만 남기고 들어요. 고친 소리를 들을 때도 그대로예요 (B)")
+                            .help(solo ? String(localized: "모든 소리를 다시 들어요 (B)") : String(localized: "짚은 높이(주파수 대역)만 남기고 들어요. 고친 소리를 들을 때도 그대로예요 (B)"))
                         Button("지우기") { model.clearBand(mark.id) }
                             .buttonStyle(TextButtonStyle(size: 11.5))
                             .help("높이 없이 이 시간 전체를 짚은 것으로 돼요")
@@ -398,7 +398,7 @@ private struct MarkDetail: View {
                 HStack(spacing: 8) {
                     Text("고치기").font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Segmented(items: [(FixWay.ai, "AI에게 부탁"), (FixWay.cards, "카드로 고치기")], selection: $way, compact: true)
+                    Segmented(items: [(FixWay.ai, String(localized: "AI에게 부탁")), (FixWay.cards, String(localized: "카드로 고치기"))], selection: $way, compact: true)
                 }
                 switch way {
                 case .ai:
@@ -492,13 +492,13 @@ private struct CardsSection: View {
             if !parts.isEmpty {
                 HStack(spacing: 8) {
                     Text("어느 소리에서").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                    Segmented(items: [("", "곡 전체")] + parts.map { ($0.part, $0.name) },
+                    Segmented(items: [("", String(localized: "곡 전체"))] + parts.map { ($0.part, $0.shown) },
                               selection: Binding(get: { mark.stem ?? "" },
                                                  set: { model.setMarkStem(mark.id, $0.isEmpty ? nil : $0) }),
                               compact: true)
                 }
                 .help("한 악기를 고르면 그 악기 소리에서만 고쳐요. 예: 보컬의 ㅅ만 줄이고 하이햇은 그대로")
-                if let fit = model.cardCandidate(for: mark.id)?.stem, fit.part == mark.stem, let why = fit.why {
+                if let fit = model.cardCandidate(for: mark.id)?.stem, fit.part == mark.stem, let why = fit.shownWhy {
                     Text(why).font(.system(size: 11)).foregroundStyle(Color(Theme.accent))
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -546,7 +546,7 @@ private struct CardsSection: View {
                     .toggleStyle(.switch).controlSize(.mini).labelsHidden()
                 Text(kind.label).font(.system(size: 12.5, weight: c.on && !wholeOnly ? .semibold : .regular))
                     .foregroundStyle(Color(c.on && !wholeOnly ? Theme.ink : Theme.sub))
-                Text(wholeOnly ? "곡 전체에서만 써요" : kind.hint(band: mark.band != nil))
+                Text(wholeOnly ? String(localized: "곡 전체에서만 써요") : kind.hint(band: mark.band != nil))
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -571,7 +571,7 @@ private struct CardsSection: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(kind.label), \(c.on ? "켜짐" : "꺼짐")")
+        .accessibilityLabel(c.on ? String(localized: "\(kind.label), 켜짐") : String(localized: "\(kind.label), 꺼짐"))
     }
 }
 
@@ -623,8 +623,8 @@ private struct StemsSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if let t = model.noteTrack {
                         Text(t.source == "suno"
-                             ? "\(t.name) 음표는 Suno가 이 소리를 MIDI로 옮긴 거예요. 박자에 맞춰 정리돼서 실제 소리보다 조금 이르거나 늦을 수 있어요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요."
-                             : "\(t.name) 음표는 소리에서 음높이를 재서 만든 거예요. 가는 선이 실제로 부른 음높이예요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요.")
+                             ? String(localized: "\(t.shown) 음표는 Suno가 이 소리를 MIDI로 옮긴 거예요. 박자에 맞춰 정리돼서 실제 소리보다 조금 이르거나 늦을 수 있어요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요.")
+                             : String(localized: "\(t.shown) 음표는 소리에서 음높이를 재서 만든 거예요. 가는 선이 실제로 부른 음높이예요. 음표를 누르면 그 음을 고르고, 두 번 누르면 짚어요."))
                             .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -636,7 +636,7 @@ private struct StemsSection: View {
     private func row(_ p: StemPart) -> some View {
         let solo = model.soloStems.contains(p.part), muted = model.mutedStems.contains(p.part)
         return HStack(spacing: 8) {
-            Text(p.name).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
+            Text(p.shown).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
             if !(p.fix ?? false) {
                 Text("듣기만").font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
                     .help("이 악기 소리는 원곡과 크기 흐름이 잘 맞지 않아서 듣기에만 써요. 고치기는 곡 전체로 해요")
@@ -645,11 +645,11 @@ private struct StemsSection: View {
             if model.melody?.track(p.part) != nil {
                 Button("음표") { model.toggleNotes(p.part) }
                     .buttonStyle(OutlineButtonStyle(on: model.notePart == p.part))
-                    .help("\(p.name)의 음을 타임라인에 피아노 롤로 보여줘요")
+                    .help("\(p.shown)의 음을 타임라인에 피아노 롤로 보여줘요")
             }
             Button("만 듣기") { model.toggleSolo(p.part) }
                 .buttonStyle(OutlineButtonStyle(on: solo))
-                .help("Suno가 나눈 \(p.name) 소리만 들어요. 곡 안에서보다 깨끗하거나 다르게 들릴 수 있어요")
+                .help("Suno가 나눈 \(p.shown) 소리만 들어요. 곡 안에서보다 깨끗하거나 다르게 들릴 수 있어요")
             Button("빼기") { model.toggleMute(p.part) }
                 .buttonStyle(OutlineButtonStyle(on: muted))
                 .help("Suno가 나눈 나머지 소리만 들어요")
@@ -722,15 +722,15 @@ private struct CheckupSection: View {
                             }
                         }
                         if places.count > 5 {
-                            Button(all ? "줄여 보기" : "\(places.count - 5)곳 더 보기") { all.toggle() }
+                            Button(all ? String(localized: "줄여 보기") : String(localized: "\(places.count - 5)곳 더 보기")) { all.toggle() }
                                 .buttonStyle(TextButtonStyle(size: 11.5))
                         }
                     }
                     ForEach(notes) { f in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(f.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
-                                Text(f.detail).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                                Text(f.shownTitle).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
+                                Text(f.shownDetail).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             Spacer(minLength: 6)
@@ -738,7 +738,7 @@ private struct CheckupSection: View {
                         }
                     }
                     if let checks = model.checkup?.checks {
-                        Text("잰 것: " + checks.filter(\.ran).map(\.name).joined(separator: ", "))
+                        Text("잰 것: \(checks.filter(\.ran).map { Names.check($0.check, fallback: $0.name) }.joined(separator: ", "))")
                             .font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -760,9 +760,9 @@ private struct FindingRow: View {
                 .frame(width: 9, height: 9)
                 .frame(width: 12, height: 17)
             VStack(alignment: .leading, spacing: 2) {
-                Text(f.title).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
+                Text(f.shownTitle).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
                     .foregroundStyle(Color(Theme.ink)).fixedSize(horizontal: false, vertical: true)
-                Text("\(Fmt.time(f.start ?? 0)) · \(f.detail)")
+                Text(verbatim: "\(Fmt.time(f.start ?? 0)) · \(f.shownDetail)")
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 6)
@@ -771,8 +771,8 @@ private struct FindingRow: View {
                 .help("문제가 아니에요. 목록에서 빼요")
             Button("짚기") { model.acceptFinding(f) }
                 .buttonStyle(OutlineButtonStyle())
-                .help(f.chain == nil ? "이 곳을 짚어요. 고치는 건 AI에게 부탁하거나 카드로 해요"
-                                     : "이 곳을 짚고, 맞는 카드로 고친 소리를 바로 만들어요")
+                .help(f.chain == nil ? String(localized: "이 곳을 짚어요. 고치는 건 AI에게 부탁하거나 카드로 해요")
+                                     : String(localized: "이 곳을 짚고, 맞는 카드로 고친 소리를 바로 만들어요"))
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(heard ? Color(Theme.panel) : Color.clear)
@@ -780,7 +780,7 @@ private struct FindingRow: View {
         .onTapGesture { model.listenFinding(f) }
         .help("눌러서 원본을 이 자리에서 들어요")
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(f.title)
+        .accessibilityLabel(f.shownTitle)
     }
 }
 
@@ -848,13 +848,13 @@ private struct SimilarSection: View {
                 if let t = search.template, t.count == 2 {
                     HStack(spacing: 6) {
                         Text("이 소리로 찾았어요: \(Fmt.time(t[0], ms: true))").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        Button(model.isHearing(t[0], t[1]) ? "듣는 중" : "듣기") { model.listenAt(t[0], t[1]) }
+                        Button(model.isHearing(t[0], t[1]) ? String(localized: "듣는 중") : String(localized: "듣기")) { model.listenAt(t[0], t[1]) }
                             .buttonStyle(TextButtonStyle(size: 11, ink: true))
                             .help("엔진이 기준으로 쓴 소리예요. 짚은 소리와 다르면 짚은 곳을 그 소리에 맞게 옮기고 다시 찾아요")
                     }
                 }
                 if list.isEmpty {
-                    Text(search.suggestions.isEmpty ? "비슷한 곳을 찾지 못했어요." : "찾은 곳을 모두 확인했어요.")
+                    Text(search.suggestions.isEmpty ? String(localized: "비슷한 곳을 찾지 못했어요.") : String(localized: "찾은 곳을 모두 확인했어요."))
                         .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                 } else {
                     VStack(spacing: 0) {
@@ -905,7 +905,7 @@ private struct SuggestionRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.describe(s.start, s.end)).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
                     .foregroundStyle(Color(Theme.ink)).lineLimit(1)
-                Text(heard ? "듣는 중 · \(Fmt.time(s.start))" : Fmt.time(s.start))
+                Text(heard ? String(localized: "듣는 중 · \(Fmt.time(s.start))") : Fmt.time(s.start))
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
             }
             Spacer(minLength: 6)
@@ -960,13 +960,21 @@ private struct AskClaude: View {
 }
 
 private struct LabeledRow<Content: View>: View {
-    let label: String
+    let label: LocalizedStringKey
     @ViewBuilder var content: Content
-    init(_ label: String, @ViewBuilder content: () -> Content) { self.label = label; self.content = content() }
+    init(_ label: LocalizedStringKey, @ViewBuilder content: () -> Content) { self.label = label; self.content = content() }
     var body: some View {
-        HStack(spacing: 8) {
-            Text(label).font(.system(size: 12)).foregroundStyle(Color(Theme.sub)).frame(width: 52, alignment: .leading)
-            content
+        // side by side when it fits; longer words in another language put the content under its label
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(label).font(.system(size: 12)).foregroundStyle(Color(Theme.sub)).lineLimit(1).fixedSize()
+                    .frame(minWidth: 52, alignment: .leading)
+                content.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label).font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                content
+            }
         }
     }
 }
@@ -998,7 +1006,7 @@ private struct ListenRow: View {
         let heard = playable && model.activeSlot == slot
         let removed = heard && c != nil && model.hearingRemoved
         let chosen = c == nil ? chosenID == "original" : chosenID == c?.id
-        let title = c.map { members.count > 1 ? $0.label : model.title(of: $0) } ?? "원본"
+        let title = c.map { members.count > 1 ? $0.shownLabel : model.title(of: $0) } ?? String(localized: "원본")
         HStack(alignment: .top, spacing: 10) {
             PlayGlyph(playing: false)
                 .fill(Color(heard ? Theme.ink : Theme.sub).opacity(heard ? 1 : 0.55))
@@ -1008,7 +1016,7 @@ private struct ListenRow: View {
                 Text(title).font(.system(size: 13, weight: heard ? .semibold : .regular))
                     .foregroundStyle(Color(Theme.ink)).lineLimit(2)
                 if members.count > 1, let c {
-                    Segmented(items: members.map { ($0.id, $0.strengthLevel?.label ?? $0.label) },
+                    Segmented(items: members.map { ($0.id, $0.strengthLevel?.label ?? $0.shownLabel) },
                               selection: Binding(get: { c.id }, set: { id in
                                   if let m = members.first(where: { $0.id == id }) {
                                       model.listen(to: m, at: markID, removed: nil)
@@ -1016,18 +1024,18 @@ private struct ListenRow: View {
                               }), compact: true)
                     .help("세기만 바꿔 들어요. 뺀 소리를 듣는 중이면 그대로 뺀 소리로 바꿔요")
                     if let other = members.first(where: { $0.id == chosenID }), other.id != c.id {
-                        Text("\(other.strengthLevel?.label ?? other.label)(으)로 골랐어요")
+                        Text("골랐어요: \(other.strengthLevel?.label ?? other.shownLabel)")
                             .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                     }
                 }
                 if heard, let c {
                     HStack(spacing: 8) {
-                        Text(removed ? "뺀 소리 듣는 중" : "듣는 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        Button(removed ? "고친 소리 듣기" : "뺀 소리 듣기") {
+                        Text(removed ? String(localized: "뺀 소리 듣는 중") : String(localized: "듣는 중")).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        Button(removed ? String(localized: "고친 소리 듣기") : String(localized: "뺀 소리 듣기")) {
                             model.listen(to: c, at: markID, removed: !removed)
                         }
                         .buttonStyle(TextButtonStyle(size: 11, ink: true))
-                        .help(removed ? "고친 소리로 돌아가요 (R)" : "원본에서 이 고친 소리가 뺀 것만 들어요. 목소리나 악기가 들리면 너무 세게 고친 거예요 (R)")
+                        .help(removed ? String(localized: "고친 소리로 돌아가요 (R)") : String(localized: "원본에서 이 고친 소리가 뺀 것만 들어요. 목소리나 악기가 들리면 너무 세게 고친 거예요 (R)"))
                     }
                     if removed {
                         Text("목소리나 악기가 들리면 너무 세게 고친 거예요.")
@@ -1064,7 +1072,7 @@ private struct ListenRow: View {
                 } else if let choose {
                     Button("고르기") { choose(c) }
                         .buttonStyle(OutlineButtonStyle())
-                        .help(c == nil ? "고치지 않고 원본 그대로 둬요" : "이 소리로 정해요")
+                        .help(c == nil ? String(localized: "고치지 않고 원본 그대로 둬요") : String(localized: "이 소리로 정해요"))
                 }
             }
         }
@@ -1074,20 +1082,20 @@ private struct ListenRow: View {
         .onTapGesture { if ready || !playable { model.listen(to: c, at: markID) } }
         .help(help(c, slot: slot))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(heard ? "\(title), \(removed ? "뺀 소리 " : "")듣는 중" : title)
+        .accessibilityLabel(heard ? (removed ? String(localized: "\(title), 뺀 소리 듣는 중") : String(localized: "\(title), 듣는 중")) : title)
     }
 
     static func melodyWarning(_ c: Candidate) -> String {
         let spans = (c.melody?.differs ?? []).filter { $0.count == 2 }
-        guard let first = spans.first else { return "멜로디가 달라졌을 수 있어요" }
-        let more = spans.count > 1 ? " 외 \(spans.count - 1)곳" : ""
-        return "멜로디가 달라졌을 수 있어요 (\(Fmt.time(first[0]))–\(Fmt.time(first[1]))\(more))"
+        guard let first = spans.first else { return String(localized: "멜로디가 달라졌을 수 있어요") }
+        let more = spans.count > 1 ? String(localized: " 외 \(spans.count - 1)곳") : ""
+        return String(localized: "멜로디가 달라졌을 수 있어요 (\(Fmt.time(first[0]))–\(Fmt.time(first[1]))\(more))")
     }
 
     private func help(_ c: Candidate?, slot: Int) -> String {
         var parts: [String] = []
-        if let n = c?.note, !n.isEmpty { parts.append(n) }
-        parts.append(slot == 0 ? "0 키로도 들을 수 있어요" : "\(slot) 키로도 들을 수 있어요")
+        if let n = c?.shownNote, !n.isEmpty { parts.append(n) }
+        parts.append(slot == 0 ? String(localized: "0 키로도 들을 수 있어요") : String(localized: "\(slot) 키로도 들을 수 있어요"))
         return parts.joined(separator: "\n")
     }
 }
