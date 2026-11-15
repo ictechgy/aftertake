@@ -54,6 +54,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var melody: MelodyFile?
     @Published var notePart: String?
     @Published private(set) var loadedStems: Set<String> = []
+    /// Counts 이펙트로 열기 presses, so the open marker can switch to 직접 수정 each time.
+    @Published private(set) var cardsOpened = 0
     private(set) var stemPeaks: [String: Peaks] = [:]
     private var stemFiles: [String: String] = [:]          // part -> file path loaded or loading
     @Published private(set) var soloStems: Set<String> = []
@@ -616,6 +618,13 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// What the top bar shows: while looping, the range that really repeats (as the ruler's tag does), else shownRange.
+    var readoutRange: (marker: Int?, range: ClosedRange<Double>)? {
+        guard looping, let r = loopRange else { return shownRange }
+        let fromSelection = selection.map { $0.upperBound - $0.lowerBound > 0.02 } ?? false
+        return (fromSelection ? nil : selectedMark.map { number(of: $0) }, r)
+    }
+
     /// The range to repeat: the selection, else the selected mark (a point gets ±0.2 s).
     var loopRange: ClosedRange<Double>? {
         if let s = selection, s.upperBound - s.lowerBound > 0.02 { return s }
@@ -1079,6 +1088,7 @@ final class AppModel: ObservableObject {
     func openCards(from c: Candidate) {
         guard let id = c.mark_id, let chain = c.chain else { return }
         updateMark(id) { $0.chain = chain }
+        cardsOpened += 1   // the open marker turns to 직접 수정 even when the chain was already this one
         status = String(localized: "\(c.shownLabel)의 이펙트 설정을 불러왔어요. 강도를 바꾸면 다시 만들어요")
     }
 

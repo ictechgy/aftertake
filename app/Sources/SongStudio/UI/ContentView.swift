@@ -15,12 +15,12 @@ struct ContentView: View {
                 TimelineRepresentable(model: model)
                     .frame(minWidth: 520, minHeight: 300)
                     .overlay(alignment: .topLeading) {
-                        // beside the S / M buttons: one click hears the whole song again
-                        if model.stemListening != nil {
+                        // over the solo / mute buttons: one click hears the whole song again
+                        if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
                             Button("솔로·뮤트 해제") { model.hearAllStems() }
                                 .buttonStyle(TextButtonStyle(size: 11, ink: true))
                                 .help(model.stemListening ?? "")
-                                .frame(width: TimelineLayout.gutterStems - 8, alignment: .leading)
+                                .frame(width: TimelineLayout.gutterStems - 18, alignment: .leading)
                                 .padding(.leading, 10).padding(.top, 12)
                         }
                     }
@@ -177,7 +177,7 @@ extension TopBar {
 private struct RangeReadout: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        if let (n, r) = model.shownRange {
+        if let (n, r) = model.readoutRange {
             HStack(spacing: 6) {
                 Text(n.map { String(localized: "마커 \($0)") } ?? String(localized: "구간"))
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(Theme.sub))
@@ -583,6 +583,7 @@ private struct MarkDetail: View {
         .onAppear { sync() }
         .onChange(of: mark.id) { _, _ in sync() }
         .onChange(of: mark.chain) { _, chain in if chain != nil { way = .cards } }
+        .onChange(of: model.cardsOpened) { _, _ in way = .cards }
     }
 
     private func sync() {
@@ -628,12 +629,21 @@ private struct CardsSection: View {
             }
             let parts = model.fixableStems
             if !parts.isEmpty {
-                HStack(spacing: 8) {
-                    Text("수정 대상").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                    Segmented(items: [("", String(localized: "곡 전체"))] + parts.map { ($0.part, $0.shown) },
-                              selection: Binding(get: { mark.stem ?? "" },
-                                                 set: { model.setMarkStem(mark.id, $0.isEmpty ? nil : $0) }),
-                              compact: true)
+                let target = Binding(get: { mark.stem ?? "" }, set: { model.setMarkStem(mark.id, $0.isEmpty ? nil : $0) })
+                let items = [("", String(localized: "곡 전체"))] + parts.map { ($0.part, $0.shown) }
+                // with many stems the switch would run past the panel: a menu then
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text("수정 대상").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        Segmented(items: items, selection: target, compact: true).fixedSize()
+                    }
+                    HStack(spacing: 8) {
+                        Text("수정 대상").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        Picker("", selection: target) {
+                            ForEach(items, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                        .labelsHidden().pickerStyle(.menu).controlSize(.small).fixedSize()
+                    }
                 }
                 .help("스템을 고르면 그 스템에서만 수정해요. 예: 보컬의 ㅅ만 줄이고 하이햇은 그대로")
                 if let fit = model.cardCandidate(for: mark.id)?.stem, fit.part == mark.stem, let why = fit.shownWhy {
@@ -714,7 +724,7 @@ private struct CardsSection: View {
 }
 
 /// 스템: the song split into instruments (Suno's stems, brought in by an AI). Solo / mute / notes live in the
-/// timeline's gutter (S / M / ♪); this section explains them, or offers the split when there are none.
+/// timeline's gutter (notes / solo / mute icons); this section explains them, or offers the split when there are none.
 private struct StemsSection: View {
     @ObservedObject var model: AppModel
     @State private var opened: Bool?
@@ -1064,6 +1074,10 @@ private struct AskClaude: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if mark.requested == nil {
+                // the explanation comes before the button, so it is read first
+                Text("여기서 AI에 바로 보내지는 않아요. 목록에 추가한 뒤 연결한 AI에 \"요청한 곳 고쳐 줘\"라고 말하면 수정본을 만들어 줘요.")
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button("요청 목록에 추가") { model.request(mark.id) }
                         .buttonStyle(PrimaryButtonStyle())
@@ -1072,9 +1086,6 @@ private struct AskClaude: View {
                         .buttonStyle(OutlineButtonStyle())
                         .help("AI 대화창에 붙여 넣을 요청문 복사")
                 }
-                Text("여기서 AI에 바로 보내지는 않아요. 목록에 추가한 뒤 연결한 AI에 \"요청한 곳 고쳐 줘\"라고 말하면 수정본을 만들어 줘요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("요청 목록에 있어요").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
@@ -1247,7 +1258,9 @@ private struct ListenRow: View {
     private func help(_ c: Candidate?, slot: Int) -> String {
         var parts: [String] = []
         if let n = c?.shownNote, !n.isEmpty { parts.append(n) }
-        parts.append(slot == 0 ? String(localized: "0 키로 재생") : String(localized: "\(slot) 키로 재생"))
+        if c == nil || c?.slot != nil {   // past 9 fixed versions there is no key
+            parts.append(slot == 0 ? String(localized: "0 키로 재생") : String(localized: "\(slot) 키로 재생"))
+        }
         return parts.joined(separator: "\n")
     }
 }

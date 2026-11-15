@@ -96,6 +96,7 @@ final class TimelineContainer: NSView {
         model.$stems.sink(receiveValue: later).store(in: &bag)
         model.$soloStems.sink(receiveValue: later).store(in: &bag)
         model.$mutedStems.sink(receiveValue: later).store(in: &bag)
+        model.$loadedStems.sink(receiveValue: later).store(in: &bag)   // a faint solo / mute button lights up when its audio is in
         model.$melody.sink(receiveValue: later).store(in: &bag)
         model.$notePart.sink(receiveValue: later).store(in: &bag)
         model.$pickedNote.sink(receiveValue: later).store(in: &bag)
@@ -1033,9 +1034,12 @@ final class TimelineContentView: NSView {
         dragging = false
         draggingMark = nil
         if let (b, part) = trackButtonHit(p) {
-            switch b {   // S / M need the stem's audio; ♪ only its notes (melody.json)
-            case .solo: if model.loadedStems.contains(part.part) { model.toggleSolo(part.part, only: e.modifierFlags.contains(.option)) }
-            case .mute: if model.loadedStems.contains(part.part) { model.toggleMute(part.part) }
+            // solo / mute need the stem's audio (a faint button says it is not there yet); notes only melody.json
+            let ready = model.loadedStems.contains(part.part)
+            switch b {
+            case .solo where ready: model.toggleSolo(part.part, only: e.modifierFlags.contains(.option))
+            case .mute where ready: model.toggleMute(part.part)
+            case .solo, .mute: model.status = String(localized: "\(part.shown) 스템 소리를 아직 불러오지 못했어요")
             case .notes: model.toggleNotes(part.part)
             }
             return

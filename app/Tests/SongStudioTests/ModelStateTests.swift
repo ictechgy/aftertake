@@ -274,6 +274,13 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.shownRange?.range, 0.25...0.75)
         model.selection = 0.1...0.2                                                      // a new selection wins
         XCTAssertNil(model.shownRange?.marker)
+        model.selection = nil
+        model.updateMark(model.marks[0].id) { $0.end = $0.start }                       // a point marker
+        model.looping = true                                                             // shows what repeats: ±0.2 s
+        XCTAssertEqual(model.readoutRange?.marker, 1)
+        XCTAssertEqual(model.readoutRange?.range.lowerBound ?? 0, 0.05, accuracy: 1e-9)
+        XCTAssertEqual(model.readoutRange?.range.upperBound ?? 0, 0.45, accuracy: 1e-9)
+        model.looping = false
         XCTAssertEqual(model.speed, 1)
         model.stepSpeed(-1); XCTAssertEqual(model.speed, 0.75)
         model.stepSpeed(-1); model.stepSpeed(-1); model.stepSpeed(-1)

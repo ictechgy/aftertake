@@ -370,4 +370,5 @@ T: dict[str, tuple[str, str, str]] = {
     '이 마커를 요청 목록에 올려요. 연결한 AI(Claude Code, Codex 등)에 "요청한 곳 고쳐 줘"라고 하면 목록을 가져가 수정해요': ('Puts this marker on the request list. Tell a connected AI (Claude Code, Codex…) "fix what I asked for" and it takes the list and fixes them', 'このマーカーを依頼リストに載せます。つないだAI（Claude Code、Codexなど）に「依頼した所を直して」と言うと、リストを受け取って直します', '把这个标记加入请求列表。对连接的 AI（Claude Code、Codex 等）说“修一下我请求的地方”，它会取走列表来修'),
     '줄을 누르거나 숫자 키로 들어요': ('Click a row or press its number', '行をクリックか数字キーで聴きます', '点击一行或按数字键试听'),
     '타임라인 왼쪽, 스템마다 있는 버튼': ('The buttons on each stem, left of the timeline', 'タイムライン左、ステムごとのボタン', '时间线左侧、每个分轨上的按钮'),
+    '%@ 스템 소리를 아직 불러오지 못했어요': ('The %@ stem audio has not loaded yet', '%@のステム音声をまだ読み込めていません', '%@ 分轨的声音还没加载好'),
 }

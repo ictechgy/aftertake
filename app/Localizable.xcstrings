@@ -148,6 +148,28 @@
         }
       }
     },
+    "%@ 스템 소리를 아직 불러오지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The %@ stem audio has not loaded yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@のステム音声をまだ読み込めていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 分轨的声音还没加载好"
+          }
+        }
+      }
+    },
     "%@ 열림": {
       "localizations": {
         "en": {
