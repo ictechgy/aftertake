@@ -8,7 +8,7 @@ APP="$ROOT/build/SongStudio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SongStudio"
-cp "$ROOT/app/Resources/"* "$APP/Contents/Resources/"
+[ -d "$ROOT/app/Resources" ] && cp -R "$ROOT/app/Resources/." "$APP/Contents/Resources/"
 # translations: collect the text the code uses into the String Catalog, warn about anything not translated yet,
 # then compile one .lproj per language (Korean, the source, needs only the folder)
 xcrun --find xcstringstool >/dev/null 2>&1 || { echo "xcstringstool not found: install Xcode" >&2; exit 1; }

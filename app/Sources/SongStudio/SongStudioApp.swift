@@ -24,12 +24,12 @@ struct SongStudioApp: App {
                     }
                 }
                 Divider()
-                Button("프로젝트 폴더 Finder에서 보기") {
+                Button("Finder에서 프로젝트 폴더 보기") {
                     if let r = model.root { NSWorkspace.shared.activateFileViewerSelecting([r]) }
                 }
             }
             CommandGroup(after: .toolbar) {
-                Toggle("주파수 그림 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
+                Toggle("스펙트로그램 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
                     .keyboardShortcut("2", modifiers: [.command])
                 Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
                 Divider()
@@ -39,7 +39,7 @@ struct SongStudioApp: App {
                 Button("가사 0.01초 밀기") { model.nudgeLyrics(0.01) }.keyboardShortcut("]", modifiers: [.command])
                 Button("가사 0.1초 당기기") { model.nudgeLyrics(-0.1) }.keyboardShortcut("[", modifiers: [.command, .shift])
                 Button("가사 0.1초 밀기") { model.nudgeLyrics(0.1) }.keyboardShortcut("]", modifiers: [.command, .shift])
-                Button("가사 오프셋 되돌리기") { model.resetLyricsOffset() }
+                Button("가사 오프셋 초기화") { model.resetLyricsOffset() }
             }
         }
     }
@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let p = (env[k] ?? "").split(separator: ",").compactMap { Double($0) }
                     return p.count == 2 ? (p[0], p[1]) : nil
                 }
+                if let w = pair("SONGSTUDIO_WINDOW"), let win = NSApp.windows.first(where: { $0.isVisible }) {   // w,h
+                    win.setContentSize(NSSize(width: w.0, height: w.1))
+                }
                 if let v = pair("SONGSTUDIO_VIEW") { model.debugView = v }
                 if let a = env["SONGSTUDIO_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
                 if env["SONGSTUDIO_REMOVED"] == "1" { model.toggleRemoved() }
@@ -81,7 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
                 if let id = env["SONGSTUDIO_SELECT_MARK"] { model.selectMark(id, reveal: false) }
                 if env["SONGSTUDIO_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
-                if let part = env["SONGSTUDIO_SOLO"] { model.toggleSolo(part) }                          // 악기별 소리
+                if env["SONGSTUDIO_LOOP"] == "1" { model.looping = true }                                // 구간 반복
+                if let r = env["SONGSTUDIO_SPEED"].flatMap(Float.init) { model.speed = r }               // 재생 속도
+                if let part = env["SONGSTUDIO_SOLO"] { model.toggleSolo(part) }                          // 스템
                 if let part = env["SONGSTUDIO_MUTE"] { model.toggleMute(part) }
                 if let id = env["SONGSTUDIO_ACCEPT_FINDING"],
                    let f = model.checkup?.findings.first(where: { $0.id == id }) {
@@ -112,7 +117,7 @@ enum Panels {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
-        p.message = String(localized: "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 고르세요. 사본으로 가져오고, 원래 폴더는 바꾸지 않습니다.")
+        p.message = String(localized: "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.")
         p.directoryURL = Paths.repoRoot.deletingLastPathComponent().appendingPathComponent("songpipe/songs")
         if p.runModal() == .OK, let url = p.url { model.importSong(url) }
     }

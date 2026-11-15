@@ -8,9 +8,14 @@ struct TimelineLayout {
     let bounds: CGRect
     let showSpectrum: Bool
     var stemCount: Int = 0
+    /// Lane names live left of the time area; with stems it is wider and holds each part's notes / solo / mute buttons.
+    var gutter: CGFloat = 48
     /// 음표: semitone rows in the piano-roll lane (0: lane hidden).
     var noteRows: Int = 0
-    static let gutter: CGFloat = 48   // lane names live here; time starts to its right
+    static let gutterPlain: CGFloat = 48
+    static let gutterStems: CGFloat = 144
+    /// Over the stem rows, in the gutter: the names of the button columns (음표 · 솔로 · 뮤트).
+    static let stemHeader: CGFloat = 15
     static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
     static let lyrics: CGFloat = 68   // section names, then lyrics, then the line being sung
     static let gap: CGFloat = 8
@@ -22,8 +27,9 @@ struct TimelineLayout {
     var lyricsLane: CGRect { CGRect(x: 0, y: Self.ruler, width: bounds.width, height: Self.lyrics) }
     private var rest: CGFloat { max(60, bounds.height - lyricsLane.maxY - Self.gap) }
     /// 악기별 소리: one thin row per part under the sound lane (thinner when there are many).
-    var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 22 }
-    private var stemsHeight: CGFloat { stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.gap : 0 }
+    /// With the solo / mute buttons in the gutter a row is at least 26 points, so the buttons stay easy to hit.
+    var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26 }
+    private var stemsHeight: CGFloat { stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.gap + Self.stemHeader : 0 }
     /// 음표: one part's notes as a piano roll, between the sound and the instruments, about 8 points a semitone.
     var showNotes: Bool { noteRows > 0 }
     /// It gives way when the window is short, so the sound lane keeps at least 60 points.
@@ -43,7 +49,7 @@ struct TimelineLayout {
     var stemsLane: CGRect {
         guard stemCount > 0 else { return .zero }
         let top = showNotes ? notesLane.maxY : wave.maxY
-        return CGRect(x: 0, y: top + Self.gap, width: bounds.width, height: CGFloat(stemCount) * stemRow)
+        return CGRect(x: 0, y: top + Self.gap + Self.stemHeader, width: bounds.width, height: CGFloat(stemCount) * stemRow)
     }
     func stemRect(_ i: Int) -> CGRect {
         CGRect(x: 0, y: stemsLane.minY + CGFloat(i) * stemRow, width: bounds.width, height: stemRow)
@@ -108,7 +114,7 @@ final class TimelineContainer: NSView {
         model.$zoomRequest.dropFirst().sink { [weak self] z in
             DispatchQueue.main.async {
                 guard let c = self?.content else { return }
-                let px = c.x(model.cursor).clamped(TimelineLayout.gutter, c.bounds.width)
+                let px = c.x(model.cursor).clamped(c.gutter, c.bounds.width)
                 switch z.command {
                 case .fit: c.fitAll()
                 case .zoomIn: c.zoom(by: 1.6, around: px)
@@ -142,7 +148,7 @@ final class PlayheadOverlay: NSView {
         let L = c.layout
         drawSung(ctx, c, model, L.lyricsLane)
         let x = c.x(model.cursor)
-        guard x >= TimelineLayout.gutter - 1, x <= bounds.width + 1 else { return }
+        guard x >= c.gutter - 1, x <= bounds.width + 1 else { return }
         ctx.setFillColor(Theme.playhead.cgColor)
         ctx.fill(CGRect(x: x - 0.75, y: TimelineLayout.ruler, width: 1.5, height: bounds.height - TimelineLayout.ruler))
         ctx.beginPath()
@@ -173,7 +179,7 @@ final class PlayheadOverlay: NSView {
         ctx.fillPath()
         let attrs = c.textAttrs(color: Theme.ink, size: 12.5, weight: .semibold)
         let size = (line.text as NSString).size(withAttributes: attrs)
-        let x0 = min(max(a, TimelineLayout.gutter + 4), bounds.width - size.width - 8)   // keep the whole line on screen
+        let x0 = min(max(a, c.gutter + 4), bounds.width - size.width - 8)   // keep the whole line on screen
         let y0 = r.minY + TimelineContentView.plateTop
         (line.text as NSString).draw(at: CGPoint(x: x0, y: y0), withAttributes: attrs)
         // underline the word being sung inside the full line (its place in the text, not its time)
@@ -197,6 +203,7 @@ final class TimelineContentView: NSView {
     private var dragging = false
     private var boxStartY: CGFloat?   // a drag that started on the frequency view makes a box
     private var draggingMark: (id: String, edge: Int, grab: Double)?   // edge: 0 = move, -1 = start, 1 = end
+    private var drawnGutter = TimelineLayout.gutterPlain
 
     init(model: AppModel) {
         self.model = model
@@ -213,18 +220,20 @@ final class TimelineContentView: NSView {
     var layout: TimelineLayout {
         TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false,
                        stemCount: min(Player.stemCount, model?.stems?.present.count ?? 0),
+                       gutter: gutter,
                        noteRows: model?.noteTrack?.range.count ?? 0)
     }
 
     // MARK: coordinates
 
+    var gutter: CGFloat { (model?.stems?.present.isEmpty ?? true) ? TimelineLayout.gutterPlain : TimelineLayout.gutterStems }
     var duration: Double { max(model?.duration ?? 1, 0.1) }
-    var contentWidth: CGFloat { max(100, bounds.width - TimelineLayout.gutter) }
+    var contentWidth: CGFloat { max(100, bounds.width - gutter) }
     var minPPS: Double { Double(contentWidth) / duration }
     let maxPPS: Double = 40_000   // 1 ms = 40 px
 
-    func x(_ t: Double) -> CGFloat { TimelineLayout.gutter + CGFloat((t - viewStart) * pps) }
-    func t(_ x: CGFloat) -> Double { viewStart + Double(x - TimelineLayout.gutter) / pps }
+    func x(_ t: Double) -> CGFloat { gutter + CGFloat((t - viewStart) * pps) }
+    func t(_ x: CGFloat) -> Double { viewStart + Double(x - gutter) / pps }
 
     /// Words are drawn one by one once a typical word has room; otherwise whole lines.
     var showsWords: Bool { pps >= 45 }
@@ -285,7 +294,7 @@ final class TimelineContentView: NSView {
         let anchor = t(px)
         pps *= factor
         clampView()
-        viewStart = anchor - Double(px - TimelineLayout.gutter) / pps
+        viewStart = anchor - Double(px - gutter) / pps
         clampView()
         redrawAll()
     }
@@ -294,12 +303,19 @@ final class TimelineContentView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let model, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if gutter != drawnGutter {
+            // stems came or went: the time area changed width; a whole-song view stays whole
+            let wasFit = abs(pps - Double(bounds.width - drawnGutter) / duration) < 1e-6
+            drawnGutter = gutter
+            if wasFit { pps = minPPS }
+            clampView()
+        }
         let L = layout
         ctx.setFillColor(Theme.bg.cgColor)
         ctx.fill(bounds)
         let slot = model.loadedSlots.contains(model.activeSlot) ? model.activeSlot : 0
         ctx.saveGState()
-        ctx.clip(to: CGRect(x: TimelineLayout.gutter, y: 0, width: contentWidth, height: bounds.height))
+        ctx.clip(to: CGRect(x: gutter, y: 0, width: contentWidth, height: bounds.height))
         if model.showSpectrum { drawSpectrogram(ctx, L.spectro, model.spectrograms[slot] ?? model.spectrograms[0]) }
         drawMarkBands(ctx, L, model)
         drawSelection(ctx, L, model)
@@ -312,39 +328,144 @@ final class TimelineContentView: NSView {
         drawRuler(ctx, L)
         drawSuggestionPins(ctx, L, model)
         drawMarkPins(ctx, L, model)
+        drawRangeTag(ctx, L, model)
         ctx.restoreGState()
         drawLaneNames(ctx, L)
         if model.player?.source(0) == nil, model.root != nil {
-            drawText(String(localized: "소리를 읽는 중…"), at: CGPoint(x: 64, y: L.wave.midY - 8), color: Theme.sub, size: 13)
+            drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: 64, y: L.wave.midY - 8), color: Theme.sub, size: 13)
         }
     }
 
     private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
-        var names: [(String, CGRect)] = [(String(localized: "가사"), L.lyricsLane), (String(localized: "소리"), L.wave)]
-        if let t = model?.noteTrack { names.append((String(localized: "\(t.shown)\n음표"), L.notesLane)) }
-        for (i, part) in (model?.stems?.present ?? []).prefix(L.stemCount).enumerated() { names.append((part.shown, L.stemRect(i))) }
-        if model?.showSpectrum ?? false { names.append((String(localized: "주파수"), L.spectro)) }
+        guard let model else { return }
+        let wide = gutter > TimelineLayout.gutterPlain
+        let parts = Array((model.stems?.present ?? []).prefix(L.stemCount))
+        var names: [(String, CGRect, CGFloat, NSColor)] = [(String(localized: "가사"), L.lyricsLane, gutter, Theme.sub),
+                                                           (String(localized: "소리"), L.wave, gutter, Theme.sub)]
+        if let t = model.noteTrack { names.append((String(localized: "\(t.shown)\n음표"), L.notesLane, gutter, Theme.sub)) }
+        for (i, part) in parts.enumerated() {
+            // the name stops short of its buttons; a part only for listening is a step fainter
+            let room = (trackButtons(i, part, L).map(\.1.minX).min() ?? gutter) - 4
+            let heard = model.stemHeard(part.part)
+            names.append((part.shown, L.stemRect(i), room, heard ? Theme.ink : Theme.sub))
+        }
+        if model.showSpectrum { names.append((String(localized: "스펙트로그램"), L.spectro, gutter, Theme.sub)) }
         ctx.setFillColor(Theme.line.cgColor)
-        ctx.fill(CGRect(x: TimelineLayout.gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
-        for (name, r) in names where r.height > 0 {
-            // a long name in another language shrinks to fit the gutter rather than run off its left edge
+        ctx.fill(CGRect(x: gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
+        for (name, r, right, color) in names where r.height > 0 {
+            // a long name in another language shrinks to fit rather than run off the edge
+            let left: CGFloat = wide ? 10 : 2
             var fontSize: CGFloat = 11.5
-            var attrs = textAttrs(color: Theme.sub, size: fontSize, weight: .medium)
+            var attrs = textAttrs(color: color, size: fontSize, weight: .medium)
             var size = (name as NSString).size(withAttributes: attrs)
-            let room = TimelineLayout.gutter - 10
+            let room = right - left - (wide ? 0 : 6)
             if size.width > room {
                 fontSize = max(7.5, fontSize * room / size.width)
-                attrs = textAttrs(color: Theme.sub, size: fontSize, weight: .medium)
+                attrs = textAttrs(color: color, size: fontSize, weight: .medium)
                 size = (name as NSString).size(withAttributes: attrs)
             }
-            (name as NSString).draw(at: CGPoint(x: TimelineLayout.gutter - 8 - size.width, y: r.midY - size.height / 2),
-                                    withAttributes: attrs)
+            let x0 = wide ? left : gutter - 8 - size.width
+            (name as NSString).draw(at: CGPoint(x: x0, y: r.midY - size.height / 2), withAttributes: attrs)
         }
+        if !parts.isEmpty {
+            // column names over the buttons, so the icons read without hovering
+            for (b, x0, w) in trackColumns(L) {
+                let name = b.title as NSString
+                var size: CGFloat = 9.5
+                var attrs = textAttrs(color: Theme.sub, size: size, weight: .medium)
+                var sz = name.size(withAttributes: attrs)
+                let room = w + 4
+                if sz.width > room {
+                    size = max(7, size * room / sz.width)
+                    attrs = textAttrs(color: Theme.sub, size: size, weight: .medium)
+                    sz = name.size(withAttributes: attrs)
+                }
+                name.draw(at: CGPoint(x: x0 + w / 2 - sz.width / 2, y: L.stemsLane.minY - sz.height - 1), withAttributes: attrs)
+            }
+        }
+        for (i, part) in parts.enumerated() {
+            for (b, rect) in trackButtons(i, part, L) {
+                let ready = b == .notes || model.loadedStems.contains(part.part)
+                let on: Bool
+                switch b {
+                case .solo: on = model.soloStems.contains(part.part)
+                case .mute: on = model.mutedStems.contains(part.part)
+                case .notes: on = model.notePart == part.part
+                }
+                let path = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+                if on {
+                    ctx.setFillColor(Theme.ink.cgColor)
+                    ctx.addPath(path); ctx.fillPath()
+                } else {
+                    ctx.setStrokeColor(Theme.sub.withAlphaComponent(ready ? 0.55 : 0.25).cgColor)
+                    ctx.setLineWidth(1)
+                    ctx.addPath(CGPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil))
+                    ctx.strokePath()
+                }
+                drawSymbol(b.symbol, in: rect, size: min(10.5, rect.height - 5),
+                           color: on ? Theme.bg : Theme.sub.withAlphaComponent(ready ? 1 : 0.4))
+            }
+        }
+    }
+
+    /// The buttons in a part's gutter row, left to right 음표 · 솔로 · 뮤트, drawn as icons (a note, headphones,
+    /// a crossed-out speaker, as in GarageBand) under their column names. A part without notes leaves its first column empty.
+    enum TrackButton: CaseIterable {
+        case notes, solo, mute
+        var symbol: String {
+            switch self {
+            case .notes: return "music.note"
+            case .solo: return "headphones"
+            case .mute: return "speaker.slash.fill"
+            }
+        }
+        var title: String {
+            switch self {
+            case .notes: return String(localized: "음표")
+            case .solo: return String(localized: "솔로")
+            case .mute: return String(localized: "뮤트")
+            }
+        }
+    }
+
+    /// Each button column: its left edge and width.
+    func trackColumns(_ L: TimelineLayout) -> [(TrackButton, CGFloat, CGFloat)] {
+        guard L.gutter > TimelineLayout.gutterPlain else { return [] }
+        let w: CGFloat = 24, gap: CGFloat = 4
+        return [TrackButton.mute, .solo, .notes].enumerated().map { k, b in (b, L.gutter - 7 - w - CGFloat(k) * (w + gap), w) }
+    }
+
+    func trackButtons(_ i: Int, _ part: StemPart, _ L: TimelineLayout) -> [(TrackButton, CGRect)] {
+        let r = L.stemRect(i)
+        let h = max(10, min(18, r.height - 4))
+        return trackColumns(L).compactMap { b, x0, w in
+            if b == .notes, model?.melody?.track(part.part) == nil { return nil }
+            return (b, CGRect(x: x0, y: r.midY - h / 2, width: w, height: h))
+        }
+    }
+
+    private func drawSymbol(_ name: String, in rect: CGRect, size: CGFloat, color: NSColor) {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
+        let s = img.size
+        img.draw(in: CGRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height),
+                 from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    /// The gutter button under a point, with its part.
+    func trackButtonHit(_ p: CGPoint) -> (TrackButton, StemPart)? {
+        guard let model, p.x < gutter else { return nil }
+        let L = layout
+        for (i, part) in (model.stems?.present ?? []).prefix(L.stemCount).enumerated() where L.stemRect(i).contains(p) {
+            for (b, rect) in trackButtons(i, part, L) where rect.insetBy(dx: -1.5, dy: -2).contains(p) { return (b, part) }
+        }
+        return nil
     }
 
     private func drawRuler(_ ctx: CGContext, _ L: TimelineLayout) {
         ctx.setFillColor(Theme.line.cgColor)
-        ctx.fill(CGRect(x: TimelineLayout.gutter, y: L.rulerLane.maxY - 1, width: contentWidth, height: 1))
+        ctx.fill(CGRect(x: gutter, y: L.rulerLane.maxY - 1, width: contentWidth, height: 1))
         let visible = Double(contentWidth) / pps
         let steps: [Double] = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60]
         let step = steps.first { $0 * pps >= 80 } ?? 60
@@ -408,8 +529,8 @@ final class TimelineContentView: NSView {
             let next = model.lineSpans.first(where: { $0.s > viewStart && $0.section != current && $0.section != nil })
                 .map { x($0.s) - 6 } ?? .infinity
             let w = (current as NSString).size(withAttributes: attrs).width
-            let at = min(TimelineLayout.gutter + 4, next - w - 10)
-            if at + w > TimelineLayout.gutter {
+            let at = min(gutter + 4, next - w - 10)
+            if at + w > gutter {
                 drawText(current, at: CGPoint(x: at, y: L.lyricsLane.minY + 2), color: Theme.sub, size: 10.5, weight: .medium)
                 free = at + w + 6
                 last = current
@@ -419,7 +540,7 @@ final class TimelineContentView: NSView {
             defer { last = line.section ?? last }
             guard let sec = line.section, sec != last else { continue }
             let a = x(line.s) - 6
-            guard a >= TimelineLayout.gutter - 80, a <= bounds.width else { continue }
+            guard a >= gutter - 80, a <= bounds.width else { continue }
             ctx.setFillColor(Theme.line.cgColor)
             ctx.fill(CGRect(x: a, y: L.lyricsLane.minY + 2, width: 1, height: L.wave.maxY - L.lyricsLane.minY - 2))
             guard a + 4 >= free else { continue }
@@ -495,10 +616,9 @@ final class TimelineContentView: NSView {
     /// are full and the rest faint.
     private func drawStems(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
         guard L.stemCount > 0 else { return }
-        let solo = model.soloStems, muted = model.mutedStems
         for (i, part) in (model.stems?.present ?? []).prefix(L.stemCount).enumerated() {
             let r = L.stemRect(i).insetBy(dx: 0, dy: 1.5)
-            let heard = solo.isEmpty ? !muted.contains(part.part) : solo.contains(part.part)
+            let heard = model.stemHeard(part.part)
             ctx.setFillColor(Theme.line.cgColor)
             ctx.fill(CGRect(x: 0, y: r.midY, width: bounds.width, height: 0.5))
             guard let pk = model.stemPeaks[part.part] else { continue }
@@ -528,7 +648,7 @@ final class TimelineContentView: NSView {
 
     /// The note under a point in the 음표 lane (a little slack around short or thin boxes).
     func noteHit(_ p: CGPoint) -> MelodyTrack.Note? {
-        guard let model, let track = model.noteTrack, layout.notesLane.contains(p), p.x > TimelineLayout.gutter else { return nil }
+        guard let model, let track = model.noteTrack, layout.notesLane.contains(p), p.x > gutter else { return nil }
         let g = NoteRows(layout.notesLane, track.range)
         return track.notes
             .filter { noteBox($0, g).insetBy(dx: -2, dy: -max(0, (6 - g.rowH) / 2)).contains(p) }
@@ -542,7 +662,7 @@ final class TimelineContentView: NSView {
         let rowH = g.rowH
         func y(_ pitch: Double) -> CGFloat { g.y(pitch) }
         let black: Set<Int> = [1, 3, 6, 8, 10]
-        let left = TimelineLayout.gutter
+        let left = gutter
         for p in range {
             let row = CGRect(x: left, y: y(Double(p)) - rowH / 2, width: bounds.width - left, height: rowH)
             if black.contains(((p % 12) + 12) % 12) {
@@ -556,7 +676,7 @@ final class TimelineContentView: NSView {
             }
         }
         let t0 = t(left), t1 = t(bounds.width)
-        let heard = model.soloStems.isEmpty ? !model.mutedStems.contains(track.part) : model.soloStems.contains(track.part)
+        let heard = model.stemHeard(track.part)
         let fill = Theme.wave.withAlphaComponent(heard ? 0.8 : 0.35)
         let attrs = textAttrs(color: Theme.bg, size: min(9, max(7, rowH)), weight: .semibold)
         let picked = model.activePickedNote.flatMap { $0.part == track.part ? $0 : nil }
@@ -703,7 +823,38 @@ final class TimelineContentView: NSView {
         }
     }
 
-    /// A pin per mark in the ruler with its number; a range also gets a bar.
+    /// The selection (or, while repeating, the loop) spelled out on the ruler's top row: "0:30.00–0:32.00 · 2.00초",
+    /// with a bar under the ruler. Repeating turns both ink, so the loop reads apart from a plain selection.
+    private func drawRangeTag(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let looping = model.looping && model.loopRange != nil
+        guard let r = model.selection.flatMap({ $0.upperBound - $0.lowerBound > 0.005 ? $0 : nil })
+                ?? (looping ? model.loopRange : nil) else { return }
+        let a = x(r.lowerBound), b = max(x(r.upperBound), a + 1)
+        guard b >= gutter, a <= bounds.width else { return }
+        let ink = looping ? Theme.loop : Theme.sub
+        ctx.setFillColor(ink.withAlphaComponent(looping ? 1 : 0.6).cgColor)
+        ctx.fill(CGRect(x: a, y: L.rulerLane.maxY - 3, width: b - a, height: 3))
+        var text = "\(Fmt.cs(r.lowerBound))–\(Fmt.cs(r.upperBound)) · \(Fmt.seconds(r.upperBound - r.lowerBound))"
+        if looping { text = "↻ " + text }
+        let attrs = textAttrs(color: looping ? .white : Theme.ink, size: 10.5, weight: .semibold, mono: true)
+        let sz = (text as NSString).size(withAttributes: attrs)
+        let w = sz.width + 12, h: CGFloat = 17
+        // centred over the range, kept on screen
+        let cx = min(max((max(a, gutter) + min(b, bounds.width)) / 2, gutter + w / 2 + 2), bounds.width - w / 2 - 2)
+        let tag = CGRect(x: cx - w / 2, y: 2, width: w, height: h)
+        ctx.setFillColor((looping ? Theme.loop : Theme.panel).cgColor)
+        ctx.addPath(CGPath(roundedRect: tag, cornerWidth: 5, cornerHeight: 5, transform: nil))
+        ctx.fillPath()
+        if !looping {
+            ctx.setStrokeColor(Theme.line.cgColor)
+            ctx.setLineWidth(1)
+            ctx.addPath(CGPath(roundedRect: tag.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 5, cornerHeight: 5, transform: nil))
+            ctx.strokePath()
+        }
+        (text as NSString).draw(at: CGPoint(x: tag.minX + 6, y: tag.midY - sz.height / 2), withAttributes: attrs)
+    }
+
+    /// A pin per mark in the ruler with its number and, when there is room, its kind; a range also gets a bar.
     private func drawMarkPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
         for (i, m) in model.marks.enumerated() {
             let a = x(m.start), b = x(m.end)
@@ -725,6 +876,16 @@ final class TimelineContentView: NSView {
             let attrs = textAttrs(color: .white, size: 9.5, weight: .bold, mono: true)
             let sz = label.size(withAttributes: attrs)
             label.draw(at: CGPoint(x: pin.midX - sz.width / 2, y: pin.midY - sz.height / 2), withAttributes: attrs)
+            // the kind beside the pin, if it fits before the next pin
+            let kind = m.kind.label as NSString
+            let kattrs = textAttrs(color: col, size: 10, weight: selected ? .bold : .semibold)
+            let ksz = kind.size(withAttributes: kattrs)
+            let next = i + 1 < model.marks.count ? x(model.marks[i + 1].start) - d / 2 - 4 : bounds.width
+            if pin.maxX + 3 + ksz.width <= next {
+                ctx.setFillColor(Theme.bg.withAlphaComponent(0.85).cgColor)
+                ctx.fill(CGRect(x: pin.maxX + 1, y: pin.midY - ksz.height / 2, width: ksz.width + 4, height: ksz.height))
+                kind.draw(at: CGPoint(x: pin.maxX + 3, y: pin.midY - ksz.height / 2), withAttributes: kattrs)
+            }
         }
     }
 
@@ -825,13 +986,27 @@ final class TimelineContentView: NSView {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
         var tip: String?
-        if !showsWords, layout.lyricsLane.contains(p),
+        if let (b, part) = trackButtonHit(p) {
+            switch b {
+            case .solo: tip = String(localized: "솔로: \(part.shown)만 들어요. 여러 개 켜면 켠 것끼리 들리고, ⌥-클릭하면 이것만 (Suno 스템)")
+            case .mute: tip = String(localized: "뮤트: \(part.shown) 소리를 꺼요 (Suno 스템)")
+            case .notes: tip = String(localized: "\(part.shown) 음표를 피아노 롤로 보기")
+            }
+        } else if p.x < gutter, let part = stemPart(atY: p.y), !(part.fix ?? false) {
+            tip = String(localized: "듣기 전용: 원곡과 흐름이 달라 이 스템에서는 수정할 수 없어요. 곡 전체에서 수정해요")
+        } else if !showsWords, layout.lyricsLane.contains(p),
            let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
             tip = line.text
         } else if let n = noteHit(p) {
-            tip = String(localized: "\(MelodyTrack.name(n.pitch)) · 누르면 이 음을 골라요, 두 번 누르면 짚어요")
+            tip = String(localized: "\(MelodyTrack.name(n.pitch)) · 클릭: 선택, 더블클릭: 마커 추가")
         }
         if toolTip != tip { toolTip = tip }
+    }
+
+    private func stemPart(atY y: CGFloat) -> StemPart? {
+        let L = layout
+        return (model?.stems?.present ?? []).prefix(L.stemCount).enumerated()
+            .first { L.stemRect($0.offset).minY <= y && y < L.stemRect($0.offset).maxY }?.element
     }
 
     private func markHit(_ p: CGPoint) -> (Mark, Int)? {
@@ -857,6 +1032,15 @@ final class TimelineContentView: NSView {
         let L = layout
         dragging = false
         draggingMark = nil
+        if let (b, part) = trackButtonHit(p) {
+            switch b {   // S / M need the stem's audio; ♪ only its notes (melody.json)
+            case .solo: if model.loadedStems.contains(part.part) { model.toggleSolo(part.part, only: e.modifierFlags.contains(.option)) }
+            case .mute: if model.loadedStems.contains(part.part) { model.toggleMute(part.part) }
+            case .notes: model.toggleNotes(part.part)
+            }
+            return
+        }
+        if p.x < gutter { return }
         if let (m, edge) = markHit(p) {
             model.selectMark(m.id, reveal: false)
             draggingMark = (m.id, edge, t(p.x) - m.start)
@@ -890,7 +1074,7 @@ final class TimelineContentView: NSView {
                 return
             }
         }
-        dragStart = max(p.x, TimelineLayout.gutter)
+        dragStart = max(p.x, gutter)
         boxStartY = model.showSpectrum && L.spectro.contains(p) ? p.y : nil
     }
 
@@ -1001,6 +1185,8 @@ final class TimelineContentView: NSView {
         case 24, 69: zoom(by: 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 27, 78: zoom(by: 1 / 1.6, around: x(model.cursor).clamped(0, bounds.width))
         case 3: fitAll()                                                  // F
+        case 33: model.stepSpeed(-1)                                      // [: slower
+        case 30: model.stepSpeed(1)                                       // ]: back toward 1×
         default: super.keyDown(with: e)
         }
     }

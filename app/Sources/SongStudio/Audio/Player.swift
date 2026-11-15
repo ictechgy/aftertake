@@ -18,6 +18,8 @@ final class Player {
     /// 이 대역만 듣기: two high-passes at the band's bottom and two low-passes at its top (24 dB/octave each
     /// side), bypassed unless a band is soloed.
     private let eq = AVAudioUnitEQ(numberOfBands: 4)
+    /// 재생 속도: slower without lowering the pitch. Bypassed at 1×, so normal playback stays sample-exact.
+    private let timePitch = AVAudioUnitTimePitch()
     private let state = RenderState()
     let sampleRate: Double
     let channels: Int
@@ -36,6 +38,7 @@ final class Player {
             b.filterType = i < 2 ? .highPass : .lowPass
             b.bypass = true
         }
+        timePitch.bypass = true
     }
 
     deinit { engine?.stop() }
@@ -45,7 +48,9 @@ final class Player {
         let e = AVAudioEngine()
         e.attach(node)
         e.attach(eq)
-        e.connect(node, to: eq, format: format)
+        e.attach(timePitch)
+        e.connect(node, to: timePitch, format: format)
+        e.connect(timePitch, to: eq, format: format)
         e.connect(eq, to: e.mainMixerNode, format: format)
         e.prepare()
         NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
@@ -58,8 +63,23 @@ final class Player {
         return e
     }
 
-    /// Seconds of output latency, once the engine exists.
-    private var latencyFrames: Int { Int((engine?.outputNode.presentationLatency ?? 0) * sampleRate) }
+    /// Source frames between the render position and the speakers: the output latency, scaled by the speed
+    /// (at half speed the output's latency covers half as much of the song).
+    /// The time-stretch unit buffers audio of its own when it is on; that is counted too.
+    private var latencyFrames: Int {
+        let out = (engine?.outputNode.presentationLatency ?? 0) + (timePitch.bypass ? 0 : timePitch.latency)
+        return Int(out * sampleRate * Double(rate))
+    }
+
+    /// Playback speed (0.5, 0.75, 1). The pitch stays.
+    var rate: Float {
+        get { timePitch.bypass ? 1 : timePitch.rate }
+        set {
+            let r = min(1, max(0.25, newValue))
+            timePitch.rate = r
+            timePitch.bypass = r == 1
+        }
+    }
 
     // MARK: control (main thread)
 

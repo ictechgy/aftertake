@@ -123,7 +123,7 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     fps = sr / hop
     dur = len(audio) / sr
     if end - start > MAX_LEN:
-        raise ProjectError(tr("{max}초보다 긴 표시는 아직 비슷한 곳을 찾지 못해요. 짧게 다시 짚어 주세요", max=f"{MAX_LEN:g}"))
+        raise ProjectError(tr("{max}초보다 긴 마커는 비슷한 곳 찾기를 할 수 없어요. 더 짧게 지정해 주세요", max=f"{MAX_LEN:g}"))
     d = band_db(audio, sr)
     keep = np.ones(BANDS, bool)
     if band is not None:
@@ -140,7 +140,7 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
         e = np.convolve(c0.sum(axis=1), np.ones(3), "same")
         lo, hi = max(0, frame(start - NEAR)), min(len(d), frame(start + NEAR) + 1)
         if hi <= lo or e[lo:hi].max() <= 0:
-            raise ProjectError(tr("짚은 곳에서 두드러진 소리를 찾지 못했어요. 소리가 나는 자리에 다시 짚어 주세요"))
+            raise ProjectError(tr("마커 구간에서 두드러진 소리를 찾지 못했어요. 소리가 나는 위치로 마커를 옮겨 주세요"))
         # The user's point is near the sound, not exactly on it, and the music has its own sounds that stand
         # out nearby: weigh by distance (25 ms) so the closest strong one wins over a louder one further off.
         near = np.exp(-0.5 * ((np.arange(lo, hi) - frame(start)) / (0.025 * fps)) ** 2)
@@ -162,7 +162,7 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     a0, b0 = max(0, a - 2), min(len(d), b + 2)
     t = c[a0:b0]
     if not t.any():
-        raise ProjectError(tr("짚은 곳에서 두드러진 소리를 찾지 못했어요. 소리가 나는 자리에 다시 짚어 주세요"))
+        raise ProjectError(tr("마커 구간에서 두드러진 소리를 찾지 못했어요. 소리가 나는 위치로 마커를 옮겨 주세요"))
     score, level = _cosine(c, t)
     score[level < MIN_LEVEL] = 0
     L = len(t)
@@ -212,7 +212,7 @@ def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
     """Search for places like the mark and store them in suggestions.json (replacing that mark's last search)."""
     mark = next((m for m in project.marks if m.get("id") == mark_id), None)
     if mark is None:
-        raise ProjectError(tr("짚은 곳이 없습니다: {id}", id=mark_id))
+        raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
     meta = project.meta
     sr = int(meta["sample_rate"])
     audio = decode(project.audio_path, sr, int(meta.get("channels", 2)))

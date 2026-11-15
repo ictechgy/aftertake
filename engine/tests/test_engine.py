@@ -902,7 +902,7 @@ def test_render_on_stem_refuses_a_sound_only_the_stem_has(tmp_path):
     p, raw = _stem_project(tmp_path, voc + inst, {"vocals": stem_only, "instrumental": inst})
     import_stems(p, raw, log=lambda *_: None)
     write_json(p.root / "marks.json", {"schema_version": 1, "marks": [_mark(3.6, 3.68, "vocals")]})
-    with pytest.raises(ProjectError, match="빗나가요"):
+    with pytest.raises(ProjectError, match="어긋나요"):
         render(p, "m1")
     assert p.candidates == []
 
@@ -1044,9 +1044,9 @@ def test_messages_follow_the_apps_language(monkeypatch):
     from songstudio_engine.messages import TABLE, lang, t
 
     monkeypatch.delenv("SONGSTUDIO_LANG", raising=False)
-    assert t("짚은 곳이 없습니다: {id}", id="m1") == "짚은 곳이 없습니다: m1"           # the AI and the CLI: Korean
+    assert t("마커가 없어요: {id}", id="m1") == "마커가 없어요: m1"           # the AI and the CLI: Korean
     monkeypatch.setenv("SONGSTUDIO_LANG", "en")
-    assert t("짚은 곳이 없습니다: {id}", id="m1") == "No such mark: m1"
+    assert t("마커가 없어요: {id}", id="m1") == "No such marker: m1"
     monkeypatch.setenv("SONGSTUDIO_LANG", "zh-Hans-CN")
     assert lang() == "zh-Hans"
     monkeypatch.setenv("SONGSTUDIO_LANG", "fr")

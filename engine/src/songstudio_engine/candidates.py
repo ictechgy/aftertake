@@ -115,10 +115,10 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     sr, ch = meta["sample_rate"], meta["channels"]
     mark = next((m for m in project.marks if m.get("id") == mark_id), None) if mark_id else None
     if mark_id and mark is None:
-        raise ProjectError(f"짚은 표시가 없습니다: {mark_id}")
+        raise ProjectError(f"마커가 없어요: {mark_id}")
     band = mark_band(mark)
     if band_only and band is None:
-        raise ProjectError("band_only는 주파수 대역(fmin, fmax)이 있는 짚은 곳(mark_id)에만 쓸 수 있습니다.")
+        raise ProjectError("band_only는 주파수 대역(fmin, fmax)이 있는 마커(mark_id)에만 쓸 수 있어요.")
     if band is not None:
         band = check_band(*band, sr)
     items = project.candidates

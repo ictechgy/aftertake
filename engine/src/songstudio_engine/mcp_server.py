@@ -21,14 +21,14 @@ mcp = MCPServer(
         "audio.wav, which is a copy of the songpipe song audio; never edit files in the songpipe song folder. "
         "To propose a fix, render a WAV and call add_candidate; the user compares it with the original in the "
         "app. Keep the melody: prefer local processing over regenerating with Suno. "
-        "When the user says something like '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
-        "the marks where the user pressed 고쳐 달라고 하기 in the app. Add one or more candidates per mark with "
+        "When the user says something like '요청한 곳 고쳐 줘' or '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
+        "the markers (마커) the user put on the request list in the app (요청 목록에 추가; older builds said AI에 수정 요청). Add one or more candidates per mark with "
         "mark_id set; skip marks that already have a candidate made after the request unless the user asks again. "
         "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
         "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
         "or remove it before telling the user it is ready. "
-        "For common defects, draft with render_chain (the app's processing cards: declick, tonal, denoise, "
-        "deess, deshimmer, eq, each with an amount 0-1): the user can open your draft as cards and adjust the sliders "
+        "For common defects, draft with render_chain (the app's effects, shown under 직접 수정: declick, tonal, denoise, "
+        "deess, deshimmer, eq, each with an amount 0-1): the user can open your draft as effects and adjust the sliders "
         "themselves. Use your own processing and add_candidate when the cards cannot do it. "
         "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
         "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
@@ -190,7 +190,7 @@ def _requests(p: Project) -> list[dict]:
 
 @mcp.tool()
 def get_requests(project: str | None = None) -> list[dict]:
-    """What the user asked to have fixed: marks where they pressed 고쳐 달라고 하기 in the app and have not
+    """What the user asked to have fixed: marks they put on the request list in the app (요청 목록에 추가) and have not
     chosen a result yet, across all projects (or one). Each item: project slug and title, plus the mark with
     the words around it, `candidates` (how many already answer it) and `candidates_since_request`.
     Work on the ones with candidates_since_request == 0 first."""
@@ -319,7 +319,7 @@ def extract_region(project: str, start: float | None = None, end: float | None =
     if mark_id:
         mk = next((m for m in p.marks if m.get("id") == mark_id), None)
         if mk is None:
-            raise ValueError(f"짚은 표시가 없습니다: {mark_id}")
+            raise ValueError(f"마커가 없어요: {mark_id}")
         start, end = mk["start"], mk["end"]
         band = mark_band(mk)
     if start is None or end is None:

@@ -124,10 +124,24 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.fixableStems.map(\.part), ["vocals"])                      // only parts that line up
         XCTAssertNil(model.stemListening)
         model.toggleSolo("vocals")
-        XCTAssertEqual(model.stemListening, "보컬만 듣는 중")
-        model.toggleMute("instrumental")                                                 // leaving out ends 만 듣기
+        XCTAssertEqual(model.stemListening, "스템 솔로: 보컬")
+        model.toggleMute("instrumental")                                                 // solo and mute stay apart, like a DAW
+        XCTAssertEqual(model.soloStems, ["vocals"])
+        XCTAssertEqual(model.stemListening, "스템 솔로: 보컬 · 스템 뮤트: 반주")
+        XCTAssertTrue(model.stemHeard("vocals"))
+        XCTAssertFalse(model.stemHeard("instrumental"))
+        model.toggleMute("vocals")                                                       // a muted solo is silent
+        XCTAssertFalse(model.stemHeard("vocals"))
+        model.hearAllStems()
+        model.toggleMute("instrumental")
+        XCTAssertEqual(model.stemListening, "스템 뮤트: 반주")
+        XCTAssertTrue(model.stemHeard("vocals"))                                         // no solo: the rest plays
+        model.toggleSolo("vocals"); model.toggleSolo("instrumental")                  // solo adds up, like a DAW
+        XCTAssertEqual(model.soloStems, ["vocals", "instrumental"])
+        model.toggleSolo("vocals", only: true)                                           // ⌥-click: this one alone
+        XCTAssertEqual(model.soloStems, ["vocals"])
+        model.toggleSolo("vocals", only: true)                                           // again: off
         XCTAssertEqual(model.soloStems, [])
-        XCTAssertEqual(model.stemListening, "반주 빼고 듣는 중")
         model.hearAllStems()
         XCTAssertNil(model.stemListening)
         model.selection = 0.2...0.3
@@ -243,6 +257,30 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(fm.pitch, 65)
         XCTAssertEqual(fm.stem, "vocals")
         XCTAssertEqual(fm.kind, .melody)
+    }
+
+    func testTheTopBarSpellsOutTheRangeAndSpeedSteps() throws {
+        let d = try makeProject("range")
+        let model = AppModel()
+        model.open(d)
+        XCTAssertNil(model.shownRange)
+        model.selection = 0.25...0.75                                                    // while dragging, too
+        XCTAssertNil(model.shownRange?.marker)
+        XCTAssertEqual(model.shownRange?.range, 0.25...0.75)
+        XCTAssertEqual(Fmt.cs(0.25), "0:00.25")
+        XCTAssertEqual(Fmt.cs(75.5), "1:15.50")
+        model.addMark()                                                                  // the open marker, by its number
+        XCTAssertEqual(model.shownRange?.marker, 1)
+        XCTAssertEqual(model.shownRange?.range, 0.25...0.75)
+        model.selection = 0.1...0.2                                                      // a new selection wins
+        XCTAssertNil(model.shownRange?.marker)
+        XCTAssertEqual(model.speed, 1)
+        model.stepSpeed(-1); XCTAssertEqual(model.speed, 0.75)
+        model.stepSpeed(-1); model.stepSpeed(-1); model.stepSpeed(-1)
+        XCTAssertEqual(model.speed, 0.25)                                                // stops at the slowest
+        model.stepSpeed(1); XCTAssertEqual(model.speed, 0.5)
+        XCTAssertEqual(Fmt.speed(0.5), "0.5×")
+        XCTAssertEqual(Fmt.speed(1), "1×")
     }
 
     func testSwitchingProjectsKeepsMarksInTheirOwnProject() throws {

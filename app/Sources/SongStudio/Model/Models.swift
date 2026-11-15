@@ -41,8 +41,8 @@ enum MarkKind: String, Codable, CaseIterable, Identifiable {
         case .noise: return String(localized: "잡음")
         case .beat: return String(localized: "박자")
         case .melody: return String(localized: "멜로디")
-        case .ending: return String(localized: "끝")
-        case .other: return String(localized: "mark.kind.other", defaultValue: "기타", comment: "A mark whose problem is none of the others (not the guitar)")
+        case .ending: return String(localized: "엔딩")
+        case .other: return String(localized: "mark.kind.other", defaultValue: "그 외", comment: "A marker whose problem is none of the others (not the guitar)")
         }
     }
 }
@@ -142,8 +142,8 @@ struct Candidate: Codable, Equatable, Identifiable {
     /// The label in the app's language: the engine's own defaults are known; an AI's label is as written.
     var shownLabel: String {
         switch label {
-        case "카드로 고친 소리": return String(localized: "카드로 고친 소리")
-        case "AI 초안": return String(localized: "AI 초안")
+        case "카드로 고친 소리", "이펙트 수정본": return String(localized: "이펙트 수정본")   // the engine's labels
+        case "AI 초안", "AI 수정본": return String(localized: "AI 수정본")
         default: return label
         }
     }
@@ -172,22 +172,22 @@ enum CardKind: String, CaseIterable {
     case declick, tonal, denoise, deess, deshimmer, eq
     var label: String {
         switch self {
-        case .declick: return String(localized: "클릭·칙")
-        case .tonal: return String(localized: "고정음")
-        case .denoise: return String(localized: "바탕 잡음")
-        case .deess: return String(localized: "치찰음")
-        case .deshimmer: return String(localized: "쇳소리")
+        case .declick: return String(localized: "클릭 제거")
+        case .tonal: return String(localized: "고정음 제거")
+        case .denoise: return String(localized: "노이즈 제거")
+        case .deess: return String(localized: "디에서")
+        case .deshimmer: return String(localized: "쇳소리 제거")
         case .eq: return "EQ"
         }
     }
     func hint(band: Bool) -> String {
         switch self {
-        case .declick: return String(localized: "짚은 자리에서 툭 튀는 소리")
-        case .tonal: return String(localized: "계속 울리는 삐, 웅 소리")
-        case .denoise: return String(localized: "쉬 하고 깔린 잡음")
+        case .declick: return String(localized: "툭 튀는 클릭·팝")
+        case .tonal: return String(localized: "계속 울리는 삐·웅 소리")
+        case .denoise: return String(localized: "쉬- 하고 깔린 잡음")
         case .deess: return String(localized: "ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리")
-        case .deshimmer: return band ? String(localized: "짚은 대역에서 날카롭게 울리는 소리") : String(localized: "4kHz 위에서 날카롭게 울리는 소리")
-        case .eq: return band ? String(localized: "짚은 대역을 낮춤") : String(localized: "6kHz 위를 낮춤")
+        case .deshimmer: return band ? String(localized: "마커 대역의 날카로운 울림") : String(localized: "4kHz 이상의 날카로운 울림")
+        case .eq: return band ? String(localized: "마커 대역을 낮춤") : String(localized: "6kHz 이상을 낮춤")
         }
     }
 }
@@ -271,46 +271,46 @@ enum FindingText {
         switch m.key {
         case "sibilance":
             let word = m.text("word") ?? "", syl = m.text("syllable") ?? ""
-            return (String(localized: "「\(word)」의 '\(syl)' 소리가 날카로운 것 같아요"),
-                    String(localized: "이 곡의 다른 ㅅ·ㅈ·ㅊ보다 \(m.int("db"))dB 세요"))
+            return (String(localized: "「\(word)」의 '\(syl)' 치찰음이 강함"),
+                    String(localized: "이 곡의 다른 ㅅ·ㅈ·ㅊ보다 \(m.int("db"))dB 큼"))
         case "level.louder", "level.quieter":
             let sec = Names.section(m.text("section") ?? ""), kind = Names.section(m.text("kind") ?? "")
             let db = m.fixed("db", 1)
             return m.key == "level.louder"
-                ? (String(localized: "\(sec) 구간이 다른 \(kind)보다 큰 것 같아요"), String(localized: "같은 \(kind)끼리 견주면 \(db)dB 커요"))
-                : (String(localized: "\(sec) 구간이 다른 \(kind)보다 작은 것 같아요"), String(localized: "같은 \(kind)끼리 견주면 \(db)dB 작아요"))
+                ? (String(localized: "\(sec) 구간이 다른 \(kind)보다 큼"), String(localized: "같은 \(kind)끼리 비교하면 \(db)dB 큼"))
+                : (String(localized: "\(sec) 구간이 다른 \(kind)보다 작음"), String(localized: "같은 \(kind)끼리 비교하면 \(db)dB 작음"))
         case "stereo":
-            return (String(localized: "낮은 소리가 좌우에서 서로 지우는 것 같아요"),
-                    String(localized: "\(m.fixed("seconds", 1))초 동안 베이스가 얇게 들릴 수 있어요(한쪽 스피커로 들으면 더)"))
+            return (String(localized: "저음이 좌우에서 상쇄되는 것 같음"),
+                    String(localized: "\(m.fixed("seconds", 1))초 동안 베이스가 얇게 들릴 수 있어요 (모노로 들으면 더 심함)"))
         case "clipping.song":
-            return (String(localized: "소리가 천장에 닿아 잘린 곳이 \(m.int("count"))군데예요"),
-                    String(localized: "곡 전체가 세게 눌려 있어요. 처리로 되살리긴 어려워요"))
+            return (String(localized: "클리핑 \(m.int("count"))군데"),
+                    String(localized: "곡 전체가 강하게 압축돼 있어 처리로 복구하기 어려워요"))
         case "clipping":
-            return (String(localized: "소리가 천장에 닿아 잘린 것 같아요"), String(localized: "찌그러진 곳 \(m.int("count"))군데"))
+            return (String(localized: "클리핑 의심"), String(localized: "찌그러진 곳 \(m.int("count"))군데"))
         case "resonance":
-            return (String(localized: "\(m.fixed("khz", 1))kHz에서 계속 울리는 소리가 있는 것 같아요"),
-                    String(localized: "10초 구간 \(m.int("blocks"))곳에서 같은 높이로 울려요"))
+            return (String(localized: "\(m.fixed("khz", 1))kHz 공진음 의심"),
+                    String(localized: "10초 구간 \(m.int("blocks"))곳에서 같은 주파수로 울려요"))
         case "top":
-            return (String(localized: "\(m.int("khz"))kHz 위 고음이 거의 없어요"),
-                    String(localized: "잘라낸 듯 막혀 있어요. 처리로 되살리긴 어려워요. 다른 테이크나 원본 파일을 확인해 보세요"))
+            return (String(localized: "\(m.int("khz"))kHz 이상 고음이 거의 없음"),
+                    String(localized: "잘라낸 듯 막혀 있어 처리로 복구하기 어려워요. 다른 테이크나 원본 파일을 확인해 보세요"))
         case "ending.word":
-            return (String(localized: "마지막 가사를 부르다 끊기는 것 같아요"),
+            return (String(localized: "마지막 가사가 중간에 끊긴 것 같음"),
                     String(localized: "「\(m.text("word") ?? "")」 부분이 곡 끝까지 이어져요"))
         case "ending.abrupt":
-            return (String(localized: "소리가 남은 채 뚝 끝나는 것 같아요"), String(localized: "일부러 끊은 끝이면 그대로 두세요"))
+            return (String(localized: "소리가 남은 채 갑자기 끝나는 것 같음"), String(localized: "의도한 엔딩이면 그대로 두세요"))
         case "pitch.low", "pitch.high":
             let low = m.key == "pitch.low", note = m.text("note") ?? "", cents = m.int("cents")
             let title: String
             if let word = m.text("word") {
-                title = low ? String(localized: "「\(word)」 음이 조금 낮은 것 같아요") : String(localized: "「\(word)」 음이 조금 높은 것 같아요")
+                title = low ? String(localized: "「\(word)」 음정이 조금 낮음") : String(localized: "「\(word)」 음정이 조금 높음")
             } else {
-                title = low ? String(localized: "음이 조금 낮은 것 같아요") : String(localized: "음이 조금 높은 것 같아요")
+                title = low ? String(localized: "음정이 조금 낮음") : String(localized: "음정이 조금 높음")
             }
-            var detail = low ? String(localized: "\(note)보다 \(cents)센트 낮게 머물러요 (반음이 100센트)")
-                             : String(localized: "\(note)보다 \(cents)센트 높게 머물러요 (반음이 100센트)")
+            var detail = low ? String(localized: "\(note)보다 \(cents)센트 낮음 (반음 = 100센트)")
+                             : String(localized: "\(note)보다 \(cents)센트 높음 (반음 = 100센트)")
             let tuning = m.int("tuning")
-            if tuning > 0 { detail += String(localized: ". 이 곡은 전체가 \(tuning)센트 높게 불려서 그만큼 빼고 쟀어요") }
-            if tuning < 0 { detail += String(localized: ". 이 곡은 전체가 \(-tuning)센트 낮게 불려서 그만큼 빼고 쟀어요") }
+            if tuning > 0 { detail += String(localized: ". 곡 전체가 \(tuning)센트 높게 불려 그만큼 보정해서 쟀어요") }
+            if tuning < 0 { detail += String(localized: ". 곡 전체가 \(-tuning)센트 낮게 불려 그만큼 보정해서 쟀어요") }
             return (title, detail)
         default:
             return nil
@@ -460,9 +460,9 @@ struct StemFit: Codable, Equatable {
     var shown: String { Names.part(part, fallback: name) }
     var shownWhy: String? {
         switch why_key {
-        case "silent": return String(localized: "이 자리에서는 이 악기 소리가 거의 없어서 여기서 고칠 수 없어요")
-        case "differs": return String(localized: "이 자리에서는 이 악기 소리가 원곡과 달라서, 여기서만 고치면 빗나가요. 곡 전체로 고쳐 주세요")
-        case "close": return String(localized: "이 자리에서는 이 악기 소리가 원곡과 조금 달라요. 뺀 소리에 모음이 남는지 들어 보세요")
+        case "silent": return String(localized: "이 구간에는 이 스템 소리가 거의 없어 여기서 수정할 수 없어요")
+        case "differs": return String(localized: "이 구간에서는 이 스템이 원곡과 달라 스템에서만 수정하면 어긋나요. 곡 전체에서 수정해 주세요")
+        case "close": return String(localized: "이 구간에서는 이 스템이 원곡과 조금 달라요. 차이 듣기로 모음이 남는지 확인해 보세요")
         default: return why
         }
     }
@@ -509,13 +509,13 @@ enum Names {
     /// 곡 점검's checks (checkup.json `checks[].check`).
     static func check(_ id: String, fallback: String) -> String {
         switch id {
-        case "sibilance": return String(localized: "ㅅ·ㅈ·ㅊ 소리")
-        case "resonance": return String(localized: "계속 울리는 소리")
-        case "level": return String(localized: "구간 크기")
-        case "stereo": return String(localized: "낮은 소리 좌우")
-        case "clipping": return String(localized: "소리 잘림")
-        case "top": return String(localized: "고음")
-        case "ending": return String(localized: "곡 끝")
+        case "sibilance": return String(localized: "치찰음")
+        case "resonance": return String(localized: "공진음")
+        case "level": return String(localized: "구간 음량")
+        case "stereo": return String(localized: "저음 위상")
+        case "clipping": return String(localized: "클리핑")
+        case "top": return String(localized: "고음역")
+        case "ending": return String(localized: "엔딩")
         case "pitch": return String(localized: "음정")
         default: return fallback
         }

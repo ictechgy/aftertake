@@ -411,11 +411,11 @@ def read(project: Project) -> dict | None:
 def stem_entry(project: Project, part: str) -> dict:
     data = read(project)
     if not data:
-        raise ProjectError(tr("이 프로젝트에는 악기별 소리(스템)가 없습니다."))
+        raise ProjectError(tr("이 프로젝트에는 스템이 없어요."))
     entry = next((p for p in data["parts"] if p["part"] == part and p.get("file")), None)
     if entry is None:
         have = ", ".join(p["part"] for p in data["parts"] if p.get("file"))
-        raise ProjectError(tr("스템이 없습니다: {part} (있는 것: {have})", part=part, have=have))
+        raise ProjectError(tr("스템이 없어요: {part} (있는 것: {have})", part=part, have=have))
     return entry
 
 
@@ -507,14 +507,14 @@ def check_spot(mix: np.ndarray, xs: np.ndarray, ys: np.ndarray, sr: int, band, f
             overlap = float(np.mean(em[cut] >= loud_ref))
     if r is None:
         return {"mag_r": None, "overlap": overlap, "ok": False, "warn": False,
-                "why": "이 자리에서는 이 악기 소리가 거의 없어서 여기서 고칠 수 없어요", "why_key": "silent"}
+                "why": "이 구간에는 이 스템 소리가 거의 없어 여기서 수정할 수 없어요", "why_key": "silent"}
     if r < MARK_REFUSE or (overlap is not None and overlap < 0.5):
         return {"mag_r": round(r, 3), "overlap": overlap, "ok": False, "warn": False,
-                "why": "이 자리에서는 이 악기 소리가 원곡과 달라서, 여기서만 고치면 빗나가요. 곡 전체로 고쳐 주세요",
+                "why": "이 구간에서는 이 스템이 원곡과 달라 스템에서만 수정하면 어긋나요. 곡 전체에서 수정해 주세요",
                 "why_key": "differs"}
     warn = r < MARK_WARN
     return {"mag_r": round(r, 3), "overlap": overlap, "ok": True, "warn": warn,
-            "why": "이 자리에서는 이 악기 소리가 원곡과 조금 달라요. 뺀 소리에 모음이 남는지 들어 보세요" if warn else None,
+            "why": "이 구간에서는 이 스템이 원곡과 조금 달라요. 차이 듣기로 모음이 남는지 확인해 보세요" if warn else None,
             "why_key": "close" if warn else None}
 
 

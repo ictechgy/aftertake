@@ -32,7 +32,7 @@ final class LocalizationTests: XCTestCase {
         for k in keys { XCTAssertNotNil(FindingText.text(FindingMsg(key: k)), k) }
         let json = #"""
         {"id":"pitch-11.8","check":"pitch","scope":"place","start":11.7,"end":12.0,"score":64,"kind":"melody",
-         "title":"「부계정으로」 음이 조금 낮은 것 같아요","detail":"G3보다 64센트 낮게 머물러요 (반음이 100센트)",
+         "title":"「부계정으로」 음정이 조금 낮음","detail":"G3보다 64센트 낮음 (반음 = 100센트)",
          "msg":{"key":"pitch.low","args":{"word":"부계정으로","note":"G3","cents":64,"tuning":0}}}
         """#
         let f = try JSONDecoder().decode(Finding.self, from: Data(json.utf8))

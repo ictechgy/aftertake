@@ -365,7 +365,7 @@ def checkup(project: Project) -> dict:
     if x.shape[1] == 1:
         x = np.repeat(x, 2, axis=1)
     if len(x) < sr * 2:
-        raise ProjectError(tr("곡이 너무 짧아 점검할 수 없습니다."))
+        raise ProjectError(tr("곡이 너무 짧아 점검할 수 없어요."))
     m = x.mean(axis=1).astype(np.float64)
     lines = project.lyrics.get("lines", [])
     off = project.lyrics_offset
