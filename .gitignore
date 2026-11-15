@@ -6,6 +6,14 @@ build/
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
+dist/
+DerivedData/
 .omc/
 .DS_Store
 xcuserdata/
+
+# finished release masters made from projects (large audio)
+exports/
+.omx/
+CLAUDE.local.md

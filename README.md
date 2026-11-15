@@ -2,26 +2,36 @@
 
 A macOS app for refining songs made with Suno. Point at the exact spot to fix on a timeline that shows the waveform, the spectrogram and the sung words. Then compare the original with an AI's processed candidates instantly, using the number keys. An AI coding tool (Claude Code, Codex, Grok, Antigravity, OpenCode, Devin) reads what you marked over MCP and adds candidates.
 
-It handles the "refine" step of songpipe (plan → Suno → lyric video → upload). It works only on copies of song folders and never changes the original folder. The design is in [DESIGN.md](DESIGN.md).
+It works only on copies of song folders and never changes the original folder. The design notes (in Korean) are in [DESIGN.md](DESIGN.md).
+
+SongStudio is an independent project. It is not made by, affiliated with or endorsed by Suno. It uses only Suno's official MCP server/API, through your own AI tool and your own Suno account.
 
 ```
 songstudio/
   app/       SwiftUI + AppKit app (playback, timeline, marks)
-  engine/    Python engine: song import, candidate registration, MCP server (uses songpipe code)
+  engine/    Python engine: song import, processing, candidates, MCP server
   projects/  per-song working copies (not in git)
-  scripts/   build-app.sh
+  scripts/   build and translation scripts
 ```
+
+## Requirements
+
+- macOS 15 or later
+- Xcode with Swift 6 (for `swift build` and `xcstringstool`)
+- [uv](https://docs.astral.sh/uv/) for the Python engine (Python 3.12+ and ffmpeg come with it). The app looks for `uv` in `~/.local/bin` (the official installer), `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`, because an app started from the Dock does not get your shell's `PATH`
+- Optional: an AI coding tool with MCP support, and the Suno MCP server for stems, MIDI and lyric alignment
 
 ## Install
 
 ```bash
-cd ~/aftertake
-(cd engine && uv sync)            # engine (installs songpipe read-only as a path dependency)
-scripts/build-app.sh --open       # build/SongStudio.app
+git clone https://github.com/ictechgy/songstudio.git
+cd songstudio
+(cd engine && uv sync)            # engine
+scripts/build-app.sh --open       # builds build/SongStudio.app and opens it
 ```
 
-- The first launch asks for "Desktop folder" access. Allow it once. The build is signed with a development certificate, so rebuilding won't ask again.
-- Needs macOS 15 or later and Xcode (Swift 6).
+- The app finds the engine by walking up from `build/SongStudio.app` to the folder with `engine/pyproject.toml`, so keep the app inside the clone.
+- If the clone is under Desktop or Documents, the first launch asks for access to that folder. Allow it once. `build-app.sh` signs with your Apple Development certificate if you have one (set `SONGSTUDIO_SIGN` to choose another), so rebuilding won't ask again; without one it signs ad hoc.
 - The app is in Korean, English, Japanese and Chinese (Simplified) and follows the Mac's language (System Settings › General › Language & Region, or per app). Other languages get English.
 
 ### Translations
@@ -30,14 +40,41 @@ Korean text in the code is the key. After adding or changing text, run `scripts/
 
 ## Bring in a song
 
-From the app's **File → songpipe 곡 가져오기… (⌘I)**, pick a songpipe song folder. Or use the terminal:
+A song folder holds the audio and a small `song.md` with the title and the lyrics:
+
+```
+my-song/
+  audio.wav          # or audio.flac, audio.mp3, audio.m4a
+  song.md
+  lyrics.lrc         # optional: hand-checked line times
+  build/transcript.json   # optional: Whisper words {"words": [{"w", "s", "e"}, ...]}
+```
+
+```markdown
+---
+title: "My Song"
+instrumental: false
+---
+
+## Lyrics
+[Verse 1]
+first line of the lyrics
+second line
+
+[Chorus]
+...
+```
+
+Only `title`, `instrumental` and the `## Lyrics` (or `## 가사`) section are read; other keys are ignored. The lyrics run from that heading to a `## Description` heading or the end of the file, so put any other notes above it. Section tags like `[Verse 1]` or `[Chorus]` name the lines in the app.
+
+From the app's **File → 곡 폴더 가져오기… (⌘I)**, pick the folder. Or use the terminal:
 
 ```bash
-uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder> [--suno-words alignment.json]
+uv run --project engine songstudio-engine import path/to/my-song [--suno-words alignment.json]
 ```
 
 - The audio is copied as-is into `projects/<slug>/audio.wav`. The app's time axis follows this file. The Suno Studio clock was off by about 2.3 seconds, but here the file and the screen use the same clock.
-- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, from the `audio-lyrics-alignment` result). Otherwise they come from songpipe's Whisper words and `lyrics.lrc`. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `songstudio-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`. Lines also get their section (1절, 후렴 …) from song.md's tags.
+- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, the saved `audio-lyrics-alignment` result from the Suno MCP). Otherwise they come from `build/transcript.json` and `lyrics.lrc`. Without any of these the song is imported without lyric timings. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `songstudio-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`.
 
 ## Using the app
 
@@ -71,7 +108,7 @@ uv run --project engine songstudio-engine import ../songpipe/songs/<song-folder>
 The engine is a stdio MCP server, so any tool that speaks MCP can use it. Register it once per tool:
 
 ```bash
-UV=$(command -v uv); E=~/aftertake/engine
+UV=$(command -v uv); E=/path/to/songstudio/engine
 claude mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp       # Claude Code
 codex mcp add songstudio -- $UV run --project $E songstudio-engine mcp                # Codex
 grok mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp         # Grok
@@ -129,4 +166,8 @@ You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGST
 
 - Never automate the suno.com website. Use only the official MCP/API.
 - Suno calls that spend credits (generation, stem separation, downloads) are confirmed with the user every time.
-- songpipe song folders are only read. All work happens on the copy in `projects/`.
+- Song folders are only read. All work happens on the copy in `projects/`.
+
+## License
+
+[MIT](LICENSE)

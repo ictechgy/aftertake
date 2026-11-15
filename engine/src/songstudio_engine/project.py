@@ -32,9 +32,17 @@ def projects_root() -> Path:
 
 
 def ffmpeg() -> str:
-    from songpipe.render import ffmpeg_exe
+    """The ffmpeg bundled with imageio-ffmpeg, else one on PATH."""
+    try:
+        import imageio_ffmpeg
 
-    return ffmpeg_exe()
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001 - any failure here means "use PATH"
+        import shutil
+
+        if exe := shutil.which("ffmpeg"):
+            return exe
+        raise
 
 
 # -- JSON -------------------------------------------------------------------------------------------

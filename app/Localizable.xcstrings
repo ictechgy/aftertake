@@ -1212,50 +1212,6 @@
         }
       }
     },
-    "songpipe 곡 가져오기…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Import a songpipe Song…"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "songpipe の曲を取り込む…"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "导入 songpipe 歌曲…"
-          }
-        }
-      }
-    },
-    "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose a songpipe song folder (the one with song.md and audio.wav). A copy is imported; the original folder is not changed."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "songpipe の曲フォルダ（song.md と audio.wav があるフォルダ）を選んでください。コピーを取り込み、元のフォルダは変更しません。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "请选择 songpipe 歌曲文件夹（含 song.md 和 audio.wav）。会导入一份副本，原文件夹不会改动。"
-          }
-        }
-      }
-    },
     "songstudio MCP에서 프로젝트 %@의 마커 %@를 읽고, 멜로디는 그대로 둔 채 ": {
       "localizations": {
         "en": {
@@ -2272,6 +2228,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "歌曲检查"
+          }
+        }
+      }
+    },
+    "곡 폴더 가져오기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import Song Folder…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲フォルダを取り込む…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入歌曲文件夹…"
+          }
+        }
+      }
+    },
+    "곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a song folder (the one with song.md and audio.wav). A copy is imported; the original folder is not changed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲フォルダ（song.md と audio.wav があるフォルダ）を選んでください。コピーを取り込み、元のフォルダは変更しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择歌曲文件夹（含 song.md 和 audio.wav）。会导入一份副本，原文件夹不会改动。"
           }
         }
       }

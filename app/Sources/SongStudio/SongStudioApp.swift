@@ -16,7 +16,7 @@ struct SongStudioApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("songpipe 곡 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
+                Button("곡 폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
                 Button("프로젝트 열기…") { Panels.openProject(model) }.keyboardShortcut("o")
                 Menu("프로젝트") {
                     ForEach(model.projectList, id: \.path) { url in
@@ -117,9 +117,14 @@ enum Panels {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
-        p.message = String(localized: "songpipe 곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.")
-        p.directoryURL = Paths.repoRoot.deletingLastPathComponent().appendingPathComponent("songpipe/songs")
-        if p.runModal() == .OK, let url = p.url { model.importSong(url) }
+        p.message = String(localized: "곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.")
+        if let last = UserDefaults.standard.string(forKey: "lastImportParent") {
+            p.directoryURL = URL(fileURLWithPath: last)
+        }
+        if p.runModal() == .OK, let url = p.url {
+            UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastImportParent")
+            model.importSong(url)
+        }
     }
 
     static func openProject(_ model: AppModel) {

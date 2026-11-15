@@ -88,7 +88,7 @@ enum Paths {
                 return url
             }
         }
-        return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("aftertake")
+        return Bundle.main.bundleURL.deletingLastPathComponent()
     }
 
     static var engineDir: URL { repoRoot.appendingPathComponent("engine") }

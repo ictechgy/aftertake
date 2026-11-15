@@ -12,7 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="songstudio-engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    a = sub.add_parser("import", help="songpipe 곡 폴더를 프로젝트로 가져오기(사본)")
+    a = sub.add_parser("import", help="곡 폴더(song.md + audio.wav)를 프로젝트로 가져오기(사본)")
     a.add_argument("song_dir")
     a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
     a.add_argument("--slug")

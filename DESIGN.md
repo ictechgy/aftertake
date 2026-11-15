@@ -21,9 +21,9 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
                 │ 파일 (프로젝트 폴더가 유일한 진실)
 ┌───────────────┴───────────────────────────────────────────┐
 │ engine/ (Python, uv): songstudio-engine                    │
-│  - import: songpipe 곡 폴더 → 프로젝트(사본)              │
+│  - import: 곡 폴더(song.md + 오디오) → 프로젝트(사본)     │
 │  - mcp: stdio MCP 서버. AI 도구(Claude Code 등)가 띄운다  │
-│  - (다음 단계) 처리 체인 렌더: songpipe와 실험 코드 재사용 │
+│  - render: 처리 카드 체인, 후보 등록, 점검, 스템, 음표     │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -188,7 +188,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `render_chain(project, mark_id, chain, label?)` | 처리 카드로 AI 초안을 만든다(따로 된 후보, `cards: false`). 사용자는 "카드로 열기"로 가져와 세기를 바꾼다. 앱의 카드 소리는 CLI `render`로 만든다 |
 | `find_similar(project, mark_id, limit?)` | 비슷한 곳 찾기. `suggestions.json`에 저장하고 `{template, suggestions}`를 돌려준다. 앱의 "곡 전체에서 찾기"는 같은 일을 CLI `songstudio-engine similar <project> <mark_id>`로 한다 |
 | `remove_candidate(project, id)` | 후보 삭제 |
-| `import_song(song_dir, suno_words?)` | songpipe 곡 폴더를 사본으로 프로젝트화 |
+| `import_song(song_dir, suno_words?)` | 곡 폴더(song.md + audio.wav)를 사본으로 프로젝트화 |
 | `import_stems(project, folder, clip_id?, mode?, clips?)` | Suno 스템 파일을 원곡에 맞춰 가져오고 보컬·베이스 음표를 잰다. `clips`는 파일마다 Suno clip id. `get_project`의 `stems`에 요약(`clip_id`, `notes`) |
 | `import_midi(project, folder)` | 남긴 테이크의 Suno MIDI(`<part>.mid`)를 가져와 음표를 바꾼다. 보기만 |
 
@@ -196,12 +196,13 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 
 ## 가사 단어 시각 (import)
 
-1. Suno 정렬 결과(`audio-lyrics-alignment` JSON)가 있으면 그대로 쓴다(songpipe `suno_words`). 이때는 `lyrics.lrc` 줄 시각을 쓰지 않는다. lrc는 Whisper에서 와서 0.2~1.3초 이르다(2026-11-13, 「네가 불행했음 좋겠어」에서 잼).
-2. 없으면 songpipe가 남긴 Whisper 단어(`build/transcript.json`)와 `song.md` 가사를 자모 단위로 맞춘다(songpipe `_align`, `match_units` 재사용). 줄 시각은 사용자가 손봤을 수 있는 `lyrics.lrc`를 우선한다.
+1. Suno 정렬 결과(`audio-lyrics-alignment` JSON)가 있으면 그대로 쓴다(`lyrics.suno_words`). 이때는 `lyrics.lrc` 줄 시각을 쓰지 않는다. lrc는 Whisper에서 와서 0.2~1.3초 이르다(2026-11-13, 「네가 불행했음 좋겠어」에서 잼).
+2. 없으면 곡 폴더의 Whisper 단어(`build/transcript.json`, songpipe가 남긴 것)와 `song.md` 가사를 자모 단위로 맞춘다(`lyrics._align`, `match_units`). 줄 시각은 사용자가 손봤을 수 있는 `lyrics.lrc`를 우선한다.
 3. 맞지 않은 단어는 줄 안에서 글자 수 비율로 나누고 `est: true`로 표시한다(화면에서 흐리게).
 4. 이미 있는 프로젝트는 `songstudio-engine lyrics <project> --suno <file>`(MCP `retime_lyrics`)로 가사 시각만 Suno 것으로 바꾼다. 가사 글은 그대로 두고, 단어가 60% 넘게 맞지 않으면 다른 테이크로 보고 거절한다. Suno 정렬은 무료이고 곡 ID는 사용자에게 확인한다.
 5. 줄마다 song.md의 구간 태그에서 `section`을 붙인다. 스타일 태그([Soft, Intimate] 같은 것)는 구간이 아니다.
-6. 앱은 짚은 곳의 `anchor`(가까운 단어 설명)를 단어 시각이 바뀔 때 다시 계산한다. 짚은 시각은 그대로다.
+6. 곡 폴더 형식은 songpipe에서 왔다. 엔진은 songpipe에 의존하지 않는다(2026-11-15 공개 준비 때 가사 정렬과 song.md 읽기를 `lyrics.py`, `songfile.py`로 옮겼다). song.md에서는 `title`, `instrumental`, `## Lyrics`(또는 `## 가사`)만 읽는다.
+7. 앱은 짚은 곳의 `anchor`(가까운 단어 설명)를 단어 시각이 바뀔 때 다시 계산한다. 짚은 시각은 그대로다.
 
 ## 재생 엔진
 
@@ -338,7 +339,7 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
 ## 지키는 것
 
 - suno.com 웹을 자동화하지 않는다. 공식 MCP와 API만 쓴다.
-- songpipe 곡 폴더는 읽기만 한다. 작업은 프로젝트 폴더의 사본으로 한다.
+- 원래 곡 폴더는 읽기만 한다. 작업은 프로젝트 폴더의 사본으로 한다.
 
 2026-11-13 사용자 의견 세 가지("초보자가 보기에 뭐가 뭔지 모르겠음", 가사가 정확한 자리에 있었으면, "프로그램이 전체적으로 너무 칙칙함")로 화면을 다시 짰다. Antigravity, Grok, GLM, Qwen에게 물었다(Codex는 사용량 한도로 11월 16일까지 못 씀). 넷이 같은 점: 주파수 그림은 기본으로 숨김, 오른쪽 상세를 한 번에 다 보여 주지 말 것, "듣는 소리" 버튼을 `원본 | 고친 소리` 분할 버튼으로, 무지개 색 주파수 그림 금지, 버튼과 바탕엔 색을 넣지 말 것, 가사 줄은 첫 단어가 불리는 시각에서 시작. 셋 이상: 파형에 색(Antigravity, Grok, GLM. Qwen은 원본 회색), 구간 표시(Antigravity, Grok, GLM은 이름표와 선, Qwen은 글자만), 줄 글자를 부르는 구간 안에 자르기(Grok, GLM, Qwen. Antigravity는 다음 줄 전 빈 곳까지 늘리기). 반영: 위 화면 설명 전부, 고치기 두 길을 한 번에 하나만(Antigravity의 탭 안), 이름("AI에게 부탁", "카드로 고치기"는 GLM, "같은 소리 찾기"는 Qwen과 GLM, "얼마나"는 Grok), 제안은 열린 표시 것만 회색 마름모로(Grok, GLM), 고친 소리가 처음 생길 때 말풍선(Grok, GLM). 갈린 것: 핀 색을 종류별로(Qwen, Antigravity) 아니면 빨강 하나에 종류는 점으로(Grok, GLM) → 점. 주파수 그림 색은 회색(Qwen), 은색·모래(Grok), 황토(Antigravity), 파랑(GLM) → 파형과 같은 파랑. 짚기 이름 바꾸기(Qwen "문제 표시", Antigravity "이상한 곳 짚기") 대 그대로(Grok, GLM) → 그대로 두고 말풍선으로 알려 준다. 반영하지 않은 것: 바탕을 따뜻한 미색으로(Antigravity. 크림 바탕은 디자인 기준의 금지 목록), 구간마다 다른 색 띠(Antigravity, Grok. 빨강 핀, 파랑 파형과 부딪힘), 들어 보기를 고친 소리가 생길 때만(GLM. 원본 줄이 반복 듣기 진입점이라 둠).
 가사 시각: 이 곡은 Whisper 단어 시각을 쓰고 있었는데 실제보다 0.2~1.3초 일렀다(첫 소절 「잘」 0.76초 → 실제 1.31초). Suno 정렬(무료)로 바꿨다. 곡 ID는 길이(246.36초)와 좋아요로 맞췄다.

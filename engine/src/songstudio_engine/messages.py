@@ -85,10 +85,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "複数のプロジェクトが該当します: {names}",
         "zh-Hans": "有多个项目符合：{names}",
     },
-    "songpipe 곡 폴더가 아니에요(song.md 없음): {path}": {
-        "en": "Not a songpipe song folder (no song.md): {path}",
-        "ja": "songpipe の曲フォルダではありません（song.md がありません）: {path}",
-        "zh-Hans": "不是 songpipe 歌曲文件夹（没有 song.md）：{path}",
+    "곡 폴더가 아니에요(song.md 없음): {path}": {
+        "en": "Not a song folder (no song.md): {path}",
+        "ja": "曲フォルダではありません（song.md がありません）: {path}",
+        "zh-Hans": "不是歌曲文件夹（没有 song.md）：{path}",
     },
     "오디오가 아직 없어요: {path}": {
         "en": "No audio yet: {path}",

@@ -1,4 +1,4 @@
-"""Turn a songpipe song folder into a SongStudio project (a copy; the song folder is only read)."""
+"""Turn a song folder (song.md + audio) into a SongStudio project (a copy; the song folder is only read)."""
 from __future__ import annotations
 
 import json
@@ -7,11 +7,10 @@ import shutil
 import unicodedata
 from pathlib import Path
 
-from songpipe import lyrics as L
-from songpipe.song import parse_song
-
+from . import lyrics as L
 from .messages import t as tr
 from .project import SCHEMA_VERSION, ProjectError, decode, now_iso, probe, projects_root, read_json, write_json
+from .songfile import parse_song
 
 AUDIO_NAMES = ("audio.wav", "audio.flac", "audio.mp3", "audio.m4a")
 
@@ -34,7 +33,7 @@ def _section_name(tag: str) -> str | None:
 
 
 def line_sections(lyrics_text: str) -> list[str | None]:
-    """The section of each display line (same order as songpipe's lyric_lines): the last section tag above it."""
+    """The section of each display line (same order as lyrics.lyric_lines): the last section tag above it."""
     out, current = [], None
     for ln in lyrics_text.splitlines():
         if not ln.strip():
@@ -57,7 +56,7 @@ def _sections_for(project, lines: list[str]) -> list[str | None] | None:
 
 
 def _transcript_units(words: list[dict], cap_onsets: bool) -> tuple[list[str], list[float], list[float]]:
-    """Jamo units with per-unit times, as in songpipe.lyrics.align_lines."""
+    """Jamo units with per-unit times, as in lyrics.align_lines."""
     units, t0s, t1s = [], [], []
     for w in words:
         u = L.match_units(w["w"])
@@ -182,7 +181,7 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
                 force: bool = False, log=print) -> Path:
     src = Path(song_dir).expanduser().resolve()
     if not (src / "song.md").exists():
-        raise ProjectError(tr("songpipe 곡 폴더가 아니에요(song.md 없음): {path}", path=src))
+        raise ProjectError(tr("곡 폴더가 아니에요(song.md 없음): {path}", path=src))
     audio = next((src / n for n in AUDIO_NAMES if (src / n).exists()), None)
     if audio is None:
         raise ProjectError(tr("오디오가 아직 없어요: {path}", path=src))

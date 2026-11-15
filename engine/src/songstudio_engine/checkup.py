@@ -69,7 +69,7 @@ def _syllables(project: Project, lines: list[dict]) -> list[tuple[float, str, st
     path = project.root / "suno-alignment.json"
     if path.exists():
         try:
-            from songpipe import lyrics as L
+            from . import lyrics as L
 
             for t in L.suno_words(path.read_text(encoding="utf-8")):
                 syl = [c for c in t["w"] if _initial(c) is not None]

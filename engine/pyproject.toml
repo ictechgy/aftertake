@@ -1,19 +1,18 @@
 [project]
 name = "songstudio-engine"
 version = "0.1.0"
+license = "MIT"
 description = "SongStudio processing engine and MCP server"
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3,<3",
     "numpy>=2.0",
-    "songpipe",
+    "imageio-ffmpeg>=0.8",
+    "pyyaml>=6.0",
 ]
 
 [project.scripts]
 songstudio-engine = "songstudio_engine.cli:main"
-
-[tool.uv.sources]
-songpipe = { path = "../../songpipe", editable = true }
 
 [dependency-groups]
 dev = ["pytest>=8"]

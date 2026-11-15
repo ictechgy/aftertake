@@ -18,7 +18,7 @@ mcp = MCPServer(
     instructions=(
         "SongStudio is the user's macOS app for refining Suno songs. The user marks spots on a lyric-aligned "
         "timeline (kind: noise, beat, melody, ending, other, with a note). Times are seconds in the project's "
-        "audio.wav, which is a copy of the songpipe song audio; never edit files in the songpipe song folder. "
+        "audio.wav, which is a copy of the song folder's audio; never edit files in the original song folder. "
         "To propose a fix, render a WAV and call add_candidate; the user compares it with the original in the "
         "app. Keep the melody: prefer local processing over regenerating with Suno. "
         "When the user says something like '요청한 곳 고쳐 줘' or '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
@@ -51,7 +51,7 @@ mcp = MCPServer(
         "`audio-midi` on that stem's own clip (get_project stems[].clip_id; free for a stem from Get Stems, needs "
         "Premier; never transcribe the whole song, which costs 10 credits, without asking), save the files as "
         "<part>.mid in one folder outside the project and call import_midi. "
-        "Work only on the files these tools return. Do not open the songpipe song folder, <private-secrets-dir>, or "
+        "Work only on the files these tools return. Do not open the original song folder or "
         "the user's local media folders. Ask the user before anything that spends Suno credits."
     ),
 )
@@ -335,7 +335,7 @@ def remove_candidate(project: str, candidate_id: str) -> bool:
 
 @mcp.tool()
 def import_song(song_dir: str, suno_words: str | None = None) -> dict:
-    """Make a project from a songpipe song folder (copies audio; the song folder is only read). Only for songs
+    """Make a project from a song folder with song.md and audio.wav (copies audio; the song folder is only read). Only for songs
     the user named. suno_words: optional path to a saved Suno audio-lyrics-alignment JSON for word timings."""
     logs: list[str] = []
     d = _import_song(song_dir, suno_words, log=logs.append)
