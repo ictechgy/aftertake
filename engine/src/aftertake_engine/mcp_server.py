@@ -1,4 +1,4 @@
-"""stdio MCP server: lets an AI coding tool (Claude Code, Codex, Grok, ...) read what the user pointed at in SongStudio and hand back candidates."""
+"""stdio MCP server: lets an AI coding tool (Claude Code, Codex, Grok, ...) read what the user pointed at in AfterTake and hand back candidates."""
 from __future__ import annotations
 
 import functools
@@ -14,9 +14,9 @@ from .importer import retime_lyrics as _retime_lyrics
 from .project import Project, ProjectError, list_projects as _list, read_json
 
 mcp = MCPServer(
-    "songstudio",
+    "aftertake",
     instructions=(
-        "SongStudio is the user's macOS app for refining Suno songs. The user marks spots on a lyric-aligned "
+        "AfterTake is the user's macOS app for refining Suno songs. The user marks spots on a lyric-aligned "
         "timeline (kind: noise, beat, melody, ending, other, with a note). Times are seconds in the project's "
         "audio.wav, which is a copy of the song folder's audio; never edit files in the original song folder. "
         "To propose a fix, render a WAV and call add_candidate; the user compares it with the original in the "
@@ -98,7 +98,7 @@ def _mark(p: Project, mk: dict) -> dict:
 
 @mcp.tool()
 def list_projects() -> list[dict]:
-    """SongStudio projects: slug, title, duration, number of marks and candidates."""
+    """AfterTake projects: slug, title, duration, number of marks and candidates."""
     out = []
     for d in _list():
         p = Project(d)

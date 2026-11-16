@@ -24,8 +24,8 @@ class ProjectError(RuntimeError):
 
 
 def projects_root() -> Path:
-    """`SONGSTUDIO_PROJECTS`, else `<repo>/projects` next to `engine/`."""
-    env = os.environ.get("SONGSTUDIO_PROJECTS")
+    """`AFTERTAKE_PROJECTS`, else `<repo>/projects` next to `engine/`."""
+    env = os.environ.get("AFTERTAKE_PROJECTS")
     if env:
         return Path(env).expanduser()
     return Path(__file__).resolve().parents[3] / "projects"

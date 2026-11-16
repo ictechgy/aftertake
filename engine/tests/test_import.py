@@ -4,9 +4,9 @@ import json
 import numpy as np
 import pytest
 
-from songstudio_engine.importer import import_song
-from songstudio_engine.project import ProjectError, encode, read_json
-from songstudio_engine.songfile import SongFormatError, parse_song
+from aftertake_engine.importer import import_song
+from aftertake_engine.project import ProjectError, encode, read_json
+from aftertake_engine.songfile import SongFormatError, parse_song
 
 SR = 48000
 
@@ -49,7 +49,7 @@ def test_parse_song_rejects_bad_files():
 
 
 def test_import_song_folder_with_suno_alignment(tmp_path, monkeypatch):
-    monkeypatch.setenv("SONGSTUDIO_PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
     src = tmp_path / "my-song"
     src.mkdir()
     (src / "song.md").write_text(SONG_MD, encoding="utf-8")
@@ -77,6 +77,6 @@ def test_import_song_folder_with_suno_alignment(tmp_path, monkeypatch):
 
 
 def test_import_refuses_a_folder_without_song_md(tmp_path, monkeypatch):
-    monkeypatch.setenv("SONGSTUDIO_PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
     with pytest.raises(ProjectError):
         import_song(tmp_path, log=lambda *_: None)

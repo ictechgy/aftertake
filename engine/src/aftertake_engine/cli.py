@@ -1,4 +1,4 @@
-"""songstudio-engine: import songs, manage candidates, run the MCP server."""
+"""aftertake-engine: import songs, manage candidates, run the MCP server."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ from .project import Project, ProjectError, list_projects, projects_root
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="songstudio-engine")
+    ap = argparse.ArgumentParser(prog="aftertake-engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("import", help="곡 폴더(song.md + audio.wav)를 프로젝트로 가져오기(사본)")

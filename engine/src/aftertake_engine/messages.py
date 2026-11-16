@@ -1,6 +1,6 @@
 """Error messages in the app's language.
 
-The app runs engine commands with SONGSTUDIO_LANG set to its language (ko, en, ja, zh-Hans); the AI and the CLI
+The app runs engine commands with AFTERTAKE_LANG set to its language (ko, en, ja, zh-Hans); the AI and the CLI
 get Korean. Only messages the app can show are here: the Korean text is the key, `{name}` fields are filled in.
 What the engine writes into project files carries a key and arguments instead (checkup `msg`, stems `why_key`),
 so the app can show it in any language later.
@@ -106,8 +106,8 @@ LANGS = ("en", "ja", "zh-Hans")
 
 
 def lang() -> str:
-    """The app's language for this command: ko unless SONGSTUDIO_LANG names one we have (zh-Hans-CN → zh-Hans)."""
-    want = os.environ.get("SONGSTUDIO_LANG", "ko")
+    """The app's language for this command: ko unless AFTERTAKE_LANG names one we have (zh-Hans-CN → zh-Hans)."""
+    want = os.environ.get("AFTERTAKE_LANG", "ko")
     for code in LANGS:
         if want == code or want.startswith(code + "-") or (code == "zh-Hans" and want.startswith("zh")):
             return code

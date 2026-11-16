@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-@testable import SongStudio
+@testable import AfterTake
 
 @MainActor
 final class ModelStateTests: XCTestCase {

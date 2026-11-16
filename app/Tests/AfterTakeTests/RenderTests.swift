@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-@testable import SongStudio
+@testable import AfterTake
 
 /// Offline checks of the render loop: sample-locked sources, click-free switches, seamless loops.
 final class RenderTests: XCTestCase {

@@ -1,6 +1,6 @@
 """Read song.md, the text file that sits next to the audio in a song folder.
 
-Only what SongStudio needs is read: the title, whether the song is instrumental, and the lyrics. Other
+Only what AfterTake needs is read: the title, whether the song is instrumental, and the lyrics. Other
 front-matter keys are ignored, so a richer song.md (style, YouTube details ...) works too. The lyrics run
 from the lyrics heading to a "## Description" heading or the end of the file (as in songpipe, where the
 format comes from).

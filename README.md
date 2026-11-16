@@ -1,13 +1,13 @@
-# SongStudio
+# AfterTake
 
 A macOS app for refining songs made with Suno. Point at the exact spot to fix on a timeline that shows the waveform, the spectrogram and the sung words. Then compare the original with an AI's processed candidates instantly, using the number keys. An AI coding tool (Claude Code, Codex, Grok, Antigravity, OpenCode, Devin) reads what you marked over MCP and adds candidates.
 
 It works only on copies of song folders and never changes the original folder. The design notes (in Korean) are in [DESIGN.md](DESIGN.md).
 
-SongStudio is an independent project. It is not made by, affiliated with or endorsed by Suno. It uses only Suno's official MCP server/API, through your own AI tool and your own Suno account.
+AfterTake is an independent project. It is not made by, affiliated with or endorsed by Suno. It uses only Suno's official MCP server/API, through your own AI tool and your own Suno account.
 
 ```
-songstudio/
+aftertake/
   app/       SwiftUI + AppKit app (playback, timeline, marks)
   engine/    Python engine: song import, processing, candidates, MCP server
   projects/  per-song working copies (not in git)
@@ -24,14 +24,14 @@ songstudio/
 ## Install
 
 ```bash
-git clone https://github.com/ictechgy/songstudio.git
-cd songstudio
+git clone https://github.com/ictechgy/aftertake.git
+cd aftertake
 (cd engine && uv sync)            # engine
-scripts/build-app.sh --open       # builds build/SongStudio.app and opens it
+scripts/build-app.sh --open       # builds build/AfterTake.app and opens it
 ```
 
-- The app finds the engine by walking up from `build/SongStudio.app` to the folder with `engine/pyproject.toml`, so keep the app inside the clone.
-- If the clone is under Desktop or Documents, the first launch asks for access to that folder. Allow it once. `build-app.sh` signs with your Apple Development certificate if you have one (set `SONGSTUDIO_SIGN` to choose another), so rebuilding won't ask again; without one it signs ad hoc.
+- The app finds the engine by walking up from `build/AfterTake.app` to the folder with `engine/pyproject.toml`, so keep the app inside the clone.
+- If the clone is under Desktop or Documents, the first launch asks for access to that folder. Allow it once. `build-app.sh` signs with your Apple Development certificate if you have one (set `AFTERTAKE_SIGN` to choose another), so rebuilding won't ask again; without one it signs ad hoc.
 - The app is in Korean, English, Japanese and Chinese (Simplified) and follows the Mac's language (System Settings › General › Language & Region, or per app). Other languages get English.
 
 ### Translations
@@ -70,11 +70,11 @@ Only `title`, `instrumental` and the `## Lyrics` (or `## 가사`) section are re
 From the app's **File → 곡 폴더 가져오기… (⌘I)**, pick the folder. Or use the terminal:
 
 ```bash
-uv run --project engine songstudio-engine import path/to/my-song [--suno-words alignment.json]
+uv run --project engine aftertake-engine import path/to/my-song [--suno-words alignment.json]
 ```
 
 - The audio is copied as-is into `projects/<slug>/audio.wav`. The app's time axis follows this file. The Suno Studio clock was off by about 2.3 seconds, but here the file and the screen use the same clock.
-- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, the saved `audio-lyrics-alignment` result from the Suno MCP). Otherwise they come from `build/transcript.json` and `lyrics.lrc`. Without any of these the song is imported without lyric timings. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `songstudio-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`.
+- Word timings come from Suno's lyric alignment if you have it (`--suno-words`, the saved `audio-lyrics-alignment` result from the Suno MCP). Otherwise they come from `build/transcript.json` and `lyrics.lrc`. Without any of these the song is imported without lyric timings. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `aftertake-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`.
 
 ## Using the app
 
@@ -96,7 +96,7 @@ uv run --project engine songstudio-engine import path/to/my-song [--suno-words a
 | What a fix removed | While a fix plays, **차이 듣기** (or `R`) plays only what it changed (original minus the fix). If you hear voice or instruments in it, the fix is too strong. `R` again, or **수정본 듣기**, goes back |
 | Frequency band | With the frequency view on (`⌘2`), drag a box on it and press `M`: the marker keeps that band too. In the marker's detail, **이 대역만 듣기** (or `B`) plays only that band, original and fixes alike |
 | Melody check | A fix whose notes changed shows **멜로디가 바뀌었을 수 있어요** in red, with the times; while you hear it, a red dotted line sits under those lyrics |
-| Stems | **스템** splits the song into parts with Suno's stems (vocals + instrumental for 10 credits, or 12 parts for 50). The app never calls Suno: the buttons copy a request for your AI, which asks before spending credits and brings the files in with `songstudio-engine stems`. Each part gets a lane under the waveform with three icon buttons in the left gutter, under the column names 음표 · 솔로 · 뮤트: the headphones solo (several add up, ⌥-click for that one alone), the crossed-out speaker mutes (solo and mute stay apart, as in a DAW; **솔로·뮤트 해제** at the gutter's top resets them), the note shows its notes. They play Suno's own parts. In 직접 수정, **수정 대상** picks one stem: 클릭 제거, 디에서 and 쇳소리 제거 then change only that stem in the song (e.g. a harsh ㅅ without the hi-hat). Suno's stems are made anew, not cut from the song, so the engine lines them up piece by piece and refuses a spot where the part does not follow the song; a faint name is listening only |
+| Stems | **스템** splits the song into parts with Suno's stems (vocals + instrumental for 10 credits, or 12 parts for 50). The app never calls Suno: the buttons copy a request for your AI, which asks before spending credits and brings the files in with `aftertake-engine stems`. Each part gets a lane under the waveform with three icon buttons in the left gutter, under the column names 음표 · 솔로 · 뮤트: the headphones solo (several add up, ⌥-click for that one alone), the crossed-out speaker mutes (solo and mute stay apart, as in a DAW; **솔로·뮤트 해제** at the gutter's top resets them), the note shows its notes. They play Suno's own parts. In 직접 수정, **수정 대상** picks one stem: 클릭 제거, 디에서 and 쇳소리 제거 then change only that stem in the song (e.g. a harsh ㅅ without the hi-hat). Suno's stems are made anew, not cut from the song, so the engine lines them up piece by piece and refuses a spot where the part does not follow the song; a faint name is listening only |
 | Notes | **♪** on a stem shows its notes as a piano roll between the waveform and the instrument lanes. Notes come from Suno's MIDI of that stem (free for stems on Premier, chords too), or, without it, the engine measures the vocal and bass pitch itself. The vocal also shows its sung pitch as a thin line. Click a note to select it (M adds a marker), double-click to add one right away: the mark remembers the note (`pitch`, `pitch_part`) and, on an instrument that can be fixed, is fixed on that instrument |
 | Song checkup | **곡 점검 → 점검 시작** at the top of the right panel measures problems common in AI songs over the whole song: harsh ㅅ·ㅈ·ㅊ, a ring that runs through the song, a section louder or quieter than its repeats, lows cancelling between left and right, clipping, a cut-off top end, an abrupt ending, and (once the song has stems and notes) a vocal note held steadily off its pitch. Each result is a suggestion: click it to hear the spot, **+ 마커** to make it a marker (with the right band and effects, rendered right away) or **제외**. Nothing is changed until you choose. An empty result means only that these checks found nothing |
 | Fix it yourself | In a marker's detail, **수정 → 직접 수정** has six effects in a fixed order: 클릭 제거, 고정음 제거, 노이즈 제거, 디에서, 쇳소리 제거, EQ. Switch one on or move its 강도 slider, and when you let go the app makes **이펙트 수정본** (one per marker, same key each time) and plays it if you were listening to the original there. A fix an AI drafted with effects has **이펙트로 열기** to take its settings as a starting point |
@@ -108,18 +108,18 @@ uv run --project engine songstudio-engine import path/to/my-song [--suno-words a
 The engine is a stdio MCP server, so any tool that speaks MCP can use it. Register it once per tool:
 
 ```bash
-UV=$(command -v uv); E=/path/to/songstudio/engine
-claude mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp       # Claude Code
-codex mcp add songstudio -- $UV run --project $E songstudio-engine mcp                # Codex
-grok mcp add -s user songstudio -- $UV run --project $E songstudio-engine mcp         # Grok
-agy mcp add songstudio $UV run --project $E songstudio-engine mcp                     # Antigravity
-opencode mcp add --global songstudio -- $UV run --project $E songstudio-engine mcp    # OpenCode
+UV=$(command -v uv); E=/path/to/aftertake/engine
+claude mcp add -s user aftertake -- $UV run --project $E aftertake-engine mcp       # Claude Code
+codex mcp add aftertake -- $UV run --project $E aftertake-engine mcp                # Codex
+grok mcp add -s user aftertake -- $UV run --project $E aftertake-engine mcp         # Grok
+agy mcp add aftertake $UV run --project $E aftertake-engine mcp                     # Antigravity
+opencode mcp add --global aftertake -- $UV run --project $E aftertake-engine mcp    # OpenCode
 ```
 
 - Use the full path to `uv`: a tool started from the Dock may not have your shell's `PATH`.
 - Devin reads Claude Code's `~/.claude.json`, so it needs nothing extra.
 - If you run Claude from another settings folder (for example the Orca app), register it there too.
-- For Codex, add `tool_timeout_sec = 600` under `[mcp_servers.songstudio]` in `~/.codex/config.toml`. The default 60 seconds can be too short for `import_song`.
+- For Codex, add `tool_timeout_sec = 600` under `[mcp_servers.aftertake]` in `~/.codex/config.toml`. The default 60 seconds can be too short for `import_song`.
 - A session that was already open sees the server, or a new tool, only after a restart.
 
 What the AI can do:
@@ -157,10 +157,10 @@ The app tests check playback offline: switching between sources has no step larg
 Pass environment variables at launch and the app saves its own window as an image (this needs no screen-recording permission).
 
 ```bash
-open --env SONGSTUDIO_SNAPSHOT=/tmp/shot.png --env SONGSTUDIO_VIEW=29.2,31.2 --env SONGSTUDIO_ACTIVE=1 build/SongStudio.app
+open --env AFTERTAKE_SNAPSHOT=/tmp/shot.png --env AFTERTAKE_VIEW=29.2,31.2 --env AFTERTAKE_ACTIVE=1 build/AfterTake.app
 ```
 
-You can also use `SONGSTUDIO_CURSOR=<seconds>`, `SONGSTUDIO_SELECT=a,b`, `SONGSTUDIO_MARK=1` (creates a mark), `SONGSTUDIO_SELECT_MARK=<id>`, `SONGSTUDIO_REMOVED=1` (hear what the active candidate removed), `SONGSTUDIO_SPECTRUM=1` (frequency view on), `SONGSTUDIO_RENDER=1` (render the selected mark's cards), `SONGSTUDIO_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `SONGSTUDIO_SOLO=<part>` / `SONGSTUDIO_MUTE=<part>` (스템 솔로 / 뮤트), `SONGSTUDIO_LOOP=1` (구간 반복 on), `SONGSTUDIO_SPEED=0.5` (재생 속도), `SONGSTUDIO_WINDOW=w,h` (창 크기), `SONGSTUDIO_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `SONGSTUDIO_PICK=<seconds>` (음표 줄에서 그 시각의 음을 선택, `SONGSTUDIO_MARK=1`과 함께면 마커 추가), `SONGSTUDIO_HINTS=1` (show the one-time bubbles in a screenshot run), `SONGSTUDIO_BAND=lo,hi` (Hz, a box with `SONGSTUDIO_SELECT`), `SONGSTUDIO_APPEARANCE=light|dark`, `SONGSTUDIO_OPEN=<project folder>` (opens that folder without remembering it) and `SONGSTUDIO_SNAPSHOT_DELAY=<seconds>`. To see another language, add `--args -AppleLanguages "(en)"` (or `ja`, `zh-Hans`) after the app path.
+You can also use `AFTERTAKE_CURSOR=<seconds>`, `AFTERTAKE_SELECT=a,b`, `AFTERTAKE_MARK=1` (creates a mark), `AFTERTAKE_SELECT_MARK=<id>`, `AFTERTAKE_REMOVED=1` (hear what the active candidate removed), `AFTERTAKE_SPECTRUM=1` (frequency view on), `AFTERTAKE_RENDER=1` (render the selected mark's cards), `AFTERTAKE_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `AFTERTAKE_SOLO=<part>` / `AFTERTAKE_MUTE=<part>` (스템 솔로 / 뮤트), `AFTERTAKE_LOOP=1` (구간 반복 on), `AFTERTAKE_SPEED=0.5` (재생 속도), `AFTERTAKE_WINDOW=w,h` (창 크기), `AFTERTAKE_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `AFTERTAKE_PICK=<seconds>` (음표 줄에서 그 시각의 음을 선택, `AFTERTAKE_MARK=1`과 함께면 마커 추가), `AFTERTAKE_HINTS=1` (show the one-time bubbles in a screenshot run), `AFTERTAKE_BAND=lo,hi` (Hz, a box with `AFTERTAKE_SELECT`), `AFTERTAKE_APPEARANCE=light|dark`, `AFTERTAKE_OPEN=<project folder>` (opens that folder without remembering it) and `AFTERTAKE_SNAPSHOT_DELAY=<seconds>`. To see another language, add `--args -AppleLanguages "(en)"` (or `ja`, `zh-Hans`) after the app path.
 
 ## Rules
 

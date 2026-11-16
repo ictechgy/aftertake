@@ -1,4 +1,4 @@
-# SongStudio 설계 (v0)
+# AfterTake 설계 (v0)
 
 Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집으로 넓힌다. songpipe(대화로 기획, Suno 생성, 가사 영상, 업로드)의 "다듬기" 단계를 맡는다.
 
@@ -12,7 +12,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 ## 구조
 
 ```
-┌──────────── SongStudio.app (SwiftUI + AppKit) ────────────┐
+┌──────────── AfterTake.app (SwiftUI + AppKit) ────────────┐
 │ 타임라인: 파형·스펙트로그램(vDSP)·단어 가사·짚은 구간     │
 │ 재생: AVAudioSourceNode 하나가 소스들을 직접 섞는다       │
 │       같은 프레임을 읽고, 전환은 5ms 크로스페이드 → 즉시 A/B │
@@ -20,7 +20,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 └───────────────┬───────────────────────────────────────────┘
                 │ 파일 (프로젝트 폴더가 유일한 진실)
 ┌───────────────┴───────────────────────────────────────────┐
-│ engine/ (Python, uv): songstudio-engine                    │
+│ engine/ (Python, uv): aftertake-engine                    │
 │  - import: 곡 폴더(song.md + 오디오) → 프로젝트(사본)     │
 │  - mcp: stdio MCP 서버. AI 도구(Claude Code 등)가 띄운다  │
 │  - render: 처리 카드 체인, 후보 등록, 점검, 스템, 음표     │
@@ -30,7 +30,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 앱과 MCP 서버는 서로 직접 통신하지 않는다. 같은 프로젝트 폴더의 파일을 읽고 쓴다. 앱이 꺼져 있어도 Claude는 짚은 표시를 읽을 수 있다.
 - 파일마다 쓰는 쪽을 하나로 정해 충돌을 피한다. `marks.json`과 `session.json`은 앱이 쓰고, `candidates.json`과 `candidates/`는 엔진이 쓴다. 쓰기는 임시 파일에 쓴 뒤 rename한다(원자적 교체).
 
-## 프로젝트 폴더 (`songstudio/projects/<slug>/`, git 제외)
+## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 
 | 파일 | 쓰는 쪽 | 내용 |
 |---|---|---|
@@ -77,14 +77,14 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 엔진은 이미 짚은 자리도 파일에 남긴다(최대 40개). 앱은 표시와 겹치지 않는 것 중 점수 상위 12개를 시간 순으로 보여 준다. 그래서 "모두 짚기"를 되돌리거나 표시를 지우면 그 자리가 다시 제안으로 보인다. MCP는 사용자가 보는 것과 같은 목록을 돌려준다.
 - 표시와 겹치는 제안(앞뒤 0.05초)은 앱이 숨긴다. 표시 규칙이라 표시를 지우면 다시 보인다. 원래 표시를 지우면 그 검색의 제안도 숨는다.
 - `template`: 엔진이 실제로 기준으로 쓴 소리 범위. 점 표시는 앞뒤 0.05초 안에서 가장 가까운 두드러진 소리를 고른다(25ms 거리 가중). 사용자가 앱에서 이 소리를 들어 볼 수 있다.
-- 알고리즘(`stand-out-v1`, `engine/src/songstudio_engine/similar.py`): 5ms마다 40개 대역(150Hz~20kHz, 로그 간격) 세기(dB, 채널 파워 합)를 잰다. 각 프레임이 바로 앞과 바로 뒤 음악(간격 max(20ms, 길이의 0.75배), 폭 max(60ms, 길이))보다 3dB 넘게 솟은 만큼만 남긴다. 드럼은 앞보다는 솟지만 자기 꼬리보다는 솟지 않고, 칙이나 딸깍은 양쪽보다 솟는다. 80ms 이상이면 ±0.5초 중앙값보다도 솟아야 한다. 이 "솟은 모양"을 곡 전체에 밀어 코사인 유사도를 재고, 겹치지 않는 상위 12곳(유사도 0.55 이상, 솟은 크기가 원래의 1/3 이상)을 낸다. 곡 하나에 0.2~0.4초.
+- 알고리즘(`stand-out-v1`, `engine/src/aftertake_engine/similar.py`): 5ms마다 40개 대역(150Hz~20kHz, 로그 간격) 세기(dB, 채널 파워 합)를 잰다. 각 프레임이 바로 앞과 바로 뒤 음악(간격 max(20ms, 길이의 0.75배), 폭 max(60ms, 길이))보다 3dB 넘게 솟은 만큼만 남긴다. 드럼은 앞보다는 솟지만 자기 꼬리보다는 솟지 않고, 칙이나 딸깍은 양쪽보다 솟는다. 80ms 이상이면 ±0.5초 중앙값보다도 솟아야 한다. 이 "솟은 모양"을 곡 전체에 밀어 코사인 유사도를 재고, 겹치지 않는 상위 12곳(유사도 0.55 이상, 솟은 크기가 원래의 1/3 이상)을 낸다. 곡 하나에 0.2~0.4초.
 - 기준은 「네가 불행했음 좋겠어」 사본에 일부러 넣은 결함 12개로 쟀다(주변 음악보다 10dB 작게, 점은 최대 30ms 어긋나게). 상위 12개 안에 나머지 11개 중: 칙 같은 40ms 잡음(3~10kHz)과 120ms 금속성 울림은 약 2/3, 3ms 딸깍은 짚은 딸깍이 또렷할 때만. 놓치는 것은 큰 드럼 밑이나 큰 타격 뒤 약 0.1초 안(꼬리가 더 큼)이다. 나머지는 ㅅ·ㅊ 발음, 심벌처럼 같은 식으로 솟는 소리라 사용자가 듣고 뺀다. 점수는 순위일 뿐 확률이 아니다(맞는 곳 대략 0.65~0.95, 다른 소리 0.45~0.8).
 - 못 하는 것: 1초보다 긴 표시(긴 잡음 구간. 주변 중앙값이 그 잡음 자체가 되어 솟지 않는다. 다음에 질감 비교로 따로 한다).
 - `band`: 대역만 고친 후보(`band_only`)의 대역 `[fmin, fmax]`.
 - `stem`: 한 악기에서 고친 카드 소리. `{part, name, mag_r, overlap, ok, warn, why}`. `warn`이면 앱이 `why`를 보여 준다.
 - `chain`, `cards`: 처리 카드로 만든 후보. `cards: true`는 사용자의 카드 소리로, 표시마다 하나이고 id는 `cards-<mark_id>`로 고정된다(다시 만들 때마다 같은 id·같은 슬롯, 새 파일. 고른 것이 그대로 따라간다). `cards: false`는 AI 초안이고, 앱에서 "카드로 열기"를 누르면 그 `chain`이 표시의 카드로 복사된다.
 
-**처리 카드** (`engine/src/songstudio_engine/chain.py`)
+**처리 카드** (`engine/src/aftertake_engine/chain.py`)
 - 순서는 고정: 클릭·칙(`declick`) → 고정음(`tonal`) → 바탕 잡음(`denoise`) → 치찰음(`deess`) → 쇳소리(`deshimmer`) → EQ(`eq`). 카드마다 켜기/끄기와 세기 0~1. 세기 0은 처리하지 않는다.
   - 클릭·칙: STFT(512/128)에서 각 칸이 60~100ms 앞과 뒤의 평균보다 모두 솟은 만큼(문턱 10−6·세기 dB)을 눌러 준다. 짚은 자리 ±60ms 안에서만 한다(주변 드럼은 그대로). ffmpeg adeclick은 40ms짜리 칙을 전혀 줄이지 못해서 쓰지 않는다. 시험 곡 사본에 넣은 칙은 오차가 원래의 10~15%로(중앙값 43%), 깨끗한 자리에 쓰면 변화는 중앙값 −33dB.
   - 고정음: 프레임의 90% 이상에서 주변보다 6dB 넘게 솟고 평균 10dB 넘게 솟은 주파수를 최대 3개, 깊이 12·세기 dB로 좁게 판다. 80~1000Hz(노래 음역)는 대역이 그곳을 가리킬 때만. 기본은 늘 꺼짐.
@@ -95,11 +95,11 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 대역이 있으면 모든 카드의 변화 중 대역 안의 것만 남긴다(`x + 대역(y − x)`).
 - 렌더: 표시 ±2초를 처리해(잡음 정리가 자리 잡게) ±0.75초만 남기고, 변화는 양끝 50ms에 걸쳐 들어오고 나간다. 그다음 구간 후보로 넣는다(멜로디 확인 포함). 0.2~0.5초.
 - 기본 카드(`default_chain`, 앱의 `defaultChain`과 같다): 잡음 문제에서 점이나 0.3초 미만이면 클릭·칙(대역이 있으면 그 안에서), 대역이 있는 긴 구간이면 쇳소리와 EQ, 아니면 바탕 잡음. 다른 문제는 모두 꺼짐. 세기는 고칠 세기(약하게 0.3, 보통 0.5, 세게 0.8)에 카드별 비율(클릭 1, 고정음 0.5, 나머지 0.6)을 곱한다.
-- 앱: 스위치를 바꾸거나 슬라이더를 놓으면 0.3초 뒤 CLI `songstudio-engine render <project> <mark_id>`를 부른다(marks.json을 먼저 쓴다). 한 번에 하나만 돌고, 도는 동안 바뀐 표시는 끝나고 한 번 더 만든다. 새 소리가 다 읽힐 때까지 이전 소리를 계속 들려준다. 그 표시에서 원본을 듣고 있었으면 새 소리로 넘어가고, 다른 고친 소리를 듣고 있었으면 그대로 둔다. 실패하면 이전 소리와 카드 설정이 남고 이유를 보여 준다. 카드를 모두 끄면 엔진이 카드 소리를 지운다.
+- 앱: 스위치를 바꾸거나 슬라이더를 놓으면 0.3초 뒤 CLI `aftertake-engine render <project> <mark_id>`를 부른다(marks.json을 먼저 쓴다). 한 번에 하나만 돌고, 도는 동안 바뀐 표시는 끝나고 한 번 더 만든다. 새 소리가 다 읽힐 때까지 이전 소리를 계속 들려준다. 그 표시에서 원본을 듣고 있었으면 새 소리로 넘어가고, 다른 고친 소리를 듣고 있었으면 그대로 둔다. 실패하면 이전 소리와 카드 설정이 남고 이유를 보여 준다. 카드를 모두 끄면 엔진이 카드 소리를 지운다.
 
 - `session.json`의 `residual`:
 
-**곡 전체 점검** (`engine/src/songstudio_engine/checkup.py`, CLI `songstudio-engine checkup <project>`, MCP `checkup`)
+**곡 전체 점검** (`engine/src/aftertake_engine/checkup.py`, CLI `aftertake-engine checkup <project>`, MCP `checkup`)
 - 찾은 것은 제안일 뿐이다. 소리는 바꾸지 않고 `checkup.json`만 쓴다. 사용자가 "짚기"를 누르면 앱이 보통 짚은 곳을 만들고(문제, 대역, 메모, 카드), 카드가 있으면 바로 만들어 들려준다. 카드를 제안하지 않는 결과는 모든 카드를 끈 채로 시작한다(보통 기본 카드는 대역에 EQ를 걸어 8~16kHz면 고역 깎기가 된다).
 - 모든 문턱은 곡을 그 곡 자신과 견준다(그 곡의 다른 ㅅ·ㅈ·ㅊ, 다른 후렴). 밝거나 큰 믹스 자체는 걸리지 않는다.
 - 재는 것
@@ -114,7 +114,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 넣지 않은 것: 구간마다 재는 2~4kHz 봉우리(시험 곡에서 가장 센 것은 솔로와 후주의 기타였다), 견본 없는 클릭(스네어가 다 걸린다), 쉬머. 쉬머는 목록도 곡 전체 처리도 넣지 않았다. 이 곡에서 쇳소리 카드의 조건이 프레임의 99.8%에서 맞아, 곡 전체에 걸면 늘 조금씩 고역을 깎는 처리가 되고 멜로디 확인(200~2000Hz)으로는 알 수 없다(Grok의 측정, Antigravity와 Qwen도 반대. DeepSeek과 GLM은 8kHz 위 약하게는 찬성). 한 번 만들어 봤을 때 4분 곡에 7초였다. 쉬머가 거슬리는 구간은 짚어서 쇳소리 카드로.
 - 절대 자동으로 하지 않는 것: 짚기, 처리, 곡 전체 EQ·고역 깎기·리미터·음량 맞추기, 다른 테이크나 Suno 재생성 호출.
 
-**악기별 소리** (`engine/src/songstudio_engine/stems.py`, CLI `songstudio-engine stems <project> <folder>`, MCP `import_stems`)
+**악기별 소리** (`engine/src/aftertake_engine/stems.py`, CLI `aftertake-engine stems <project> <folder>`, MCP `import_stems`)
 - 스템은 Suno의 Get Stems가 만든다(`audio-stems-create`, `two` = 보컬·반주 10크레딧, `twelve` = 12갈래 50크레딧, 갈래마다 두 테이크). 엔진은 Suno를 부르지 않는다. AI가 사용자의 허락을 받고 만들어 받은 뒤 `<part>-<take>.wav`로 저장해 가져온다. 앱의 "보컬·반주로 (10)" 버튼은 AI에게 보낼 말만 복사한다. 2026-11-13 「네가 불행했음 좋겠어」: `two` 10크레딧, WAV 다운로드는 크레딧이 들지 않았다(`requires_credit` 없음).
 - **Suno 스템은 원곡을 나눈 것이 아니라 새로 만든 소리다.** 같은 곡에서 잰 것:
   - 길이와 0초는 원곡과 같다. 그런데 몇 구간은 통째로 약 47ms(2257샘플) 늦다(보컬 테이크 2: 41~52초, 131~196초. 테이크마다 구간이 다르다). 따로 만들어 붙인 흔적으로 본다.
@@ -138,7 +138,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - 멜로디 확인과 뺀 소리는 그대로다(원곡과 후보를 비교). 후보의 `note`는 "보컬에만: 치찰음 100".
 - 듣기(앱): `base·지금 소리 + Σ coef·스템`. 평소에는 base 1, coef 0(원곡이나 고친 소리 그대로). "만 듣기"는 base 0, 고른 악기 1. "빼기"도 원곡에서 빼지 않고 base 0, 나머지 악기 1(Suno의 나머지 스템). 바뀌는 계수는 5ms에 걸쳐 옮겨 가고, 더한 소리는 ±1에서 자른다. 뺀 소리(원곡 − 후보)를 들을 때는 스템을 섞지 않는다.
 
-**음표** (`engine/src/songstudio_engine/melody.py`, `midi.py`, CLI `songstudio-engine melody <project>` / `midi <project> <folder>`, MCP `import_midi`). 음표로 소리를 바꾸지는 않는다. 음표를 눌러 짚을 수는 있다(아래 "음 짚기").
+**음표** (`engine/src/aftertake_engine/melody.py`, `midi.py`, CLI `aftertake-engine melody <project>` / `midi <project> <folder>`, MCP `import_midi`). 음표로 소리를 바꾸지는 않는다. 음표를 눌러 짚을 수는 있다(아래 "음 짚기").
 - 두 가지 출처
   - Suno MIDI(`source: "suno"`): AI가 남긴 테이크의 스템 clip(`get_project`의 `stems[].clip_id`)을 Suno MCP `audio-midi`로 옮기고 `<part>.mid`로 저장해 `import_midi`로 가져온다. Premier 요금제에서만 되고, Get Stems로 만든 스템은 무료다(곡 전체는 10크레딧이라 묻지 않고 하지 않는다). 2026-11-14 보컬 스템 하나를 옮겨 보니 크레딧 사용 0, 바로 `ok`. 화음(건반, 기타)도 음표가 나온다.
   - 음높이 재기(`source: "pitch"`): MIDI가 없으면 보컬과 베이스는 엔진이 스템에서 직접 잰다. YIN(10ms마다, 보컬 70~1100Hz 30ms 창, 베이스 30~400Hz 60ms 창), 주기성 0.2보다 깨끗하고 그 악기의 큰 소리에서 35dB 안인 프레임만. 5프레임 중앙값, 한 프레임만 옥타브 튀면 접는다. 0.6반음 넘게 4프레임 머물면 새 음, 음절 사이 6dB 넘게 꺼지면 새 음, 80ms보다 짧으면 버린다. 음은 가운데 60%의 중앙값을 반올림하고 차이를 `cents`로 남긴다. 4분 곡 보컬 2초.
@@ -149,7 +149,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 새 스템을 가져오면 `midi/`를 지우고 다시 잰다(MIDI는 테이크마다 시간이 다르다).
 - 음 짚기: 음표를 한 번 누르면 그 음의 시간이 골라지고 그 자리로 간다(글자색 테두리). 그 상태에서 M을 누르거나, 음표를 두 번 누르면 짚는다. 짚은 음에는 표시 색 테두리가 남고, 그 음을 다시 누르면 그 짚은 곳이 열린다(같은 음을 두 번 짚지 않는다). 다른 곳을 고르면 고른 음은 풀린다(고른 시간이 그 음일 때만 음이 따라간다). 오른쪽 짚은 곳에 "음 보컬 D#4"(다른 악기를 보고 있으면 "음표 보기"), AI에게 보낼 말에 "음: 보컬의 D#4 한 음".
 
-**주파수 대역** (`engine/src/songstudio_engine/bands.py`)
+**주파수 대역** (`engine/src/aftertake_engine/bands.py`)
 - `split_band`: 0위상 FFT 마스크(대역 안 1, 경계 밖 1/6옥타브 올림 코사인)로 대역과 나머지로 나눈다. 대역 + 나머지 = 원래 소리.
 - `extract_region`은 대역이 있는 표시면 대역만 남긴 파일(`band_path`)도 쓴다. AI는 그 파일을 고쳐 `add_candidate(band_only=true)`로 넣는다.
 - `band_only`: 지연은 기준 소리의 같은 대역과 맞춰 잰다. 그다음 고친 대역과 원래 대역의 **차이만** 다시 대역으로 걸러 기준에 더한다(y = x + 대역(고친 것 − 대역(x))). 그래서 아무것도 안 고치면 원래와 같고, 처리가 대역 밖에 만든 소리(배음, 페이드의 퍼짐)는 들어오지 않는다.
@@ -169,7 +169,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - SwiftUI의 글자(`Text("…")`, `Button`, `.help`, `LabeledRow`)는 저절로 찾는다. 문자열 변수, 상태줄, 타임라인에 그리는 글자, AI에게 보낼 말은 `String(localized:)`. 같은 한국어가 두 뜻이면 키를 따로 둔다(문제 종류 `mark.kind.other`는 "그 외", 악기 `part.guitar`는 "기타").
 - 한국어 조사가 바뀌는 자리(받침에 따라 이/가, 을/를)에 변수를 두지 않는다. `「속에」 음이`, `1절 구간이`처럼 조사가 고정된 말을 붙인다(DeepSeek, Qwen).
 - 엔진이 파일에 쓰는 글: 곡 점검 결과마다 `msg: {key, args}`(키 목록은 `checkup.py` 머리말). 앱이 `FindingText`로 그 언어의 문장을 만들고, 모르는 키면 엔진의 한국어 `title`/`detail`을 쓴다(AI와 옛 앱용으로 계속 쓴다). 한 악기 고치기의 이유는 `why_key`(silent, differs, close). 악기 이름은 `part`, 구간 이름(1절, 후렴 …)은 가져올 때의 한국어 이름에서 앱이 바꾼다. 곡의 가사와 곡이 직접 붙인 구간 이름은 그대로.
-- 엔진 오류: 앱이 엔진 명령을 돌릴 때 `SONGSTUDIO_LANG`(앱의 언어)을 주고, 엔진은 `messages.py`의 표로 그 언어 문장을 쓴다. 표에 없으면 한국어. AI와 CLI는 한국어. 앱이 엔진 출력에서 찾는 글(`프로젝트: `, `모두 꺼서`)은 기록 줄이라 바꾸지 않는다.
+- 엔진 오류: 앱이 엔진 명령을 돌릴 때 `AFTERTAKE_LANG`(앱의 언어)을 주고, 엔진은 `messages.py`의 표로 그 언어 문장을 쓴다. 표에 없으면 한국어. AI와 CLI는 한국어. 앱이 엔진 출력에서 찾는 글(`프로젝트: `, `모두 꺼서`)은 기록 줄이라 바꾸지 않는다.
 - AI가 붙인 고친 소리 이름과 메모는 AI가 쓴 말 그대로다. 엔진의 기본 이름(`카드로 고친 소리`, `AI 초안`)과 카드 설명은 앱이 바꾼다.
 
 ## MCP 도구 (엔진, stdio)
@@ -186,20 +186,20 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `add_candidate(project, file, label, mark_id?, note?, offset?, align, xfade_ms, base_candidate_id?, group?, strength?, band_only?)` | 후보 등록. 지연 자동 보정, 구간이면 기준에 끼워 넣음, 슬롯 배정, 멜로디 지킴 확인 결과(`melody`)를 돌려준다. `band_only`면 표시의 대역 안 변화만 넣는다 |
 | `check_candidates(project, force?)` | 멜로디 확인이 없는 옛 후보(또는 전부)를 다시 잰다 |
 | `render_chain(project, mark_id, chain, label?)` | 처리 카드로 AI 초안을 만든다(따로 된 후보, `cards: false`). 사용자는 "카드로 열기"로 가져와 세기를 바꾼다. 앱의 카드 소리는 CLI `render`로 만든다 |
-| `find_similar(project, mark_id, limit?)` | 비슷한 곳 찾기. `suggestions.json`에 저장하고 `{template, suggestions}`를 돌려준다. 앱의 "곡 전체에서 찾기"는 같은 일을 CLI `songstudio-engine similar <project> <mark_id>`로 한다 |
+| `find_similar(project, mark_id, limit?)` | 비슷한 곳 찾기. `suggestions.json`에 저장하고 `{template, suggestions}`를 돌려준다. 앱의 "곡 전체에서 찾기"는 같은 일을 CLI `aftertake-engine similar <project> <mark_id>`로 한다 |
 | `remove_candidate(project, id)` | 후보 삭제 |
 | `import_song(song_dir, suno_words?)` | 곡 폴더(song.md + audio.wav)를 사본으로 프로젝트화 |
 | `import_stems(project, folder, clip_id?, mode?, clips?)` | Suno 스템 파일을 원곡에 맞춰 가져오고 보컬·베이스 음표를 잰다. `clips`는 파일마다 Suno clip id. `get_project`의 `stems`에 요약(`clip_id`, `notes`) |
 | `import_midi(project, folder)` | 남긴 테이크의 Suno MIDI(`<part>.mid`)를 가져와 음표를 바꾼다. 보기만 |
 
-Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <songstudio>/engine songstudio-engine mcp`. 같은 명령으로 Codex, Grok, Antigravity, OpenCode에도 등록한다(README). Devin은 `~/.claude.json`을 읽는다. 서버 안내문은 특정 AI를 가정하지 않고, 노래 원본 폴더와 비밀 폴더를 열지 말 것과 Suno 크레딧을 쓰기 전에 묻는 것을 적는다.
+Claude Code 등록: `claude mcp add -s user aftertake -- uv run --project <aftertake>/engine aftertake-engine mcp`. 같은 명령으로 Codex, Grok, Antigravity, OpenCode에도 등록한다(README). Devin은 `~/.claude.json`을 읽는다. 서버 안내문은 특정 AI를 가정하지 않고, 노래 원본 폴더와 비밀 폴더를 열지 말 것과 Suno 크레딧을 쓰기 전에 묻는 것을 적는다.
 
 ## 가사 단어 시각 (import)
 
 1. Suno 정렬 결과(`audio-lyrics-alignment` JSON)가 있으면 그대로 쓴다(`lyrics.suno_words`). 이때는 `lyrics.lrc` 줄 시각을 쓰지 않는다. lrc는 Whisper에서 와서 0.2~1.3초 이르다(2026-11-13, 「네가 불행했음 좋겠어」에서 잼).
 2. 없으면 곡 폴더의 Whisper 단어(`build/transcript.json`, songpipe가 남긴 것)와 `song.md` 가사를 자모 단위로 맞춘다(`lyrics._align`, `match_units`). 줄 시각은 사용자가 손봤을 수 있는 `lyrics.lrc`를 우선한다.
 3. 맞지 않은 단어는 줄 안에서 글자 수 비율로 나누고 `est: true`로 표시한다(화면에서 흐리게).
-4. 이미 있는 프로젝트는 `songstudio-engine lyrics <project> --suno <file>`(MCP `retime_lyrics`)로 가사 시각만 Suno 것으로 바꾼다. 가사 글은 그대로 두고, 단어가 60% 넘게 맞지 않으면 다른 테이크로 보고 거절한다. Suno 정렬은 무료이고 곡 ID는 사용자에게 확인한다.
+4. 이미 있는 프로젝트는 `aftertake-engine lyrics <project> --suno <file>`(MCP `retime_lyrics`)로 가사 시각만 Suno 것으로 바꾼다. 가사 글은 그대로 두고, 단어가 60% 넘게 맞지 않으면 다른 테이크로 보고 거절한다. Suno 정렬은 무료이고 곡 ID는 사용자에게 확인한다.
 5. 줄마다 song.md의 구간 태그에서 `section`을 붙인다. 스타일 태그([Soft, Intimate] 같은 것)는 구간이 아니다.
 6. 곡 폴더 형식은 songpipe에서 왔다. 엔진은 songpipe에 의존하지 않는다(2026-11-15 공개 준비 때 가사 정렬과 song.md 읽기를 `lyrics.py`, `songfile.py`로 옮겼다). song.md에서는 `title`, `instrumental`, `## Lyrics`(또는 `## 가사`)만 읽는다.
 7. 앱은 짚은 곳의 `anchor`(가까운 단어 설명)를 단어 시각이 바뀔 때 다시 계산한다. 짚은 시각은 그대로다.
@@ -249,7 +249,7 @@ Claude Code 등록: `claude mcp add -s user songstudio -- uv run --project <song
   - 직접 수정: 고칠 수 있는 스템이 있으면 맨 위에 "수정 대상 [곡 전체 | 보컬 | …]". 이펙트 여섯 개(클릭 제거, 고정음 제거, 노이즈 제거, 디에서, 쇳소리 제거, EQ. 스위치, 이름, 쉬운 설명, 켜면 강도 슬라이더). "수정본 만들기"(처음), "기본값"(바꾼 뒤). 만든 소리는 비교 듣기의 "이펙트 수정본". AI 수정본 줄에는 "이펙트로 열기"
   - 비슷한 곳 찾기(접힌 채 시작): "곡 전체에서 찾기". 결과 줄을 누르면 원본을 그 자리에서 반복해 들려주고, "+ 마커" / "제외", "모두 마커 추가"(한 번 되돌릴 수 있음). "기준 소리: 시각 듣기"
 - 처음 한 번 말풍선 두 개: 마커 추가 안내, 수정본이 처음 생겼을 때 위의 분할 버튼 아래 안내
-- 화면 확인용 실행(`SONGSTUDIO_SNAPSHOT`)은 사용자의 보기 설정을 저장하지 않는다
+- 화면 확인용 실행(`AFTERTAKE_SNAPSHOT`)은 사용자의 보기 설정을 저장하지 않는다
 - 가사 오프셋: 메뉴에서 0.01초 단위로 당기거나 민다
 
 ## 검토 기록

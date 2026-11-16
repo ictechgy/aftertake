@@ -17,7 +17,7 @@ final class ProjectFiles {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
-            NSLog("SongStudio: cannot decode \(name): \(error)")
+            NSLog("AfterTake: cannot decode \(name): \(error)")
             return nil
         }
     }
@@ -37,7 +37,7 @@ final class ProjectFiles {
             if !FileManager.default.fileExists(atPath: target.path) {
                 try? data.write(to: target, options: .atomic)
             } else {
-                NSLog("SongStudio: write \(name) failed: \(error)")
+                NSLog("AfterTake: write \(name) failed: \(error)")
             }
         }
         lastSeen[name] = stamp(name)
@@ -64,13 +64,13 @@ enum Paths {
     /// The environment for engine commands the app runs: the engine words its errors in the app's language.
     static var engineEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
-        env["SONGSTUDIO_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
+        env["AFTERTAKE_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
         return env
     }
 
-    /// `SONGSTUDIO_PROJECTS`, a saved choice, or `<repo>/projects` next to the app's repo.
+    /// `AFTERTAKE_PROJECTS`, a saved choice, or `<repo>/projects` next to the app's repo.
     static var projectsRoot: URL {
-        if let env = ProcessInfo.processInfo.environment["SONGSTUDIO_PROJECTS"] {
+        if let env = ProcessInfo.processInfo.environment["AFTERTAKE_PROJECTS"] {
             return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
         }
         return repoRoot.appendingPathComponent("projects")
@@ -80,7 +80,7 @@ enum Paths {
         if let saved = UserDefaults.standard.string(forKey: "repoRoot") {
             return URL(fileURLWithPath: saved)
         }
-        // The built app lives in <repo>/build/SongStudio.app; a `swift run` binary in <repo>/app/.build/...
+        // The built app lives in <repo>/build/AfterTake.app; a `swift run` binary in <repo>/app/.build/...
         var url = Bundle.main.bundleURL
         for _ in 0..<8 {
             url.deleteLastPathComponent()

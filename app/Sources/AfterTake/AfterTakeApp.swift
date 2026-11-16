@@ -2,12 +2,26 @@ import AppKit
 import SwiftUI
 
 @main
-struct SongStudioApp: App {
+struct AfterTakeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
 
+    init() { Self.carryOverOldSettings() }
+
+    /// The app was called SongStudio (bundle local.songstudio.app) until 2026-11. Copy its saved settings
+    /// (last project, hints seen, view toggles) once so the rename doesn't reset them.
+    static func carryOverOldSettings() {
+        let d = UserDefaults.standard
+        guard !AppModel.debugRun, !d.bool(forKey: "carriedOverSongStudio"),
+              let old = d.persistentDomain(forName: "local.songstudio.app") else { return }
+        for (key, value) in old where !key.hasPrefix("NSWindow Frame") && d.object(forKey: key) == nil {
+            d.set(value, forKey: key)
+        }
+        d.set(true, forKey: "carriedOverSongStudio")
+    }
+
     var body: some Scene {
-        WindowGroup("SongStudio") {
+        WindowGroup("AfterTake") {
             ContentView(model: model)
                 .onAppear {
                     delegate.model = model
@@ -52,43 +66,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a bare `swift run` binary has no bundle: make it a regular app with a Dock icon and menu bar
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        // Debug: SONGSTUDIO_SNAPSHOT=/path.png [SONGSTUDIO_SNAPSHOT_DELAY=6] saves the window as an image.
+        // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
-        if let a = env["SONGSTUDIO_APPEARANCE"] {   // debug: light | dark
+        if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
             NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
         }
-        if let path = env["SONGSTUDIO_SNAPSHOT"] {
-            let delay = Double(env["SONGSTUDIO_SNAPSHOT_DELAY"] ?? "6") ?? 6
+        if let path = env["AFTERTAKE_SNAPSHOT"] {
+            let delay = Double(env["AFTERTAKE_SNAPSHOT_DELAY"] ?? "6") ?? 6
             DispatchQueue.main.asyncAfter(deadline: .now() + delay - 1.5) { [weak self] in
                 guard let model = self?.model else { return }
-                // SONGSTUDIO_VIEW=a,b  SONGSTUDIO_ACTIVE=slot  SONGSTUDIO_SELECT=a,b  SONGSTUDIO_CURSOR=t
+                // AFTERTAKE_VIEW=a,b  AFTERTAKE_ACTIVE=slot  AFTERTAKE_SELECT=a,b  AFTERTAKE_CURSOR=t
                 let pair = { (k: String) -> (Double, Double)? in
                     let p = (env[k] ?? "").split(separator: ",").compactMap { Double($0) }
                     return p.count == 2 ? (p[0], p[1]) : nil
                 }
-                if let w = pair("SONGSTUDIO_WINDOW"), let win = NSApp.windows.first(where: { $0.isVisible }) {   // w,h
+                if let w = pair("AFTERTAKE_WINDOW"), let win = NSApp.windows.first(where: { $0.isVisible }) {   // w,h
                     win.setContentSize(NSSize(width: w.0, height: w.1))
                 }
-                if let v = pair("SONGSTUDIO_VIEW") { model.debugView = v }
-                if let a = env["SONGSTUDIO_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
-                if env["SONGSTUDIO_REMOVED"] == "1" { model.toggleRemoved() }
-                if let s = pair("SONGSTUDIO_SELECT") { model.selection = s.0...s.1 }
-                if let b = pair("SONGSTUDIO_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with SONGSTUDIO_SELECT
-                if env["SONGSTUDIO_SPECTRUM"] == "1" { model.showSpectrum = true }
-                if let c = env["SONGSTUDIO_CURSOR"].flatMap(Double.init) { model.seek(c) }
-                if let part = env["SONGSTUDIO_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
-                if let t = env["SONGSTUDIO_PICK"].flatMap(Double.init), let track = model.noteTrack,
+                if let v = pair("AFTERTAKE_VIEW") { model.debugView = v }
+                if let a = env["AFTERTAKE_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
+                if env["AFTERTAKE_REMOVED"] == "1" { model.toggleRemoved() }
+                if let s = pair("AFTERTAKE_SELECT") { model.selection = s.0...s.1 }
+                if let b = pair("AFTERTAKE_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with AFTERTAKE_SELECT
+                if env["AFTERTAKE_SPECTRUM"] == "1" { model.showSpectrum = true }
+                if let c = env["AFTERTAKE_CURSOR"].flatMap(Double.init) { model.seek(c) }
+                if let part = env["AFTERTAKE_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
+                if let t = env["AFTERTAKE_PICK"].flatMap(Double.init), let track = model.noteTrack,
                    let n = track.notes.first(where: { $0.s <= t && t < $0.e }) {
                     model.pickNote(n, part: track.part)                                                  // 음 고르기
                 }
-                if let k = env["SONGSTUDIO_MARK"] { if k == "1" { model.addMark() } }
-                if let id = env["SONGSTUDIO_SELECT_MARK"] { model.selectMark(id, reveal: false) }
-                if env["SONGSTUDIO_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
-                if env["SONGSTUDIO_LOOP"] == "1" { model.looping = true }                                // 구간 반복
-                if let r = env["SONGSTUDIO_SPEED"].flatMap(Float.init) { model.speed = r }               // 재생 속도
-                if let part = env["SONGSTUDIO_SOLO"] { model.toggleSolo(part) }                          // 스템
-                if let part = env["SONGSTUDIO_MUTE"] { model.toggleMute(part) }
-                if let id = env["SONGSTUDIO_ACCEPT_FINDING"],
+                if let k = env["AFTERTAKE_MARK"] { if k == "1" { model.addMark() } }
+                if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: false) }
+                if env["AFTERTAKE_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
+                if env["AFTERTAKE_LOOP"] == "1" { model.looping = true }                                // 구간 반복
+                if let r = env["AFTERTAKE_SPEED"].flatMap(Float.init) { model.speed = r }               // 재생 속도
+                if let part = env["AFTERTAKE_SOLO"] { model.toggleSolo(part) }                          // 스템
+                if let part = env["AFTERTAKE_MUTE"] { model.toggleMute(part) }
+                if let id = env["AFTERTAKE_ACCEPT_FINDING"],
                    let f = model.checkup?.findings.first(where: { $0.id == id }) {
                     model.acceptFinding(f)                                                               // 곡 점검
                 }

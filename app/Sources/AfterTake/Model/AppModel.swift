@@ -109,10 +109,10 @@ final class AppModel: ObservableObject {
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
     @Published var loudnessMatch = true { didSet { applyGains() } }
     /// The frequency picture is for hunting clicks; off unless asked for.
-    /// A screenshot run (SONGSTUDIO_SNAPSHOT) leaves the user's saved view settings alone.
-    static let debugRun = ProcessInfo.processInfo.environment["SONGSTUDIO_SNAPSHOT"] != nil
-    /// One-time bubbles: not in screenshot runs unless SONGSTUDIO_HINTS=1 asks to check them.
-    static let showsHints = !debugRun || ProcessInfo.processInfo.environment["SONGSTUDIO_HINTS"] == "1"
+    /// A screenshot run (AFTERTAKE_SNAPSHOT) leaves the user's saved view settings alone.
+    static let debugRun = ProcessInfo.processInfo.environment["AFTERTAKE_SNAPSHOT"] != nil
+    /// One-time bubbles: not in screenshot runs unless AFTERTAKE_HINTS=1 asks to check them.
+    static let showsHints = !debugRun || ProcessInfo.processInfo.environment["AFTERTAKE_HINTS"] == "1"
     @Published var showSpectrum = UserDefaults.standard.bool(forKey: "showSpectrum") {
         didSet { if !Self.debugRun { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") } }
     }
@@ -123,7 +123,7 @@ final class AppModel: ObservableObject {
     @Published var revealRequest: (time: Double, serial: Int) = (0, 0)
     /// Bumped to ask the timeline to zoom (top bar buttons).
     @Published var zoomRequest: (command: ZoomCommand, serial: Int) = (.fit, 0)
-    /// Debug (SONGSTUDIO_VIEW=a,b): viewport to show.
+    /// Debug (AFTERTAKE_VIEW=a,b): viewport to show.
     @Published var debugView: (Double, Double)?
 
     private var files: ProjectFiles?
@@ -133,10 +133,10 @@ final class AppModel: ObservableObject {
     private var marksWork: DispatchWorkItem?
     private var loadingSlots: [Int: String] = [:]   // slot -> file path being decoded or loaded
     private var slotCandidate: [Int: String] = [:]  // slot -> candidate id whose audio the slot holds
-    private let work = DispatchQueue(label: "songstudio.decode", qos: .userInitiated, attributes: .concurrent)
+    private let work = DispatchQueue(label: "aftertake.decode", qos: .userInitiated, attributes: .concurrent)
 
     var duration: Double { meta?.duration ?? 0 }
-    var title: String { meta?.title ?? "SongStudio" }
+    var title: String { meta?.title ?? "AfterTake" }
 
     // MARK: open
 
@@ -189,7 +189,7 @@ final class AppModel: ObservableObject {
 
     func openLastOrFirst() {
         projectList = Paths.listProjects()
-        if let debug = ProcessInfo.processInfo.environment["SONGSTUDIO_OPEN"] {   // debug: open this folder, remember nothing
+        if let debug = ProcessInfo.processInfo.environment["AFTERTAKE_OPEN"] {   // debug: open this folder, remember nothing
             let last = UserDefaults.standard.string(forKey: "lastProject")
             open(URL(fileURLWithPath: debug))
             UserDefaults.standard.set(last, forKey: "lastProject")
@@ -326,7 +326,7 @@ final class AppModel: ObservableObject {
     func stemsRequestText(mode: String) -> String {
         let slug = root?.lastPathComponent ?? ""
         let what = mode == "twelve" ? String(localized: "12트랙(보컬, 코러스, 드럼, 베이스, 기타, 건반 등, 50크레딧)") : String(localized: "보컬·반주 2트랙(10크레딧)")
-        return String(localized: "SongStudio 프로젝트 \(slug)(「\(title)」)의 원곡을 Suno에서 \(what)로 나눠 줘. 크레딧을 쓰기 전에 곡 ID와 비용을 나한테 확인하고, 받은 파일을 songstudio-engine stems로 가져와 줘.")
+        return String(localized: "AfterTake 프로젝트 \(slug)(「\(title)」)의 원곡을 Suno에서 \(what)로 나눠 줘. 크레딧을 쓰기 전에 곡 ID와 비용을 나한테 확인하고, 받은 파일을 aftertake-engine stems로 가져와 줘.")
     }
 
     func copyStemsRequest(mode: String) {
@@ -854,7 +854,7 @@ final class AppModel: ObservableObject {
     /// The same request as a sentence to paste into Claude Code.
     func requestText(for m: Mark) -> String {
         let range = m.isPoint ? Fmt.time(m.start) : "\(Fmt.time(m.start))–\(Fmt.time(m.end))"
-        var s = String(localized: "SongStudio 「\(title)」의 \(number(of: m))번 마커를 수정해 줘.\n")
+        var s = String(localized: "AfterTake 「\(title)」의 \(number(of: m))번 마커를 수정해 줘.\n")
         s += String(localized: "위치: \(describe(m)) (\(range))\n")
         s += String(localized: "유형: \(m.kind.label), 강도: \(m.amount.label)\n")
         if !m.note.isEmpty { s += String(localized: "메모: \(m.note)\n") }
@@ -863,7 +863,7 @@ final class AppModel: ObservableObject {
             s += String(localized: "음: \(name)의 \(MelodyTrack.name(p)) 한 음\n")
         }
         if let b = m.band { s += String(localized: "주파수: \(Fmt.band(b)) (이 대역만 수정해 줘. extract_region의 band_path, add_candidate의 band_only)\n") }
-        s += String(localized: "songstudio MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 마커 \(m.id)를 읽고, 멜로디는 그대로 둔 채 ")
+        s += String(localized: "aftertake MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 마커 \(m.id)를 읽고, 멜로디는 그대로 둔 채 ")
         s += String(localized: "수정본을 add_candidate로 넣어 줘.")
         return s
     }
@@ -1118,7 +1118,7 @@ final class AppModel: ObservableObject {
         work.async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "songstudio-engine", "render", root, markID]
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "render", root, markID]
             p.environment = Paths.engineEnvironment
             let out = Pipe()
             p.standardOutput = out
@@ -1217,7 +1217,7 @@ final class AppModel: ObservableObject {
         work.async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "songstudio-engine", "similar", root, markID]
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "similar", root, markID]
             p.environment = Paths.engineEnvironment
             let out = Pipe()
             p.standardOutput = out
@@ -1315,7 +1315,7 @@ final class AppModel: ObservableObject {
         work.async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "songstudio-engine", "checkup", root]
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "checkup", root]
             p.environment = Paths.engineEnvironment
             let out = Pipe()
             p.standardOutput = out
@@ -1452,9 +1452,9 @@ final class AppModel: ObservableObject {
         work.async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "songstudio-engine", "import", dir.path]
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "import", dir.path]
             var env = Paths.engineEnvironment
-            env["SONGSTUDIO_PROJECTS"] = Paths.projectsRoot.path
+            env["AFTERTAKE_PROJECTS"] = Paths.projectsRoot.path
             p.environment = env
             let out = Pipe()
             p.standardOutput = out

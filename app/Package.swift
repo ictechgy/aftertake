@@ -2,18 +2,18 @@
 import PackageDescription
 
 let package = Package(
-    name: "SongStudio",
+    name: "AfterTake",
     platforms: [.macOS(.v15)],
     targets: [
         .executableTarget(
-            name: "SongStudio",
-            path: "Sources/SongStudio",
+            name: "AfterTake",
+            path: "Sources/AfterTake",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
-            name: "SongStudioTests",
-            dependencies: ["SongStudio"],
-            path: "Tests/SongStudioTests",
+            name: "AfterTakeTests",
+            dependencies: ["AfterTake"],
+            path: "Tests/AfterTakeTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

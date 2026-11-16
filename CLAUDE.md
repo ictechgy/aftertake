@@ -1,4 +1,4 @@
-# SongStudio
+# AfterTake
 
 macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + stdio MCP server in `engine/`). The app and the engine share state only through files in `projects/<slug>/`. The contract is in DESIGN.md; keep DESIGN.md, the Swift `Models.swift` and the engine in step when it changes.
 

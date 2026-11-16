@@ -1,8 +1,8 @@
 [project]
-name = "songstudio-engine"
+name = "aftertake-engine"
 version = "0.1.0"
 license = "MIT"
-description = "SongStudio processing engine and MCP server"
+description = "AfterTake processing engine and MCP server"
 requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3,<3",
@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-songstudio-engine = "songstudio_engine.cli:main"
+aftertake-engine = "aftertake_engine.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

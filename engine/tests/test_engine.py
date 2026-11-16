@@ -4,9 +4,9 @@ import re
 import numpy as np
 import pytest
 
-from songstudio_engine import candidates as C
-from songstudio_engine.importer import word_timings
-from songstudio_engine.project import Project, ProjectError, decode, encode, read_json, write_json
+from aftertake_engine import candidates as C
+from aftertake_engine.importer import word_timings
+from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
 
 SR = 48000
 
@@ -18,7 +18,7 @@ def _noise(sec, seed=0, ch=2):
 
 @pytest.fixture
 def project(tmp_path, monkeypatch):
-    monkeypatch.setenv("SONGSTUDIO_PROJECTS", str(tmp_path))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
     root = tmp_path / "p"
     audio = _noise(6.0)
     encode(audio, root / "audio.wav", SR)
@@ -121,13 +121,13 @@ def test_extract_region_roundtrip(project):
 
 
 def test_line_sections_from_tags():
-    from songstudio_engine.importer import line_sections
+    from aftertake_engine.importer import line_sections
     text = "[Intro]\n[Clean Guitar]\n\n[Verse 1]\n[Soft]\n하나\n둘\n\n[Pre-Chorus]\n셋\n[Chorus]\n넷\n[Guitar Solo]\n[Final Chorus]\n다섯"
     assert line_sections(text) == ["1절", "1절", "프리코러스", "후렴", "마지막 후렴"]
 
 
 def test_retime_lyrics_from_suno(project):
-    from songstudio_engine.importer import retime_lyrics
+    from aftertake_engine.importer import retime_lyrics
     write_json(project.root / "lyrics.json", {"lines": [
         {"text": "잘 지내니", "start": 0.5, "end": 2.0, "words": [{"w": "잘", "s": 0.5, "e": 1.0, "est": False},
                                                               {"w": "지내니", "s": 1.0, "e": 2.0, "est": False}]}]})
@@ -211,7 +211,7 @@ def test_parallel_add_candidate_gets_distinct_slots(project):
 
 
 def test_requests_list_open_asked_marks_and_count_answers(project, tmp_path):
-    from songstudio_engine import mcp_server as M
+    from aftertake_engine import mcp_server as M
 
     write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
         {"id": "m1", "start": 1.0, "end": 1.2, "kind": "noise", "note": "", "status": "open",
@@ -232,7 +232,7 @@ def test_requests_list_open_asked_marks_and_count_answers(project, tmp_path):
 
 
 def test_a_mark_made_on_a_note_carries_its_name(project):
-    from songstudio_engine import mcp_server as M
+    from aftertake_engine import mcp_server as M
 
     write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
         {"id": "m1", "start": 1.0, "end": 1.3, "kind": "noise", "note": "", "status": "open",
@@ -245,8 +245,8 @@ def test_a_mark_made_on_a_note_carries_its_name(project):
 
 
 def test_now_iso_has_milliseconds_so_same_second_orders():
-    from songstudio_engine import mcp_server as M
-    from songstudio_engine.project import now_iso
+    from aftertake_engine import mcp_server as M
+    from aftertake_engine.project import now_iso
 
     t = now_iso()
     assert "." in t and M._when(t) is not None
@@ -268,7 +268,7 @@ def _melody(notes, sec_per_note=0.4, noise=0.0, seed=1):
 
 
 def test_melody_check_passes_denoise_and_flags_changed_notes():
-    from songstudio_engine.checks import melody_check
+    from aftertake_engine.checks import melody_check
     clean = _melody([60, 62, 64, 65, 67, 69, 67, 64])
     noisy = _melody([60, 62, 64, 65, 67, 69, 67, 64], noise=0.03)
     whole = [[np.float64(0.0), np.float64(len(clean) / SR)]]   # as changed_ranges gives them
@@ -326,7 +326,7 @@ def test_check_candidates_fills_old_candidates(project):
 
 def test_mcp_add_candidate_takes_group_and_strength(project):
     import inspect
-    from songstudio_engine import mcp_server
+    from aftertake_engine import mcp_server
     assert {"group", "strength"} <= set(inspect.signature(mcp_server.add_candidate).parameters)
     orig = decode(project.audio_path, SR, 2)
     f = project.root / "r.wav"
@@ -337,7 +337,7 @@ def test_mcp_add_candidate_takes_group_and_strength(project):
 
 
 def test_melody_check_hears_the_stereo_sides_and_short_changes():
-    from songstudio_engine.checks import melody_check
+    from aftertake_engine.checks import melody_check
     mid = _melody([60] * 6)[:, :1]
     a4, b4 = _melody([69] * 6)[:, :1], _melody([71] * 6)[:, :1]
     orig = np.concatenate([mid + a4, mid - a4], 1)          # A4 only in the sides
@@ -373,7 +373,7 @@ def _song_with_bursts(times, sec=12.0, seed=3):
 
 
 def test_similar_finds_the_other_bursts_not_the_beat():
-    from songstudio_engine.similar import search
+    from aftertake_engine.similar import search
 
     # Between beats (a burst right on a drum's tail does not stand out: a known limit, see similar.py).
     times = [1.13, 3.61, 6.08, 8.59, 10.6]
@@ -392,7 +392,7 @@ def test_similar_finds_the_other_bursts_not_the_beat():
 
 
 def test_similar_rejects_long_marks_and_silence():
-    from songstudio_engine.similar import search
+    from aftertake_engine.similar import search
 
     audio = _song_with_bursts([])
     with pytest.raises(ProjectError):
@@ -403,8 +403,8 @@ def test_similar_rejects_long_marks_and_silence():
 
 
 def test_find_similar_saves_suggestions_and_keeps_ids(project):
-    from songstudio_engine import mcp_server
-    from songstudio_engine.similar import find_similar
+    from aftertake_engine import mcp_server
+    from aftertake_engine.similar import find_similar
 
     times = [1.13, 3.61, 5.87]
     encode(_song_with_bursts(times, sec=6.0), project.audio_path, SR)
@@ -423,7 +423,7 @@ def test_find_similar_saves_suggestions_and_keeps_ids(project):
 
 
 def test_similar_ids_stay_with_their_place_and_never_repeat():
-    from songstudio_engine.similar import assign_ids
+    from aftertake_engine.similar import assign_ids
 
     before = [{"id": "m@2002", "start": 2.002, "end": 2.002}]
     out = assign_ids("m", before, [{"start": 1.977, "end": 1.977, "score": 0.9},
@@ -436,7 +436,7 @@ def test_similar_ids_stay_with_their_place_and_never_repeat():
 
 
 def test_find_similar_keeps_marked_places_in_the_file(project):
-    from songstudio_engine.similar import find_similar
+    from aftertake_engine.similar import find_similar
 
     times = [1.13, 3.61, 5.37]
     encode(_song_with_bursts(times, sec=6.0), project.audio_path, SR)
@@ -456,7 +456,7 @@ def _tones(sec, freqs, amp=0.1):
 
 
 def test_split_band_is_exact_and_separates():
-    from songstudio_engine.bands import split_band
+    from aftertake_engine.bands import split_band
 
     x = _tones(1.0, [440]) + _tones(1.0, [4000]) + _noise(1.0) * 0.1
     band, rest = split_band(x, SR, 2000, 8000)
@@ -468,8 +468,8 @@ def test_split_band_is_exact_and_separates():
 
 
 def test_band_only_candidate_changes_only_the_band(project):
-    from songstudio_engine import mcp_server
-    from songstudio_engine.bands import split_band
+    from aftertake_engine import mcp_server
+    from aftertake_engine.bands import split_band
 
     encode(_tones(6.0, [440]) + _noise(6.0, seed=5) * 0.5, project.audio_path, SR)   # noise: a delay is measurable
     write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
@@ -508,7 +508,7 @@ def test_band_only_candidate_changes_only_the_band(project):
 
 
 def test_similar_inside_a_band_ignores_sounds_outside_it():
-    from songstudio_engine.similar import search
+    from aftertake_engine.similar import search
 
     times = [1.13, 3.61, 6.08, 8.59, 10.6]
     audio = _song_with_bursts(times)
@@ -519,7 +519,7 @@ def test_similar_inside_a_band_ignores_sounds_outside_it():
 
 
 def test_default_cards_follow_the_mark_and_chains_are_checked():
-    from songstudio_engine.chain import check_chain, default_chain, describe
+    from aftertake_engine.chain import check_chain, default_chain, describe
 
     on = lambda ch: [c["kind"] for c in ch if c["on"]]
     assert on(default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})) == ["declick"]
@@ -537,7 +537,7 @@ def test_default_cards_follow_the_mark_and_chains_are_checked():
 
 
 def test_declick_card_takes_out_the_burst_and_leaves_the_beat():
-    from songstudio_engine.chain import process
+    from aftertake_engine.chain import process
 
     times = [1.13, 3.61]
     dirty = _song_with_bursts(times, sec=5.0)
@@ -553,7 +553,7 @@ def test_declick_card_takes_out_the_burst_and_leaves_the_beat():
 
 
 def test_tonal_card_notches_a_whine_but_not_a_held_note():
-    from songstudio_engine.chain import process
+    from aftertake_engine.chain import process
 
     whine = _tones(4.0, [3150], amp=0.05) + _noise(4.0) * 0.05
     y = process(whine, SR, [{"kind": "tonal", "on": True, "amount": 1.0}])   # 12 dB
@@ -566,8 +566,8 @@ def test_tonal_card_notches_a_whine_but_not_a_held_note():
 
 
 def test_render_replaces_the_users_card_candidate_and_keeps_drafts(project):
-    from songstudio_engine import mcp_server
-    from songstudio_engine.chain import render
+    from aftertake_engine import mcp_server
+    from aftertake_engine.chain import render
 
     encode(_song_with_bursts([1.13, 3.61], sec=6.0), project.audio_path, SR)
     write_json(project.root / "marks.json", {"schema_version": 1, "marks": [
@@ -593,7 +593,7 @@ def test_render_replaces_the_users_card_candidate_and_keeps_drafts(project):
 
 
 def test_denoise_card_stays_aligned_on_opposite_phase_stereo():
-    from songstudio_engine.chain import process
+    from aftertake_engine.chain import process
 
     n = _noise(3.0, ch=1)[:, 0]
     x = np.stack([n, -n], axis=1)                                   # a part only in the sides
@@ -623,7 +623,7 @@ def _fade_out(a, sec=1.0):
 
 
 def test_checkup_clean_noise_finds_nothing(tmp_path):
-    from songstudio_engine.checkup import checkup
+    from aftertake_engine.checkup import checkup
     p = _song_project(tmp_path, _fade_out(_noise(40.0, seed=4)))
     r = checkup(p)
     assert r["findings"] == []
@@ -632,7 +632,7 @@ def test_checkup_clean_noise_finds_nothing(tmp_path):
 
 
 def test_checkup_finds_planted_problems(tmp_path):
-    from songstudio_engine.checkup import checkup
+    from aftertake_engine.checkup import checkup
     t = np.arange(int(60 * SR)) / SR
     a = _noise(60.0, seed=5) * 0.5
     a += (0.02 * np.sin(2 * np.pi * 3100 * t))[:, None]                     # a ring through the whole song
@@ -650,7 +650,7 @@ def test_checkup_finds_planted_problems(tmp_path):
 
 
 def test_checkup_pitch_finds_steady_off_notes_only(project):
-    from songstudio_engine.checkup import check_pitch, checkup
+    from aftertake_engine.checkup import check_pitch, checkup
 
     assert check_pitch(project, [], 0.0) is None                            # no pitch line: not measured
     hop, notes, contour = 0.01, [], [None] * 600
@@ -693,7 +693,7 @@ def test_checkup_pitch_finds_steady_off_notes_only(project):
 
 
 def test_checkup_level_compares_sections_of_the_same_kind(tmp_path):
-    from songstudio_engine.checkup import checkup
+    from aftertake_engine.checkup import checkup
     a = _fade_out(_noise(40.0, seed=6))
     a[25 * SR:35 * SR] *= 2.5                                               # 2절 ~8 dB louder than 1절
     a[12 * SR:20 * SR] *= 2.5                                               # a louder 후렴 is style: alone, no peer
@@ -707,7 +707,7 @@ def test_checkup_level_compares_sections_of_the_same_kind(tmp_path):
 
 
 def test_checkup_sibilance_only_on_sibilant_syllables(tmp_path):
-    from songstudio_engine.checkup import checkup
+    from aftertake_engine.checkup import checkup
     rng = np.random.default_rng(7)
     a = np.zeros((int(30 * SR), 2))
     lines, words = [], []
@@ -731,8 +731,8 @@ def test_checkup_sibilance_only_on_sibilant_syllables(tmp_path):
 
 
 def test_deess_card_cuts_only_the_jump_at_the_mark():
-    from songstudio_engine.bands import split_band
-    from songstudio_engine.chain import deess
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import deess
     rng = np.random.default_rng(8)
     t = np.arange(4 * SR) / SR
     x = np.stack([0.2 * np.sin(2 * np.pi * 1500 * t)] * 2, axis=1)
@@ -749,7 +749,7 @@ def test_deess_card_cuts_only_the_jump_at_the_mark():
 
 # -- stems ------------------------------------------------------------------------------------------
 def _bandnoise(n, lo, hi, seed):
-    from songstudio_engine.bands import split_band
+    from aftertake_engine.bands import split_band
     rng = np.random.default_rng(seed)
     b, _ = split_band(rng.standard_normal((n, 2)), SR, lo, hi)
     return b / (np.abs(b).max() + 1e-9)
@@ -806,7 +806,7 @@ def _mark(t0, t1, stem=None, cards=("deess",)):
 
 
 def test_import_stems_lines_up_levels_and_picks_the_take(tmp_path):
-    from songstudio_engine.stems import import_stems
+    from aftertake_engine.stems import import_stems
     voc, inst = _song(30, seed=1)
     mix = voc + inst
     n = len(mix)
@@ -827,7 +827,7 @@ def test_import_stems_lines_up_levels_and_picks_the_take(tmp_path):
 
 
 def test_time_map_finds_a_stretch_made_apart():
-    from songstudio_engine.stems import apply_map, time_map
+    from aftertake_engine.stems import apply_map, time_map
     voc, inst = _song(40, seed=2)
     mix = voc + inst
     stem = voc.copy()
@@ -845,8 +845,8 @@ def test_time_map_finds_a_stretch_made_apart():
 
 
 def test_guided_fix_follows_stem_gains_not_its_phase():
-    from songstudio_engine.chain import _istft, _stft
-    from songstudio_engine.stems import guided
+    from aftertake_engine.chain import _istft, _stft
+    from aftertake_engine.stems import guided
     n = 2 * SR
     voc = _bandnoise(n, 5000, 7000, 21) * 0.3
     hat = _bandnoise(n, 8000, 10000, 22) * 0.3
@@ -857,7 +857,7 @@ def test_guided_fix_follows_stem_gains_not_its_phase():
     xs = _istft(np.abs(spec) * np.exp(2j * np.pi * rng.random(spec.shape)), win, n_out, n_pad, 1024, 256)
     assert np.array_equal(guided(mix, xs, xs.copy(), SR), mix)                # no change in, no change out
     y = guided(mix, xs, xs * 0.5, SR, others=hat)                            # the fix halves the stem
-    from songstudio_engine.bands import split_band
+    from aftertake_engine.bands import split_band
     def lv(z, lo, hi):
         b, _ = split_band(z[SR // 4:-SR // 4], SR, lo, hi)
         return 10 * np.log10((b.astype(np.float64) ** 2).mean() + 1e-20)
@@ -868,9 +868,9 @@ def test_guided_fix_follows_stem_gains_not_its_phase():
 
 
 def test_render_on_vocal_stem_spares_the_hihat(tmp_path):
-    from songstudio_engine.bands import split_band
-    from songstudio_engine.chain import render
-    from songstudio_engine.stems import import_stems
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import render
+    from aftertake_engine.stems import import_stems
     voc, inst = _song(8, seed=3, s_at=(3.25,))                                 # an ㅅ right on a hi-hat (every .5 s +.25)
     mix = voc + inst
     p, raw = _stem_project(tmp_path, mix, {"vocals": voc, "instrumental": inst})
@@ -895,8 +895,8 @@ def test_render_on_vocal_stem_spares_the_hihat(tmp_path):
 
 
 def test_render_on_stem_refuses_a_sound_only_the_stem_has(tmp_path):
-    from songstudio_engine.chain import render
-    from songstudio_engine.stems import import_stems
+    from aftertake_engine.chain import render
+    from aftertake_engine.stems import import_stems
     voc, inst = _song(8, seed=4)
     stem_only, _ = _song(8, seed=4, s_at=(3.6,))                              # the stem has an ㅅ the song lacks
     p, raw = _stem_project(tmp_path, voc + inst, {"vocals": stem_only, "instrumental": inst})
@@ -923,7 +923,7 @@ def _sung(seq, sec, vibrato=0.3):
 
 
 def test_melody_finds_sung_notes_and_repeated_ones():
-    from songstudio_engine.melody import track
+    from aftertake_engine.melody import track
     # E4 twice with a short gap, then a held G4 and an octave-and-more leap down and up
     seq = [(0.2, 0.6, 60), (0.6, 1.0, 62), (1.0, 1.5, 64), (1.6, 2.0, 64), (2.0, 2.8, 67), (3.0, 3.4, 55),
            (3.4, 4.0, 79)]
@@ -959,7 +959,7 @@ def _smf(tracks, div=480, tempo=None):
 
 
 def test_midi_reader_follows_tempo_changes_and_running_status(tmp_path):
-    from songstudio_engine import midi
+    from aftertake_engine import midi
     # 120 bpm, then 60 bpm from beat 2: a quarter is 0.5 s, then 1 s
     notes = [(0, b"\x90\x3c\x64"), (480, b"\x3c\x00"),            # running status: note on with vel 0 = off
              (960, b"\x90\x40\x50"), (1440, b"\x80\x40\x00")]
@@ -983,7 +983,7 @@ def test_midi_reader_follows_tempo_changes_and_running_status(tmp_path):
 
 
 def test_midi_notes_move_with_the_stem_alignment():
-    from songstudio_engine.melody import to_song_time
+    from aftertake_engine.melody import to_song_time
     pieces = [{"start": 0.0, "end": 10.0, "lag": 0}, {"start": 10.0, "end": 20.0, "lag": 2400}]
     assert to_song_time(5.0, pieces, 48000) == 5.0
     # the stem ran 50 ms late there: its 15.05 s is the song's 15.0 s
@@ -991,8 +991,8 @@ def test_midi_notes_move_with_the_stem_alignment():
 
 
 def test_import_stems_writes_notes_and_import_midi_replaces_them(tmp_path):
-    from songstudio_engine.melody import import_midi
-    from songstudio_engine.stems import import_stems
+    from aftertake_engine.melody import import_midi
+    from aftertake_engine.stems import import_stems
     seq = [(0.5 + 0.6 * k, 0.5 + 0.6 * k + 0.5, 57 + (k * 5) % 12) for k in range(15)]
     v = _sung(seq, 10.0)
     voc = np.stack([v, v], axis=1)
@@ -1028,7 +1028,7 @@ def test_import_stems_writes_notes_and_import_midi_replaces_them(tmp_path):
 
 
 def test_a_quiet_part_is_not_lifted_to_the_loud_parts_level(tmp_path):
-    from songstudio_engine.stems import GAIN_LIMIT, import_stems
+    from aftertake_engine.stems import GAIN_LIMIT, import_stems
     voc, inst = _song(20, seed=4)
     loud = _bandnoise(len(voc), 300, 4000, 30) * 0.3              # a loud guitar that is always there
     quiet = _bandnoise(len(voc), 300, 4000, 31) * 0.01            # a faint pad under it
@@ -1041,17 +1041,17 @@ def test_a_quiet_part_is_not_lifted_to_the_loud_parts_level(tmp_path):
 
 
 def test_messages_follow_the_apps_language(monkeypatch):
-    from songstudio_engine.messages import TABLE, lang, t
+    from aftertake_engine.messages import TABLE, lang, t
 
-    monkeypatch.delenv("SONGSTUDIO_LANG", raising=False)
+    monkeypatch.delenv("AFTERTAKE_LANG", raising=False)
     assert t("마커가 없어요: {id}", id="m1") == "마커가 없어요: m1"           # the AI and the CLI: Korean
-    monkeypatch.setenv("SONGSTUDIO_LANG", "en")
+    monkeypatch.setenv("AFTERTAKE_LANG", "en")
     assert t("마커가 없어요: {id}", id="m1") == "No such marker: m1"
-    monkeypatch.setenv("SONGSTUDIO_LANG", "zh-Hans-CN")
+    monkeypatch.setenv("AFTERTAKE_LANG", "zh-Hans-CN")
     assert lang() == "zh-Hans"
-    monkeypatch.setenv("SONGSTUDIO_LANG", "fr")
+    monkeypatch.setenv("AFTERTAKE_LANG", "fr")
     assert lang() == "ko"
-    monkeypatch.setenv("SONGSTUDIO_LANG", "ja")
+    monkeypatch.setenv("AFTERTAKE_LANG", "ja")
     assert t("처음 보는 문장") == "처음 보는 문장"                                     # not in the table: as is
     for ko, tr in TABLE.items():                                                     # every language, same fields
         fields = sorted(re.findall(r"{(\w+)}", ko))

@@ -1,4 +1,4 @@
-"""Turn a song folder (song.md + audio) into a SongStudio project (a copy; the song folder is only read)."""
+"""Turn a song folder (song.md + audio) into a AfterTake project (a copy; the song folder is only read)."""
 from __future__ import annotations
 
 import json

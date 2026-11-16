@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-@testable import SongStudio
+@testable import AfterTake
 
 final class ModelTests: XCTestCase {
     func testMarkRoundTripKeepsEngineFields() throws {
