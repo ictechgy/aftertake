@@ -215,7 +215,9 @@ final class TimelineContentView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
-    override func viewDidMoveToWindow() { window?.makeFirstResponder(self) }
+    /// The view that takes the keys (Space, M, 1-9 …) when no text is being typed.
+    private(set) static weak var keys: TimelineContentView?
+    override func viewDidMoveToWindow() { Self.keys = self; window?.makeFirstResponder(self) }
     override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
 
     var layout: TimelineLayout {
@@ -598,19 +600,22 @@ final class TimelineContentView: NSView {
     }
 
     /// Where the heard fixed version changed the notes: a dotted accent line along the bottom of the lyrics,
-    /// under the words whose melody moved.
+    /// under the words whose melody moved. Where it only took a sound out, the same line in gray.
     private func drawMelodyChanges(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
-        guard slot != 0, let differs = model.candidate(slot: slot)?.melody?.differs, !differs.isEmpty else { return }
-        ctx.saveGState()
-        ctx.setStrokeColor(Theme.accent.cgColor)
-        ctx.setLineWidth(2)
-        ctx.setLineDash(phase: 0, lengths: [4, 3])
-        for d in differs where d.count == 2 {
-            ctx.move(to: CGPoint(x: x(d[0]), y: r.maxY - 3))
-            ctx.addLine(to: CGPoint(x: max(x(d[0]) + 2, x(d[1])), y: r.maxY - 3))
+        guard slot != 0, let c = model.candidate(slot: slot) else { return }
+        let differs = (c.melody?.differs ?? []).filter { $0.count == 2 }
+        for (spans, color) in [(c.soundRemoved, Theme.sub), (differs, Theme.accent)] where !spans.isEmpty {
+            ctx.saveGState()
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(2)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            for d in spans {
+                ctx.move(to: CGPoint(x: x(d[0]), y: r.maxY - 3))
+                ctx.addLine(to: CGPoint(x: max(x(d[0]) + 2, x(d[1])), y: r.maxY - 3))
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
         }
-        ctx.strokePath()
-        ctx.restoreGState()
     }
 
     /// One thin row per instrument, in the same blue as the song. A part left out is faint; parts heard alone

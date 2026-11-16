@@ -25,8 +25,16 @@ mcp = MCPServer(
         "the markers (마커) the user put on the request list in the app (요청 목록에 추가; older builds said AI에 수정 요청). Add one or more candidates per mark with "
         "mark_id set; skip marks that already have a candidate made after the request unless the user asks again. "
         "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
-        "add_candidate reports `melody`: if kept is false, the fix changed the notes in `differs`; make it gentler "
-        "or remove it before telling the user it is ready. "
+        "add_candidate reports `melody`: if kept is false, the fix changed the notes or added a sound in `differs`; "
+        "make it gentler or remove it before telling the user it is ready. `melody.removed` lists where the fix "
+        "took a pitched sound out without moving notes: that is the point when the mark asks to remove a sound "
+        "(a stray note, a ring, an instrument coming in), so keep the fix and tell the user where to check it with "
+        "차이 듣기; if the mark is about something else (a click, hiss), the fix took more than it should. "
+        "It also reports `seams`: places where the candidate jumps or drops suddenly and the original does not "
+        "(a missing crossfade, a splice handing back into a tail that holds another sound). They are hints, not "
+        "verdicts: look at those times (a longer crossfade, a different splice point) and mention any left. "
+        "Candidates the user put away in the app (보관) have `archived: true` in get_project; they are rejected "
+        "tries, so do not count them as answers or build on them unless the user asks. "
         "For common defects, draft with render_chain (the app's effects, shown under 직접 수정: declick, tonal, denoise, "
         "deess, deshimmer, eq, each with an amount 0-1): the user can open your draft as effects and adjust the sliders "
         "themselves. Use your own processing and add_candidate when the cards cannot do it. "
@@ -124,10 +132,20 @@ def get_project(project: str) -> dict:
                    "end": round(ln["end"] + p.lyrics_offset, 3)}
                   for i, ln in enumerate(p.lyrics.get("lines", []), 1)],
         "marks": [_mark(p, mk) for mk in p.marks],
-        "candidates": p.candidates,
+        "candidates": _candidates(p),
         "stems": _stems_summary(p),
         "app_session": p.session,
     }
+
+
+def _archived(p: Project) -> set[str]:
+    return set(p.app_settings.get("archived_candidates") or [])
+
+
+def _candidates(p: Project) -> list[dict]:
+    """Candidates with `archived: true` on the ones the user put away in the app (보관)."""
+    gone = _archived(p)
+    return [{**c, "archived": True} if c["id"] in gone else c for c in p.candidates]
 
 
 def _stems_summary(p: Project) -> list[dict] | None:
@@ -176,9 +194,11 @@ def _when(s: str | None):
 
 
 def _requests(p: Project) -> list[dict]:
-    """Open marks the user asked to have fixed, with how many candidates already answer each."""
+    """Open marks the user asked to have fixed, with how many candidates already answer each (not counting
+    the ones the user archived: those are rejected tries)."""
     out = []
-    cands = p.candidates
+    gone = _archived(p)
+    cands = [c for c in p.candidates if c["id"] not in gone]
     for mk in _filter_marks(p.marks, "requested"):
         mine = [c for c in cands if c.get("mark_id") == mk["id"]]
         asked = _when(mk["requested"])
@@ -234,7 +254,9 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
                   base_candidate_id: str | None = None, group: str | None = None,
                   strength: str | None = None, band_only: bool = False) -> dict:
     """Add a processed version for the user to A/B in the app. It gets a fixed slot number 1-9 (the key the
-    user presses), and `changed` lists where it differs from the original.
+    user presses; when all nine are taken, the key of the oldest candidate the user archived moves to it, and
+    with none archived it has no key but still plays from its row), and `changed` lists where it differs
+    from the original.
 
     file: an audio file you rendered (any format ffmpeg reads; it is converted to the project's rate).
     Full-length files must keep the original timeline (same start, same tempo). They may be longer (a new
@@ -259,8 +281,12 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     band_only: the file is only the mark's frequency band (its fmin..fmax), processed: cut it with
     extract_region's `band_path`, keep `offset`. The engine adds back the base's audio outside the band, so only
     the band changes. Needs mark_id of a mark with fmin/fmax.
-    Returns the candidate with `changed` and `melody`: {kept, similarity, differs}. kept false means the
-    pitch content changed in `differs` (seconds): the melody was not kept.
+    Returns the candidate with `changed`, `melody` and `seams`. melody: {kept, similarity, differs, removed}.
+    kept false means the pitch content changed or a sound was added in `differs` (seconds): the melody was not
+    kept. `removed` (seconds) is where a pitched sound was taken out without moving notes; it does not make
+    kept false. seams: [{at, kind: "jump" | "drop", db}], where the candidate changes suddenly and the original
+    does not (db: mean dB per band in 5 ms past the original's own change; 1.6 and up for a jump is worth a
+    listen, a missing crossfade is usually 2.5 or more). Hints, not verdicts.
     """
     return C.add_candidate(Project.open(project), file, label, mark_id, note, offset, align, xfade_ms,
                            base_candidate_id, group, strength, band_only)
@@ -268,8 +294,8 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
 
 @mcp.tool()
 def check_candidates(project: str, force: bool = False) -> list[dict]:
-    """Run the melody check on candidates made before it existed (or on all with force). Returns each
-    candidate's id, label and melody {kept, similarity, differs}."""
+    """Run the melody and seam checks on candidates made before they existed (or on all with force). Returns
+    each candidate's id, label, melody {kept, similarity, differs, removed} and seams."""
     return C.check_candidates(Project.open(project), force)
 
 

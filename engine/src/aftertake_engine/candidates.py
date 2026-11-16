@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .bands import check_band, mark_band, split_band
-from .checks import melody_check
+from .checks import melody_check, seam_check
 from .project import Project, ProjectError, decode, encode, now_iso
 
 MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
@@ -84,9 +84,22 @@ def changed_ranges(orig: np.ndarray, cand: np.ndarray, sr: int, block: float = 0
     return out
 
 
-def _next_slot(items: list[dict]) -> int | None:
+def _take_slot(project: Project, items: list[dict]) -> int | None:
+    """A free key 1-9. With none free, the key of the oldest candidate the user archived in the app (보관,
+    app.json `archived_candidates`) moves to the new one; that candidate stays, without a key (the app plays
+    it from its row). A candidate chosen on a mark keeps its key. Changes `items` in place."""
     used = {c.get("slot") for c in items}
-    return next((k for k in range(1, 10) if k not in used), None)
+    free = next((k for k in range(1, 10) if k not in used), None)
+    if free is not None:
+        return free
+    archived = set(project.app_settings.get("archived_candidates") or [])
+    chosen = {m.get("chosen_candidate_id") for m in project.marks}
+    old = sorted((c for c in items if c["id"] in archived and c["id"] not in chosen and c.get("slot")),
+                 key=lambda c: c.get("created") or "")
+    if not old:
+        return None
+    slot, old[0]["slot"] = old[0]["slot"], None
+    return slot
 
 
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
@@ -173,6 +186,7 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     rel = f"candidates/{cid}.wav" if candidate_id is None else f"candidates/{cid}-{uuid.uuid4().hex[:6]}.wav"
     changed = changed_ranges(orig, cand, sr)
     melody = melody_check(orig, cand, sr, changed)
+    seams = seam_check(orig, cand, sr, changed)
     encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
     gone = None
     replace = replace or candidate_id     # a fixed id always replaces its previous version
@@ -182,10 +196,12 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
             # a new version of a candidate (the user's card render): it takes over the old one's slot
             gone = next((c for c in items if c["id"] == replace), None)
             items = [c for c in items if c["id"] != replace]
-        item = _item(cid, items, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
-                     len(cand) / sr, group, strength, melody)
+        item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
+                     len(cand) / sr, group, strength, melody, seams)
         if gone is not None and gone.get("slot") is not None:
             item["slot"] = gone["slot"]
+        else:
+            item["slot"] = _take_slot(project, items)
         if band_only:
             item["band"] = [band[0], band[1]]
         if extra:
@@ -224,20 +240,23 @@ def _band_to_full(base: np.ndarray, cand: np.ndarray, at: int, sr: int, band: tu
     return (span + delta).astype(np.float32), at, lag
 
 
-def _item(cid, items, label, rel, mark_id, note, base, region, changed, lag, duration, group, strength,
-          melody) -> dict:
-    return {"id": cid, "slot": _next_slot(items), "label": label, "file": rel, "mark_id": mark_id, "note": note,
+def _item(cid, label, rel, mark_id, note, base, region, changed, lag, duration, group, strength,
+          melody, seams) -> dict:
+    return {"id": cid, "slot": None, "label": label, "file": rel, "mark_id": mark_id, "note": note,
             "base": base, "region": region, "changed": changed, "group": group, "strength": strength,
-            "melody": melody, "aligned_by_samples": lag, "duration": round(duration, 4), "created": now_iso()}
+            "melody": melody, "seams": seams, "aligned_by_samples": lag, "duration": round(duration, 4),
+            "created": now_iso()}
 
 
 def check_candidates(project: Project, force: bool = False) -> list[dict]:
-    """Run the melody check on candidates that do not have one yet (all of them with `force`)."""
+    """Run the melody and seam checks on candidates that do not have them yet, or were checked before the
+    melody check told removed sounds apart (all of them with `force`)."""
     sr, ch = project.meta["sample_rate"], project.meta["channels"]
     orig = decode(project.audio_path, sr, ch)
     results: dict[str, dict] = {}
     for c in project.candidates:
-        if c.get("melody") is not None and not force:
+        current = c.get("melody") is not None and "removed" in c["melody"] and "seams" in c
+        if current and not force:
             continue
         f = project.root / c["file"]
         if not f.exists():
@@ -246,14 +265,15 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
         changed = c.get("changed")
         if changed is None:
             changed = changed_ranges(orig, cand, sr)
-        results[c["id"]] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed)}
+        results[c["id"]] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed),
+                            "seams": seam_check(orig, cand, sr, changed)}
     with project.lock():
         items = project.candidates
         for c in items:
             if c["id"] in results:
                 c.update(results[c["id"]])
         project.save_candidates(items)
-    return [{"id": c["id"], "label": c["label"], "melody": c.get("melody")} for c in items]
+    return [{"id": c["id"], "label": c["label"], "melody": c.get("melody"), "seams": c.get("seams")} for c in items]
 
 
 def extract_region(project: Project, start: float, end: float, pad: float = 0.5,

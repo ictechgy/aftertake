@@ -23,6 +23,29 @@ final class RenderTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: l, count: n))
     }
 
+    func testStemsMixAgainOnceTheFadeFromTheDifferenceIsOver() {
+        let st = RenderState()
+        let n = 4800
+        st.with { s in
+            s.sources[0] = pcm(Array(repeating: 0.5, count: n))      // original
+            s.sources[1] = pcm(Array(repeating: 0.2, count: n))      // a fix
+            s.stems[0] = pcm(Array(repeating: 0.1, count: n))        // one stem
+            s.recomputeLength()
+            s.fadeFrames = 240
+            s.playing = true
+            s.active = Player.removed(1)                              // hearing what the fix took out
+        }
+        _ = render(st, 480)
+        // a solo from there: back to the original, which then plays only that stem
+        st.with { s in
+            s.previous = s.active; s.active = 0; s.fadeLeft = s.fadeFrames
+            s.baseTarget = 0; s.coefTarget[0] = 1
+        }
+        _ = render(st, 480)                                           // the crossfade itself stays plain
+        let out = render(st, 960)
+        XCTAssertEqual(out.last ?? 0, 0.1, accuracy: 1e-4)            // then only the stem, not the whole original
+    }
+
     func testSwitchIsSampleLockedAndCrossfaded() {
         let st = RenderState()
         let ramp = (0..<48000).map { Float($0) / 48000 }          // original: rising ramp

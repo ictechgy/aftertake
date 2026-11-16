@@ -64,9 +64,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var renderingMarkID: String?
     private var renderAgain: Set<String> = []
     private var renderWork: [String: DispatchWorkItem] = [:]
-    /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark
-    /// listening to the original.
-    private var autoListen: (slot: Int, markID: String, candidateID: String)?
+    /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark (nil: any)
+    /// listening to the original; `removed` goes back to hearing the difference.
+    private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool)?
     @Published var status: String = ""
     @Published private(set) var projectList: [URL] = []
 
@@ -95,6 +95,13 @@ final class AppModel: ObservableObject {
     /// Hearing what the active fixed version took out (original minus it) instead of the fixed version.
     @Published private(set) var hearingRemoved = false
     @Published private(set) var lastCandidateSlot: Int?
+    /// Fixed versions the user put away (보관, app.json): folded under the list, still playable from their rows.
+    @Published private(set) var archived: Set<String> = []
+    /// The fixed version in the spare slot (one without a number key, played from its row), and the one being
+    /// loaded there to play as soon as it is in.
+    @Published private(set) var spareLoadingID: String?
+    private var spareCandidateID: String?
+    private var spareListen: (markID: String?, removed: Bool?)?
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
     /// 재생 속도 (0.5, 0.75, 1): slower with the pitch kept, for hearing a fast spot.
     @Published var speed: Float = 1 { didSet { player?.rate = speed } }
@@ -156,6 +163,7 @@ final class AppModel: ObservableObject {
         meta = m
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
+        spareCandidateID = nil; spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
@@ -272,6 +280,7 @@ final class AppModel: ObservableObject {
     func toggleSolo(_ part: String, only: Bool = false) {
         if only { soloStems = soloStems == [part] ? [] : [part] }
         else if soloStems.contains(part) { soloStems.remove(part) } else { soloStems.insert(part) }
+        stemsReplaceFix()
         applyStemMix()
     }
 
@@ -279,10 +288,19 @@ final class AppModel: ObservableObject {
     /// this one: a generative stem does not cancel out of the song).
     func toggleMute(_ part: String) {
         if mutedStems.contains(part) { mutedStems.remove(part) } else { mutedStems.insert(part) }
+        stemsReplaceFix()
         applyStemMix()
     }
 
     func hearAllStems() { soloStems = []; mutedStems = []; applyStemMix() }
+
+    /// A solo or mute plays the original's own stems, never a fixed version: the switch goes to the original so it
+    /// says what is heard. Going back to a fixed version turns the solo and mute off again (setActive).
+    private func stemsReplaceFix() {
+        guard activeSlot != 0, !soloStems.isEmpty || !mutedStems.isEmpty else { return }
+        setActive(0)
+        status = String(localized: "솔로·뮤트 중에는 원곡 스템이 들려요. 수정본을 고르면 풀려요")
+    }
 
     /// Whether a part is heard now (for drawing).
     func stemHeard(_ part: String) -> Bool {
@@ -414,6 +432,7 @@ final class AppModel: ObservableObject {
         lyricsOffset = settings?.lyrics_offset ?? 0
         dismissedSuggestions = Set(settings?.dismissed_suggestions ?? [])
         dismissedFindings = Set(settings?.dismissed_findings ?? [])
+        archived = Set(settings?.archived_candidates ?? [])
         rebuildWords()
     }
 
@@ -480,11 +499,27 @@ final class AppModel: ObservableObject {
                 clearSlot(slot)
             }
         }
+        // the spare slot follows its fixed version: a new file reloads in place; gone, or given a number key, it
+        // empties (and if it was playing, the keyed slot takes over once loaded)
+        if let id = spareCandidateID {
+            if let c = candidates.first(where: { $0.id == id }), c.slot == nil {
+                if loadingSlots[Player.spareSlot] != f.url(c.file).path { loadSource(slot: Player.spareSlot, file: f.url(c.file)) }
+            } else {
+                if activeSlot == Player.spareSlot, let c = candidates.first(where: { $0.id == id }), let s = c.slot {
+                    autoListen = (s, nil, id, hearingRemoved)   // it was playing: follow it to its number key
+                }
+                clearSlot(Player.spareSlot)
+            }
+        }
     }
 
     private func clearSlot(_ slot: Int) {
         loadingSlots[slot] = nil
         slotCandidate[slot] = nil
+        if slot == Player.spareSlot {
+            spareCandidateID = nil; spareLoadingID = nil; spareListen = nil
+            if lastCandidateSlot == slot { lastCandidateSlot = nil }
+        }
         if activeSlot == slot { setActive(0) }
         player?.setSource(slot, nil)
         peaks[slot] = nil; spectrograms[slot] = nil
@@ -509,9 +544,18 @@ final class AppModel: ObservableObject {
                     self.analysisVersion += 1
                     if slot == 0 { self.status = "" }
                     self.applyGains()
+                    if slot == Player.spareSlot, let id = self.spareCandidateID, self.spareLoadingID == id {
+                        self.spareLoadingID = nil
+                        if let w = self.spareListen, let c = self.candidates.first(where: { $0.id == id }) {
+                            self.spareListen = nil
+                            self.listen(to: c, at: w.markID, removed: w.removed)
+                        }
+                    }
                     if let a = self.autoListen, a.slot == slot {
                         self.autoListen = nil
-                        if self.selectedMarkID == a.markID, self.activeSlot == 0, self.slotCandidate[slot] == a.candidateID {
+                        if a.markID == nil || self.selectedMarkID == a.markID, self.activeSlot == 0,
+                           self.slotCandidate[slot] == a.candidateID {
+                            if a.removed { self.hearingRemoved = true }
                             self.setActive(slot)
                         }
                     }
@@ -523,7 +567,12 @@ final class AppModel: ObservableObject {
                     self.analysisVersion += 1
                 }
             } catch {
-                DispatchQueue.main.async { self?.status = String(localized: "오디오를 읽지 못했어요: \(file.lastPathComponent)") }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.status = String(localized: "오디오를 읽지 못했어요: \(file.lastPathComponent)")
+                    // a fix without a key that failed to load: let its row go back to clickable
+                    if slot == Player.spareSlot, self.loadingSlots[slot] == file.path { self.clearSlot(slot) }
+                }
             }
         }
     }
@@ -542,6 +591,7 @@ final class AppModel: ObservableObject {
 
     func togglePlay() {
         guard let p = player else { return }
+        spareListen = nil
         if p.isPlaying {
             p.pause()
             cursor = p.currentTime
@@ -556,6 +606,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        spareListen = nil
         player?.pause()
         isPlaying = false
     }
@@ -572,6 +623,7 @@ final class AppModel: ObservableObject {
     /// Switch to a slot (0 = original). In removed mode a fixed version's slot plays what it took out;
     /// going back to the original ends removed mode.
     func setActive(_ slot: Int) {
+        spareListen = nil   // a newer choice: a fix still loading into the spare slot does not take over when it is in
         guard let p = player else { return }
         if slot != 0 && !loadedSlots.contains(slot) {
             status = String(localized: "\(slot)번 수정본이 없어요")
@@ -581,6 +633,12 @@ final class AppModel: ObservableObject {
         if p.setActive(hearingRemoved ? Player.removed(slot) : slot) {
             activeSlot = slot
             if slot != 0 { lastCandidateSlot = slot }
+            if slot != 0, !soloStems.isEmpty || !mutedStems.isEmpty {
+                // a solo or mute plays the original's stems instead of what is heard, so no fixed version would
+                // be heard at all: going to one means hearing it
+                hearAllStems()
+                status = String(localized: "수정본을 들으려고 솔로·뮤트를 풀었어요")
+            }
             applyGains()
             scheduleSession()
         } else if hearingRemoved {
@@ -590,7 +648,7 @@ final class AppModel: ObservableObject {
 
     /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
     func toggleRemoved() {
-        let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? candidates.compactMap { $0.slot }.min())
+        let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot)
         guard let slot, loadedSlots.contains(slot) else { status = String(localized: "수정본이 없어요"); return }
         hearingRemoved.toggle()
         setActive(slot)
@@ -600,14 +658,24 @@ final class AppModel: ObservableObject {
     /// `: original <-> the last candidate heard.
     func toggleAB() {
         if activeSlot != 0 { setActive(0) }
-        else if let s = lastCandidateSlot ?? candidates.compactMap({ $0.slot }).min() { setActive(s) }
+        else if let s = lastCandidateSlot ?? firstSlot { setActive(s) }
     }
 
-    func candidate(slot: Int) -> Candidate? { candidates.first { $0.slot == slot } }
+    func candidate(slot: Int) -> Candidate? {
+        if slot == Player.spareSlot { return spareCandidateID.flatMap { id in candidates.first { $0.id == id } } }
+        return candidates.first { $0.slot == slot }
+    }
+
+    /// Where a fixed version plays: its number key, or the spare slot while it is loaded there.
+    func playSlot(of c: Candidate) -> Int? {
+        if let s = c.slot { return s }
+        return spareCandidateID == c.id ? Player.spareSlot : nil
+    }
 
     var activeLabel: String {
         guard activeSlot != 0 else { return String(localized: "원본") }
-        let name = "\(activeSlot). \(candidate(slot: activeSlot).map(title(of:)) ?? "")"
+        let label = candidate(slot: activeSlot).map(title(of:)) ?? ""
+        let name = activeSlot == Player.spareSlot ? label : "\(activeSlot). \(label)"
         return hearingRemoved ? String(localized: "차이: \(name)") : name
     }
 
@@ -714,7 +782,8 @@ final class AppModel: ObservableObject {
     private func writeSettings() {
         files?.write(AppSettingsFile(lyrics_offset: lyricsOffset,
                                      dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted(),
-                                     dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted()),
+                                     dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted(),
+                                     archived_candidates: archived.isEmpty ? nil : archived.sorted()),
                      "app.json")
     }
 
@@ -879,7 +948,7 @@ final class AppModel: ObservableObject {
 
     func state(of m: Mark) -> MarkState {
         if m.status == "resolved" { return m.chosen_candidate_id == "original" ? .keptOriginal : .chosen }
-        let n = Self.listenItems(candidates(for: m.id)).count   // three strengths of one fix count once
+        let n = Self.listenItems(shownCandidates(for: m.id)).count   // three strengths count once; put away ones not
         if n > 0 { return .fixes(n) }
         return m.requested == nil ? .fresh : .requested
     }
@@ -887,7 +956,7 @@ final class AppModel: ObservableObject {
     /// Fixed versions for a mark made after the user asked (none yet means Claude has not answered).
     func answers(to m: Mark) -> Int {
         guard let asked = m.requested.flatMap({ ISO.parse($0) }) else { return 0 }
-        return candidates(for: m.id).filter { c in c.created.flatMap { ISO.parse($0) }.map { $0 >= asked } ?? false }.count
+        return shownCandidates(for: m.id).filter { c in c.created.flatMap { ISO.parse($0) }.map { $0 >= asked } ?? false }.count
     }
 
     /// Where a mark is, in words: "「어느새」 바로 앞", "「어느새」 0.4초 뒤", "「어느새」에서".
@@ -920,26 +989,62 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// The fixed versions listed for a mark (`nil`: those tied to none), without the ones put away.
+    func shownCandidates(for markID: String?) -> [Candidate] { candidates(for: markID).filter { !archived.contains($0.id) } }
+    /// The ones put away (보관), folded under the list.
+    func archivedCandidates(for markID: String?) -> [Candidate] { candidates(for: markID).filter { archived.contains($0.id) } }
+
+    /// 보관: put tried fixes away. They fold under the list and still play from their rows; when all nine number
+    /// keys are taken, the engine hands the oldest one's key to the next new fix. A chosen one is never put away.
+    func archive(_ cs: [Candidate]) {
+        let ids = cs.map(\.id).filter { id in !marks.contains { $0.chosen_candidate_id == id } }
+        guard !ids.isEmpty else { return }
+        archived.formUnion(ids)
+        writeSettings()
+        status = String(localized: "보관함으로 옮겼어요")
+    }
+
+    func unarchive(_ cs: [Candidate]) {
+        guard !archived.isDisjoint(with: cs.map(\.id)) else { return }
+        archived.subtract(cs.map(\.id))
+        writeSettings()
+        status = String(localized: "보관함에서 꺼냈어요")
+    }
+
     /// Listen to a fixed version at its mark: select the mark, switch the sound, loop the spot, play.
     /// removed: true plays what it took out, false the fixed version itself, nil keeps the current mode
     /// (switching strengths while listening to what was removed).
     func listen(to c: Candidate?, at markID: String?, removed: Bool? = false) {
-        if let c, c.slot == nil {
-            status = String(localized: "수정본이 9개를 넘어 재생할 키가 없어요. 안 쓰는 수정본을 지워 달라고 AI에 요청하세요")
+        if let c, c.slot == nil, spareCandidateID != c.id || !loadedSlots.contains(Player.spareSlot) {
+            // no number key: load it into the spare slot; it plays from here once it is in
+            guard let f = files else { return }
+            let mode = removed ?? (hearingRemoved && activeSlot != 0)   // clearing the slot below ends the difference
+            if spareCandidateID != c.id {
+                clearSlot(Player.spareSlot)
+                spareCandidateID = c.id
+                spareLoadingID = c.id
+                loadSource(slot: Player.spareSlot, file: f.url(c.file))
+            }
+            spareListen = (markID, mode)
             return
         }
         if let id = markID, selectedMarkID != id { selectMark(id) }
         // a preview of a suggestion elsewhere may still be the loop: listening at a mark means the mark
         if markID != nil, selection != nil { selection = nil; selectionChanged() }
         if let removed { hearingRemoved = removed && c != nil }
-        setActive(c?.slot ?? 0)
+        setActive(c.flatMap { playSlot(of: $0) } ?? 0)
         if markID != nil, !looping { looping = true }
         if !isPlaying { togglePlay() }
     }
 
     /// The fixed side of the 원본 | 고친 소리 switch: the one playing, else the last one heard, else the first.
     /// The fixed version the top bar's switch plays: the one playing, else the last heard, else the first.
-    var fixedSlot: Int { activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? candidates.compactMap(\.slot).min() ?? 0) }
+    var fixedSlot: Int { activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot ?? 0) }
+
+    /// The lowest number key of a fixed version not put away (any, if all are).
+    private var firstSlot: Int? {
+        candidates.filter { !archived.contains($0.id) }.compactMap(\.slot).min() ?? candidates.compactMap(\.slot).min()
+    }
 
     var fixedLabel: String {
         guard let c = candidate(slot: fixedSlot) else { return String(localized: "수정본") }
@@ -1113,6 +1218,7 @@ final class AppModel: ObservableObject {
         marksWork?.cancel()
         f.write(MarksFile(marks: marks), "marks.json")      // the engine reads the cards from marks.json
         renderingMarkID = markID
+        if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
         let engine = Paths.engineDir.path, root = f.root.path
         work.async { [weak self] in
@@ -1141,12 +1247,14 @@ final class AppModel: ObservableObject {
                     self.status = String(localized: "이펙트를 모두 꺼서 이펙트 수정본을 지웠어요")
                 } else if ok {
                     self.reloadCandidates()
-                    if let c = self.cardCandidate(for: markID), let slot = c.slot {
+                    if let c = self.cardCandidate(for: markID), c.slot == nil {
+                        self.status = String(localized: "이펙트 수정본 완성 (숫자 키 없음: 줄을 눌러 들어요)")
+                    } else if let c = self.cardCandidate(for: markID), let slot = c.slot {
                         self.status = String(localized: "이펙트 수정본 완성 (\(slot)번)")
                         // hearing the original at this spot: switch to the new sound (not if another fix is playing)
                         if self.selectedMarkID == markID, self.activeSlot == 0 {
                             if self.loadedSlots.contains(slot), self.slotCandidate[slot] == c.id { self.setActive(slot) }
-                            else { self.autoListen = (slot, markID, c.id) }
+                            else { self.autoListen = (slot, markID, c.id, false) }
                         }
                     }
                 } else {

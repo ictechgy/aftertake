@@ -345,13 +345,17 @@ private struct MarksPanel: View {
                     }
                 }
 
-                let loose = model.candidates(for: nil)
-                if !loose.isEmpty {
+                let loose = model.shownCandidates(for: nil), looseShelf = model.archivedCandidates(for: nil)
+                if !loose.isEmpty || !looseShelf.isEmpty {
                     Text("마커 없는 수정본").font(.system(size: 13, weight: .semibold)).padding(.top, 6)
                     Card {
                         ForEach(Array(AppModel.listenItems(loose).enumerated()), id: \.element.id) { i, item in
                             if i > 0 { RowDivider() }
                             ListenRow(model: model, members: item.members, markID: nil, chosenID: nil, choose: nil)
+                        }
+                        if !looseShelf.isEmpty {
+                            if !loose.isEmpty { RowDivider() }
+                            ShelfRows(model: model, shelved: looseShelf, markID: nil)
                         }
                     }
                 }
@@ -462,7 +466,8 @@ private struct MarkDetail: View {
     @State private var way: FixWay = .ai
 
     var body: some View {
-        let fixes = model.candidates(for: mark.id)
+        let fixes = model.shownCandidates(for: mark.id)
+        let shelved = model.archivedCandidates(for: mark.id)
         let chosen = model.chosenLabel(mark)
         VStack(alignment: .leading, spacing: 12) {
             LabeledRow("유형") {
@@ -515,7 +520,7 @@ private struct MarkDetail: View {
             }
 
             // listening comes first once there is something to compare; before that it would be one lone row
-            if !fixes.isEmpty || chosen != nil {
+            if !fixes.isEmpty || chosen != nil || !shelved.isEmpty {
                 Hairline()
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     SectionTitle("비교 듣기")
@@ -536,6 +541,10 @@ private struct MarkDetail: View {
                         RowDivider()
                         ListenRow(model: model, members: item.members, markID: mark.id, chosenID: mark.chosen_candidate_id,
                                   choose: { model.choose($0, for: mark.id) })
+                    }
+                    if !shelved.isEmpty {
+                        RowDivider()
+                        ShelfRows(model: model, shelved: shelved, markID: mark.id)
                     }
                 }
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
@@ -1146,10 +1155,12 @@ private struct ListenRow: View {
     let markID: String?
     let chosenID: String?
     let choose: ((Candidate?) -> Void)?
+    /// A row in the folded 보관 list: 꺼내기 instead of 선택.
+    var shelved = false
 
     /// The member shown: the one playing, else the chosen one, else 보통, else the first.
     private var current: Candidate? {
-        members.first { $0.slot != nil && $0.slot == model.activeSlot }
+        members.first { model.activeSlot != 0 && model.playSlot(of: $0) == model.activeSlot }
             ?? members.first { $0.id == chosenID }
             ?? members.first { $0.strengthLevel == .normal }
             ?? members.first
@@ -1157,34 +1168,40 @@ private struct ListenRow: View {
 
     var body: some View {
         let c = current
-        let slot = c?.slot ?? 0
-        let playable = c == nil || c?.slot != nil   // past 9 fixed versions there is no key to play it on
-        let ready = playable && (c == nil || model.loadedSlots.contains(slot))
-        let heard = playable && model.activeSlot == slot
+        let tap = c.map { model.playSlot(of: $0) } ?? 0       // nil: no number key and not loaded yet
+        let loading = c.map { model.spareLoadingID == $0.id } ?? false
+        // a fixed version without a key loads when its row is clicked
+        let ready = !loading && (tap.map { $0 == 0 || model.loadedSlots.contains($0) } ?? true)
+        let heard = tap.map { model.activeSlot == $0 } ?? false
         let removed = heard && c != nil && model.hearingRemoved
         let chosen = c == nil ? chosenID == "original" : chosenID == c?.id
         let title = c.map { members.count > 1 ? $0.shownLabel : model.title(of: $0) } ?? String(localized: "원본")
+        let canShelve = !shelved && c != nil && !members.contains { $0.id == chosenID }
         HStack(alignment: .top, spacing: 10) {
             // the number key that plays this row, where the play mark was
             Group {
-                if playable {
-                    KeyCap(key: "\(slot)", color: Color(heard ? Theme.ink : Theme.sub))
+                if c == nil || c?.slot != nil {
+                    KeyCap(key: "\(c?.slot ?? 0)", color: Color(heard ? Theme.ink : Theme.sub))
                 } else {
-                    PlayGlyph(playing: false).fill(Color(Theme.sub).opacity(0.55)).frame(width: 9, height: 9)
+                    PlayGlyph(playing: false).fill(Color(heard ? Theme.ink : Theme.sub).opacity(heard ? 1 : 0.55)).frame(width: 9, height: 9)
                 }
             }
             .frame(minWidth: 18, minHeight: 17)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).font(.system(size: 13, weight: heard ? .semibold : .regular))
-                    .foregroundStyle(Color(Theme.ink)).lineLimit(2)
+                    .foregroundStyle(Color(shelved && !heard ? Theme.sub : Theme.ink)).lineLimit(2)
                 if members.count > 1, let c {
-                    Segmented(items: members.map { ($0.id, $0.strengthLevel?.label ?? $0.shownLabel) },
-                              selection: Binding(get: { c.id }, set: { id in
-                                  if let m = members.first(where: { $0.id == id }) {
-                                      model.listen(to: m, at: markID, removed: nil)
-                                  }
-                              }), compact: true,
-                              keys: Dictionary(uniqueKeysWithValues: members.compactMap { m in m.slot.map { (m.id, "\($0)") } }))
+                    let items = members.map { ($0.id, $0.strengthLevel?.label ?? $0.shownLabel) }
+                    let pick = Binding(get: { c.id }, set: { id in
+                        if let m = members.first(where: { $0.id == id }) { model.listen(to: m, at: markID, removed: nil) }
+                    })
+                    // with the key caps when they fit; a narrow panel keeps the words whole and drops the caps
+                    ViewThatFits(in: .horizontal) {
+                        Segmented(items: items, selection: pick, compact: true,
+                                  keys: Dictionary(uniqueKeysWithValues: members.compactMap { m in m.slot.map { (m.id, "\($0)") } }))
+                            .fixedSize()
+                        Segmented(items: items, selection: pick, compact: true)
+                    }
                     .help("강도만 바꿔 들어요. 숫자 키로도 골라요. 차이를 듣는 중이면 차이로 계속 들어요")
                     if let other = members.first(where: { $0.id == chosenID }), other.id != c.id {
                         Text("선택됨: \(other.strengthLevel?.label ?? other.shownLabel)")
@@ -1199,6 +1216,11 @@ private struct ListenRow: View {
                         }
                         .buttonStyle(TextButtonStyle(size: 11, ink: true))
                         .help(removed ? String(localized: "수정본으로 돌아가기 (R)") : String(localized: "원본과 이 수정본의 차이만 들어요. 목소리나 악기가 들리면 너무 강하게 수정한 거예요 (R)"))
+                        if canShelve {
+                            Button("보관") { model.archive(members) }
+                                .buttonStyle(TextButtonStyle(size: 11))
+                                .help("안 쓸 수정본을 접어 둬요. 숫자 키가 모자라면 새 수정본이 이 키를 이어받아요")
+                        }
                     }
                     if removed {
                         Text("목소리나 악기가 들리면 너무 강하게 수정한 거예요.")
@@ -1208,7 +1230,7 @@ private struct ListenRow: View {
                 } else if heard {
                     Text("재생 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                 }
-                if let c, c.chain != nil, c.cards != true, c.mark_id != nil {
+                if !shelved, let c, c.chain != nil, c.cards != true, c.mark_id != nil {
                     Button("이펙트로 열기") { model.openCards(from: c) }
                         .buttonStyle(TextButtonStyle(size: 11, ink: true))
                         .help("이 수정본을 만든 이펙트 설정을 직접 수정으로 불러와요. 강도를 바꿔 다시 만들 수 있어요")
@@ -1218,14 +1240,21 @@ private struct ListenRow: View {
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.accent))
                         .fixedSize(horizontal: false, vertical: true)
                         .help("바뀐 구간에서 원본과 음높이를 비교하니 달라요. 이 수정본은 음이 바뀌었을 수 있어요")
+                } else if let c, !c.soundRemoved.isEmpty {
+                    Text(Self.removedNote(c))
+                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("음은 그대로이고 원본에 있던 소리가 빠졌어요. 지우려던 소리면 괜찮아요. 차이 듣기로 무엇이 빠졌는지 들어 보세요")
                 }
             }
             Spacer(minLength: 6)
             Group {
-                if !playable {
-                    Text("재생 키 없음").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                } else if !ready {
+                if !ready {
                     ProgressView().controlSize(.small)
+                } else if shelved {
+                    Button("꺼내기") { model.unarchive(members) }
+                        .buttonStyle(OutlineButtonStyle())
+                        .help("보관함에서 비교 듣기 목록으로 돌려놔요")
                 } else if chosen, let id = markID {
                     Button { model.reopen(id) } label: {
                         Text("선택됨").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.fixed))
@@ -1242,8 +1271,12 @@ private struct ListenRow: View {
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(heard ? Color(Theme.panel) : Color.clear)
         .contentShape(Rectangle())
-        .onTapGesture { if ready || !playable { model.listen(to: c, at: markID) } }
-        .help(help(c, slot: slot))
+        .onTapGesture { if ready { model.listen(to: c, at: markID) } }
+        .contextMenu {
+            if canShelve { Button("보관") { model.archive(members) } }
+            if shelved { Button("꺼내기") { model.unarchive(members) } }
+        }
+        .help(help(c))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(heard ? (removed ? String(localized: "\(title), 차이 듣는 중") : String(localized: "\(title), 재생 중")) : title)
     }
@@ -1255,12 +1288,57 @@ private struct ListenRow: View {
         return String(localized: "멜로디가 바뀌었을 수 있어요 (\(Fmt.time(first[0]))–\(Fmt.time(first[1]))\(more))")
     }
 
-    private func help(_ c: Candidate?, slot: Int) -> String {
+    /// Notes kept, but a pitched sound of the original went (often the very thing the fix was for).
+    static func removedNote(_ c: Candidate) -> String {
+        let spans = c.soundRemoved
+        guard let first = spans.first else { return "" }
+        let more = spans.count > 1 ? String(localized: " 외 \(spans.count - 1)곳") : ""
+        return String(localized: "원본에 있던 소리가 빠졌어요 (\(Fmt.time(first[0]))–\(Fmt.time(first[1]))\(more)). 차이 듣기로 확인하세요")
+    }
+
+    private func help(_ c: Candidate?) -> String {
         var parts: [String] = []
         if let n = c?.shownNote, !n.isEmpty { parts.append(n) }
-        if c == nil || c?.slot != nil {   // past 9 fixed versions there is no key
+        if let c, c.slot == nil {
+            parts.append(String(localized: "숫자 키 없음: 줄을 눌러 들어요"))
+        } else {
+            let slot = c?.slot ?? 0
             parts.append(slot == 0 ? String(localized: "0 키로 재생") : String(localized: "\(slot) 키로 재생"))
         }
         return parts.joined(separator: "\n")
+    }
+}
+
+/// 보관한 수정본: folded under the list. Each row still plays when clicked, and 꺼내기 brings it back.
+private struct ShelfRows: View {
+    @ObservedObject var model: AppModel
+    let shelved: [Candidate]
+    let markID: String?
+    @State private var open = false
+
+    var body: some View {
+        let items = AppModel.listenItems(shelved)
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
+                    Text("보관한 수정본 \(items.count)개").font(.system(size: 11.5))
+                    Spacer()
+                }
+                .foregroundStyle(Color(Theme.sub))
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("안 쓰기로 한 수정본이에요. 눌러서 펼치면 다시 들을 수 있어요")
+            if open {
+                ForEach(items) { item in
+                    RowDivider()
+                    ListenRow(model: model, members: item.members, markID: markID, chosenID: nil, choose: nil, shelved: true)
+                }
+            }
+        }
     }
 }

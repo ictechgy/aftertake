@@ -157,6 +157,8 @@ struct Candidate: Codable, Equatable, Identifiable {
     }
     /// Notes changed somewhere (false when kept or not checked).
     var melodyChanged: Bool { melody?.kept == false }
+    /// Where a pitched sound was taken out without the notes moving (a stray note, an instrument coming in).
+    var soundRemoved: [[Double]] { (melody?.removed ?? []).filter { $0.count == 2 } }
 }
 
 /// One processing card: which fix, whether it is on, and its 세기 (0...1).
@@ -195,7 +197,10 @@ enum CardKind: String, CaseIterable {
 struct MelodyCheck: Codable, Equatable {
     var kept: Bool?
     var similarity: Double?
+    /// Where notes moved or a sound was added.
     var differs: [[Double]]?
+    /// Where a pitched sound was taken out and nothing new came in; does not make `kept` false.
+    var removed: [[Double]]? = nil
 }
 
 struct CandidatesFile: Codable {
@@ -209,6 +214,9 @@ struct AppSettingsFile: Codable {
     var dismissed_suggestions: [String]? = nil
     /// 곡 점검 findings the user said are not a problem.
     var dismissed_findings: [String]? = nil
+    /// Fixed versions the user put away (보관): folded under the list, and the engine may give their keys to
+    /// new ones.
+    var archived_candidates: [String]? = nil
 }
 
 /// 곡 전체 점검 (checkup.json, written by the engine). A finding is a suggestion: accepting it makes a mark.

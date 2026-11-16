@@ -1057,3 +1057,101 @@ def test_messages_follow_the_apps_language(monkeypatch):
         fields = sorted(re.findall(r"{(\w+)}", ko))
         for code in ("en", "ja", "zh-Hans"):
             assert sorted(re.findall(r"{(\w+)}", tr[code])) == fields, (ko, code)
+
+
+def _chord(notes, sec=1.2):
+    """Several harmonic tones held together (a chord), stereo."""
+    t = np.arange(int(sec * SR)) / SR
+    x = sum(sum(np.sin(2 * np.pi * 440.0 * 2 ** ((n - 69) / 12) * k * t) / k for k in range(1, 6)) * 0.12
+            for n in notes)
+    return np.stack([x, x], 1).astype(np.float32)
+
+
+def test_melody_check_tells_a_removed_sound_from_moved_notes():
+    from aftertake_engine.checks import melody_check
+    whole = [[0.0, 1.2]]
+    full = _chord([60, 64, 67, 71])
+    taken = melody_check(full, _chord([60, 64]), SR, whole)       # the fix took two notes out
+    assert taken["kept"] is True and taken["differs"] == [] and taken["removed"]
+    added = melody_check(_chord([60, 64]), full, SR, whole)       # the fix brought two notes in
+    assert added["kept"] is False and added["differs"] and added["removed"] == []
+    moved = melody_check(full, _chord([61, 65, 68, 72]), SR, whole)   # every note a semitone up
+    assert moved["kept"] is False and moved["removed"] == []
+    swapped = melody_check(full, _chord([60, 64, 66]), SR, whole)     # two notes out, a new one in
+    assert swapped["kept"] is False
+    quieter = melody_check(full, _chord([60, 64, 68, 71]) * 0.5, SR, whole)   # a note moved and 6 dB down
+    assert quieter["kept"] is False and quieter["removed"] == []
+    assert taken["similarity"] is None or taken["similarity"] > 0.85   # the removed run is not "low similarity"
+    long = _chord([60, 64, 67, 71], sec=2.0)
+    faint = melody_check(long, _chord([61, 65, 68, 72], sec=2.0) * 0.2, SR, [[0.0, 2.0]])   # moved and 14 dB down
+    assert faint["kept"] is False and faint["removed"] == []
+    later = _chord([60, 64], sec=2.0)
+    k = int(1.7 * SR)
+    later[k:] = _chord([61, 65], sec=2.0)[k:]                   # two notes out, then the rest moved for 0.3 s
+    mixed = melody_check(long, later, SR, [[0.0, 2.0]])
+    assert mixed["kept"] is False and mixed["differs"][0][0] > 1.5 and mixed["removed"][0][0] == 0.0
+
+
+def test_seam_check_finds_a_step_without_crossfade():
+    from aftertake_engine.checks import seam_check
+    rng = np.random.default_rng(5)
+    music = (_melody([60, 64, 67, 72] * 2) + rng.standard_normal((int(3.2 * SR), 1)).astype(np.float32) * 0.02)
+    a, b = int(1.1 * SR), int(2.1 * SR)                         # mid-note (notes start every 0.4 s)
+    hard = music.copy()
+    hard[a:b] *= 0.4                                              # 8 dB down with no fades
+    seams = seam_check(music, hard, SR, [[1.1, 2.1]])
+    assert any(s["kind"] == "jump" and abs(s["at"] - 2.1) < 0.02 and s["db"] >= 1.6 for s in seams)
+    assert any(s["kind"] == "drop" and abs(s["at"] - 1.1) < 0.02 for s in seams)
+    assert all(type(s["at"]) is float and type(s["db"]) is float for s in seams)
+    soft = music.copy()
+    depth = np.ones(b - a, np.float32)
+    k = int(0.05 * SR)
+    depth[:k] = np.linspace(0, 1, k)
+    depth[-k:] = np.linspace(1, 0, k)
+    soft[a:b] *= (1 - 0.6 * depth)[:, None]                       # the same, with 50 ms fades
+    assert seam_check(music, soft, SR, [[1.1, 2.1]]) == []
+    assert seam_check(music, music, SR, []) == []
+
+
+def test_add_candidate_reports_seams_and_check_candidates_fills_them(project):
+    orig = decode(project.audio_path, SR, 2)
+    f = project.root / "full.wav"
+    step = orig.copy()
+    step[int(2.0 * SR):int(3.0 * SR)] *= 0.3                      # a hard 10 dB step in the hiss
+    encode(step, f, SR)
+    item = C.add_candidate(project, f, "단차", align=False)
+    assert item["seams"] and item["melody"]["removed"] == [] or item["melody"]["kept"] is None
+    items = project.candidates
+    items[0].pop("seams")
+    items[0]["melody"].pop("removed", None)                       # as written before these checks
+    project.save_candidates(items)
+    out = C.check_candidates(project)
+    assert out[0]["seams"] == item["seams"] and "removed" in project.candidates[0]["melody"]
+
+
+def test_archived_candidates_give_their_key_to_new_ones(project):
+    from aftertake_engine import mcp_server as M
+    orig = decode(project.audio_path, SR, 2)
+    f = project.root / "r.wav"
+    encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.7, f, SR)
+    made = [C.add_candidate(project, f, f"수정 {i}", "m1", offset=2.0, align=False) for i in range(9)]
+    assert sorted(c["slot"] for c in made) == list(range(1, 10))
+    tenth = C.add_candidate(project, f, "열 번째", "m1", offset=2.0, align=False)
+    assert tenth["slot"] is None                                  # nothing archived: no key, still kept
+    # the user archives 1 and 2 and has chosen 2 (a chosen one keeps its key)
+    write_json(project.root / "app.json", {"schema_version": 1, "lyrics_offset": 0,
+                                           "archived_candidates": [made[0]["id"], made[1]["id"]]})
+    marks = read_json(project.root / "marks.json")
+    marks["marks"][0].update(status="resolved", chosen_candidate_id=made[1]["id"])
+    write_json(project.root / "marks.json", marks)
+    new = C.add_candidate(project, f, "새 수정", "m1", offset=2.0, align=False)
+    assert new["slot"] == made[0]["slot"]
+    by_id = {c["id"]: c for c in project.candidates}
+    assert by_id[made[0]["id"]]["slot"] is None and by_id[made[1]["id"]]["slot"] == made[1]["slot"]
+    assert C.add_candidate(project, f, "또", "m1", offset=2.0, align=False)["slot"] is None
+    listed = {c["id"]: c for c in M.get_project("p")["candidates"]}
+    assert listed[made[0]["id"]]["archived"] is True and "archived" not in listed[new["id"]]
+    marks["marks"][0].update(status="open", chosen_candidate_id=None, requested="2000-01-01T00:00:00+09:00")
+    write_json(project.root / "marks.json", marks)
+    req = M._requests(project)[0]
+    assert req["candidates"] == len(project.candidates) - 2       # the two archived are not answers

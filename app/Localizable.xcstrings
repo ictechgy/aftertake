@@ -2562,6 +2562,28 @@
         }
       }
     },
+    "꺼내기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bring back"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回"
+          }
+        }
+      }
+    },
     "남은 %lld곳 모두 이 마커처럼 마커 추가": {
       "localizations": {
         "en": {
@@ -3822,6 +3844,116 @@
         }
       }
     },
+    "보관": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Put away"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しまう"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
+    "보관한 수정본 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld fixes put away"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しまった修正版 %lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收起的修复版 %lld 个"
+          }
+        }
+      }
+    },
+    "보관함에서 꺼냈어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brought back"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "戻しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已放回"
+          }
+        }
+      }
+    },
+    "보관함에서 비교 듣기 목록으로 돌려놔요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brings it back to the list to compare"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "比較リストに戻します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回对比列表"
+          }
+        }
+      }
+    },
+    "보관함으로 옮겼어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Put away"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "しまいました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已收起"
+          }
+        }
+      }
+    },
     "보컬": {
       "localizations": {
         "en": {
@@ -4416,6 +4548,28 @@
         }
       }
     },
+    "솔로·뮤트 중에는 원곡 스템이 들려요. 수정본을 고르면 풀려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo and mute play the original’s stems. Picking a fix clears them"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソロ・ミュート中はオリジナルのステムが聴こえます。修正版を選ぶと解除されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独奏或静音时听到的是原版的分轨。选择修复版后会取消"
+          }
+        }
+      }
+    },
     "솔로·뮤트 해제": {
       "localizations": {
         "en": {
@@ -4614,24 +4768,24 @@
         }
       }
     },
-    "수정본이 9개를 넘어 재생할 키가 없어요. 안 쓰는 수정본을 지워 달라고 AI에 요청하세요": {
+    "수정본을 들으려고 솔로·뮤트를 풀었어요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "More than 9 fixes: no key left to play this one. Ask the AI to remove unused ones"
+            "value": "Solo and mute cleared so the fix can be heard"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "修正版が9個を超え、再生するキーがありません。使わないものを消すようAIに頼んでください"
+            "value": "修正版を聴くためにソロ・ミュートを解除しました"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "修复版超过 9 个，没有可播放的按键。请让 AI 删掉不用的"
+            "value": "为了听修复版，已取消独奏和静音"
           }
         }
       }
@@ -4720,6 +4874,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "不修，保持原样。标记会显示为完成"
+          }
+        }
+      }
+    },
+    "숫자 키 없음: 줄을 눌러 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No number key: click the row to hear it"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数字キーなし: 行をクリックして聴きます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有数字键：点击这一行来听"
           }
         }
       }
@@ -4962,6 +5138,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "合成器"
+          }
+        }
+      }
+    },
+    "안 쓰기로 한 수정본이에요. 눌러서 펼치면 다시 들을 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fixes you set aside. Open the list to hear them again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使わないことにした修正版です。開くともう一度聴けます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你决定不用的修复版。展开后可以再听"
+          }
+        }
+      }
+    },
+    "안 쓸 수정본을 접어 둬요. 숫자 키가 모자라면 새 수정본이 이 키를 이어받아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Folds away a fix you won’t use. When the number keys run out, a new fix takes over its key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使わない修正版をしまいます。数字キーが足りなくなると、新しい修正版がこのキーを引き継ぎます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把不用的修复版收起来。数字键不够时，新的修复版会接手这个键"
           }
         }
       }
@@ -5450,6 +5670,34 @@
         }
       }
     },
+    "원본에 있던 소리가 빠졌어요 (%@–%@%@). 차이 듣기로 확인하세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A sound from the original is gone (%@–%@%@). Check it with Hear the difference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オリジナルにあった音が消えています（%@–%@%@）。差分を聴くで確かめてください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "원본에 있던 소리가 빠졌어요 (%1$@–%2$@%3$@). 차이 듣기로 확인하세요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原版里的一个声音没了（%@–%@%@）。请用听差异确认"
+          }
+        }
+      }
+    },
     "위치: %@ (%@)\n": {
       "localizations": {
         "en": {
@@ -5618,6 +5866,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "音量对齐后比较"
+          }
+        }
+      }
+    },
+    "음은 그대로이고 원본에 있던 소리가 빠졌어요. 지우려던 소리면 괜찮아요. 차이 듣기로 무엇이 빠졌는지 들어 보세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The notes are the same, but a sound from the original is gone. That’s fine if it was the sound you wanted removed. Use Hear the difference to hear what went"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音程はそのままで、オリジナルにあった音が消えています。消したかった音なら大丈夫です。差分を聴くで何が消えたか聴いてみてください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音高没变，但原版里的一个声音没了。如果正是要去掉的声音就没问题。用听差异听听去掉了什么"
           }
         }
       }
@@ -6172,6 +6442,28 @@
         }
       }
     },
+    "이펙트 수정본 완성 (숫자 키 없음: 줄을 눌러 들어요)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effects fix ready (no number key: click its row to hear it)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エフェクト修正版ができました（数字キーなし: 行をクリックして聴きます）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "效果器修复版已完成（没有数字键：点击这一行来听）"
+          }
+        }
+      }
+    },
     "이펙트 수정본은 위의 비교 듣기에 있어요 (%lld 키). 설정을 바꾸면 바로 다시 만들어요.": {
       "localizations": {
         "en": {
@@ -6454,28 +6746,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在播放 · %@"
-          }
-        }
-      }
-    },
-    "재생 키 없음": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "No key to play"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "再生キーなし"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有播放键"
           }
         }
       }

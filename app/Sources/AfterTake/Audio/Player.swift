@@ -4,10 +4,13 @@ import os
 
 /// One AVAudioSourceNode reads every source at the same frame, so A/B switches are sample-locked.
 /// Source switches and loop wraps use short linear crossfades on the render thread.
-/// What is heard is a "tap": a slot 0...9, or `removed(slot)` = 10...19, the original minus that candidate
+/// What is heard is a "tap": a slot 0...10, or `removed(slot)` = 11...21, the original minus that candidate
 /// (what the fix took out), at its natural level.
 final class Player {
-    static let slotCount = 10   // 0 = original, 1...9 = candidate slots
+    /// 0 = original, 1...9 = candidate slots (the number keys), 10 = a fixed version without a key, loaded
+    /// when its row is clicked.
+    static let slotCount = 11
+    static let spareSlot = 10
     static func removed(_ slot: Int) -> Int { slot + slotCount }
 
     /// Made on the first play: until then nothing holds the output device (opening a project, or a test that
@@ -290,8 +293,9 @@ final class RenderState {
         let p1 = chans > 1 ? out[1].mData!.assumingMemoryBound(to: Float.self) : p0
         let cur = s.parts(s.active), prev = s.parts(s.previous)
         let F = s.fadeFrames
-        // stems mix into what is heard, except a removed tap (and the fade from or to one stays plain too)
-        let mixStems = s.stemsActive && s.active < Player.slotCount && s.previous < Player.slotCount
+        // stems mix into what is heard, except a removed tap (and a fade from or to one stays plain too; once the
+        // fade is over, the removed tap it came from no longer matters)
+        let mixStems = s.stemsActive && s.active < Player.slotCount && (s.fadeLeft == 0 || s.previous < Player.slotCount)
         let step = 1 / Float(F)
         @inline(__always) func glide(_ v: inout Float, _ t: Float) {
             if v < t { v = min(t, v + step) } else if v > t { v = max(t, v - step) }

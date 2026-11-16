@@ -66,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a bare `swift run` binary has no bundle: make it a regular app with a Dock icon and menu bar
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        // After typing a memo, SwiftUI keeps the text field focused when a row or button is clicked, so 1-9,
+        // Space and M would go into the memo. A click anywhere but on text hands the keys back to the timeline.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { e in
+            Self.returnKeysToTimeline(after: e)
+            return e
+        }
         // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
         if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
@@ -109,6 +115,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.snapshot(to: path) }
         }
+    }
+
+    static func returnKeysToTimeline(after e: NSEvent) {
+        guard let win = e.window, let text = win.firstResponder as? NSTextView, text.isEditable,
+              let timeline = TimelineContentView.keys, timeline.window === win else { return }
+        var v = win.contentView?.hitTest(e.locationInWindow)
+        while let view = v {
+            if view is NSText || view is NSTextField { return }   // clicking into text keeps typing
+            v = view.superview
+        }
+        win.makeFirstResponder(timeline)
     }
 
     static func snapshot(to path: String) {

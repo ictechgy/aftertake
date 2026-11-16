@@ -30,6 +30,102 @@ final class ModelStateTests: XCTestCase {
         try JSONDecoder().decode(MarksFile.self, from: Data(contentsOf: d.appendingPathComponent("marks.json"))).marks
     }
 
+    /// Fixed versions copied from the project's audio: (id, number key or nil, mark id or nil).
+    private func writeCandidates(_ d: URL, _ items: [(id: String, slot: Int?, mark: String?)]) throws {
+        let dir = d.appendingPathComponent("candidates")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var rows: [String] = []
+        for it in items {
+            let file = dir.appendingPathComponent("\(it.id).wav")
+            if !FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: file)
+            }
+            let slot = it.slot.map(String.init) ?? "null"
+            let mark = it.mark.map { "\"\($0)\"" } ?? "null"
+            rows.append(#"{"id":"\#(it.id)","slot":\#(slot),"label":"\#(it.id)","file":"candidates/\#(it.id).wav","mark_id":\#(mark),"created":"2026-11-16T10:00:00.000+09:00"}"#)
+        }
+        try #"{"schema_version":1,"candidates":[\#(rows.joined(separator: ","))]}"#
+            .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+    }
+
+    private func wait(_ timeout: Double = 3, until done: () -> Bool) {
+        let end = Date().addingTimeInterval(timeout)
+        while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
+    func testGoingToAFixedVersionTurnsSoloAndMuteOff() throws {
+        let d = try makeProject("solofix")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/vocals.wav"))
+        try #"{"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"mag_r":0.8,"gain":1.0,"take":1}],"leftover_db":-30}"#
+            .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        try writeCandidates(d, [("fix1", 1, nil)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(1) }
+        XCTAssertTrue(model.loadedSlots.contains(1))
+        model.toggleSolo("vocals")
+        model.setActive(1)                       // under a solo only stems play: a fixed version means hearing all
+        XCTAssertEqual(model.activeSlot, 1)
+        XCTAssertTrue(model.soloStems.isEmpty && model.mutedStems.isEmpty)
+        XCTAssertEqual(model.status, "수정본을 들으려고 솔로·뮤트를 풀었어요")
+        model.toggleMute("vocals")               // and a solo or mute while a fix plays goes to the original
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertEqual(model.mutedStems, ["vocals"])
+        model.setActive(0)                       // the original keeps them
+        XCTAssertEqual(model.mutedStems, ["vocals"])
+    }
+
+    func testPuttingFixesAwayFoldsThemAndRemembersIt() throws {
+        let d = try makeProject("shelf")
+        try #"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        try writeCandidates(d, [("a", 1, "m1"), ("b", 2, "m1"), ("loose", 3, nil)])
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.state(of: model.marks[0]), .fixes(2))
+        let a = try XCTUnwrap(model.candidates.first { $0.id == "a" })
+        let b = try XCTUnwrap(model.candidates.first { $0.id == "b" })
+        model.archive([a])
+        XCTAssertEqual(model.shownCandidates(for: "m1").map(\.id), ["b"])
+        XCTAssertEqual(model.archivedCandidates(for: "m1").map(\.id), ["a"])
+        XCTAssertEqual(model.state(of: model.marks[0]), .fixes(1))
+        model.choose(b, for: "m1")
+        model.archive([b])                       // the chosen one stays in the list
+        XCTAssertEqual(model.shownCandidates(for: "m1").map(\.id), ["b"])
+        let settings = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertEqual(settings.archived_candidates ?? [], ["a"])     // the engine reads this to hand keys on
+        let again = AppModel()
+        again.open(d)
+        XCTAssertEqual(again.archivedCandidates(for: "m1").map(\.id), ["a"])
+        again.unarchive([a])
+        XCTAssertTrue(again.archivedCandidates(for: "m1").isEmpty)
+        let cleared = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertNil(cleared.archived_candidates)
+    }
+
+    func testAFixWithoutANumberKeyPlaysFromItsRow() throws {
+        let d = try makeProject("spare")
+        try writeCandidates(d, [("keyed", 1, nil), ("tenth", nil, nil)])
+        let model = AppModel()
+        model.open(d)
+        let tenth = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
+        XCTAssertNil(model.playSlot(of: tenth))
+        model.listen(to: tenth, at: nil)
+        wait { model.activeSlot == Player.spareSlot }
+        model.stop()
+        XCTAssertEqual(model.activeSlot, Player.spareSlot)
+        XCTAssertEqual(model.playSlot(of: tenth), Player.spareSlot)
+        XCTAssertEqual(model.candidate(slot: Player.spareSlot)?.id, "tenth")
+        XCTAssertEqual(model.activeLabel, "tenth")                   // no number to show
+        XCTAssertNil(model.spareLoadingID)
+        // the engine gives it a key (a card render taking an archived one's key): the spare slot lets go
+        try writeCandidates(d, [("keyed", 1, nil), ("tenth", 2, nil)])
+        wait { model.candidates.first { $0.id == "tenth" }?.slot == 2 }
+        XCTAssertNil(model.candidate(slot: Player.spareSlot))
+        XCTAssertNotEqual(model.activeSlot, Player.spareSlot)
+    }
+
     func testLineSpansFollowWordsAndAnchorsFollowTiming() throws {
         let d = try makeProject("lyrics")
         let lyrics = #"{"source":"suno","lines":[{"text":"a b","start":0.0,"end":0.9,"section":"1절","words":[{"w":"a","s":0.2,"e":0.4,"est":false},{"w":"b","s":0.5,"e":0.7,"est":false}]}]}"#
