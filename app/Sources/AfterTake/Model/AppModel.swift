@@ -62,6 +62,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var mutedStems: Set<String> = []
     /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
     @Published private(set) var renderingMarkID: String?
+
+    // 완성본: the chosen fixes put together by the engine (master.json), played in its own slot
+    @Published private(set) var master: MasterFile?
+    @Published private(set) var masterSettings = MasterSettings()
+    enum MasterWork { case building, exporting }
+    @Published private(set) var masterWork: MasterWork?
+    @Published private(set) var lastExport: URL?
     private var renderAgain: Set<String> = []
     private var renderWork: [String: DispatchWorkItem] = [:]
     /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark (nil: any)
@@ -174,6 +181,7 @@ final class AppModel: ObservableObject {
         checkup = nil; dismissedFindings = []; checkingUp = false
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         melody = nil; notePart = nil; pickedNote = nil
+        master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
@@ -181,7 +189,7 @@ final class AppModel: ObservableObject {
         player?.rate = speed
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadCheckup()
-        reloadStems(); reloadMelody()
+        reloadStems(); reloadMelody(); reloadMaster()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -223,6 +231,7 @@ final class AppModel: ObservableObject {
         if f.changed("checkup.json") { reloadCheckup() }
         if f.changed("stems.json") { reloadStems() }
         if f.changed("melody.json") { reloadMelody() }
+        if f.changed("master.json") { reloadMaster() }
     }
 
     // MARK: 악기별 소리
@@ -433,6 +442,7 @@ final class AppModel: ObservableObject {
         dismissedSuggestions = Set(settings?.dismissed_suggestions ?? [])
         dismissedFindings = Set(settings?.dismissed_findings ?? [])
         archived = Set(settings?.archived_candidates ?? [])
+        masterSettings = settings?.master ?? MasterSettings()
         rebuildWords()
     }
 
@@ -518,8 +528,8 @@ final class AppModel: ObservableObject {
         slotCandidate[slot] = nil
         if slot == Player.spareSlot {
             spareCandidateID = nil; spareLoadingID = nil; spareListen = nil
-            if lastCandidateSlot == slot { lastCandidateSlot = nil }
         }
+        if slot >= Player.spareSlot, lastCandidateSlot == slot { lastCandidateSlot = nil }
         if activeSlot == slot { setActive(0) }
         player?.setSource(slot, nil)
         peaks[slot] = nil; spectrograms[slot] = nil
@@ -626,10 +636,10 @@ final class AppModel: ObservableObject {
         spareListen = nil   // a newer choice: a fix still loading into the spare slot does not take over when it is in
         guard let p = player else { return }
         if slot != 0 && !loadedSlots.contains(slot) {
-            status = String(localized: "\(slot)번 수정본이 없어요")
+            status = slot == Player.masterSlot ? String(localized: "완성본이 아직 없어요") : String(localized: "\(slot)번 수정본이 없어요")
             return
         }
-        if slot == 0 { hearingRemoved = false }
+        if slot == 0 || slot == Player.masterSlot { hearingRemoved = false }
         if p.setActive(hearingRemoved ? Player.removed(slot) : slot) {
             activeSlot = slot
             if slot != 0 { lastCandidateSlot = slot }
@@ -649,6 +659,10 @@ final class AppModel: ObservableObject {
     /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
     func toggleRemoved() {
         let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot)
+        if slot == Player.masterSlot {
+            status = String(localized: "완성본은 음량과 곡 전체 처리가 달라 차이 듣기를 하지 않아요")
+            return
+        }
         guard let slot, loadedSlots.contains(slot) else { status = String(localized: "수정본이 없어요"); return }
         hearingRemoved.toggle()
         setActive(slot)
@@ -658,7 +672,7 @@ final class AppModel: ObservableObject {
     /// `: original <-> the last candidate heard.
     func toggleAB() {
         if activeSlot != 0 { setActive(0) }
-        else if let s = lastCandidateSlot ?? firstSlot { setActive(s) }
+        else if let s = lastCandidateSlot ?? otherSlot { setActive(s) }
     }
 
     func candidate(slot: Int) -> Candidate? {
@@ -674,6 +688,7 @@ final class AppModel: ObservableObject {
 
     var activeLabel: String {
         guard activeSlot != 0 else { return String(localized: "원본") }
+        if activeSlot == Player.masterSlot { return String(localized: "완성본") }
         let label = candidate(slot: activeSlot).map(title(of:)) ?? ""
         let name = activeSlot == Player.spareSlot ? label : "\(activeSlot). \(label)"
         return hearingRemoved ? String(localized: "차이: \(name)") : name
@@ -783,7 +798,8 @@ final class AppModel: ObservableObject {
         files?.write(AppSettingsFile(lyrics_offset: lyricsOffset,
                                      dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted(),
                                      dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted(),
-                                     archived_candidates: archived.isEmpty ? nil : archived.sorted()),
+                                     archived_candidates: archived.isEmpty ? nil : archived.sorted(),
+                                     master: masterSettings == MasterSettings() ? nil : masterSettings),
                      "app.json")
     }
 
@@ -1039,7 +1055,12 @@ final class AppModel: ObservableObject {
 
     /// The fixed side of the 원본 | 고친 소리 switch: the one playing, else the last one heard, else the first.
     /// The fixed version the top bar's switch plays: the one playing, else the last heard, else the first.
-    var fixedSlot: Int { activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot ?? 0) }
+    var fixedSlot: Int { activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? otherSlot ?? 0) }
+
+    /// What ` goes to before anything was heard: the first fixed version, or the 완성본 when there is none.
+    private var otherSlot: Int? {
+        firstSlot ?? (loadedSlots.contains(Player.masterSlot) ? Player.masterSlot : nil)
+    }
 
     /// The lowest number key of a fixed version not put away (any, if all are).
     private var firstSlot: Int? {
@@ -1047,6 +1068,7 @@ final class AppModel: ObservableObject {
     }
 
     var fixedLabel: String {
+        if fixedSlot == Player.masterSlot { return String(localized: "완성본") }
         guard let c = candidate(slot: fixedSlot) else { return String(localized: "수정본") }
         let name = title(of: c)
         return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(name)") : name
@@ -1143,6 +1165,165 @@ final class AppModel: ObservableObject {
         let w = DispatchWorkItem { target?.write(MarksFile(marks: snapshot), "marks.json") }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    // MARK: 완성본
+
+    /// What the 완성본 is made of now, the same shape the engine records (to tell an out-of-date one): the
+    /// chosen fixed versions in marker order, then every one they were built on, in the order met going down
+    /// each chain (a base made again has a new file; the walk stops at one that is gone).
+    var masterInputs: MasterFile.Inputs {
+        let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let fixes = marks.compactMap { m -> MasterFile.Fix? in
+            guard let id = m.chosen_candidate_id, id != "original" else { return nil }
+            return MasterFile.Fix(mark_id: m.id, candidate_id: id, file: byID[id]?.file)
+        }
+        var bases: [MasterFile.Base] = []
+        var seen = Set<String>()
+        for f in fixes where f.file != nil {
+            var c = byID[f.candidate_id]
+            while let b = c?.base, !seen.contains(b) {
+                seen.insert(b)
+                let a = byID[b]
+                bases.append(MasterFile.Base(id: b, file: a?.file))
+                c = a
+            }
+        }
+        return MasterFile.Inputs(fixes: fixes, bases: bases, settings: masterSettings)
+    }
+
+    /// Made, but the choices or the settings changed since.
+    var masterOutOfDate: Bool { master.map { $0.inputs != masterInputs } ?? false }
+
+    /// The marks whose chosen fixed version goes in, in order: (number, mark, the fixed version or nil if gone).
+    var chosenFixes: [(number: Int, mark: Mark, candidate: Candidate?)] {
+        marks.enumerated().compactMap { i, m in
+            guard let id = m.chosen_candidate_id, id != "original" else { return nil }
+            return (i + 1, m, candidates.first { $0.id == id })
+        }
+    }
+
+    /// Marks with fixed versions (not put away) but none chosen: they stay original in the 완성본.
+    var unchosenMarks: [Int] {
+        marks.enumerated().compactMap { i, m in
+            m.chosen_candidate_id == nil && !shownCandidates(for: m.id).isEmpty ? i + 1 : nil
+        }
+    }
+
+    func setMaster(_ body: (inout MasterSettings) -> Void) {
+        var s = masterSettings
+        body(&s)
+        guard s != masterSettings else { return }
+        masterSettings = s
+        writeSettings()
+    }
+
+    /// Where the timeline draws the heard version's change: a fixed version's own ranges, or for the 완성본
+    /// the chosen fixes' (not the song pass or the loudness, which touch the whole song).
+    func changedRanges(slot: Int) -> [[Double]]? {
+        slot == Player.masterSlot ? (master?.changed ?? []) : candidate(slot: slot)?.changed
+    }
+
+    func listenMaster() {
+        guard master != nil else { return }
+        guard loadedSlots.contains(Player.masterSlot) else { status = String(localized: "완성본을 읽는 중이에요"); return }
+        if bandSolo { bandSolo = false; applyBand() }
+        setActive(Player.masterSlot)
+        if !isPlaying { togglePlay() }
+    }
+
+    /// Put the chosen fixes together with the song pass and loudness (engine `master`). The marks and settings
+    /// are written first; a card fix still being made has to finish (its file is what goes in).
+    func buildMaster() {
+        runMaster("master", [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, text in
+            guard let self else { return }
+            self.status = ok ? String(localized: "완성본을 만들었어요") : String(localized: "만들지 못했어요: ") + Self.lastError(text)
+        }
+    }
+
+    /// Export to a new `<title>-<date>` folder in `dir` (engine `export`; it makes the 완성본 first if needed).
+    func exportMaster(to dir: URL) {
+        runMaster("export", [dir.path], .exporting, String(localized: "내보내는 중…")) { [weak self] ok, text in
+            guard let self else { return }
+            let line = text.split(separator: "\n").last { $0.hasPrefix("내보냄: ") }
+            if ok, let line {
+                let folder = URL(fileURLWithPath: String(line.dropFirst("내보냄: ".count)))
+                self.lastExport = folder
+                self.status = String(localized: "내보냈어요: \(folder.lastPathComponent)")
+                if !AppModel.debugRun { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            } else {
+                self.status = String(localized: "내보내지 못했어요: ") + Self.lastError(text)
+            }
+        }
+    }
+
+    private func runMaster(_ command: String, _ extra: [String], _ kind: MasterWork, _ busy: String,
+                           done: @escaping (Bool, String) -> Void) {
+        guard let f = files, masterWork == nil else { return }
+        if renderingMarkID != nil || !renderAgain.isEmpty || !renderWork.isEmpty {
+            status = String(localized: "이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요")
+            return
+        }
+        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+        marksWork?.cancel()
+        f.write(MarksFile(marks: marks), "marks.json")
+        writeSettings()
+        masterWork = kind
+        status = busy
+        let full = [command, f.root.path] + extra
+        let engine = Paths.engineDir.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "aftertake-engine"] + full
+            p.environment = Paths.engineEnvironment
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            var ok = false
+            var text = ""
+            do {
+                try p.run()
+                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
+            }
+            DispatchQueue.main.async {
+                guard let self, self.files === f else { return }
+                self.masterWork = nil
+                self.reloadMaster()
+                done(ok, text)
+            }
+        }
+    }
+
+    private static func lastError(_ text: String) -> String {
+        let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+        return last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? ""
+    }
+
+    private func reloadMaster() {
+        guard let f = files else { return }
+        _ = f.changed("master.json")
+        if let m = f.read(MasterFile.self, "master.json"), FileManager.default.fileExists(atPath: f.url(m.file).path) {
+            master = m
+            // a new 완성본: the old one keeps playing until the new audio is in
+            if loadingSlots[Player.masterSlot] != f.url(m.file).path {
+                // each one has a new file name, so the PCM cache of the earlier ones would pile up (80 MB each)
+                let cache = f.root.appendingPathComponent(".cache")
+                let keep = (m.file as NSString).deletingPathExtension + "-"
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
+                where name.hasPrefix("master-") && name.hasSuffix(".f32") && !name.hasPrefix(keep) {
+                    try? FileManager.default.removeItem(at: cache.appendingPathComponent(name))
+                }
+                loadSource(slot: Player.masterSlot, file: f.url(m.file))
+            }
+        } else {
+            master = nil
+            if loadingSlots[Player.masterSlot] != nil || loadedSlots.contains(Player.masterSlot) { clearSlot(Player.masterSlot) }
+        }
     }
 
     // MARK: 처리 카드
@@ -1536,7 +1717,8 @@ final class AppModel: ObservableObject {
         guard let f = files else { return }
         let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4),
                                                     fmin: selectionBand?.lowerBound.rounded(), fmax: selectionBand?.upperBound.rounded()) }
-        let active = activeSlot == 0 ? "original" : (candidate(slot: activeSlot)?.id ?? "original")
+        let active = activeSlot == 0 ? "original"
+            : activeSlot == Player.masterSlot ? "master" : (candidate(slot: activeSlot)?.id ?? "original")
         f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
                             selection: sel, active_source: active, active_label: activeLabel,
                             residual: hearingRemoved && activeSlot != 0, loop: looping,

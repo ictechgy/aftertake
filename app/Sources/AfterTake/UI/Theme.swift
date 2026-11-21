@@ -65,26 +65,40 @@ extension Color {
 
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Color(Theme.bg))
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.ink)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .contentShape(Rectangle())
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.75) {
+            configuration.label
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(Theme.bg))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.ink)))
+        }
     }
 }
 
 struct OutlineButtonStyle: ButtonStyle {
     var on = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: on ? .semibold : .regular))
-            .foregroundStyle(Color(Theme.ink))
-            .padding(.horizontal, 11).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color(Theme.panel) : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(on ? Theme.ink : Theme.line), lineWidth: on ? 1.2 : 1))
-            .opacity(configuration.isPressed ? 0.7 : 1)
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.7) {
+            configuration.label
+                .font(.system(size: 12.5, weight: on ? .semibold : .regular))
+                .foregroundStyle(Color(Theme.ink))
+                .padding(.horizontal, 11).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color(Theme.panel) : Color.clear))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(on ? Theme.ink : Theme.line), lineWidth: on ? 1.2 : 1))
+        }
+    }
+}
+
+/// A button's look while pressed, and faded while it cannot be pressed (a ButtonStyle cannot read isEnabled).
+private struct Dimmed<Content: View>: View {
+    let pressed: Bool
+    let pressedOpacity: Double
+    @ViewBuilder var content: Content
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        content
+            .opacity(!enabled ? 0.35 : pressed ? pressedOpacity : 1)
             .contentShape(Rectangle())
     }
 }

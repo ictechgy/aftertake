@@ -100,6 +100,21 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "プロジェクトはすでにあります: {path}（もう一度取り込むには --force。マークと修正版は残ります）",
         "zh-Hans": "项目已存在：{path}（要重新导入请用 --force，标记和修复版会保留）",
     },
+    "음량을 재지 못했어요.": {
+        "en": "Could not measure the loudness.",
+        "ja": "音量を測れませんでした。",
+        "zh-Hans": "没能测量响度。",
+    },
+    "마커 {n}의 수정본은 지금 없는(또는 다시 만든) 수정본 위에 곡 전체 길이로 만들어져서 그 수정만 떼어 낼 수 없어요. 다시 만들거나 다른 수정본을 선택해 주세요.": {
+        "en": "Marker {n}'s fixed version was made full length on a fixed version that is gone (or was made again), so its own change cannot be taken apart. Make it again or choose another fixed version.",
+        "ja": "マーカー{n}の修正版は、今はない（または作り直した）修正版の上に曲全体の長さで作られたため、その修正だけを取り出せません。作り直すか、別の修正版を選んでください。",
+        "zh-Hans": "标记 {n} 的修复版是在一个已经不在（或重新做过）的修复版上按整首长度做的，没法单独取出它的修改。请重新做，或选择别的修复版。",
+    },
+    "폴더가 없어요: {path}": {
+        "en": "No such folder: {path}",
+        "ja": "フォルダがありません: {path}",
+        "zh-Hans": "找不到文件夹：{path}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

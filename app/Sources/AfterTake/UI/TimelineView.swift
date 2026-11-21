@@ -588,7 +588,7 @@ final class TimelineContentView: NSView {
         drawWaveShape(ctx, r, model: model, slot: 0, color: Theme.wave)
         // a fixed version being heard: drawn in ink only where it differs, so the change is the dark part
         guard slot != 0 else { return }
-        let changed = model.candidate(slot: slot)?.changed   // nil: unknown, draw it all; []: nothing differs
+        let changed = model.changedRanges(slot: slot)   // nil: unknown, draw it all; []: nothing differs
         let spans = (changed ?? []).filter { $0.count == 2 }
         if changed != nil, spans.isEmpty { return }
         ctx.saveGState()

@@ -104,6 +104,70 @@ final class ModelStateTests: XCTestCase {
         XCTAssertNil(cleared.archived_candidates)
     }
 
+    func testTheFinishedSongPlaysInItsOwnSlotAndKnowsWhenItIsOutOfDate() throws {
+        let d = try makeProject("master")
+        try writeCandidates(d, [("fix1", 1, "m1")])
+        let now = "2026-11-16T10:00:00.000+09:00"
+        try #"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":[],"status":"resolved","chosen_candidate_id":"fix1","created":"\#(now)","updated":"\#(now)"}]}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-ab12.wav"))
+        // as the engine writes it
+        try #"{"schema_version":1,"created":"\#(now)","file":"master-ab12.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[{"mark_id":"m1","candidate_id":"fix1","file":"candidates/fix1.wav"}],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"fixes":[],"members":["fix1"],"changed":[[0.2,0.4]],"checks":null,"song_pass":{"filters":[],"delay_samples":0},"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":true},"warnings":[{"key":"overlap","marks":[1,2],"at":[0.2,0.3]}]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) && model.loadedSlots.contains(1) }
+        XCTAssertNotNil(model.master)
+        XCTAssertFalse(model.masterOutOfDate)
+        XCTAssertEqual(model.changedRanges(slot: Player.masterSlot), [[0.2, 0.4]])
+        model.listenMaster()
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        XCTAssertEqual(model.activeLabel, "완성본")
+        XCTAssertEqual(model.fixedLabel, "완성본")
+        model.toggleRemoved()                    // a level change makes the difference the whole song
+        XCTAssertFalse(model.hearingRemoved)
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, 0)
+        model.toggleAB()                         // ` goes back to the 완성본, the last one heard
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        model.setActive(1)
+        XCTAssertEqual(model.activeSlot, 1)
+        model.setMaster { $0.soften = true }     // a setting changed: out of date, and saved for the engine
+        XCTAssertTrue(model.masterOutOfDate)
+        let settings = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertEqual(settings.master?.soften, true)
+        XCTAssertEqual(settings.master?.loudness, true)
+        model.setMaster { $0.soften = false }
+        XCTAssertFalse(model.masterOutOfDate)
+        model.reopen("m1")                       // the choice went: out of date again
+        XCTAssertTrue(model.masterOutOfDate)
+        try FileManager.default.removeItem(at: d.appendingPathComponent("master.json"))
+        model.open(d)
+        wait { model.loadedSlots.contains(1) }
+        XCTAssertNil(model.master)
+        XCTAssertFalse(model.loadedSlots.contains(Player.masterSlot))
+    }
+
+    func testWithoutFixesTheTopSwitchGoesToTheFinishedSong() throws {
+        let d = try makeProject("masteronly")
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-cd34.wav"))
+        try #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"master-cd34.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":true,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":null,"tp":null},"gain_db":0.0,"after":{"i":null,"tp":null},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        XCTAssertTrue(model.masterOutOfDate, "the settings say no song pass, the 완성본 had one")
+        XCTAssertEqual(model.fixedLabel, "완성본")
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+    }
+
+    func testPartialMasterSettingsKeepTheirDefaults() throws {
+        let s = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"soften":true}"#.utf8))
+        XCTAssertEqual(s.soften, true); XCTAssertEqual(s.loudness, true); XCTAssertEqual(s.target, -14)
+    }
+
     func testAFixWithoutANumberKeyPlaysFromItsRow() throws {
         let d = try makeProject("spare")
         try writeCandidates(d, [("keyed", 1, nil), ("tenth", nil, nil)])

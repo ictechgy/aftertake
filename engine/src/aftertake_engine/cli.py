@@ -56,6 +56,12 @@ def main(argv: list[str] | None = None) -> int:
     me = sub.add_parser("melody", help="악기별 소리에서 음표 다시 만들기 (melody.json)")
     me.add_argument("project")
 
+    ms = sub.add_parser("master", help="선택한 수정본을 합쳐 완성본 만들기 (앱의 완성본 설정대로)")
+    ms.add_argument("project")
+    ex = sub.add_parser("export", help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
+    ex.add_argument("project")
+    ex.add_argument("folder")
+
     sub.add_parser("mcp", help="stdio MCP 서버 실행")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
@@ -105,6 +111,18 @@ def main(argv: list[str] | None = None) -> int:
             from .melody import build
 
             build(Project.open(args.project))
+        elif args.cmd == "master":
+            from .master import build
+
+            m = build(Project.open(args.project))
+            L = m["loudness"]
+            print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
+                  f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
+        elif args.cmd == "export":
+            from .master import export
+
+            r = export(Project.open(args.project), args.folder)
+            print(f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run
 

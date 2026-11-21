@@ -45,6 +45,32 @@ def line_sections(lyrics_text: str) -> list[str | None]:
     return out
 
 
+def line_stanzas(lyrics_text: str) -> list[int]:
+    """The stanza of each display line (same order as lyrics.lyric_lines): a new one after a blank line or a
+    tag line. The export's lyric files keep the song's own stanzas this way (a section can hold two)."""
+    out: list[int] = []
+    k, fresh = 0, False
+    for ln in lyrics_text.splitlines():
+        if not ln.strip() or L._TAG_LINE.match(ln):
+            fresh = True
+            continue
+        if fresh and out:
+            k += 1
+        fresh = False
+        out.append(k)
+    return out
+
+
+def stanzas_for(project, lines: list[str]) -> list[int] | None:
+    """Stanzas from the project's song.md when its lyric lines are the project's lines, else None."""
+    try:
+        song = parse_song((Path(project.meta["source"]["song_dir"]) / "song.md").read_text(encoding="utf-8"))
+    except (OSError, KeyError, ValueError):
+        return None
+    st = line_stanzas(song.lyrics)
+    return st if L.lyric_lines(song) == lines and len(st) == len(lines) else None
+
+
 def _sections_for(project, lines: list[str]) -> list[str | None] | None:
     """Sections from the project's song.md when its lyric lines are the project's lines, else None."""
     try:
@@ -224,6 +250,10 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
                 for ln, sec in zip(lyrics["lines"], secs):
                     if sec:
                         ln["section"] = sec
+            st = line_stanzas(song.lyrics)
+            if len(st) == len(lyrics["lines"]):
+                for ln, k in zip(lyrics["lines"], st):
+                    ln["stanza"] = k
             lyrics["source"] = source + ("+lrc" if spans else "")
             est = sum(w["est"] for ln in lyrics["lines"] for w in ln["words"])
             n = sum(len(ln["words"]) for ln in lyrics["lines"])
@@ -265,6 +295,9 @@ def retime_lyrics(project, suno_words: str, log=print) -> dict:
     for ln, sec in zip(new, secs):
         if sec:
             ln["section"] = sec
+    for ln, k in zip(new, stanzas_for(project, lines) or [ln.get("stanza") for ln in project.lyrics["lines"]]):
+        if k is not None:
+            ln["stanza"] = k
     n = sum(len(ln["words"]) for ln in new)
     est = sum(w["est"] for ln in new for w in ln["words"])
     if n and (n - est) / n < 0.6:

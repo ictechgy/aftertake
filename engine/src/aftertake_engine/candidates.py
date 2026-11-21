@@ -204,6 +204,8 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
             item["slot"] = _take_slot(project, items)
         if band_only:
             item["band"] = [band[0], band[1]]
+        if base_candidate_id:
+            item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
         if extra:
             item.update(extra)
         project.save_candidates(items + [item])

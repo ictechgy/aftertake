@@ -87,11 +87,11 @@ private struct TopBar: View {
 
             // what is heard right now: the original or a fixed version (` key flips, digits pick)
             HStack(spacing: 8) {
-                if !model.candidates.isEmpty {
+                if !model.candidates.isEmpty || model.master != nil {
                     Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
                               selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
                                                  set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
-                              compact: true, keys: model.fixedSlot > 0 ? [0: "0", 1: "\(model.fixedSlot)"] : [0: "0"])
+                              compact: true, keys: (1...9).contains(model.fixedSlot) ? [0: "0", 1: "\(model.fixedSlot)"] : [0: "0"])
                     .frame(minWidth: 110, maxWidth: 280, alignment: .leading)
                     .layoutPriority(1)
                     .help("원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 수정본 (마커의 비교 듣기에 번호가 있어요)")
@@ -323,6 +323,7 @@ private struct MarksPanel: View {
             VStack(alignment: .leading, spacing: 14) {
                 CheckupSection(model: model)
                 StemsSection(model: model)
+                MasterSection(model: model)
                 HStack(alignment: .firstTextBaseline) {
                     Text("마커").font(.system(size: 15, weight: .semibold))
                     if !model.marks.isEmpty {
@@ -789,6 +790,224 @@ private struct StemsSection: View {
                 }
             }
         }
+    }
+}
+
+/// 완성본: the fixed versions chosen on the markers put together into one song (by the engine), then the
+/// song-wide pass and loudness. Listen to it like a fixed version, then export a folder for release.
+private struct MasterSection: View {
+    @ObservedObject var model: AppModel
+    @State private var opened: Bool?
+
+    var body: some View {
+        let chosen = model.chosenFixes
+        let stale = model.masterOutOfDate
+        // folded until opened (a screenshot run can open it with AFTERTAKE_MASTER=1); a marker opening folds it
+        let open = opened ?? Self.debugOpen
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Button { opened = !open } label: {
+                    HStack(spacing: 6) {
+                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 7, height: 9)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                        Text("완성본").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                        Text(summary(chosen.count, stale)).font(.system(size: 12))
+                            .foregroundStyle(Color(stale ? Theme.accent : Theme.sub)).lineLimit(1)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if model.masterWork != nil {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text(model.masterWork == .exporting ? "내보내는 중…" : "만드는 중…")
+                            .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    }
+                }
+            }
+            if open { details(chosen, stale) }
+        }
+        .onChange(of: model.selectedMarkID) { _, id in if id != nil, opened == true { opened = false } }
+    }
+
+    static let debugOpen = AppModel.debugRun && ProcessInfo.processInfo.environment["AFTERTAKE_MASTER"] == "1"
+
+    private func summary(_ n: Int, _ stale: Bool) -> String {
+        if let m = model.master {
+            if stale { return String(localized: "선택이나 설정이 바뀌었어요") }
+            return "\(Fmt.clock(m.duration)) · \(Self.lufs(m.loudness.after.i))"
+        }
+        return n == 0 ? String(localized: "선택한 수정본 없음") : String(localized: "선택한 수정본 \(n)개")
+    }
+
+    static func lufs(_ v: Double?) -> String { v.map { String(format: "%.1f LUFS", $0) } ?? "– LUFS" }
+    static func tp(_ v: Double?) -> String { v.map { String(format: "%.1f dBTP", $0) } ?? "– dBTP" }
+
+    @ViewBuilder private func details(_ chosen: [(number: Int, mark: Mark, candidate: Candidate?)], _ stale: Bool) -> some View {
+        Text("마커마다 선택한 수정본을 한 곡으로 합친 뒤, 아래의 곡 전체 처리와 음량을 적용해요.")
+            .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            .fixedSize(horizontal: false, vertical: true)
+        if chosen.isEmpty {
+            Text("선택한 수정본이 없어요. 원본에 곡 전체 처리와 음량만 적용해요.")
+                .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Card {
+                ForEach(Array(chosen.enumerated()), id: \.element.mark.id) { i, f in
+                    if i > 0 { RowDivider() }
+                    HStack(alignment: .top, spacing: 10) {
+                        NumberPin(number: f.number, done: false, color: Theme.kind(f.mark.kind))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.describe(f.mark)).font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink)).lineLimit(1)
+                            Text(f.candidate.map { model.title(of: $0) } ?? String(localized: "삭제된 수정본"))
+                                .font(.system(size: 11)).foregroundStyle(Color(f.candidate == nil ? Theme.accent : Theme.sub))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.selectMark(f.mark.id) }
+                    .help("클릭하면 이 마커를 열어요")
+                }
+            }
+        }
+        let notes = notes(stale)
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(notes, id: \.self) { t in
+                    Text(t).font(.system(size: 11)).foregroundStyle(Color(Theme.ink))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 2) {
+            Text("곡 전체 처리").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+            switchRow(String(localized: "노이즈 줄이기"), String(localized: "afftdn 18dB · 수정한 곳에도 한 번 더 걸려요"),
+                      on: model.masterSettings.denoise) { v in model.setMaster { $0.denoise = v } }
+            switchRow(String(localized: "고역 부드럽게"), String(localized: "7.5kHz 위 −4.5dB"),
+                      on: model.masterSettings.soften) { v in model.setMaster { $0.soften = v } }
+            Text("음량").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink)).padding(.top, 4)
+            switchRow(String(format: String(localized: "%@로 맞추기"), Self.lufs(model.masterSettings.target)),
+                      String(format: String(localized: "최대 %@ · 리미터 없이 크기만 바꿔요"), Self.tp(model.masterSettings.ceiling)),
+                      on: model.masterSettings.loudness) { v in model.setMaster { $0.loudness = v } }
+        }
+
+        HStack(spacing: 10) {
+            let make = Button(model.master == nil ? String(localized: "완성본 만들기") : String(localized: "다시 만들기")) { model.buildMaster() }
+            Group {
+                if model.master == nil || stale { make.buttonStyle(PrimaryButtonStyle()) } else { make.buttonStyle(OutlineButtonStyle()) }
+            }
+            .disabled(model.masterWork != nil)
+            .help("선택한 수정본을 합치고 곡 전체 처리와 음량을 적용해 한 곡으로 만들어요. 원본과 수정본은 그대로예요")
+            Button("내보내기…") { Panels.exportMaster(model) }
+                .buttonStyle(OutlineButtonStyle())
+                .disabled(model.masterWork != nil)
+                .help("고른 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV(24비트), 가사(TXT, LRC, TTML), 만든 과정을 넣어요")
+        }
+
+        if let m = model.master {
+            let heard = model.activeSlot == Player.masterSlot
+            Card {
+                HStack(spacing: 10) {
+                    PlayGlyph(playing: heard && model.isPlaying)
+                        .fill(Color(heard ? Theme.ink : Theme.sub))
+                        .frame(width: 9, height: 9)
+                        .frame(width: 18, height: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("완성본").font(.system(size: 12.5, weight: heard ? .semibold : .regular)).foregroundStyle(Color(Theme.ink))
+                        Text(verbatim: "\(Fmt.clock(m.duration)) · \(Self.lufs(m.loudness.after.i)) · \(String(localized: "최대")) \(Self.tp(m.loudness.after.tp))")
+                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
+                    }
+                    Spacer(minLength: 6)
+                    if heard { Text("재생 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(heard ? Color(Theme.panel) : Color.clear)
+                .contentShape(Rectangle())
+                .onTapGesture { heard ? model.togglePlay() : model.listenMaster() }
+                .help("클릭하면 완성본을 들어요. ` 키로 원본과 바꿔 들어요")
+            }
+            if stale {
+                Text("지금 선택이나 설정과 달라요. 다시 만들면 바뀌어요.")
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.accent))
+            }
+            if m.loudness.on, m.loudness.stopped_by_peak {
+                Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
+                            Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
+                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if heard {
+                HStack(spacing: 8) {
+                    Text(model.loudnessMatch ? String(localized: "원본 크기에 맞춰 들려주는 중이에요") : String(localized: "실제 크기로 듣는 중이에요"))
+                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Button(model.loudnessMatch ? String(localized: "실제 크기로") : String(localized: "원본 크기에 맞추기")) {
+                        model.loudnessMatch.toggle()
+                    }
+                    .buttonStyle(TextButtonStyle(size: 11))
+                    .help("음량 맞춰 비교하기(보기 메뉴)를 켜고 꺼요. 켜면 크기 차이 없이 소리만 비교해요")
+                }
+            }
+        }
+        if let e = model.lastExport {
+            HStack(spacing: 8) {
+                Text("내보낸 곳: \(e.lastPathComponent)").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
+                Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([e]) }
+                    .buttonStyle(TextButtonStyle(size: 11))
+            }
+        }
+    }
+
+    /// The engine's notes about this 완성본, in words (unchosen markers are counted from what is open now).
+    private func notes(_ stale: Bool) -> [String] {
+        var out: [String] = []
+        let unchosen = model.unchosenMarks
+        if !unchosen.isEmpty {
+            out.append(String(localized: "수정본이 있지만 선택하지 않은 마커 \(Self.list(unchosen)): 원본 그대로 들어가요"))
+        }
+        guard let m = model.master, !stale else { return out }
+        for w in m.warnings {
+            let ms = Self.list(w.marks)
+            switch w.key {
+            case "missing": out.append(String(localized: "마커 \(ms)에서 선택한 수정본이 지워져서 빠졌어요"))
+            case "melody": out.append(String(localized: "마커 \(ms)의 수정본은 멜로디가 바뀌었을 수 있어요"))
+            case "base" where w.marks.count == 2:
+                out.append(String(localized: "마커 \(String(w.marks[0]))의 수정본은 마커 \(String(w.marks[1]))에서 고르지 않은 수정본 위에 만들어졌어요. 그 수정본은 들어가지 않아요"))
+            case "loose": out.append(String(localized: "마커 \(ms)의 수정본은 마커 없는 수정본 위에 만들어졌어요. 그 곡 전체 처리는 들어가지 않아요"))
+            case "remade": out.append(String(localized: "마커 \(ms)의 수정본이 바탕으로 쓴 수정본이 지워졌거나 다시 만들어졌어요. 다시 만들어 주세요"))
+            case "overlap":
+                out.append(String(localized: "마커 \(ms)의 수정이 같은 곳(\(Fmt.time(w.at?.first ?? 0)))을 바꿔요. 둘 다 들어가요"))
+            case "combined":
+                out.append(String(localized: "수정본을 합친 곳(\(Fmt.time(w.at?.first ?? 0)))에서 멜로디가 바뀌었을 수 있어요"))
+            default: break
+            }
+        }
+        return out
+    }
+
+    static func list(_ ns: [Int]) -> String { ns.map(String.init).joined(separator: ", ") }
+
+    private func switchRow(_ name: String, _ hint: String, on: Bool, set: @escaping (Bool) -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Toggle("", isOn: Binding(get: { on }, set: set))
+                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                .disabled(model.masterWork != nil)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.system(size: 12.5, weight: on ? .semibold : .regular))
+                    .foregroundStyle(Color(on ? Theme.ink : Theme.sub))
+                Text(hint).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(on ? String(localized: "\(name), 켜짐") : String(localized: "\(name), 꺼짐"))
     }
 }
 

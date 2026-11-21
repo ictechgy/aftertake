@@ -105,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: false) }
                 if env["AFTERTAKE_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
                 if env["AFTERTAKE_LOOP"] == "1" { model.looping = true }                                // 구간 반복
+                if env["AFTERTAKE_BUILD_MASTER"] == "1" { model.buildMaster() }                         // 완성본 만들기
                 if let r = env["AFTERTAKE_SPEED"].flatMap(Float.init) { model.speed = r }               // 재생 속도
                 if let part = env["AFTERTAKE_SOLO"] { model.toggleSolo(part) }                          // 스템
                 if let part = env["AFTERTAKE_MUTE"] { model.toggleMute(part) }
@@ -155,6 +156,26 @@ enum Panels {
         if p.runModal() == .OK, let url = p.url {
             UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastImportParent")
             model.importSong(url)
+        }
+    }
+
+    /// 내보내기: pick the folder the export folder goes into (remembered; at first the repo's exports/ if any).
+    static func exportMaster(_ model: AppModel) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        p.prompt = String(localized: "여기에 내보내기")
+        p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV, 가사, 만든 과정을 넣어요.")
+        let repoExports = Paths.projectsRoot.deletingLastPathComponent().appendingPathComponent("exports")
+        if let last = UserDefaults.standard.string(forKey: "lastExportParent"), FileManager.default.fileExists(atPath: last) {
+            p.directoryURL = URL(fileURLWithPath: last)
+        } else if FileManager.default.fileExists(atPath: repoExports.path) {
+            p.directoryURL = repoExports
+        }
+        if p.runModal() == .OK, let url = p.url {
+            UserDefaults.standard.set(url.path, forKey: "lastExportParent")
+            model.exportMaster(to: url)
         }
     }
 

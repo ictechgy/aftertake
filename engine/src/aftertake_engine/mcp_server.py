@@ -54,6 +54,13 @@ mcp = MCPServer(
         "(10 ms before it starts to 40 ms after it ends, as Suno's MIDI runs a little early). As with any mark, "
         "keep what `keep` lists (melody and timing by default). `stem` is set too only when that part lines up "
         "with the song well enough to fix on it; without it, fix the whole song there. "
+        "완성본 (the finished song): the user chooses one fixed version per mark in the app (선택), and turns "
+        "the song-wide pass and loudness on or off there. make_master puts the chosen fixes together with those "
+        "settings (each fix adds only its own change), then the song pass, then plain gain to the loudness target "
+        "under a true-peak ceiling (no limiter). Call it only when the user asks for the finished song or an "
+        "export; pass export_dir only for a folder the user named. get_project `master` says whether one exists "
+        "and is out of date, and lists warnings to pass on (marks not chosen, fixes that overlap, a fix built on "
+        "a try another mark did not choose). Never write app.json; settings are the user's. "
         "Notes (음표): import_stems also writes melody.json, the vocal and bass notes measured from the stems. "
         "For notes of every pitched part (piano, guitar chords too), transcribe each kept stem with the Suno MCP "
         "`audio-midi` on that stem's own clip (get_project stems[].clip_id; free for a stem from Get Stems, needs "
@@ -134,8 +141,21 @@ def get_project(project: str) -> dict:
         "marks": [_mark(p, mk) for mk in p.marks],
         "candidates": _candidates(p),
         "stems": _stems_summary(p),
+        "master": _master_summary(p),
         "app_session": p.session,
     }
+
+
+def _master_summary(p: Project) -> dict | None:
+    from .master import settings, status
+
+    m = status(p)
+    if m is None:
+        return {"exists": False, "settings": settings(p)}
+    return {"exists": True, "out_of_date": m["out_of_date"], "file": str(p.root / m["file"]),
+            "duration": m["duration"], "created": m["created"], "fixes": m["fixes"],
+            "song_pass": m["song_pass"], "loudness": m["loudness"], "warnings": m["warnings"],
+            "checks": m.get("checks"), "settings": m["inputs"]["settings"]}
 
 
 def _archived(p: Project) -> set[str]:
@@ -351,6 +371,26 @@ def extract_region(project: str, start: float | None = None, end: float | None =
     if start is None or end is None:
         raise ValueError("mark_id 또는 start와 end가 필요합니다.")
     return C.extract_region(p, start, end, pad, candidate_id, band)
+
+
+@mcp.tool()
+def make_master(project: str, export_dir: str | None = None, rebuild: bool = False) -> dict:
+    """Make the 완성본 (finished song) from the fixes the user chose on the marks, with the app's settings
+    (song pass, loudness). Only when the user asks. It is rebuilt when missing, out of date or `rebuild`.
+    `export_dir`: a folder the user named; writes <title>-<date>/ there with the WAV, lyrics (TXT, LRC, TTML)
+    and how it was made. Returns the master's summary (and the export folder)."""
+    from .master import build, export, status
+
+    p = Project.open(project)
+    if export_dir:
+        if rebuild:
+            build(p)
+        r = export(p, export_dir)
+        return {"export_folder": r["folder"], "files": r["files"], "master": _master_summary(p)}
+    st = status(p)
+    if st is None or st["out_of_date"] or rebuild:
+        build(p)
+    return {"master": _master_summary(p)}
 
 
 @mcp.tool()

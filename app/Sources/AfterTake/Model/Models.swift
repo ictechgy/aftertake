@@ -217,6 +217,76 @@ struct AppSettingsFile: Codable {
     /// Fixed versions the user put away (보관): folded under the list, and the engine may give their keys to
     /// new ones.
     var archived_candidates: [String]? = nil
+    /// 완성본 settings: the song pass and loudness the engine uses when it puts the chosen fixes together.
+    var master: MasterSettings? = nil
+}
+
+/// How the 완성본 is made after the chosen fixes are in (app.json `master`; the engine fills the same defaults).
+struct MasterSettings: Codable, Equatable {
+    /// afftdn nr=18 nf=-40 on the whole song
+    var denoise = false
+    /// a high shelf, 7.5 kHz -4.5 dB
+    var soften = false
+    /// plain gain to `target` LUFS, stopped by `ceiling` dBTP (no limiter)
+    var loudness = true
+    var target = -14.0
+    var ceiling = -1.0
+
+    init() {}
+
+    /// Missing keys keep their defaults, as in the engine.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        denoise = try c.decodeIfPresent(Bool.self, forKey: .denoise) ?? false
+        soften = try c.decodeIfPresent(Bool.self, forKey: .soften) ?? false
+        loudness = try c.decodeIfPresent(Bool.self, forKey: .loudness) ?? true
+        target = try c.decodeIfPresent(Double.self, forKey: .target) ?? -14
+        ceiling = try c.decodeIfPresent(Double.self, forKey: .ceiling) ?? -1
+    }
+}
+
+/// master.json, written by the engine: the 완성본 and what went into it.
+struct MasterFile: Codable, Equatable {
+    struct Inputs: Codable, Equatable {
+        var fixes: [Fix]
+        /// every candidate the chosen ones were built on (their audio is what each change is measured from)
+        var bases: [Base]?
+        var settings: MasterSettings
+    }
+    struct Base: Codable, Equatable {
+        var id: String
+        var file: String?
+    }
+    struct Fix: Codable, Equatable {
+        var mark_id: String
+        var candidate_id: String
+        var file: String?
+    }
+    struct Level: Codable, Equatable {
+        var i: Double?
+        var tp: Double?
+    }
+    struct Loudness: Codable, Equatable {
+        var on: Bool
+        var target: Double
+        var ceiling: Double
+        var before: Level
+        var gain_db: Double
+        var after: Level
+        var stopped_by_peak: Bool
+    }
+    struct Warning: Codable, Equatable, Hashable {
+        var key: String
+        var marks: [Int]
+        var at: [Double]?
+    }
+    var file: String
+    var created: String
+    var duration: Double
+    var inputs: Inputs
+    var changed: [[Double]]
+    var loudness: Loudness
+    var warnings: [Warning]
 }
 
 /// 곡 전체 점검 (checkup.json, written by the engine). A finding is a suggestion: accepting it makes a mark.

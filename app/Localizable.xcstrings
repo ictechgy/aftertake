@@ -390,6 +390,28 @@
         }
       }
     },
+    "%@로 맞추기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match to %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@に合わせる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调到 %@"
+          }
+        }
+      }
+    },
     "%@만": {
       "localizations": {
         "en": {
@@ -917,6 +939,28 @@
         }
       }
     },
+    "7.5kHz 위 −4.5dB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "−4.5 dB above 7.5 kHz"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7.5kHz以上を−4.5dB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7.5kHz 以上 −4.5dB"
+          }
+        }
+      }
+    },
     "AI 곡에서 흔한 문제를 곡 전체에서 찾아요. 치찰음, 공진음, 반복 구간 간 음량 차이, 클리핑, 갑작스러운 엔딩 등.": {
       "localizations": {
         "en": {
@@ -1108,6 +1152,28 @@
         }
       }
     },
+    "Finder에서 보기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show in Finder"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finderで表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        }
+      }
+    },
     "Finder에서 프로젝트 폴더 보기": {
       "localizations": {
         "en": {
@@ -1148,6 +1214,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "这些分轨是 Suno 重新生成的，和原曲不完全相同。在分轨上修，修复版仍做在原曲上。名字变淡的分轨仅供试听。"
+          }
+        }
+      }
+    },
+    "afftdn 18dB · 수정한 곳에도 한 번 더 걸려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "afftdn 18 dB · also runs over the fixed spots"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "afftdn 18dB・修正した所にももう一度かかります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "afftdn 18dB · 修过的地方也会再处理一次"
           }
         }
       }
@@ -1990,6 +2078,50 @@
         }
       }
     },
+    "고른 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV(24비트), 가사(TXT, LRC, TTML), 만든 과정을 넣어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Makes a new folder (song name-date) in the folder you pick, with the WAV (24-bit), lyrics (TXT, LRC, TTML) and how it was made"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだフォルダの中に新しいフォルダ（曲名-日付）を作り、WAV（24ビット）、歌詞（TXT、LRC、TTML）、作り方の記録を入れます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在你选的文件夹里新建一个文件夹（歌名-日期），放入 WAV（24 位）、歌词（TXT、LRC、TTML）和制作记录"
+          }
+        }
+      }
+    },
+    "고역 부드럽게": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soften highs"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高域をやわらかく"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "柔化高频"
+          }
+        }
+      }
+    },
     "고음역": {
       "localizations": {
         "en": {
@@ -2118,6 +2250,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在检查整首歌…"
+          }
+        }
+      }
+    },
+    "곡 전체 처리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whole-song processing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲全体の処理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整首处理"
           }
         }
       }
@@ -2606,6 +2760,116 @@
         }
       }
     },
+    "내보내기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出し…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出…"
+          }
+        }
+      }
+    },
+    "내보내는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出し中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在导出…"
+          }
+        }
+      }
+    },
+    "내보내지 못했어요: ": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not export: "
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出せませんでした: "
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能导出："
+          }
+        }
+      }
+    },
+    "내보낸 곳: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported to: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出し先: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出到：%@"
+          }
+        }
+      }
+    },
+    "내보냈어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exported: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出しました: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出：%@"
+          }
+        }
+      }
+    },
     "노이즈 제거": {
       "localizations": {
         "en": {
@@ -2618,6 +2882,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "ノイズ除去"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "降噪"
+          }
+        }
+      }
+    },
+    "노이즈 줄이기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reduce noise"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ノイズを減らす"
           }
         },
         "zh-Hans": {
@@ -2646,6 +2932,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "拖动标尺上标记的边缘，或用 ← →（0.01 秒）、⇧← →（0.001 秒）移动"
+          }
+        }
+      }
+    },
+    "다시 만들기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作り直す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新生成"
           }
         }
       }
@@ -3046,6 +3354,150 @@
         }
       }
     },
+    "마커 %@에서 선택한 수정본이 지워져서 빠졌어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fix chosen on marker %@ was deleted, so it was left out"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%@で選んだ修正版が削除されたため、入っていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %@ 选的修复版已被删除，所以没有放进去"
+          }
+        }
+      }
+    },
+    "마커 %@의 수정본은 마커 %@에서 고르지 않은 수정본 위에 만들어졌어요. 그 수정본은 들어가지 않아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %1$@'s fix was made on a fix marker %2$@ did not choose. That one does not go in"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%1$@の修正版は、マーカー%2$@で選ばなかった修正版の上に作られました。その修正版は入りません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "마커 %1$@의 수정본은 마커 %2$@에서 고르지 않은 수정본 위에 만들어졌어요. 그 수정본은 들어가지 않아요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %1$@ 的修复版是在标记 %2$@ 没选的修复版上做的。那个修复版不会放进去"
+          }
+        }
+      }
+    },
+    "마커 %@의 수정본은 마커 없는 수정본 위에 만들어졌어요. 그 곡 전체 처리는 들어가지 않아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %@'s fix was made on a fix without a marker. That whole-song processing does not go in"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%@の修正版は、マーカーのない修正版の上に作られました。その曲全体の処理は入りません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %@ 的修复版是在没有标记的修复版上做的。那个整首处理不会放进去"
+          }
+        }
+      }
+    },
+    "마커 %@의 수정본은 멜로디가 바뀌었을 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %@'s fix may have changed the melody"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%@の修正版はメロディが変わったかもしれません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %@ 的修复版可能改变了旋律"
+          }
+        }
+      }
+    },
+    "마커 %@의 수정본이 바탕으로 쓴 수정본이 지워졌거나 다시 만들어졌어요. 다시 만들어 주세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fix marker %@'s fix was made on was deleted or made again. Make it again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%@の修正版の元にした修正版が、削除されたか作り直されました。作り直してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %@ 的修复版所基于的修复版已被删除或重新做过。请重新做"
+          }
+        }
+      }
+    },
+    "마커 %@의 수정이 같은 곳(%@)을 바꿔요. 둘 다 들어가요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fixes on markers %@ change the same place (%@). Both go in"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー%@の修正が同じ所（%@）を変えます。両方入ります"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "마커 %1$@의 수정이 같은 곳(%2$@)을 바꿔요. 둘 다 들어가요"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %@ 的修复改了同一个地方（%@），两个都会放进去"
+          }
+        }
+      }
+    },
     "마커 %lld": {
       "localizations": {
         "en": {
@@ -3284,6 +3736,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "移动标记后重新查找。已排除的地方不会再出现"
+          }
+        }
+      }
+    },
+    "마커마다 선택한 수정본을 한 곡으로 합친 뒤, 아래의 곡 전체 처리와 음량을 적용해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puts the fix chosen on each marker into one song, then applies the whole-song processing and loudness below."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーごとに選んだ修正版を一曲にまとめ、下の曲全体の処理と音量をかけます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把每个标记选的修复版合成一首歌，再套用下面的整首处理和响度。"
           }
         }
       }
@@ -4372,6 +4846,28 @@
         }
       }
     },
+    "선택이나 설정이 바뀌었어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choices or settings changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択か設定が変わりました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择或设置变了"
+          }
+        }
+      }
+    },
     "선택한 구간이나 마커를 반복 재생 (L)": {
       "localizations": {
         "en": {
@@ -4390,6 +4886,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "循环播放选中的区间或标记（L）"
+          }
+        }
+      }
+    },
+    "선택한 수정본 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld fixes chosen"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版 %lld個"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选修复版 %lld 个"
+          }
+        }
+      }
+    },
+    "선택한 수정본 없음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No fixes chosen"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有选修复版"
+          }
+        }
+      }
+    },
+    "선택한 수정본을 합치고 곡 전체 처리와 음량을 적용해 한 곡으로 만들어요. 원본과 수정본은 그대로예요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puts the chosen fixes together and applies the whole-song processing and loudness. The original and the fixes stay as they are"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版をまとめ、曲全体の処理と音量をかけて一曲にします。オリジナルと修正版はそのままです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把选的修复版合在一起，套用整首处理和响度，做成一首歌。原版和修复版都不变"
+          }
+        }
+      }
+    },
+    "선택한 수정본이 없어요. 원본에 곡 전체 처리와 음량만 적용해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No fixes chosen. Only the whole-song processing and loudness are applied to the original."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版がありません。オリジナルに曲全体の処理と音量だけをかけます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有选修复版。只对原版套用整首处理和响度。"
           }
         }
       }
@@ -4790,6 +5374,28 @@
         }
       }
     },
+    "수정본을 합친 곳(%@)에서 멜로디가 바뀌었을 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Where the fixes come together (%@), the melody may have changed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版をまとめた所（%@）でメロディが変わったかもしれません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复版合在一起的地方（%@）旋律可能变了"
+          }
+        }
+      }
+    },
     "수정본이 생겼어요. 여기서 원본과 바꿔 들어 보세요 (` 키).": {
       "localizations": {
         "en": {
@@ -4830,6 +5436,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有修复版"
+          }
+        }
+      }
+    },
+    "수정본이 있지만 선택하지 않은 마커 %@: 원본 그대로 들어가요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markers with fixes but none chosen (%@): the original goes in there"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版があるのに選んでいないマーカー %@: オリジナルのまま入ります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有修复版但没选的标记 %@：放进去的是原版"
           }
         }
       }
@@ -5142,6 +5770,50 @@
         }
       }
     },
+    "실제 크기로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Actual level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実際の音量で"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按实际音量"
+          }
+        }
+      }
+    },
+    "실제 크기로 듣는 중이에요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playing at its actual level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実際の音量で再生中です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在按实际音量播放"
+          }
+        }
+      }
+    },
     "안 쓰기로 한 수정본이에요. 눌러서 펼치면 다시 들을 수 있어요": {
       "localizations": {
         "en": {
@@ -5296,6 +5968,28 @@
         }
       }
     },
+    "여기에 내보내기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Export Here"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ここに書き出す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出到这里"
+          }
+        }
+      }
+    },
     "연결한 AI에 \"요청한 곳 고쳐 줘\"라고 말하면 수정본이 비교 듣기에 생겨요.": {
       "localizations": {
         "en": {
@@ -5380,6 +6074,160 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取音频：%@"
+          }
+        }
+      }
+    },
+    "완성본": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finished song"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成品"
+          }
+        }
+      }
+    },
+    "완성본 만드는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the finished song…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を作成中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成成品…"
+          }
+        }
+      }
+    },
+    "완성본 만들기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make finished song"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を作る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成成品"
+          }
+        }
+      }
+    },
+    "완성본은 음량과 곡 전체 처리가 달라 차이 듣기를 하지 않아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The finished song differs in level and whole-song processing, so there is no difference to hear"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版は音量と曲全体の処理が違うので、差分は聴けません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成品的响度和整首处理不同，所以不能听差异"
+          }
+        }
+      }
+    },
+    "완성본을 만들었어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finished song made"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を作りました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成品已生成"
+          }
+        }
+      }
+    },
+    "완성본을 읽는 중이에요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading the finished song"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を読み込み中です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载成品"
+          }
+        }
+      }
+    },
+    "완성본이 아직 없어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no finished song yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだ完成版がありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还没有成品"
           }
         }
       }
@@ -5626,6 +6474,50 @@
         }
       }
     },
+    "원본 크기에 맞추기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match the original"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オリジナルの音量に合わせる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "对齐原版音量"
+          }
+        }
+      }
+    },
+    "원본 크기에 맞춰 들려주는 중이에요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playing matched to the original's level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オリジナルの音量に合わせて再生中です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在按原版音量播放"
+          }
+        }
+      }
+    },
     "원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 수정본 (마커의 비교 듣기에 번호가 있어요)": {
       "localizations": {
         "en": {
@@ -5848,6 +6740,28 @@
         }
       }
     },
+    "음량": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loudness"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "响度"
+          }
+        }
+      }
+    },
     "음량 맞춰 비교하기": {
       "localizations": {
         "en": {
@@ -5866,6 +6780,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "音量对齐后比较"
+          }
+        }
+      }
+    },
+    "음량 맞춰 비교하기(보기 메뉴)를 켜고 꺼요. 켜면 크기 차이 없이 소리만 비교해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turns Compare at Matched Loudness (View menu) on or off. On, you compare the sound without the level difference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「音量をそろえて比べる」（表示メニュー）をオン・オフします。オンだと音量差なしで音だけを比べます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开或关闭“音量对齐后比较”（显示菜单）。打开时只比较声音，没有音量差"
           }
         }
       }
@@ -6376,6 +7312,28 @@
         }
       }
     },
+    "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV, 가사, 만든 과정을 넣어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A new folder (song name-date) is made in this folder, with the WAV, lyrics and how it was made."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このフォルダの中に新しいフォルダ（曲名-日付）を作り、WAV、歌詞、作り方の記録を入れます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会在这个文件夹里新建一个文件夹（歌名-日期），放入 WAV、歌词和制作记录。"
+          }
+        }
+      }
+    },
     "이펙트 수정본": {
       "localizations": {
         "en": {
@@ -6482,6 +7440,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "效果器修复版在上方的对比试听里（%lld 键）。改动设置会立即重新生成。"
+          }
+        }
+      }
+    },
+    "이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An effects fix is being made. Press again when it is done"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エフェクト修正版を作成中です。終わったらもう一度押してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在做效果器修复版。做完后请再按一次"
           }
         }
       }
@@ -7102,6 +8082,28 @@
         }
       }
     },
+    "지금 선택이나 설정과 달라요. 다시 만들면 바뀌어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It differs from the current choices or settings. Make it again to update."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今の選択や設定と違います。作り直すと変わります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和现在的选择或设置不一样。重新生成就会更新。"
+          }
+        }
+      }
+    },
     "직접 수정": {
       "localizations": {
         "en": {
@@ -7344,6 +8346,50 @@
         }
       }
     },
+    "최대": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "peak"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "峰值"
+          }
+        }
+      }
+    },
+    "최대 %@ · 리미터 없이 크기만 바꿔요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peak %@ · only the level changes, no limiter"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大 %@・リミッターなしで音量だけ変えます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "峰值 %@ · 只改音量，不用限幅器"
+          }
+        }
+      }
+    },
     "축소 (−)": {
       "localizations": {
         "en": {
@@ -7560,6 +8606,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "去咔嗒声"
+          }
+        }
+      }
+    },
+    "클릭하면 완성본을 들어요. ` 키로 원본과 바꿔 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to hear the finished song. Switch with the original with the ` key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリックで完成版を聴きます。` キーでオリジナルと切り替えます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击试听成品。按 ` 键和原版切换"
+          }
+        }
+      }
+    },
+    "클릭하면 이 마커를 열어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to open this marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリックでこのマーカーを開きます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击打开这个标记"
           }
         }
       }
@@ -7802,6 +8892,34 @@
           "stringUnit": {
             "state": "translated",
             "value": "预副歌"
+          }
+        }
+      }
+    },
+    "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The peak reached %@, so it stopped at %@. No limiter is used."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ピークが%@に達したので%@で止めました。リミッターは使いません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "피크가 %1$@에 닿아 %2$@에서 멈췄어요. 리미터는 쓰지 않아요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "峰值到了 %@，所以停在 %@。不用限幅器。"
           }
         }
       }

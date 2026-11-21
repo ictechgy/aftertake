@@ -4,13 +4,14 @@ import os
 
 /// One AVAudioSourceNode reads every source at the same frame, so A/B switches are sample-locked.
 /// Source switches and loop wraps use short linear crossfades on the render thread.
-/// What is heard is a "tap": a slot 0...10, or `removed(slot)` = 11...21, the original minus that candidate
+/// What is heard is a "tap": a slot 0...11, or `removed(slot)` = 12...23, the original minus that candidate
 /// (what the fix took out), at its natural level.
 final class Player {
     /// 0 = original, 1...9 = candidate slots (the number keys), 10 = a fixed version without a key, loaded
-    /// when its row is clicked.
-    static let slotCount = 11
+    /// when its row is clicked, 11 = the 완성본 (the chosen fixes together, song pass and loudness).
+    static let slotCount = 12
     static let spareSlot = 10
+    static let masterSlot = 11
     static func removed(_ slot: Int) -> Int { slot + slotCount }
 
     /// Made on the first play: until then nothing holds the output device (opening a project, or a test that

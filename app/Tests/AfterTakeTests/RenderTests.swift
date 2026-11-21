@@ -125,6 +125,13 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(out.min()!, 0.5, accuracy: 1e-6, "no dip toward silence at the seam")
     }
 
+    func testTheFinishedSongSlotIsNotADifferenceTap() {
+        XCTAssertEqual(Player.masterSlot, 11)
+        XCTAssertLessThan(Player.masterSlot, Player.slotCount)
+        XCTAssertEqual(Player.removed(0), Player.slotCount, "difference taps start after every slot")
+        XCTAssertNotEqual(Player.removed(1), Player.masterSlot)
+    }
+
     func testRemovedTapPlaysOriginalMinusCandidateUngained() {
         let st = RenderState()
         let ramp = (0..<4800).map { Float($0) / 4800 }
