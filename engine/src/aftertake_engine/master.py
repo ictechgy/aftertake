@@ -451,10 +451,22 @@ def _build(live: Project) -> dict:
                      "gain_db": gain, "after": after, "stopped_by_peak": stopped},
         "warnings": warnings,
     }
-    write_json(project.root / "master.json", out)
+    try:
+        write_json(project.root / "master.json", out)
+    except BaseException:
+        # not published (unless the rename happened before the stop): the old 완성본 and its preview stay
+        if (read_json(project.root / "master.json") or {}).get("file") != rel:
+            (project.root / rel).unlink(missing_ok=True)
+        raise
     if old.get("file") and old["file"] != rel:
-        (project.root / old["file"]).unlink(missing_ok=True)
-    return out
+        try:
+            (project.root / old["file"]).unlink(missing_ok=True)
+        except OSError:      # published already: an old file that won't go is left, not reported as a failure
+            pass
+    from .codec import clear
+
+    clear(project)      # a codec preview of the old master would not line up with the new one (until this
+    return out          # runs, its master_file already says it is another 완성본's)
 
 
 # -- export ---------------------------------------------------------------------------------------
@@ -611,6 +623,8 @@ def _export(project: Project, base: Path, m: dict) -> dict:
                 written.append(fname)
         record = {**m, "exported": now_iso(), "title": title, "project": project.meta["slug"],
                   "lyrics_offset": project.lyrics_offset, "versions": versions(), "files": written}
+        if cp := _codec_record(project, m["file"]):
+            record["codec_preview"] = cp
         write_json(tmp / "aftertake.json", record)
         (tmp / "README.md").write_text(readme(record), encoding="utf-8")
         # the first free <name>-<date>(-k): an export from elsewhere (an AI) can take a name at the same time,
@@ -630,6 +644,20 @@ def _export(project: Project, base: Path, m: dict) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
         raise
     return {"folder": str(folder), "files": written + ["aftertake.json", "README.md"], "master": m}
+
+
+def _codec_record(project: Project, master_file: str) -> dict | None:
+    """The 코덱 미리듣기 measurements, when one was made from this very 완성본 file (a check the maker ran, not
+    part of the file: no encoded audio goes into the export). Its recipe goes with it: an older recipe's
+    numbers are still about this file."""
+    c = read_json(project.root / "codec.json")
+    if not c or c.get("master_file") != master_file:
+        return None
+    return {"created": c["created"], "recipe": c.get("recipe"),
+            "versions": [{"preset": v["preset"], "service": v["service"], "codec": v["codec"], "kbps": v["kbps"],
+                          "encoder": v.get("encoder"), "peak_db": v["peak_db"], "tp": v["tp"],
+                          "samples_over": v["overs"]["samples"], "places_over": v["overs"]["count"]}
+                         for v in c["versions"]]}
 
 
 def readme(r: dict) -> str:
@@ -674,6 +702,15 @@ def readme(r: dict) -> str:
         rows += ["", "## Lyrics", "",
                  f"`lyrics.txt` (stanzas), `lyrics.lrc` and `lyrics.ttml` (line times on this file's clock; "
                  f"lyric offset {r['lyrics_offset']:+.2f} s; no tempo change)."]
+    cp = r.get("codec_preview")
+    if cp:
+        rows += ["", "## Codec preview", "",
+                 f"Checked on {cp['created'][:10]}: this file encoded the way streaming services do and decoded back "
+                 f"(a listening check; nothing here is encoded)."]
+        for c in cp["versions"]:
+            over = (f"{c['samples_over']} samples over full scale in {c['places_over']} places"
+                    if c["samples_over"] else "no sample over full scale")
+            rows.append(f"- {c['service']} · {c['codec']} {c['kbps']} ({c['encoder']}): true peak {c['tp']} dBTP, {over}.")
     v = r.get("versions") or {}
     rows += ["", f"AfterTake engine {v.get('engine')} ({v.get('commit') or 'no commit'}), ffmpeg {v.get('ffmpeg')}."]
     return "\n".join(rows) + "\n"

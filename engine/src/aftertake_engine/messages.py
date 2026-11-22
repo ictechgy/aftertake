@@ -165,6 +165,36 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "音量を測れませんでした。",
         "zh-Hans": "没能测量响度。",
     },
+    "완성본을 먼저 만들어 주세요.": {
+        "en": "Make the finished song first.",
+        "ja": "先に完成版を作ってください。",
+        "zh-Hans": "请先生成成品。",
+    },
+    "코덱 미리듣기를 만들지 못했어요: {why}": {
+        "en": "Could not make the codec preview: {why}",
+        "ja": "コーデック試聴を作れませんでした: {why}",
+        "zh-Hans": "没能生成编码试听：{why}",
+    },
+    "이 Mac에 인코더가 없음 ({names})": {
+        "en": "no encoder on this Mac ({names})",
+        "ja": "この Mac にエンコーダがない（{names}）",
+        "zh-Hans": "这台 Mac 没有编码器（{names}）",
+    },
+    "소리가 짧게 돌아옴 ({names})": {
+        "en": "came back short ({names})",
+        "ja": "音が短く戻った（{names}）",
+        "zh-Hans": "解码回来变短了（{names}）",
+    },
+    "시간을 맞출 수 없음 ({names})": {
+        "en": "could not be lined up ({names})",
+        "ja": "時間を合わせられない（{names}）",
+        "zh-Hans": "无法对齐时间（{names}）",
+    },
+    "압축 실패 ({names})": {
+        "en": "the encoder failed ({names})",
+        "ja": "圧縮に失敗（{names}）",
+        "zh-Hans": "压缩失败（{names}）",
+    },
     "마커 {n}의 수정본은 지금 없는(또는 다시 만든) 수정본 위에 곡 전체 길이로 만들어져서 그 수정만 떼어 낼 수 없어요. 다시 만들거나 다른 수정본을 선택해 주세요.": {
         "en": "Marker {n}'s fixed version was made full length on a fixed version that is gone (or was made again), so its own change cannot be taken apart. Make it again or choose another fixed version.",
         "ja": "マーカー{n}の修正版は、今はない（または作り直した）修正版の上に曲全体の長さで作られたため、その修正だけを取り出せません。作り直すか、別の修正版を選んでください。",

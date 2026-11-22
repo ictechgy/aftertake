@@ -122,11 +122,12 @@ struct ToggleButtonStyle: ButtonStyle {
 struct TextButtonStyle: ButtonStyle {
     var size: CGFloat = 12
     var ink = false   // for the one action in a row that should read as clickable, not as a note
+    var accent = false   // a link to a problem (a place where a decode goes over full scale)
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: size, weight: ink ? .medium : .regular))
-            .foregroundStyle(Color(ink ? Theme.ink : Theme.sub))
-            .underline(ink, color: Color(Theme.ink).opacity(0.35))
+            .font(.system(size: size, weight: ink || accent ? .medium : .regular))
+            .foregroundStyle(Color(accent ? Theme.accent : ink ? Theme.ink : Theme.sub))
+            .underline(ink || accent, color: Color(accent ? Theme.accent : Theme.ink).opacity(0.35))
             .opacity(configuration.isPressed ? 0.6 : 1)
             .contentShape(Rectangle())
     }

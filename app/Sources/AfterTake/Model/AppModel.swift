@@ -69,9 +69,15 @@ final class AppModel: ObservableObject {
     // 완성본: the chosen fixes put together by the engine (master.json), played in its own slot
     @Published private(set) var master: MasterFile?
     @Published private(set) var masterSettings = MasterSettings()
-    enum MasterWork { case building, exporting }
+    enum MasterWork { case building, exporting, codec }
     @Published private(set) var masterWork: MasterWork?
     @Published private(set) var lastExport: URL?
+    /// 코덱 미리듣기 (codec.json), only when it was made from the 완성본 there now: its versions play in the
+    /// codec slots (12...14), in order.
+    @Published private(set) var codec: CodecFile?
+    /// The codec version ` pairs with the 완성본: set by playing one, kept while going back and forth with the
+    /// 완성본, dropped when anything else plays (the 완성본's own row pairs it with the original again).
+    @Published private(set) var codecPartner: Int?
     private var renderAgain: Set<String> = []
     private(set) var renderWork: [String: DispatchWorkItem] = [:]
     /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark (nil: any)
@@ -149,6 +155,7 @@ final class AppModel: ObservableObject {
     private var sessionWork: DispatchWorkItem?
     private var marksWork: DispatchWorkItem?
     private var loadingSlots: [Int: String] = [:]   // slot -> file path being decoded or loaded
+    private var loadedFiles: [Int: String] = [:]    // slot -> file path of the audio it plays now
     private var slotCandidate: [Int: String] = [:]  // slot -> candidate id whose audio the slot holds
     private let work = DispatchQueue(label: "aftertake.decode", qos: .userInitiated, attributes: .concurrent)
 
@@ -172,7 +179,7 @@ final class AppModel: ObservableObject {
         root = url
         meta = m
         UserDefaults.standard.set(url.path, forKey: "lastProject")
-        peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; slotCandidate = [:]
+        peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         spareCandidateID = nil; spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
@@ -186,6 +193,7 @@ final class AppModel: ObservableObject {
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         melody = nil; notePart = nil; pickedNote = nil
         master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
+        codec = nil; codecPartner = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
@@ -237,6 +245,7 @@ final class AppModel: ObservableObject {
         if f.changed("stems.json") { reloadStems() }
         if f.changed("melody.json") { reloadMelody() }
         if f.changed("master.json") { reloadMaster() }
+        if f.changed("codec.json") { reloadCodec() }
     }
 
     // MARK: 악기별 소리
@@ -536,30 +545,36 @@ final class AppModel: ObservableObject {
 
     private func clearSlot(_ slot: Int) {
         loadingSlots[slot] = nil
+        loadedFiles[slot] = nil
         slotCandidate[slot] = nil
         if slot == Player.spareSlot {
             spareCandidateID = nil; spareLoadingID = nil; spareListen = nil
         }
         if slot >= Player.spareSlot, lastCandidateSlot == slot { lastCandidateSlot = nil }
-        if activeSlot == slot { setActive(0) }
+        if codecPartner == slot { codecPartner = nil }
+        // a codec version going away (a new 완성본) leaves its 완성본 playing, not the original
+        if activeSlot == slot { setActive(Player.isCodec(slot) && loadedSlots.contains(Player.masterSlot) ? Player.masterSlot : 0) }
         player?.setSource(slot, nil)
         peaks[slot] = nil; spectrograms[slot] = nil
         loadedSlots.remove(slot)
         analysisVersion += 1
     }
 
-    private func loadSource(slot: Int, file: URL) {
+    /// `raw`: a raw float32 file (a codec preview) with its layout, mapped as it is instead of decoded to a cache.
+    private func loadSource(slot: Int, file: URL, raw: (channels: Int, sampleRate: Double)? = nil) {
         guard let root else { return }
         loadingSlots[slot] = file.path
         let cache = root.appendingPathComponent(".cache")
         if slot == 0 { status = String(localized: "오디오 읽는 중…") }
         work.async { [weak self] in
             do {
-                let pcm = try PCM.load(file, cacheDir: cache)
+                let pcm = try raw.map { try PCM.map(file, channels: $0.channels, sampleRate: $0.sampleRate) }
+                    ?? PCM.load(file, cacheDir: cache)
                 let pk = Peaks(pcm)
                 DispatchQueue.main.async {
                     guard let self, self.loadingSlots[slot] == file.path else { return }
                     self.player?.setSource(slot, pcm)
+                    self.loadedFiles[slot] = file.path
                     self.peaks[slot] = pk
                     self.loadedSlots.insert(slot)
                     self.analysisVersion += 1
@@ -633,7 +648,8 @@ final class AppModel: ObservableObject {
     }
 
     func seek(_ t: Double) {
-        let c = max(0, min(t, max(duration, player?.source(0)?.duration ?? 0)))
+        let heard = [activeSlot, Player.reference(of: activeSlot)].compactMap { player?.source($0)?.duration }.max() ?? 0
+        let c = max(0, min(t, max(duration, player?.source(0)?.duration ?? 0, heard)))
         cursor = c
         if looping, let r = loopRange, !r.contains(c) { looping = false }
         player?.seek(c)
@@ -647,13 +663,18 @@ final class AppModel: ObservableObject {
         spareListen = nil   // a newer choice: a fix still loading into the spare slot does not take over when it is in
         guard let p = player else { return }
         if slot != 0 && !loadedSlots.contains(slot) {
-            status = slot == Player.masterSlot ? String(localized: "완성본이 아직 없어요") : String(localized: "\(slot)번 수정본이 없어요")
+            status = slot == Player.masterSlot ? String(localized: "완성본이 아직 없어요")
+                : Player.isCodec(slot) ? String(localized: "코덱 미리듣기를 읽는 중이에요")
+                : String(localized: "\(slot)번 수정본이 없어요")
             return
         }
+        if Player.isCodec(slot), !codecReady(slot) { status = codecWait(slot); return }
         if slot == 0 || slot == Player.masterSlot { hearingRemoved = false }
         if p.setActive(hearingRemoved ? Player.removed(slot) : slot) {
             activeSlot = slot
-            if slot != 0 { lastCandidateSlot = slot }
+            // a codec version pairs with the 완성본 (` flips between them); it is not "the last fixed version"
+            if Player.isCodec(slot) { codecPartner = slot } else if slot != Player.masterSlot { codecPartner = nil }
+            if slot != 0 && !Player.isCodec(slot) { lastCandidateSlot = slot }
             if slot != 0, !soloStems.isEmpty || !mutedStems.isEmpty {
                 // a solo or mute plays the original's stems instead of what is heard, so no fixed version would
                 // be heard at all: going to one means hearing it
@@ -662,26 +683,39 @@ final class AppModel: ObservableObject {
             }
             applyGains()
             scheduleSession()
-        } else if hearingRemoved {
-            hearingRemoved = false   // the player did not switch: do not claim the removed sound is playing
+        } else {
+            // the player did not switch: say what it still plays (a difference tap or not)
+            hearingRemoved = p.active >= Player.slotCount
         }
     }
 
     /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
     func toggleRemoved() {
-        let slot = activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot)
+        // the 완성본 heard against a codec version: R hears what that codec changed
+        let slot = codecPair ?? (activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot))
         if slot == Player.masterSlot {
             status = String(localized: "완성본은 음량과 곡 전체 처리가 달라 차이 듣기를 하지 않아요")
             return
         }
         guard let slot, loadedSlots.contains(slot) else { status = String(localized: "수정본이 없어요"); return }
+        if Player.isCodec(slot), !codecReady(slot) { status = codecWait(slot); return }
         hearingRemoved.toggle()
         setActive(slot)
-        if hearingRemoved { status = String(localized: "차이 듣기: 목소리나 악기가 들리면 너무 강하게 수정한 거예요") }
+        guard hearingRemoved else { return }
+        status = Player.isCodec(slot)
+            // a codec keeps how each band sounds, not the waveform: the whole song is always faintly there
+            ? String(localized: "차이 듣기: 완성본과 압축본의 차이예요. 곡 전체가 희미하게 들리는 건 정상이고, 음악과 함께 들으면 작게 느껴질 수 있어요")
+            : String(localized: "차이 듣기: 목소리나 악기가 들리면 너무 강하게 수정한 거예요")
     }
 
-    /// `: original <-> the last candidate heard.
+    /// `: original <-> the last candidate heard; a codec version <-> the 완성본 while one is paired.
     func toggleAB() {
+        if let c = codecPair {
+            if activeSlot == c { setActive(Player.masterSlot) }
+            else if codecReady(c) { setActive(c) }
+            else { status = codecWait(c) }
+            return
+        }
         if activeSlot != 0 { setActive(0) }
         else if let s = lastCandidateSlot ?? otherSlot { setActive(s) }
     }
@@ -700,6 +734,9 @@ final class AppModel: ObservableObject {
     var activeLabel: String {
         guard activeSlot != 0 else { return String(localized: "원본") }
         if activeSlot == Player.masterSlot { return String(localized: "완성본") }
+        if let v = codecVersion(slot: activeSlot) {
+            return hearingRemoved ? String(localized: "차이: \(Self.codecName(v))") : Self.codecName(v)
+        }
         let label = candidate(slot: activeSlot).map(title(of:)) ?? ""
         let name = activeSlot == Player.spareSlot ? label : "\(activeSlot). \(label)"
         return hearingRemoved ? String(localized: "차이: \(name)") : name
@@ -750,12 +787,14 @@ final class AppModel: ObservableObject {
         let r = loopRange ?? max(0, cursor - 2)...(cursor + 2)
         let a = Int(r.lowerBound * orig.sampleRate), b = Int(r.upperBound * orig.sampleRate)
         let ro = orig.rms(a, b)
-        for s in 1..<Player.slotCount {
+        for s in 1..<Player.slotCount where !Player.isCodec(s) {
             guard let c = p.source(s) else { continue }
             let rc = c.rms(a, b)
             guard rc > 1e-6, ro > 1e-6 else { continue }
             gains[s] = Float(min(4, max(0.25, ro / rc)))   // ±12 dB
         }
+        // a codec version plays at the 완성본's gain, so a level the codec itself moved is still heard
+        for s in Player.codecSlots { gains[s] = gains[Player.masterSlot] }
     }
 
     var gainNote: String? {
@@ -1082,6 +1121,9 @@ final class AppModel: ObservableObject {
 
     var fixedLabel: String {
         if fixedSlot == Player.masterSlot { return String(localized: "완성본") }
+        if let v = codecVersion(slot: fixedSlot) {
+            return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(Self.codecName(v))") : Self.codecName(v)
+        }
         guard let c = candidate(slot: fixedSlot) else { return String(localized: "수정본") }
         let name = title(of: c)
         return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(name)") : name
@@ -1239,13 +1281,15 @@ final class AppModel: ObservableObject {
     /// Where the timeline draws the heard version's change: a fixed version's own ranges, or for the 완성본
     /// the chosen fixes' (not the song pass or the loudness, which touch the whole song).
     func changedRanges(slot: Int) -> [[Double]]? {
-        slot == Player.masterSlot ? (master?.changed ?? []) : candidate(slot: slot)?.changed
+        // a codec version changes the whole song a little: the timeline keeps the 완성본's fixed places
+        slot == Player.masterSlot || Player.isCodec(slot) ? (master?.changed ?? []) : candidate(slot: slot)?.changed
     }
 
     func listenMaster() {
         guard master != nil else { return }
         guard loadedSlots.contains(Player.masterSlot) else { status = String(localized: "완성본을 읽는 중이에요"); return }
         if bandSolo { bandSolo = false; applyBand() }
+        codecPartner = nil      // the 완성본's own row: ` goes to the original again
         setActive(Player.masterSlot)
         if !isPlaying { togglePlay() }
     }
@@ -1276,9 +1320,10 @@ final class AppModel: ObservableObject {
     }
 
     private func runMaster(_ command: String, _ extra: [String], _ kind: MasterWork, _ busy: String,
-                           done: @escaping (Bool, String) -> Void) {
+                           needsFixes: Bool = true, done: @escaping (Bool, String) -> Void) {
         guard let f = files, masterWork == nil else { return }
-        if renderingMarkID != nil || !renderAgain.isEmpty || !renderWork.isEmpty {
+        // the 완성본 is made of the fixes' files: one being made has to finish (a codec preview only reads the 완성본)
+        if needsFixes, renderingMarkID != nil || !renderAgain.isEmpty || !renderWork.isEmpty {
             status = String(localized: "이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요")
             return
         }
@@ -1329,6 +1374,8 @@ final class AppModel: ObservableObject {
             master = m
             // a new 완성본: the old one keeps playing until the new audio is in
             if loadingSlots[Player.masterSlot] != f.url(m.file).path {
+                if Player.isCodec(activeSlot) { leaveCodec() }
+                codecPartner = nil
                 // each one has a new file name, so the PCM cache of the earlier ones would pile up (80 MB each)
                 let cache = f.root.appendingPathComponent(".cache")
                 let keep = (m.file as NSString).deletingPathExtension + "-"
@@ -1341,6 +1388,128 @@ final class AppModel: ObservableObject {
         } else {
             master = nil
             if loadingSlots[Player.masterSlot] != nil || loadedSlots.contains(Player.masterSlot) { clearSlot(Player.masterSlot) }
+        }
+        reloadCodec()   // a preview belongs to one 완성본 file
+    }
+
+    /// codec.json: its versions into the codec slots when it was made from the 완성본 there now, else nothing
+    /// (a new 완성본 removes it; an older one left behind is not that file's sound).
+    private func reloadCodec() {
+        guard let f = files else { return }
+        _ = f.changed("codec.json")
+        // only the 완성본 there now, by the recipe the engine uses now (an older one is made again, not played)
+        let c = f.read(CodecFile.self, "codec.json").flatMap { c in
+            c.master_file == master?.file && c.recipe == CodecFile.currentRecipe
+                && c.versions.allSatisfy { FileManager.default.fileExists(atPath: f.url($0.file).path) } ? c : nil
+        }
+        codec = c
+        for (i, slot) in Player.codecSlots.enumerated() {
+            if let c, let v = c.versions.first(where: { $0.preset == Self.codecPresets[i] }) {
+                let url = f.url(v.file)
+                if loadingSlots[slot] != url.path {
+                    // new audio for this version: off it first, so its name never sits on the old sound
+                    if activeSlot == slot { leaveCodec() }
+                    loadSource(slot: slot, file: url, raw: (c.channels, c.sample_rate))   // mapped, no cache
+                }
+            } else if loadingSlots[slot] != nil || loadedSlots.contains(slot) {
+                clearSlot(slot)
+            }
+        }
+    }
+
+    /// Each codec preset has its own slot, so a preview made again without one never moves another's name
+    /// onto the audio still playing there.
+    static let codecPresets = ["apple", "youtube", "spotify"]
+
+    func codecSlot(of v: CodecFile.Version) -> Int? {
+        guard codec?.versions.contains(where: { $0.preset == v.preset }) == true,
+              let i = Self.codecPresets.firstIndex(of: v.preset) else { return nil }
+        return Player.codecSlots.lowerBound + i
+    }
+
+    func codecVersion(slot: Int) -> CodecFile.Version? {
+        guard Player.isCodec(slot) else { return nil }
+        let preset = Self.codecPresets[slot - Player.codecSlots.lowerBound]
+        return codec?.versions.first { $0.preset == preset }
+    }
+
+    /// A codec version is heard against its own 완성본 only while both slots hold those very files (a new
+    /// 완성본 or preview keeps the old audio playing until the new is in).
+    func codecReady(_ slot: Int) -> Bool {
+        guard let f = files, let c = codec, let v = codecVersion(slot: slot) else { return false }
+        return loadedFiles[slot] == f.url(v.file).path && loadedFiles[Player.masterSlot] == f.url(c.master_file).path
+    }
+
+    /// Why a codec version can't be heard yet: its own audio, or its 완성본's, is still coming in.
+    private func codecWait(_ slot: Int) -> String {
+        guard let f = files, let v = codecVersion(slot: slot), loadedFiles[slot] == f.url(v.file).path else {
+            return String(localized: "코덱 미리듣기를 읽는 중이에요")
+        }
+        return String(localized: "완성본을 읽는 중이에요")
+    }
+
+    /// Off a codec version (its audio is being replaced): to its 완성본, plainly, and out of the pair.
+    private func leaveCodec() {
+        codecPartner = nil
+        hearingRemoved = false
+        setActive(loadedSlots.contains(Player.masterSlot) ? Player.masterSlot : 0)
+    }
+
+    /// "YouTube · Opus 128"
+    static func codecName(_ v: CodecFile.Version) -> String { "\(v.service) · \(v.codec) \(v.kbps)" }
+
+    /// The codec version the top bar's switch pairs with the 완성본 now: the one playing, or the 완성본 heard
+    /// after it with `.
+    var codecPair: Int? {
+        guard let c = codecPartner, activeSlot == c || activeSlot == Player.masterSlot else { return nil }
+        return c
+    }
+
+    /// Hear a codec version (around a place, looping, when given): the 완성본 is the other side of `.
+    func listenCodec(_ v: CodecFile.Version, around place: [Double]? = nil) {
+        guard let slot = codecSlot(of: v) else { return }
+        guard codecReady(slot) else { status = codecWait(slot); return }
+        if bandSolo { bandSolo = false; applyBand() }
+        if let place, place.count == 2 {
+            // to the end of the pair at most (a 완성본 with a longer ending runs past the original)
+            let end = max(player?.source(slot)?.duration ?? 0, player?.source(Player.masterSlot)?.duration ?? 0)
+            let r = max(0, place[0] - 0.5)...max(place[0], min(place[1] + 0.5, end))
+            markFocused = false
+            if r.upperBound - r.lowerBound > 0.02 {         // what the player can loop (Player.setLoop)
+                selection = r
+                selectionBand = nil
+                cursor = r.lowerBound
+                player?.seek(r.lowerBound)
+                if !looping { looping = true }
+                selectionChanged()
+            } else {
+                if looping { looping = false }               // not an older loop elsewhere either
+                seek(r.lowerBound)
+            }
+            reveal(place[0])
+        }
+        hearingRemoved = false      // a row or a place is that version itself, not its difference
+        setActive(slot)
+        if !isPlaying { togglePlay() }
+    }
+
+    /// The 완성본's row: hear it (against the original), or pause and play it. Either way it leaves a pair
+    /// with a codec version: the row is the 완성본 itself.
+    func masterRowTapped() {
+        if activeSlot == Player.masterSlot {
+            codecPartner = nil
+            togglePlay()
+        } else {
+            listenMaster()
+        }
+    }
+
+    /// 코덱 미리듣기 (engine `codec`): the 완성본 through the streaming codecs, decoded back. Needs a 완성본.
+    func buildCodec() {
+        runMaster("codec", [], .codec, String(localized: "코덱 미리듣기 만드는 중…"), needsFixes: false) { [weak self] ok, text in
+            guard let self else { return }
+            // the engine's own message says what failed (no second "만들지 못했어요" in front of it)
+            self.status = ok ? String(localized: "코덱 미리듣기를 만들었어요") : Self.lastError(text)
         }
     }
 
@@ -1879,7 +2048,8 @@ final class AppModel: ObservableObject {
         let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4),
                                                     fmin: selectionBand?.lowerBound.rounded(), fmax: selectionBand?.upperBound.rounded()) }
         let active = activeSlot == 0 ? "original"
-            : activeSlot == Player.masterSlot ? "master" : (candidate(slot: activeSlot)?.id ?? "original")
+            : activeSlot == Player.masterSlot ? "master"
+            : codecVersion(slot: activeSlot).map { "codec:\($0.preset)" } ?? (candidate(slot: activeSlot)?.id ?? "original")
         f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
                             selection: sel, active_source: active, active_label: activeLabel,
                             residual: hearingRemoved && activeSlot != 0, loop: looping,

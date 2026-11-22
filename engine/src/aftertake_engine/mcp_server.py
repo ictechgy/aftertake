@@ -41,7 +41,9 @@ mcp = MCPServer(
         "with the Suno MCP audio-stems-create (two: 10 credits, twelve: 50); confirm the clip ID and cost first, "
         "save <part>-<take>.wav outside the project and call import_stems. Notes: see import_midi. 완성본: "
         "make_master builds the finished song from the chosen fixes with the app's settings; call it only when "
-        "asked, pass export_dir only for a folder the user named, and pass on get_project `master` warnings."
+        "asked, pass export_dir only for a folder the user named, and pass on get_project `master` warnings. "
+        "codec_preview runs the finished song through the codecs streaming services use, for the user to hear "
+        "in the app (완성본 → 코덱 미리듣기); call it when asked, and pass on any decoded peak over full scale."
     ),
 )
 
@@ -129,7 +131,24 @@ def _master_summary(p: Project) -> dict | None:
     return {"exists": True, "out_of_date": m["out_of_date"], "file": str(p.root / m["file"]),
             "duration": m["duration"], "created": m["created"], "fixes": m["fixes"],
             "song_pass": m["song_pass"], "loudness": m["loudness"], "warnings": m["warnings"],
-            "checks": m.get("checks"), "settings": m["inputs"]["settings"]}
+            "checks": m.get("checks"), "settings": m["inputs"]["settings"],
+            "codec": _codec_summary(status_codec(p, m["file"]))}
+
+
+def status_codec(p: Project, master_file: str) -> dict | None:
+    """The preview as it stands against that 완성본 file (the one this answer reports)."""
+    from .codec import status
+
+    return status(p, master_file)
+
+
+def _codec_summary(c: dict | None) -> dict | None:
+    if c is None:
+        return None
+    return {"out_of_date": c["out_of_date"], "created": c["created"], "master_tp": c.get("master_tp"),
+            "versions": [{k: v.get(k) for k in ("preset", "service", "codec", "kbps", "encoder", "peak_db", "tp",
+                                                "i", "overs")} for v in c["versions"]],
+            "skipped": c["skipped"]}
 
 
 def _archived(p: Project) -> set[str]:
@@ -231,7 +250,9 @@ def get_lyrics(project: str, start: float | None = None, end: float | None = Non
 
 @mcp.tool()
 def get_selection(project: str) -> dict:
-    """What the user is doing in the app: playhead, selected range (with its words), source being heard.
+    """What the user is doing in the app: playhead, selected range (with its words), source being heard
+    (`active_source`: "original", a candidate id, "master" for the 완성본, or "codec:<preset>" for a 코덱
+    미리듣기 version; `residual` true: the difference against what it is compared with).
     `app_running` false means the app is closed and this is stale: work from the marks instead. A selection
     is only something the user is listening to; fix marks, not selections, unless the user says so."""
     p = Project.open(project)
@@ -398,6 +419,19 @@ def make_master(project: str, export_dir: str | None = None, rebuild: bool = Fal
     if st is None or st["out_of_date"] or rebuild:
         build(p)
     return {"master": _master_summary(p)}
+
+
+@mcp.tool()
+def codec_preview(project: str, rebuild: bool = False) -> dict:
+    """코덱 미리듣기: encode the 완성본 with the codecs streaming services use (Apple Music AAC 256, YouTube Opus
+    128, Spotify Vorbis 96) and decode it back on the song's clock, so the user can switch between it and each
+    version in the app. Only when the user asks; needs a 완성본 (make_master). Made again when missing, made
+    from an older 완성본, or `rebuild`. Returns per version the decoded peaks: `tp` (dBTP), `peak_db` and
+    `overs` (samples over full scale, where a 16-bit decode clips, with their times); `master_tp` is the
+    완성본's own true peak. It changes nothing in the 완성본; a new 완성본 removes it."""
+    from .codec import ensure
+
+    return {"codec": _codec_summary(ensure(Project.open(project), rebuild))}
 
 
 @mcp.tool()

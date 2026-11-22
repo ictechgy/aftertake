@@ -4,15 +4,25 @@ import os
 
 /// One AVAudioSourceNode reads every source at the same frame, so A/B switches are sample-locked.
 /// Source switches and loop wraps use short linear crossfades on the render thread.
-/// What is heard is a "tap": a slot 0...11, or `removed(slot)` = 12...23, the original minus that candidate
-/// (what the fix took out), at its natural level.
+/// What is heard is a "tap": a slot 0...14, or `removed(slot)` = 15...29, the slot's reference minus the slot at
+/// its natural level: what a fix took out of the original, or what a codec changed in the 완성본.
 final class Player {
     /// 0 = original, 1...9 = candidate slots (the number keys), 10 = a fixed version without a key, loaded
-    /// when its row is clicked, 11 = the 완성본 (the chosen fixes together, song pass and loudness).
-    static let slotCount = 12
+    /// when its row is clicked, 11 = the 완성본 (the chosen fixes together, song pass and loudness),
+    /// 12...14 = the 완성본 through streaming codecs (코덱 미리듣기).
+    static let slotCount = 15
     static let spareSlot = 10
     static let masterSlot = 11
+    static let codecSlots = 12...14
     static func removed(_ slot: Int) -> Int { slot + slotCount }
+    static func isCodec(_ slot: Int) -> Bool { codecSlots.contains(slot) }
+    /// What a slot is heard against (the other side of `, and what its difference is taken from): the 완성본
+    /// for a codec version, the original for everything else.
+    static func reference(of slot: Int) -> Int { isCodec(slot) ? masterSlot : 0 }
+    /// Whether a tap reads a slot (a difference tap reads its slot and that slot's reference).
+    static func uses(_ tap: Int, _ slot: Int) -> Bool {
+        tap < slotCount ? tap == slot : (tap - slotCount == slot || reference(of: tap - slotCount) == slot)
+    }
 
     /// Made on the first play: until then nothing holds the output device (opening a project, or a test that
     /// makes many models, never binds one; binding while earlier engines tear down can stall in coreaudiod).
@@ -89,10 +99,7 @@ final class Player {
 
     func setSource(_ slot: Int, _ pcm: PCM?) {
         var old: PCM? = pcm
-        state.with { s in
-            swap(&old, &s.sources[slot])
-            s.recomputeLength()
-        }
+        state.with { s in s.replaceSource(slot, &old) }
         old = nil   // the replaced mapping is released here, outside the lock
     }
 
@@ -228,19 +235,32 @@ final class RenderState {
         }
         mutating func cancelFade() { fadeLeft = 0 }
 
+        /// A slot's audio replaced. A fade still reading it on the way out would mix the old pair's other half
+        /// with the new audio (a paused difference resumed into +0.6, Codex), so that fade ends here. A slot
+        /// emptied keeps its fade: its outgoing tap is silence, and the switch fades in from there.
+        mutating func replaceSource(_ slot: Int, _ pcm: inout PCM?) {
+            let replacing = pcm != nil
+            swap(&pcm, &sources[slot])
+            if replacing, fadeLeft > 0, Player.uses(previous, slot) { fadeLeft = 0 }
+            recomputeLength()
+        }
+
         func has(_ tap: Int) -> Bool {
             if tap < Player.slotCount { return sources[tap] != nil }
             let slot = tap - Player.slotCount
-            return slot > 0 && slot < Player.slotCount && sources[0] != nil && sources[slot] != nil
+            return slot > 0 && slot < Player.slotCount && sources[Player.reference(of: slot)] != nil && sources[slot] != nil
         }
 
-        /// The tap as `a * gain - b`: a slot is (source, its gain, nil); removed is (original, 1, candidate).
+        /// The tap as `a * gain - b`: a slot is (source, its gain, nil); removed is (its reference, 1, the slot):
+        /// the original minus a candidate, or the 완성본 minus a codec version.
         func parts(_ tap: Int) -> (PCM?, Float, PCM?) {
             if tap < Player.slotCount { return (sources[tap], gains[tap], nil) }
             // a removed tap whose candidate was just cleared is silence, so the switch away fades in
             // instead of jumping from the quiet removed sound to the full original
-            guard let cand = sources[tap - Player.slotCount] else { return (nil, 1, nil) }
-            return (sources[0], 1, cand)
+            // and one whose reference is gone (a 완성본 being replaced) is silence too, not the slot upside down
+            let slot = tap - Player.slotCount
+            guard let cand = sources[slot], let ref = sources[Player.reference(of: slot)] else { return (nil, 1, nil) }
+            return (ref, 1, cand)
         }
 
         /// The frame now audible: render position minus `latency`, wrapped into the loop however short it is.

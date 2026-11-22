@@ -331,6 +331,54 @@ struct MasterFile: Codable, Equatable {
     var warnings: [Warning]
 }
 
+/// 코덱 미리듣기 (codec.json, written by the engine): the 완성본 through the codecs streaming services use,
+/// decoded back on the song's clock (`codec-<preset>-<id>.f32`, headerless interleaved float, mapped as it is),
+/// with the peaks each decode reaches.
+struct CodecFile: Codable, Equatable {
+    struct Overs: Codable, Equatable {
+        /// samples past full scale (a 16-bit decode clips them), the places they make, and the first 20 of
+        /// those, [start, end) seconds
+        var samples: Int
+        var count: Int
+        var places: [[Double]]
+    }
+    struct Version: Codable, Equatable, Identifiable {
+        var preset: String
+        var service: String
+        var codec: String
+        var kbps: Int
+        var encoder: String?
+        var file: String
+        var peak_db: Double?
+        var tp: Double?
+        var i: Double?
+        var overs: Overs
+        /// encoders that failed before the one that made it
+        var tried: [Tried]?
+        var id: String { preset }
+    }
+    struct Tried: Codable, Equatable {
+        var encoder: String
+        var why: String
+    }
+    struct Skipped: Codable, Equatable {
+        var preset: String
+        var why: String
+    }
+    /// the engine's recipe (codec.py RECIPE, kept in step here): another one is an older way of making it
+    static let currentRecipe = 2
+    var recipe: Int?
+    var created: String
+    /// the 완성본 file it was made from: another one there now means it is out of date
+    var master_file: String
+    var master_tp: Double?
+    /// each version's file: raw interleaved float32 at this rate and channel count
+    var sample_rate: Double
+    var channels: Int
+    var versions: [Version]
+    var skipped: [Skipped]?
+}
+
 /// 곡 전체 점검 (checkup.json, written by the engine). A finding is a suggestion: accepting it makes a mark.
 struct Finding: Codable, Equatable, Identifiable {
     var id: String
@@ -512,9 +560,9 @@ struct SessionFile: Codable {
     var pid: Int32
     var playhead: Double
     var selection: Range?
-    var active_source: String   // "original" or a candidate id
+    var active_source: String   // "original", a candidate id, "master", or "codec:<preset>"
     var active_label: String
-    var residual: Bool? = nil   // true: hearing what the active candidate removed (original minus candidate)
+    var residual: Bool? = nil   // true: hearing a difference (original − candidate, or 완성본 − codec version)
     var loop: Bool
     var updated: String
 }

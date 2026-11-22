@@ -63,6 +63,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ms = sub.add_parser("master", help="선택한 수정본을 합쳐 완성본 만들기 (앱의 완성본 설정대로)")
     ms.add_argument("project")
+    cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
+    cd.add_argument("project")
     ex = sub.add_parser("export", help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
     ex.add_argument("project")
     ex.add_argument("folder")
@@ -128,6 +130,16 @@ def main(argv: list[str] | None = None) -> int:
             L = m["loudness"]
             print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
                   f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
+        elif args.cmd == "codec":
+            from .codec import build
+
+            c = build(Project.open(args.project))
+            for v in c["versions"]:
+                o = v["overs"]["samples"]
+                print(f"{v['service']} · {v['codec']} {v['kbps']}: 최대 {v['tp']} dBTP"
+                      + (f", 0 dBFS를 넘는 샘플 {o}개" if o else ""))
+            for k in c["skipped"]:
+                print(f"건너뜀: {k['preset']} ({k['why']})")
         elif args.cmd == "export":
             from .master import export
 

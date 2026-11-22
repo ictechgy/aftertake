@@ -829,6 +829,28 @@
         }
       }
     },
+    "0 dBFS를 넘는 곳 %d곳": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Over 0 dBFS in %d places"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 dBFS を超える所 %d か所"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超过 0 dBFS 的地方 %d 处"
+          }
+        }
+      }
+    },
     "0 키로 재생": {
       "localizations": {
         "en": {
@@ -1218,6 +1240,94 @@
         }
       }
     },
+    "Apple Music처럼 AAC 256kbps로 압축했어요. Apple 인코더가 이 곡을 압축하지 못해 FFmpeg 인코더를 썼어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compressed to AAC 256 kbps as for Apple Music. Apple’s encoder could not encode this song, so FFmpeg’s was used"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music と同じく AAC 256kbps に圧縮しました。Apple のエンコーダがこの曲を圧縮できなかったので FFmpeg のものを使いました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和 Apple Music 一样压缩成 AAC 256kbps。Apple 编码器没能压缩这首歌，所以用了 FFmpeg 的"
+          }
+        }
+      }
+    },
+    "Apple Music처럼 AAC 256kbps로 압축했어요. Apple 인코더로 만든 소리를 쓸 수 없어 FFmpeg 인코더를 썼어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compressed to AAC 256 kbps as for Apple Music. What Apple’s encoder made could not be used, so FFmpeg’s was used"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music と同じく AAC 256kbps に圧縮しました。Apple のエンコーダで作った音が使えなかったので FFmpeg のものを使いました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和 Apple Music 一样压缩成 AAC 256kbps。Apple 编码器做出的声音没法用，所以用了 FFmpeg 的"
+          }
+        }
+      }
+    },
+    "Apple Music처럼 AAC 256kbps로 압축했어요. 이 Mac에 Apple 인코더가 없어 FFmpeg 인코더를 썼어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compressed to AAC 256 kbps as for Apple Music. This Mac has no Apple encoder, so FFmpeg’s was used"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music と同じく AAC 256kbps に圧縮しました。この Mac に Apple のエンコーダがないので FFmpeg のものを使いました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和 Apple Music 一样压缩成 AAC 256kbps。这台 Mac 没有 Apple 编码器，所以用了 FFmpeg 的"
+          }
+        }
+      }
+    },
+    "Apple Music처럼 Apple의 AAC 인코더로 256kbps 압축했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compressed at 256 kbps with Apple’s AAC encoder, as Apple Music does"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Music と同じく Apple の AAC エンコーダで 256kbps に圧縮しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和 Apple Music 一样，用 Apple 的 AAC 编码器压缩成 256kbps"
+          }
+        }
+      }
+    },
     "Finder에서 보기": {
       "localizations": {
         "en": {
@@ -1262,6 +1372,28 @@
         }
       }
     },
+    "Spotify 앱의 보통 음질과 비슷해요(Vorbis 96kbps). 높음이나 무손실은 이보다 깨끗해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Like the Spotify app’s normal quality (Vorbis 96 kbps). High and lossless are cleaner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spotify アプリの標準音質に近いです（Vorbis 96kbps）。高音質やロスレスはこれよりきれいです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接近 Spotify App 的普通音质（Vorbis 96kbps）。高音质和无损比这更干净"
+          }
+        }
+      }
+    },
     "Suno가 새로 만든 스템이라 원곡과 똑같지는 않아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들어요. 흐린 이름은 듣기 전용이에요.": {
       "localizations": {
         "en": {
@@ -1280,6 +1412,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "这些分轨是 Suno 重新生成的，和原曲不完全相同。在分轨上修，修复版仍做在原曲上。名字变淡的分轨仅供试听。"
+          }
+        }
+      }
+    },
+    "YouTube·YouTube Music의 보통 음질과 비슷해요(Opus 128kbps)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Like the normal quality of YouTube and YouTube Music (Opus 128 kbps)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "YouTube・YouTube Music の標準音質に近いです（Opus 128kbps）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接近 YouTube 和 YouTube Music 的普通音质（Opus 128kbps）"
+          }
+        }
+      }
+    },
+    "` 키로 완성본과 바꿔 들어요. R 키는 둘의 차이예요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "` switches with the finished song. R plays the difference between them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "` キーで完成版と切り替えます。R キーは両者の差分です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按 ` 键和成品切换，按 R 键听两者的差异。"
           }
         }
       }
@@ -4136,6 +4312,28 @@
         }
       }
     },
+    "만들기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "作る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成"
+          }
+        }
+      }
+    },
     "만들지 못했어요: ": {
       "localizations": {
         "en": {
@@ -5572,6 +5770,28 @@
         }
       }
     },
+    "소리가 짧게 돌아와 뺀 것: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out, the decode came back short: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音が短く戻ったので外したもの: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解码回来的声音变短而去掉的：%@"
+          }
+        }
+      }
+    },
     "속도": {
       "localizations": {
         "en": {
@@ -6276,6 +6496,28 @@
         }
       }
     },
+    "시간을 맞출 수 없어 뺀 것: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left out, could not be lined up: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "時間を合わせられず外したもの: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法对齐时间而去掉的：%@"
+          }
+        }
+      }
+    },
     "신스": {
       "localizations": {
         "en": {
@@ -6382,6 +6624,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "把不用的修复版收起来。数字键不够时，新的修复版会接手这个键"
+          }
+        }
+      }
+    },
+    "압축하다 실패한 것: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The encoder failed for: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "圧縮に失敗したもの: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压缩失败的：%@"
           }
         }
       }
@@ -6760,6 +7024,28 @@
         }
       }
     },
+    "완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 수정본으로 가요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch between the finished song and the codec preview (` key). 0 goes to the original, 1–9 to the fixed versions"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版とコーデック試聴の切り替え（` キー）。0 でオリジナル、1–9 で修正版へ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在成品和编码试听之间切换（` 键）。0 回到原版，1–9 去修复版"
+          }
+        }
+      }
+    },
     "완성본은 음량과 곡 전체 처리가 달라 차이 듣기를 하지 않아요": {
       "localizations": {
         "en": {
@@ -6778,6 +7064,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "成品的响度和整首处理不同，所以不能听差异"
+          }
+        }
+      }
+    },
+    "완성본을 AAC, Opus, Vorbis로 압축했다 풀어요. 몇 초 걸리고, 완성본은 그대로예요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compresses the finished song to AAC, Opus and Vorbis and decodes it back. Takes a few seconds; the finished song stays as it is"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版を AAC、Opus、Vorbis に圧縮して戻します。数秒かかり、完成版はそのままです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把成品压缩成 AAC、Opus、Vorbis 再解码回来。需要几秒，成品不变"
           }
         }
       }
@@ -7422,6 +7730,28 @@
         }
       }
     },
+    "음원 사이트의 압축과 비슷한 설정으로 만든 소리예요. 완성본과 같은 자리에서 바꿔 들어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made with settings like the streaming services’ compression. Switch with the finished song at the same spot."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "配信サービスの圧縮に近い設定で作った音です。完成版と同じ位置で切り替えて聴けます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用接近流媒体平台压缩的设置做出的声音。可以在同一位置和成品切换着听。"
+          }
+        }
+      }
+    },
     "음은 그대로이고 원본에 있던 소리가 빠졌어요. 지우려던 소리면 괜찮아요. 차이 듣기로 무엇이 빠졌는지 들어 보세요": {
       "localizations": {
         "en": {
@@ -7594,6 +7924,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "如果是故意这样结束，就保持原样"
+          }
+        }
+      }
+    },
+    "이 Mac에서 만들 수 없는 것: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No encoder on this Mac for: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac では作れないもの: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac 上无法生成：%@"
           }
         }
       }
@@ -7968,6 +8320,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "会在这个文件夹里新建一个文件夹（歌名-日期），放入 WAV、歌词和制作记录。"
+          }
+        }
+      }
+    },
+    "이곳을 이 압축본으로 반복해 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loop this spot in this compressed version"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この位置をこの圧縮版でループ再生します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这个压缩版循环播放这里"
           }
         }
       }
@@ -8364,6 +8738,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在播放 · %@"
+          }
+        }
+      }
+    },
+    "재생 환경에 따라 소리가 잘릴 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May clip on some playback"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再生環境によっては音が割れることがあります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在某些播放环境下可能削波"
           }
         }
       }
@@ -8896,6 +9292,28 @@
         }
       }
     },
+    "차이 듣기: 완성본과 압축본의 차이예요. 곡 전체가 희미하게 들리는 건 정상이고, 음악과 함께 들으면 작게 느껴질 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Difference: the finished song minus the compressed version. Hearing the whole song faintly is normal; with the music it may feel smaller"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差分: 完成版と圧縮版の差です。曲全体がかすかに聞こえるのは正常で、音楽と一緒に聴くと小さく感じられることがあります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差异：成品和压缩版之间的差。整首歌隐约能听到是正常的，和音乐一起听时可能感觉不明显"
+          }
+        }
+      }
+    },
     "차이 듣는 중": {
       "localizations": {
         "en": {
@@ -9116,6 +9534,34 @@
         }
       }
     },
+    "최대 %@ · 완성본보다 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Peak %@ · %@ against the finished song"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大 %@ · 完成版より %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "최대 %1$@ · 완성본보다 %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最高 %@ · 比成品 %@"
+          }
+        }
+      }
+    },
     "축소 (−)": {
       "localizations": {
         "en": {
@@ -9222,6 +9668,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "用打开的效果器修这一段，马上就能听。"
+          }
+        }
+      }
+    },
+    "코덱 미리듣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codec preview"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーデック試聴"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编码试听"
+          }
+        }
+      }
+    },
+    "코덱 미리듣기 만드는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the codec preview…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーデック試聴を作成中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成编码试听…"
+          }
+        }
+      }
+    },
+    "코덱 미리듣기를 만들었어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Made the codec preview"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーデック試聴を作りました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已生成编码试听"
+          }
+        }
+      }
+    },
+    "코덱 미리듣기를 읽는 중이에요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading the codec preview"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コーデック試聴を読み込み中です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取编码试听"
           }
         }
       }

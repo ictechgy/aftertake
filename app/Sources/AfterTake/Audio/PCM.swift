@@ -7,6 +7,9 @@ final class PCM {
     let channels: Int
     let sampleRate: Double
     private let data: Data   // keeps the mapping alive
+    /// A copy of tiny data: Data keeps up to 14 bytes inline, where a pointer taken inside withUnsafeBytes
+    /// does not outlive the call (a three-sample preview would play whatever is on the stack).
+    private let owned: UnsafeMutableRawPointer?
     let base: UnsafePointer<Float>
 
     init(frames: Int, channels: Int, sampleRate: Double, data: Data) {
@@ -14,8 +17,18 @@ final class PCM {
         self.channels = channels
         self.sampleRate = sampleRate
         self.data = data
-        self.base = data.withUnsafeBytes { $0.baseAddress!.assumingMemoryBound(to: Float.self) }
+        if data.count <= 64 {
+            let p = UnsafeMutableRawPointer.allocate(byteCount: max(data.count, 4), alignment: 16)
+            data.copyBytes(to: p.assumingMemoryBound(to: UInt8.self), count: data.count)
+            owned = p
+            base = UnsafePointer(p.assumingMemoryBound(to: Float.self))
+        } else {
+            owned = nil   // a mapping or a heap buffer: its address holds as long as `data` does
+            base = data.withUnsafeBytes { $0.baseAddress!.assumingMemoryBound(to: Float.self) }
+        }
     }
+
+    deinit { owned?.deallocate() }
 
     var duration: Double { Double(frames) / sampleRate }
 
@@ -38,6 +51,14 @@ final class PCM {
     }
 
     enum LoadError: Error { case unreadable(String) }
+
+    /// Maps a raw interleaved float32 file the engine wrote to be played as it is (코덱 미리듣기): no cache.
+    static func map(_ url: URL, channels: Int, sampleRate: Double) throws -> PCM {
+        let data = try Data(contentsOf: url, options: .alwaysMapped)
+        let frames = data.count / (4 * channels)
+        guard frames > 0, data.count % (4 * channels) == 0 else { throw LoadError.unreadable(url.path) }
+        return PCM(frames: frames, channels: channels, sampleRate: sampleRate, data: data)
+    }
 
     /// Decodes `audio` (any format AVAudioFile reads) into `<cacheDir>/<key>.f32` once, then maps it.
     static func load(_ audio: URL, cacheDir: URL) throws -> PCM {

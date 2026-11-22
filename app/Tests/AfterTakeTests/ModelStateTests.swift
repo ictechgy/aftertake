@@ -163,6 +163,192 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.activeSlot, Player.masterSlot)
     }
 
+    /// One second of a constant level, as a WAV.
+    private func writeLevel(_ url: URL, _ v: Float) throws {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let f = try AVAudioFile(forWriting: url, settings: fmt.settings)
+        let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        b.frameLength = 48000
+        for c in 0..<2 { for i in 0..<48000 { b.floatChannelData![c][i] = v } }
+        try f.write(from: b)
+        f.close()
+    }
+
+    func testCodecVersionsPairWithTheFinishedSong() throws {
+        let d = try makeProject("codec")
+        try writeLevel(d.appendingPathComponent("audio.wav"), 0.5)          // the original, louder
+        try writeLevel(d.appendingPathComponent("master-cd34.wav"), 0.1)
+        try #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"master-cd34.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[[0.2,0.4]],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        // as the engine writes them: raw interleaved float, a level of its own per version (and one over in AAC)
+        func raw(_ v: Float, over: Bool = false) -> Data {
+            var samples = [Float](repeating: v, count: 48000 * 2)
+            if over { samples[10] = 1.5 }
+            return samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        }
+        let presets = [("apple", "Apple Music", "AAC", 256, Float(0.25)), ("youtube", "YouTube", "Opus", 128, 0.35),
+                       ("spotify", "Spotify", "Vorbis", 96, 0.45)]
+        func row(_ p: String, _ service: String, _ codec: String, _ kbps: Int, _ file: String) -> String {
+            #"{"preset":"\#(p)","service":"\#(service)","codec":"\#(codec)","kbps":\#(kbps),"encoder":"afconvert","rate":48000,"file":"\#(file)","delay_measured":0,"delay_applied":0,"tail_trimmed":0,"peak_db":3.5,"tp":3.6,"i":-15.0,"overs":{"samples":1,"count":1,"places":[[0.0,0.001]]},"size_bytes":10}"#
+        }
+        for (p, _, _, _, level) in presets {
+            try raw(level, over: p == "apple").write(to: d.appendingPathComponent("codec-\(p)-x1.f32"))
+        }
+        func writeCodec(_ rows: [String], master: String = "master-cd34.wav") throws {
+            try #"{"schema_version":1,"recipe":\#(CodecFile.currentRecipe),"created":"2026-11-22T10:00:00.000+09:00","master_file":"\#(master)","master_tp":-1.0,"sample_rate":48000,"channels":2,"frames":48000,"format":"f32le","versions":[\#(rows.joined(separator: ","))],"skipped":[]}"#
+                .write(to: d.appendingPathComponent("codec.json"), atomically: true, encoding: .utf8)
+        }
+        let allRows = presets.map { row($0.0, $0.1, $0.2, $0.3, "codec-\($0.0)-x1.f32") }
+        try writeCodec(allRows)
+        let model = AppModel()
+        model.open(d)
+        wait { [11, 12, 13, 14].allSatisfy { model.loadedSlots.contains($0) } }
+        XCTAssertEqual(model.codec?.versions.map(\.preset), ["apple", "youtube", "spotify"])
+        // each name on its own audio
+        for (slot, (p, _, _, _, level)) in zip(12...14, presets) {
+            XCTAssertEqual(model.codecVersion(slot: slot)?.preset, p)
+            XCTAssertEqual(model.player?.source(slot)?.sample(100, 0), level)
+        }
+        XCTAssertEqual(model.player?.source(12)?.sample(5, 0), 1.5, "mapped as written: the over is kept")
+        XCTAssertEqual(model.changedRanges(slot: 13), [[0.2, 0.4]], "the timeline keeps the 완성본's places, not the whole song")
+        let yt = try XCTUnwrap(model.codec?.versions[1])
+        model.listenCodec(yt)
+        XCTAssertEqual(model.activeSlot, 13)
+        XCTAssertEqual(model.activeLabel, "YouTube · Opus 128")
+        XCTAssertEqual(model.codecPair, 13)
+        model.toggleAB()                                   // ` : the 완성본, still paired with the codec version
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        XCTAssertEqual(model.codecPair, 13)
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, 13)
+        model.toggleRemoved()                              // R: what the codec changed in the 완성본
+        XCTAssertTrue(model.hearingRemoved)
+        XCTAssertEqual(model.player?.active, Player.removed(13))
+        XCTAssertEqual(model.activeLabel, "차이: YouTube · Opus 128")
+        model.listenCodec(yt)                              // its row (or a place) is the version itself
+        XCTAssertFalse(model.hearingRemoved)
+        XCTAssertEqual(model.player?.active, 13)
+        model.toggleRemoved()
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        XCTAssertFalse(model.hearingRemoved)
+        model.toggleRemoved()                              // from the paired 완성본, R opens that codec's difference
+        XCTAssertEqual(model.activeSlot, 13)
+        XCTAssertTrue(model.hearingRemoved)
+        model.loudnessMatch = true                         // the pair shares the 완성본's gain (not matched alone: 2)
+        XCTAssertEqual(model.appliedGains[Player.masterSlot], 4, accuracy: 1e-3)
+        XCTAssertEqual(model.appliedGains[13], model.appliedGains[Player.masterSlot])
+        XCTAssertEqual(model.appliedGains[12], model.appliedGains[Player.masterSlot])
+        model.flush()
+        let session = try JSONDecoder().decode(SessionFile.self, from: Data(contentsOf: d.appendingPathComponent("session.json")))
+        XCTAssertEqual(session.active_source, "codec:youtube")
+        XCTAssertEqual(session.residual, true, "hearing the 완성본 − codec difference")
+        model.listenMaster()                               // the 완성본's own row: ` goes to the original again
+        XCTAssertNil(model.codecPair)
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, 0)
+        model.listenCodec(yt)
+        model.toggleAB()                                   // on the paired 완성본, its row (pause/play) leaves the pair
+        model.masterRowTapped()
+        XCTAssertNil(model.codecPair)
+        model.listenCodec(yt)
+        model.setActive(0)                                 // 0 leaves the pair
+        XCTAssertNil(model.codecPartner)
+        // made again without AAC: YouTube keeps its slot and its name stays on its own audio
+        model.listenCodec(yt)
+        try writeCodec(Array(allRows.dropFirst()))
+        wait { !model.loadedSlots.contains(12) }
+        XCTAssertNil(model.codecVersion(slot: 12))
+        XCTAssertEqual(model.activeSlot, 13)
+        XCTAssertEqual(model.activeLabel, "YouTube · Opus 128")
+        XCTAssertEqual(model.player?.source(13)?.sample(100, 0), 0.35)
+        // new audio for the version playing: off it to the 완성본 at once, back on it once it is in
+        try raw(0.55).write(to: d.appendingPathComponent("codec-youtube-x2.f32"))
+        try writeCodec([row("youtube", "YouTube", "Opus", 128, "codec-youtube-x2.f32"), allRows[2]])
+        wait { model.player?.source(13)?.sample(100, 0) == 0.55 }
+        XCTAssertEqual(model.activeSlot, Player.masterSlot, "never the new name on the old sound")
+        XCTAssertNil(model.codecPair)
+        model.listenCodec(try XCTUnwrap(model.codec?.versions.first))
+        XCTAssertEqual(model.activeSlot, 13)
+        // a preview of another 완성본 file is not this one's sound: gone from the player
+        try writeCodec(Array(allRows.dropFirst()), master: "master-old.wav")
+        wait { model.codec == nil && !model.loadedSlots.contains(13) }
+        XCTAssertNil(model.codec)
+        XCTAssertFalse(model.loadedSlots.contains(14))
+        XCTAssertEqual(model.activeSlot, Player.masterSlot, "its 완성본 keeps playing")
+    }
+
+    func testACodecVersionWaitsForItsOwnFinishedSong() throws {
+        let d = try makeProject("codecwait")
+        try writeLevel(d.appendingPathComponent("master-aa.wav"), 0.1)
+        func master(_ file: String) -> String {
+            #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"\#(file)","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":false},"warnings":[]}"#
+        }
+        try master("master-aa.wav").write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        // a new 완성본 whose audio never comes in (unreadable here), with a preview made from it
+        try Data("not audio".utf8).write(to: d.appendingPathComponent("master-bb.wav"))
+        try master("master-bb.wav").write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        try [Float](repeating: 0.2, count: 96000).withUnsafeBufferPointer { Data(buffer: $0) }
+            .write(to: d.appendingPathComponent("codec-apple-x1.f32"))
+        try #"{"schema_version":1,"recipe":\#(CodecFile.currentRecipe),"created":"2026-11-22T10:00:00.000+09:00","master_file":"master-bb.wav","master_tp":-1.0,"sample_rate":48000,"channels":2,"frames":48000,"format":"f32le","versions":[{"preset":"apple","service":"Apple Music","codec":"AAC","kbps":256,"encoder":"afconvert","rate":48000,"file":"codec-apple-x1.f32","peak_db":-1.0,"tp":-1.0,"i":-15.0,"overs":{"samples":0,"count":0,"places":[]}}],"skipped":[]}"#
+            .write(to: d.appendingPathComponent("codec.json"), atomically: true, encoding: .utf8)
+        wait { model.loadedSlots.contains(12) }
+        XCTAssertEqual(model.codec?.master_file, "master-bb.wav")
+        XCTAssertFalse(model.codecReady(12), "the 완성본 slot still holds the old file")
+        model.listenCodec(try XCTUnwrap(model.codec?.versions.first))
+        XCTAssertNotEqual(model.activeSlot, 12, "not paired with another 완성본's sound")
+        XCTAssertEqual(model.status, "완성본을 읽는 중이에요")
+        model.setActive(12)                                  // nor by going to its slot directly
+        XCTAssertNotEqual(model.activeSlot, 12)
+    }
+
+    func testAPreviewByAnOlderRecipeIsNotPlayed() throws {
+        let d = try makeProject("coderecipe")
+        try writeLevel(d.appendingPathComponent("master-aa.wav"), 0.1)
+        try #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"master-aa.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        try [Float](repeating: 0.2, count: 96000).withUnsafeBufferPointer { Data(buffer: $0) }
+            .write(to: d.appendingPathComponent("codec-apple-x1.f32"))
+        func codec(_ recipe: Int) throws {
+            try #"{"schema_version":1,"recipe":\#(recipe),"created":"2026-11-22T10:00:00.000+09:00","master_file":"master-aa.wav","master_tp":-1.0,"sample_rate":48000,"channels":2,"frames":48000,"format":"f32le","versions":[{"preset":"apple","service":"Apple Music","codec":"AAC","kbps":256,"encoder":"afconvert","rate":48000,"file":"codec-apple-x1.f32","peak_db":-1.0,"tp":-1.0,"i":-15.0,"overs":{"samples":0,"count":0,"places":[]}}],"skipped":[{"preset":"youtube","why":"short"},{"preset":"spotify","why":"misaligned"}]}"#
+                .write(to: d.appendingPathComponent("codec.json"), atomically: true, encoding: .utf8)
+        }
+        try codec(CodecFile.currentRecipe - 1)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        XCTAssertNil(model.codec, "an older recipe is made again, not played")
+        XCTAssertFalse(model.loadedSlots.contains(12))
+        try codec(CodecFile.currentRecipe)
+        wait { model.loadedSlots.contains(12) }
+        XCTAssertEqual(model.codec?.skippedLines, ["소리가 짧게 돌아와 뺀 것: YouTube", "시간을 맞출 수 없어 뺀 것: Spotify"])
+    }
+
+    func testSeekingStaysWithinWhatIsHeard() throws {
+        let d = try makeProject("seekend")                       // a one-second original
+        let dir = d.appendingPathComponent("candidates")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let f = try AVAudioFile(forWriting: dir.appendingPathComponent("long.wav"), settings: fmt.settings)
+        let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 3 * 48000)!
+        b.frameLength = 3 * 48000                                 // an ending fix three seconds long
+        try f.write(from: b)
+        f.close()
+        try #"{"schema_version":1,"candidates":[{"id":"long","slot":1,"label":"long","file":"candidates/long.wav","mark_id":null,"created":"2026-11-16T10:00:00.000+09:00"}]}"#
+            .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        model.seek(1.9)
+        XCTAssertEqual(model.cursor, 1.0, accuracy: 1e-6, "hearing the original: not past its end")
+        model.setActive(1)
+        model.seek(1.9)
+        XCTAssertEqual(model.cursor, 1.9, accuracy: 1e-6, "hearing the longer fix: its own end")
+    }
+
     func testPartialMasterSettingsKeepTheirDefaults() throws {
         let s = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"soften":true}"#.utf8))
         XCTAssertEqual(s.soften, true); XCTAssertEqual(s.loudness, true); XCTAssertEqual(s.target, -14)
