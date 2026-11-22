@@ -675,6 +675,28 @@
         }
       }
     },
+    "%lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个"
+          }
+        }
+      }
+    },
     "%lld곳 더 보기": {
       "localizations": {
         "en": {
@@ -693,6 +715,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "再显示 %lld 处"
+          }
+        }
+      }
+    },
+    "%lld번 수정본을 읽는 중이에요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading fix %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 番の修正版を読み込み中です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取 %lld 号修复版"
           }
         }
       }
@@ -1592,6 +1636,28 @@
         }
       }
     },
+    "⌘Z로도 되돌려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘Z also brings it back"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⌘Z でも元に戻せます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也可以按 ⌘Z 撤销"
+          }
+        }
+      }
+    },
     "✗ 실행 실패: %@": {
       "localizations": {
         "en": {
@@ -2132,6 +2198,28 @@
         }
       }
     },
+    "강도 %lld가지": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld strengths"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "強さ %lld 通り"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 种强度"
+          }
+        }
+      }
+    },
     "강도만 바꿔 들어요. 숫자 키로도 골라요. 차이를 듣는 중이면 차이로 계속 들어요": {
       "localizations": {
         "en": {
@@ -2250,6 +2338,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有再次唱这句歌词的地方。请用前后作为参照。"
+          }
+        }
+      }
+    },
+    "같은 곳에 이미 마커가 있어서 열었어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A marker is already here, so it was opened"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ位置にマーカーがあるので開きました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里已有标记，已为你打开"
           }
         }
       }
@@ -2404,6 +2514,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在你选的文件夹里新建一个文件夹（歌名-日期），放入 WAV（24 位）、歌词（TXT、LRC、TTML）和制作记录"
+          }
+        }
+      }
+    },
+    "고를 것 %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To choose: %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選ぶもの %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待选 %lld"
           }
         }
       }
@@ -3156,6 +3288,28 @@
         }
       }
     },
+    "끝남 %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done: %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完了 %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %lld"
+          }
+        }
+      }
+    },
     "남은 %lld곳 모두 이 마커처럼 마커 추가": {
       "localizations": {
         "en": {
@@ -3354,6 +3508,28 @@
         }
       }
     },
+    "누르면 AI에 보낼 요청문이 복사돼요. 크레딧은 AI가 다시 물어본 뒤에 써요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each button copies a request for the AI. Credits are spent only after the AI asks you again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "押すと AI に送る依頼文がコピーされます。クレジットは AI がもう一度確認してから使います。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点按会复制发给 AI 的请求文本。AI 再次确认后才会消耗积分。"
+          }
+        }
+      }
+    },
     "눈금자의 마커 핀 가장자리를 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요": {
       "localizations": {
         "en": {
@@ -3508,46 +3684,68 @@
         }
       }
     },
-    "다시 클릭하면 닫혀요": {
+    "다음 고를 곳": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click again to close"
+            "value": "Next to choose"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "もう一度クリックで閉じます"
+            "value": "次に選ぶ所"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "再次点击收起"
+            "value": "下一个待选"
           }
         }
       }
     },
-    "다시 클릭하면 선택 취소": {
+    "다음 마커": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Click again to undo the choice"
+            "value": "Next marker"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "もう一度クリックで選択を取り消し"
+            "value": "次のマーカー"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "再次点击取消选择"
+            "value": "下一个标记"
+          }
+        }
+      }
+    },
+    "다음 마커 (↓)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next marker (↓)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "次のマーカー (↓)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下一个标记 (↓)"
           }
         }
       }
@@ -3574,24 +3772,24 @@
         }
       }
     },
-    "대역 없이 이 구간 전체를 대상으로 해요": {
+    "대역 없이 이 구간 전체를 대상으로 해요. 지운 대역은 다시 넣을 수 없어요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use the whole range, without a band"
+            "value": "Use the whole range, without a band. A cleared band can’t be put back"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "帯域なしでこの区間全体を対象にします"
+            "value": "帯域なしでこの区間全体を対象にします。消した帯域は戻せません"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不限频段，针对整个区间"
+            "value": "不限频段，针对整个区间。清除的频段无法恢复"
           }
         }
       }
@@ -3658,6 +3856,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "可用于带频段的标记，或在频谱图上画的方框"
+          }
+        }
+      }
+    },
+    "되돌리기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元に戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤销"
           }
         }
       }
@@ -3746,6 +3966,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅供试听：这个分轨和原曲走向不同，不能在它上面修。请在整首歌上修"
+          }
+        }
+      }
+    },
+    "듣기: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聴く: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "试听：%@"
           }
         }
       }
@@ -4026,6 +4268,106 @@
         }
       }
     },
+    "마커 %lld 삭제됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %lld deleted"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld を削除しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除标记 %lld"
+          }
+        }
+      }
+    },
+    "마커 %lld 삭제됨. ⌘Z로 되돌려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %lld deleted. ⌘Z brings it back"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld を削除しました。⌘Z で元に戻せます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除标记 %lld。按 ⌘Z 可撤销"
+          }
+        }
+      }
+    },
+    "마커 %lld, %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %lld, %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld、%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "마커 %1$lld, %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %lld，%@"
+          }
+        }
+      }
+    },
+    "마커 %lld, %@, %@, %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker %lld, %@, %@, %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld、%@、%@、%@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "마커 %1$lld, %2$@, %3$@, %4$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %lld，%@，%@，%@"
+          }
+        }
+      }
+    },
     "마커 %lld개 추가됨": {
       "localizations": {
         "en": {
@@ -4088,6 +4430,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "标记频段里的尖锐鸣响"
+          }
+        }
+      }
+    },
+    "마커 목록": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー一覧"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记列表"
           }
         }
       }
@@ -4198,6 +4562,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已添加标记：%@"
+          }
+        }
+      }
+    },
+    "마커를 되돌렸어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker brought back"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを元に戻しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复标记"
           }
         }
       }
@@ -4560,6 +4946,28 @@
         }
       }
     },
+    "모두 확인함": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All checked"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて確認済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已全部确认"
+          }
+        }
+      }
+    },
     "목관": {
       "localizations": {
         "en": {
@@ -4626,6 +5034,28 @@
         }
       }
     },
+    "목록으로 (Esc)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to the list (Esc)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一覧へ戻る (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回列表 (Esc)"
+          }
+        }
+      }
+    },
     "목소리나 악기가 들리면 너무 강하게 수정한 거예요.": {
       "localizations": {
         "en": {
@@ -4648,24 +5078,46 @@
         }
       }
     },
-    "무엇이 거슬리는지 (AI 요청에 같이 들어가요)": {
+    "무엇이 거슬리는지 (마커 이름이 되고, AI 요청에도 들어가요)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "What bothers you (goes with the AI request)"
+            "value": "What bothers you (it names the marker and goes with the AI request)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "何が気になるか（AIへの依頼に一緒に入ります）"
+            "value": "何が気になるか（マーカーの名前になり、AIへの依頼にも入ります）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "哪里不舒服（会一起写进 AI 请求）"
+            "value": "哪里不舒服（会成为标记名称，也会写进 AI 请求）"
+          }
+        }
+      }
+    },
+    "문제 없음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No problems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "問題なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有问题"
           }
         }
       }
@@ -5462,24 +5914,24 @@
         }
       }
     },
-    "선택": {
+    "새 수정본": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Choose"
+            "value": "New fix"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "選択"
+            "value": "新しい修正版"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "选择"
+            "value": "新修复版"
           }
         }
       }
@@ -5568,6 +6020,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "已选：%@"
+          }
+        }
+      }
+    },
+    "선택을 지우고 다시 골라요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear the choice and choose again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択を消して選び直します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除选择，重新挑选"
+          }
+        }
+      }
+    },
+    "선택을 취소하면 다시 요청할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo the choice to request again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択を取り消すと、もう一度依頼できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消选择后可以再次请求。"
           }
         }
       }
@@ -5700,6 +6196,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有选修复版。只对原版套用整首处理和响度。"
+          }
+        }
+      }
+    },
+    "선택한 수정본이 지워졌어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The chosen fix was deleted"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した修正版が削除されました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选的修复版已被删除"
           }
         }
       }
@@ -6012,6 +6530,28 @@
         }
       }
     },
+    "수정본 더 만들기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make more fixes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版をもっと作る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再做修复版"
+          }
+        }
+      }
+    },
     "수정본 듣기": {
       "localizations": {
         "en": {
@@ -6056,6 +6596,28 @@
         }
       }
     },
+    "수정본 지워짐": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix deleted"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版が削除済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复版已删除"
+          }
+        }
+      }
+    },
     "수정본으로 돌아가기 (R)": {
       "localizations": {
         "en": {
@@ -6096,6 +6658,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "用 add_candidate 加入修复版。"
+          }
+        }
+      }
+    },
+    "수정본을 골라야 하는 다음 마커를 열어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the next marker whose fixes wait for a choice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版を選ぶ必要がある次のマーカーを開きます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开下一个需要挑选修复版的标记"
+          }
+        }
+      }
+    },
+    "수정본을 골라야 하는 마커를 차례로 열어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the markers whose fixes wait for a choice, one by one"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修正版を選ぶ必要があるマーカーを順に開きます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依次打开需要挑选修复版的标记"
           }
         }
       }
@@ -6584,6 +7190,28 @@
         }
       }
     },
+    "아직 안 함": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not run yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "まだです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "尚未检查"
+          }
+        }
+      }
+    },
     "안 쓰기로 한 수정본이에요. 눌러서 펼치면 다시 들을 수 있어요": {
       "localizations": {
         "en": {
@@ -6892,6 +7520,28 @@
         }
       }
     },
+    "열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
+          }
+        }
+      }
+    },
     "열린 곡이 없어요": {
       "localizations": {
         "en": {
@@ -7156,6 +7806,28 @@
         }
       }
     },
+    "요청 강도": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request strength"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼の強さ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求强度"
+          }
+        }
+      }
+    },
     "요청 대기": {
       "localizations": {
         "en": {
@@ -7174,6 +7846,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "待处理"
+          }
+        }
+      }
+    },
+    "요청 대기 %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queued: %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依頼待ち %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待处理 %lld"
           }
         }
       }
@@ -8126,24 +8820,24 @@
         }
       }
     },
-    "이 마커 삭제 (Delete)": {
+    "이 마커 삭제 (Delete). ⌘Z로 되돌려요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Delete this marker (Delete)"
+            "value": "Delete this marker (Delete). ⌘Z brings it back"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このマーカーを削除（Delete）"
+            "value": "このマーカーを削除（Delete）。⌘Z で元に戻せます"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除这个标记（Delete）"
+            "value": "删除这个标记（Delete）。按 ⌘Z 可撤销"
           }
         }
       }
@@ -8166,6 +8860,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "把这个标记加入请求列表。对连接的 AI（Claude Code、Codex 等）说“修一下我请求的地方”，它会取走列表来修"
+          }
+        }
+      }
+    },
+    "이 마커에는 아직 수정본이 없어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This marker has no fixes yet"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このマーカーにはまだ修正版がありません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个标记还没有修复版"
           }
         }
       }
@@ -8324,6 +9040,28 @@
         }
       }
     },
+    "이걸로 선택": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose this"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これを選ぶ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选这个"
+          }
+        }
+      }
+    },
     "이곳을 이 압축본으로 반복해 들어요": {
       "localizations": {
         "en": {
@@ -8342,6 +9080,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "用这个压缩版循环播放这里"
+          }
+        }
+      }
+    },
+    "이전 마커": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前のマーカー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个标记"
+          }
+        }
+      }
+    },
+    "이전 마커 (↑)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous marker (↑)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前のマーカー (↑)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个标记 (↑)"
           }
         }
       }
@@ -9050,6 +9832,50 @@
         }
       }
     },
+    "접힘": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapsed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折りたたみ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已折叠"
+          }
+        }
+      }
+    },
+    "정보": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "情報"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "信息"
+          }
+        }
+      }
+    },
     "제외": {
       "localizations": {
         "en": {
@@ -9134,28 +9960,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "按频率显示声音。在上面拖出方框来添加频段标记（⌘2）"
-          }
-        }
-      }
-    },
-    "줄을 누르거나 숫자 키로 들어요": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Click a row or press its number"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "行をクリックか数字キーで聴きます"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "点击一行或按数字键试听"
           }
         }
       }
@@ -10086,6 +10890,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "编曲看起来不同"
+          }
+        }
+      }
+    },
+    "펼쳐짐": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanded"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展開"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已展开"
           }
         }
       }

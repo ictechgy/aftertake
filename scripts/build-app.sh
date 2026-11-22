@@ -8,6 +8,8 @@ APP="$ROOT/build/AfterTake.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/AfterTake"
+# the app icon is drawn in code (scripts/make-icon.swift); draw it if it is missing
+[ -f "$ROOT/app/Resources/AppIcon.icns" ] || swift "$ROOT/scripts/make-icon.swift" >/dev/null
 [ -d "$ROOT/app/Resources" ] && cp -R "$ROOT/app/Resources/." "$APP/Contents/Resources/"
 # translations: collect the text the code uses into the String Catalog, warn about anything not translated yet,
 # then compile one .lproj per language (Korean, the source, needs only the folder)
@@ -27,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>AfterTake</string>
   <key>CFBundleIdentifier</key><string>local.aftertake.app</string>
   <key>CFBundleExecutable</key><string>AfterTake</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>

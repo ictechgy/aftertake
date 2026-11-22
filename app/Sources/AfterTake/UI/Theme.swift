@@ -13,9 +13,19 @@ enum Theme {
 
     static let bg = dyn(0xFFFFFF, 0x1C1C1E)
     static let panel = dyn(0xF6F6F8, 0x242426)       // grouped list background
-    static let line = dyn(0xEBEBEE, 0x38383A)        // separators
+    static let line = dyn(0xEBEBEE, 0x38383A)        // separators and list boxes, never a button's edge
+    /// A button's edge (outline buttons, the choice ring, an off toggle): ≥3:1 on bg and panel in both themes, so a
+    /// stroke means "press me" and nothing else does (2026-11-22, "뭐가 버튼이고 뭐가 뭔지 하나도 모르겠음")
+    static let edge = dyn(0x8E8E93, 0x6E6E73)
+    /// The selected cell of a segmented control (dark: lighter than its groove, so it reads as raised)
+    static let segOn = dyn(0xFFFFFF, 0x48484A)
+    /// A segmented control's groove: it shows on the panel grey as well as on a card (on the panel the old
+    /// panel-coloured groove vanished and the options read as grey captions)
+    static let groove = dyn(0xE3E3E8, 0x38383A)
     static let ink = dyn(0x1C1C1E, 0xF2F2F7)         // body text, primary button
-    static let sub = dyn(0x8E8E93, 0x98989F)         // secondary text, lane names
+    /// Secondary text, lane names. Light was #8E8E93 (3.3:1 on white, the same grey as a button's edge); #6E6E73
+    /// reads at 5:1, so captions and statuses are legible and never look like an outline (2026-11-22).
+    static let sub = dyn(0x6E6E73, 0x98989F)
     // Colour only answers a question about the song (2026-11-13 redesign, after "너무 칙칙함"):
     // blue = the song as it is, green = fixed / chosen, red = an open problem. Chrome stays ink and grey.
     static let wave = dyn(0x7D96DB, 0x6680C8)        // the original's waveform
@@ -31,9 +41,11 @@ enum Theme {
 
     /// The accent: warnings (a stem fix that misses, a changed melody).
     static let accent = NSColor(srgbRed: 0xE5 / 255.0, green: 0x65 / 255.0, blue: 0x5B / 255.0, alpha: 1)
+    /// The accent as small text (links, warnings): #E5655B is 3.1:1 on the light panel, this is 4.6:1.
+    static let accentText = dyn(0xC4443B, 0xE5655B)
     /// A marker in its kind's colour, so markers tell apart at a glance ("뭐가 뭔지 구분이 안 돼", 2026-11-15);
     /// a resolved one turns grey.
-    static func mark(_ m: Mark) -> NSColor { m.status == "resolved" ? sub : kind(m.kind) }
+    static func mark(_ m: Mark, done: Bool) -> NSColor { done ? sub : kind(m.kind) }
 
     /// Each kind's colour: its tag in the list, its pin, band and outline on the timeline.
     static func kind(_ k: MarkKind) -> NSColor {
@@ -61,7 +73,8 @@ extension Color {
     init(_ ns: NSColor) { self.init(nsColor: ns) }
 }
 
-// MARK: buttons (three kinds only: black primary, grey outline, grey small text)
+// MARK: buttons. Three kinds: black primary, outline (an edge in Theme.edge), and a text link (ink, underlined;
+// red when it deletes). Grey text is never clickable, and a status never gets a box (2026-11-22).
 
 struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -84,7 +97,7 @@ struct OutlineButtonStyle: ButtonStyle {
                 .foregroundStyle(Color(Theme.ink))
                 .padding(.horizontal, 11).padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color(Theme.panel) : Color.clear))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(on ? Theme.ink : Theme.line), lineWidth: on ? 1.2 : 1))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(on ? Theme.ink : Theme.edge), lineWidth: 1.2))
         }
     }
 }
@@ -113,23 +126,107 @@ struct ToggleButtonStyle: ButtonStyle {
             .foregroundStyle(on ? Color.white : Color(Theme.ink))
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 8).fill(on ? Color(Theme.loop) : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? Color(Theme.loop) : Color(Theme.sub).opacity(0.6), lineWidth: 1.2))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(on ? Color(Theme.loop) : Color(Theme.edge), lineWidth: 1.2))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(Rectangle())
     }
 }
 
+/// A text action: ink, medium, underlined, so it never reads as a caption (grey text is never clickable). Red for a
+/// problem's link (`accent`) and for anything that deletes (`role: .destructive`).
 struct TextButtonStyle: ButtonStyle {
     var size: CGFloat = 12
-    var ink = false   // for the one action in a row that should read as clickable, not as a note
     var accent = false   // a link to a problem (a place where a decode goes over full scale)
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: size, weight: ink || accent ? .medium : .regular))
-            .foregroundStyle(Color(accent ? Theme.accent : ink ? Theme.ink : Theme.sub))
-            .underline(ink || accent, color: Color(accent ? Theme.accent : Theme.ink).opacity(0.35))
-            .opacity(configuration.isPressed ? 0.6 : 1)
+        let red = accent || configuration.role == .destructive
+        let c = Color(red ? Theme.accentText : Theme.ink)
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.6) {
+            configuration.label
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(c)
+                .underline(true, color: c.opacity(0.35))
+        }
+    }
+}
+
+/// What a row or a marker is at (no box: a status is read, never pressed). One line, never wraps.
+struct StatusText: View {
+    enum Tone { case needsYou, waiting, done, kept, problem }
+    let text: String
+    let tone: Tone
+    /// false: the text may shorten instead of pushing what is beside it (a long summary on a folded row)
+    var fixed = true
+    init(_ text: String, _ tone: Tone, fixed: Bool = true) { self.text = text; self.tone = tone; self.fixed = fixed }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            switch tone {
+            case .needsYou: Circle().fill(Color(Theme.ink)).frame(width: 6, height: 6)
+            case .done: CheckGlyph().stroke(Color(Theme.fixed), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                .frame(width: 9, height: 9)
+            case .kept: CheckGlyph().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                .frame(width: 9, height: 9)
+            default: EmptyView()
+            }
+            Text(text)
+                .font(.system(size: 11.5, weight: tone == .needsYou || tone == .done ? .semibold : tone == .problem ? .medium : .regular))
+                .foregroundStyle(Color(color))
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: fixed, vertical: false)
+        .accessibilityElement(children: .ignore)   // the dot and the check are drawn, the words say it
+        .accessibilityLabel(text)
+    }
+
+    private var color: NSColor {
+        switch tone {
+        case .needsYou: return Theme.ink
+        case .waiting, .kept: return Theme.sub
+        case .done: return Theme.fixed
+        case .problem: return Theme.accentText
+        }
+    }
+}
+
+/// A row you can hear: a faint tint under the pointer, and an ink bar at the left edge while it is the one heard.
+struct RowState: ViewModifier {
+    let heard: Bool
+    @State private var hover = false
+    func body(content: Content) -> some View {
+        content
+            .background(Color(Theme.ink).opacity(hover ? 0.04 : 0))
+            .overlay(alignment: .leading) {
+                if heard { Rectangle().fill(Color(Theme.ink)).frame(width: 3) }
+            }
+            .onHover { hover = $0 }
+    }
+}
+
+extension View {
+    func rowState(heard: Bool) -> some View { modifier(RowState(heard: heard)) }
+}
+
+/// A heading that folds what is under it: the hand-drawn chevron, the title, then an optional summary.
+struct DisclosureHeader<Summary: View>: View {
+    let title: String
+    let open: Bool
+    var size: CGFloat = 13
+    let toggle: () -> Void
+    @ViewBuilder var summary: Summary
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 7, height: 9)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                Text(title).font(.system(size: size, weight: size >= 13 ? .semibold : .medium)).foregroundStyle(Color(Theme.ink))
+                summary
+            }
             .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)   // VoiceOver reads the title and the summary (the label's text)
+        .accessibilityValue(open ? String(localized: "펼쳐짐") : String(localized: "접힘"))
     }
 }
 
@@ -154,7 +251,7 @@ struct Segmented<T: Hashable>: View {
                 }
                     .padding(.horizontal, compact ? 8 : 11).padding(.vertical, compact ? 3 : 4)
                     .frame(minWidth: compact ? 0 : 28)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color(Theme.bg) : Color.clear)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color(Theme.segOn) : Color.clear)
                         .shadow(color: .black.opacity(on ? 0.08 : 0), radius: 1, y: 0.5))
                     .contentShape(Rectangle())
                     .onTapGesture { selection = value }
@@ -165,7 +262,7 @@ struct Segmented<T: Hashable>: View {
             }
         }
         .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.panel)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.groove)))
     }
 }
 
@@ -181,6 +278,15 @@ struct KeyCap: View {
             .padding(.horizontal, 3.5).padding(.vertical, 0.5)
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.5), lineWidth: 1))
             .accessibilityLabel(String(localized: "\(key) 키"))
+    }
+}
+
+/// Says something to VoiceOver without moving its focus (a marker deleted, with how to bring it back).
+enum Announce {
+    static func say(_ text: String) {
+        guard let app = NSApp else { return }
+        NSAccessibility.post(element: app, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     }
 }
 
@@ -201,6 +307,23 @@ struct PlayGlyph: Shape {
             p.addLine(to: CGPoint(x: r.minX + r.width * 0.26, y: r.maxY - r.height * 0.12))
             p.closeSubpath()
         }
+        return p
+    }
+}
+
+extension DisclosureHeader where Summary == EmptyView {
+    init(title: String, open: Bool, size: CGFloat = 13, toggle: @escaping () -> Void) {
+        self.init(title: title, open: open, size: size, toggle: toggle, summary: { EmptyView() })
+    }
+}
+
+/// A small hand-drawn check, for a chosen sound and a finished marker.
+struct CheckGlyph: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + r.width * 0.08, y: r.minY + r.height * 0.55))
+        p.addLine(to: CGPoint(x: r.minX + r.width * 0.4, y: r.maxY - r.height * 0.1))
+        p.addLine(to: CGPoint(x: r.maxX - r.width * 0.06, y: r.minY + r.height * 0.12))
         return p
     }
 }

@@ -72,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Self.returnKeysToTimeline(after: e)
             return e
         }
+        // Esc while typing a memo ends typing, so ↑ ↓, Esc and 1-9 work again (a text view keeps Esc for itself)
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in Self.escapeLeavesText(e) ? nil : e }
         // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
         if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
@@ -103,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if let k = env["AFTERTAKE_MARK"] { if k == "1" { model.addMark() } }
                 if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: false) }
+                // 되돌리기 bar; only on a folder opened for this run (it saves the deletion)
+                if let id = env["AFTERTAKE_DELETE_MARK"], env["AFTERTAKE_OPEN"] != nil { model.deleteMark(id) }
                 if env["AFTERTAKE_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
                 if env["AFTERTAKE_LOOP"] == "1" { model.looping = true }                                // 구간 반복
                 if env["AFTERTAKE_BUILD_MASTER"] == "1" { model.buildMaster() }                         // 완성본 만들기
@@ -127,6 +131,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             v = view.superview
         }
         win.makeFirstResponder(timeline)
+    }
+
+    /// Esc in an editable text view of the timeline's window hands the keys back to the timeline. Not while an
+    /// input method is composing (Korean): that Esc belongs to the composition.
+    static func escapeLeavesText(_ e: NSEvent) -> Bool {
+        guard e.keyCode == 53, let win = e.window, let text = win.firstResponder as? NSTextView, text.isEditable,
+              !text.hasMarkedText(), let timeline = TimelineContentView.keys, timeline.window === win else { return false }
+        return win.makeFirstResponder(timeline)
     }
 
     static func snapshot(to path: String) {

@@ -698,7 +698,7 @@ final class TimelineContentView: NSView {
             // the picked note, and notes the user marked: an outline in the mark's colour
             let isPicked = picked.map { $0.pitch == n.pitch && $0.span.lowerBound <= n.s + 0.02 && n.e <= $0.span.upperBound + 0.02 } ?? false
             if let m = model.mark(on: n, part: track.part, among: noteMarks) {
-                ctx.setStrokeColor(Theme.mark(m).withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.75).cgColor)
+                ctx.setStrokeColor(Theme.mark(m, done: model.isFinished(m)).withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.75).cgColor)
                 ctx.setLineWidth(m.id == model.selectedMarkID ? 2 : 1.25)
                 ctx.addPath(CGPath(roundedRect: box.insetBy(dx: -1, dy: -1), cornerWidth: 2.5, cornerHeight: 2.5, transform: nil))
                 ctx.strokePath()
@@ -788,7 +788,7 @@ final class TimelineContentView: NSView {
         for m in model.marks {
             let a = x(m.start), b = x(m.end)
             guard b >= -10, a <= bounds.width + 10 else { continue }
-            let col = Theme.mark(m)
+            let col = Theme.mark(m, done: model.isFinished(m))
             let selected = m.id == model.selectedMarkID
             if m.isPoint {
                 ctx.setFillColor(col.withAlphaComponent(selected ? 0.9 : 0.5).cgColor)
@@ -865,7 +865,7 @@ final class TimelineContentView: NSView {
         for (i, m) in model.marks.enumerated() {
             let a = x(m.start), b = x(m.end)
             guard b >= -10, a <= bounds.width + 10 else { continue }
-            let col = Theme.mark(m)
+            let col = Theme.mark(m, done: model.isFinished(m))
             let selected = m.id == model.selectedMarkID
             let y = L.rulerLane.maxY - 4
             if !m.isPoint {
@@ -929,7 +929,7 @@ final class TimelineContentView: NSView {
             guard let band = m.band else { continue }
             let r = bandRect(m.start, m.end, band, L.spectro)
             guard r.maxX >= 0, r.minX <= bounds.width else { continue }
-            let col = Theme.mark(m)
+            let col = Theme.mark(m, done: model.isFinished(m))
             ctx.setStrokeColor(col.withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.7).cgColor)
             ctx.setLineWidth(m.id == model.selectedMarkID ? 2 : 1.25)
             ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
@@ -1173,10 +1173,11 @@ final class TimelineContentView: NSView {
         case 51, 117:                                               // delete
             if let id = model.selectedMarkID, model.markFocused { model.deleteMark(id) }
             return
-        case 53:                                                    // escape
-            model.selectedMarkID = nil
-            model.selection = nil
-            model.looping = false
+        case 125, 126:                                              // down, up: the next or previous marker
+            model.openAdjacentMark(e.keyCode == 125 ? 1 : -1)
+            return
+        case 53:                                                    // escape: back to the list
+            model.closeMark()
             return
         default: break
         }

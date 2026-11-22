@@ -101,7 +101,27 @@ final class AppModel: ObservableObject {
     @Published var selection: ClosedRange<Double>? { didSet { if selection == nil, selectionBand != nil { selectionBand = nil } } }
     /// A box dragged on the frequency view: the selection's frequency band (Hz). M makes a mark with it.
     @Published var selectionBand: ClosedRange<Double>? { didSet { applyBand() } }
-    @Published var selectedMarkID: String? { didSet { if oldValue != selectedMarkID { applyBand() } } }
+    @Published var selectedMarkID: String? {
+        didSet {
+            guard oldValue != selectedMarkID else { return }
+            applyBand()
+            // a fix still loading for the marker that was open must not play, and reopen that marker, once it is in
+            if let w = spareListen, w.markID != selectedMarkID { spareListen = nil }
+        }
+    }
+    /// The window's undo manager (the window's view hands it over): ⌘Z brings a deleted marker back.
+    weak var undoManager: UndoManager?
+    /// The marker just deleted, for the panel's 되돌리기 (the same as ⌘Z) while it shows.
+    struct DeletedMark: Equatable {
+        let mark: Mark
+        let number: Int
+        let title: String
+        let wasOpen: Bool
+        let token = UUID()
+    }
+    @Published private(set) var deletedMark: DeletedMark?
+    /// The project the marker steps in ⌘Z belong to (reopening the same one keeps them).
+    private var shownRoot: URL?
     /// 이 대역만 듣기 (B): play only the band of the selection or the open mark.
     @Published private(set) var bandSolo = false
     /// True right after the user picked a mark (pin, row, drag); a plain timeline click clears it, so the
@@ -117,7 +137,7 @@ final class AppModel: ObservableObject {
     /// loaded there to play as soon as it is in.
     @Published private(set) var spareLoadingID: String?
     private var spareCandidateID: String?
-    private var spareListen: (markID: String?, removed: Bool?)?
+    private var spareListen: (markID: String?, removed: Bool?, focus: Bool)?
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
     /// 재생 속도 (0.5, 0.75, 1): slower with the pitch kept, for hearing a fast spot.
     @Published var speed: Float = 1 { didSet { player?.rate = speed } }
@@ -182,6 +202,9 @@ final class AppModel: ObservableObject {
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         spareCandidateID = nil; spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
+        // a deleted marker belongs to the project it came from: never bring it back into another one
+        if url != shownRoot { deletedMark = nil; undoManager?.removeAllActions(withTarget: self) }
+        shownRoot = url
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
         marks = []; lyricsOffset = 0
@@ -584,7 +607,7 @@ final class AppModel: ObservableObject {
                         self.spareLoadingID = nil
                         if let w = self.spareListen, let c = self.candidates.first(where: { $0.id == id }) {
                             self.spareListen = nil
-                            self.listen(to: c, at: w.markID, removed: w.removed)
+                            self.listen(to: c, at: w.markID, removed: w.removed, focus: w.focus)
                         }
                     }
                     if let a = self.autoListen, a.slot == slot {
@@ -691,6 +714,14 @@ final class AppModel: ObservableObject {
 
     /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
     func toggleRemoved() {
+        // from the original at an open marker: what this marker's fix took out, never another marker's (Grok)
+        if codecPair == nil, activeSlot == 0, lastCandidateSlot != Player.masterSlot, let m = selectedMark {
+            guard let c = abCandidate(at: m) else { status = String(localized: "이 마커에는 아직 수정본이 없어요"); return }
+            if hear(c, at: m, removed: true) {
+                status = String(localized: "차이 듣기: 목소리나 악기가 들리면 너무 강하게 수정한 거예요")
+            }
+            return
+        }
         // the 완성본 heard against a codec version: R hears what that codec changed
         let slot = codecPair ?? (activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot))
         if slot == Player.masterSlot {
@@ -716,8 +747,32 @@ final class AppModel: ObservableObject {
             else { status = codecWait(c) }
             return
         }
-        if activeSlot != 0 { setActive(0) }
-        else if let s = lastCandidateSlot ?? otherSlot { setActive(s) }
+        if activeSlot != 0 { setActive(0); return }
+        if let s = lastCandidateSlot, s == Player.masterSlot, loadedSlots.contains(s) { setActive(s); return }   // the 완성본 pair
+        if let m = selectedMark {
+            // another marker's fix sounds like the original here: with none of its own, stay (Grok)
+            guard let c = abCandidate(at: m) else { status = String(localized: "이 마커에는 아직 수정본이 없어요"); return }
+            hear(c, at: m, removed: false)
+            return
+        }
+        if let s = lastCandidateSlot ?? otherSlot { setActive(s) }
+    }
+
+    /// ` and R on an open marker's fix: switch to it, load one without a number key (it plays once it is in), or
+    /// wait for one whose key is still loading. True when it switched now.
+    @discardableResult private func hear(_ c: Candidate, at m: Mark, removed: Bool) -> Bool {
+        if let s = playSlot(of: c), loadedSlots.contains(s) {
+            hearingRemoved = removed
+            setActive(s)
+            return true
+        }
+        if let s = c.slot {
+            status = String(localized: "\(s)번 수정본을 읽는 중이에요")
+            autoListen = (s, m.id, c.id, removed)
+        } else {
+            listen(to: c, at: m.id, removed: removed, focus: false)
+        }
+        return false
     }
 
     func candidate(slot: Int) -> Candidate? {
@@ -893,10 +948,19 @@ final class AppModel: ObservableObject {
             if fixableStems.contains(where: { $0.part == n.part }) { m.stem = n.part }
         }
         pickedNote = nil
+        // the same spot marked again (same range, band and note) opens the marker already there: the list had
+        // eight 「방은」 중간 rows, five of them on one range (2026-11-22)
+        if let same = marks.first(where: { abs($0.start - m.start) < 0.01 && abs($0.end - m.end) < 0.01
+                && $0.fmin == m.fmin && $0.fmax == m.fmax && $0.pitch == m.pitch && $0.pitch_part == m.pitch_part }) {
+            selection = nil
+            selectMark(same.id, seek: false)
+            selectionChanged()
+            status = String(localized: "같은 곳에 이미 마커가 있어서 열었어요")
+            return
+        }
         marks.append(m)
         marks.sort { $0.start < $1.start }
-        selectedMarkID = m.id
-        markFocused = true
+        selectMark(m.id, reveal: false, seek: false)   // another marker's fix stops, the loop moves here (Grok)
         selection = nil
         saveMarks()
         selectionChanged()
@@ -922,28 +986,184 @@ final class AppModel: ObservableObject {
         updateMark(id) { $0.kind = k }
     }
 
+    /// Delete a marker. It can come back (⌘Z, or 되돌리기 on the panel) with everything it had: the memo, band,
+    /// effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
     func deleteMark(_ id: String) {
-        marks.removeAll { $0.id == id }
-        if selectedMarkID == id { selectedMarkID = nil }
+        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
+        let m = marks.remove(at: i)
+        let wasOpen = selectedMarkID == id
+        if wasOpen {
+            selectedMarkID = nil; markFocused = false
+            if looping, selection == nil { looping = false }   // it was looping this marker's range
+        }
         saveMarks()
+        let d = DeletedMark(mark: m, number: i + 1, title: markName(m), wasOpen: wasOpen)
+        deletedMark = d
+        undoManager?.registerUndo(withTarget: self) { $0.restoreMark(d) }
+        undoManager?.setActionName(String(localized: "마커 삭제"))
     }
 
-    func selectMark(_ id: String?, reveal shouldReveal: Bool = true) {
+    /// Put a deleted marker back where it was (in time order), and reopen it if it was open.
+    func restoreMark(_ d: DeletedMark) {
+        guard !marks.contains(where: { $0.id == d.mark.id }) else { return }
+        // back at its number: a marker sharing its start must not swap places with it (numbers, ↑/↓ order)
+        marks.insert(d.mark, at: min(d.number - 1, marks.count))
+        if !zip(marks, marks.dropFirst()).allSatisfy({ $0.start <= $1.start }) {
+            marks = marks.enumerated().sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
+        }
+        saveMarks()
+        if deletedMark?.mark.id == d.mark.id { deletedMark = nil }
+        // only as ⌘Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
+        if let u = undoManager, u.isUndoing || u.isRedoing {
+            u.registerUndo(withTarget: self) { $0.deleteMark(d.mark.id) }
+            u.setActionName(String(localized: "마커 삭제"))
+        }
+        if d.wasOpen { selectMark(d.mark.id) }
+        status = String(localized: "마커를 되돌렸어요")
+    }
+
+    /// 되돌리기 on the panel: ⌘Z when this delete is the last thing done, else put the marker back directly and
+    /// drop the marker steps from ⌘Z (an older step would act on a list that has changed since).
+    func undoDelete() {
+        guard let d = deletedMark else { return }
+        if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "마커 삭제") {
+            u.undo()
+            if marks.contains(where: { $0.id == d.mark.id }) { return }
+        }
+        undoManager?.removeAllActions(withTarget: self)
+        restoreMark(d)
+    }
+
+    /// ‹ 마커 목록 and Esc: back to the list; the selection and the loop that went with the marker end too.
+    func closeMark() {
+        selectMark(nil)
+        selection = nil
+        looping = false
+    }
+
+    func dismissDeleted(_ token: UUID) {
+        if deletedMark?.token == token { deletedMark = nil }
+    }
+
+    /// Open a marker (nil: none). `seek: false` keeps the playhead where it is.
+    func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true) {
+        let changed = id != selectedMarkID
         selectedMarkID = id
         markFocused = id != nil
+        if changed, let m = selectedMark { followMark(m) }
         guard let m = selectedMark else {
             if looping { applyLoop() }
             scheduleSession()
             return
         }
         selection = nil
-        let t = m.isPoint ? max(0, m.start - 0.2) : m.start
-        cursor = t
-        player?.seek(t)
+        if seek {
+            let t = m.isPoint ? max(0, m.start - 0.2) : m.start
+            cursor = t
+            player?.seek(t)
+        }
         if shouldReveal { reveal(m.start) }
         if looping { applyLoop() }
         scheduleSession()
     }
+
+    /// Opening a marker while a fix made for another marker is heard: hear this marker's chosen fix (when it is
+    /// loaded) or the original, so ` and R compare at this marker, and point ` at this marker's chosen or first
+    /// fix. The 완성본, the codec previews and fixes without a marker are left as they are.
+    private func followMark(_ m: Mark) {
+        let chosenSlot = candidates.first { $0.id == m.chosen_candidate_id && $0.mark_id == m.id }
+            .flatMap { playSlot(of: $0) }.flatMap { loadedSlots.contains($0) ? $0 : nil }
+        if activeSlot != 0, let c = candidate(slot: activeSlot), let other = c.mark_id, other != m.id,
+           marks.contains(where: { $0.id == other }) {
+            hearingRemoved = false   // A's difference must not become B's (Codex)
+            setActive(chosenSlot ?? 0)
+        }
+        // the 완성본 or a codec preview being compared with the original stays the pair
+        guard activeSlot != Player.masterSlot, !Player.isCodec(activeSlot), lastCandidateSlot != Player.masterSlot else { return }
+        let first = shownCandidates(for: m.id).compactMap(\.slot).filter { loadedSlots.contains($0) }.min()
+        if let s = chosenSlot ?? first { lastCandidateSlot = s }
+    }
+
+    /// What ` compares the original with at an open marker: the fix of it heard last, its choice, else its first
+    /// (one without a number key included: it loads first).
+    private func abCandidate(at m: Mark) -> Candidate? {
+        let mine = shownCandidates(for: m.id)
+        if let s = lastCandidateSlot, let c = candidate(slot: s), c.mark_id == m.id { return c }
+        return mine.first { $0.id == m.chosen_candidate_id } ?? mine.first { $0.slot != nil } ?? mine.first
+    }
+
+    /// ↑ / ↓: the previous or next marker in the list (the order of the numbers). With none open, ↓ opens the
+    /// nearest one at or after the playhead and ↑ the nearest one before it.
+    func openAdjacentMark(_ dir: Int) {
+        guard !marks.isEmpty else { return }
+        let target: Mark?
+        if let id = selectedMarkID, let i = marks.firstIndex(where: { $0.id == id }) {
+            target = marks.indices.contains(i + dir) ? marks[i + dir] : nil
+        } else {
+            let t = cursor - 0.001
+            target = dir > 0 ? marks.filter { $0.start >= t }.min { $0.start < $1.start }
+                             : marks.filter { $0.start < t }.max { $0.start < $1.start }
+        }
+        if let target { selectMark(target.id) }
+    }
+
+    /// The next marker after `id` (wrapping around) whose fixes wait for a choice.
+    func nextToChoose(after id: String?) -> Mark? {
+        let start = id.flatMap { i in marks.firstIndex { $0.id == i } }.map { $0 + 1 } ?? 0
+        let order = Array(marks[min(start, marks.count)...]) + Array(marks[..<min(start, marks.count)])
+        return order.first { m in
+            guard m.id != id else { return false }
+            switch state(of: m) {
+            case .fixes, .chosenMissing: return true
+            default: return false
+            }
+        }
+    }
+
+    /// 고를 것 (the list heading) and 다음 고를 곳 (the marker page).
+    func openNextToChoose() {
+        if let m = nextToChoose(after: selectedMarkID) { selectMark(m.id) }
+    }
+
+    /// Finished: a fix chosen (and still there) or the original kept. A choice whose fix was removed waits again.
+    func isFinished(_ m: Mark) -> Bool {
+        switch state(of: m) {
+        case .chosen, .keptOriginal: return true
+        default: return false
+        }
+    }
+
+    /// A row of 비교 듣기: whether it holds the marker's choice (its tint, no 보관) and whether the sound it shows
+    /// is the choice (✓ 선택됨, no 이걸로 선택). `shown` is the member shown, nil for the original row. With 보통
+    /// chosen, a group row showing 세게 holds the choice but offers 이걸로 선택 for 세게.
+    static func rowChoice(members: [String], shown: String?, chosenID: String?) -> (holds: Bool, isChoice: Bool) {
+        guard let shown else { let kept = chosenID == "original"; return (kept, kept) }
+        return (chosenID.map { members.contains($0) } ?? false, shown == chosenID)
+    }
+
+    /// The list heading's counts: markers whose fixes wait for a choice, requests not answered yet, finished ones.
+    struct MarkCounts: Equatable { var toChoose = 0, waiting = 0, done = 0 }
+    var markCounts: MarkCounts {
+        var n = MarkCounts()
+        for m in marks {
+            switch state(of: m) {
+            case .fixes, .chosenMissing: n.toChoose += 1
+            case .requested: n.waiting += 1
+            case .chosen, .keptOriginal: n.done += 1
+            case .fresh: break
+            }
+        }
+        return n
+    }
+
+    /// The user's own words for a marker: the first line of its memo, if there is one.
+    static func memoTitle(_ m: Mark) -> String? {
+        let first = m.note.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return first.isEmpty ? nil : first
+    }
+
+    /// What a marker is called in the list and on its page: its memo, else where it is.
+    func markName(_ m: Mark) -> String { Self.memoTitle(m) ?? describe(m) }
 
     /// Arrow keys: move the selected mark by `delta` seconds (both edges).
     func nudgeSelectedMark(_ delta: Double) {
@@ -960,12 +1180,6 @@ final class AppModel: ObservableObject {
         }
         updateMark(id) { $0.chosen_candidate_id = c?.id ?? "original"; $0.status = "resolved" }
         status = c.map { String(localized: "선택됨: \($0.shownLabel)") } ?? String(localized: "원본 유지로 선택함")
-    }
-
-    func chosenLabel(_ m: Mark) -> String? {
-        guard m.status == "resolved" else { return nil }
-        if m.chosen_candidate_id == "original" { return String(localized: "원본 유지") }
-        return candidates.first { $0.id == m.chosen_candidate_id }?.shownLabel ?? String(localized: "삭제된 수정본")
     }
 
     func reopen(_ id: String) {
@@ -1012,10 +1226,14 @@ final class AppModel: ObservableObject {
     }
 
     /// What a mark is waiting for, for the list on the right.
-    enum MarkState: Equatable { case fresh, requested, fixes(Int), chosen, keptOriginal }
+    enum MarkState: Equatable { case fresh, requested, fixes(Int), chosen, keptOriginal, chosenMissing }
 
     func state(of m: Mark) -> MarkState {
-        if m.status == "resolved" { return m.chosen_candidate_id == "original" ? .keptOriginal : .chosen }
+        if m.status == "resolved" {
+            if m.chosen_candidate_id == "original" { return .keptOriginal }
+            // the chosen fix was removed (by an AI, or by hand): it needs a choice again, it is not finished
+            return candidates.contains { $0.id == m.chosen_candidate_id } ? .chosen : .chosenMissing
+        }
         let n = Self.listenItems(shownCandidates(for: m.id)).count   // three strengths count once; put away ones not
         if n > 0 { return .fixes(n) }
         return m.requested == nil ? .fresh : .requested
@@ -1082,7 +1300,8 @@ final class AppModel: ObservableObject {
     /// Listen to a fixed version at its mark: select the mark, switch the sound, loop the spot, play.
     /// removed: true plays what it took out, false the fixed version itself, nil keeps the current mode
     /// (switching strengths while listening to what was removed).
-    func listen(to c: Candidate?, at markID: String?, removed: Bool? = false) {
+    /// focus: false for ` and R (listening, not working on the marker: ← → keep moving the playhead).
+    func listen(to c: Candidate?, at markID: String?, removed: Bool? = false, focus: Bool = true) {
         if let c, c.slot == nil, spareCandidateID != c.id || !loadedSlots.contains(Player.spareSlot) {
             // no number key: load it into the spare slot; it plays from here once it is in
             guard let f = files else { return }
@@ -1093,10 +1312,11 @@ final class AppModel: ObservableObject {
                 spareLoadingID = c.id
                 loadSource(slot: Player.spareSlot, file: f.url(c.file))
             }
-            spareListen = (markID, mode)
+            spareListen = (markID, mode, focus)
             return
         }
         if let id = markID, selectedMarkID != id { selectMark(id) }
+        if markID != nil, focus { markFocused = true }
         // a preview of a suggestion elsewhere may still be the loop: listening at a mark means the mark
         if markID != nil, selection != nil { selection = nil; selectionChanged() }
         if let removed { hearingRemoved = removed && c != nil }
@@ -1107,7 +1327,12 @@ final class AppModel: ObservableObject {
 
     /// The fixed side of the 원본 | 고친 소리 switch: the one playing, else the last one heard, else the first.
     /// The fixed version the top bar's switch plays: the one playing, else the last heard, else the first.
-    var fixedSlot: Int { activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? otherSlot ?? 0) }
+    var fixedSlot: Int {
+        if activeSlot != 0 { return activeSlot }
+        if lastCandidateSlot == Player.masterSlot, loadedSlots.contains(Player.masterSlot) { return Player.masterSlot }
+        if let m = selectedMark { return abCandidate(at: m).flatMap { playSlot(of: $0) }.flatMap { loadedSlots.contains($0) ? $0 : nil } ?? 0 }
+        return lastCandidateSlot ?? otherSlot ?? 0
+    }
 
     /// What ` goes to before anything was heard: the first fixed version, or the 완성본 when there is none.
     private var otherSlot: Int? {
@@ -1124,7 +1349,9 @@ final class AppModel: ObservableObject {
         if let v = codecVersion(slot: fixedSlot) {
             return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(Self.codecName(v))") : Self.codecName(v)
         }
-        guard let c = candidate(slot: fixedSlot) else { return String(localized: "수정본") }
+        // at an open marker its fix, named even before it is loaded (one without a number key)
+        guard let c = candidate(slot: fixedSlot) ?? (activeSlot == 0 ? selectedMark.flatMap(abCandidate(at:)) : nil)
+        else { return String(localized: "수정본") }
         let name = title(of: c)
         return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(name)") : name
     }

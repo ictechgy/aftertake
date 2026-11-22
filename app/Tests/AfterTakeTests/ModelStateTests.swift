@@ -692,6 +692,373 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(saved.status, "open")
     }
 
+    /// Two marks written straight into marks.json: (id, start, end, status, chosen).
+    private func writeMarks(_ d: URL, _ items: [(id: String, start: Double, end: Double, status: String, chosen: String?)]) throws {
+        let rows = items.map { m in
+            let chosen = m.chosen.map { "\"\($0)\"" } ?? "null"
+            return #"{"id":"\#(m.id)","start":\#(m.start),"end":\#(m.end),"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"\#(m.status)","chosen_candidate_id":\#(chosen),"created":"2026-11-22T10:00:00.000+09:00","updated":"2026-11-22T10:00:00.000+09:00"}"#
+        }
+        try #"{"schema_version":1,"marks":[\#(rows.joined(separator: ","))]}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+    }
+
+    func testArrowKeysStepThroughMarkersInListOrder() throws {
+        let d = try makeProject("arrows")
+        try writeMarks(d, [("m1", 0.1, 0.2, "open", nil), ("m2", 0.5, 0.5, "open", nil), ("m3", 0.8, 0.9, "open", nil)])
+        let model = AppModel()
+        model.open(d)
+        model.seek(0.45)
+        model.openAdjacentMark(1)                                    // none open: the first at or after the playhead
+        XCTAssertEqual(model.selectedMarkID, "m2")
+        XCTAssertTrue(model.markFocused)                             // Delete and ← → act on the marker opened
+        model.openAdjacentMark(1)
+        XCTAssertEqual(model.selectedMarkID, "m3")
+        model.openAdjacentMark(1)                                    // the last one stays
+        XCTAssertEqual(model.selectedMarkID, "m3")
+        model.openAdjacentMark(-1); model.openAdjacentMark(-1); model.openAdjacentMark(-1)
+        XCTAssertEqual(model.selectedMarkID, "m1")
+        model.selectMark(nil)
+        model.seek(0.95)
+        model.openAdjacentMark(1)                                    // nothing after the playhead: nothing opens
+        XCTAssertNil(model.selectedMarkID)
+        model.openAdjacentMark(-1)                                   // none open: the last one before the playhead
+        XCTAssertEqual(model.selectedMarkID, "m3")
+        model.closeMark()
+        model.seek(0.6)
+        model.openAdjacentMark(-1)
+        XCTAssertEqual(model.selectedMarkID, "m2")
+        model.selectMark("m3")
+        model.closeMark()                                            // the playhead is at m3's start
+        model.openAdjacentMark(1)
+        XCTAssertEqual(model.selectedMarkID, "m3")
+
+        // through the keys: ↑ ↓ on the timeline, Esc back to the list with the loop and selection off
+        let timeline = TimelineContentView(model: model)
+        func key(_ code: UInt16) {
+            timeline.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                                                    keyCode: code)!)
+        }
+        key(126)                                                     // ↑
+        XCTAssertEqual(model.selectedMarkID, "m2")
+        key(125)                                                     // ↓
+        XCTAssertEqual(model.selectedMarkID, "m3")
+        model.looping = true
+        key(53)                                                      // Esc
+        XCTAssertNil(model.selectedMarkID)
+        XCTAssertFalse(model.looping)
+        XCTAssertFalse(model.markFocused)
+    }
+
+    func testADeletedMarkerComesBackWithEverythingItHad() throws {
+        let d = try makeProject("undo")
+        let model = AppModel()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        model.open(d)
+        model.cursor = 0.05
+        model.addMark()
+        let earlier = try XCTUnwrap(model.selectedMarkID)
+        model.selection = 0.2...0.4
+        model.selectionBand = 2000...6000
+        model.addMark()
+        let id = try XCTUnwrap(model.selectedMarkID)
+        model.updateMark(id) { $0.note = "칙 소리\n둘째 줄"; $0.requested = ISO.now(); $0.amount = .hard
+                               $0.chosen_candidate_id = "original"; $0.status = "resolved" }
+        model.cursor = 0.8
+        model.addMark()
+        let before = try XCTUnwrap(model.marks.first { $0.id == id })
+        XCTAssertEqual(model.markName(before), "칙 소리")             // the memo's first line names it
+
+        model.selectMark(id)
+        undo.beginUndoGrouping(); model.deleteMark(id); undo.endUndoGrouping()
+        XCTAssertNil(model.marks.first { $0.id == id })
+        XCTAssertNil(model.selectedMarkID)
+        XCTAssertEqual(model.deletedMark?.number, 2)
+        XCTAssertEqual(model.deletedMark?.title, "칙 소리")
+        XCTAssertEqual(undo.undoActionName, "마커 삭제")
+
+        undo.undo()                                                   // ⌘Z
+        XCTAssertEqual(model.marks.first { $0.id == id }, before)     // memo, band, request, strength: all of it
+        XCTAssertEqual(model.marks.map(\.id)[0...1], [earlier, id])   // back in its place, between the others
+        XCTAssertEqual(model.selectedMarkID, id)                      // it was open, so it opens again
+        XCTAssertNil(model.deletedMark)
+        undo.redo()
+        XCTAssertNil(model.marks.first { $0.id == id })
+
+        model.undoDelete()                                            // 되돌리기 on the panel
+        XCTAssertEqual(model.marks.first { $0.id == id }, before)
+        XCTAssertTrue(undo.canRedo)                                    // it went through ⌘Z: redo deletes it again
+        // after typing elsewhere the delete is not the last step: the panel puts it back directly, and ⌘Z then
+        // has nothing left that would delete it again
+        undo.beginUndoGrouping(); model.deleteMark(id); undo.endUndoGrouping()
+        let typing = NSObject()
+        undo.beginUndoGrouping(); undo.registerUndo(withTarget: typing) { _ in }; undo.setActionName("Typing"); undo.endUndoGrouping()
+        model.undoDelete()
+        XCTAssertEqual(model.marks.first { $0.id == id }, before)
+        XCTAssertNotEqual(undo.undoActionName, "마커 삭제")
+        undo.undo()                                                   // the typing
+        XCTAssertFalse(undo.canUndo)                                  // no stale marker step left in ⌘Z
+        XCTAssertEqual(model.marks.first { $0.id == id }, before)
+        model.flush()
+        XCTAssertEqual(try marks(d).first { $0.id == id }?.note, "칙 소리\n둘째 줄")
+
+        // the open marker's loop ends with it
+        model.selectMark(id)
+        model.looping = true
+        undo.beginUndoGrouping(); model.deleteMark(id); undo.endUndoGrouping()
+        XCTAssertFalse(model.looping)
+        undo.undo()
+
+        // two markers on the same start: the first one comes back first (its number and ↑/↓ place)
+        model.selection = 0.2...0.4
+        model.selectionBand = 500...900
+        model.addMark()
+        let twin = try XCTUnwrap(model.selectedMarkID)
+        let order = model.marks.map(\.id)
+        XCTAssertEqual(order.firstIndex(of: id)! + 1, order.firstIndex(of: twin)!)
+        undo.beginUndoGrouping(); model.deleteMark(id); undo.endUndoGrouping()
+        undo.undo()
+        XCTAssertEqual(model.marks.map(\.id), order)
+        XCTAssertEqual(model.selectedMarkID, twin)                    // it was not open: the open one stays
+
+        // reopening the same song keeps ⌘Z; another song does not get this song's marker back
+        undo.beginUndoGrouping(); model.deleteMark(id); undo.endUndoGrouping()
+        model.open(d)
+        XCTAssertNotNil(model.deletedMark)
+        XCTAssertTrue(undo.canUndo)
+        model.open(try makeProject("other"))
+        XCTAssertNil(model.deletedMark)
+        XCTAssertFalse(undo.canUndo)
+    }
+
+    func testTheListCountsWhatWaitsAndOpensTheNextToChoose() throws {
+        let d = try makeProject("counts")
+        try writeMarks(d, [("m1", 0.1, 0.1, "open", nil), ("m2", 0.2, 0.2, "open", nil), ("m3", 0.3, 0.3, "resolved", "original"),
+                           ("m4", 0.4, 0.4, "resolved", "gone"), ("m5", 0.5, 0.5, "open", nil), ("m6", 0.6, 0.6, "resolved", "c6")])
+        try writeCandidates(d, [("c2", 1, "m2"), ("c5", 2, "m5"), ("c6", 3, "m6")])
+        let model = AppModel()
+        model.open(d)
+        wait { model.candidates.count == 3 }
+        model.request("m1")
+        XCTAssertEqual(model.state(of: model.marks[3]), .chosenMissing)   // its chosen fix was removed: choose again
+        XCTAssertEqual(model.markCounts, AppModel.MarkCounts(toChoose: 3, waiting: 1, done: 2))
+        XCTAssertEqual(model.nextToChoose(after: nil)?.id, "m2")
+        model.openNextToChoose()
+        XCTAssertEqual(model.selectedMarkID, "m2")
+        model.openNextToChoose()
+        XCTAssertEqual(model.selectedMarkID, "m4")
+        model.openNextToChoose()
+        XCTAssertEqual(model.selectedMarkID, "m5")
+        model.openNextToChoose()                                          // wraps around
+        XCTAssertEqual(model.selectedMarkID, "m2")
+        model.choose(model.candidates.first { $0.id == "c2" }, for: "m2")
+        XCTAssertEqual(model.markCounts, AppModel.MarkCounts(toChoose: 2, waiting: 1, done: 3))
+        XCTAssertEqual(model.nextToChoose(after: nil)?.id, "m4")
+        XCTAssertEqual(model.nextToChoose(after: "m5")?.id, "m4")          // wraps around, past the one chosen
+        XCTAssertFalse(model.isFinished(model.marks[3]))                  // a removed choice waits again
+        XCTAssertTrue(model.isFinished(model.marks[2]))
+        model.choose(nil, for: "m4")
+        XCTAssertNil(model.nextToChoose(after: "m5"))                     // the open one itself is not "next"
+        XCTAssertEqual(model.nextToChoose(after: nil)?.id, "m5")
+    }
+
+    func testMarkingTheSameSpotAgainOpensTheMarkerThere() throws {
+        let d = try makeProject("dupe")
+        let model = AppModel()
+        model.open(d)
+        model.selection = 0.2...0.4
+        model.addMark()
+        let first = try XCTUnwrap(model.selectedMarkID)
+        model.selectMark(nil)
+        model.selection = 0.2...0.4
+        model.addMark()
+        XCTAssertEqual(model.marks.count, 1)
+        XCTAssertEqual(model.selectedMarkID, first)
+        XCTAssertNil(model.selection)
+        model.selectMark(nil)
+        model.seek(0.7)
+        model.addMark()                                                   // a point
+        let point = try XCTUnwrap(model.selectedMarkID)
+        model.addMark()                                                   // again: it opens, the playhead stays
+        XCTAssertEqual(model.selectedMarkID, point)
+        XCTAssertEqual(model.cursor, 0.7, accuracy: 1e-6)
+        model.addMark()
+        XCTAssertEqual(model.marks.count, 2)
+        model.selection = 0.2...0.4                                       // the same range with a band is another spot
+        model.selectionBand = 1000...3000
+        model.addMark()
+        XCTAssertEqual(model.marks.count, 3)
+        model.selectMark(nil)
+        model.selection = 0.205...0.405                                   // within 10 ms on both ends: the same spot
+        model.addMark()
+        XCTAssertEqual(model.marks.count, 3)
+        XCTAssertEqual(model.selectedMarkID, first)
+        model.selection = 0.2...0.6                                       // another end: another spot
+        model.addMark()
+        model.selection = 0.25...0.4                                      // another start
+        model.addMark()
+        XCTAssertEqual(model.marks.count, 5)
+    }
+
+    func testOpeningAMarkerLeavesAnotherMarkersFix() throws {
+        let d = try makeProject("follow")
+        try writeMarks(d, [("mA", 0.1, 0.2, "open", nil), ("mB", 0.6, 0.7, "open", nil)])
+        try writeCandidates(d, [("a1", 1, "mA"), ("b1", 2, "mB"), ("loose", 3, nil)])
+        let model = AppModel()
+        model.open(d)
+        wait { [1, 2, 3].allSatisfy { model.loadedSlots.contains($0) } }
+        model.selectMark("mA")
+        model.setActive(1)
+        model.selectMark("mB")                     // A's fix sounds like the original here: hear the original
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertEqual(model.lastCandidateSlot, 2) // ` goes to B's fix
+        model.choose(model.candidates.first { $0.id == "b1" }, for: "mB")
+        model.selectMark("mA")
+        model.setActive(1)
+        model.selectMark("mB")                     // B has a choice: hear it
+        XCTAssertEqual(model.activeSlot, 2)
+        model.setActive(3)
+        model.selectMark("mA")                     // a fix without a marker is left alone
+        XCTAssertEqual(model.activeSlot, 3)
+        XCTAssertEqual(model.lastCandidateSlot, 1)
+
+        model.setActive(1)
+        model.toggleRemoved()                      // hearing what A's fix took out
+        XCTAssertTrue(model.hearingRemoved)
+        model.selectMark("mB")                     // B's chosen fix, not B's difference
+        XCTAssertEqual(model.activeSlot, 2)
+        XCTAssertFalse(model.hearingRemoved)
+
+        // M while A's fix plays: the new marker opens on the original, and the loop moves to it (Grok)
+        model.selectMark("mA")
+        model.setActive(1)
+        model.looping = true
+        model.seek(0.9)
+        model.addMark()
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertEqual(model.loopRange?.lowerBound ?? -1, 0.7, accuracy: 1e-6)
+        XCTAssertEqual(model.cursor, 0.9, accuracy: 1e-6)          // the playhead stays where M was pressed
+        model.looping = false
+
+        // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing
+        model.deleteMark("mA")
+        model.setActive(1)
+        model.selectMark("mB")
+        XCTAssertEqual(model.activeSlot, 1)
+    }
+
+    func testACompareRowOffersTheChoiceOfTheSoundItShows() {
+        // a group of three strengths with 보통 chosen
+        let g = ["soft", "normal", "hard"]
+        XCTAssertTrue(AppModel.rowChoice(members: g, shown: "normal", chosenID: "normal") == (true, true))   // ✓ 선택됨
+        XCTAssertTrue(AppModel.rowChoice(members: g, shown: "hard", chosenID: "normal") == (true, false))    // 이걸로 선택
+        XCTAssertTrue(AppModel.rowChoice(members: g, shown: "hard", chosenID: "other") == (false, false))
+        XCTAssertTrue(AppModel.rowChoice(members: [], shown: nil, chosenID: "original") == (true, true))     // 원본 유지
+        XCTAssertTrue(AppModel.rowChoice(members: [], shown: nil, chosenID: "normal") == (false, false))
+        XCTAssertTrue(AppModel.rowChoice(members: g, shown: "soft", chosenID: nil) == (false, false))
+    }
+
+    func testTheTopSwitchWaitsForAFixStillLoading() throws {
+        let d = try makeProject("abwait")
+        try writeMarks(d, [("mB", 0.6, 0.7, "open", nil)])
+        try writeCandidates(d, [("b1", 1, "mB")])
+        let model = AppModel()
+        model.open(d)                              // b1 is still being read
+        model.selectMark("mB")
+        XCTAssertFalse(model.loadedSlots.contains(1))
+        model.toggleRemoved()                      // R before it is in: nothing starts, no difference left on
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertFalse(model.hearingRemoved)
+        XCTAssertFalse(model.looping)
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertTrue(model.status.contains("1"))
+        wait { model.activeSlot == 1 }             // once it is in, R's difference plays
+        XCTAssertTrue(model.hearingRemoved)
+        model.stop()
+    }
+
+    func testTheTopSwitchComparesAtTheOpenMarker() throws {
+        let d = try makeProject("ab")
+        try writeMarks(d, [("mA", 0.1, 0.2, "open", nil), ("mB", 0.6, 0.7, "open", nil), ("mC", 0.9, 0.95, "open", nil)])
+        try writeCandidates(d, [("a1", 1, "mA"), ("bk", nil, "mB")])
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-cd34.wav"))
+        try #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"master-cd34.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":null,"tp":null},"gain_db":0.0,"after":{"i":null,"tp":null},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(1) && model.loadedSlots.contains(Player.masterSlot) }
+        model.selectMark("mA")
+        model.setActive(1)
+        model.selectMark("mB")                     // B's only fix has no number key
+        XCTAssertEqual(model.activeSlot, 0)
+        model.toggleAB()                           // `: B's fix, loaded into the spare slot (not A's)
+        wait { model.activeSlot == Player.spareSlot }
+        model.stop()
+        XCTAssertEqual(model.candidate(slot: Player.spareSlot)?.id, "bk")
+
+        // a marker with no fix of its own: `, R and the top switch stay with the original (Grok)
+        model.selectMark("mA")
+        model.setActive(1)
+        model.selectMark("mC")
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertEqual(model.fixedSlot, 0)
+        XCTAssertEqual(model.fixedLabel, "수정본")
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, 0)
+        model.toggleRemoved()
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertFalse(model.hearingRemoved)
+        model.selectMark("mA")                     // at A, R hears what A's fix took out
+        model.toggleRemoved()
+        XCTAssertEqual(model.activeSlot, 1)
+        XCTAssertTrue(model.hearingRemoved)
+        model.setActive(0)
+
+        // comparing the original with the 완성본: opening a marker keeps that pair
+        model.selectMark(nil)
+        model.listenMaster()
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, 0)
+        model.selectMark("mA")
+        model.toggleAB()
+        XCTAssertEqual(model.activeSlot, Player.masterSlot)
+        model.stop()
+    }
+
+    func testAFixStillLoadingDoesNotReopenTheMarkerLeft() throws {
+        let d = try makeProject("late")
+        try writeMarks(d, [("mA", 0.1, 0.2, "open", nil), ("mB", 0.6, 0.7, "open", nil)])
+        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA")])
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(1) }
+        let tenth = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
+        model.selectMark("mA")
+        model.listen(to: tenth, at: "mA")          // no number key: loads into the spare slot first
+        model.selectMark("mB")                     // ↓ before it is in
+        wait { model.spareLoadingID == nil }
+        model.stop()
+        XCTAssertTrue(model.loadedSlots.contains(Player.spareSlot))   // it did load; it just did not take over
+        XCTAssertEqual(model.selectedMarkID, "mB")
+        XCTAssertNotEqual(model.activeSlot, Player.spareSlot)
+
+        // Esc (and a drag) set the open marker directly: a fix still loading must not reopen it either
+        let other = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
+        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA"), ("eleventh", nil, "mA")])
+        wait { model.candidates.count == 3 }
+        let eleventh = try XCTUnwrap(model.candidates.first { $0.id == "eleventh" })
+        XCTAssertNotEqual(other.id, eleventh.id)
+        model.selectMark("mA")
+        model.listen(to: eleventh, at: "mA")
+        model.selectedMarkID = nil                 // Esc
+        wait { model.spareLoadingID == nil }
+        model.stop()
+        XCTAssertNil(model.selectedMarkID)
+        XCTAssertNotEqual(model.activeSlot, Player.spareSlot)
+    }
+
     func testClickInsidePausedLoopStaysWhereClicked() throws {
         let a = try makeProject("e")
         let model = AppModel()
