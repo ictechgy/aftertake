@@ -2,7 +2,9 @@
 
 Order (each card sees what the cards before it left):
     declick  클릭       what jumps above the sound on both sides, pulled down bin by bin, at the marked spot
-    tonal    고정음     narrow notches at steady tones that stand above their neighbours (hum, whine)
+    tonal    고정음     moving notches at tones that stay at one frequency (hum, whine, Suno's whistle)
+    attenuate 기준만큼 inside the marked span, what stands above the clean stretches around it (or the same
+                        moment in another repetition, a "donor") turned down to that level
     denoise  광대역 잡음 ffmpeg afftdn
     deess    치찰음     5-10 kHz turned down where it jumps above the voice's own 1-3 kHz body (ㅅ·ㅈ·ㅊ)
     deshimmer 쉬머/공진  per-frame cut of narrow peaks above ~1.5 kHz that stick out of the smoothed spectrum
@@ -21,17 +23,19 @@ import numpy as np
 
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
-from .messages import t as tr
+from .messages import lang, t as tr
 from .project import Project, ProjectError, decode, encode, ffmpeg
 
-CARDS = ("declick", "tonal", "denoise", "deess", "deshimmer", "eq")
-NAMES = {"declick": "클릭", "tonal": "고정음", "denoise": "광대역 잡음", "deess": "치찰음", "deshimmer": "쉬머/공진",
-         "eq": "EQ"}
+CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq")
+NAMES = {"declick": "클릭", "tonal": "고정음", "attenuate": "기준만큼", "denoise": "광대역 잡음", "deess": "치찰음",
+         "deshimmer": "쉬머/공진", "eq": "EQ"}
+REFS = ("near", "repeat")   # attenuate's reference: the stretches around the mark, or another repetition
+SPOT_CARDS = ("declick", "tonal")   # held to their spot and tones already; a mark's harmonics leave them alone
 PAD = 0.75        # seconds of the result on each side of the mark
 CONTEXT = 2.0     # seconds processed on each side, then trimmed to PAD (afftdn and others settle in)
 AMOUNT = {"soft": 0.3, "normal": 0.5, "hard": 0.8}
 # Where each card starts relative to the mark's 고칠 세기: the broad ones start gentler (they touch more).
-START = {"declick": 1.0, "tonal": 0.5, "denoise": 0.6, "deess": 1.0, "deshimmer": 0.6, "eq": 0.6}
+START = {"declick": 1.0, "tonal": 0.5, "attenuate": 1.0, "denoise": 0.6, "deess": 1.0, "deshimmer": 0.6, "eq": 0.6}
 EDGE_FADE = 0.05  # seconds over which the change fades in and out at the ends of the rendered stretch
 
 
@@ -56,21 +60,36 @@ def check_chain(chain: list[dict]) -> list[dict]:
     for c in chain:
         k = c.get("kind")
         if k not in CARDS:
-            raise ProjectError(f"모르는 카드입니다: {k} ({', '.join(CARDS)} 중 하나)")
+            raise ProjectError(tr("모르는 카드입니다: {kind} ({cards} 중 하나)", kind=k, cards=", ".join(CARDS)))
         if k in seen:
-            raise ProjectError(f"같은 카드가 두 번 있습니다: {k}")
+            raise ProjectError(tr("같은 카드가 두 번 있습니다: {kind}", kind=k))
         seen.add(k)
         a = float(c.get("amount", 0.5))
         if not 0.0 <= a <= 1.0:
-            raise ProjectError(f"{NAMES[k]} 세기는 0~1입니다: {a}")
-        out.append({"kind": k, "on": bool(c.get("on", True)), "amount": round(a, 3)})
+            name = NAMES[k] if lang() == "ko" else k          # the card's Korean name only in Korean (Codex)
+            raise ProjectError(tr("{name} 세기는 0~1입니다: {amount}", name=name, amount=a))
+        card = {"kind": k, "on": bool(c.get("on", True)), "amount": round(a, 3)}
+        if k == "attenuate":
+            ref = c.get("ref") or "near"
+            if ref not in REFS:
+                raise ProjectError(tr("기준만큼 줄이기의 기준은 near(앞뒤) 또는 repeat(다른 반복)입니다: {ref}", ref=ref))
+            card["ref"] = ref
+            if ref == "repeat" and c.get("offset") is not None:
+                off = float(c["offset"])
+                if not np.isfinite(off) or abs(off) < 0.5:
+                    raise ProjectError(tr("다른 반복까지의 거리(offset)는 0.5초 이상이어야 합니다: {offset}",
+                                          offset=c["offset"]))
+                card["offset"] = round(off, 3)
+        out.append(card)
     return sorted(out, key=lambda c: CARDS.index(c["kind"]))
 
 
 def describe(chain: list[dict]) -> str:
     """"클릭 50 · 광대역 잡음 30": the cards that are on, for a label or note."""
     on = [c for c in chain if c["on"]]
-    return " · ".join(f"{NAMES[c['kind']]} {round(c['amount'] * 100)}" for c in on) or "모두 끔"
+    def name(c):
+        return NAMES[c["kind"]] + ("(다른 반복)" if c.get("ref") == "repeat" else "")
+    return " · ".join(f"{name(c)} {round(c['amount'] * 100)}" for c in on) or "모두 끔"
 
 
 # -- steps --------------------------------------------------------------------------------------------
@@ -213,31 +232,307 @@ def deshimmer(x, sr, a, lo=4000.0):
     return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
 
 
-def tonal(x, sr, a, band=None):
-    """Notch steady tones: frequencies whose level stays above their neighbours in nearly every frame and
-    whose long-term level stands 10 dB above them (a hum or whine does; a sung note moves or stops). At most
-    3 notches, at most 12 dB deep, and never 80-1000 Hz (where the voice sings) unless the mark's band says so."""
-    n, hop = 8192, 2048
-    spec, win, n_out, n_pad = _stft(x, n, hop)
-    mag = np.abs(spec).sum(axis=2)
-    db = 20 * np.log10(mag + 1e-9)
-    f = np.fft.rfftfreq(n, 1 / sr)
-    width = max(5, int(round(f[1] and 60 / f[1])) | 1)               # ~60 Hz neighbourhood
-    excess = db - _smooth_freq(db, width)
-    steady = (excess > 6).mean(axis=0) >= 0.9
-    strong = excess.mean(axis=0) > 10
-    allowed = (f > 40) & ((f < 80) | (f > 1000))
+TONE_N, TONE_HOP = 8192, 1024   # 5.9 Hz bins at 48 kHz, 21 ms hop
+TONE_DB = 12.0                  # dB a tone stands above the ring around it (spectral.ring_excess)
+TONE_SHARE = 0.3                # of the marked span's frames it must stand out in
+TONE_OFF = 0.30                 # tone/f0 at least this far from a whole number: not a partial of the sung note
+TONE_ON = 0.18                  # closer than this to a whole number: a partial (2026-11-21: 0.08-0.17 measured)
+
+
+def _tone_spectrum(x, sr):
+    spec, win, n_out, n_pad = _stft(x, TONE_N, TONE_HOP)
+    p = (np.abs(spec) ** 2).sum(axis=2)
+    f = np.fft.rfftfreq(TONE_N, 1 / sr)
+    centre = (np.arange(len(p)) * TONE_HOP - TONE_N + TONE_N / 2) / sr
+    return spec, win, n_out, n_pad, p, f, centre
+
+
+def _median_distance(tone: float, f0: np.ndarray) -> float | None:
+    """Median over frames of how far tone/f0 sits from a whole number; a tone under half the pitch counts as
+    no partial (0.5). None without a known pitch."""
+    from .spectral import partial_distance
+
+    f0 = f0[f0 > 0]
+    if len(f0) == 0:
+        return None
+    d = np.where(tone < 0.5 * f0, 0.5, partial_distance(tone, f0))
+    d = d[np.isfinite(d)]
+    return float(np.median(d)) if len(d) else None
+
+
+def _covered(hz: float, f0: np.ndarray, df: float) -> float:
+    """How much the lobes of the sung note's partials cover `hz` (0..1, median over the frames; a frame with no
+    pitch covers nothing): near 1, tonal's partial protection would undo a notch there."""
+    from .spectral import partial_lobe
+
+    vals = []
+    for p0 in f0:
+        if p0 <= 0:
+            vals.append(0.0)
+            continue
+        k = max(1, int(round(hz / p0)))
+        vals.append(max(partial_lobe(np.array([hz]), kk * p0, p0, df)[0] for kk in (k - 1, k, k + 1) if kk >= 1))
+    return float(np.median(vals)) if vals else 0.0
+
+
+def find_tones(p, f, centre, band=None, focus=None, f0=None, limit=3) -> dict:
+    """Tones that sit at one frequency in a power spectrogram `p` (frames, bins) at frame times `centre`.
+
+    A tone is a local peak standing TONE_DB above the ring around it in TONE_SHARE of the frames of `focus`
+    (the marked span, at least 0.3 s), or a steady one (above the ring in 90% of all frames, 10 dB on average:
+    a hum or whine, as the card always took; at its own peak, and with the sung pitch known not on a partial the
+    protection would give back). With a band, any tone in the band counts: the band is the user's
+    say. Without one a steady tone is looked for above 1 kHz and below 80 Hz (a hum), one that comes and goes
+    above 1 kHz only (below, it is a bass note: under half the sung pitch it would pass for no partial and be
+    cut), and that one is taken only when the sung pitch `f0` (from melody.json; Hz per frame, 0 unknown) shows
+    it is no partial of the note
+    (median distance of tone/f0 from a whole number at least TONE_OFF) and the mix's own leading pitch does not
+    call it one (under TONE_ON). Anything that can't be told is left alone and listed in `skipped`: drawing a
+    band around it lets the card take it. Returns {"tones": [{bin, hz, share, excess, steady}],
+    "skipped": [{hz, why}]} ("partial": looks like a partial, "unknown": no sung pitch to tell)."""
+    from .spectral import hsum_f0, local_peaks, ring_excess
+
+    out: dict = {"tones": [], "skipped": []}
+    if len(p) < 4:
+        return out
+    db = 10 * np.log10(p + 1e-20)
+    ex = ring_excess(db, f)
+    allowed = (f > 40) & ((f < 80) | (f > 1000))                 # steady tones (a hum below 80 Hz too)
+    moving = f > 1000                                             # tones that come and go: whistles, not bass notes
     if band:
-        allowed = (f >= band[0]) & (f <= band[1])
-    peaks = steady & strong & allowed
-    if not peaks.any() or len(spec) < 4:
+        allowed = moving = (f >= band[0]) & (f <= band[1])
+    hit = local_peaks(db) & (ex > TONE_DB) & moving[None, :]
+    # steady (a hum, a whine) on the card's old measure: over a ~60 Hz average that includes the bin, so a held
+    # note's vibrato or chorus partials and a pad are not taken (the hollow ring above would take them)
+    flat = db - _smooth_freq(db, max(5, int(round(60 / float(f[1] - f[0]))) | 1))
+    # ...at its own peak, on average (a bin on the skirt of an 82 Hz bass note passed the under-80 Hz gate and its
+    # notch reached the note, Grok) and frame by frame within a bin (a bass line's notes keep the bins between them
+    # above a 60 Hz average, but no one bin is the peak through 90% of the frames, as a hum is)
+    avg = db.mean(axis=0)
+    peak = np.r_[False, (avg[1:-1] >= avg[:-2]) & (avg[1:-1] >= avg[2:]), False]
+    lp = local_peaks(db)
+    near_peak = lp | np.roll(lp, 1, axis=1) | np.roll(lp, -1, axis=1)
+    peak &= near_peak.mean(axis=0) >= 0.9
+    lo, hi = (focus if focus else (centre[0], centre[-1]))
+    if hi - lo < 0.3:
+        mid = (lo + hi) / 2
+        lo, hi = mid - 0.15, mid + 0.15
+    inside = (centre >= lo) & (centre <= hi)
+    if not inside.any():
+        inside[int(np.argmin(np.abs(centre - (lo + hi) / 2)))] = True
+    share = hit[inside].mean(axis=0)
+    steady = ((flat > 6).mean(axis=0) >= 0.9) & (flat.mean(axis=0) > 10) & allowed & peak
+    score = np.where((share >= TONE_SHARE) | steady, share * np.clip(ex[inside].mean(axis=0), 0, None) + steady, 0)
+    mix = None
+    for b in np.argsort(-score):
+        if score[b] <= 0 or len(out["tones"]) >= limit:
+            break
+        if any(abs(int(b) - o["bin"]) <= 4 for o in out["tones"]) or \
+                any(abs(float(f[b]) - o["hz"]) <= 2.5 * (f[1] - f[0]) for o in out["skipped"]):
+            continue                                     # the same peak again (not a tone just beside it)
+        hz = float(f[b])
+        if not band and steady[b] and f0 is not None and _covered(hz, f0, float(f[1] - f[0])) > 0.9:
+            # a straight held note's partial (steady by the old rule): tonal's protection would undo its notch,
+            # so it takes no slot from a whistle and is not reported as cut (Grok)
+            out["skipped"].append({"hz": round(hz, 1), "why": "partial", "dist": _median_distance(hz, f0)})
+            continue
+        if not band and not steady[b]:
+            on = inside & hit[:, max(0, b - 2):b + 3].any(axis=1)
+            sung = _median_distance(hz, f0[on]) if f0 is not None else None
+            if mix is None:
+                mix = hsum_f0(p, f)
+            mixed = _median_distance(hz, mix[on])
+            # the distance that decided (for the app's hint: only a likely whistle is worth naming)
+            dist = sung if sung is not None else mixed
+            if sung is None:
+                out["skipped"].append({"hz": round(hz, 1), "why": "unknown", "dist": dist})
+                continue
+            if sung < TONE_OFF or (mixed is not None and mixed < TONE_ON):
+                out["skipped"].append({"hz": round(hz, 1), "why": "partial", "dist": dist})
+                continue
+        out["tones"].append({"bin": int(b), "hz": hz, "share": round(float(share[b]), 3),
+                             "excess": round(float(ex[inside, b].mean()), 1), "steady": bool(steady[b])})
+    return out
+
+
+def _line_half(db: np.ndarray, ex: np.ndarray, b: int, df: float) -> tuple[float, float]:
+    """Half-widths (Hz) of the tone at bin b below and above it, where it stands out: on each side the bins
+    within 6 dB of its peak, median over frames, times 1.5; 3 bins to 45 Hz. Each side on its own, so a second
+    peak or a shoulder on one side does not widen the notch on the other (Grok)."""
+    rows = np.flatnonzero(ex[:, b] > TONE_DB)
+    if len(rows) == 0:
+        return 3 * df, 3 * df
+    sides = []
+    for step in (-1, 1):
+        widths = []
+        for i in rows:
+            top = db[i, b]
+            k = 0
+            while 0 <= b + step * (k + 1) < db.shape[1] and db[i, b + step * (k + 1)] > top - 6 and k < 12:
+                k += 1
+            widths.append(k + 0.5)
+        sides.append(float(np.clip(1.5 * np.median(widths) * df, 3 * df, 45.0)))
+    return sides[0], sides[1]
+
+
+def tonal(x, sr, a, band=None, focus=None, f0=None, report=None):
+    """고정음: notch tones that stay at one frequency while the music moves (a hum, a whine, Suno's whistle;
+    see find_tones). Each frame of a tone that comes and goes is cut by how far it stands above the ring around
+    it, minus 3 dB, at most 12 dB * a, so it is only cut where it sticks out; a steady one (hum, whine) by
+    12 dB * a throughout. At most 3 tones. The notch is as wide as the tone's
+    line on each side (1.5x, 3 bins to 45 Hz) with raised-cosine skirts as wide again. Where the sung pitch is
+    known (melody.json or the marker's note) it is kept off the lobes of the note's partials in that frame;
+    with a band the tone's own line is always cut in full and only the skirts are kept off.
+    `f0(times)`: the sung pitch (Hz, 0 unknown) at times in seconds into x, or None. `report`: a dict that
+    gets what find_tones found ("tones"), measured on what this card was given (after 클릭 제거)."""
+    from .spectral import partial_lobe, ring_excess
+
+    spec, win, n_out, n_pad, p, f, centre = _tone_spectrum(x, sr)
+    sung = None if f0 is None else np.asarray(f0(centre), dtype=float)
+    found = find_tones(p, f, centre, band, focus, sung)
+    if report is not None:
+        report["tones"] = found
+    if not found["tones"]:
         return x.copy()
-    best = np.flatnonzero(peaks)[np.argsort(-excess.mean(axis=0)[peaks])][:3]
-    depth = 12 * a                                                   # dB
-    g = np.ones(len(f))
-    for i in best:
-        g[max(0, i - 1):i + 2] = np.minimum(g[max(0, i - 1):i + 2], 10 ** (-depth / 20))
-    return _istft(spec * g[None, :, None], win, n_out, n_pad, n, hop)
+    db = 10 * np.log10(p + 1e-20)
+    ex = ring_excess(db, f)
+    df = float(f[1] - f[0])
+    # the sung pitch (melody.json only: the mix's own estimate wanders on noise and would undo the notch)
+    pitch = sung if sung is not None else np.zeros(len(p))
+    g = np.ones(p.shape)
+    for t in found["tones"]:
+        b, hz = t["bin"], t["hz"]
+        if t["steady"]:
+            cut = np.full(len(p), 12.0 * a)              # a hum or whine is all defect: the old full notch
+        else:
+            stick = ex[:, max(0, b - 2):b + 3].max(axis=1)
+            cut = np.convolve(np.clip(stick - 3.0, 0, 12.0 * a), np.ones(3) / 3, "same")
+        below, above = _line_half(db, ex, b, df)
+        d = np.where(f < hz, (hz - f) / below, (f - hz) / above)
+        shape = np.where(d <= 1, 1.0, np.where(d < 2, 0.5 + 0.5 * np.cos(np.pi * (d - 1)), 0.0))
+        near = np.flatnonzero(shape > 0)
+        core = d[near] <= 1
+        for i in np.flatnonzero(cut > 0):
+            row = shape[near].copy()
+            if pitch[i] > 0:
+                for k in range(max(1, int(hz / pitch[i]) - 1), int(hz / pitch[i]) + 3):
+                    lobe = partial_lobe(f[near], k * pitch[i], pitch[i], df)
+                    if band:
+                        lobe[core] = 0.0                 # the user's band: the tone's own line is always cut
+                    # otherwise a partial is spared in that frame, also one the note moves onto after the tone
+                    row *= 1 - lobe
+            g[i, near] = np.minimum(g[i, near], 10 ** (-(cut[i] * row) / 20))
+    return _istft(spec * g[:, :, None], win, n_out, n_pad, TONE_N, TONE_HOP)
+
+
+ATT_N, ATT_HOP = 2048, 512
+NEAR_GAP, NEAR_WIDTH = 0.10, 0.30   # s: the reference stretches start this far from the mark and are this long
+ATT_LOW = 150.0                     # Hz: the lowest frequency touched when the mark has no band (ref "repeat")
+DONOR_HOLD = 2                      # frames (+-21 ms) a donor bin is held: one take's consonant may come early
+REF_SPREAD = 2                      # bins (+-47 Hz) a reference bin is held...
+REF_CENTS = 40.0                    # ...and a donor's at least this far in pitch: another take sung a little off counts
+REF_LEVEL = 90                      # percentile of a side's frames: how loud a bin gets there, not its typical level
+POINT = 0.005                       # s: a mark shorter than this is a point (the app's own threshold)
+REF_QUIET = 25.0                    # dB: a side this far under the stretch's usual level is a rest, not a reference
+CUT_KNEE = 6.0                      # dB above the margin from which a bin is taken all the way down to the reference
+
+
+def _hold(m: np.ndarray, frames: int = 0, bins: int = 0, f: np.ndarray | None = None,
+          cents: float = 0.0) -> np.ndarray:
+    """Running maximum over +-frames, then over +-max(bins, `cents` at each bin's frequency) bins: the reference
+    only explains less of the mark, never more."""
+    out = m.copy()
+    for sh in range(1, frames + 1):
+        out[sh:] = np.maximum(out[sh:], m[:-sh])
+        out[:-sh] = np.maximum(out[:-sh], m[sh:])
+    width = np.full(m.shape[1], bins)
+    if f is not None and cents > 0:
+        df = float(f[1] - f[0])
+        width = np.maximum(width, np.ceil(f * (2 ** (cents / 1200) - 1) / df).astype(int))
+    base, held, res = out.copy(), out.copy(), out.copy()
+    for sh in range(1, int(width.max()) + 1):
+        held[:, sh:] = np.maximum(held[:, sh:], base[:, :-sh])
+        held[:, :-sh] = np.maximum(held[:, :-sh], base[:, sh:])
+        res[:, width == sh] = held[:, width == sh]
+    return res
+
+
+def _low_ramp(f: np.ndarray, low: float) -> np.ndarray:
+    """0 below low/2^(1/6), 1 from `low` up, raised cosine between (no step in the spectrum at `low`)."""
+    with np.errstate(divide="ignore"):
+        o = np.log2(np.maximum(f, 1e-9) / low)
+    return np.where(o >= 0, 1.0, np.where(o > -1 / 6, 0.5 + 0.5 * np.cos(np.pi * o * 6), 0.0))
+
+
+def attenuate(x, sr, a, focus, band=None, donor=None):
+    """기준만큼 줄이기: inside the marked span, turn each bin down by how far it stands above a reference, minus a
+    margin; never up (gains stay in 0..1).
+
+    The reference is held over neighbouring bins (+-REF_SPREAD) before it is compared with the mark's own bins
+    (bin for bin, then the cut is eased over 3 bins x 3 frames), so it can only explain less: a reference
+    identical to the mark changes nothing. Reference:
+    - `donor` None ("앞뒤"): the clean stretches NEAR_GAP before and after the span (NEAR_WIDTH long), how loud
+      each bin gets there (REF_LEVEL percentile: a continuing note's vibrato partial sweeps across bins, so its
+      median is low and the median cut it), the louder of the two sides (a note that starts or keeps going there
+      is not taken for the defect). Needs a band: a sung syllable's own consonants and air stand far above its
+      neighbours (2026-11-21: 2-8 kHz lost 1-4 dB even at a 15 dB margin), so render refuses "near" without one.
+    - `donor`: the same moment in another repetition, already on x's clock and level (same shape as x), also
+      held over +-DONOR_HOLD frames and +-REF_CENTS in pitch (another take is sung a little off and with its
+      own vibrato: without that hold, 40 cents off lost up to 6.6 dB of music; near takes no such hold, it
+      would hide a whistle among the partials).
+    A side far under the loud level (the stretch's, or the mark's own when it is the only loud sound there: an
+    isolated syllable or hit) is a rest, no reference; with neither side usable it is refused.
+    A bin within 6 dB of the reference is left alone; from 6 + CUT_KNEE dB up it is taken down to the reference,
+    by at most 15a dB, inside a band. Without one (donor only) the margin is 8 dB and the most 9a dB, from
+    ATT_LOW up. A point mark acts over +-50 ms; any other mark over its own span (with 20 ms ramps)."""
+    spec, win, n_out, n_pad = _stft(x, ATT_N, ATT_HOP)
+    mag = np.sqrt((np.abs(spec) ** 2).sum(axis=2))            # root of the channel powers: opposite sides count
+    f = np.fft.rfftfreq(ATT_N, 1 / sr)
+    centre = (np.arange(len(mag)) * ATT_HOP - ATT_N + ATT_N / 2) / sr
+    s0, e0 = float(focus[0]), float(focus[1])
+    s, e = s0, e0
+    if e - s < POINT:
+        mid = (s + e) / 2
+        s, e = mid - 0.05, mid + 0.05
+    ramp = 0.02
+    w = np.clip(np.minimum((centre - (s - ramp)) / ramp, ((e + ramp) - centre) / ramp), 0, 1)
+    if donor is None:
+        before = (centre >= s - NEAR_GAP - NEAR_WIDTH) & (centre <= s - NEAR_GAP)
+        after = (centre >= e + NEAR_GAP) & (centre <= e + NEAR_GAP + NEAR_WIDTH)
+        total = 10 * np.log10((mag ** 2).sum(axis=1) + 1e-20)   # each frame's energy (a sum of magnitudes made
+                                                                  # spread noise as loud as a sung vowel, Grok)
+        # the loud level: the stretch's (90th percentile), or the mark's own when the mark is the only loud
+        # sound in it (an isolated syllable: the stretch's percentile would then be the quiet, Grok). The mark's
+        # own on its span as marked (+-20 ms): a point is the sound it was put on, not the +-50 ms it acts over,
+        # which around an isolated sound is mostly quiet (Codex)
+        at = (centre > s0 - ramp) & (centre < e0 + ramp)
+        if not at.any():
+            at[int(np.argmin(np.abs(centre - (s0 + e0) / 2)))] = True
+        # its loud frames: a short sound inside a longer mark in the quiet still sets the bar (Grok)
+        usual = max(float(np.percentile(total, 90)), float(np.percentile(total[at], 90)))
+        sides = [np.percentile(mag[m], REF_LEVEL, axis=0) for m in (before, after)
+                 if m.sum() >= 3 and np.median(total[m]) >= usual - REF_QUIET]   # a rest is no reference
+        if not sides:
+            raise ProjectError(tr("마커 앞뒤가 비어 있거나 너무 조용해 견줄 수 없어요. 기준을 다른 반복으로 바꾸거나 마커를 옮겨 주세요."))
+        ref = _hold(np.max(sides, axis=0)[None, :], 0, REF_SPREAD)
+    else:
+        dspec, *_ = _stft(np.asarray(donor, dtype=np.float32), ATT_N, ATT_HOP)
+        ref = _hold(np.sqrt((np.abs(dspec) ** 2).sum(axis=2)), DONOR_HOLD, REF_SPREAD, f, REF_CENTS)
+    over = 20 * np.log10((mag + 1e-12) / (ref + 1e-12))
+    # a bin within the margin of the reference is the music; one CUT_KNEE beyond it is the defect and goes all
+    # the way down to the reference (as RX's Attenuate); in between, part of the way
+    def down(margin, most):
+        return np.clip(over * np.clip((over - margin) / CUT_KNEE, 0, 1), 0, most)
+    if band:
+        from .bands import band_mask
+        cut = down(6.0, 15.0 * a) * band_mask(ATT_N, sr, *band)[None, :]
+    else:
+        cut = down(8.0, 9.0 * a) * _low_ramp(f, ATT_LOW)[None, :]
+    cut *= w[:, None]
+    k3 = np.ones(3) / 3
+    cut = np.apply_along_axis(lambda c: np.convolve(c, k3, "same"), 1, cut)
+    cut = np.apply_along_axis(lambda c: np.convolve(c, k3, "same"), 0, cut)
+    return _istft(spec * (10 ** (-cut / 20))[:, :, None], win, n_out, n_pad, ATT_N, ATT_HOP)
 
 
 def eq(x, sr, a, band=None):
@@ -252,9 +547,12 @@ STEPS = {"tonal": tonal, "denoise": denoise, "deshimmer": deshimmer}
 
 
 def process(x: np.ndarray, sr: int, chain: list[dict], band: tuple[float, float] | None = None,
-            focus: tuple[float, float] | None = None) -> np.ndarray:
+            focus: tuple[float, float] | None = None, f0=None, donor=None, report=None) -> np.ndarray:
     """Run the cards that are on, in order. With a band, keep only the change inside it. `focus` is the
-    marked span in seconds within x (클릭 works only there)."""
+    marked span in seconds within x (클릭 works only there). `f0(times)`: the sung pitch (Hz, 0 unknown) at
+    times in seconds within x, from melody.json, or None. `donor`: another repetition of x's moment, on x's
+    clock and level (same shape), for attenuate with ref "repeat"; without it attenuate uses the stretches
+    around the mark. `report`: a dict tonal fills with what it found (see tonal)."""
     y = x.astype(np.float32)
     for c in check_chain(chain):
         if not c["on"] or c["amount"] <= 0:
@@ -269,13 +567,78 @@ def process(x: np.ndarray, sr: int, chain: list[dict], band: tuple[float, float]
         elif k == "deshimmer" and band:
             y = deshimmer(y, sr, a, lo=max(150.0, band[0] / 2))
         elif k == "tonal":
-            y = tonal(y, sr, a, band)
+            y = tonal(y, sr, a, band, focus, f0, report)
+        elif k == "attenuate":
+            if focus is None:
+                continue
+            y = attenuate(y, sr, a, focus, band, donor if c.get("ref") == "repeat" else None)
         else:
             y = STEPS[k](y, sr, a)
     if band:
         delta, _ = split_band(y - x, sr, *band)
         y = (x + delta).astype(np.float32)
     return y
+
+
+def _donor_for(project, mark, chain, audio, sr, ca, cb, band):
+    """The donor window for attenuate "repeat" on x's clock and level, what was used, and the chain with the
+    offset that was used (so opening the candidate as cards keeps it)."""
+    from . import donors
+
+    s, e = float(mark["start"]), float(mark["end"])
+    att = next(c for c in chain if c["kind"] == "attenuate")
+    if att.get("offset") is None:
+        d = donors.pick(project, mark, audio, sr)
+        offset, score, auto = d["offset"], d["score"], True
+    else:
+        # the card keeps the offset the user chose: the +-40 ms re-alignment is done again at every render (a
+        # 0.50 s pick aligned to 0.48 s, written back, would fail the card check next time, Codex)
+        offset, score = donors.refine(audio, sr, s, e, float(att["offset"]))
+        auto = False
+    shift = int(round(offset * sr))
+    # (the distance was checked on the offset asked for, check_chain / donors.search; the +-40 ms re-alignment
+    # may bring a 0.50 s pick a little closer, which is still that repetition, Grok)
+    if s + offset < 0 or e + offset > len(audio) / sr:
+        raise ProjectError(tr("기준으로 고른 다른 반복이 곡 밖으로 나가요. 다른 반복을 골라 주세요."))
+    # the donor on x's clock; where its surroundings run past the song, silence (only the mark itself is
+    # compared, and that part is inside the song)
+    window = np.zeros((cb - ca, audio.shape[1]), np.float32)
+    lo, hi = max(0, ca + shift), min(len(audio), cb + shift)
+    if hi > lo:
+        window[lo - (ca + shift):hi - (ca + shift)] = audio[lo:hi]
+    gain, judged = donors.level_gain(audio, sr, s, e, offset, band)
+    lines = project.lyrics.get("lines", [])
+    li = donors.marked_line(lines, s + offset, e + offset, project.lyrics_offset)
+    info = {"offset": round(offset, 3), "start": round(s + offset, 3), "end": round(e + offset, 3),
+            "score": round(float(score), 3), "auto": auto, "line": None if li is None else li + 1,
+            "section": None if li is None else lines[li].get("section"), **judged}
+    if auto:                                             # the engine's pick goes into the chain, so opening the
+        chain = [{**c, "offset": round(offset, 3)} if c["kind"] == "attenuate" else c for c in chain]   # draft keeps it
+    return (window * gain).astype(np.float32), info, chain
+
+
+def _keep_harmonics(x, y, sr, mode, melody, mark, t0, band, orig=None):
+    """Only the part of the change y - x on the mark's note's partials ("partials") or between them ("gaps").
+    The mask is built from `orig` (the original audio there; x when None), and with a band the masked change is
+    held to the band again (the mask's own spectral spread stays inside it)."""
+    from .spectral import f0_from_melody, harmonic_mask, keep_masked, note_span
+
+    s0, e0 = note_span(mark)
+
+    def weights(times, f, db):
+        song = times + t0
+        f0 = f0_from_melody(melody, song, mark)
+        # judged on the mask's own frames (21 ms apart): a check on a finer grid passed marks the mask then
+        # treated as unpitched, and every masked card did nothing (Grok)
+        if mode == "partials" and not (f0[(song >= s0) & (song <= e0)] > 0).any():
+            raise ProjectError(tr("이 마커는 음높이를 몰라 배음만 고칠 수 없어요. 음표에서 음을 골라 마커를 만들거나 배음 사이로 바꿔 주세요."))
+        return harmonic_mask(mode, song, f0, f, db, band)
+
+    out = keep_masked(x, y, sr, weights, ref=orig)
+    if band:
+        delta, _ = split_band(out - x, sr, *band)
+        out = (x + delta).astype(np.float32)
+    return out
 
 
 def _fit_len(x: np.ndarray, n: int) -> np.ndarray:
@@ -289,7 +652,16 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
 
     The user's own card render replaces that mark's previous one (same slot); an AI draft (`draft`) is a
-    candidate of its own. The candidate carries `chain` so the app can open it as cards."""
+    candidate of its own. The candidate carries `chain` so the app can open it as cards.
+
+    기준만큼 줄이기 with ref "repeat" compares the mark with another repetition (donors.py): the card's `offset`
+    (re-aligned within +-40 ms), or the best donor when it has none. The candidate records it as `donor` and
+    in its chain. A mark's `harmonics` ("partials" / "gaps") keeps only the change on the note's partials or
+    between them (spectral.harmonic_mask), after every card but declick and tonal and the band, also on a stem
+    fix (there, with declick on, nothing is masked: one STFT carries every stem card's gain). The candidate
+    records the mark's setting either way: opening it as cards brings the same recipe back.
+    On a stem only STEM_CARDS run; an AI draft with another card on is refused (the user's own cards for a
+    stem mark show the others greyed out)."""
     mark = next((m for m in project.marks if m.get("id") == mark_id), None)
     if mark is None:
         raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
@@ -312,6 +684,20 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     x = audio[a:b]
     part = mark.get("stem")
     fit = None
+    mode = mark.get("harmonics")
+    from .project import read_json
+    from .spectral import sung_pitch
+
+    melody = read_json(project.root / "melody.json", None)
+    f0 = (lambda t: sung_pitch(melody, t + ca / sr, mark)) if (melody or mark.get("pitch") is not None) else None
+    donor, donor_info = None, None
+    report: dict = {}                                    # what the tonal card found, filled by process
+    att = next((c for c in chain if c["kind"] == "attenuate" and c["on"] and c["amount"] > 0), None)
+    if att and not part:
+        if att.get("ref") == "repeat":
+            donor, donor_info, chain = _donor_for(project, mark, chain, audio, sr, ca, cb, band)
+        elif not band:
+            raise ProjectError(tr("앞뒤와 견주려면 대역이 있어야 해요. 스펙트로그램에 네모를 그려 대역 마커를 새로 만들거나 기준을 다른 반복으로 바꿔 주세요."))
     if part:
         # fix one instrument: process its stem, then turn the mix down bin by bin by what the fix took from
         # the stem, weighted by that stem's share of the mix (see stems.guided)
@@ -322,6 +708,10 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         stem = _fit_len(decode(project.root / entry["file"], sr, ch), len(audio))
         rest = others_of(project, part, sr, ch, len(audio))
         on_stem = [c for c in chain if c["kind"] in STEM_CARDS]
+        off_stem = [NAMES[c["kind"]] for c in chain if c["kind"] not in STEM_CARDS and c["on"] and c["amount"] > 0]
+        if draft and off_stem:
+            raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.",
+                                  names=", ".join(off_stem)))
         if not any(c["on"] and c["amount"] > 0 for c in on_stem):
             raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 그중 하나를 켜 주세요."))
         xs = stem[ca:cb]
@@ -330,13 +720,33 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         spot = check_spot(audio[ca:cb], xs, ys, sr, card_band(on_stem, band, sr), focus)
         if not spot["ok"]:
             raise ProjectError(tr(spot["why"]))
-        clicks = any(c["kind"] == "declick" and c["on"] for c in on_stem)
+        clicks = any(c["kind"] == "declick" and c["on"] and c["amount"] > 0 for c in on_stem)
         y = guided(audio[ca:cb], xs, ys, sr, None if rest is None else rest[ca:cb], n=512 if clicks else 1024)
         y = y[a - ca:b - ca]
+        if mode in ("partials", "gaps") and not clicks:
+            y = _keep_harmonics(x, y, sr, mode, melody, mark, a / sr, band)
         fit = {"part": part, "name": entry["name"], **spot}
         chain = on_stem
     else:
-        y = process(audio[ca:cb], sr, chain, band, (s - ca / sr, e - ca / sr))[a - ca:b - ca]
+        focus = (s - ca / sr, e - ca / sr)
+        if mode in ("partials", "gaps"):
+            # declick and tonal are already held to their spot and their tones: the mask would undo a notch
+            # that sits between the partials, so only the other cards' change goes through it
+            spot = [c for c in chain if c["kind"] in SPOT_CARDS]
+            rest = [c for c in chain if c["kind"] not in SPOT_CARDS]
+            ys = process(audio[ca:cb], sr, spot, band, focus, f0, donor, report) if spot else audio[ca:cb]
+            yr = process(ys, sr, rest, band, focus, f0, donor) if rest else ys
+            y = _keep_harmonics(ys[a - ca:b - ca], yr[a - ca:b - ca], sr, mode, melody, mark, a / sr, band, x)
+        else:
+            y = process(audio[ca:cb], sr, chain, band, focus, f0, donor, report)[a - ca:b - ca]
+    tones = None
+    if "tones" in report:
+        # what the tonal card took and what it left (could not tell from a sung partial), for the app to say;
+        # one that looks like a partial of the note (closer than TONE_ON) is not worth naming
+        found = report["tones"]
+        likely = [{"hz": t["hz"], "why": t["why"]} for t in found["skipped"]
+                  if t.get("dist") is None or t["dist"] >= TONE_ON]    # None: past the 40th partial, can't tell
+        tones = {"cut": [round(t["hz"], 1) for t in found["tones"]], "left": likely[:3]}
     # the change fades in and out over EDGE_FADE at both ends, so the splice never steps
     k = min(int(EDGE_FADE * sr), len(y) // 2)
     w = np.ones(len(y), np.float32)
@@ -352,7 +762,10 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         item = add_candidate(project, f, label or ("AI 초안" if draft else "카드로 고친 소리"), mark_id,
                              note=(f"{fit['name']}에만: " if fit else "") + describe(chain), offset=a / sr,
                              align=False,
-                             extra={"chain": chain, "cards": not draft, **({"stem": fit} if fit else {})},
+                             extra={"chain": chain, "cards": not draft, **({"stem": fit} if fit else {}),
+                                    **({"donor": donor_info} if donor_info else {}),
+                                    **({"tones": tones} if tones else {}),
+                                    **({"harmonics": mode} if mode in ("partials", "gaps") else {})},
                              replace=old["id"] if old else None, candidate_id=cid)
     finally:
         f.unlink(missing_ok=True)

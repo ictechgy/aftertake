@@ -368,6 +368,50 @@
         }
       }
     },
+    "%@Hz는 노래 배음인지 알 수 없어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left %@ Hz alone: it can't tell whether it is a partial of the sung note. Draw a box at that pitch to make a new marker and turn on Tone removal to cut it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@Hz は歌の倍音かどうか分からないので残しました。その高さに四角を描いて新しいマーカーを作り、持続音除去をオンにすると削ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法判断 %@ Hz 是否是歌声的泛音，所以保留了。在那个高度画个方框新建标记，再打开去持续音就会削掉。"
+          }
+        }
+      }
+    },
+    "%@Hz는 노래 배음일 수 있어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Left %@ Hz alone: it may be a partial of the sung note. Draw a box at that pitch to make a new marker and turn on Tone removal to cut it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@Hz は歌の倍音かもしれないので残しました。その高さに四角を描いて新しいマーカーを作り、持続音除去をオンにすると削ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Hz 可能是歌声的泛音，所以保留了。在那个高度画个方框新建标记，再打开去持续音就会削掉。"
+          }
+        }
+      }
+    },
     "%@kHz 공진음 의심": {
       "localizations": {
         "en": {
@@ -693,6 +737,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "主歌 %lld"
+          }
+        }
+      }
+    },
+    "(다른 반복)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " (another repeat)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（別の繰り返し）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "（另一处重复）"
           }
         }
       }
@@ -1968,6 +2034,72 @@
         }
       }
     },
+    "같은 가사": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Same lyrics"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ歌詞"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相同歌词"
+          }
+        }
+      }
+    },
+    "같은 가사를 다시 부르는 곳이 없어요. 앞뒤 기준을 써 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These lyrics are not sung again anywhere. Use the before/after reference."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ歌詞をもう一度歌う所がありません。前後を基準にしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有再次唱这句歌词的地方。请用前后作为参照。"
+          }
+        }
+      }
+    },
+    "같은 높이(%@Hz)가 튀는 곳이에요. 추가한 마커에는 이 높이의 대역과 같은 이펙트가 들어가요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Places where the same pitch (%@ Hz) sticks out. Markers you add get a band at this pitch and the same effects."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ高さ（%@Hz）が目立つ所です。追加したマーカーにはこの高さの帯域と同じエフェクトが入ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同一音高（%@ Hz）突出的地方。添加的标记会带上这个音高的频段和相同的效果器。"
+          }
+        }
+      }
+    },
     "같은 소리가 곡의 다른 곳에도 있는지 찾아요": {
       "localizations": {
         "en": {
@@ -2034,6 +2166,28 @@
         }
       }
     },
+    "같은 소리가 있을 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May have the same sound"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ音があるかもしれません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能有同样的声音"
+          }
+        }
+      }
+    },
     "건반": {
       "localizations": {
         "en": {
@@ -2052,28 +2206,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "键盘"
-          }
-        }
-      }
-    },
-    "계속 울리는 삐·웅 소리": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A beep or hum that keeps ringing"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "鳴り続けるピーやブーンという音"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "一直响的哔声或嗡声"
           }
         }
       }
@@ -2694,6 +2826,28 @@
         }
       }
     },
+    "기준": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参照"
+          }
+        }
+      }
+    },
     "기준 소리: %@": {
       "localizations": {
         "en": {
@@ -2712,6 +2866,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "查找依据：%@"
+          }
+        }
+      }
+    },
+    "기준만큼 줄이기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準まで下げる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "压到参照"
+          }
+        }
+      }
+    },
+    "기준보다 튀는 만큼만": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only what sticks out above the reference"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準より目立つ分だけ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只压比参照突出的部分"
+          }
+        }
+      }
+    },
+    "기준으로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準にする"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用作参照"
+          }
+        }
+      }
+    },
+    "기준을 바꿨어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reference changed: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準を変えました: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参照已更换：%@"
           }
         }
       }
@@ -2914,6 +3156,28 @@
         }
       }
     },
+    "높이가 그대로인 삐·윙·휘파람 소리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A beep, hum or whistle that stays at one pitch"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高さの変わらないピー・ブーン・口笛のような音"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音高不变的哔声、嗡声或口哨声"
+          }
+        }
+      }
+    },
     "눈금자의 마커 핀 가장자리를 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요": {
       "localizations": {
         "en": {
@@ -2932,6 +3196,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "拖动标尺上标记的边缘，或用 ← →（0.01 秒）、⇧← →（0.001 秒）移动"
+          }
+        }
+      }
+    },
+    "다른 반복": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another repeat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の繰り返し"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另一处重复"
+          }
+        }
+      }
+    },
+    "다른 반복 찾기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find repeats"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繰り返しを探す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查找重复"
+          }
+        }
+      }
+    },
+    "다른 반복 찾는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finding repeats…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "繰り返しを探しています…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在查找重复…"
           }
         }
       }
@@ -3718,6 +4048,28 @@
         }
       }
     },
+    "마커를 옮겼거나 대역을 바꿨으면 다시 찾아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search again if you moved the marker or changed the band"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを動かしたか帯域を変えたら、もう一度探します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果移动了标记或改了频段，就重新查找"
+          }
+        }
+      }
+    },
     "마커를 옮겼으면 다시 찾아요. 제외한 곳은 다시 나오지 않아요": {
       "localizations": {
         "en": {
@@ -4252,6 +4604,28 @@
         }
       }
     },
+    "박자가 조금 어긋나요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timing is slightly off"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイミングが少しずれています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节拍稍有偏差"
+          }
+        }
+      }
+    },
     "반주": {
       "localizations": {
         "en": {
@@ -4292,6 +4666,160 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销刚添加的 %lld 个标记"
+          }
+        }
+      }
+    },
+    "배음 사이": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Between"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音の間"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "泛音之间"
+          }
+        }
+      }
+    },
+    "배음 사이: 배음은 두고 그 사이의 숨·잡음만 고쳐요 (음표가 없으면 약한 바닥 소리만). 배음만은 음표에서 고른 음이나 보컬 음표가 있을 때 써요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Between: fixes only the breath and noise between the partials, leaving the partials (without notes, only the quiet floor). Partials only needs a note picked in Notes or the vocal notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音の間: 倍音はそのままに、その間の息やノイズだけ直します（音符がなければ弱い底の音だけ）。倍音だけは、音符で選んだ音かボーカルの音符があるときに使えます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "泛音之间：保留泛音，只修复它们之间的气声和噪声（没有音符时只修弱的底噪）。仅泛音需要在音符里选的音或人声音符"
+          }
+        }
+      }
+    },
+    "배음 제한": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonics"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音の制限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "泛音限制"
+          }
+        }
+      }
+    },
+    "배음 제한: 배음 사이 (음의 배음은 두고 그 사이만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic limit: between (leave the note's partials, fix only between them. render_chain follows the marker's harmonic limit)\n"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音の制限: 倍音の間（音の倍音はそのままに、その間だけ直して。render_chain はマーカーの倍音の制限に従います）\n"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "泛音限制：泛音之间（保留音的泛音，只修它们之间。render_chain 会遵循标记的泛音限制）\n"
+          }
+        }
+      }
+    },
+    "배음 제한: 배음만 (그 음의 배음만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic limit: partials only (fix only that note's partials. render_chain follows the marker's harmonic limit)\n"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音の制限: 倍音だけ（その音の倍音だけ直して。render_chain はマーカーの倍音の制限に従います）\n"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "泛音限制：仅泛音（只修那个音的泛音。render_chain 会遵循标记的泛音限制）\n"
+          }
+        }
+      }
+    },
+    "배음만": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partials"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音だけ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅泛音"
+          }
+        }
+      }
+    },
+    "배음만: 그 음의 배음만 고쳐요. 배음 사이: 배음은 두고 그 사이의 숨·잡음만 고쳐요. 클릭·고정음 제거는 그대로예요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Partials: fixes only that note's partials. Between: leaves the partials and fixes only the breath and noise between them. Click and tone removal stay as they are"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "倍音だけ: その音の倍音だけ直します。倍音の間: 倍音はそのままに、その間の息やノイズだけ直します。クリック除去と持続音除去はそのままです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅泛音：只修那个音的泛音。泛音之间：保留泛音，只修它们之间的气声和噪声。去咔哒声和去持续音不受影响"
           }
         }
       }
@@ -5726,24 +6254,24 @@
         }
       }
     },
-    "스펙트로그램에서 네모로 대역을 지정하면 그 대역만 수정해요.": {
+    "스펙트로그램에 네모를 그려 대역 마커를 만들면 그 대역만 수정해요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Draw a box on the spectrogram to fix only that band."
+            "value": "Draw a box on the spectrogram to make a band marker: it fixes only that band."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スペクトログラムで四角を描いて帯域を指定すると、その帯域だけ直します。"
+            "value": "スペクトログラムに四角を描いて帯域のマーカーを作ると、その帯域だけ直します。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在频谱图上画方框指定频段，就只修那个频段。"
+            "value": "在频谱图上画个方框做成频段标记，就只修那个频段。"
           }
         }
       }
@@ -5880,6 +6408,72 @@
         }
       }
     },
+    "앞뒤": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Before/after"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前後"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前后"
+          }
+        }
+      }
+    },
+    "앞뒤 기준은 대역이 있어야 해요. 스펙트로그램에 네모를 그려 대역 마커를 새로 만들거나 다른 반복을 기준으로 삼아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Before/after needs a band. Draw a box on the spectrogram to make a new band marker, or use another repeat as the reference."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前後を基準にするには帯域が必要です。スペクトログラムに四角を描いて帯域のマーカーを新しく作るか、別の繰り返しを基準にします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用前后作参照需要频段。请在频谱图上画个方框新建频段标记，或用另一处重复作参照。"
+          }
+        }
+      }
+    },
+    "앞뒤: 마커 바로 앞뒤의 소리와 견줘요 (대역이 있어야 해요). 다른 반복: 같은 가사를 다시 부르는 곳과 견줘요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Before/after: compares with the sound just before and after the marker (needs a band). Another repeat: compares with where the same lyrics are sung again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前後: マーカーのすぐ前後の音と比べます（帯域が必要です）。別の繰り返し: 同じ歌詞をもう一度歌う所と比べます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前后：和标记前后紧挨的声音比较（需要频段）。另一处重复：和再次唱相同歌词的地方比较"
+          }
+        }
+      }
+    },
     "약하게": {
       "localizations": {
         "en": {
@@ -5898,6 +6492,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "轻"
+          }
+        }
+      }
+    },
+    "없음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "None"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "なし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无"
           }
         }
       }
@@ -7224,6 +7840,28 @@
         }
       }
     },
+    "이 반복과 견줘서 튀는 만큼만 줄여요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lower only what sticks out compared with this repeat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この繰り返しと比べて目立つ分だけ下げます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和这处重复比较，只压突出的部分"
+          }
+        }
+      }
+    },
     "이 소리와 비슷하게 튀는 곳을 곡 전체에서 찾아요. 찾은 곳은 들어 보고 마커를 추가해요": {
       "localizations": {
         "en": {
@@ -7774,6 +8412,28 @@
         }
       }
     },
+    "저절로 쓸 만한 곳이 없어요. 들어 보고 하나를 골라 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No repeat is good enough to use automatically. Listen and choose one."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動で使えるほど合う所がありません。聴いて一つ選んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有合适到能自动使用的地方。请试听后选一处。"
+          }
+        }
+      }
+    },
     "전주": {
       "localizations": {
         "en": {
@@ -8016,6 +8676,28 @@
         }
       }
     },
+    "조가 다를 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May be in another key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調が違うかもしれません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调可能不同"
+          }
+        }
+      }
+    },
     "주파수: %@ (이 대역만 수정해 줘. extract_region의 band_path, add_candidate의 band_only)\n": {
       "localizations": {
         "en": {
@@ -8078,6 +8760,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "点击一行或按数字键试听"
+          }
+        }
+      }
+    },
+    "지금 기준": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In use"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "基準中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前参照"
           }
         }
       }
@@ -8342,6 +9046,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有找到"
+          }
+        }
+      }
+    },
+    "처음엔 가장 잘 맞는 곳을 저절로 써요. 들어 보고 바꿀 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "At first the best match is used automatically. Listen and change it if you like."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最初はいちばん合う所を自動で使います。聴いて変えられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一开始会自动用最匹配的地方。可以试听后更换。"
           }
         }
       }
@@ -8654,6 +9380,28 @@
         }
       }
     },
+    "클릭하면 이 반복을 원본에서 반복 재생": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to loop this repeat in the original"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリックでこの繰り返しをオリジナルでループ再生"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击在原版中循环播放这处重复"
+          }
+        }
+      }
+    },
     "클릭하면 이 위치에서 원본 반복 재생": {
       "localizations": {
         "en": {
@@ -8782,6 +9530,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "突然冒出的咔嗒声和爆音"
+          }
+        }
+      }
+    },
+    "편곡이 달라 보여요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The arrangement looks different"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アレンジが違うようです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编曲看起来不同"
           }
         }
       }

@@ -20,6 +20,8 @@ Words used throughout (Korean: DAW terms, noun labels, short 해요체 sentences
   강도 / 유형 / 대역  Strength / Type / Band   強さ / 種類 / 帯域         强度 / 类型 / 频段
   스펙트로그램        Spectrogram              スペクトログラム          频谱图
   곡 점검             Song checkup             曲チェック                歌曲检查
+  기준 / 다른 반복    Reference / Another repeat 基準 / 別の繰り返し     参照 / 另一处重复
+  배음 제한           Harmonic limit           倍音の制限                泛音限制
 """
 
 T: dict[str, tuple[str, str, str]] = {
@@ -66,7 +68,7 @@ T: dict[str, tuple[str, str, str]] = {
     '디에서': ('De-esser', 'ディエッサー', '去齿音'),
     '쇳소리 제거': ('De-shimmer', '金属音除去', '去金属声'),
     '툭 튀는 클릭·팝': ('Clicks and pops', 'プツッと鳴るクリック・ポップ', '突然冒出的咔嗒声和爆音'),
-    '계속 울리는 삐·웅 소리': ('A beep or hum that keeps ringing', '鳴り続けるピーやブーンという音', '一直响的哔声或嗡声'),
+    '높이가 그대로인 삐·윙·휘파람 소리': ('A beep, hum or whistle that stays at one pitch', '高さの変わらないピー・ブーン・口笛のような音', '音高不变的哔声、嗡声或口哨声'),
     '쉬- 하고 깔린 잡음': ('Hiss underneath', 'サーッと下に敷かれたノイズ', '垫在底下的嘶嘶声'),
     'ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리': ('Harsh s, j and ch sounds', '耳に刺さるサ行・ジャ行・チャ行の音', '刺耳的 s、j、ch 音'),
     '마커 대역의 날카로운 울림': ('A sharp ring in the marker’s band', 'マーカー帯域の鋭い響き', '标记频段里的尖锐鸣响'),
@@ -109,7 +111,7 @@ T: dict[str, tuple[str, str, str]] = {
     '음': ('Note', '音', '音'),
     '음표 보기': ('Show notes', '音符を表示', '显示音符'),
     '요청문 복사': ('Copy request', 'リクエスト文をコピー', '复制请求'),
-    '스펙트로그램에서 네모로 대역을 지정하면 그 대역만 수정해요.': ('Draw a box on the spectrogram to fix only that band.', 'スペクトログラムで四角を描いて帯域を指定すると、その帯域だけ直します。', '在频谱图上画方框指定频段，就只修那个频段。'),
+    '스펙트로그램에 네모를 그려 대역 마커를 만들면 그 대역만 수정해요.': ('Draw a box on the spectrogram to make a band marker: it fixes only that band.', 'スペクトログラムに四角を描いて帯域のマーカーを作ると、その帯域だけ直します。', '在频谱图上画个方框做成频段标记，就只修那个频段。'),
     '스펙트로그램 켜기': ('Show spectrogram', 'スペクトログラムを表示', '显示频谱图'),
     '주파수별로 소리를 보여 줘요. 그 위에서 네모를 드래그해 대역 마커를 만들어요 (⌘2)': ('Shows the sound by frequency. Drag a box on it for a band marker (⌘2)', '周波数ごとに音を表示します。その上で四角をドラッグして帯域マーカーを作ります（⌘2）', '按频率显示声音。在上面拖出方框来添加频段标记（⌘2）'),
     '곡 전체에서만 사용': ('Whole song only', '曲全体でのみ使用', '仅用于整首歌'),
@@ -433,4 +435,39 @@ T: dict[str, tuple[str, str, str]] = {
     '클릭하면 완성본을 들어요. ` 키로 원본과 바꿔 들어요': ('Click to hear the finished song. Switch with the original with the ` key', 'クリックで完成版を聴きます。` キーでオリジナルと切り替えます', '点击试听成品。按 ` 键和原版切换'),
     '클릭하면 이 마커를 열어요': ('Click to open this marker', 'クリックでこのマーカーを開きます', '点击打开这个标记'),
     '피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요.': ('The peak reached %@, so it stopped at %@. No limiter is used.', 'ピークが%@に達したので%@で止めました。リミッターは使いません。', '峰值到了 %@，所以停在 %@。不用限幅器。'),
+    '%@Hz는 노래 배음인지 알 수 없어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요.': ("Left %@ Hz alone: it can't tell whether it is a partial of the sung note. Draw a box at that pitch to make a new marker and turn on Tone removal to cut it.", '%@Hz は歌の倍音かどうか分からないので残しました。その高さに四角を描いて新しいマーカーを作り、持続音除去をオンにすると削ります。', '无法判断 %@ Hz 是否是歌声的泛音，所以保留了。在那个高度画个方框新建标记，再打开去持续音就会削掉。'),
+    '%@Hz는 노래 배음일 수 있어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요.': ('Left %@ Hz alone: it may be a partial of the sung note. Draw a box at that pitch to make a new marker and turn on Tone removal to cut it.', '%@Hz は歌の倍音かもしれないので残しました。その高さに四角を描いて新しいマーカーを作り、持続音除去をオンにすると削ります。', '%@ Hz 可能是歌声的泛音，所以保留了。在那个高度画个方框新建标记，再打开去持续音就会削掉。'),
+    '(다른 반복)': (' (another repeat)', '（別の繰り返し）', '（另一处重复）'),
+    '같은 가사': ('Same lyrics', '同じ歌詞', '相同歌词'),
+    '같은 가사를 다시 부르는 곳이 없어요. 앞뒤 기준을 써 주세요.': ('These lyrics are not sung again anywhere. Use the before/after reference.', '同じ歌詞をもう一度歌う所がありません。前後を基準にしてください。', '没有再次唱这句歌词的地方。请用前后作为参照。'),
+    '같은 높이(%@Hz)가 튀는 곳이에요. 추가한 마커에는 이 높이의 대역과 같은 이펙트가 들어가요.': ('Places where the same pitch (%@ Hz) sticks out. Markers you add get a band at this pitch and the same effects.', '同じ高さ（%@Hz）が目立つ所です。追加したマーカーにはこの高さの帯域と同じエフェクトが入ります。', '同一音高（%@ Hz）突出的地方。添加的标记会带上这个音高的频段和相同的效果器。'),
+    '같은 소리가 있을 수 있어요': ('May have the same sound', '同じ音があるかもしれません', '可能有同样的声音'),
+    '기준': ('Reference', '基準', '参照'),
+    '기준만큼 줄이기': ('Match reference', '基準まで下げる', '压到参照'),
+    '기준으로': ('Use', '基準にする', '用作参照'),
+    '기준을 바꿨어요: %@': ('Reference changed: %@', '基準を変えました: %@', '参照已更换：%@'),
+    '다른 반복': ('Another repeat', '別の繰り返し', '另一处重复'),
+    '다른 반복 찾기': ('Find repeats', '繰り返しを探す', '查找重复'),
+    '다른 반복 찾는 중…': ('Finding repeats…', '繰り返しを探しています…', '正在查找重复…'),
+    '마커를 옮겼거나 대역을 바꿨으면 다시 찾아요': ('Search again if you moved the marker or changed the band', 'マーカーを動かしたか帯域を変えたら、もう一度探します', '如果移动了标记或改了频段，就重新查找'),
+    '박자가 조금 어긋나요': ('Timing is slightly off', 'タイミングが少しずれています', '节拍稍有偏差'),
+    '배음 사이': ('Between', '倍音の間', '泛音之间'),
+    '배음 사이: 배음은 두고 그 사이의 숨·잡음만 고쳐요 (음표가 없으면 약한 바닥 소리만). 배음만은 음표에서 고른 음이나 보컬 음표가 있을 때 써요': ('Between: fixes only the breath and noise between the partials, leaving the partials (without notes, only the quiet floor). Partials only needs a note picked in Notes or the vocal notes', '倍音の間: 倍音はそのままに、その間の息やノイズだけ直します（音符がなければ弱い底の音だけ）。倍音だけは、音符で選んだ音かボーカルの音符があるときに使えます', '泛音之间：保留泛音，只修复它们之间的气声和噪声（没有音符时只修弱的底噪）。仅泛音需要在音符里选的音或人声音符'),
+    '배음 제한': ('Harmonics', '倍音の制限', '泛音限制'),
+    '배음 제한: 배음 사이 (음의 배음은 두고 그 사이만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n': ("Harmonic limit: between (leave the note's partials, fix only between them. render_chain follows the marker's harmonic limit)\n", '倍音の制限: 倍音の間（音の倍音はそのままに、その間だけ直して。render_chain はマーカーの倍音の制限に従います）\n', '泛音限制：泛音之间（保留音的泛音，只修它们之间。render_chain 会遵循标记的泛音限制）\n'),
+    '배음 제한: 배음만 (그 음의 배음만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n': ("Harmonic limit: partials only (fix only that note's partials. render_chain follows the marker's harmonic limit)\n", '倍音の制限: 倍音だけ（その音の倍音だけ直して。render_chain はマーカーの倍音の制限に従います）\n', '泛音限制：仅泛音（只修那个音的泛音。render_chain 会遵循标记的泛音限制）\n'),
+    '배음만': ('Partials', '倍音だけ', '仅泛音'),
+    '배음만: 그 음의 배음만 고쳐요. 배음 사이: 배음은 두고 그 사이의 숨·잡음만 고쳐요. 클릭·고정음 제거는 그대로예요': ("Partials: fixes only that note's partials. Between: leaves the partials and fixes only the breath and noise between them. Click and tone removal stay as they are", '倍音だけ: その音の倍音だけ直します。倍音の間: 倍音はそのままに、その間の息やノイズだけ直します。クリック除去と持続音除去はそのままです', '仅泛音：只修那个音的泛音。泛音之间：保留泛音，只修它们之间的气声和噪声。去咔哒声和去持续音不受影响'),
+    '앞뒤': ('Before/after', '前後', '前后'),
+    '앞뒤 기준은 대역이 있어야 해요. 스펙트로그램에 네모를 그려 대역 마커를 새로 만들거나 다른 반복을 기준으로 삼아요.': ('Before/after needs a band. Draw a box on the spectrogram to make a new band marker, or use another repeat as the reference.', '前後を基準にするには帯域が必要です。スペクトログラムに四角を描いて帯域のマーカーを新しく作るか、別の繰り返しを基準にします。', '用前后作参照需要频段。请在频谱图上画个方框新建频段标记，或用另一处重复作参照。'),
+    '저절로 쓸 만한 곳이 없어요. 들어 보고 하나를 골라 주세요.': ('No repeat is good enough to use automatically. Listen and choose one.', '自動で使えるほど合う所がありません。聴いて一つ選んでください。', '没有合适到能自动使用的地方。请试听后选一处。'),
+    '앞뒤: 마커 바로 앞뒤의 소리와 견줘요 (대역이 있어야 해요). 다른 반복: 같은 가사를 다시 부르는 곳과 견줘요': ('Before/after: compares with the sound just before and after the marker (needs a band). Another repeat: compares with where the same lyrics are sung again', '前後: マーカーのすぐ前後の音と比べます（帯域が必要です）。別の繰り返し: 同じ歌詞をもう一度歌う所と比べます', '前后：和标记前后紧挨的声音比较（需要频段）。另一处重复：和再次唱相同歌词的地方比较'),
+    '없음': ('None', 'なし', '无'),
+    '이 반복과 견줘서 튀는 만큼만 줄여요': ('Lower only what sticks out compared with this repeat', 'この繰り返しと比べて目立つ分だけ下げます', '和这处重复比较，只压突出的部分'),
+    '조가 다를 수 있어요': ('May be in another key', '調が違うかもしれません', '调可能不同'),
+    '지금 기준': ('In use', '基準中', '当前参照'),
+    '처음엔 가장 잘 맞는 곳을 저절로 써요. 들어 보고 바꿀 수 있어요.': ('At first the best match is used automatically. Listen and change it if you like.', '最初はいちばん合う所を自動で使います。聴いて変えられます。', '一开始会自动用最匹配的地方。可以试听后更换。'),
+    '클릭하면 이 반복을 원본에서 반복 재생': ('Click to loop this repeat in the original', 'クリックでこの繰り返しをオリジナルでループ再生', '点击在原版中循环播放这处重复'),
+    '편곡이 달라 보여요': ('The arrangement looks different', 'アレンジが違うようです', '编曲看起来不同'),
+    '기준보다 튀는 만큼만': ('Only what sticks out above the reference', '基準より目立つ分だけ', '只压比参照突出的部分'),
 }

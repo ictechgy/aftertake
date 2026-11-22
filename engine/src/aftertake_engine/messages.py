@@ -10,6 +10,66 @@ from __future__ import annotations
 import os
 
 TABLE: dict[str, dict[str, str]] = {
+    "모르는 카드입니다: {kind} ({cards} 중 하나)": {
+        "en": "Unknown effect: {kind} (one of {cards})",
+        "ja": "不明なエフェクトです: {kind}（{cards} のどれか）",
+        "zh-Hans": "未知的效果: {kind}（{cards} 之一）",
+    },
+    "같은 카드가 두 번 있습니다: {kind}": {
+        "en": "The same effect appears twice: {kind}",
+        "ja": "同じエフェクトが2回あります: {kind}",
+        "zh-Hans": "同一个效果出现了两次: {kind}",
+    },
+    "{name} 세기는 0~1입니다: {amount}": {
+        "en": "The strength of {name} is 0-1: {amount}",
+        "ja": "{name} の強さは0〜1です: {amount}",
+        "zh-Hans": "{name} 的强度是 0~1: {amount}",
+    },
+    "기준만큼 줄이기의 기준은 near(앞뒤) 또는 repeat(다른 반복)입니다: {ref}": {
+        "en": "The reference of Reduce to reference is near (before/after) or repeat (another repeat): {ref}",
+        "ja": "基準まで下げるの基準は near（前後）か repeat（別の繰り返し）です: {ref}",
+        "zh-Hans": "降到参照的参照是 near（前后）或 repeat（另一处重复）: {ref}",
+    },
+    "다른 반복까지의 거리(offset)는 0.5초 이상이어야 합니다: {offset}": {
+        "en": "The distance to the other repeat (offset) must be at least 0.5 seconds: {offset}",
+        "ja": "別の繰り返しまでの距離（offset）は0.5秒以上にしてください: {offset}",
+        "zh-Hans": "到另一处重复的距离（offset）至少要 0.5 秒: {offset}",
+    },
+    "스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.": {
+        "en": "On a stem only Declick, De-esser and De-shimmer work. Turn the other effects ({names}) off, or fix it on the whole song.",
+        "ja": "ステムではデクリック、ディエッサー、金属音除去だけ使えます。ほかのエフェクト（{names}）はオフにするか、曲全体で直してください。",
+        "zh-Hans": "分轨上只能用去咔嗒声、去齿音和去金属声。请关掉其他效果（{names}），或在整首歌上修。",
+    },
+    "이 마커에서 고정음을 찾지 못했어요. 그 높이에 네모를 그려 대역 마커를 만들거나 1초보다 짧은 마커에서 찾아 주세요.": {
+        "en": "No steady tone found in this marker. Draw a box at its pitch to make a band marker, or search from a marker shorter than 1 second.",
+        "ja": "このマーカーで持続音が見つかりませんでした。その高さに四角を描いて帯域のマーカーを作るか、1秒より短いマーカーで探してください。",
+        "zh-Hans": "这个标记里没找到持续音。请在那个高度画个方框做成频段标记，或在短于 1 秒的标记上查找。",
+    },
+    "기준으로 쓸 다른 반복을 저절로 고르지 못했어요. 다른 반복 목록에서 하나를 고르거나 기준을 앞뒤로 바꿔 주세요.": {
+        "en": "No other repeat could be picked as the reference automatically. Choose one from the list of repeats, or switch the reference to before/after.",
+        "ja": "基準にする別の繰り返しを自動で選べませんでした。繰り返しの一覧から選ぶか、基準を前後にしてください。",
+        "zh-Hans": "没能自动选出作参照的另一处重复。请从重复列表里选一处，或把参照改成前后。",
+    },
+    "기준으로 고른 다른 반복이 곡 밖으로 나가요. 다른 반복을 골라 주세요.": {
+        "en": "The chosen repeat runs past the song. Choose another repeat.",
+        "ja": "基準にした繰り返しが曲の外に出ます。別の繰り返しを選んでください。",
+        "zh-Hans": "选作参照的重复超出了歌曲范围。请换一处重复。",
+    },
+    "앞뒤와 견주려면 대역이 있어야 해요. 스펙트로그램에 네모를 그려 대역 마커를 새로 만들거나 기준을 다른 반복으로 바꿔 주세요.": {
+        "en": "Comparing with before/after needs a band. Draw a box on the spectrogram to make a new band marker, or switch the reference to another repeat.",
+        "ja": "前後と比べるには帯域が必要です。スペクトログラムに四角を描いて帯域のマーカーを新しく作るか、基準を別の繰り返しにしてください。",
+        "zh-Hans": "和前后比较需要频段。请在频谱图上画个方框新建频段标记，或把参照改成另一处重复。",
+    },
+    "마커 앞뒤가 비어 있거나 너무 조용해 견줄 수 없어요. 기준을 다른 반복으로 바꾸거나 마커를 옮겨 주세요.": {
+        "en": "Before and after the marker are empty or too quiet to compare with. Switch the reference to another repeat, or move the marker.",
+        "ja": "マーカーの前後が空いているか静かすぎて比べられません。基準を別の繰り返しにするか、マーカーを動かしてください。",
+        "zh-Hans": "标记前后是空的或太安静，没法比较。请把参照改成另一处重复，或移动标记。",
+    },
+    "이 마커는 음높이를 몰라 배음만 고칠 수 없어요. 음표에서 음을 골라 마커를 만들거나 배음 사이로 바꿔 주세요.": {
+        "en": "This marker has no known pitch, so partials only can't be used. Make the marker from a note in Notes, or switch to between.",
+        "ja": "このマーカーは音の高さが分からないので、倍音だけは使えません。音符から音を選んでマーカーを作るか、倍音の間にしてください。",
+        "zh-Hans": "这个标记不知道音高，不能只修泛音。请在音符里选音来做标记，或改成泛音之间。",
+    },
     "마커가 없어요: {id}": {
         "en": "No such marker: {id}",
         "ja": "マーカーが見つかりません: {id}",

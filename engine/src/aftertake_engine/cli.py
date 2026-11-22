@@ -33,6 +33,11 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("mark_id")
     f.add_argument("--limit", type=int, default=12)
 
+    dn = sub.add_parser("donors", help="마커와 같은 가사의 다른 반복 찾기 (donors.json에 저장)")
+    dn.add_argument("project")
+    dn.add_argument("mark_id")
+    dn.add_argument("--limit", type=int, default=3)
+
     r = sub.add_parser("render", help="짚은 곳의 처리 카드로 고친 소리 만들기")
     r.add_argument("project")
     r.add_argument("mark_id")
@@ -85,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
 
             entry = find_similar(Project.open(args.project), args.mark_id, args.limit)
             print(f"비슷한 곳 {len(entry['suggestions'])}개")
+        elif args.cmd == "donors":
+            from .donors import find_donors
+
+            entry = find_donors(Project.open(args.project), args.mark_id, args.limit)
+            print(f"다른 반복 {len(entry['donors'])}곳")
         elif args.cmd == "render":
             from .chain import render
 

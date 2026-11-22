@@ -188,9 +188,11 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     return {"template": [round(float(centre(a)), 3), round(float(centre(b - 1)), 3)], "suggestions": out}
 
 
-def assign_ids(mark_id: str, before: list[dict], found: list[dict]) -> list[dict]:
+def assign_ids(mark_id: str, before: list[dict], found: list[dict], tag: str = "") -> list[dict]:
     """Give each found place an id. The same place found again keeps its id, so what the user dismissed stays
-    dismissed: each old id goes once, to the nearest new place within SAME_PLACE. A new id never repeats one."""
+    dismissed: each old id goes once, to the nearest new place within SAME_PLACE. A new id never repeats one.
+    `tag` names the kind of search in new ids ("~5215" for a tone), so a tone found where a dismissed
+    stand-out place was does not inherit its id (the caller passes `before` only from the same kind)."""
     used: set[str] = set()
     old_ids = {o["id"] for o in before}
     out = []
@@ -199,7 +201,7 @@ def assign_ids(mark_id: str, before: list[dict], found: list[dict]) -> list[dict
         if near:
             sid = min(near, key=lambda o: abs(o["start"] - s["start"]))["id"]
         else:
-            base = f"{mark_id}@{round(s['start'] * 1000)}"
+            base = f"{mark_id}{tag}@{round(s['start'] * 1000)}"
             sid, k = base, 1
             while sid in used or sid in old_ids:
                 sid, k = f"{base}-{k}", k + 1
@@ -208,8 +210,91 @@ def assign_ids(mark_id: str, before: list[dict], found: list[dict]) -> list[dict
     return out
 
 
+TONE_ALGORITHM = "tone-v1"
+TONE_EXTRA = 6           # bins kept beyond the ring (+-200 Hz) on each side of the tone
+TONE_MIN = 3             # frames (~64 ms) a tone must stand out to count as a place
+TONE_JOIN = 0.1          # s between two stretches that are still one place
+
+
+def tone_search(audio: np.ndarray, sr: int, hz: float, exclude: list[tuple[float, float]] = (),
+                limit: int = LIMIT) -> list[dict]:
+    """Places where the tone at `hz` stands out: a local peak within +-2 bins standing TONE_DB above its ring
+    (as the 고정음 card measures it) for TONE_MIN frames or more. Best (highest mean excess) first."""
+    from .chain import TONE_DB, TONE_HOP, TONE_N
+    from .spectral import local_peaks, ring_excess
+
+    from .spectral import RING
+
+    f = np.fft.rfftfreq(TONE_N, 1 / sr)
+    df = float(f[1] - f[0])
+    keep = int(np.ceil(RING[1] / df)) + TONE_EXTRA          # the ring and a little more, at any sample rate
+    b = int(round(hz / df))
+    lo, hi = max(0, b - keep), min(len(f), b + keep + 1)
+    win = np.hanning(TONE_N + 1)[:-1]
+    x = audio.reshape(len(audio), -1).astype(np.float32)
+    # half a window of silence on each side: frame i is centred at i * hop, so the song's first and last
+    # moments are looked at too
+    x = np.pad(x, ((TONE_N // 2, TONE_N // 2), (0, 0)))
+    frames = 1 + (len(x) - TONE_N) // TONE_HOP
+    excess = np.zeros(frames)
+    peak = np.zeros(frames, bool)
+    for i0 in range(0, frames, 256):
+        i1 = min(frames, i0 + 256)
+        idx = np.arange(TONE_N)[None, :] + TONE_HOP * np.arange(i0, i1)[:, None]
+        P = sum(np.abs(np.fft.rfft(x[idx, c] * win, axis=1)[:, lo:hi]) ** 2 for c in range(x.shape[1]))
+        db = 10 * np.log10(P + 1e-20)
+        ex = ring_excess(db, f[lo:hi])
+        k0, k1 = max(0, b - 2 - lo), min(hi - lo, b + 3 - lo)
+        excess[i0:i1] = ex[:, k0:k1].max(axis=1)
+        peak[i0:i1] = (local_peaks(db)[:, k0:k1] & (ex[:, k0:k1] > TONE_DB)).any(axis=1)
+    t = np.arange(frames) * TONE_HOP / sr
+    runs, cur = [], None
+    for i in np.flatnonzero(peak):
+        if cur and t[i] - t[cur[1]] <= TONE_JOIN:
+            cur[1] = i
+        else:
+            cur = [i, i]
+            runs.append(cur)
+    out = []
+    for a, z in runs:
+        if peak[a:z + 1].sum() < TONE_MIN:
+            continue
+        s0 = max(0.0, float(t[a] - TONE_HOP / 2 / sr))
+        s1 = min(len(audio) / sr, float(t[z] + TONE_HOP / 2 / sr))
+        if any(s0 < xe + EXCLUDE_PAD and s1 > xs - EXCLUDE_PAD for xs, xe in exclude):
+            continue
+        out.append({"start": round(s0, 3), "end": round(s1, 3),
+                    "score": round(float(excess[a:z + 1][peak[a:z + 1]].mean()), 1)})
+    out.sort(key=lambda d: -d["score"])
+    return out[:limit]
+
+
+def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int) -> float | None:
+    """The tone a marker is about, when its 고정음 card is on: the strongest tone the card finds in it (a band
+    makes any tone in the band count). None when there is none or the card is off."""
+    from .bands import mark_band
+    from .chain import CONTEXT, _tone_spectrum, find_tones
+    from .project import read_json
+    from .spectral import sung_pitch
+
+    if not any(c.get("kind") == "tonal" and c.get("on") for c in (mark.get("chain") or [])):
+        return None
+    s, e = float(mark["start"]), float(mark["end"])
+    ca, cb = max(0, int((s - CONTEXT) * sr)), min(len(audio), int((e + CONTEXT) * sr))
+    spec, win, n_out, n_pad, p, f, centre = _tone_spectrum(audio[ca:cb], sr)
+    melody = read_json(project.root / "melody.json", None)
+    f0 = sung_pitch(melody, centre + ca / sr, mark) if (melody or mark.get("pitch") is not None) else None
+    found = find_tones(p, f, centre, mark_band(mark), (s - ca / sr, e - ca / sr), f0, limit=1)
+    if found["tones"]:
+        return found["tones"][0]["hz"]
+    if e - s > MAX_LEN:
+        raise ProjectError(tr("이 마커에서 고정음을 찾지 못했어요. 그 높이에 네모를 그려 대역 마커를 만들거나 1초보다 짧은 마커에서 찾아 주세요."))
+    return None
+
+
 def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
-    """Search for places like the mark and store them in suggestions.json (replacing that mark's last search)."""
+    """Search for places like the mark and store them in suggestions.json (replacing that mark's last search).
+    A mark whose 고정음 card is on and finds a tone is searched as that tone (tone_search, "tone-v1")."""
     mark = next((m for m in project.marks if m.get("id") == mark_id), None)
     if mark is None:
         raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
@@ -221,23 +306,33 @@ def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
     # again if it is deleted), so search past them: the user still gets `limit` new places.
     from .bands import mark_band
 
-    res = search(audio, sr, float(mark["start"]), float(mark["end"]), (), min(MAX_STORED, limit + len(others)),
-                 band=mark_band(mark))
+    hz = mark_tone(project, mark, audio, sr)
+    n = min(MAX_STORED, limit + len(others))
+    if hz is not None:
+        own = [(float(mark["start"]), float(mark["end"]))]
+        res = {"template": [mark["start"], mark["end"]], "suggestions": tone_search(audio, sr, hz, own, n)}
+        algorithm, tag = TONE_ALGORITHM, f"~{round(hz)}"
+    else:
+        res = search(audio, sr, float(mark["start"]), float(mark["end"]), (), n, band=mark_band(mark))
+        algorithm, tag = ALGORITHM, ""
     entry = {
         "mark_id": mark_id,
         "mark": [mark["start"], mark["end"]],
-        "algorithm": ALGORITHM,
+        "algorithm": algorithm,
         "band": mark_band(mark) and list(mark_band(mark)),
         "at": now_iso(),
         "template": res["template"],
         "suggestions": [],
     }
+    if hz is not None:
+        entry["tone_hz"] = round(hz, 1)
     with project.lock():
         path = project.root / "suggestions.json"
         data = read_json(path, {}) or {}
         old = next((x for x in data.get("searches", []) if x.get("mark_id") == mark_id), None)
-        before = old.get("suggestions", []) if old else []
-        entry["suggestions"] = assign_ids(mark_id, before, res["suggestions"])
+        same = old and old.get("algorithm") == algorithm and (hz is None or abs((old.get("tone_hz") or 0) - hz) < 6)
+        before = old.get("suggestions", []) if same else []
+        entry["suggestions"] = assign_ids(mark_id, before, res["suggestions"], tag)
         searches = [x for x in data.get("searches", []) if x.get("mark_id") != mark_id]
         searches.append(entry)
         write_json(path, {"schema_version": SCHEMA_VERSION, "searches": searches})

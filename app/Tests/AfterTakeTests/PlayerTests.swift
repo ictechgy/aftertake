@@ -6,12 +6,15 @@ final class ModelTests: XCTestCase {
     func testMarkRoundTripKeepsEngineFields() throws {
         let json = """
         {"schema_version":1,"marks":[{"id":"m1","start":1.5,"end":1.5,"kind":"noise","note":"칙","amount":"soft",
-        "keep":["melody"],"status":"open","created":"x","updated":"y",
+        "keep":["melody"],"status":"open","created":"x","updated":"y","harmonics":"gaps",
+        "chain":[{"kind":"attenuate","on":true,"amount":0.5,"ref":"repeat","offset":62.29}],
         "anchor":{"line":9,"word":0,"text":"어느새","word_start":1.58,"offset":-0.08,"est":false}}]}
         """
         let f = try JSONDecoder().decode(MarksFile.self, from: Data(json.utf8))
         XCTAssertTrue(f.marks[0].isPoint)
         XCTAssertEqual(f.marks[0].anchor?.offset, -0.08)
+        XCTAssertEqual(f.marks[0].harmonics, "gaps")
+        XCTAssertEqual(f.marks[0].chain?.first?.offset, 62.29)
         let back = try JSONDecoder().decode(MarksFile.self, from: JSONEncoder().encode(f))
         XCTAssertEqual(back.marks, f.marks)
     }

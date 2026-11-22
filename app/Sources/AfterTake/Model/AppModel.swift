@@ -44,6 +44,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var searches: [SimilarSearch] = []
     @Published private(set) var dismissedSuggestions: Set<String> = []
     @Published private(set) var searchingMarkID: String?
+    /// 다른 반복: the engine's donor searches (donors.json) and the mark being searched.
+    @Published private(set) var donorSearches: [DonorSearch] = []
+    @Published private(set) var searchingDonorsMarkID: String?
     /// 곡 전체 점검: the engine's findings (checkup.json), what the user dismissed, and whether it is running.
     @Published private(set) var checkup: CheckupFile?
     @Published private(set) var dismissedFindings: Set<String> = []
@@ -70,7 +73,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var masterWork: MasterWork?
     @Published private(set) var lastExport: URL?
     private var renderAgain: Set<String> = []
-    private var renderWork: [String: DispatchWorkItem] = [:]
+    private(set) var renderWork: [String: DispatchWorkItem] = [:]
     /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark (nil: any)
     /// listening to the original; `removed` goes back to hearing the difference.
     private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool)?
@@ -178,6 +181,7 @@ final class AppModel: ObservableObject {
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
+        donorSearches = []; searchingDonorsMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         melody = nil; notePart = nil; pickedNote = nil
@@ -188,7 +192,7 @@ final class AppModel: ObservableObject {
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         player?.rate = speed
         _ = f.changed("project.json")
-        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadCheckup()
+        reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadDonors(); reloadCheckup()
         reloadStems(); reloadMelody(); reloadMaster()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -228,6 +232,7 @@ final class AppModel: ObservableObject {
         if f.changed("marks.json") { reloadMarks() }
         if f.changed("app.json") { reloadSettings() }
         if f.changed("suggestions.json") { reloadSuggestions() }
+        if f.changed("donors.json") { reloadDonors() }
         if f.changed("checkup.json") { reloadCheckup() }
         if f.changed("stems.json") { reloadStems() }
         if f.changed("melody.json") { reloadMelody() }
@@ -425,6 +430,12 @@ final class AppModel: ObservableObject {
         guard let f = files else { return }
         _ = f.changed("suggestions.json")
         searches = f.read(SuggestionsFile.self, "suggestions.json")?.searches ?? []
+    }
+
+    private func reloadDonors() {
+        guard let f = files else { return }
+        _ = f.changed("donors.json")
+        donorSearches = f.read(DonorsFile.self, "donors.json")?.searches ?? []
     }
 
     private func reloadLyrics() {
@@ -948,6 +959,8 @@ final class AppModel: ObservableObject {
             s += String(localized: "음: \(name)의 \(MelodyTrack.name(p)) 한 음\n")
         }
         if let b = m.band { s += String(localized: "주파수: \(Fmt.band(b)) (이 대역만 수정해 줘. extract_region의 band_path, add_candidate의 band_only)\n") }
+        if m.harmonics == "partials" { s += String(localized: "배음 제한: 배음만 (그 음의 배음만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n") }
+        if m.harmonics == "gaps" { s += String(localized: "배음 제한: 배음 사이 (음의 배음은 두고 그 사이만 고쳐 줘. render_chain은 마커의 배음 제한을 따라요)\n") }
         s += String(localized: "aftertake MCP에서 프로젝트 \(root?.path ?? meta?.slug ?? "")의 마커 \(m.id)를 읽고, 멜로디는 그대로 둔 채 ")
         s += String(localized: "수정본을 add_candidate로 넣어 줘.")
         return s
@@ -1099,6 +1112,11 @@ final class AppModel: ObservableObject {
     func clearBand(_ id: String) {
         updateMark(id) { $0.fmin = nil; $0.fmax = nil }
         status = String(localized: "대역 지움")
+        // the effects fix was made for the band: make it again for the whole range (or say why it can't be)
+        if let m = marks.first(where: { $0.id == id }), cardCandidate(for: id) != nil || m.chain != nil,
+           cards(for: m).contains(where: { $0.on && $0.amount > 0 }) {
+            scheduleRender(id)
+        }
     }
 
     /// A fixed version's name with its strength: "칙 소리 줄임 · 세게".
@@ -1333,7 +1351,7 @@ final class AppModel: ObservableObject {
     static func defaultChain(for m: Mark) -> [ChainCard] {
         let amt: Double = m.amount == .soft ? 0.3 : m.amount == .hard ? 0.8 : 0.5
         // the broad cards start gentler (the engine's START)
-        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .denoise: 0.6, .deess: 1.0, .deshimmer: 0.6, .eq: 0.6]
+        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .attenuate: 1.0, .denoise: 0.6, .deess: 1.0, .deshimmer: 0.6, .eq: 0.6]
         var on: Set<CardKind> = []
         if m.kind == .noise {
             if m.isPoint || m.end - m.start < 0.3 { on = [.declick] }   // a short sound, inside the band if any
@@ -1370,10 +1388,119 @@ final class AppModel: ObservableObject {
         scheduleRender(markID)
     }
 
+    /// 기준만큼 줄이기의 기준: "near" (the stretches around the mark; needs a band) or "repeat" (another repetition
+    /// of the line). 다른 반복 starts without a pick (the engine takes the best one) and looks the repetitions up.
+    func setCardReference(_ markID: String, _ ref: String) {
+        guard let m = marks.first(where: { $0.id == markID }) else { return }
+        var chain = cards(for: m)
+        guard let i = chain.firstIndex(where: { $0.kind == CardKind.attenuate.rawValue }), chain[i].ref ?? "near" != ref else { return }
+        chain[i].ref = ref
+        chain[i].offset = nil
+        updateMark(markID) { $0.chain = chain }
+        if ref == "repeat", donorSearch(for: m) == nil { findDonors(markID) }
+        if chain[i].on { scheduleRender(markID) }
+    }
+
+    /// 기준으로: compare the mark with this repetition from now on.
+    func useDonor(_ markID: String, _ d: Donor) {
+        guard let m = marks.first(where: { $0.id == markID }) else { return }
+        var chain = cards(for: m)
+        guard let i = chain.firstIndex(where: { $0.kind == CardKind.attenuate.rawValue }) else { return }
+        chain[i].ref = "repeat"
+        chain[i].offset = d.offset
+        chain[i].on = true
+        updateMark(markID) { $0.chain = chain }
+        scheduleRender(markID)
+        status = String(localized: "기준을 바꿨어요: \(donorLabel(d))")
+    }
+
+    /// The repetition the mark is compared with now: the card's own pick, else what the last render used.
+    func donorOffset(for m: Mark) -> Double? {
+        let att = cards(for: m).first { $0.kind == CardKind.attenuate.rawValue }
+        if let o = att?.offset { return o }
+        guard att?.ref == "repeat" else { return nil }
+        return cardCandidate(for: m.id)?.donor?.offset
+    }
+
+    /// "후렴 · 1:48.54": a repetition in words.
+    func donorLabel(_ d: Donor) -> String {
+        let sec = d.section.map { Names.section($0) } ?? String(localized: "같은 가사")
+        return "\(sec) · \(Fmt.clock(d.start))"
+    }
+
+    /// The last donor search for a mark, if it still fits the mark (same place, band and lyric offset).
+    func donorSearch(for m: Mark) -> DonorSearch? {
+        guard let d = donorSearches.first(where: { $0.mark_id == m.id }) else { return nil }
+        if let span = d.mark, span.count == 2, abs(span[0] - m.start) > 0.04 || abs(span[1] - m.end) > 0.04 { return nil }
+        let band = m.band.map { [$0.lowerBound, $0.upperBound] }
+        if let b = d.band, band == nil || abs(b[0] - band![0]) > 1 || abs(b[1] - band![1]) > 1 { return nil }
+        if d.band == nil, band != nil { return nil }
+        if let off = d.lyrics_offset, abs(off - lyricsOffset) > 0.005 { return nil }
+        return d
+    }
+
+    /// Runs the engine's donor search (one at a time), like 비슷한 곳 찾기.
+    func findDonors(_ markID: String) {
+        guard searchingDonorsMarkID == nil, let f = files, marks.contains(where: { $0.id == markID }) else { return }
+        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+        marksWork?.cancel()
+        f.write(MarksFile(marks: marks), "marks.json")
+        searchingDonorsMarkID = markID
+        let engine = Paths.engineDir.path, root = f.root.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "donors", root, markID]
+            p.environment = Paths.engineEnvironment
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            var ok = false
+            var text = ""
+            do {
+                try p.run()
+                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
+            }
+            DispatchQueue.main.async {
+                guard let self, self.files === f else { return }
+                self.searchingDonorsMarkID = nil
+                self.reloadDonors()
+                if !ok {
+                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? String(localized: "찾지 못했어요")
+                }
+            }
+        }
+    }
+
+    /// 배음 제한: keep every effect on the note's partials ("partials"), between them ("gaps"), or nil.
+    func setHarmonics(_ markID: String, _ mode: String?) {
+        guard let m = marks.first(where: { $0.id == markID }), m.harmonics != mode else { return }
+        updateMark(markID) { $0.harmonics = mode }
+        if cards(for: m).contains(where: { $0.on && $0.amount > 0 }) { scheduleRender(markID) }
+    }
+
+    /// 배음만 needs the note's pitch: a picked note, or the vocal's measured pitch over a third of the mark.
+    func partialsAvailable(_ m: Mark) -> Bool {
+        if m.pitch != nil, m.pitch_part != nil { return true }
+        guard let mel = melody, let c = mel.track("vocals")?.contour, !c.isEmpty, mel.hop > 0 else { return false }
+        let a = max(0, Int((m.start / mel.hop).rounded())), b = min(c.count - 1, Int((m.end / mel.hop).rounded()))
+        guard b >= a else { return false }
+        let voiced = c[a...b].filter { $0 != nil }.count
+        return Double(voiced) >= 0.3 * Double(b - a + 1)
+    }
+
     /// 카드로 열기: take an AI draft's cards as this spot's own, to adjust. Nothing is rendered until a change.
     func openCards(from c: Candidate) {
         guard let id = c.mark_id, let chain = c.chain else { return }
-        updateMark(id) { $0.chain = chain }
+        updateMark(id) { m in
+            m.chain = chain
+            m.harmonics = c.harmonics                         // the draft's 배음 제한 too (none when it had none)
+        }
         cardsOpened += 1   // the open marker turns to 직접 수정 even when the chain was already this one
         status = String(localized: "\(c.shownLabel)의 이펙트 설정을 불러왔어요. 강도를 바꾸면 다시 만들어요")
     }
@@ -1461,6 +1588,9 @@ final class AppModel: ObservableObject {
 
     func search(for markID: String) -> SimilarSearch? { searches.first { $0.mark_id == markID } }
 
+    /// A marker whose 고정음 제거 is on is searched as its tone (the same pitch standing out elsewhere).
+    func toneSearch(_ m: Mark) -> Bool { cards(for: m).contains { $0.kind == CardKind.tonal.rawValue && $0.on } }
+
     /// What is left to look at for a mark's search, in time order.
     func suggestions(for markID: String) -> [Suggestion] {
         guard marks.contains(where: { $0.id == markID }), let s = search(for: markID) else { return [] }
@@ -1493,7 +1623,7 @@ final class AppModel: ObservableObject {
     func findSimilar(_ markID: String) {
         guard searchingMarkID == nil, let f = files, let m = marks.first(where: { $0.id == markID }) else { return }
         guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
-        if m.end - m.start > Self.similarMaxLength {
+        if m.end - m.start > Self.similarMaxLength, !toneSearch(m) {
             status = String(localized: "1초보다 긴 마커는 비슷한 곳 찾기를 할 수 없어요")
             return
         }
@@ -1536,28 +1666,59 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func mark(from s: Suggestion, like src: Mark, now: String) -> Mark {
-        Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
-             start: s.start.rounded(toPlaces: 4), end: s.end.rounded(toPlaces: 4), kind: src.kind, note: src.note,
-             amount: src.amount, keep: src.keep, anchor: anchor(for: s.start), status: "open",
-             chosen_candidate_id: nil, created: now, updated: now, fmin: src.fmin, fmax: src.fmax)
+    /// A suggestion as a mark like the one it was found from: problem, strength, note, band and the same fix
+    /// (cards, 배음 제한), rebound to the new place: a 다른 반복 pick points at the source's repetition, so it is
+    /// dropped (the engine picks one for the new place), and 배음만 only where the pitch is known there. A tone
+    /// search's place gets a narrow band around the tone when the source had none. The source's 수정 대상 (a stem)
+    /// comes along, so the same cards run on the same instrument; 배음 제한 only when it followed the vocal (the
+    /// new mark has no picked note, so its pitch is the vocal's).
+    private func mark(from s: Suggestion, like src: Mark, search: SimilarSearch?, now: String) -> Mark {
+        var m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
+                     start: s.start.rounded(toPlaces: 4), end: s.end.rounded(toPlaces: 4), kind: src.kind, note: src.note,
+                     amount: src.amount, keep: src.keep, anchor: anchor(for: s.start), status: "open",
+                     chosen_candidate_id: nil, created: now, updated: now, fmin: src.fmin, fmax: src.fmax)
+        if m.band == nil, let search, search.isTone, let hz = search.tone_hz {
+            // around the tone: ±20 Hz up high (the notch is ~±18 Hz; ±50 Hz also took a sung partial 23 Hz away,
+            // Grok), narrower for a low hum, never under the engine's 20 Hz
+            let half = max(10, min(20, hz * 0.03))
+            let nyquist = Double(meta?.sample_rate ?? 48000) / 2
+            m.fmin = max(20, (hz - half).rounded())
+            m.fmax = min(nyquist, max(m.fmin! + 10, (hz + half).rounded()))
+        }
+        // the source's own fix: its cards when the user set them or a fix was made from the defaults
+        if src.chain != nil || cardCandidate(for: src.id) != nil {
+            m.chain = cards(for: src).map { c in
+                var c = c
+                c.offset = nil                       // that repetition belongs to the source's place
+                if c.kind == CardKind.attenuate.rawValue, c.ref == "repeat", m.band != nil { c.ref = "near" }
+                return c
+            }
+        }
+        if let p = src.stem, fixableStems.contains(where: { $0.part == p }) { m.stem = p }
+        let vocalPitch = src.pitch_part == nil || src.pitch_part == "vocals"
+        if vocalPitch, src.harmonics == "gaps" || (src.harmonics == "partials" && partialsAvailable(m)) {
+            m.harmonics = src.harmonics
+        }
+        return m
     }
 
     /// 짚기: the suggestion becomes a mark like the one it was found from (problem, strength, note; not asked yet).
     func acceptSuggestion(_ s: Suggestion, from markID: String) {
         guard let src = marks.first(where: { $0.id == markID }) else { return }
-        let m = mark(from: s, like: src, now: ISO.now())
+        let m = mark(from: s, like: src, search: search(for: markID), now: ISO.now())
         marks.append(m)
         marks.sort { $0.start < $1.start }
         lastAcceptedAll = []
         saveMarks()
         status = String(localized: "마커 추가됨: \(describe(m))")
+        // the same fix, made right away at the new place (모두 마커 추가 leaves them to be made when opened)
+        if m.chain?.contains(where: { $0.on && $0.amount > 0 }) == true { scheduleRender(m.id) }
     }
 
     func acceptAllSuggestions(from markID: String) {
         guard let src = marks.first(where: { $0.id == markID }) else { return }
         let now = ISO.now()
-        let made = suggestions(for: markID).map { mark(from: $0, like: src, now: now) }
+        let made = suggestions(for: markID).map { mark(from: $0, like: src, search: search(for: markID), now: now) }
         guard !made.isEmpty else { return }
         marks.append(contentsOf: made)
         marks.sort { $0.start < $1.start }

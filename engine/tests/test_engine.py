@@ -523,8 +523,9 @@ def test_default_cards_follow_the_mark_and_chains_are_checked():
 
     on = lambda ch: [c["kind"] for c in ch if c["on"]]
     assert on(default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})) == ["declick"]
-    hard = default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})
-    assert hard[0]["amount"] == 0.8 and hard[2]["amount"] == 0.48              # declick full, denoise gentler
+    hard = {c["kind"]: c for c in default_chain({"start": 1, "end": 1, "kind": "noise", "amount": "hard"})}
+    assert hard["declick"]["amount"] == 0.8 and hard["denoise"]["amount"] == 0.48   # declick full, denoise gentler
+    assert hard["attenuate"]["amount"] == 0.8 and not hard["attenuate"]["on"]       # 기준만큼 줄이기 starts off
     assert on(default_chain({"start": 1, "end": 3, "kind": "noise"})) == ["denoise"]
     assert on(default_chain({"start": 1, "end": 3, "kind": "noise", "fmin": 3000, "fmax": 8000})) == ["deshimmer", "eq"]
     assert on(default_chain({"start": 1, "end": 1, "kind": "noise", "fmin": 3000, "fmax": 8000})) == ["declick"]

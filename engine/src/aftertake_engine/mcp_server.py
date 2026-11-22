@@ -16,58 +16,32 @@ from .project import Project, ProjectError, list_projects as _list, read_json
 mcp = MCPServer(
     "aftertake",
     instructions=(
-        "AfterTake is the user's macOS app for refining Suno songs. The user marks spots on a lyric-aligned "
-        "timeline (kind: noise, beat, melody, ending, other, with a note). Times are seconds in the project's "
-        "audio.wav, which is a copy of the song folder's audio; never edit files in the original song folder. "
-        "To propose a fix, render a WAV and call add_candidate; the user compares it with the original in the "
-        "app. Keep the melody: prefer local processing over regenerating with Suno. "
-        "When the user says something like '요청한 곳 고쳐 줘' or '부탁한 곳 고쳐 줘' (fix what I asked for), call get_requests: those are "
-        "the markers (마커) the user put on the request list in the app (요청 목록에 추가; older builds said AI에 수정 요청). Add one or more candidates per mark with "
-        "mark_id set; skip marks that already have a candidate made after the request unless the user asks again. "
-        "Prefer one recipe at three strengths (group + strength soft/normal/hard) over three different recipes. "
-        "add_candidate reports `melody`: if kept is false, the fix changed the notes or added a sound in `differs`; "
-        "make it gentler or remove it before telling the user it is ready. `melody.removed` lists where the fix "
-        "took a pitched sound out without moving notes: that is the point when the mark asks to remove a sound "
-        "(a stray note, a ring, an instrument coming in), so keep the fix and tell the user where to check it with "
-        "차이 듣기; if the mark is about something else (a click, hiss), the fix took more than it should. "
-        "It also reports `seams`: places where the candidate jumps or drops suddenly and the original does not "
-        "(a missing crossfade, a splice handing back into a tail that holds another sound). They are hints, not "
-        "verdicts: look at those times (a longer crossfade, a different splice point) and mention any left. "
-        "Candidates the user put away in the app (보관) have `archived: true` in get_project; they are rejected "
-        "tries, so do not count them as answers or build on them unless the user asks. "
-        "For common defects, draft with render_chain (the app's effects, shown under 직접 수정: declick, tonal, denoise, "
-        "deess, deshimmer, eq, each with an amount 0-1): the user can open your draft as effects and adjust the sliders "
-        "themselves. Use your own processing and add_candidate when the cards cannot do it. "
-        "A mark with fmin/fmax (Hz) says the problem is in that frequency band: fix only the band. "
-        "extract_region(mark_id=...) then also gives `band_path` (the band alone); process that and pass it to "
-        "add_candidate with band_only=true, and everything outside the band stays as it was. "
-        "Stems (악기별 소리): the user can ask you to split the song with the Suno MCP `audio-stems-create` (mode "
-        "two = vocals + instrumental, 10 credits; twelve = 12 parts, 50 credits). Confirm the clip ID and the cost "
-        "with the user first, and ask again before any download that needs a credit. Save the files as "
-        "<part>-<take>.wav (vocals-1.wav, instrumental-2.wav, drums-1.wav ...) in one folder outside the project "
-        "and call import_stems (pass `clips`, each file's audio_id). After a twelve split, adding the vocals take "
-        "of an earlier two split as another take (vocals-3.wav ...) lets the take picker keep the one that follows "
-        "the song best. A mark with `stem` (e.g. \"vocals\") is fixed on that instrument only: "
-        "render_chain does it through the stem's gains, so the rest of the song stays. "
-        "A mark with `pitch` (MIDI number, `pitch_name` e.g. D#4) and `pitch_part` was made by picking one note "
-        "of that part in the notes view: the problem is on that note, and its start/end are the note's span "
-        "(10 ms before it starts to 40 ms after it ends, as Suno's MIDI runs a little early). As with any mark, "
-        "keep what `keep` lists (melody and timing by default). `stem` is set too only when that part lines up "
-        "with the song well enough to fix on it; without it, fix the whole song there. "
-        "완성본 (the finished song): the user chooses one fixed version per mark in the app (선택), and turns "
-        "the song-wide pass and loudness on or off there. make_master puts the chosen fixes together with those "
-        "settings (each fix adds only its own change), then the song pass, then plain gain to the loudness target "
-        "under a true-peak ceiling (no limiter). Call it only when the user asks for the finished song or an "
-        "export; pass export_dir only for a folder the user named. get_project `master` says whether one exists "
-        "and is out of date, and lists warnings to pass on (marks not chosen, fixes that overlap, a fix built on "
-        "a try another mark did not choose). Never write app.json; settings are the user's. "
-        "Notes (음표): import_stems also writes melody.json, the vocal and bass notes measured from the stems. "
-        "For notes of every pitched part (piano, guitar chords too), transcribe each kept stem with the Suno MCP "
-        "`audio-midi` on that stem's own clip (get_project stems[].clip_id; free for a stem from Get Stems, needs "
-        "Premier; never transcribe the whole song, which costs 10 credits, without asking), save the files as "
-        "<part>.mid in one folder outside the project and call import_midi. "
-        "Work only on the files these tools return. Do not open the original song folder or "
-        "the user's local media folders. Ask the user before anything that spends Suno credits."
+        "AfterTake is the user's macOS app for refining Suno songs. Rules first: work only on the files these "
+        "tools return; never edit the original song folder or open the user's local media folders; ask the user "
+        "before anything that spends Suno credits; never write marks.json or app.json (the app owns them). "
+        "The user marks spots (마커) on a lyric-aligned timeline: kind (noise, beat, melody, ending, other), a "
+        "note, and optionally a band (fmin/fmax Hz), a stem, a picked note (pitch, pitch_part) and harmonics. "
+        "Times are seconds in the project's audio.wav. To propose a fix, render a WAV and call add_candidate "
+        "with mark_id; the user compares it with the original in the app and chooses. Keep what `keep` lists "
+        "(melody and timing): prefer local processing over regenerating with Suno. '요청한 곳 고쳐 줘' or "
+        "'부탁한 곳 고쳐 줘' means get_requests: fix those marks, skipping any with a candidate made after the "
+        "request unless asked again. Prefer one recipe at three strengths (group + strength soft/normal/hard). "
+        "add_candidate reports `melody`: kept false means notes moved or a sound was added (`differs`): make it "
+        "gentler before saying it is ready. `melody.removed` is where a sound was taken out: right when the mark "
+        "asks to remove a sound (tell the user to check it with 차이 듣기), too much otherwise. `seams` are sudden "
+        "jumps the original lacks: hints to check. Candidates with `archived: true` are rejected tries. "
+        "For common defects, draft with render_chain using the app's effects (직접 수정; its docstring lists "
+        "them): the user can open the draft and adjust it. tonal notches tones that stay at one frequency (hum, "
+        "whine, Suno's whistle); attenuate (기준만큼 줄이기) only turns down what stands above the clean stretches "
+        "around the mark (needs a band) or above the same lyric in another repetition (find_donors). A mark's "
+        "`harmonics` keeps the effects but declick and tonal on the note's partials or between them. find_similar finds more places "
+        "like a mark (for a whistle, the same tone). A band mark: fix only the band (extract_region gives "
+        "band_path; add_candidate band_only=true). A `stem` mark is fixed on that instrument only. A `pitch` "
+        "mark is one note of `pitch_part` (10 ms before to 40 ms after it). Stems: the user may ask you to split "
+        "with the Suno MCP audio-stems-create (two: 10 credits, twelve: 50); confirm the clip ID and cost first, "
+        "save <part>-<take>.wav outside the project and call import_stems. Notes: see import_midi. 완성본: "
+        "make_master builds the finished song from the chosen fixes with the app's settings; call it only when "
+        "asked, pass export_dir only for a folder the user named, and pass on get_project `master` warnings."
     ),
 )
 
@@ -326,7 +300,10 @@ def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
     accepts as marks or dismisses; they are not marks yet. Returns {template: [s, e] (the sound used),
     suggestions: [{id, start, end, score}]}, best first. score ranks similarity; it is not a probability,
     and some suggestions will be other sounds that stand out the same way (sibilants, cymbals). Use it when
-    the user asks for it or says a defect repeats; tell the user to check the suggestions in the app."""
+    the user asks for it or says a defect repeats; tell the user to check the suggestions in the app.
+    A mark whose tonal effect is on (in its chain in marks.json, set by the user) is searched as the tone
+    that effect finds there (a whistle): the places where that same frequency stands out (algorithm "tone-v1",
+    `tone_hz` in the result; any length)."""
     from .similar import find_similar as _find
 
     return _find(Project.open(project), mark_id, limit)
@@ -334,20 +311,50 @@ def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
 
 @mcp.tool()
 def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI 초안") -> dict:
-    """Draft a fix with the app's processing cards. chain: [{kind, on, amount}], kind one of
-    declick (클릭·칙: pulls down what jumps above the sound on both sides, at the marked spot only),
-    tonal (고정음: notches steady hum/whine tones, never 80-1000 Hz unless the mark's band covers it),
-    denoise (광대역 잡음: ffmpeg afftdn), deess (치찰음: 5-10 kHz down where it jumps above the voice's body,
-    at the marked syllable only), deshimmer (쉬머/공진: cuts narrow peaks above 4 kHz or in the band),
+    """Draft a fix with the app's processing cards (직접 수정). chain: [{kind, on, amount, ...}], kind one of
+    declick (클릭 제거: pulls down what jumps above the sound on both sides, at the marked spot only),
+    tonal (고정음 제거: notches at up to 3 tones that stay at one frequency while the music moves: hum, whine,
+    Suno's whistle. Without a band it looks above 1 kHz (and below 80 Hz); a tone that comes and goes is cut
+    only in the frames where it stands out, and only when the sung pitch (melody.json from stems, or a picked
+    note) shows it is no partial of the note, else it is left and named in the candidate's `tones.left`. A
+    tone standing out through nearly all of the mark +-2 s is cut throughout without that test, so in a song
+    without stems a note held that long can lose a partial (listed in `tones.cut`). A band makes it take any
+    tone in the band),
+    attenuate (기준만큼 줄이기: inside the mark, turns down only what stands above a reference, never up. "ref":
+    "near" compares with the clean stretches just before and after and needs a band on the mark; "repeat"
+    compares with the same lyric moment in another repetition, "offset" seconds away (from find_donors; left
+    out, the best one is picked and recorded as the candidate's `donor`)),
+    denoise (노이즈 제거: ffmpeg afftdn), deess (디에서: 5-10 kHz down where it jumps above the voice's body,
+    at the marked syllable only), deshimmer (쇳소리 제거: cuts narrow peaks above 4 kHz or in the band),
     eq (the mark's band, or above 6 kHz, turned down by up to 12 dB). amount 0-1 (0.3 gentle, 0.5 normal,
-    0.8 strong). They always run in that order; with a band, only the change inside it is kept.
-    It becomes a candidate of its own with `chain`; the app shows "카드로 열기" so the user can take it as
+    0.8 strong). They always run in that order; with a band, only the change inside it is kept; with the
+    mark's `harmonics` ("partials" / "gaps"), only the change on the note's partials / between them (declick
+    and tonal are left out of that, and on a stem mark with declick on nothing is masked). On a `stem` mark only
+    declick, deess and deshimmer run: a draft with another effect on is refused.
+    It becomes a candidate of its own with `chain`; the app shows "이펙트로 열기" so the user can take it as
     the starting point and adjust it. label: short Korean, plain words (e.g. "AI 초안: 칙 줄임").
     Returns the candidate (with melody check), like add_candidate. The mark's own cards (`chain` in
     get_marks) are the user's; read them, never assume they are yours."""
     from .chain import render
 
     return render(Project.open(project), mark_id, chain, label, draft=True)
+
+
+@mcp.tool()
+def find_donors(project: str, mark_id: str, limit: int = 3) -> dict:
+    """다른 반복: places where the mark's lyric line is sung again (another chorus), lined up with the mark on
+    band envelopes, as references for attenuate with ref "repeat". Suno renders every repetition anew, so a
+    donor is a level reference, never audio to copy in. Results are saved for the app (donors.json), where the
+    user listens to each and picks one (the pick goes into the mark's attenuate card, which only the app
+    writes). Returns {mark_id, mark, band, donors: [{line, section, text, start, end, offset, score, clean_db,
+    context_db, flags}]}, best first. offset: seconds from the mark to the donor (pass it as the card's
+    "offset"). score ranks the alignment (0-1, not a probability). flags: "key" (pitch classes differ: another
+    key), "level" (another arrangement around it), "timing" (the sides before and after the mark line up at
+    different offsets), "same" (the donor may hold the same sound): flagged ones are listed last and never
+    picked automatically. Empty when the line does not repeat."""
+    from .donors import find_donors as _find
+
+    return _find(Project.open(project), mark_id, limit)
 
 
 @mcp.tool()
@@ -432,7 +439,9 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
     level, whether its loudness follows the song well enough to fix on (`fix`, from `mag_r`), and how much of the mix the kept stems leave
     unexplained (`leftover_db`). Also measures the vocal and bass notes (melody.json, shown as a piano roll).
     clips: each file's Suno clip id ({"vocals-1.wav": "<audio_id>", ...}, from audio-stems-create), so the
-    kept take's clip can later be transcribed with audio-midi (see import_midi)."""
+    kept take's clip can later be transcribed with audio-midi (see import_midi). After a twelve split, adding
+    the vocals take of an earlier two split as another take (vocals-3.wav ...) lets the take picker keep the
+    one that follows the song best."""
     from .stems import import_stems as _import
 
     logs: list[str] = []
@@ -448,7 +457,9 @@ def import_midi(project: str, folder: str) -> dict:
     <part>.mid files (vocals.mid, keyboard.mid, guitar.mid ...), each made with the Suno MCP `audio-midi` from
     the clip of the take the project kept (get_project stems[].clip_id: free for a Get Stems stem on Premier).
     Times are moved onto the song with the stem's alignment. Drum tracks are left out. View only: nothing
-    changes the sound. Returns the parts with notes and how they were found."""
+    changes the sound. Never transcribe the whole song with audio-midi (10 credits) without asking.
+    import_stems already measures the vocal and bass notes; this adds every pitched part (chords too).
+    Returns the parts with notes and how they were found."""
     from .melody import import_midi as _import
 
     logs: list[str] = []

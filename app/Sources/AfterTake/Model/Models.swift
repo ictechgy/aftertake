@@ -92,6 +92,9 @@ struct Mark: Codable, Equatable, Identifiable {
     /// Made by picking a note in the 음표 lane: that note (MIDI number) of that part (melody.json).
     var pitch: Int? = nil
     var pitch_part: String? = nil
+    /// 배음 제한: "partials" keeps every effect on the note's partials, "gaps" between them; nil: no limit.
+    /// A String, not an enum: one unknown value must not fail the whole file.
+    var harmonics: String? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
     var band: ClosedRange<Double>? {
@@ -137,6 +140,12 @@ struct Candidate: Codable, Equatable, Identifiable {
     var cards: Bool? = nil
     /// Made on one instrument's stem: which, how much of the song there it is, and a warning when too little.
     var stem: StemFit? = nil
+    /// 기준만큼 줄이기 with 다른 반복: the repetition it was compared with (the engine's pick when the card had none).
+    var donor: DonorUse? = nil
+    /// The mark's 배음 제한 the effects were made with.
+    var harmonics: String? = nil
+    /// 고정음 제거: the tones it cut and the ones it left (it could not tell them from a sung partial).
+    var tones: ToneReport? = nil
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
     /// The label in the app's language: the engine's own defaults are known; an AI's label is as written.
@@ -150,7 +159,12 @@ struct Candidate: Codable, Equatable, Identifiable {
     /// The note in the app's language: a card fix is described from its cards (the engine writes Korean).
     var shownNote: String? {
         guard let chain else { return note }
-        let on = chain.filter(\.on).compactMap { c in CardKind(rawValue: c.kind).map { "\($0.label) \(Int((c.amount * 100).rounded()))" } }
+        let on = chain.filter(\.on).compactMap { c in
+            CardKind(rawValue: c.kind).map { k in
+                let ref = k == .attenuate && c.ref == "repeat" ? String(localized: "(다른 반복)") : ""
+                return "\(k.label)\(ref) \(Int((c.amount * 100).rounded()))"
+            }
+        }
         let cards = on.isEmpty ? String(localized: "모두 끔") : on.joined(separator: " · ")
         guard let stem else { return cards }
         return String(localized: "\(stem.shown)에만: \(cards)")
@@ -161,21 +175,48 @@ struct Candidate: Codable, Equatable, Identifiable {
     var soundRemoved: [[Double]] { (melody?.removed ?? []).filter { $0.count == 2 } }
 }
 
-/// One processing card: which fix, whether it is on, and its 세기 (0...1).
+/// One processing card: which fix, whether it is on, and its 세기 (0...1). 기준만큼 줄이기 also keeps its 기준
+/// (`ref` "near" | "repeat") and, for 다른 반복, `offset`: seconds from the mark to the repetition it uses.
 struct ChainCard: Codable, Equatable, Identifiable {
     var kind: String
     var on: Bool
     var amount: Double
+    var ref: String? = nil
+    var offset: Double? = nil
     var id: String { kind }
+}
+
+/// What a 기준만큼 줄이기 (다른 반복) fix was compared with.
+struct DonorUse: Codable, Equatable {
+    var offset: Double
+    var start: Double
+    var end: Double
+    var score: Double?
+    /// true when the engine picked it (the card had no offset)
+    var auto: Bool?
+    var line: Int?
+    var section: String?
+    var flags: [String]?
+}
+
+struct ToneReport: Codable, Equatable {
+    struct Left: Codable, Equatable {
+        var hz: Double
+        /// "partial": it may be a partial of the sung note; "unknown": no sung pitch to tell
+        var why: String
+    }
+    var cut: [Double]
+    var left: [Left]
 }
 
 /// The cards, always in this order (the engine runs them so).
 enum CardKind: String, CaseIterable {
-    case declick, tonal, denoise, deess, deshimmer, eq
+    case declick, tonal, attenuate, denoise, deess, deshimmer, eq
     var label: String {
         switch self {
         case .declick: return String(localized: "클릭 제거")
         case .tonal: return String(localized: "고정음 제거")
+        case .attenuate: return String(localized: "기준만큼 줄이기")
         case .denoise: return String(localized: "노이즈 제거")
         case .deess: return String(localized: "디에서")
         case .deshimmer: return String(localized: "쇳소리 제거")
@@ -185,7 +226,8 @@ enum CardKind: String, CaseIterable {
     func hint(band: Bool) -> String {
         switch self {
         case .declick: return String(localized: "툭 튀는 클릭·팝")
-        case .tonal: return String(localized: "계속 울리는 삐·웅 소리")
+        case .tonal: return String(localized: "높이가 그대로인 삐·윙·휘파람 소리")
+        case .attenuate: return String(localized: "기준보다 튀는 만큼만")
         case .denoise: return String(localized: "쉬- 하고 깔린 잡음")
         case .deess: return String(localized: "ㅅ·ㅈ·ㅊ이 따갑게 튀는 소리")
         case .deshimmer: return band ? String(localized: "마커 대역의 날카로운 울림") : String(localized: "4kHz 이상의 날카로운 울림")
@@ -412,7 +454,8 @@ struct Suggestion: Codable, Equatable, Identifiable {
     var score: Double
 }
 
-/// One search, from one mark. `template` is the stretch of sound the engine actually used.
+/// One search, from one mark. `template` is the stretch of sound the engine actually used. A tone search
+/// ("tone-v1", from a marker whose 고정음 제거 is on) found where the same `tone_hz` stands out.
 struct SimilarSearch: Codable, Equatable {
     var mark_id: String
     var mark: [Double]?
@@ -420,6 +463,43 @@ struct SimilarSearch: Codable, Equatable {
     var at: String?
     var template: [Double]?
     var suggestions: [Suggestion]
+    var tone_hz: Double? = nil
+    var band: [Double]? = nil
+    var isTone: Bool { algorithm == "tone-v1" && tone_hz != nil }
+}
+
+/// 다른 반복 (donors.json, engine-owned): where the marked lyric line is sung again, lined up with the mark.
+struct Donor: Codable, Equatable, Identifiable {
+    var id: String
+    var line: Int?
+    var section: String?
+    var text: String?
+    var start: Double
+    var end: Double
+    /// seconds from the mark to this repetition (what 기준으로 writes into the card)
+    var offset: Double
+    var score: Double?
+    var clean_db: Double?
+    var context_db: Double?
+    /// "key" another key, "level" another arrangement, "timing" timed differently, "same" may hold the same sound
+    var flags: [String]?
+    var isFlagged: Bool { !(flags ?? []).isEmpty }
+    /// the engine picks a repetition by itself only unflagged and at least this well lined up (donors.MIN_SCORE)
+    static let minAutoScore = 0.5
+}
+
+struct DonorSearch: Codable, Equatable {
+    var mark_id: String
+    var mark: [Double]?
+    var band: [Double]?
+    var lyrics_offset: Double?
+    var at: String?
+    var algorithm: String?
+    var donors: [Donor]
+}
+
+struct DonorsFile: Codable {
+    var searches: [DonorSearch]
 }
 
 struct SuggestionsFile: Codable {

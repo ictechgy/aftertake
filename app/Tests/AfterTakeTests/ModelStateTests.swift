@@ -632,6 +632,173 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Mark.self, from: Data(json.utf8)).band, 3000...8000)
     }
 
+    func testTheReferenceCardKeepsItsRepetitionAndTheEngineOrder() throws {
+        // the engine's CARDS order: a new kind sits between tonal and denoise
+        XCTAssertEqual(CardKind.allCases.map(\.rawValue), ["declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq"])
+        let d = try makeProject("ref")
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.3
+        model.addMark()
+        let m = try XCTUnwrap(model.marks.first)
+        XCTAssertEqual(model.cards(for: m).first { $0.kind == "attenuate" }?.on, false)   // off by default
+        model.setCard(m.id, .attenuate, on: true, render: false)
+        let donor = Donor(id: "\(m.id)@L3", line: 3, section: "후렴", text: "x", start: 62.6, end: 62.6, offset: 62.3)
+        model.useDonor(m.id, donor)
+        var att = try XCTUnwrap(model.marks[0].chain?.first { $0.kind == "attenuate" })
+        XCTAssertEqual(att.ref, "repeat"); XCTAssertEqual(att.offset, 62.3)
+        model.setCard(m.id, .attenuate, amount: 0.7, render: false)                  // a slider keeps the pick
+        att = try XCTUnwrap(model.marks[0].chain?.first { $0.kind == "attenuate" })
+        XCTAssertEqual(att.offset, 62.3); XCTAssertEqual(att.amount, 0.7)
+        XCTAssertEqual(model.donorOffset(for: model.marks[0]), 62.3)
+        model.setCardReference(m.id, "near")                                          // 앞뒤 drops the pick
+        att = try XCTUnwrap(model.marks[0].chain?.first { $0.kind == "attenuate" })
+        XCTAssertEqual(att.ref, "near"); XCTAssertNil(att.offset)
+        model.flush()
+        let saved = try String(contentsOf: d.appendingPathComponent("marks.json"), encoding: .utf8)
+        XCTAssertTrue(saved.contains("\"ref\" : \"near\""))
+        XCTAssertFalse(saved.contains("\"offset\""))
+        // the engine's candidate says which repetition it used
+        let json = #"{"id":"cards-m","slot":3,"label":"카드로 고친 소리","file":"c.wav","cards":true,"chain":[{"kind":"attenuate","on":true,"amount":0.5,"ref":"repeat","offset":62.29}],"donor":{"offset":62.29,"start":108.54,"end":109.19,"score":0.74,"auto":true,"line":15,"section":"후렴","flags":[]},"harmonics":"gaps","tones":{"cut":[5214.8],"left":[{"hz":4488.3,"why":"partial"}]}}"#
+        let c = try JSONDecoder().decode(Candidate.self, from: Data(json.utf8))
+        XCTAssertEqual(c.donor?.offset, 62.29); XCTAssertEqual(c.donor?.auto, true)
+        XCTAssertEqual(c.chain?.first?.offset, 62.29); XCTAssertEqual(c.harmonics, "gaps")
+        XCTAssertEqual(c.tones?.left.first?.why, "partial")
+        XCTAssertTrue(c.shownNote?.contains("기준만큼 줄이기") ?? false)
+    }
+
+    func testDonorSearchesAreReadAndGoStaleWhenTheMarkMoves() throws {
+        let d = try makeProject("donors")
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.3
+        model.addMark()
+        let m = try XCTUnwrap(model.marks.first)
+        let file = #"{"schema_version":1,"searches":[{"mark_id":"\#(m.id)","mark":[0.3,0.3],"band":null,"lyrics_offset":0,"algorithm":"lyrics-env-v1","donors":[{"id":"\#(m.id)@L2","line":2,"section":"후렴","text":"x","start":0.8,"end":0.8,"offset":0.5,"score":0.74,"clean_db":5.1,"context_db":2.3,"flags":[]},{"id":"\#(m.id)@L3","line":3,"start":0.9,"end":0.9,"offset":0.6,"score":0.4,"flags":["key"]}]}]}"#
+        try file.write(to: d.appendingPathComponent("donors.json"), atomically: true, encoding: .utf8)
+        model.open(d)
+        let s = try XCTUnwrap(model.donorSearch(for: model.marks[0]))
+        XCTAssertEqual(s.donors.map(\.offset), [0.5, 0.6])
+        XCTAssertTrue(s.donors[1].isFlagged); XCTAssertFalse(s.donors[0].isFlagged)
+        model.updateMark(m.id) { $0.start = 0.4; $0.end = 0.4 }                        // moved: search again
+        XCTAssertNil(model.donorSearch(for: model.marks[0]))
+        model.updateMark(m.id) { $0.start = 0.3; $0.end = 0.3; $0.fmin = 3000; $0.fmax = 6000 }   // a band now
+        XCTAssertNil(model.donorSearch(for: model.marks[0]))
+        let other = try makeProject("donors2")
+        model.open(other)
+        XCTAssertTrue(model.donorSearches.isEmpty)                                    // nothing carried over
+    }
+
+    func testAcceptedSuggestionsCarryTheFixToTheNewPlace() throws {
+        let d = try makeProject("carry")
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.2
+        model.addMark()
+        let src = try XCTUnwrap(model.marks.first)
+        model.setCard(src.id, .tonal, on: true, render: false)
+        model.setCard(src.id, .declick, on: false, render: false)
+        model.useDonor(src.id, Donor(id: "x", start: 0.9, end: 0.9, offset: 0.7))
+        model.setHarmonics(src.id, "gaps")
+        let search = #"{"schema_version":1,"searches":[{"mark_id":"\#(src.id)","algorithm":"tone-v1","tone_hz":5214.8,"template":[0.2,0.2],"suggestions":[{"id":"\#(src.id)~5215@500","start":0.5,"end":0.6,"score":17.0},{"id":"\#(src.id)~5215@800","start":0.8,"end":0.85,"score":16.0}]}]}"#
+        try search.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        model.flush()
+        model.open(d)
+        XCTAssertTrue(model.search(for: src.id)?.isTone ?? false)
+        model.acceptAllSuggestions(from: src.id)                    // copies the fix, does not make 2 renders
+        let made = model.marks.filter { $0.id != src.id }
+        XCTAssertEqual(made.count, 2)
+        for m in made {
+            XCTAssertEqual(m.fmin, 5195); XCTAssertEqual(m.fmax, 5235)                   // the tone's band
+            XCTAssertEqual(m.harmonics, "gaps")
+            let att = try XCTUnwrap(m.chain?.first { $0.kind == "attenuate" })
+            XCTAssertEqual(att.ref, "near"); XCTAssertNil(att.offset)       // the source's repetition stays behind;
+                                                                             // with the tone's band, 앞뒤 works here
+            XCTAssertEqual(m.chain?.first { $0.kind == "tonal" }?.on, true)
+            XCTAssertNil(m.pitch); XCTAssertNil(m.stem)
+        }
+        for m in made { XCTAssertNil(model.renderWork[m.id]) }             // 모두 마커 추가 makes nothing yet
+        // a source the user never touched (default cards, no fix made) passes no fix on
+        model.cursor = 0.95
+        model.addMark()
+        let plain = try XCTUnwrap(model.marks.first { $0.start == 0.95 })
+        let s2 = #"{"schema_version":1,"searches":[{"mark_id":"\#(plain.id)","template":[0.95,0.95],"suggestions":[{"id":"\#(plain.id)@300","start":0.3,"end":0.3,"score":0.9}]}]}"#
+        try s2.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        model.flush()
+        model.open(d)
+        model.acceptAllSuggestions(from: plain.id)
+        XCTAssertNil(model.marks.first { $0.start == 0.3 }?.chain)
+        // one accepted place is made right away
+        let s3 = #"{"schema_version":1,"searches":[{"mark_id":"\#(src.id)","algorithm":"tone-v1","tone_hz":5214.8,"template":[0.2,0.2],"suggestions":[{"id":"\#(src.id)~5215@700","start":0.7,"end":0.72,"score":15.0}]}]}"#
+        try s3.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        model.flush()
+        model.open(d)
+        let one = try XCTUnwrap(model.search(for: src.id)?.suggestions.first)
+        model.acceptSuggestion(one, from: src.id)
+        let fresh = try XCTUnwrap(model.marks.first { $0.start == 0.7 })
+        XCTAssertNotNil(model.renderWork[fresh.id])
+    }
+
+    func testAcceptedSuggestionKeepsTheStemAndOnlyAVocalHarmonicLimit() throws {
+        let d = try makeProject("carry-stem")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/vocals.wav"))
+        try #"{"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"mag_r":0.74,"gain":1.0,"take":1}],"leftover_db":-30}"#
+            .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.2
+        model.addMark()
+        let src = try XCTUnwrap(model.marks.first)
+        model.setCard(src.id, .deess, on: true, render: false)
+        model.updateMark(src.id) { $0.stem = "vocals"; $0.harmonics = "gaps" }
+        func accept(at t: Double) throws -> Mark {
+            let json = #"{"schema_version":1,"searches":[{"mark_id":"\#(src.id)","template":[0.2,0.2],"suggestions":[{"id":"\#(src.id)@\#(Int(t * 1000))","start":\#(t),"end":\#(t),"score":0.9}]}]}"#
+            try json.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+            model.flush()
+            model.open(d)
+            model.acceptSuggestion(try XCTUnwrap(model.search(for: src.id)?.suggestions.first), from: src.id)
+            return try XCTUnwrap(model.marks.first { $0.start == t })
+        }
+        let a = try accept(at: 0.5)
+        XCTAssertEqual(a.stem, "vocals")                   // the same cards on the same instrument
+        XCTAssertEqual(a.harmonics, "gaps")
+        // a picked note of another part: its pitch does not come along, so neither does the limit
+        model.updateMark(src.id) { $0.pitch = 70; $0.pitch_part = "keyboard" }
+        let b = try accept(at: 0.7)
+        XCTAssertNil(b.harmonics)
+    }
+
+    func testHarmonicsNeedAPitchForPartials() throws {
+        let d = try makeProject("harm")
+        let melody = #"{"schema_version":1,"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"pitch","notes":[{"s":0.2,"e":0.6,"pitch":64}],"contour":[null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0,64.0]}]}"#
+        try melody.write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        model.selection = 0.25...0.4
+        model.addMark()
+        model.selection = 0.7...0.9
+        model.addMark()
+        let sung = try XCTUnwrap(model.marks.first { $0.start == 0.25 })
+        let quiet = try XCTUnwrap(model.marks.first { $0.start == 0.7 })
+        XCTAssertTrue(model.partialsAvailable(sung))
+        XCTAssertFalse(model.partialsAvailable(quiet))
+        // inside the contour the voiced share decides (frames 0-19 unvoiced, 20-40 sung)
+        for (s, e, want) in [(0.0, 0.15, false), (0.04, 0.24, false), (0.1, 0.3, true)] {
+            var m = sung
+            m.start = s; m.end = e
+            XCTAssertEqual(model.partialsAvailable(m), want, "\(s)-\(e)")
+        }
+        var picked = quiet
+        picked.pitch = 70; picked.pitch_part = "keyboard"
+        XCTAssertTrue(model.partialsAvailable(picked))                     // a picked note brings its own pitch
+        model.setHarmonics(sung.id, "partials")
+        XCTAssertEqual(model.marks.first { $0.id == sung.id }?.harmonics, "partials")
+        XCTAssertTrue(model.requestText(for: model.marks.first { $0.id == sung.id }!).contains("배음만"))
+        model.setHarmonics(sung.id, nil)
+        XCTAssertNil(model.marks.first { $0.id == sung.id }?.harmonics)
+    }
+
     func testCardsStartFromTheMarkAndKeepTheUsersChanges() throws {
         let d = try makeProject("cards")
         let model = AppModel()

@@ -99,9 +99,12 @@ def melody_check(orig: np.ndarray, cand: np.ndarray, sr: int, changed: list[list
     Compares pitch-class pictures of the original and the candidate inside the changed ranges (only where
     the original exists: a new ending has nothing to compare against), on frames where both clearly sound
     (above FLOOR of the song's loud level, so cleaning hiss in a gap does not count). A candidate that is
-    loud where the original was near silent added a sound, which also counts. A fix that takes a note out
-    entirely or fades it is not flagged here: the app's 차이 듣기 (original minus candidate) is for hearing that.
-    Pitch classes fold octaves, so a phrase moved by exactly an octave also passes.
+    loud where the original was near silent added a sound, which also counts. One that falls below FLOOR,
+    and to under a tenth of the original, where the original clearly sounded took the sound out (a solo note
+    cut to silence has no pitch picture left to compare; a decay that only dips under FLOOR is not that): that
+    goes to `removed` below. A candidate still above FLOOR keeps the note comparison
+    (a chord moved a semitone and turned down to 0.05x still counts as moved). Pitch classes fold octaves, so
+    a phrase moved by exactly an octave also passes.
 
     Where the candidate is nowhere clearly louder than the original (fine frequency bins), it took a pitched
     sound out (a stray guitar note, a bass coming in) rather than moving notes. Those stretches go to
@@ -133,11 +136,13 @@ def melody_check(orig: np.ndarray, cand: np.ndarray, sr: int, changed: list[list
         sim, ea, eb, new = _compare(orig[i:j], cand[i:j], sr)
         both = (ea > floor) & (eb > floor)
         added = (eb > floor) & (ea < ADDED * eb)
-        if not (both | added).any():
+        gone = (ea > floor) & (eb <= floor) & (eb < ADDED * ea)   # fell away, not a decay dipping under it
+        if not (both | added | gone).any():
             continue
         compared = True
-        bad = ((sim < DIFF_BELOW) & both) | added
-        moved = bad & (added | (new >= NEW_SHARE))     # something is there that the original did not have
+        bad = ((sim < DIFF_BELOW) & both) | added | gone
+        # something is there that the original did not have (a near-silent frame's bins say nothing about that)
+        moved = bad & ~gone & (added | (new >= NEW_SHARE))
         in_removed = np.zeros(len(bad), bool)
         for k, m in _runs(bad):
             if m - k < run_frames:
@@ -153,7 +158,7 @@ def melody_check(orig: np.ndarray, cand: np.ndarray, sr: int, changed: list[list
             for p, q in went:
                 put(removed, s, e, p, q)
                 in_removed[p:q] = True
-        sims.append(np.where(added, 0.0, sim)[(both | added) & ~in_removed])
+        sims.append(np.where(added, 0.0, sim)[(both | added) & ~in_removed & ~gone])
     if not compared:
         return {"kept": None, "similarity": None, "differs": [], "removed": []}
     allsim = np.concatenate(sims)
