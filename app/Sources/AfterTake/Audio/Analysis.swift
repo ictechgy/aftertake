@@ -36,7 +36,9 @@ struct Peaks {
 
 /// Log-frequency magnitude spectrogram (one column per hop), kept as 8-bit levels and turned into a quiet
 /// grayscale image for the current appearance: louder is darker on white, lighter on black.
-final class Spectrogram {
+/// Sendable by hand: made on the decode queue and handed to the main thread, the only one that draws it (the
+/// image cache is the only thing that changes).
+final class Spectrogram: @unchecked Sendable {
     let levels: Data
     let width: Int
     let hop: Int

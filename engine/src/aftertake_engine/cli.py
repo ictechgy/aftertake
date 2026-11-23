@@ -101,7 +101,9 @@ def main(argv: list[str] | None = None) -> int:
             from .chain import render
 
             item = render(Project.open(args.project), args.mark_id)
-            print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리 {item['slot']}번: {item['note']}")
+            # the fix number counts per marker; a fix has none only past the app's Int (never "None번")
+            n = f" {item['number']}번" if item.get("number") is not None else ""
+            print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리{n}: {item['note']}")
         elif args.cmd == "checkup":
             from .checkup import checkup
 

@@ -1137,6 +1137,28 @@
         }
       }
     },
+    "AI 마커 추가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add AI markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIマーカーを追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加 AI 标记"
+          }
+        }
+      }
+    },
     "AI 수정본": {
       "localizations": {
         "en": {
@@ -1159,6 +1181,28 @@
         }
       }
     },
+    "AI가 마커 %lld개를 추가했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI added %lld markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIがマーカーを%lld個追加しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 添加了 %lld 个标记"
+          }
+        }
+      }
+    },
     "AI가 얼마나 강하게 수정할지": {
       "localizations": {
         "en": {
@@ -1177,6 +1221,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "AI 修复的力度"
+          }
+        }
+      }
+    },
+    "AI가 추가한 마커예요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An AI added this marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AIが追加したマーカーです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这是 AI 添加的标记"
           }
         }
       }
@@ -1580,6 +1646,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "其他"
+          }
+        }
+      }
+    },
+    "marks.json 저장을 다시 시작했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saving marks.json again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "marks.json の保存を再開しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复保存 marks.json"
+          }
+        }
+      }
+    },
+    "marks.json을 읽지 못해 저장을 멈췄어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read marks.json, so saving has stopped"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "marks.json を読めないため、保存を止めました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 marks.json，已停止保存"
           }
         }
       }
@@ -4390,6 +4500,34 @@
         }
       }
     },
+    "마커 %lld의 이펙트 수정본 완성 (%lld번)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effects fix ready for marker %1$lld (%2$lld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %1$lld のエフェクト修正版ができました（%2$lld）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "마커 %1$lld의 이펙트 수정본 완성 (%2$lld번)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记 %1$lld 的效果器修复版已生成（%2$lld）"
+          }
+        }
+      }
+    },
     "마커 대역을 낮춤": {
       "localizations": {
         "en": {
@@ -4606,6 +4744,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先选择一个标记"
+          }
+        }
+      }
+    },
+    "마커를 열면 그 마커의 수정본과 비교해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a marker to compare its fixes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを開くと、そのマーカーの修正版と聴き比べられます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开标记后，可以对比该标记的修复版"
+          }
+        }
+      }
+    },
+    "마커를 열면 숫자 키로 그 마커의 수정본을 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open a marker to play its fixes with the number keys"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを開くと、数字キーでそのマーカーの修正版を聴けます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开标记后，可以用数字键听该标记的修复版"
           }
         }
       }
@@ -7234,24 +7416,24 @@
         }
       }
     },
-    "안 쓸 수정본을 접어 둬요. 숫자 키가 모자라면 새 수정본이 이 키를 이어받아요": {
+    "안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Folds away a fix you won’t use. When the number keys run out, a new fix takes over its key"
+            "value": "Folds away a fix you won’t use. Its number and number key stay"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "使わない修正版をしまいます。数字キーが足りなくなると、新しい修正版がこのキーを引き継ぎます"
+            "value": "使わない修正版をしまいます。番号と数字キーはそのままです"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "把不用的修复版收起来。数字键不够时，新的修复版会接手这个键"
+            "value": "把不用的修复版收起来。编号和数字键不变"
           }
         }
       }
@@ -7674,24 +7856,24 @@
         }
       }
     },
-    "완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 수정본으로 가요": {
+    "완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switch between the finished song and the codec preview (` key). 0 goes to the original, 1–9 to the fixed versions"
+            "value": "Switch between the finished song and the codec preview (` key). 0 goes to the original, 1–9 to the open marker's fixes"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "完成版とコーデック試聴の切り替え（` キー）。0 でオリジナル、1–9 で修正版へ"
+            "value": "完成版とコーデック試聴の切り替え（` キー）。0 でオリジナル、1–9 で開いているマーカーの修正版へ"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在成品和编码试听之间切换（` 键）。0 回到原版，1–9 去修复版"
+            "value": "在成品和编码试听之间切换（` 键）。0 回到原版，1–9 去当前标记的修复版"
           }
         }
       }
@@ -8136,24 +8318,24 @@
         }
       }
     },
-    "원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 수정본 (마커의 비교 듣기에 번호가 있어요)": {
+    "원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 열린 마커의 수정본 (마커의 비교 듣기에 번호가 있어요)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switch between the original and a fix (` key). Number keys pick directly: 0 original, 1–9 fixes (the numbers are in the marker's Compare list)"
+            "value": "Switch between the original and a fix (` key). Number keys pick directly: 0 original, 1–9 the open marker's fixes (the numbers are in the marker's Compare list)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "オリジナルと修正版を切り替え（` キー）。数字キーで直接選べます: 0 オリジナル、1–9 修正版（マーカーの聴き比べに番号があります）"
+            "value": "オリジナルと修正版を切り替え（` キー）。数字キーで直接選べます: 0 オリジナル、1–9 開いているマーカーの修正版（マーカーの聴き比べに番号があります）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "切换原版和修复版（` 键）。数字键直接选：0 原版，1–9 修复版（标记的对比试听里有编号）"
+            "value": "切换原版和修复版（` 键）。数字键直接选：0 原版，1–9 当前标记的修复版（标记的对比试听里有编号）"
           }
         }
       }
@@ -9190,6 +9372,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "效果器修复版已生成（%lld）"
+          }
+        }
+      }
+    },
+    "이펙트 수정본 완성 (%lld번, 숫자 키 없음: 줄을 눌러 들어요)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Effects fix ready (%lld, no number key: click its row to hear it)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エフェクト修正版ができました（%lld、数字キーなし: 行をクリックして聴きます）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "效果器修复版已完成（%lld，没有数字键：点击这一行来听）"
           }
         }
       }
@@ -10294,6 +10498,28 @@
         }
       }
     },
+    "처음으로 (Home)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to the start (Home)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先頭へ (Home)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "回到开头 (Home)"
+          }
+        }
+      }
+    },
     "최대": {
       "localizations": {
         "en": {
@@ -10868,6 +11094,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "突然冒出的咔嗒声和爆音"
+          }
+        }
+      }
+    },
+    "파일을 고치거나 다른 곳으로 옮기면 다시 저장해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fix the file or move it elsewhere, and saving resumes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ファイルを直すか別の場所へ移すと、保存を再開します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修好该文件或把它移到别处后，会恢复保存"
           }
         }
       }

@@ -7,6 +7,7 @@ from datetime import datetime
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import ai_marks as AM
 from . import candidates as C
 from .melody import name as name_of_pitch
 from .importer import import_song as _import_song
@@ -22,7 +23,10 @@ mcp = MCPServer(
         "The user marks spots (마커) on a lyric-aligned timeline: kind (noise, beat, melody, ending, other), a "
         "note, and optionally a band (fmin/fmax Hz), a stem, a picked note (pitch, pitch_part) and harmonics. "
         "Times are seconds in the project's audio.wav. To propose a fix, render a WAV and call add_candidate "
-        "with mark_id; the user compares it with the original in the app and chooses. Keep what `keep` lists "
+        "with mark_id; the user compares it with the original in the app and chooses. When the user asks you to "
+        "mark or fix a spot that has no marker, make it with add_marks (findings you were not asked about stay "
+        "suggestions). Fix numbers count from 1 per marker: '3번 수정본' is fix 3 of the marker the user means "
+        "(get_selection open_mark if unsaid). Keep what `keep` lists "
         "(melody and timing): prefer local processing over regenerating with Suno. '요청한 곳 고쳐 줘' or "
         "'부탁한 곳 고쳐 줘' means get_requests: fix those marks, skipping any with a candidate made after the "
         "request unless asked again. Prefer one recipe at three strengths (group + strength soft/normal/hard). "
@@ -87,6 +91,18 @@ def _mark(p: Project, mk: dict) -> dict:
     return out
 
 
+def _marks(p: Project, status: str | None = None) -> list[dict]:
+    """Marks with `number` (마커 N: the place in the app's list, counted before any filter) and `source` ("ai"
+    for marks made with add_marks), then the AI marks the app has not taken yet (pending, no number). Both come
+    from one read of each file, so an AI mark the app takes during the call is listed once, not dropped."""
+    marks, pending = AM.marks_and_pending(p)
+    out = [{"number": n, **_mark(p, mk), "source": mk.get("source")}
+           for n, mk in enumerate(marks, 1) if _wanted(mk, status)]
+    if status in (None, "open"):                     # a pending mark becomes an open one
+        out += [{**_mark(p, e), "pending": True, "source": "ai"} for e in pending]
+    return out
+
+
 @mcp.tool()
 def list_projects() -> list[dict]:
     """AfterTake projects: slug, title, duration, number of marks and candidates."""
@@ -102,9 +118,12 @@ def list_projects() -> list[dict]:
 @mcp.tool()
 def get_project(project: str) -> dict:
     """Everything about one project: audio path (absolute), sample rate, lyric lines with times, marks with the
-    lyric words around them, candidates, and what the user has selected in the app right now."""
+    lyric words around them (as get_marks gives them: `number` is the 마커 N the user says), candidates (each
+    with its fix `number`, counted per marker) and what the user is doing in the app right now (`app_session`,
+    as get_selection gives it)."""
     p = Project.open(project)
     m = p.meta
+    marks = _marks(p)
     return {
         "slug": m["slug"], "title": m["title"], "folder": str(p.root), "audio_path": str(p.audio_path),
         "sample_rate": m["sample_rate"], "channels": m["channels"], "duration": m["duration"],
@@ -114,12 +133,30 @@ def get_project(project: str) -> dict:
         "lines": [{"n": i, "text": ln["text"], "start": round(ln["start"] + p.lyrics_offset, 3),
                    "end": round(ln["end"] + p.lyrics_offset, 3)}
                   for i, ln in enumerate(p.lyrics.get("lines", []), 1)],
-        "marks": [_mark(p, mk) for mk in p.marks],
+        "marks": marks,
         "candidates": _candidates(p),
         "stems": _stems_summary(p),
         "master": _master_summary(p),
-        "app_session": p.session,
+        "app_session": _session(p, marks),
     }
+
+
+def _session(p: Project, listed: list[dict] | None = None) -> dict | None:
+    """session.json plus `open_mark_number` (the open marker's 마커 N) and `caps` (empty from an app build that
+    predates AI marks and per-marker fix numbers). `listed`: the marks of the same answer (_marks), so the open
+    marker has the number they give it; a marks.json read of its own could count a mark the app added earlier
+    in the song meanwhile."""
+    s = p.session
+    if s is None:
+        return None
+    s["caps"] = s.get("caps") if isinstance(s.get("caps"), list) else []
+    if s.get("open_mark"):
+        if listed is None:
+            listed = [{"id": mk.get("id"), "number": n} for n, mk in enumerate(p.marks, 1)]
+        n = next((mk.get("number") for mk in listed if mk.get("id") == s["open_mark"]), None)
+        if n is not None:                            # none: not listed, or a pending AI mark (no number yet)
+            s["open_mark_number"] = n
+    return s
 
 
 def _master_summary(p: Project) -> dict | None:
@@ -156,9 +193,14 @@ def _archived(p: Project) -> set[str]:
 
 
 def _candidates(p: Project) -> list[dict]:
-    """Candidates with `archived: true` on the ones the user put away in the app (보관)."""
+    """Candidates with their fix numbers (also before the file has them stored), `archived: true` on the ones
+    the user put away in the app (보관), and without an old file's global `slot`, which would read as a number."""
     gone = _archived(p)
-    return [{**c, "archived": True} if c["id"] in gone else c for c in p.candidates]
+    out = []
+    for c in C.numbered(p):                          # copies: safe to change
+        c.pop("slot", None)
+        out.append({**c, "archived": True} if c["id"] in gone else c)
+    return out
 
 
 def _stems_summary(p: Project) -> list[dict] | None:
@@ -177,23 +219,29 @@ def _stems_summary(p: Project) -> list[dict] | None:
 
 @mcp.tool()
 def get_marks(project: str, status: str | None = None) -> list[dict]:
-    """The spots the user marked, oldest first, each with the sung words inside and around it.
+    """The spots marked in the app, in its list order, each with the sung words inside and around it.
 
-    Fields: kind (noise/beat/melody/ending/other), note, amount (soft/normal/hard: how strongly the user wants
+    Fields: number (마커 N, how the user names it: its place in the list, which moves when a mark is added
+    earlier in the song), source ("ai" for marks made with add_marks, else null), kind
+    (noise/beat/melody/ending/other), note, amount (soft/normal/hard: how strongly the user wants
     it fixed), keep (what must not change, e.g. ["melody", "timing"]), anchor (the nearest word: line, word
     index, text, word_start, offset from it), status (open/resolved), chosen_candidate_id (a candidate id, or
     "original" when the user chose to keep the original), requested (time the user asked for a fix in the app,
     or null). A mark with start == end is a point. Optional: fmin/fmax (a frequency band), stem (fix on that
     instrument only), pitch/pitch_part/pitch_name (made on one note of that part in the notes view, e.g. D#4).
+    AI marks the app has not taken yet come last, with pending: true and no number.
     status: filter, "open", "resolved", or "requested" (asked for and still open)."""
-    p = Project.open(project)
-    return [_mark(p, mk) for mk in _filter_marks(p.marks, status)]
+    return _marks(Project.open(project), status)
+
+
+def _wanted(mk: dict, status: str | None) -> bool:
+    if status == "requested":
+        return bool(mk.get("requested")) and mk.get("status", "open") == "open"
+    return status is None or mk.get("status", "open") == status
 
 
 def _filter_marks(marks: list[dict], status: str | None) -> list[dict]:
-    if status == "requested":
-        return [mk for mk in marks if mk.get("requested") and mk.get("status", "open") == "open"]
-    return [mk for mk in marks if status is None or mk.get("status", "open") == status]
+    return [mk for mk in marks if _wanted(mk, status)]
 
 
 def _when(s: str | None):
@@ -212,11 +260,13 @@ def _requests(p: Project) -> list[dict]:
     out = []
     gone = _archived(p)
     cands = [c for c in p.candidates if c["id"] not in gone]
-    for mk in _filter_marks(p.marks, "requested"):
+    for n, mk in enumerate(p.marks, 1):              # numbered before the filter: 마커 N as the user sees it
+        if not _wanted(mk, "requested"):
+            continue
         mine = [c for c in cands if c.get("mark_id") == mk["id"]]
         asked = _when(mk["requested"])
         since = [c for c in mine if asked is None or ((t := _when(c.get("created"))) is not None and t >= asked)]
-        out.append({**_mark(p, mk),
+        out.append({"number": n, **_mark(p, mk),
                     "candidates": len(mine), "candidates_since_request": len(since)})
     return out
 
@@ -254,9 +304,12 @@ def get_selection(project: str) -> dict:
     (`active_source`: "original", a candidate id, "master" for the 완성본, or "codec:<preset>" for a 코덱
     미리듣기 version; `residual` true: the difference against what it is compared with).
     `app_running` false means the app is closed and this is stale: work from the marks instead. A selection
-    is only something the user is listening to; fix marks, not selections, unless the user says so."""
+    is only something the user is listening to; fix marks, not selections, unless the user says so.
+    `open_mark`: the marker open in the app (null: none), with `open_mark_number` its 마커 N; it is the marker a
+    bare "3번 수정본" means. `open`: the app has this song open. `caps`: what this app build supports
+    ("ai_marks", "numbers"); empty for an older build."""
     p = Project.open(project)
-    s = p.session or {}
+    s = _session(p) or {}
     sel = s.get("selection")
     if sel:
         s = {**s, **_ctx(p, sel["start"], sel["end"])}
@@ -268,10 +321,11 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
                   offset: float | None = None, align: bool = True, xfade_ms: float = 10.0,
                   base_candidate_id: str | None = None, group: str | None = None,
                   strength: str | None = None, band_only: bool = False) -> dict:
-    """Add a processed version for the user to A/B in the app. It gets a fixed slot number 1-9 (the key the
-    user presses; when all nine are taken, the key of the oldest candidate the user archived moves to it, and
-    with none archived it has no key but still plays from its row), and `changed` lists where it differs
-    from the original.
+    """Add a processed version for the user to A/B in the app. It gets a fix `number` counted from 1 per marker
+    (fixes without a mark_id count on their own): the user calls it "N번 수정본" and presses N to hear it while
+    that marker is open. A number never changes and is never given to another fix of the marker, even after
+    removal. "3번 수정본" is fix 3 of the marker the user means (the open marker, get_selection `open_mark`, if
+    they do not say). `changed` lists where it differs from the original.
 
     file: an audio file you rendered (any format ffmpeg reads; it is converted to the project's rate).
     Full-length files must keep the original timeline (same start, same tempo). They may be longer (a new
@@ -285,7 +339,7 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     names (no "afftdn", "adeclick", dB values): e.g. "칙 소리 약하게 줄임", "잡음 조금 정리". Put the
     technical recipe in `note`; the app shows it only as a tooltip. For strength variants, add one
     candidate per strength with labels like "약하게 / 보통 / 세게" so the user can A/B them in one pass.
-    mark_id: the mark this answers, if any.
+    mark_id: the mark this answers, if any (an id from add_marks works too, also while it is pending).
     base_candidate_id: lay the region into this candidate instead of the original, to stack fixes (e.g. the
     candidate the user already chose for an earlier mark).
     group, strength: for one recipe at three strengths, add three candidates with the same `group` (any short
@@ -296,9 +350,9 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     band_only: the file is only the mark's frequency band (its fmin..fmax), processed: cut it with
     extract_region's `band_path`, keep `offset`. The engine adds back the base's audio outside the band, so only
     the band changes. Needs mark_id of a mark with fmin/fmax.
-    Returns the candidate with `changed`, `melody` and `seams`. melody: {kept, similarity, differs, removed}.
-    kept false means the pitch content changed or a sound was added in `differs` (seconds): the melody was not
-    kept. `removed` (seconds) is where a pitched sound was taken out without moving notes; it does not make
+    Returns the candidate with `number`, `mark_id`, `changed`, `melody` and `seams`. melody: {kept, similarity,
+    differs, removed}. kept false means the pitch content changed or a sound was added in `differs` (seconds):
+    the melody was not kept. `removed` (seconds) is where a pitched sound was taken out without moving notes; it does not make
     kept false. seams: [{at, kind: "jump" | "drop", db}], where the candidate changes suddenly and the original
     does not (db: mean dB per band in 5 ms past the original's own change; 1.6 and up for a jump is worth a
     listen, a missing crossfade is usually 2.5 or more). Hints, not verdicts.
@@ -308,9 +362,28 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
 
 
 @mcp.tool()
+def add_marks(project: str, marks: list) -> list[dict]:
+    """Make markers (마커) in the app when the user asks you to mark spots, or to fix a spot that has no marker
+    (what you find unasked stays a suggestion: tell the user). Up to 20 per call. Each: start (seconds), end
+    (left out or equal to start: a point), kind (noise, beat, melody, ending, other; default other), note (plain
+    Korean like the user's own memos; its first line is the marker's name in the app), optional fmin/fmax (a
+    band in Hz, ranges only) and stem (a part with fix true in get_project stems). amount is normal and keep
+    melody and timing; markers on one note are made in the app. A spot already marked (start and end within
+    10 ms, same band and stem) is not marked again.
+    Returns per entry, in order: {id, status, start, end, number?, overlaps?, reason?}. status "added": a marker
+    now (`number`: its 마커 N); "exists": `id` is the marker, or pending entry, already there; "pending": the app
+    takes it when it has this song open (`reason` says what is missing); "rejected": see `reason`. `overlaps`:
+    markers whose range overlaps it. The id works at once with add_candidate, render_chain, extract_region,
+    find_similar and find_donors: fixes made on a pending id join its marker when the app takes it."""
+    # a plain list, not list[dict]: a null or a string among the entries is refused on its own (with a reason),
+    # not the whole call by MCP's argument check
+    return AM.add_marks(Project.open(project), marks)
+
+
+@mcp.tool()
 def check_candidates(project: str, force: bool = False) -> list[dict]:
     """Run the melody and seam checks on candidates made before they existed (or on all with force). Returns
-    each candidate's id, label, melody {kept, similarity, differs, removed} and seams."""
+    each candidate's id, fix number, mark_id, label, melody {kept, similarity, differs, removed} and seams."""
     return C.check_candidates(Project.open(project), force)
 
 
@@ -354,8 +427,8 @@ def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI
     declick, deess and deshimmer run: a draft with another effect on is refused.
     It becomes a candidate of its own with `chain`; the app shows "이펙트로 열기" so the user can take it as
     the starting point and adjust it. label: short Korean, plain words (e.g. "AI 초안: 칙 줄임").
-    Returns the candidate (with melody check), like add_candidate. The mark's own cards (`chain` in
-    get_marks) are the user's; read them, never assume they are yours."""
+    Returns the candidate (with its fix `number` and the melody check), like add_candidate. The mark's own
+    cards (`chain` in get_marks) are the user's; read them, never assume they are yours."""
     from .chain import render
 
     return render(Project.open(project), mark_id, chain, label, draft=True)
@@ -391,9 +464,7 @@ def extract_region(project: str, start: float | None = None, end: float | None =
     p = Project.open(project)
     band = None
     if mark_id:
-        mk = next((m for m in p.marks if m.get("id") == mark_id), None)
-        if mk is None:
-            raise ValueError(f"마커가 없어요: {mark_id}")
+        mk = AM.find_mark(p, mark_id)
         start, end = mk["start"], mk["end"]
         band = mark_band(mk)
     if start is None or end is None:
@@ -436,7 +507,8 @@ def codec_preview(project: str, rebuild: bool = False) -> dict:
 
 @mcp.tool()
 def remove_candidate(project: str, candidate_id: str) -> bool:
-    """Delete a candidate and its audio file."""
+    """Delete a candidate and its audio file. The marker's other fixes keep their numbers, and its number is
+    not given again."""
     return C.remove_candidate(Project.open(project), candidate_id)
 
 

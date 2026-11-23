@@ -1,15 +1,17 @@
 """Candidates: processed versions the app plays in sync with the original for A/B."""
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from pathlib import Path
 
 import numpy as np
 
+from .ai_marks import find_mark, taken_as
 from .bands import check_band, mark_band, split_band
 from .checks import melody_check, seam_check
-from .project import Project, ProjectError, decode, encode, now_iso
+from .project import INT_MAX, Project, ProjectError, clean_numbering, decode, encode, json_int, now_iso, read_json
 
 MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
 STRENGTHS = ("soft", "normal", "hard")
@@ -84,22 +86,67 @@ def changed_ranges(orig: np.ndarray, cand: np.ndarray, sr: int, block: float = 0
     return out
 
 
-def _take_slot(project: Project, items: list[dict]) -> int | None:
-    """A free key 1-9. With none free, the key of the oldest candidate the user archived in the app (보관,
-    app.json `archived_candidates`) moves to the new one; that candidate stays, without a key (the app plays
-    it from its row). A candidate chosen on a mark keeps its key. Changes `items` in place."""
-    used = {c.get("slot") for c in items}
-    free = next((k for k in range(1, 10) if k not in used), None)
-    if free is not None:
-        return free
-    archived = set(project.app_settings.get("archived_candidates") or [])
-    chosen = {m.get("chosen_candidate_id") for m in project.marks}
-    old = sorted((c for c in items if c["id"] in archived and c["id"] not in chosen and c.get("slot")),
-                 key=lambda c: c.get("created") or "")
-    if not old:
+# -- fix numbers ------------------------------------------------------------------------------------
+# A candidate's `number` is what the user says ("3번 수정본"), counted per marker: the group is its mark_id,
+# "" for fixes without one. A number never changes and is never given again in its group, even after removal:
+# candidates.json `numbering` keeps the highest number each group was ever given. The app numbers a file the
+# engine has not rewritten yet the same way (shared cases: tests/fixtures/numbering_cases.json). Numbers stop at
+# the app's Int (INT_MAX): a fix past it has none, on both sides, since the app could not hold the number.
+
+def group_of(c: dict) -> str:
+    """A candidate's numbering group: its mark id, or "" for a fix without one."""
+    return c.get("mark_id") or ""
+
+
+def backfill_numbers(items: list[dict], numbering: dict[str, int] | None) -> dict[str, int]:
+    """Number every candidate that has no number yet (in place) and return the high-water marks, raised to
+    cover every stored number. Numbers, slots and high-water marks are read as the app reads an Int (json_int:
+    3.0 is 3; a number below 1 is none), and a stored number is kept as the int. Per group, the unnumbered ones
+    go in legacy slot order (an integer 1-9; anything else counts as none and goes last), then list order,
+    after the larger of the group's highest stored number and its high-water mark. The ones that would go past
+    INT_MAX get None, as the app numbers them."""
+    numbering = {} if numbering is None else numbering
+    top: dict[str, int] = {}
+    todo: dict[str, list[int]] = {}
+    for i, c in enumerate(items):
+        g, n = group_of(c), json_int(c.get("number"), 1)
+        if n is None:
+            todo.setdefault(g, []).append(i)
+        else:
+            c["number"] = n                  # 3.0 is stored as 3
+        top[g] = max(top.get(g, 0), n or 0)
+    for g, idx in todo.items():
+        n = max(top[g], json_int(numbering.get(g), 1) or 0)
+        for i in sorted(idx, key=lambda i: (json_int(items[i].get("slot"), 1, 9) or math.inf, i)):
+            if n >= INT_MAX:                 # one more would not fit the app's Int: no number, there as here
+                items[i]["number"] = None
+                continue
+            n += 1
+            items[i]["number"] = n
+        top[g] = n
+    for g, n in top.items():
+        if n > (json_int(numbering.get(g), 1) or 0):
+            numbering[g] = n
+    return numbering
+
+
+def next_number(items: list[dict], numbering: dict[str, int], group: str) -> int | None:
+    """A new number for `group`: one past every number it was ever given. Raises its high-water mark. None once
+    the group has reached INT_MAX (the high-water mark stays): the app would read a larger number as none."""
+    n = 1 + max([json_int(numbering.get(group), 1) or 0]
+                + [json_int(c.get("number"), 1) or 0 for c in items if group_of(c) == group])
+    if n > INT_MAX:
         return None
-    slot, old[0]["slot"] = old[0]["slot"], None
-    return slot
+    numbering[group] = n
+    return n
+
+
+def numbered(project: Project) -> list[dict]:
+    """The candidates with the numbers the next write will store, worked out on a copy: reading never writes."""
+    data = read_json(project.root / "candidates.json", {}) or {}   # one read: items and high-water from one write
+    items = [dict(c) for c in data.get("candidates", [])]
+    backfill_numbers(items, clean_numbering(data.get("numbering")))
+    return items
 
 
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
@@ -126,9 +173,9 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
         raise ProjectError(f"파일이 없습니다: {src}")
     meta = project.meta
     sr, ch = meta["sample_rate"], meta["channels"]
-    mark = next((m for m in project.marks if m.get("id") == mark_id), None) if mark_id else None
-    if mark_id and mark is None:
-        raise ProjectError(f"마커가 없어요: {mark_id}")
+    mark = find_mark(project, mark_id) if mark_id else None
+    if mark is not None:
+        mark_id = mark["id"]               # an AI mark the app took as a duplicate: the fix goes to that mark
     band = mark_band(mark)
     if band_only and band is None:
         raise ProjectError("band_only는 주파수 대역(fmin, fmax)이 있는 마커(mark_id)에만 쓸 수 있어요.")
@@ -192,23 +239,29 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     replace = replace or candidate_id     # a fixed id always replaces its previous version
     with project.lock():
         items = project.candidates        # re-read: another call may have added one meanwhile
+        if mark_id:
+            # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
+            # goes to that mark, numbered there (taken_as never raises: the audio is written already)
+            mark_id = taken_as(project, mark_id)
+        # numbers first, on the whole list: a legacy group is numbered with the replaced one still in it
+        numbering = backfill_numbers(items, project.numbering)
         if replace:
-            # a new version of a candidate (the user's card render): it takes over the old one's slot
+            # a new version of a candidate (the user's card render): it takes over the old one's number
             gone = next((c for c in items if c["id"] == replace), None)
             items = [c for c in items if c["id"] != replace]
         item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
                      len(cand) / sr, group, strength, melody, seams)
-        if gone is not None and gone.get("slot") is not None:
-            item["slot"] = gone["slot"]
+        if gone is not None and group_of(gone) == group_of(item):
+            item["number"] = gone["number"]
         else:
-            item["slot"] = _take_slot(project, items)
+            item["number"] = next_number(items, numbering, group_of(item))
         if band_only:
             item["band"] = [band[0], band[1]]
         if base_candidate_id:
             item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
         if extra:
             item.update(extra)
-        project.save_candidates(items + [item])
+        project.save_candidates(items + [item], numbering)
     if gone is not None:
         (project.root / gone["file"]).unlink(missing_ok=True)
     return item
@@ -244,7 +297,7 @@ def _band_to_full(base: np.ndarray, cand: np.ndarray, at: int, sr: int, band: tu
 
 def _item(cid, label, rel, mark_id, note, base, region, changed, lag, duration, group, strength,
           melody, seams) -> dict:
-    return {"id": cid, "slot": None, "label": label, "file": rel, "mark_id": mark_id, "note": note,
+    return {"id": cid, "number": None, "label": label, "file": rel, "mark_id": mark_id, "note": note,
             "base": base, "region": region, "changed": changed, "group": group, "strength": strength,
             "melody": melody, "seams": seams, "aligned_by_samples": lag, "duration": round(duration, 4),
             "created": now_iso()}
@@ -255,7 +308,7 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
     melody check told removed sounds apart (all of them with `force`)."""
     sr, ch = project.meta["sample_rate"], project.meta["channels"]
     orig = decode(project.audio_path, sr, ch)
-    results: dict[str, dict] = {}
+    results: dict[tuple[str, str], dict] = {}
     for c in project.candidates:
         current = c.get("melody") is not None and "removed" in c["melody"] and "seams" in c
         if current and not force:
@@ -267,15 +320,18 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
         changed = c.get("changed")
         if changed is None:
             changed = changed_ranges(orig, cand, sr)
-        results[c["id"]] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed),
-                            "seams": seam_check(orig, cand, sr, changed)}
+        results[(c["id"], c["file"])] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed),
+                                         "seams": seam_check(orig, cand, sr, changed)}
     with project.lock():
         items = project.candidates
+        numbering = backfill_numbers(items, project.numbering)
         for c in items:
-            if c["id"] in results:
-                c.update(results[c["id"]])
-        project.save_candidates(items)
-    return [{"id": c["id"], "label": c["label"], "melody": c.get("melody"), "seams": c.get("seams")} for c in items]
+            # by id and file: a card render that replaced the file meanwhile (same id) keeps its own checks
+            if (r := results.get((c["id"], c.get("file")))) is not None:
+                c.update(r)
+        project.save_candidates(items, numbering)
+    return [{"id": c["id"], "number": c["number"], "mark_id": c.get("mark_id"), "label": c["label"],
+             "melody": c.get("melody"), "seams": c.get("seams")} for c in items]
 
 
 def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
@@ -309,12 +365,14 @@ def extract_region(project: Project, start: float, end: float, pad: float = 0.5,
 
 
 def remove_candidate(project: Project, cid: str) -> bool:
+    """Delete a candidate and its audio. The others keep their numbers, and its number is not given again."""
     with project.lock():
         items = project.candidates
-        keep = [c for c in items if c["id"] != cid]
-        if len(keep) == len(items):
+        gone = next((c for c in items if c["id"] == cid), None)
+        if gone is None:
             return False
-        gone = next(c for c in items if c["id"] == cid)
-        project.save_candidates(keep)
+        # numbered with the removed one still in the list, so a legacy group's numbers do not shift
+        numbering = backfill_numbers(items, project.numbering)
+        project.save_candidates([c for c in items if c["id"] != cid], numbering)
     (project.root / gone["file"]).unlink(missing_ok=True)
     return True

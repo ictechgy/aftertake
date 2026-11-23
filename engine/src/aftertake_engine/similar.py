@@ -295,9 +295,10 @@ def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int) -> float
 def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
     """Search for places like the mark and store them in suggestions.json (replacing that mark's last search).
     A mark whose 고정음 card is on and finds a tone is searched as that tone (tone_search, "tone-v1")."""
-    mark = next((m for m in project.marks if m.get("id") == mark_id), None)
-    if mark is None:
-        raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
+    from .ai_marks import find_mark
+
+    mark = find_mark(project, mark_id)       # a pending AI mark has no cards: searched as a stand-out sound
+    mark_id = mark["id"]
     meta = project.meta
     sr = int(meta["sample_rate"])
     audio = decode(project.audio_path, sr, int(meta.get("channels", 2)))

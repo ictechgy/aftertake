@@ -21,6 +21,7 @@ import uuid
 
 import numpy as np
 
+from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
 from .messages import lang, t as tr
@@ -651,7 +652,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
            draft: bool = False) -> dict:
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
 
-    The user's own card render replaces that mark's previous one (same slot); an AI draft (`draft`) is a
+    The user's own card render replaces that mark's previous one (same fix number); an AI draft (`draft`) is a
     candidate of its own. The candidate carries `chain` so the app can open it as cards.
 
     기준만큼 줄이기 with ref "repeat" compares the mark with another repetition (donors.py): the card's `offset`
@@ -662,9 +663,8 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     records the mark's setting either way: opening it as cards brings the same recipe back.
     On a stem only STEM_CARDS run; an AI draft with another card on is refused (the user's own cards for a
     stem mark show the others greyed out)."""
-    mark = next((m for m in project.marks if m.get("id") == mark_id), None)
-    if mark is None:
-        raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
+    mark = find_mark(project, mark_id)
+    mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
     chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
     if not any(c["on"] and c["amount"] > 0 for c in chain):
         if draft:

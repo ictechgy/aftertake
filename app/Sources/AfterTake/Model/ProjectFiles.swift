@@ -12,6 +12,9 @@ final class ProjectFiles {
 
     func url(_ name: String) -> URL { root.appendingPathComponent(name) }
 
+    /// Whether the file is there (read() gives nil both for a missing file and one that does not decode).
+    func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: url(name).path) }
+
     func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
         guard let data = try? Data(contentsOf: url(name)) else { return nil }
         do {
@@ -43,8 +46,10 @@ final class ProjectFiles {
         lastSeen[name] = stamp(name)
     }
 
-    func stamp(_ name: String) -> FileStamp? {
-        guard let a = try? FileManager.default.attributesOfItem(atPath: url(name).path),
+    func stamp(_ name: String) -> FileStamp? { Self.stamp(at: url(name)) }
+
+    static func stamp(at url: URL) -> FileStamp? {
+        guard let a = try? FileManager.default.attributesOfItem(atPath: url.path),
               let m = a[.modificationDate] as? Date, let s = a[.size] as? Int else { return nil }
         return FileStamp(mtime: m, size: s)
     }

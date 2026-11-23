@@ -61,6 +61,8 @@ final class PCM {
     }
 
     /// Decodes `audio` (any format AVAudioFile reads) into `<cacheDir>/<key>.f32` once, then maps it.
+    /// Loads of one file at once (another caller asking before the first is done) each decode into a temp file of
+    /// their own; the first to finish puts its file in place and the others map that one.
     static func load(_ audio: URL, cacheDir: URL) throws -> PCM {
         let attrs = try FileManager.default.attributesOfItem(atPath: audio.path)
         let size = (attrs[.size] as? Int) ?? 0
@@ -72,26 +74,42 @@ final class PCM {
         let key = "\(audio.deletingPathExtension().lastPathComponent)-\(size)-\(Int64(mtime * 1_000_000))-\(channels)ch"
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
         let cache = cacheDir.appendingPathComponent(key + ".f32")
-        if !FileManager.default.fileExists(atPath: cache.path) {
-            try decode(file, to: cache)
-            // drop stale caches of the same source name
-            let prefix = audio.deletingPathExtension().lastPathComponent + "-"
-            for old in (try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path)) ?? []
-            where old.hasPrefix(prefix) && old.hasSuffix(".f32") && old != cache.lastPathComponent {
-                try? FileManager.default.removeItem(at: cacheDir.appendingPathComponent(old))
-            }
+        guard !FileManager.default.fileExists(atPath: cache.path) else {
+            return try mapCache(cache, channels: channels, sampleRate: sr, source: audio)
         }
+        try decode(file, to: cache)
+        // mapped before anything is cleaned up: a mapping holds its file even if another load removes it later
+        let pcm = try mapCache(cache, channels: channels, sampleRate: sr, source: audio)
+        // drop stale caches of the same source name, and temp files a decode left behind (the app quit mid-way)
+        let prefix = audio.deletingPathExtension().lastPathComponent + "-"
+        let hourAgo = Date().addingTimeInterval(-3600)
+        for old in (try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path)) ?? [] {
+            let url = cacheDir.appendingPathComponent(old)
+            let stale = old.hasPrefix(prefix) && old.hasSuffix(".f32") && old != cache.lastPathComponent
+            let leftover = (old.hasPrefix(prefix) || old.hasPrefix("." + prefix)) && old.hasSuffix(".part")
+                && ((try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantFuture) < hourAgo
+            if stale || leftover { try? FileManager.default.removeItem(at: url) }
+        }
+        return pcm
+    }
+
+    private static func mapCache(_ cache: URL, channels: Int, sampleRate: Double, source: URL) throws -> PCM {
         let data = try Data(contentsOf: cache, options: .alwaysMapped)
         let frames = data.count / (4 * channels)
-        guard frames > 0 else { throw LoadError.unreadable(audio.path) }
-        return PCM(frames: frames, channels: channels, sampleRate: sr, data: data)
+        guard frames > 0 else { throw LoadError.unreadable(source.path) }
+        return PCM(frames: frames, channels: channels, sampleRate: sampleRate, data: data)
     }
 
     private static func decode(_ file: AVAudioFile, to out: URL) throws {
         let fmt = file.processingFormat
         let ch = Int(fmt.channelCount)
-        let tmp = out.appendingPathExtension("part")
+        // a temp file of its own: two decodes of one file at once wrote into one shared temp file and moved (or
+        // deleted) each other's half-written audio, so a fix never loaded, or loaded cut short
+        let tmp = out.deletingLastPathComponent()
+            .appendingPathComponent(".\(out.lastPathComponent).\(UUID().uuidString.prefix(8).lowercased()).part")
         FileManager.default.createFile(atPath: tmp.path, contents: nil)
+        var placed = false
+        defer { if !placed { try? FileManager.default.removeItem(at: tmp) } }
         let h = try FileHandle(forWritingTo: tmp)
         defer { try? h.close() }
         let chunk: AVAudioFrameCount = 1 << 16
@@ -114,7 +132,12 @@ final class PCM {
             inter.withUnsafeBytes { h.write(Data(bytes: $0.baseAddress!, count: n * ch * 4)) }
         }
         try h.close()
-        if FileManager.default.fileExists(atPath: out.path) { try FileManager.default.removeItem(at: out) }
-        try FileManager.default.moveItem(at: tmp, to: out)
+        do {
+            try FileManager.default.moveItem(at: tmp, to: out)
+            placed = true
+        } catch {
+            // another decode of the same audio finished first: its file is complete and the same, so it stays
+            guard FileManager.default.fileExists(atPath: out.path) else { throw error }
+        }
     }
 }

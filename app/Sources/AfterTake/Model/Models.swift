@@ -95,6 +95,9 @@ struct Mark: Codable, Equatable, Identifiable {
     /// 배음 제한: "partials" keeps every effect on the note's partials, "gaps" between them; nil: no limit.
     /// A String, not an enum: one unknown value must not fail the whole file.
     var harmonics: String? = nil
+    /// Who made it: "ai" for a mark an AI added through add_marks (ai_marks.json); nil for the user's own.
+    /// A String for the same reason as `harmonics`.
+    var source: String? = nil
 
     var isPoint: Bool { end - start < 0.0005 }
     var band: ClosedRange<Double>? {
@@ -113,11 +116,77 @@ struct PickedNote: Equatable {
 struct MarksFile: Codable {
     var schema_version: Int = schemaVersion
     var marks: [Mark]
+    /// The app's receipt for each AI mark it handled (ai id -> the mark it became, i.e. the same id; the mark it
+    /// duplicates; or "" when it was not taken). Written with the marks in one file, so a mark and its receipt
+    /// are never split; never removed, so a deleted AI mark does not come back from ai_marks.json.
+    var taken_ai_marks: [String: String]? = nil
+}
+
+/// ai_marks.json (engine-owned): marks an AI asked for with add_marks, until the app takes them.
+struct AIMarksFile: Decodable {
+    var marks: [AIMark]
+
+    private enum CodingKeys: String, CodingKey { case marks }
+
+    /// Entry by entry: one broken entry is skipped and does not hide the others.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        var list = try c.nestedUnkeyedContainer(forKey: .marks)
+        var out: [AIMark] = []
+        while !list.isAtEnd {
+            if let m = try? list.decode(AIMark.self) { out.append(m); continue }
+            let at = list.currentIndex
+            _ = try? list.decode(Skip.self)
+            if list.currentIndex == at { break }   // could not step over it: stop rather than loop
+        }
+        marks = out
+    }
+
+    /// Steps over an entry that does not decode (an unkeyed container only moves on after a decode succeeds).
+    private struct Skip: Decodable { init(from decoder: Decoder) throws {} }
+}
+
+/// One AI mark as the engine wrote it. The app checks it again before it becomes a mark; `kind` stays a String
+/// here so an unknown one is refused with a receipt instead of being skipped.
+struct AIMark: Decodable, Equatable {
+    var id: String
+    var start: Double
+    var end: Double?
+    var kind: String?
+    var note: String?
+    var fmin: Double?
+    var fmax: Double?
+    var stem: String?
+    var pitch: Int?
+    var pitch_part: String?
+    var created: String?
+}
+
+/// An Int read from a file that may hold anything there: another type (a "3", a 2.5) reads as nil instead of
+/// failing the whole file.
+@propertyWrapper
+struct LenientInt: Codable, Equatable {
+    var wrappedValue: Int?
+    init(wrappedValue: Int?) { self.wrappedValue = wrappedValue }
+    init(from decoder: Decoder) throws { wrappedValue = try? decoder.singleValueContainer().decode(Int.self) }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(wrappedValue)
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// A missing key is nil too (the decoder the compiler writes asks for the wrapper itself).
+    func decode(_ type: LenientInt.Type, forKey key: Key) throws -> LenientInt {
+        try decodeIfPresent(type, forKey: key) ?? LenientInt(wrappedValue: nil)
+    }
 }
 
 struct Candidate: Codable, Equatable, Identifiable {
     var id: String
-    var slot: Int?
+    /// The old project-wide key (1-9), written by engines before fix numbers per marker. Read only to number
+    /// the fixes that have no `number` yet (see CandidatesFile.numbers).
+    @LenientInt var slot: Int? = nil
     var label: String
     var file: String
     var mark_id: String?
@@ -146,6 +215,12 @@ struct Candidate: Codable, Equatable, Identifiable {
     var harmonics: String? = nil
     /// 고정음 제거: the tones it cut and the ones it left (it could not tell them from a sung partial).
     var tones: ToneReport? = nil
+    /// Its fix number, counted from 1 within its marker (fixes without a marker count on their own); given by
+    /// the engine, never changed or reused. Older files have none: AppModel.number(of:) works it out.
+    @LenientInt var number: Int? = nil   // a "3" or a 2.5 reads as none (the engine's `_whole`), not as a broken file
+    /// The stored number when the engine counts it as one (a whole number from 1, its `_whole(v, 1)`): a 0 or a
+    /// negative one is no number, and the fix is numbered as if it had none.
+    var storedNumber: Int? { number.flatMap { $0 >= 1 ? $0 : nil } }
 
     var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
     /// The label in the app's language: the engine's own defaults are known; an AI's label is as written.
@@ -247,6 +322,41 @@ struct MelodyCheck: Codable, Equatable {
 
 struct CandidatesFile: Codable {
     var candidates: [Candidate]
+    /// The highest fix number ever given per marker ("" for fixes without one), engine-owned. An older engine
+    /// may drop it; then the group's highest stored number stands in.
+    var numbering: [String: LenientInt]? = nil   // one odd value reads as none instead of failing the file
+
+    /// Every candidate's fix number, by id: its stored `number`, else the engine's backfill rule (the shared
+    /// cases are engine/tests/fixtures/numbering_cases.json). Per marker (`mark_id`; none is the group ""),
+    /// the fixes without a number, in order of their old `slot` (1-9; anything else goes last) and then their
+    /// place in the list, continue after the group's highest stored number or its `numbering`, whichever is
+    /// larger. Only numbers from 1 count, stored or high-water, as the engine reads them (`_whole`,
+    /// `clean_numbering`). A JSON 3.0 (a slot, a number, a high-water mark) reads as 3 here: JSONDecoder cannot
+    /// tell the two apart, so for both sides to agree the engine has to read a whole-valued float as that int.
+    var numbers: [String: Int] {
+        var top = (numbering ?? [:]).compactMapValues(\.wrappedValue).filter { $0.value >= 1 }
+        var out: [String: Int] = [:]
+        var waiting: [String: [(order: Int, index: Int, id: String)]] = [:]
+        for (i, c) in candidates.enumerated() {
+            let group = c.mark_id ?? ""
+            if let n = c.storedNumber {
+                out[c.id] = n
+                top[group] = max(top[group] ?? 0, n)
+            } else {
+                let order = c.slot.flatMap { (1...9).contains($0) ? $0 : nil } ?? .max
+                waiting[group, default: []].append((order, i, c.id))
+            }
+        }
+        for (group, list) in waiting {
+            var n = top[group] ?? 0
+            for w in list.sorted(by: { ($0.order, $0.index) < ($1.order, $1.index) }) {
+                guard n < .max else { break }   // past Int.max no number is left: none, as the engine gives none (no trap)
+                n += 1
+                out[w.id] = n
+            }
+        }
+        return out
+    }
 }
 
 struct AppSettingsFile: Codable {
@@ -256,8 +366,7 @@ struct AppSettingsFile: Codable {
     var dismissed_suggestions: [String]? = nil
     /// 곡 점검 findings the user said are not a problem.
     var dismissed_findings: [String]? = nil
-    /// Fixed versions the user put away (보관): folded under the list, and the engine may give their keys to
-    /// new ones.
+    /// Fixed versions the user put away (보관): folded under the list; they keep their numbers and still play.
     var archived_candidates: [String]? = nil
     /// 완성본 settings: the song pass and loudness the engine uses when it puts the chosen fixes together.
     var master: MasterSettings? = nil
@@ -561,9 +670,15 @@ struct SessionFile: Codable {
     var playhead: Double
     var selection: Range?
     var active_source: String   // "original", a candidate id, "master", or "codec:<preset>"
-    var active_label: String
+    var active_label: String    // the fix's name (no number: fix numbers count per marker), 원본, 완성본, …
     var residual: Bool? = nil   // true: hearing a difference (original − candidate, or 완성본 − codec version)
     var loop: Bool
+    /// The marker open in the app (nil: none); a bare "3번 수정본" means its fix 3.
+    var open_mark: String? = nil
+    /// True while this project is open in this app; false once the app switched to another or quit.
+    var open: Bool? = nil
+    /// What this app build takes from the engine: "ai_marks" (ai_marks.json), "numbers" (fix numbers per marker).
+    var caps: [String]? = nil
     var updated: String
 }
 

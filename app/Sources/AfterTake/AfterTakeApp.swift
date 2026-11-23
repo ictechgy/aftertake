@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let delay = Double(env["AFTERTAKE_SNAPSHOT_DELAY"] ?? "6") ?? 6
             DispatchQueue.main.asyncAfter(deadline: .now() + delay - 1.5) { [weak self] in
                 guard let model = self?.model else { return }
-                // AFTERTAKE_VIEW=a,b  AFTERTAKE_ACTIVE=slot  AFTERTAKE_SELECT=a,b  AFTERTAKE_CURSOR=t
+                // AFTERTAKE_VIEW=a,b  AFTERTAKE_ACTIVE=n  AFTERTAKE_SELECT=a,b  AFTERTAKE_CURSOR=t
                 let pair = { (k: String) -> (Double, Double)? in
                     let p = (env[k] ?? "").split(separator: ",").compactMap { Double($0) }
                     return p.count == 2 ? (p[0], p[1]) : nil
@@ -92,8 +92,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     win.setContentSize(NSSize(width: w.0, height: w.1))
                 }
                 if let v = pair("AFTERTAKE_VIEW") { model.debugView = v }
-                if let a = env["AFTERTAKE_ACTIVE"].flatMap(Int.init) { model.setActive(a) }
-                if env["AFTERTAKE_REMOVED"] == "1" { model.toggleRemoved() }
                 if let s = pair("AFTERTAKE_SELECT") { model.selection = s.0...s.1 }
                 if let b = pair("AFTERTAKE_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with AFTERTAKE_SELECT
                 if env["AFTERTAKE_SPECTRUM"] == "1" { model.showSpectrum = true }
@@ -105,6 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if let k = env["AFTERTAKE_MARK"] { if k == "1" { model.addMark() } }
                 if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: false) }
+                // 1-9: the open marker's fix with that number, as its key does (it waits for one still loading);
+                // 0, 11 and 12-14 are the original, the 완성본 and the codec versions
+                if let a = env["AFTERTAKE_ACTIVE"].flatMap(Int.init) { (1...9).contains(a) ? model.pressDigit(a) : model.setActive(a) }
+                if env["AFTERTAKE_REMOVED"] == "1" { model.toggleRemoved() }
                 // 되돌리기 bar; only on a folder opened for this run (it saves the deletion)
                 if let id = env["AFTERTAKE_DELETE_MARK"], env["AFTERTAKE_OPEN"] != nil { model.deleteMark(id) }
                 if env["AFTERTAKE_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards

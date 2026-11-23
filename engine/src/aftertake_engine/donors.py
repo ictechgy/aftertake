@@ -297,11 +297,11 @@ def level_gain(audio: np.ndarray, sr: int, s: float, e: float, offset: float,
 
 def find_donors(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
     """Search donors for a mark and keep them in donors.json (replacing that mark's last search)."""
+    from .ai_marks import find_mark
     from .bands import mark_band
 
-    mark = next((m for m in project.marks if m.get("id") == mark_id), None)
-    if mark is None:
-        raise ProjectError(tr("마커가 없어요: {id}", id=mark_id))
+    mark = find_mark(project, mark_id)
+    mark_id = mark["id"]
     meta = project.meta
     sr = int(meta["sample_rate"])
     audio = decode(project.audio_path, sr, int(meta.get("channels", 2)))

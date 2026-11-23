@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -71,6 +72,25 @@ def write_json(path: Path, data) -> None:
 def now_iso() -> str:
     """Local time with milliseconds and offset, e.g. 2026-11-12T10:00:00.123+09:00 (same shape as the app)."""
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+INT_MAX = 2 ** 63 - 1     # the app's Int (64-bit Swift)
+
+
+def json_int(v, lo: int, hi: float = math.inf) -> int | None:
+    """v as an int when it is a JSON integer in [lo, hi], read the way the app's JSONDecoder reads an Int: a
+    whole number, however written (3, 3.0, 2e0), that fits in 64 bits. A bool, 3.5, "3" or 1e19 is not one."""
+    if type(v) is float and v.is_integer():
+        v = int(v)
+    return v if type(v) is int and lo <= v <= min(hi, INT_MAX) else None
+
+
+def clean_numbering(raw) -> dict[str, int]:
+    """candidates.json `numbering` with only whole numbers >= 1, as ints (2.0 is 2, as the app reads it): one
+    stray value must not fail the app's decode of the whole file on our next write."""
+    if not isinstance(raw, dict):
+        return {}
+    return {k: n for k, v in raw.items() if isinstance(k, str) and (n := json_int(v, 1)) is not None}
 
 
 # -- audio ------------------------------------------------------------------------------------------
@@ -184,6 +204,12 @@ class Project:
     def candidates(self) -> list[dict]:
         return read_json(self.root / "candidates.json", {"candidates": []}).get("candidates", [])
 
+    @property
+    def numbering(self) -> dict[str, int]:
+        """candidates.json `numbering`: per fix group (mark id, "" for fixes without one) the highest fix number
+        ever given, so a removed number is not given again. An old engine may have dropped it."""
+        return clean_numbering((read_json(self.root / "candidates.json", {}) or {}).get("numbering"))
+
     @contextlib.contextmanager
     def lock(self):
         """Exclusive lock for read-modify-write of engine-owned JSON (parallel MCP calls run in threads)."""
@@ -194,8 +220,14 @@ class Project:
             finally:
                 fcntl.flock(f, fcntl.LOCK_UN)
 
-    def save_candidates(self, items: list[dict]) -> None:
-        write_json(self.root / "candidates.json", {"schema_version": SCHEMA_VERSION, "candidates": items})
+    def save_candidates(self, items: list[dict], numbering: dict[str, int] | None = None) -> None:
+        """Write candidates.json with every candidate numbered (candidates.backfill_numbers, in place). Pass the
+        high-water marks the items were numbered with; without them the file's own are kept."""
+        from .candidates import backfill_numbers   # candidates imports this module
+
+        numbering = backfill_numbers(items, self.numbering if numbering is None else numbering)
+        write_json(self.root / "candidates.json",
+                   {"schema_version": SCHEMA_VERSION, "numbering": numbering, "candidates": items})
 
     def words(self) -> list[dict]:
         """Every lyric word with its line (1-based) and word index (0-based), app lyric offset applied."""

@@ -80,8 +80,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var codecPartner: Int?
     private var renderAgain: Set<String> = []
     private(set) var renderWork: [String: DispatchWorkItem] = [:]
-    /// After a render: switch to this slot once its audio is loaded, if the user is still at that mark (nil: any)
-    /// listening to the original; `removed` goes back to hearing the difference.
+    /// Card renders that could not start while saving was stopped (the engine reads the cards from marks.json): made
+    /// once it saves again. Not in renderAgain, whose loop would spin on them and hold up the 완성본.
+    private var renderAfterStop: Set<String> = []
+    /// A switch waiting for audio (a render, a digit, ` or R on a fix still loading, a marker's chosen fix): to
+    /// this slot once it is loaded, if the user is still at that mark (nil: any) and the slot still holds that
+    /// fix; `removed` hears its difference. Any newer choice (setActive, a row) drops it.
     private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool)?
     @Published var status: String = ""
     @Published private(set) var projectList: [URL] = []
@@ -107,6 +111,7 @@ final class AppModel: ObservableObject {
             applyBand()
             // a fix still loading for the marker that was open must not play, and reopen that marker, once it is in
             if let w = spareListen, w.markID != selectedMarkID { spareListen = nil }
+            scheduleSession()   // open_mark: the AI reads "3번 수정본" as this marker's
         }
     }
     /// The window's undo manager (the window's view hands it over): ⌘Z brings a deleted marker back.
@@ -118,6 +123,8 @@ final class AppModel: ObservableObject {
         let title: String
         let wasOpen: Bool
         let token = UUID()
+        /// ⌘Z still brings it back first. False once AI marks came in after it: ⌘Z takes that batch back first.
+        var commandZ = true
     }
     @Published private(set) var deletedMark: DeletedMark?
     /// The project the marker steps in ⌘Z belong to (reopening the same one keeps them).
@@ -130,14 +137,37 @@ final class AppModel: ObservableObject {
     @Published private(set) var activeSlot = 0
     /// Hearing what the active fixed version took out (original minus it) instead of the fixed version.
     @Published private(set) var hearingRemoved = false
-    @Published private(set) var lastCandidateSlot: Int?
+    /// What ` and the top switch go back to from the original: the 완성본, or a fix by its id (the number keys'
+    /// slots are refilled per marker, so a slot number would soon point at another fix).
+    enum Heard: Equatable { case fix(String), master }
+    @Published private(set) var lastHeard: Heard?
+    var lastCandidateID: String? { if case .fix(let id)? = lastHeard { return id }; return nil }
     /// Fixed versions the user put away (보관, app.json): folded under the list, still playable from their rows.
     @Published private(set) var archived: Set<String> = []
     /// The fixed version in the spare slot (one without a number key, played from its row), and the one being
     /// loaded there to play as soon as it is in.
     @Published private(set) var spareLoadingID: String?
-    private var spareCandidateID: String?
+    private var spareCandidateID: String? { slotCandidate[Player.spareSlot] }
     private var spareListen: (markID: String?, removed: Bool?, focus: Bool)?
+    /// The marker whose fixes 1-9 are in player slots 1-9 (the number keys play them while it is open). It stays
+    /// the owner while no marker is open, so a fix being heard keeps playing; opening another refills the slots.
+    private(set) var slotOwner: String?
+    /// Every candidate's fix number by id, worked out once per read of candidates.json (CandidatesFile.numbers).
+    private var numbers: [String: Int] = [:]
+    /// marks.json `taken_ai_marks`: the receipts for the AI marks handled, written with every save of the marks.
+    private(set) var takenAIMarks: [String: String] = [:]
+    /// marks.json is there but did not decode: the marks in memory stay and nothing writes the file until a read
+    /// succeeds (a failed read used to become an empty list that the next save wrote over every mark). Shown for as
+    /// long as it lasts (a toast said it once, then success messages for changes that were not kept).
+    @Published private(set) var marksUnreadable = false
+    /// The marks as marks.json held them when this app last read or wrote it. When the file reads again after saving
+    /// stopped, each side's changes are told apart from these (mergeAfterStop); nothing changes them while stopped.
+    private var marksOnDisk: [Mark] = []
+    /// Waveform peaks and spectrograms by file (path, with its modification date and size), so opening a marker
+    /// visited before refills the number keys without working them out again. The least recently used go first.
+    private var analysed: [String: (stamp: ProjectFiles.FileStamp, peaks: Peaks, spectrogram: Spectrogram?, used: Int)] = [:]
+    private var analysedClock = 0
+    static let analysedLimit = 12
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
     /// 재생 속도 (0.5, 0.75, 1): slower with the pitch kept, for hearing a fast spot.
     @Published var speed: Float = 1 { didSet { player?.rate = speed } }
@@ -177,6 +207,15 @@ final class AppModel: ObservableObject {
     private var loadingSlots: [Int: String] = [:]   // slot -> file path being decoded or loaded
     private var loadedFiles: [Int: String] = [:]    // slot -> file path of the audio it plays now
     private var slotCandidate: [Int: String] = [:]  // slot -> candidate id whose audio the slot holds
+    /// A file being read for player slots (its audio, then its spectrogram): read once however many slots ask for
+    /// it meanwhile, each slot taking the same audio. Two reads of one file at once raced on its cache, and a
+    /// marker opened again before its fixes were read could keep their number keys loading for good.
+    private final class Read {
+        var slots: Set<Int>
+        var audio: (pcm: PCM, peaks: Peaks)?
+        init(_ slot: Int) { slots = [slot] }
+    }
+    private var reads: [String: Read] = [:]          // file path -> its read in progress
     private let work = DispatchQueue(label: "aftertake.decode", qos: .userInitiated, attributes: .concurrent)
 
     var duration: Double { meta?.duration ?? 0 }
@@ -185,29 +224,32 @@ final class AppModel: ObservableObject {
     // MARK: open
 
     func open(_ url: URL) {
-        if files != nil { flush() }
-        marksWork = nil
-        sessionWork = nil
-        stop()
-        pollTimer?.invalidate()
+        // the new song is read first: one that cannot be opened leaves the song on screen as it was (still playing,
+        // its session still saying open, its 0.5 s check still taking AI marks)
         let f = ProjectFiles(root: url)
         guard let m = f.read(ProjectMeta.self, "project.json") else {
             status = String(localized: "프로젝트를 열 수 없어요: \(url.lastPathComponent)")
             return
         }
+        if files != nil { flush() }
+        marksWork = nil
+        sessionWork = nil
+        stop()
+        pollTimer?.invalidate()
         files = f
         root = url
         meta = m
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
-        spareCandidateID = nil; spareLoadingID = nil; spareListen = nil; archived = []
-        selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastCandidateSlot = nil
+        reads = [:]   // a read of the project left (or of this one before) is not waited for: it reads again here
+        spareLoadingID = nil; spareListen = nil; archived = []
+        selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         // a deleted marker belongs to the project it came from: never bring it back into another one
-        if url != shownRoot { deletedMark = nil; undoManager?.removeAllActions(withTarget: self) }
+        if url != shownRoot { deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:] }
         shownRoot = url
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
-        marks = []; lyricsOffset = 0
+        marks = []; lyricsOffset = 0; takenAIMarks = [:]; marksUnreadable = false; marksOnDisk = []; numbers = [:]
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
@@ -218,7 +260,7 @@ final class AppModel: ObservableObject {
         master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
         codec = nil; codecPartner = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
-        renderingMarkID = nil; renderAgain = []; autoListen = nil
+        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         player?.rate = speed
@@ -233,7 +275,10 @@ final class AppModel: ObservableObject {
         tickTimer = Timer.scheduledTimer(withTimeInterval: 1 / 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
-        status = String(localized: "\(m.title) 열림")
+        status = marksUnreadable ? String(localized: "marks.json을 읽지 못해 저장을 멈췄어요") : String(localized: "\(m.title) 열림")
+        // last: the marks, lyrics (anchors), stems (an AI mark's stem) and fixes (one made on an entry keeps it a
+        // marker of its own) are in; its status is the newer news
+        reloadAIMarks()
         projectList = Paths.listProjects()
         writeSession()
     }
@@ -258,6 +303,7 @@ final class AppModel: ObservableObject {
 
     private func poll() {
         guard let f = files else { return }
+        let stopped = marksUnreadable
         if f.changed("lyrics.json") { reloadLyrics() }
         if f.changed("candidates.json") { reloadCandidates() }
         if f.changed("marks.json") { reloadMarks() }
@@ -269,6 +315,10 @@ final class AppModel: ObservableObject {
         if f.changed("melody.json") { reloadMelody() }
         if f.changed("master.json") { reloadMaster() }
         if f.changed("codec.json") { reloadCodec() }
+        // last, as in open(): the marks, lyrics, stems and fixes of this check are in (a stem that just became fixable
+        // was refused for good when entries came in mid-check). Entries that waited while saving was stopped come in
+        // once marks.json reads again.
+        if f.changed("ai_marks.json") || (stopped && !marksUnreadable) { reloadAIMarks() }
     }
 
     // MARK: 악기별 소리
@@ -524,115 +574,323 @@ final class AppModel: ObservableObject {
     private func reloadMarks() {
         guard let f = files else { return }
         _ = f.changed("marks.json")
-        marks = f.read(MarksFile.self, "marks.json")?.marks ?? []
+        guard let file = f.read(MarksFile.self, "marks.json") else {
+            if f.exists("marks.json") {
+                // there but unreadable: keep the marks shown, and write nothing over the file until it reads again
+                marksUnreadable = true
+                status = String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")
+                return
+            }
+            guard marksUnreadable else {
+                marks = []
+                marksOnDisk = []
+                applyBand()
+                return
+            }
+            // the file that did not read was moved away: the marks kept meanwhile are the only copy, so they are
+            // saved now (they used to be dropped, and the next save wrote an empty list over them). AI marks that
+            // waited come in at the end of this check (poll).
+            marksUnreadable = false
+            guard writeMarks() else { return }   // one that does not read is back already: stopped again
+            status = String(localized: "marks.json 저장을 다시 시작했어요")
+            renderWaiting()
+            return
+        }
+        let recovered = marksUnreadable
+        // read again after saving stopped: what the app changed meanwhile (memo, 선택, request, cards, a delete, a new
+        // mark) is kept, as is what the file changed; a mark both changed is taken as the file has it
+        let merged = recovered ? Self.mergeAfterStop(base: marksOnDisk, mine: marks, file: file.marks) : file.marks
+        marksUnreadable = false
+        marks = merged
+        marksOnDisk = file.marks
+        // a receipt is never taken back: one this app wrote stays even if the file lost it
+        takenAIMarks.merge(file.taken_ai_marks ?? [:]) { mine, _ in mine }
+        if recovered, merged != file.marks || takenAIMarks != (file.taken_ai_marks ?? [:]) { writeMarks() }
         applyBand()   // the open mark's band may have changed or gone
+        // saving again (unless that write found it broken again): the card renders that waited are made now, the AI
+        // marks that waited come in at the end of this check (poll)
+        if recovered, !marksUnreadable {
+            status = String(localized: "marks.json 저장을 다시 시작했어요")
+            renderWaiting()
+        }
+    }
+
+    /// Saving resumed: the card renders asked for while it was stopped, for marks still there with cards to make
+    /// (or a card fix to take away when all are off now).
+    private func renderWaiting() {
+        let ids = renderAfterStop
+        renderAfterStop = []
+        for m in marks where ids.contains(m.id) && (cards(for: m).contains { $0.on && $0.amount > 0 } || cardCandidate(for: m.id) != nil) {
+            scheduleRender(m.id)
+        }
+    }
+
+    /// The marks after marks.json reads again, worked out three ways from `base`, the marks it held when it last read
+    /// or was written. A mark the file changed since (or added) is taken as the file has it, also when the app changed
+    /// it too; one the file left as it was is the app's (its edit, or gone when the app deleted it); marks the app
+    /// added keep their place in time unless the file has one with that id or on that spot. A file put back as it was
+    /// gives the app's own list; with no base (the file did not read at open) every mark on screen is new.
+    static func mergeAfterStop(base: [Mark], mine: [Mark], file: [Mark]) -> [Mark] {
+        let before = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let now = Dictionary(mine.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var out: [Mark] = []
+        for f in file {
+            guard let b = before[f.id], f == b else { out.append(f); continue }   // new or changed in the file
+            if let m = now[f.id] { out.append(m) }                                  // left as it was there: the app's
+        }
+        for m in mine where before[m.id] == nil && !out.contains(where: { $0.id == m.id || isSameSpot($0, m) }) {
+            out.insert(m, at: out.firstIndex { $0.start > m.start } ?? out.count)
+        }
+        return out
     }
 
     private func reloadCandidates() {
         guard let f = files else { return }
         _ = f.changed("candidates.json")
-        let all = f.read(CandidatesFile.self, "candidates.json")?.candidates ?? []
+        let file = f.read(CandidatesFile.self, "candidates.json")
+        // numbered over the whole list as written: a fix whose audio is missing still holds its number
+        numbers = file?.numbers ?? [:]
         // only candidates whose audio is already on disk (the engine writes the WAV before the JSON)
-        candidates = all.filter { FileManager.default.fileExists(atPath: f.url($0.file).path) }
+        candidates = (file?.candidates ?? []).filter { FileManager.default.fileExists(atPath: f.url($0.file).path) }
+        fillSlots(for: slotOwner)
+    }
+
+    /// Player slots 1-9 take fixes 1-9 of `owner` (nil: none), changing only the slots whose fix changed; then the
+    /// spare slot follows. Called when a marker opens and whenever candidates.json changes.
+    private func fillSlots(for owner: String?) {
+        fillNumberKeys(for: owner)
+        followSpare()
+    }
+
+    /// The spare slot follows its fixed version: a new file reloads in place; gone, or now held by a number key too
+    /// (its marker came back or arrived, and opened), it empties, and if it was playing the key takes over once loaded.
+    private func followSpare() {
+        guard let f = files, let id = spareCandidateID else { return }
+        let keyed = (1...9).first { slotCandidate[$0] == id }
+        if let c = candidates.first(where: { $0.id == id }), keyed == nil {
+            if loadingSlots[Player.spareSlot] != f.url(c.file).path { loadSource(slot: Player.spareSlot, file: f.url(c.file)) }
+        } else {
+            let follow = activeSlot == Player.spareSlot ? keyed : nil, removed = hearingRemoved
+            clearSlot(Player.spareSlot)
+            if let s = follow { autoListen = (s, nil, id, removed) }   // after clearSlot, whose switch drops a waiting one
+        }
+    }
+
+    private func fillNumberKeys(for owner: String?) {
+        slotOwner = owner
+        guard let f = files else { return }
         var wanted: [Int: Candidate] = [:]
-        for c in candidates { if let s = c.slot, (1...9).contains(s) { wanted[s] = c } }
+        for c in candidates where owner != nil && c.mark_id == owner {
+            if let n = number(of: c), (1...9).contains(n), wanted[n] == nil { wanted[n] = c }
+        }
         for slot in 1...9 {
             if let c = wanted[slot] {
-                let path = f.url(c.file).path
-                if slotCandidate[slot] == c.id, loadingSlots[slot] != path {
-                    // a new render of the same candidate (the user's cards): keep playing the previous one
-                    // until the new audio has loaded; loadSource swaps it in place
-                    loadSource(slot: slot, file: f.url(c.file))
-                } else if slotCandidate[slot] != c.id || loadingSlots[slot] != path {
-                    if slotCandidate[slot] != nil { clearSlot(slot) }   // never play the old audio under a new label
+                if slotCandidate[slot] == c.id {
+                    // a new render of the same fix (the user's cards): keep playing the previous one until the new
+                    // audio has loaded; loadSource swaps it in place
+                    if loadingSlots[slot] != f.url(c.file).path { loadSource(slot: slot, file: f.url(c.file)) }
+                } else {
+                    vacate(slot)   // never play the old audio under a new label
                     slotCandidate[slot] = c.id
-                    loadSource(slot: slot, file: f.url(c.file))
+                    if !takeSpare(into: slot, c, file: f.url(c.file)) { loadSource(slot: slot, file: f.url(c.file)) }
                 }
             } else if loadingSlots[slot] != nil || slotCandidate[slot] != nil {
-                clearSlot(slot)
+                vacate(slot)
             }
         }
-        // the spare slot follows its fixed version: a new file reloads in place; gone, or given a number key, it
-        // empties (and if it was playing, the keyed slot takes over once loaded)
-        if let id = spareCandidateID {
-            if let c = candidates.first(where: { $0.id == id }), c.slot == nil {
-                if loadingSlots[Player.spareSlot] != f.url(c.file).path { loadSource(slot: Player.spareSlot, file: f.url(c.file)) }
-            } else {
-                if activeSlot == Player.spareSlot, let c = candidates.first(where: { $0.id == id }), let s = c.slot {
-                    autoListen = (s, nil, id, hearingRemoved)   // it was playing: follow it to its number key
-                }
-                clearSlot(Player.spareSlot)
-            }
+    }
+
+    /// A fix in the spare slot that now has a number key (its marker opened: one heard from its row before, or
+    /// moved there when its marker was deleted) takes its audio along: what plays goes on from the key, the same tap
+    /// and mode, instead of the original until the key had read the file again. A newer file of it is then read into
+    /// the key and swapped in place, as for a new render. False when the spare has no audio of it.
+    private func takeSpare(into slot: Int, _ c: Candidate, file: URL) -> Bool {
+        let spare = Player.spareSlot
+        guard let p = player, slotCandidate[spare] == c.id, loadedSlots.contains(spare), let had = loadedFiles[spare],
+              let pcm = p.source(spare) else { return false }
+        give(slot, pcm)
+        loadingSlots[slot] = had
+        loadedFiles[slot] = had
+        peaks[slot] = peaks[spare]
+        spectrograms[slot] = spectrograms[spare]
+        loadedSlots.insert(slot)
+        reads[had]?.slots.insert(slot)   // a spectrogram still being worked out comes here
+        applyGains()                     // the same audio gets the same gain here
+        if activeSlot == spare, p.moveActive(to: hearingRemoved ? Player.removed(slot) : slot) { activeSlot = slot }
+        clearSlot(spare)                 // nothing plays from it any more, so nothing switches
+        if had != file.path { loadSource(slot: slot, file: file) }
+        return true
+    }
+
+    /// Empty a number key's slot for another fix. A fix heard from it (one whose marker was deleted, left playing
+    /// when another marker opened) moves to the spare slot with its audio and keeps playing.
+    private func vacate(_ slot: Int) {
+        if activeSlot == slot, loadedSlots.contains(slot), let id = slotCandidate[slot],
+           candidates.contains(where: { $0.id == id }), let p = player, let pcm = p.source(slot) {
+            let spare = Player.spareSlot
+            clearSlot(spare)
+            give(spare, pcm)
+            slotCandidate[spare] = id
+            loadingSlots[spare] = loadedFiles[slot]
+            loadedFiles[spare] = loadedFiles[slot]
+            peaks[spare] = peaks[slot]
+            spectrograms[spare] = spectrograms[slot]
+            loadedSlots.insert(spare)
+            if let had = loadedFiles[slot] { reads[had]?.slots.insert(spare) }   // a spectrogram still to come
+            applyGains()   // the same audio gets the same gain there
+            if p.moveActive(to: hearingRemoved ? Player.removed(spare) : spare) { activeSlot = spare }
         }
+        clearSlot(slot)
     }
 
     private func clearSlot(_ slot: Int) {
         loadingSlots[slot] = nil
         loadedFiles[slot] = nil
         slotCandidate[slot] = nil
-        if slot == Player.spareSlot {
-            spareCandidateID = nil; spareLoadingID = nil; spareListen = nil
-        }
-        if slot >= Player.spareSlot, lastCandidateSlot == slot { lastCandidateSlot = nil }
+        if slot == Player.spareSlot { spareLoadingID = nil; spareListen = nil }
+        if slot == Player.masterSlot, lastHeard == .master { lastHeard = nil }
         if codecPartner == slot { codecPartner = nil }
         // a codec version going away (a new 완성본) leaves its 완성본 playing, not the original
         if activeSlot == slot { setActive(Player.isCodec(slot) && loadedSlots.contains(Player.masterSlot) ? Player.masterSlot : 0) }
-        player?.setSource(slot, nil)
+        slotChanges[slot, default: 0] += 1
+        if let p = player, p.source(slot) != nil, p.fadesOut(slot) {
+            // just left while playing (a fix of the marker left, when the next one opens without a seek): its audio
+            // stays until the crossfade is over (emptied now, the player would fade the blend out as a tail instead,
+            // twice as long); nothing switches to it meanwhile. Stopped, a switch is at once and nothing reads it. Not
+            // if the slot got audio since (the same audio, even: a read another slot shares)
+            let change = slotChanges[slot]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak p] in
+                if let self, let p, self.slotChanges[slot] == change { p.setSource(slot, nil) }
+            }
+        } else {
+            player?.setSource(slot, nil)
+        }
         peaks[slot] = nil; spectrograms[slot] = nil
         loadedSlots.remove(slot)
         analysisVersion += 1
     }
 
+    /// Bumped whenever a slot gets audio or is emptied, so an emptying put off for a crossfade knows if it still holds.
+    private var slotChanges: [Int: Int] = [:]
+
+    /// A slot's audio into the player (an emptying of the slot still put off does not go ahead after this).
+    private func give(_ slot: Int, _ pcm: PCM) {
+        slotChanges[slot, default: 0] += 1
+        player?.setSource(slot, pcm)
+    }
+
     /// `raw`: a raw float32 file (a codec preview) with its layout, mapped as it is instead of decoded to a cache.
+    /// A file already being read for another slot is not read again: this slot takes the same audio.
     private func loadSource(slot: Int, file: URL, raw: (channels: Int, sampleRate: Double)? = nil) {
         guard let root else { return }
         loadingSlots[slot] = file.path
-        let cache = root.appendingPathComponent(".cache")
         if slot == 0 { status = String(localized: "오디오 읽는 중…") }
+        if let read = reads[file.path] {
+            read.slots.insert(slot)
+            if let a = read.audio {
+                // read already (its spectrogram is still being worked out): the audio comes in after this call, as
+                // from any read, so a switch waiting for it is set up first
+                let gen = files
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.files === gen, self.loadingSlots[slot] == file.path else { return }
+                    self.took(a.pcm, a.peaks, from: file, into: slot)
+                }
+            }
+            return
+        }
+        let read = Read(slot)
+        reads[file.path] = read
+        let cache = root.appendingPathComponent(".cache")
+        // this very file worked out before (a marker opened again): only its audio is mapped again
+        let stamp = ProjectFiles.stamp(at: file)
+        let known = stamp.flatMap { s in analysed[file.path].flatMap { $0.stamp == s ? $0 : nil } }
+        if known != nil { analysedClock += 1; analysed[file.path]?.used = analysedClock }
         work.async { [weak self] in
             do {
                 let pcm = try raw.map { try PCM.map(file, channels: $0.channels, sampleRate: $0.sampleRate) }
                     ?? PCM.load(file, cacheDir: cache)
-                let pk = Peaks(pcm)
+                let pk = known?.peaks ?? Peaks(pcm)
                 DispatchQueue.main.async {
-                    guard let self, self.loadingSlots[slot] == file.path else { return }
-                    self.player?.setSource(slot, pcm)
-                    self.loadedFiles[slot] = file.path
-                    self.peaks[slot] = pk
-                    self.loadedSlots.insert(slot)
-                    self.analysisVersion += 1
-                    if slot == 0 { self.status = "" }
-                    self.applyGains()
-                    if slot == Player.spareSlot, let id = self.spareCandidateID, self.spareLoadingID == id {
-                        self.spareLoadingID = nil
-                        if let w = self.spareListen, let c = self.candidates.first(where: { $0.id == id }) {
-                            self.spareListen = nil
-                            self.listen(to: c, at: w.markID, removed: w.removed, focus: w.focus)
-                        }
-                    }
-                    if let a = self.autoListen, a.slot == slot {
-                        self.autoListen = nil
-                        if a.markID == nil || self.selectedMarkID == a.markID, self.activeSlot == 0,
-                           self.slotCandidate[slot] == a.candidateID {
-                            if a.removed { self.hearingRemoved = true }
-                            self.setActive(slot)
-                        }
-                    }
+                    guard let self, self.reads[file.path] === read else { return }
+                    read.audio = (pcm, pk)
+                    for s in read.slots.sorted() where self.loadingSlots[s] == file.path { self.took(pcm, pk, from: file, into: s) }
                 }
-                let sp = Spectrogram.compute(pcm)
+                let sp = known?.spectrogram ?? Spectrogram.compute(pcm)
                 DispatchQueue.main.async {
-                    guard let self, self.loadingSlots[slot] == file.path else { return }
-                    self.spectrograms[slot] = sp
-                    self.analysisVersion += 1
+                    guard let self else { return }
+                    if known == nil, let stamp, self.root == root { self.remember(file.path, stamp, pk, sp) }
+                    guard self.reads[file.path] === read else { return }
+                    self.reads[file.path] = nil
+                    for s in read.slots where self.loadingSlots[s] == file.path {
+                        self.spectrograms[s] = sp
+                        self.analysisVersion += 1
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    guard let self, self.reads[file.path] === read else { return }
+                    self.reads[file.path] = nil
                     self.status = String(localized: "오디오를 읽지 못했어요: \(file.lastPathComponent)")
-                    // a fix without a key that failed to load: let its row go back to clickable
-                    if slot == Player.spareSlot, self.loadingSlots[slot] == file.path { self.clearSlot(slot) }
+                    for s in read.slots.sorted() where self.loadingSlots[s] == file.path { self.readFailed(s) }
                 }
             }
+        }
+    }
+
+    /// A slot's audio is in: it plays from there now, and whatever waited for it goes ahead.
+    private func took(_ pcm: PCM, _ pk: Peaks, from file: URL, into slot: Int) {
+        give(slot, pcm)
+        loadedFiles[slot] = file.path
+        peaks[slot] = pk
+        loadedSlots.insert(slot)
+        analysisVersion += 1
+        // only its own words: a warning or news said meanwhile (marks.json, AI marks) stays
+        if slot == 0, status == String(localized: "오디오 읽는 중…") { status = "" }
+        applyGains()
+        if slot == Player.spareSlot, let id = spareCandidateID, spareLoadingID == id {
+            spareLoadingID = nil
+            if let w = spareListen, let c = candidates.first(where: { $0.id == id }) {
+                spareListen = nil
+                listen(to: c, at: w.markID, removed: w.removed, focus: w.focus)
+            }
+        }
+        // a waiting switch goes once its fix is in; a difference also needs what it is taken from (the original),
+        // so it waits for whichever of the two comes in last (the fix's read can finish first)
+        if let a = autoListen, a.slot == slot || slot == Player.reference(of: a.slot) {
+            guard loadedSlots.contains(a.slot), !a.removed || loadedSlots.contains(Player.reference(of: a.slot)) else { return }
+            autoListen = nil
+            if a.markID == nil || selectedMarkID == a.markID, slotCandidate[a.slot] == a.candidateID {
+                hearingRemoved = a.removed
+                setActive(a.slot)
+            }
+        }
+    }
+
+    /// A slot whose file did not read. A fix without a key lets its row go back to clickable. A number key keeps its
+    /// fix but is reading nothing now, so opening the marker again, its digit or its row reads it again (the key
+    /// used to stay "loading" for good), and nothing waits for it meanwhile.
+    private func readFailed(_ slot: Int) {
+        if slot == Player.spareSlot { clearSlot(slot); return }
+        guard (1...9).contains(slot) else { return }
+        loadingSlots[slot] = nil
+        if autoListen?.slot == slot { autoListen = nil }
+    }
+
+    /// A number key holding a fix with no audio and no read going (its read failed): read it again.
+    private func readAgain(_ c: Candidate) {
+        guard let f = files, let s = playSlot(of: c), (1...9).contains(s), !loadedSlots.contains(s), loadingSlots[s] == nil
+        else { return }
+        loadSource(slot: s, file: f.url(c.file))
+    }
+
+    /// A slot reading audio it does not have yet (its row shows a spinner meanwhile).
+    func isReading(_ slot: Int) -> Bool { loadingSlots[slot] != nil && !loadedSlots.contains(slot) }
+
+    private func remember(_ path: String, _ stamp: ProjectFiles.FileStamp, _ peaks: Peaks, _ spectrogram: Spectrogram?) {
+        analysedClock += 1
+        analysed[path] = (stamp, peaks, spectrogram, analysedClock)
+        while analysed.count > Self.analysedLimit, let old = analysed.min(by: { $0.value.used < $1.value.used })?.key {
+            analysed[old] = nil
         }
     }
 
@@ -674,30 +932,94 @@ final class AppModel: ObservableObject {
         let heard = [activeSlot, Player.reference(of: activeSlot)].compactMap { player?.source($0)?.duration }.max() ?? 0
         let c = max(0, min(t, max(duration, player?.source(0)?.duration ?? 0, heard)))
         cursor = c
+        // a move outside the loop ends it. The player gets the place and the loop in one step (applyLoop leaves
+        // it alone meanwhile): a render between the two could wrap the place into the old loop, or stop at the end
+        // of an old loop that ran to the song's end
+        seekingWithLoop = true
         if looping, let r = loopRange, !r.contains(c) { looping = false }
-        player?.seek(c)
-        if loudnessMatch { applyGains() }
+        seekingWithLoop = false
+        // the loudness-match levels for there go in with the move (after it, the new place started at the old level)
+        let g = loudnessMatch ? computeGains() : nil
+        player?.seek(c, loop: looping ? loopRange : nil, tap: nil, gains: g)
+        if let g { applyGains(g) }
         scheduleSession()
+    }
+
+    /// Set while seek() hands the player its place and loop together.
+    private var seekingWithLoop = false
+
+    /// A move (and its loop) the player makes in the same step as the next switch, when one action does both: opening
+    /// a marker, listening at a place or a codec spot, going back to an open marker from elsewhere. What was heard then
+    /// fades out at the old place only. Made apart, a render between them played the tap switched to at the old place
+    /// (R left for the original) or the tap left at the new place with its old level (Codex 10차, 11차). Made on its
+    /// own when the action switches nothing; meanwhile applyLoop leaves the player alone, as the loop goes with it.
+    /// `.back`: no move asked for, only the range's loop (the player moves to its start if it renders outside it). The
+    /// loudness-match levels for there go along, also when no switch comes (Codex 12차, 13차), worked out as the move
+    /// goes, from the slots as they are then (worked out before, a fix that moved to its key meanwhile lost its level,
+    /// 14차).
+    private enum PendingMove {
+        case to(Double, loop: ClosedRange<Double>?)
+        case back(ClosedRange<Double>)
+    }
+    private var moveWithSwitch: PendingMove?
+
+    private func moving(_ move: PendingMove, _ body: () -> Void) {
+        moveWithSwitch = move
+        let held = seekingWithLoop
+        seekingWithLoop = true
+        body()
+        seekingWithLoop = held
+        if let m = moveWithSwitch {
+            moveWithSwitch = nil
+            let g = loudnessMatch ? computeGains() : nil
+            switch m {
+            case let .to(at, loop): player?.seek(at, loop: loop, tap: nil, gains: g)
+            case let .back(range): player?.returnTo(range, tap: nil, gains: g)
+            }
+            if let g { applyGains(g) }   // the player has them: what is shown
+        }
+    }
+
+    /// Play when the player is stopped (its own state: the one shown follows it a tick later, so a song that ended a
+    /// moment ago still shows playing, 14차).
+    private func playIfStopped() {
+        if !(player?.isPlaying ?? false) { togglePlay() }
     }
 
     /// Switch to a slot (0 = original). In removed mode a fixed version's slot plays what it took out;
     /// going back to the original ends removed mode.
     func setActive(_ slot: Int) {
-        spareListen = nil   // a newer choice: a fix still loading into the spare slot does not take over when it is in
+        // a newer choice: a fix still loading (into the spare slot, or one waited for) does not take over when it is in
+        spareListen = nil
+        autoListen = nil
         guard let p = player else { return }
         if slot != 0 && !loadedSlots.contains(slot) {
             status = slot == Player.masterSlot ? String(localized: "완성본이 아직 없어요")
                 : Player.isCodec(slot) ? String(localized: "코덱 미리듣기를 읽는 중이에요")
-                : String(localized: "\(slot)번 수정본이 없어요")
+                : candidate(slot: slot).flatMap { number(of: $0) }.map { String(localized: "\($0)번 수정본을 읽는 중이에요") }
+                    ?? String(localized: "수정본이 없어요")
             return
         }
         if Player.isCodec(slot), !codecReady(slot) { status = codecWait(slot); return }
         if slot == 0 || slot == Player.masterSlot { hearingRemoved = false }
-        if p.setActive(hearingRemoved ? Player.removed(slot) : slot) {
+        let tap = hearingRemoved ? Player.removed(slot) : slot
+        let switched: Bool
+        if let m = moveWithSwitch {
+            moveWithSwitch = nil   // the move waiting for this switch goes with it, in one step
+            let g = loudnessMatch ? computeGains() : nil
+            switch m {
+            case let .to(at, loop): switched = p.seek(at, loop: loop, tap: tap, gains: g)
+            case let .back(range): switched = p.returnTo(range, tap: tap, gains: g)
+            }
+        } else {
+            switched = p.setActive(tap)
+        }
+        if switched {
             activeSlot = slot
             // a codec version pairs with the 완성본 (` flips between them); it is not "the last fixed version"
             if Player.isCodec(slot) { codecPartner = slot } else if slot != Player.masterSlot { codecPartner = nil }
-            if slot != 0 && !Player.isCodec(slot) { lastCandidateSlot = slot }
+            if slot == Player.masterSlot { lastHeard = .master }
+            else if slot != 0, !Player.isCodec(slot), let id = slotCandidate[slot] { lastHeard = .fix(id) }
             if slot != 0, !soloStems.isEmpty || !mutedStems.isEmpty {
                 // a solo or mute plays the original's stems instead of what is heard, so no fixed version would
                 // be heard at all: going to one means hearing it
@@ -715,15 +1037,23 @@ final class AppModel: ObservableObject {
     /// R: between a fixed version and what it took out. From the original, opens the last fixed version's.
     func toggleRemoved() {
         // from the original at an open marker: what this marker's fix took out, never another marker's (Grok)
-        if codecPair == nil, activeSlot == 0, lastCandidateSlot != Player.masterSlot, let m = selectedMark {
+        if codecPair == nil, activeSlot == 0, lastHeard != .master, let m = selectedMark {
             guard let c = abCandidate(at: m) else { status = String(localized: "이 마커에는 아직 수정본이 없어요"); return }
-            if hear(c, at: m, removed: true) {
+            if hear(c, at: m.id, removed: true) {
+                status = String(localized: "차이 듣기: 목소리나 악기가 들리면 너무 강하게 수정한 거예요")
+            }
+            return
+        }
+        // from the original with no marker open: what the fix heard last took out, wherever it is now (the fix `
+        // plays; its slot may hold another marker's fix since the keys were refilled)
+        if codecPair == nil, activeSlot == 0, selectedMark == nil, let c = lastFix {
+            if hear(c, at: nil, removed: true) {
                 status = String(localized: "차이 듣기: 목소리나 악기가 들리면 너무 강하게 수정한 거예요")
             }
             return
         }
         // the 완성본 heard against a codec version: R hears what that codec changed
-        let slot = codecPair ?? (activeSlot != 0 ? activeSlot : (lastCandidateSlot ?? firstSlot))
+        let slot = codecPair ?? (activeSlot != 0 ? activeSlot : (lastSlot ?? firstSlot))
         if slot == Player.masterSlot {
             status = String(localized: "완성본은 음량과 곡 전체 처리가 달라 차이 듣기를 하지 않아요")
             return
@@ -748,42 +1078,88 @@ final class AppModel: ObservableObject {
             return
         }
         if activeSlot != 0 { setActive(0); return }
-        if let s = lastCandidateSlot, s == Player.masterSlot, loadedSlots.contains(s) { setActive(s); return }   // the 완성본 pair
+        if lastHeard == .master, loadedSlots.contains(Player.masterSlot) { setActive(Player.masterSlot); return }   // the 완성본 pair
         if let m = selectedMark {
             // another marker's fix sounds like the original here: with none of its own, stay (Grok)
             guard let c = abCandidate(at: m) else { status = String(localized: "이 마커에는 아직 수정본이 없어요"); return }
-            hear(c, at: m, removed: false)
+            hear(c, at: m.id, removed: false)
             return
         }
-        if let s = lastCandidateSlot ?? otherSlot { setActive(s) }
+        // no marker open: the fix heard last, wherever it is now
+        if let c = lastFix { hear(c, at: nil, removed: false); return }
+        if let s = otherSlot { setActive(s) }
+        else if !candidates.isEmpty { status = String(localized: "마커를 열면 그 마커의 수정본과 비교해요") }   // fixes count per marker
     }
 
-    /// ` and R on an open marker's fix: switch to it, load one without a number key (it plays once it is in), or
-    /// wait for one whose key is still loading. True when it switched now.
-    @discardableResult private func hear(_ c: Candidate, at m: Mark, removed: Bool) -> Bool {
+    /// ` and R on a fix: switch to it, wait for one whose number key is still loading, or load one without a key
+    /// into the spare slot (it plays once it is in). True when it switched now.
+    @discardableResult private func hear(_ c: Candidate, at markID: String?, removed: Bool) -> Bool {
         if let s = playSlot(of: c), loadedSlots.contains(s) {
             hearingRemoved = removed
             setActive(s)
             return true
         }
-        if let s = c.slot {
-            status = String(localized: "\(s)번 수정본을 읽는 중이에요")
-            autoListen = (s, m.id, c.id, removed)
+        if let s = playSlot(of: c), s != Player.spareSlot {
+            readAgain(c)
+            spareListen = nil   // a newer choice: a keyless row still loading into the spare slot does not take over
+            status = String(localized: "\(number(of: c) ?? s)번 수정본을 읽는 중이에요")
+            autoListen = (s, markID, c.id, removed)
         } else {
-            listen(to: c, at: m.id, removed: removed, focus: false)
+            listen(to: c, at: markID, removed: removed, focus: false)
         }
         return false
     }
 
+    /// The fixed version a player slot holds (or is loading): a number key's, or the spare slot's.
     func candidate(slot: Int) -> Candidate? {
-        if slot == Player.spareSlot { return spareCandidateID.flatMap { id in candidates.first { $0.id == id } } }
-        return candidates.first { $0.slot == slot }
+        slotCandidate[slot].flatMap { id in candidates.first { $0.id == id } }
     }
 
-    /// Where a fixed version plays: its number key, or the spare slot while it is loaded there.
+    /// Where a fixed version plays: the number key's slot holding it, or the spare slot while it is there.
     func playSlot(of c: Candidate) -> Int? {
-        if let s = c.slot { return s }
-        return spareCandidateID == c.id ? Player.spareSlot : nil
+        slotCandidate.filter { $0.key <= Player.spareSlot && $0.value == c.id }.map(\.key).min()
+    }
+
+    /// A fix's number: counted from 1 within its marker (fixes without a marker on their own), never changed.
+    /// The stored one, else the number the engine's backfill gives it (CandidatesFile.numbers).
+    func number(of c: Candidate) -> Int? { c.storedNumber ?? numbers[c.id] }
+
+    /// The digit that plays a fix: its number, when it belongs to the open marker and is 1-9.
+    func key(of c: Candidate) -> Int? {
+        guard let open = selectedMark?.id, c.mark_id == open, let n = number(of: c), (1...9).contains(n) else { return nil }
+        return n
+    }
+
+    /// The key cap of a listen row: 0 for the original, a fix's key on its marker's page; the list of fixes
+    /// without a marker (`markID` nil) shows none.
+    func rowKey(_ c: Candidate?, at markID: String?) -> Int? {
+        guard markID != nil else { return nil }
+        guard let c else { return 0 }
+        return key(of: c)
+    }
+
+    /// The open marker's fix with this number.
+    func fix(number n: Int, at markID: String) -> Candidate? {
+        candidates.first { $0.mark_id == markID && number(of: $0) == n }
+    }
+
+    /// 0-9 on the timeline. 0: the original. 1-9: the open marker's fix with that number, now when it is loaded,
+    /// else as soon as it is (fix numbers count per marker, so with no marker open they play nothing).
+    func pressDigit(_ d: Int) {
+        guard d != 0 else { setActive(0); return }
+        guard let m = selectedMark else {
+            let hint = String(localized: "마커를 열면 숫자 키로 그 마커의 수정본을 들어요")
+            if status != hint { status = hint }
+            return
+        }
+        guard let c = fix(number: d, at: m.id) else { status = String(localized: "\(d)번 수정본이 없어요"); return }
+        if let s = playSlot(of: c), loadedSlots.contains(s) { setActive(s); return }
+        if slotOwner != m.id { fillSlots(for: m.id) }   // not filled for this marker yet (opened another way)
+        readAgain(c)                                    // its read failed: not a wait for nothing
+        guard let s = playSlot(of: c) else { return }
+        spareListen = nil   // a newer choice
+        status = String(localized: "\(d)번 수정본을 읽는 중이에요")
+        autoListen = (s, m.id, c.id, hearingRemoved && activeSlot != 0)
     }
 
     var activeLabel: String {
@@ -792,8 +1168,8 @@ final class AppModel: ObservableObject {
         if let v = codecVersion(slot: activeSlot) {
             return hearingRemoved ? String(localized: "차이: \(Self.codecName(v))") : Self.codecName(v)
         }
-        let label = candidate(slot: activeSlot).map(title(of:)) ?? ""
-        let name = activeSlot == Player.spareSlot ? label : "\(activeSlot). \(label)"
+        // no number: fix numbers count per marker (session.json's active_source says which one)
+        let name = candidate(slot: activeSlot).map(title(of:)) ?? ""
         return hearingRemoved ? String(localized: "차이: \(name)") : name
     }
 
@@ -819,7 +1195,7 @@ final class AppModel: ObservableObject {
     }
 
     private func applyLoop() {
-        guard let p = player else { return }
+        guard let p = player, !seekingWithLoop else { return }
         if looping, let r = loopRange {
             p.setLoop(r)
             if !p.isPlaying, !r.contains(cursor) { p.seek(r.lowerBound); cursor = r.lowerBound }
@@ -831,14 +1207,17 @@ final class AppModel: ObservableObject {
 
     /// With loudness match on, every candidate is scaled so its RMS over the loop (or around the cursor)
     /// equals the original's, so a quieter fix does not lose the comparison for being quieter.
-    private func applyGains() {
+    private func applyGains(_ worked: [Float]? = nil) {
         guard let p = player else { return }
+        let gains = worked ?? computeGains()
+        for s in 0..<Player.slotCount { p.setGain(s, gains[s]) }
+        if gains != appliedGains { appliedGains = gains }
+    }
+
+    /// The loudness-match levels for where it is now (the loop, else around the cursor); all 1 when it is off.
+    private func computeGains() -> [Float] {
         var gains = [Float](repeating: 1, count: Player.slotCount)
-        defer {
-            for s in 0..<Player.slotCount { p.setGain(s, gains[s]) }
-            if gains != appliedGains { appliedGains = gains }
-        }
-        guard loudnessMatch, let orig = p.source(0) else { return }
+        guard loudnessMatch, let p = player, let orig = p.source(0) else { return gains }
         let r = loopRange ?? max(0, cursor - 2)...(cursor + 2)
         let a = Int(r.lowerBound * orig.sampleRate), b = Int(r.upperBound * orig.sampleRate)
         let ro = orig.rms(a, b)
@@ -850,6 +1229,7 @@ final class AppModel: ObservableObject {
         }
         // a codec version plays at the 완성본's gain, so a level the codec itself moved is still heard
         for s in Player.codecSlots { gains[s] = gains[Player.masterSlot] }
+        return gains
     }
 
     var gainNote: String? {
@@ -881,7 +1261,7 @@ final class AppModel: ObservableObject {
         selection = w.s...w.e
         selectionBand = nil
         cursor = w.s
-        player?.seek(w.s)
+        player?.seek(w.s, loop: w.s...w.e)   // place and loop in one step
         looping = true
         if !(player?.isPlaying ?? false) { togglePlay() }
         selectionChanged()
@@ -889,6 +1269,13 @@ final class AppModel: ObservableObject {
 
     func reveal(_ t: Double) { revealRequest = (t, revealRequest.serial + 1) }
     func zoom(_ c: ZoomCommand) { zoomRequest = (c, zoomRequest.serial + 1) }
+
+    /// 처음으로 (Home): the play position back to 0:00, and the timeline scrolled there at the same zoom. Like any
+    /// move outside a loop, it ends the loop.
+    func goToStart() {
+        seek(0)
+        zoom(.start)
+    }
 
     func nudgeLyrics(_ delta: Double) {
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 3)
@@ -928,6 +1315,12 @@ final class AppModel: ObservableObject {
                       offset: (t - w.s).rounded(toPlaces: 3), est: w.est)
     }
 
+    /// M's rule for one spot marked twice: start and end each within 10 ms, the same band and the same note.
+    static func isSameSpot(_ a: Mark, _ b: Mark) -> Bool {
+        abs(a.start - b.start) < 0.01 && abs(a.end - b.end) < 0.01 && a.fmin == b.fmin && a.fmax == b.fmax
+            && a.pitch == b.pitch && a.pitch_part == b.pitch_part
+    }
+
     /// M: a range mark from the selection, else a point mark at the cursor.
     func addMark() {
         let (a, b): (Double, Double)
@@ -950,8 +1343,7 @@ final class AppModel: ObservableObject {
         pickedNote = nil
         // the same spot marked again (same range, band and note) opens the marker already there: the list had
         // eight 「방은」 중간 rows, five of them on one range (2026-11-22)
-        if let same = marks.first(where: { abs($0.start - m.start) < 0.01 && abs($0.end - m.end) < 0.01
-                && $0.fmin == m.fmin && $0.fmax == m.fmax && $0.pitch == m.pitch && $0.pitch_part == m.pitch_part }) {
+        if let same = marks.first(where: { Self.isSameSpot($0, m) }) {
             selection = nil
             selectMark(same.id, seek: false)
             selectionChanged()
@@ -1023,12 +1415,17 @@ final class AppModel: ObservableObject {
     }
 
     /// 되돌리기 on the panel: ⌘Z when this delete is the last thing done, else put the marker back directly and
-    /// drop the marker steps from ⌘Z (an older step would act on a list that has changed since).
+    /// drop the marker steps from ⌘Z (an older step would act on a list that has changed since). AI marks that came
+    /// in after it keep their ⌘Z step: it takes them out by id, so it still fits the list (it used to be dropped too).
     func undoDelete() {
         guard let d = deletedMark else { return }
         if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "마커 삭제") {
             u.undo()
             if marks.contains(where: { $0.id == d.mark.id }) { return }
+        }
+        if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "AI 마커 추가") {
+            restoreMark(d)
+            return
         }
         undoManager?.removeAllActions(withTarget: self)
         restoreMark(d)
@@ -1050,7 +1447,6 @@ final class AppModel: ObservableObject {
         let changed = id != selectedMarkID
         selectedMarkID = id
         markFocused = id != nil
-        if changed, let m = selectedMark { followMark(m) }
         guard let m = selectedMark else {
             if looping { applyLoop() }
             scheduleSession()
@@ -1060,37 +1456,58 @@ final class AppModel: ObservableObject {
         if seek {
             let t = m.isPoint ? max(0, m.start - 0.2) : m.start
             cursor = t
-            player?.seek(t)
+            // place, loop (an old loop must not wrap it) and the switch opening the marker may make (leaving another
+            // marker's fix or its R) in one step
+            moving(.to(t, loop: looping ? loopRange : nil)) { if changed { followMark(m) } }
+        } else if changed {
+            followMark(m)
         }
         if shouldReveal { reveal(m.start) }
         if looping { applyLoop() }
         scheduleSession()
     }
 
-    /// Opening a marker while a fix made for another marker is heard: hear this marker's chosen fix (when it is
-    /// loaded) or the original, so ` and R compare at this marker, and point ` at this marker's chosen or first
-    /// fix. The 완성본, the codec previews and fixes without a marker are left as they are.
+    /// Opening a marker: its fixes take the number keys (player slots 1-9). A fix made for another marker that is
+    /// heard is left first, for this marker's chosen fix (now, or as soon as its audio is in) or the original. ` and R
+    /// then compare at this marker through abCandidate (its fix heard last, its choice, else its first). The fix heard
+    /// last stays the one really heard (opening a marker plays none of its fixes), so with no marker open again ` and R
+    /// still go back to it. The 완성본, the codec previews and fixes without a marker are left as they are.
     private func followMark(_ m: Mark) {
-        let chosenSlot = candidates.first { $0.id == m.chosen_candidate_id && $0.mark_id == m.id }
-            .flatMap { playSlot(of: $0) }.flatMap { loadedSlots.contains($0) ? $0 : nil }
+        let chosen = candidates.first { $0.id == m.chosen_candidate_id && $0.mark_id == m.id }
+        var left = false
         if activeSlot != 0, let c = candidate(slot: activeSlot), let other = c.mark_id, other != m.id,
            marks.contains(where: { $0.id == other }) {
             hearingRemoved = false   // A's difference must not become B's (Codex)
-            setActive(chosenSlot ?? 0)
+            setActive(0)
+            left = true
         }
-        // the 완성본 or a codec preview being compared with the original stays the pair
-        guard activeSlot != Player.masterSlot, !Player.isCodec(activeSlot), lastCandidateSlot != Player.masterSlot else { return }
-        let first = shownCandidates(for: m.id).compactMap(\.slot).filter { loadedSlots.contains($0) }.min()
-        if let s = chosenSlot ?? first { lastCandidateSlot = s }
+        fillSlots(for: m.id)   // after leaving: the slot of the fix left is free to reuse
+        if left, let chosen { hearSoon(chosen, at: m.id) }
+    }
+
+    /// A marker's fix with the lowest number, not put away.
+    private func firstFix(of markID: String) -> Candidate? {
+        shownCandidates(for: markID).min { (number(of: $0) ?? .max) < (number(of: $1) ?? .max) }
+    }
+
+    /// A marker's chosen fix after leaving another's: now when its audio is in, else once it has loaded (a fix
+    /// without a number key loads into the spare slot), if the user is still here and chose nothing else.
+    private func hearSoon(_ c: Candidate, at markID: String) {
+        if let s = playSlot(of: c), loadedSlots.contains(s) { setActive(s); return }
+        if playSlot(of: c) == nil { loadSpare(c) }
+        readAgain(c)
+        if let s = playSlot(of: c) { autoListen = (s, markID, c.id, false) }
     }
 
     /// What ` compares the original with at an open marker: the fix of it heard last, its choice, else its first
-    /// (one without a number key included: it loads first).
+    /// (by number; one without a number key loads first).
     private func abCandidate(at m: Mark) -> Candidate? {
-        let mine = shownCandidates(for: m.id)
-        if let s = lastCandidateSlot, let c = candidate(slot: s), c.mark_id == m.id { return c }
-        return mine.first { $0.id == m.chosen_candidate_id } ?? mine.first { $0.slot != nil } ?? mine.first
+        if let c = lastFix, c.mark_id == m.id { return c }
+        return shownCandidates(for: m.id).first { $0.id == m.chosen_candidate_id } ?? firstFix(of: m.id)
     }
+
+    /// The fix heard last, while it is still there: ` and R go back to it with no marker open.
+    private var lastFix: Candidate? { lastCandidateID.flatMap { id in candidates.first { $0.id == id } } }
 
     /// ↑ / ↓: the previous or next marker in the list (the order of the numbers). With none open, ↓ opens the
     /// nearest one at or after the playhead and ↑ the nearest one before it.
@@ -1280,8 +1697,8 @@ final class AppModel: ObservableObject {
     /// The ones put away (보관), folded under the list.
     func archivedCandidates(for markID: String?) -> [Candidate] { candidates(for: markID).filter { archived.contains($0.id) } }
 
-    /// 보관: put tried fixes away. They fold under the list and still play from their rows; when all nine number
-    /// keys are taken, the engine hands the oldest one's key to the next new fix. A chosen one is never put away.
+    /// 보관: put tried fixes away. They fold under the list, keep their numbers (and number keys) and still play
+    /// from their rows. A chosen one is never put away.
     func archive(_ cs: [Candidate]) {
         let ids = cs.map(\.id).filter { id in !marks.contains { $0.chosen_candidate_id == id } }
         guard !ids.isEmpty else { return }
@@ -1302,36 +1719,92 @@ final class AppModel: ObservableObject {
     /// (switching strengths while listening to what was removed).
     /// focus: false for ` and R (listening, not working on the marker: ← → keep moving the playhead).
     func listen(to c: Candidate?, at markID: String?, removed: Bool? = false, focus: Bool = true) {
-        if let c, c.slot == nil, spareCandidateID != c.id || !loadedSlots.contains(Player.spareSlot) {
-            // no number key: load it into the spare slot; it plays from here once it is in
-            guard let f = files else { return }
-            let mode = removed ?? (hearingRemoved && activeSlot != 0)   // clearing the slot below ends the difference
-            if spareCandidateID != c.id {
-                clearSlot(Player.spareSlot)
-                spareCandidateID = c.id
-                spareLoadingID = c.id
-                loadSource(slot: Player.spareSlot, file: f.url(c.file))
-            }
+        // at its marker first: opening a marker gives its fixes the number keys
+        if let id = markID, selectedMarkID != id { selectMark(id) }
+        let toSpare = c.map { c in playSlot(of: c).map { $0 == Player.spareSlot && !loadedSlots.contains($0) } ?? true } ?? false
+        if toSpare, files == nil { return }
+        if let c, toSpare, activeSlot != Player.spareSlot {
+            // no number key here: read into the spare slot first; where and how it plays is settled once it is in (this
+            // runs again then). Meanwhile what plays goes on as it was, and a read that fails changes nothing (Codex 13차)
+            let mode = removed ?? (hearingRemoved && activeSlot != 0)
+            autoListen = nil   // a newer choice
+            loadSpare(c)
             spareListen = (markID, mode, focus)
             return
         }
-        if let id = markID, selectedMarkID != id { selectMark(id) }
-        if markID != nil, focus { markFocused = true }
-        // a preview of a suggestion elsewhere may still be the loop: listening at a mark means the mark
-        if markID != nil, selection != nil { selection = nil; selectionChanged() }
-        if let removed { hearingRemoved = removed && c != nil }
-        setActive(c.flatMap { playSlot(of: $0) } ?? 0)
-        if markID != nil, !looping { looping = true }
-        if !isPlaying { togglePlay() }
+        if markID != nil, focus, !toSpare { markFocused = true }
+        // at a marker, listening means its loop (a preview of a suggestion elsewhere may still be the loop). The loop
+        // goes to the player with the switch made here, in one step: playback outside it (a click elsewhere ended it)
+        // moves to its start then, judged where the player renders, and what was heard fades out at the place left
+        // (Codex 11차, 12차)
+        if markID != nil, selection != nil { selection = nil }
+        func act() {
+            if let c, toSpare {
+                // replacing the spare slot that plays: it is cleared for the new read, and leaves for the original
+                // meanwhile, at the marker (not the place left); the new fix plays from there once it is in
+                let mode = removed ?? (hearingRemoved && activeSlot != 0)   // clearing the slot below ends the difference
+                autoListen = nil   // a newer choice
+                loadSpare(c)
+                spareListen = (markID, mode, focus)
+            } else if let c, let s = playSlot(of: c), !loadedSlots.contains(s) {
+                // its number key is still loading (the marker was just opened), or reads again: it plays once it is in
+                readAgain(c)
+                status = String(localized: "\(number(of: c) ?? s)번 수정본을 읽는 중이에요")
+                autoListen = (s, markID, c.id, removed ?? (hearingRemoved && activeSlot != 0))
+            } else {
+                if let removed { hearingRemoved = removed && c != nil }
+                setActive(c.flatMap { playSlot(of: $0) } ?? 0)
+            }
+        }
+        if markID != nil, let loop = loopRange { moving(.back(loop), act) } else { act() }
+        if markID != nil {
+            if !looping { looping = true }   // the loop is in the player already: applyLoop changes nothing there
+            selectionChanged()
+        }
+        if !toSpare { playIfStopped() }
+    }
+
+    /// A fix without a number key here goes into the spare slot (one at a time: the one there before goes).
+    private func loadSpare(_ c: Candidate) {
+        guard let f = files, spareCandidateID != c.id else { return }
+        clearSlot(Player.spareSlot)
+        slotCandidate[Player.spareSlot] = c.id
+        spareLoadingID = c.id
+        loadSource(slot: Player.spareSlot, file: f.url(c.file))
     }
 
     /// The fixed side of the 원본 | 고친 소리 switch: the one playing, else the last one heard, else the first.
     /// The fixed version the top bar's switch plays: the one playing, else the last heard, else the first.
     var fixedSlot: Int {
         if activeSlot != 0 { return activeSlot }
-        if lastCandidateSlot == Player.masterSlot, loadedSlots.contains(Player.masterSlot) { return Player.masterSlot }
-        if let m = selectedMark { return abCandidate(at: m).flatMap { playSlot(of: $0) }.flatMap { loadedSlots.contains($0) ? $0 : nil } ?? 0 }
-        return lastCandidateSlot ?? otherSlot ?? 0
+        if lastHeard == .master, loadedSlots.contains(Player.masterSlot) { return Player.masterSlot }
+        if let m = selectedMark { return readySlot(of: abCandidate(at: m)) }
+        // no marker open: the fix heard last, as ` and R play it (0 while it is not read; it may be in no key now)
+        if let c = lastFix { return readySlot(of: c) }
+        return lastSlot ?? otherSlot ?? 0
+    }
+
+    /// Where a fix plays when its audio is in, else 0.
+    private func readySlot(of c: Candidate?) -> Int {
+        c.flatMap { playSlot(of: $0) }.flatMap { loadedSlots.contains($0) ? $0 : nil } ?? 0
+    }
+
+    /// The fix the switch's fixed side stands for: the one in that slot, else (hearing the original) the one `
+    /// plays: the open marker's, or with none open the fix heard last.
+    private var fixedCandidate: Candidate? {
+        if let c = candidate(slot: fixedSlot) { return c }
+        guard activeSlot == 0 else { return nil }
+        if let m = selectedMark { return abCandidate(at: m) }
+        return lastFix
+    }
+
+    /// The slot of what was heard last: the 완성본, or the fix while a slot holds it.
+    private var lastSlot: Int? {
+        switch lastHeard {
+        case .master: return Player.masterSlot
+        case .fix(let id): return candidates.first { $0.id == id }.flatMap { playSlot(of: $0) }
+        case nil: return nil
+        }
     }
 
     /// What ` goes to before anything was heard: the first fixed version, or the 완성본 when there is none.
@@ -1339,9 +1812,17 @@ final class AppModel: ObservableObject {
         firstSlot ?? (loadedSlots.contains(Player.masterSlot) ? Player.masterSlot : nil)
     }
 
-    /// The lowest number key of a fixed version not put away (any, if all are).
+    /// The first number key holding a fixed version not put away (any, if all are): the last open marker's.
     private var firstSlot: Int? {
-        candidates.filter { !archived.contains($0.id) }.compactMap(\.slot).min() ?? candidates.compactMap(\.slot).min()
+        let held = (1...9).filter { slotCandidate[$0] != nil }
+        return held.first { !archived.contains(slotCandidate[$0] ?? "") } ?? held.first
+    }
+
+    /// The key cap on the switch's fixed side: the digit of the fix it plays, when one plays it (the open
+    /// marker's fixes 1-9).
+    var fixedKey: Int? {
+        guard fixedSlot != Player.masterSlot, !Player.isCodec(fixedSlot) else { return nil }
+        return fixedCandidate.flatMap { key(of: $0) }
     }
 
     var fixedLabel: String {
@@ -1349,9 +1830,8 @@ final class AppModel: ObservableObject {
         if let v = codecVersion(slot: fixedSlot) {
             return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(Self.codecName(v))") : Self.codecName(v)
         }
-        // at an open marker its fix, named even before it is loaded (one without a number key)
-        guard let c = candidate(slot: fixedSlot) ?? (activeSlot == 0 ? selectedMark.flatMap(abCandidate(at:)) : nil)
-        else { return String(localized: "수정본") }
+        // at an open marker its fix, with none open the fix heard last: named even before it is loaded
+        guard let c = fixedCandidate else { return String(localized: "수정본") }
         let name = title(of: c)
         return activeSlot != 0 && hearingRemoved ? String(localized: "차이: \(name)") : name
     }
@@ -1445,13 +1925,49 @@ final class AppModel: ObservableObject {
         return out
     }
 
+    /// What marks.json holds: the marks and the receipts for AI marks (every write has both, or a deleted AI
+    /// mark would come back).
+    private var marksFile: MarksFile { MarksFile(marks: marks, taken_ai_marks: takenAIMarks.isEmpty ? nil : takenAIMarks) }
+
     private func saveMarks() {
         marksWork?.cancel()
-        let snapshot = marks
+        guard !marksUnreadable else { return }
+        let snapshot = marksFile
         let target = files   // the project these marks belong to, even if another one is opened meanwhile
-        let w = DispatchWorkItem { target?.write(MarksFile(marks: snapshot), "marks.json") }
+        let w = DispatchWorkItem { [weak self] in
+            // it stopped reading meanwhile, or broke since the last check: saving stops instead of writing over it
+            if let self, self.files === target, self.marksUnreadable || self.marksBrokeUnseen() { return }
+            target?.write(snapshot, "marks.json")
+            if let self, self.files === target { self.marksOnDisk = snapshot.marks }
+        }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
+    }
+
+    /// marks.json now, not after the debounce: the engine is about to read it, or the project is being left. False
+    /// when nothing was written (saving stopped: the file there does not read).
+    @discardableResult private func writeMarks() -> Bool {
+        marksWork?.cancel()
+        guard let f = files, !marksUnreadable, !marksBrokeUnseen() else { return false }
+        f.write(marksFile, "marks.json")
+        marksOnDisk = marks
+        return true
+    }
+
+    /// marks.json broke after the last 0.5 s check (a hand edit, another build): a write landing before the next check
+    /// would go over it unseen, so saving stops now, as that check would stop it (the marks stay, the warning shows).
+    private func marksBrokeUnseen() -> Bool {
+        guard let f = files, f.exists("marks.json"), f.read(MarksFile.self, "marks.json") == nil else { return false }
+        reloadMarks()
+        return true
+    }
+
+    /// Before an engine run that reads marks.json: write it, or say why the run does not start. With saving stopped
+    /// the engine would work from the file's old marks and cards, not the ones on screen.
+    private func marksWritten() -> Bool {
+        if writeMarks() { return true }
+        status = String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")
+        return false
     }
 
     // MARK: 완성본
@@ -1554,9 +2070,9 @@ final class AppModel: ObservableObject {
             status = String(localized: "이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요")
             return
         }
+        // the 완성본 is made of the choices in marks.json: not from a file that is not this app's list any more
+        if needsFixes { guard marksWritten() else { return } } else { writeMarks() }
         guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
-        marksWork?.cancel()
-        f.write(MarksFile(marks: marks), "marks.json")
         writeSettings()
         masterWork = kind
         status = busy
@@ -1697,6 +2213,7 @@ final class AppModel: ObservableObject {
         guard let slot = codecSlot(of: v) else { return }
         guard codecReady(slot) else { status = codecWait(slot); return }
         if bandSolo { bandSolo = false; applyBand() }
+        var move: (at: Double, loop: ClosedRange<Double>?)?
         if let place, place.count == 2 {
             // to the end of the pair at most (a 완성본 with a longer ending runs past the original)
             let end = max(player?.source(slot)?.duration ?? 0, player?.source(Player.masterSlot)?.duration ?? 0)
@@ -1705,19 +2222,25 @@ final class AppModel: ObservableObject {
             if r.upperBound - r.lowerBound > 0.02 {         // what the player can loop (Player.setLoop)
                 selection = r
                 selectionBand = nil
-                cursor = r.lowerBound
-                player?.seek(r.lowerBound)
-                if !looping { looping = true }
-                selectionChanged()
+                move = (r.lowerBound, r)
             } else {
                 if looping { looping = false }               // not an older loop elsewhere either
-                seek(r.lowerBound)
+                move = (r.lowerBound, nil)
             }
+            cursor = r.lowerBound
             reveal(place[0])
         }
         hearingRemoved = false      // a row or a place is that version itself, not its difference
-        setActive(slot)
-        if !isPlaying { togglePlay() }
+        if let move {
+            moving(.to(move.at, loop: move.loop)) { setActive(slot) }   // the move, its loop and the switch in one step
+            if move.loop != nil {
+                if !looping { looping = true }
+                selectionChanged()
+            }
+        } else {
+            setActive(slot)
+        }
+        playIfStopped()
     }
 
     /// The 완성본's row: hear it (against the original), or pause and play it. Either way it leaves a pair
@@ -1838,9 +2361,8 @@ final class AppModel: ObservableObject {
     /// Runs the engine's donor search (one at a time), like 비슷한 곳 찾기.
     func findDonors(_ markID: String) {
         guard searchingDonorsMarkID == nil, let f = files, marks.contains(where: { $0.id == markID }) else { return }
+        guard marksWritten() else { return }   // the engine reads the mark from marks.json
         guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
-        marksWork?.cancel()
-        f.write(MarksFile(marks: marks), "marks.json")
         searchingDonorsMarkID = markID
         let engine = Paths.engineDir.path, root = f.root.path
         work.async { [weak self] in
@@ -1918,9 +2440,9 @@ final class AppModel: ObservableObject {
             status = String(localized: "켜진 이펙트가 없어요")
             return
         }
+        // the engine reads the cards from marks.json: with saving stopped, made once it saves again (renderWaiting)
+        guard marksWritten() else { renderAfterStop.insert(markID); return }
         guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
-        marksWork?.cancel()
-        f.write(MarksFile(marks: marks), "marks.json")      // the engine reads the cards from marks.json
         renderingMarkID = markID
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
@@ -1945,32 +2467,47 @@ final class AppModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 guard let self, self.files === f else { return }
-                self.renderingMarkID = nil
-                if ok, text.contains("모두 꺼서") {
-                    self.reloadCandidates()
-                    self.status = String(localized: "이펙트를 모두 꺼서 이펙트 수정본을 지웠어요")
-                } else if ok {
-                    self.reloadCandidates()
-                    if let c = self.cardCandidate(for: markID), c.slot == nil {
-                        self.status = String(localized: "이펙트 수정본 완성 (숫자 키 없음: 줄을 눌러 들어요)")
-                    } else if let c = self.cardCandidate(for: markID), let slot = c.slot {
-                        self.status = String(localized: "이펙트 수정본 완성 (\(slot)번)")
-                        // hearing the original at this spot: switch to the new sound (not if another fix is playing)
-                        if self.selectedMarkID == markID, self.activeSlot == 0 {
-                            if self.loadedSlots.contains(slot), self.slotCandidate[slot] == c.id { self.setActive(slot) }
-                            else { self.autoListen = (slot, markID, c.id, false) }
-                        }
+                self.renderFinished(markID, ok: ok, text: text)
+            }
+        }
+    }
+
+    /// A card render is over: what came of it (a fix number is its marker's), the new sound when the original is heard
+    /// at that marker, then the next render waiting.
+    func renderFinished(_ markID: String, ok: Bool, text: String) {
+        renderingMarkID = nil
+        if ok, text.contains("모두 꺼서") {
+            reloadCandidates()
+            status = String(localized: "이펙트를 모두 꺼서 이펙트 수정본을 지웠어요")
+        } else if ok {
+            reloadCandidates()
+            if let c = cardCandidate(for: markID) {
+                if selectedMark?.id != markID, let m = marks.first(where: { $0.id == markID }), let n = number(of: c) {
+                    // another marker's (made after 짚기, or the user moved on): its number is that marker's
+                    status = String(localized: "마커 \(number(of: m))의 이펙트 수정본 완성 (\(n)번)")
+                } else if let k = key(of: c) {
+                    status = String(localized: "이펙트 수정본 완성 (\(k)번)")
+                    // hearing the original at this spot: switch to the new sound (not if another fix is playing)
+                    if activeSlot == 0, let s = playSlot(of: c) {
+                        if loadedSlots.contains(s) { setActive(s) } else { autoListen = (s, markID, c.id, false) }
                     }
+                } else if selectedMark?.id == markID, let n = number(of: c) {
+                    // numbered past 9: no digit plays it, but its number is still the one the user and the AI go by
+                    status = String(localized: "이펙트 수정본 완성 (\(n)번, 숫자 키 없음: 줄을 눌러 들어요)")
                 } else {
-                    // the previous render stays as it was
-                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
-                    self.status = String(localized: "만들지 못했어요: ") + (last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "")
-                }
-                if let next = self.renderAgain.first {
-                    self.renderAgain.remove(next)
-                    self.startRender(next)
+                    // its marker went meanwhile (or the fix has no number to give)
+                    status = String(localized: "이펙트 수정본 완성 (숫자 키 없음: 줄을 눌러 들어요)")
                 }
             }
+        } else {
+            // the previous render stays as it was
+            let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
+            status = String(localized: "만들지 못했어요: ") + (last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "")
+        }
+        // the next one waiting; one that cannot start (nothing on, saving stopped) does not hold up the rest
+        while renderingMarkID == nil, let next = renderAgain.first {
+            renderAgain.remove(next)
+            startRender(next)
         }
     }
 
@@ -2018,14 +2555,13 @@ final class AppModel: ObservableObject {
 
     func findSimilar(_ markID: String) {
         guard searchingMarkID == nil, let f = files, let m = marks.first(where: { $0.id == markID }) else { return }
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         if m.end - m.start > Self.similarMaxLength, !toneSearch(m) {
             status = String(localized: "1초보다 긴 마커는 비슷한 곳 찾기를 할 수 없어요")
             return
         }
         // the engine reads marks.json: write the latest now rather than after the debounce
-        marksWork?.cancel()
-        f.write(MarksFile(marks: marks), "marks.json")
+        guard marksWritten() else { return }
+        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         searchingMarkID = markID
         status = String(localized: "비슷한 곳 찾는 중…")
         let engine = Paths.engineDir.path, root = f.root.path
@@ -2241,12 +2777,11 @@ final class AppModel: ObservableObject {
         selection = r
         selectionBand = nil
         markFocused = false   // the open mark is elsewhere: Delete and the arrow keys must not act on it
-        setActive(0)
         cursor = r.lowerBound
-        player?.seek(r.lowerBound)
+        moving(.to(r.lowerBound, loop: r)) { setActive(0) }   // the move, its loop and the switch in one step
         reveal(start)
         if !looping { looping = true }
-        if !isPlaying { togglePlay() }
+        playIfStopped()
         selectionChanged()
     }
 
@@ -2261,6 +2796,110 @@ final class AppModel: ObservableObject {
                       anchor: anchor(for: start), status: "open", chosen_candidate_id: nil, created: "", updated: ""))
     }
 
+    // MARK: AI marks
+
+    /// ai_marks.json (the engine's add_marks): each entry not handled yet becomes a mark with the same id (so fixes
+    /// the AI already made on it join it), or gets a receipt saying why not: the id of the mark already on that
+    /// spot, or "" when it is not a valid mark. Marks and receipts are written together at once. Nothing else
+    /// moves: the open marker, the loop, the cursor, the sound and the focus stay. One ⌘Z takes the batch back.
+    private func reloadAIMarks() {
+        guard let f = files else { return }
+        _ = f.changed("ai_marks.json")
+        // receipts could not be saved (marks.json does not read, or just broke): the entries wait for it to read again
+        guard !marksUnreadable, !marksBrokeUnseen(), let entries = f.read(AIMarksFile.self, "ai_marks.json")?.marks else { return }
+        let now = ISO.now()
+        var made: [Mark] = []
+        var receipts = 0
+        for e in entries where !e.id.isEmpty && takenAIMarks[e.id] == nil && !marks.contains(where: { $0.id == e.id }) {
+            receipts += 1
+            guard let m = aiMark(e, now: now) else { takenAIMarks[e.id] = ""; continue }
+            if let same = duplicateOf(m) { takenAIMarks[e.id] = same.id; continue }
+            let i = marks.firstIndex { $0.start > m.start } ?? marks.count   // in time order, the rest left as they are
+            marks.insert(m, at: i)
+            takenAIMarks[e.id] = m.id
+            made.append(m)
+        }
+        guard receipts > 0 else { return }
+        writeMarks()
+        guard !made.isEmpty else { return }
+        let ids = Set(made.map(\.id))
+        if let u = undoManager {
+            u.registerUndo(withTarget: self) { $0.removeAIMarks(ids) }
+            u.setActionName(String(localized: "AI 마커 추가"))
+            // ⌘Z now takes this batch back first: the delete panel stops saying ⌘Z brings its marker back
+            deletedMark?.commandZ = false
+        }
+        let text = String(localized: "AI가 마커 \(made.count)개를 추가했어요")
+        status = text
+        Announce.say(text)
+    }
+
+    /// An entry as a mark, checked as the engine checks it (add_marks): times within the song, a band (both edges,
+    /// whole Hz, 20 Hz to Nyquist) only on a range, a stem only one a fix can be made on, a known kind, no picked
+    /// note. Otherwise the defaults of M: 보통, keep melody and timing, open.
+    private func aiMark(_ e: AIMark, now: String) -> Mark? {
+        guard let kind = MarkKind(rawValue: e.kind ?? MarkKind.other.rawValue), e.pitch == nil, e.pitch_part == nil else { return nil }
+        let end = e.end ?? e.start
+        guard e.start.isFinite, end.isFinite, 0 <= e.start, e.start <= end, end <= duration else { return nil }
+        var m = Mark(id: e.id, start: e.start, end: end, kind: kind, note: e.note ?? "", amount: .normal,
+                     keep: ["melody", "timing"], anchor: anchor(for: e.start), status: "open", chosen_candidate_id: nil,
+                     created: e.created.flatMap { ISO.parse($0) != nil ? $0 : nil } ?? now, updated: now)
+        switch (e.fmin, e.fmax) {
+        case (nil, nil): break
+        case let (lo?, hi?):
+            let a = lo.rounded(), b = hi.rounded(), nyquist = Double(meta?.sample_rate ?? 0) / 2
+            guard !m.isPoint, 20 <= a, a < b, b <= nyquist else { return nil }
+            m.fmin = a; m.fmax = b
+        default: return nil
+        }
+        if let s = e.stem {
+            guard fixableStems.contains(where: { $0.part == s }) else { return nil }
+            m.stem = s
+        }
+        m.source = "ai"
+        return m
+    }
+
+    /// A mark already on the spot (M's rule): start and end each within 10 ms, the same band and stem, no note.
+    private func sameSpot(as m: Mark) -> Mark? {
+        func band(_ x: Mark) -> [Double]? { x.fmin.flatMap { lo in x.fmax.map { [lo.rounded(), $0.rounded()] } } }
+        return marks.first { abs($0.start - m.start) < 0.01 && abs($0.end - m.end) < 0.01 && $0.pitch == nil
+            && $0.pitch_part == nil && band($0) == band(m) && $0.stem == m.stem }
+    }
+
+    /// The mark an AI mark joins as a duplicate (its receipt names it): the one already on its spot, unless fixes were
+    /// made on the AI mark itself (on its id while it was pending). Those would show under no marker and never reach
+    /// the other one, so it stays a marker of its own.
+    private func duplicateOf(_ m: Mark) -> Mark? {
+        candidates.contains { $0.mark_id == m.id } ? nil : sameSpot(as: m)
+    }
+
+    /// ⌘Z after AI marks came in: they go (their receipts stay, so ai_marks.json never brings them back).
+    private func removeAIMarks(_ ids: Set<String>) {
+        let gone = marks.filter { ids.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        marks.removeAll { ids.contains($0.id) }
+        if let s = selectedMarkID, ids.contains(s) {
+            selectedMarkID = nil; markFocused = false
+            if looping, selection == nil { looping = false }   // it was looping that marker's range
+        }
+        saveMarks()
+        undoManager?.registerUndo(withTarget: self) { $0.putBackAIMarks(gone) }
+        undoManager?.setActionName(String(localized: "AI 마커 추가"))
+    }
+
+    /// Its redo: the same marks back, as they were when undone. One whose spot was marked meanwhile joins that mark
+    /// instead (receipt: its id), as when the batch came in: one marker per spot.
+    private func putBackAIMarks(_ back: [Mark]) {
+        for m in back where !marks.contains(where: { $0.id == m.id }) {
+            if let same = duplicateOf(m) { takenAIMarks[m.id] = same.id; continue }
+            marks.insert(m, at: marks.firstIndex { $0.start > m.start } ?? marks.count)
+        }
+        saveMarks()
+        undoManager?.registerUndo(withTarget: self) { $0.removeAIMarks(Set(back.map(\.id))) }
+        undoManager?.setActionName(String(localized: "AI 마커 추가"))
+    }
+
     // MARK: session
 
     func scheduleSession() {
@@ -2270,7 +2909,13 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: w)
     }
 
-    private func writeSession() {
+    /// What this build takes from the engine (session.json `caps`): the engine waits for AI marks only from an app
+    /// that says "ai_marks".
+    static let caps = ["ai_marks", "numbers"]
+
+    /// `open`: false once the app leaves this project (another one opened, or quitting), so the engine no longer
+    /// waits for this app to take AI marks here.
+    private func writeSession(open: Bool = true) {
         guard let f = files else { return }
         let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4),
                                                     fmin: selectionBand?.lowerBound.rounded(), fmax: selectionBand?.upperBound.rounded()) }
@@ -2280,15 +2925,15 @@ final class AppModel: ObservableObject {
         f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
                             selection: sel, active_source: active, active_label: activeLabel,
                             residual: hearingRemoved && activeSlot != 0, loop: looping,
+                            open_mark: selectedMark?.id, open: open, caps: Self.caps,
                             updated: ISO.now()), "session.json")
     }
 
-    /// On quit: cancel the debounced writes and write the current state now.
+    /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
     func flush() {
-        marksWork?.cancel()
         sessionWork?.cancel()
-        if files != nil { files?.write(MarksFile(marks: marks), "marks.json") }
-        writeSession()
+        writeMarks()
+        writeSession(open: false)
     }
 
     // MARK: import
@@ -2326,7 +2971,7 @@ final class AppModel: ObservableObject {
     }
 }
 
-enum ZoomCommand { case fit, zoomIn, zoomOut }
+enum ZoomCommand { case fit, zoomIn, zoomOut, start }
 
 enum Fmt {
     static func time(_ t: Double, ms: Bool = false) -> String {

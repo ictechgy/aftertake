@@ -30,8 +30,9 @@ final class ModelStateTests: XCTestCase {
         try JSONDecoder().decode(MarksFile.self, from: Data(contentsOf: d.appendingPathComponent("marks.json"))).marks
     }
 
-    /// Fixed versions copied from the project's audio: (id, number key or nil, mark id or nil).
-    private func writeCandidates(_ d: URL, _ items: [(id: String, slot: Int?, mark: String?)]) throws {
+    /// Fixed versions copied from the project's audio: (id, old project-wide key or nil, mark id or nil), with a
+    /// stored fix number for the ids in `numbers` (the others are numbered per marker by the backfill rule).
+    private func writeCandidates(_ d: URL, _ items: [(id: String, slot: Int?, mark: String?)], numbers: [String: Int] = [:]) throws {
         let dir = d.appendingPathComponent("candidates")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var rows: [String] = []
@@ -42,7 +43,8 @@ final class ModelStateTests: XCTestCase {
             }
             let slot = it.slot.map(String.init) ?? "null"
             let mark = it.mark.map { "\"\($0)\"" } ?? "null"
-            rows.append(#"{"id":"\#(it.id)","slot":\#(slot),"label":"\#(it.id)","file":"candidates/\#(it.id).wav","mark_id":\#(mark),"created":"2026-11-16T10:00:00.000+09:00"}"#)
+            let number = numbers[it.id].map { #","number":\#($0)"# } ?? ""
+            rows.append(#"{"id":"\#(it.id)","slot":\#(slot)\#(number),"label":"\#(it.id)","file":"candidates/\#(it.id).wav","mark_id":\#(mark),"created":"2026-11-16T10:00:00.000+09:00"}"#)
         }
         try #"{"schema_version":1,"candidates":[\#(rows.joined(separator: ","))]}"#
             .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
@@ -59,9 +61,11 @@ final class ModelStateTests: XCTestCase {
         try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/vocals.wav"))
         try #"{"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"mag_r":0.8,"gain":1.0,"take":1}],"leftover_db":-30}"#
             .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
-        try writeCandidates(d, [("fix1", 1, nil)])
+        try writeMarks(d, [("m1", 0.2, 0.4, "open", nil)])
+        try writeCandidates(d, [("fix1", 1, "m1")])
         let model = AppModel()
         model.open(d)
+        model.selectMark("m1")                   // its fixes take the number keys
         wait { model.loadedSlots.contains(1) }
         XCTAssertTrue(model.loadedSlots.contains(1))
         model.toggleSolo("vocals")
@@ -116,6 +120,7 @@ final class ModelStateTests: XCTestCase {
             .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
         let model = AppModel()
         model.open(d)
+        model.selectMark("m1")                   // its fix takes number key 1
         wait { model.loadedSlots.contains(Player.masterSlot) && model.loadedSlots.contains(1) }
         XCTAssertNotNil(model.master)
         XCTAssertFalse(model.masterOutOfDate)
@@ -144,6 +149,7 @@ final class ModelStateTests: XCTestCase {
         XCTAssertTrue(model.masterOutOfDate)
         try FileManager.default.removeItem(at: d.appendingPathComponent("master.json"))
         model.open(d)
+        model.selectMark("m1")
         wait { model.loadedSlots.contains(1) }
         XCTAssertNil(model.master)
         XCTAssertFalse(model.loadedSlots.contains(Player.masterSlot))
@@ -337,10 +343,12 @@ final class ModelStateTests: XCTestCase {
         b.frameLength = 3 * 48000                                 // an ending fix three seconds long
         try f.write(from: b)
         f.close()
-        try #"{"schema_version":1,"candidates":[{"id":"long","slot":1,"label":"long","file":"candidates/long.wav","mark_id":null,"created":"2026-11-16T10:00:00.000+09:00"}]}"#
+        try #"{"schema_version":1,"candidates":[{"id":"long","slot":1,"label":"long","file":"candidates/long.wav","mark_id":"m1","created":"2026-11-16T10:00:00.000+09:00"}]}"#
             .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        try writeMarks(d, [("m1", 0.8, 0.9, "open", nil)])
         let model = AppModel()
         model.open(d)
+        model.selectMark("m1")                                    // its fix takes number key 1
         wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
         model.seek(1.9)
         XCTAssertEqual(model.cursor, 1.0, accuracy: 1e-6, "hearing the original: not past its end")
@@ -356,11 +364,13 @@ final class ModelStateTests: XCTestCase {
 
     func testAFixWithoutANumberKeyPlaysFromItsRow() throws {
         let d = try makeProject("spare")
-        try writeCandidates(d, [("keyed", 1, nil), ("tenth", nil, nil)])
+        // "tenth" was made for an AI mark the app has not taken yet: a fix without a marker for now
+        try writeCandidates(d, [("keyed", 1, nil), ("tenth", nil, "m1a2b3c4d")])
         let model = AppModel()
         model.open(d)
         let tenth = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
         XCTAssertNil(model.playSlot(of: tenth))
+        XCTAssertNil(model.rowKey(tenth, at: nil))                   // fixes without a marker have no number key
         model.listen(to: tenth, at: nil)
         wait { model.activeSlot == Player.spareSlot }
         model.stop()
@@ -369,11 +379,20 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(model.candidate(slot: Player.spareSlot)?.id, "tenth")
         XCTAssertEqual(model.activeLabel, "tenth")                   // no number to show
         XCTAssertNil(model.spareLoadingID)
-        // the engine gives it a key (a card render taking an archived one's key): the spare slot lets go
-        try writeCandidates(d, [("keyed", 1, nil), ("tenth", 2, nil)])
-        wait { model.candidates.first { $0.id == "tenth" }?.slot == 2 }
+        // its marker arrives and opens: the fix is that marker's 1 now, and its audio moves from the spare slot to
+        // key 1, which goes on playing it (not the original until key 1 had read the file again)
+        try #"{"schema_version":1,"marks":[{"id":"m1a2b3c4d","start":0.2,"end":0.4,"kind":"noise","note":"칙","amount":"normal","keep":["melody","timing"],"created":"2026-11-23T10:00:00.000+09:00"}]}"#
+            .write(to: d.appendingPathComponent("ai_marks.json"), atomically: true, encoding: .utf8)
+        wait { model.marks.contains { $0.id == "m1a2b3c4d" } }
+        var seen: [Int] = []
+        let sub = model.$activeSlot.dropFirst().sink { seen.append($0) }
+        defer { sub.cancel() }
+        model.selectMark("m1a2b3c4d")
+        XCTAssertEqual(model.key(of: tenth), 1)
+        XCTAssertEqual(model.activeSlot, 1)
+        XCTAssertEqual(seen, [1])
+        XCTAssertEqual(model.candidate(slot: 1)?.id, "tenth")
         XCTAssertNil(model.candidate(slot: Player.spareSlot))
-        XCTAssertNotEqual(model.activeSlot, Player.spareSlot)
     }
 
     func testLineSpansFollowWordsAndAnchorsFollowTiming() throws {
@@ -908,45 +927,70 @@ final class ModelStateTests: XCTestCase {
         try writeCandidates(d, [("a1", 1, "mA"), ("b1", 2, "mB"), ("loose", 3, nil)])
         let model = AppModel()
         model.open(d)
-        wait { [1, 2, 3].allSatisfy { model.loadedSlots.contains($0) } }
-        model.selectMark("mA")
-        model.setActive(1)
+        let heard = { model.candidate(slot: model.activeSlot)?.id }
+        /// Open a marker and wait until its fix 1 is in key 1.
+        func open(_ id: String, fix: String) {
+            model.selectMark(id)
+            wait { model.candidate(slot: 1)?.id == fix && model.loadedSlots.contains(1) }
+        }
+        open("mA", fix: "a1")
+        model.pressDigit(1)
+        XCTAssertEqual(heard(), "a1")
         model.selectMark("mB")                     // A's fix sounds like the original here: hear the original
         XCTAssertEqual(model.activeSlot, 0)
-        XCTAssertEqual(model.lastCandidateSlot, 2) // ` goes to B's fix
+        XCTAssertEqual(model.fixedLabel, "b1")     // ` goes to B's fix
+        XCTAssertEqual(model.lastCandidateID, "a1") // still the fix really heard (nothing of B played)
+        XCTAssertEqual(model.candidate(slot: 1)?.id, "b1")   // B's fix 1 has key 1 now (it was b1's key 2)
         model.choose(model.candidates.first { $0.id == "b1" }, for: "mB")
-        model.selectMark("mA")
-        model.setActive(1)
-        model.selectMark("mB")                     // B has a choice: hear it
-        XCTAssertEqual(model.activeSlot, 2)
-        model.setActive(3)
+        open("mA", fix: "a1")
+        model.pressDigit(1)
+        model.selectMark("mB")                     // B has a choice: hear it, as soon as its audio is in
+        wait { model.activeSlot != 0 }
+        XCTAssertEqual(heard(), "b1")
+        let loose = try XCTUnwrap(model.candidates.first { $0.id == "loose" })
+        model.listen(to: loose, at: nil)           // a fix without a marker plays from its row
+        wait { model.activeSlot == Player.spareSlot }
         model.selectMark("mA")                     // a fix without a marker is left alone
-        XCTAssertEqual(model.activeSlot, 3)
-        XCTAssertEqual(model.lastCandidateSlot, 1)
+        XCTAssertEqual(heard(), "loose")
+        XCTAssertEqual(model.lastCandidateID, "loose")
 
-        model.setActive(1)
+        wait { model.candidate(slot: 1)?.id == "a1" && model.loadedSlots.contains(1) }
+        model.pressDigit(1)
         model.toggleRemoved()                      // hearing what A's fix took out
         XCTAssertTrue(model.hearingRemoved)
         model.selectMark("mB")                     // B's chosen fix, not B's difference
-        XCTAssertEqual(model.activeSlot, 2)
+        wait { model.activeSlot != 0 }
+        XCTAssertEqual(heard(), "b1")
         XCTAssertFalse(model.hearingRemoved)
 
-        // M while A's fix plays: the new marker opens on the original, and the loop moves to it (Grok)
-        model.selectMark("mA")
-        model.setActive(1)
-        model.looping = true
+        // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing (it
+        // moves out of key 1, which the other marker's fix takes)
+        open("mA", fix: "a1")
+        model.pressDigit(1)
+        model.deleteMark("mA")                     // the page closes; its fix still plays
+        XCTAssertEqual(heard(), "a1")
+        model.selectMark("mB")
+        XCTAssertEqual(heard(), "a1")
+        XCTAssertEqual(model.activeSlot, Player.spareSlot)
+        XCTAssertEqual(model.player?.active, Player.spareSlot)
+        XCTAssertEqual(model.candidate(slot: 1)?.id, "b1")
         model.seek(0.9)
-        model.addMark()
-        XCTAssertEqual(model.activeSlot, 0)
+        model.addMark()                            // M while it plays: still not another marker's fix
+        XCTAssertEqual(heard(), "a1")
         XCTAssertEqual(model.loopRange?.lowerBound ?? -1, 0.7, accuracy: 1e-6)
         XCTAssertEqual(model.cursor, 0.9, accuracy: 1e-6)          // the playhead stays where M was pressed
-        model.looping = false
 
-        // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing
-        model.deleteMark("mA")
-        model.setActive(1)
-        model.selectMark("mB")
-        XCTAssertEqual(model.activeSlot, 1)
+        // M while a marker's own fix plays: the new marker opens on the original, and the loop moves to it (Grok)
+        open("mB", fix: "b1")
+        model.pressDigit(1)
+        model.looping = true
+        model.seek(0.95)
+        model.addMark()
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertEqual(model.loopRange?.lowerBound ?? -1, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(model.cursor, 0.95, accuracy: 1e-6)
+        model.looping = false
+        model.stop()
     }
 
     func testACompareRowOffersTheChoiceOfTheSoundItShows() {
@@ -982,15 +1026,15 @@ final class ModelStateTests: XCTestCase {
     func testTheTopSwitchComparesAtTheOpenMarker() throws {
         let d = try makeProject("ab")
         try writeMarks(d, [("mA", 0.1, 0.2, "open", nil), ("mB", 0.6, 0.7, "open", nil), ("mC", 0.9, 0.95, "open", nil)])
-        try writeCandidates(d, [("a1", 1, "mA"), ("bk", nil, "mB")])
+        try writeCandidates(d, [("a1", 1, "mA"), ("bk", nil, "mB")], numbers: ["bk": 10])   // B's tenth: no number key
         try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-cd34.wav"))
         try #"{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"master-cd34.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":null,"tp":null},"gain_db":0.0,"after":{"i":null,"tp":null},"stopped_by_peak":false},"warnings":[]}"#
             .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
         let model = AppModel()
         model.open(d)
-        wait { model.loadedSlots.contains(1) && model.loadedSlots.contains(Player.masterSlot) }
         model.selectMark("mA")
-        model.setActive(1)
+        wait { model.loadedSlots.contains(1) && model.loadedSlots.contains(Player.masterSlot) }
+        model.pressDigit(1)
         model.selectMark("mB")                     // B's only fix has no number key
         XCTAssertEqual(model.activeSlot, 0)
         model.toggleAB()                           // `: B's fix, loaded into the spare slot (not A's)
@@ -1000,19 +1044,23 @@ final class ModelStateTests: XCTestCase {
 
         // a marker with no fix of its own: `, R and the top switch stay with the original (Grok)
         model.selectMark("mA")
-        model.setActive(1)
+        wait { model.candidate(slot: 1)?.id == "a1" && model.loadedSlots.contains(1) }
+        model.pressDigit(1)
         model.selectMark("mC")
         XCTAssertEqual(model.activeSlot, 0)
         XCTAssertEqual(model.fixedSlot, 0)
         XCTAssertEqual(model.fixedLabel, "수정본")
+        XCTAssertNil(model.fixedKey)
         model.toggleAB()
         XCTAssertEqual(model.activeSlot, 0)
         model.toggleRemoved()
         XCTAssertEqual(model.activeSlot, 0)
         XCTAssertFalse(model.hearingRemoved)
-        model.selectMark("mA")                     // at A, R hears what A's fix took out
+        model.selectMark("mA")                     // at A, R hears what A's fix took out (once key 1 has it again)
+        XCTAssertEqual(model.fixedKey, 1)
         model.toggleRemoved()
-        XCTAssertEqual(model.activeSlot, 1)
+        wait { model.activeSlot != 0 }
+        XCTAssertEqual(model.candidate(slot: model.activeSlot)?.id, "a1")
         XCTAssertTrue(model.hearingRemoved)
         model.setActive(0)
 
@@ -1030,12 +1078,13 @@ final class ModelStateTests: XCTestCase {
     func testAFixStillLoadingDoesNotReopenTheMarkerLeft() throws {
         let d = try makeProject("late")
         try writeMarks(d, [("mA", 0.1, 0.2, "open", nil), ("mB", 0.6, 0.7, "open", nil)])
-        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA")])
+        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA")], numbers: ["keyed": 1, "tenth": 10])
         let model = AppModel()
         model.open(d)
-        wait { model.loadedSlots.contains(1) }
         let tenth = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
         model.selectMark("mA")
+        wait { model.loadedSlots.contains(1) }
+        XCTAssertNil(model.key(of: tenth))         // the 10th fix of its marker has no number key
         model.listen(to: tenth, at: "mA")          // no number key: loads into the spare slot first
         model.selectMark("mB")                     // ↓ before it is in
         wait { model.spareLoadingID == nil }
@@ -1046,7 +1095,8 @@ final class ModelStateTests: XCTestCase {
 
         // Esc (and a drag) set the open marker directly: a fix still loading must not reopen it either
         let other = try XCTUnwrap(model.candidates.first { $0.id == "tenth" })
-        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA"), ("eleventh", nil, "mA")])
+        try writeCandidates(d, [("keyed", 1, "mA"), ("tenth", nil, "mA"), ("eleventh", nil, "mA")],
+                            numbers: ["keyed": 1, "tenth": 10, "eleventh": 11])
         wait { model.candidates.count == 3 }
         let eleventh = try XCTUnwrap(model.candidates.first { $0.id == "eleventh" })
         XCTAssertNotEqual(other.id, eleventh.id)

@@ -64,4 +64,40 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(again.sample(1000, 1), pcm.sample(1000, 1))
         XCTAssertNotNil(Spectrogram.compute(pcm))
     }
+
+    /// Loads of one file not cached yet, at the same time: each decodes into a temp file of its own, so every load
+    /// gets the whole audio and one cache file is left. They used to share one temp file and move or delete each
+    /// other's half-written audio (a load failed, or mapped a cut-short file, and the cache was gone).
+    func testLoadsOfOneFileAtOnceAllGetTheWholeAudio() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = dir.appendingPathComponent(".cache")
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 96000)!
+        buf.frameLength = 96000
+        for c in 0..<2 { for i in 0..<96000 { buf.floatChannelData![c][i] = 0.25 } }
+        let lock = NSLock()
+        var problems: [String] = []
+        for run in 0..<12 {
+            let url = dir.appendingPathComponent("fix\(run).wav")
+            let file = try AVAudioFile(forWriting: url, settings: fmt.settings)
+            try file.write(from: buf)
+            file.close()
+            DispatchQueue.concurrentPerform(iterations: 3) { _ in
+                do {
+                    let pcm = try PCM.load(url, cacheDir: cache)
+                    if pcm.frames != 96000 || pcm.sample(95_999, 1) != 0.25 {
+                        lock.lock(); problems.append("run \(run): \(pcm.frames) frames"); lock.unlock()
+                    }
+                } catch {
+                    lock.lock(); problems.append("run \(run): \(error)"); lock.unlock()
+                }
+            }
+        }
+        XCTAssertEqual(problems, [])
+        let left = try FileManager.default.contentsOfDirectory(atPath: cache.path)
+        XCTAssertEqual(left.filter { $0.hasSuffix(".f32") }.count, 12, "one cache file per audio file: \(left)")
+        XCTAssertEqual(left.filter { $0.hasSuffix(".part") }, [], "no temp file left")
+    }
 }

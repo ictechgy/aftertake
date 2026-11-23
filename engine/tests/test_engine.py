@@ -93,23 +93,24 @@ def test_remove_candidate(project):
     assert project.candidates == []
 
 
-def test_slots_changed_ranges_and_stacking(project):
+def test_numbers_changed_ranges_and_stacking(project):
     orig = decode(project.audio_path, SR, 2)
     f1 = project.root / "r1.wav"
     encode(orig[int(1.0 * SR):int(1.5 * SR)] * 0.25, f1, SR)
     a = C.add_candidate(project, f1, "첫 수리", "m1", offset=1.0, align=False)
-    assert a["slot"] == 1
+    assert a["number"] == 1 and "slot" not in a
     assert a["changed"] and a["changed"][0][0] >= 0.95 and a["changed"][-1][1] <= 1.55
     f2 = project.root / "r2.wav"
     encode(orig[int(4.0 * SR):int(4.5 * SR)] * 0.25, f2, SR)
     b = C.add_candidate(project, f2, "둘째 수리", offset=4.0, align=False, base_candidate_id=a["id"])
-    assert b["slot"] == 2
+    assert b["number"] == 1                            # no mark: the loose fixes count on their own
     out = decode(project.root / b["file"], SR, 2)
     both = [r for r in b["changed"]]
     assert any(r[0] < 1.5 for r in both) and any(r[0] >= 3.9 for r in both)  # first fix kept
     C.remove_candidate(project, a["id"])
-    c = C.add_candidate(project, f1, "셋째", offset=1.0, align=False)
-    assert c["slot"] == 1  # freed slot reused, b keeps 2
+    c = C.add_candidate(project, f1, "셋째", "m1", offset=1.0, align=False)
+    assert c["number"] == 2                            # m1's removed 1 is not given again
+    assert {x["id"]: x["number"] for x in project.candidates} == {b["id"]: 1, c["id"]: 2}
     assert len(out) == len(orig)
 
 
@@ -196,7 +197,7 @@ def test_changed_ranges_sees_side_only_changes():
     assert r and r[0][0] <= 0.5 <= r[0][1]
 
 
-def test_parallel_add_candidate_gets_distinct_slots(project):
+def test_parallel_add_candidate_gets_distinct_numbers(project):
     from concurrent.futures import ThreadPoolExecutor
     orig = decode(project.audio_path, SR, 2)
     files = []
@@ -206,7 +207,7 @@ def test_parallel_add_candidate_gets_distinct_slots(project):
         files.append(f)
     with ThreadPoolExecutor(3) as ex:
         items = list(ex.map(lambda f: C.add_candidate(project, f, f.stem, offset=1.0, align=False), files))
-    assert sorted(i["slot"] for i in items) == [1, 2, 3]
+    assert sorted(i["number"] for i in items) == [1, 2, 3]
     assert len(project.candidates) == 3
 
 
@@ -322,6 +323,34 @@ def test_check_candidates_fills_old_candidates(project):
     out = C.check_candidates(project)
     assert [c["id"] for c in out] == [item["id"]] and "kept" in out[0]["melody"]
     assert "melody" in project.candidates[0]
+
+
+def test_check_candidates_keeps_a_card_render_made_meanwhile(project, monkeypatch):
+    """check_candidates measures outside the lock and saves under it. A card render saved in between keeps the
+    card's id with a new file: the old file's checks (changed, melody, seams) must not land on it."""
+    orig = decode(project.audio_path, SR, 2)
+    f1, f2 = project.root / "r1.wav", project.root / "r2.wav"
+    encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.5, f1, SR)                  # changes 2.0-3.0
+    r2 = orig[int(2.0 * SR):int(3.0 * SR)].copy()
+    r2[int(0.6 * SR):] *= 0.2                                                 # changes only 2.6-3.0
+    encode(r2, f2, SR)
+    first = C.add_candidate(project, f1, "카드로 고친 소리", "m1", offset=2.0, align=False, candidate_id="cards-m1")
+    real, made = C.seam_check, {}
+
+    def seam_check(*a):
+        if not made:                    # the app's card render lands while check_candidates measures the old file
+            made["item"] = None         # its own seam check is the real one
+            made["item"] = C.add_candidate(project, f2, "카드로 고친 소리", "m1", offset=2.0, align=False,
+                                           candidate_id="cards-m1")
+        return real(*a)
+
+    monkeypatch.setattr(C, "seam_check", seam_check)
+    C.check_candidates(project, force=True)
+    new = made["item"]
+    assert new["changed"] != first["changed"] and new["file"] != first["file"]
+    (saved,) = project.candidates
+    assert saved["file"] == new["file"] and saved["number"] == first["number"] == 1
+    assert (saved["changed"], saved["melody"], saved["seams"]) == (new["changed"], new["melody"], new["seams"])
 
 
 def test_mcp_add_candidate_takes_group_and_strength(project):
@@ -578,7 +607,7 @@ def test_render_replaces_the_users_card_candidate_and_keeps_drafts(project):
     assert first["id"] == "cards-m1" and first["cards"] and first["chain"][0]["amount"] == 0.4
     assert first["note"] == "클릭 40" and first["melody"]["kept"] is not False
     second = render(project, "m1", [{"kind": "declick", "on": True, "amount": 0.9}])
-    assert second["id"] == "cards-m1" and second["slot"] == first["slot"] and second["file"] != first["file"]
+    assert second["id"] == "cards-m1" and second["number"] == first["number"] and second["file"] != first["file"]
     assert not (project.root / first["file"]).exists()
     draft = mcp_server.render_chain(str(project.root), "m1", [{"kind": "declick", "on": True, "amount": 0.5}],
                                     "AI 초안: 칙 줄임")
@@ -1130,26 +1159,23 @@ def test_add_candidate_reports_seams_and_check_candidates_fills_them(project):
     assert out[0]["seams"] == item["seams"] and "removed" in project.candidates[0]["melody"]
 
 
-def test_archived_candidates_give_their_key_to_new_ones(project):
+def test_archived_candidates_keep_their_numbers_and_are_not_answers(project):
     from aftertake_engine import mcp_server as M
     orig = decode(project.audio_path, SR, 2)
     f = project.root / "r.wav"
     encode(orig[int(2.0 * SR):int(3.0 * SR)] * 0.7, f, SR)
-    made = [C.add_candidate(project, f, f"수정 {i}", "m1", offset=2.0, align=False) for i in range(9)]
-    assert sorted(c["slot"] for c in made) == list(range(1, 10))
-    tenth = C.add_candidate(project, f, "열 번째", "m1", offset=2.0, align=False)
-    assert tenth["slot"] is None                                  # nothing archived: no key, still kept
-    # the user archives 1 and 2 and has chosen 2 (a chosen one keeps its key)
+    made = [C.add_candidate(project, f, f"수정 {i}", "m1", offset=2.0, align=False) for i in range(10)]
+    assert [c["number"] for c in made] == list(range(1, 11))      # no nine-key limit: the tenth is 10
+    # the user archives 1 and 2 and has chosen 2: no number moves (the app maps its own keys)
     write_json(project.root / "app.json", {"schema_version": 1, "lyrics_offset": 0,
                                            "archived_candidates": [made[0]["id"], made[1]["id"]]})
     marks = read_json(project.root / "marks.json")
     marks["marks"][0].update(status="resolved", chosen_candidate_id=made[1]["id"])
     write_json(project.root / "marks.json", marks)
     new = C.add_candidate(project, f, "새 수정", "m1", offset=2.0, align=False)
-    assert new["slot"] == made[0]["slot"]
+    assert new["number"] == 11
     by_id = {c["id"]: c for c in project.candidates}
-    assert by_id[made[0]["id"]]["slot"] is None and by_id[made[1]["id"]]["slot"] == made[1]["slot"]
-    assert C.add_candidate(project, f, "또", "m1", offset=2.0, align=False)["slot"] is None
+    assert by_id[made[0]["id"]]["number"] == 1 and by_id[made[1]["id"]]["number"] == 2
     listed = {c["id"]: c for c in M.get_project("p")["candidates"]}
     assert listed[made[0]["id"]]["archived"] is True and "archived" not in listed[new["id"]]
     marks["marks"][0].update(status="open", chosen_candidate_id=None, requested="2000-01-01T00:00:00+09:00")

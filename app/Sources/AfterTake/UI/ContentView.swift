@@ -69,6 +69,9 @@ private struct TopBar: View {
                 .frame(minWidth: 40, maxWidth: 200, alignment: .leading)
                 .layoutPriority(-1)
 
+            IconButton(symbol: "backward.end.fill", help: String(localized: "처음으로 (Home)")) { model.goToStart() }
+                .padding(.trailing, -6)
+
             Button { model.togglePlay() } label: {
                 PlayGlyph(playing: model.isPlaying)
                     .fill(Color(Theme.bg))
@@ -98,15 +101,15 @@ private struct TopBar: View {
                               compact: true)
                     .frame(minWidth: 110, maxWidth: 280, alignment: .leading)
                     .layoutPriority(1)
-                    .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 수정본으로 가요")
+                    .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요")
                 } else if !model.candidates.isEmpty || model.master != nil {
                     Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
                               selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
                                                  set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
-                              compact: true, keys: (1...9).contains(model.fixedSlot) ? [0: "0", 1: "\(model.fixedSlot)"] : [0: "0"])
+                              compact: true, keys: model.fixedKey.map { [0: "0", 1: "\($0)"] } ?? [0: "0"])
                     .frame(minWidth: 110, maxWidth: 280, alignment: .leading)
                     .layoutPriority(1)
-                    .help("원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 수정본 (마커의 비교 듣기에 번호가 있어요)")
+                    .help("원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 열린 마커의 수정본 (마커의 비교 듣기에 번호가 있어요)")
                     .anchorPreference(key: ABSwitchAnchor.self, value: .bounds) { $0 }
                     .onChange(of: model.activeSlot) { _, _ in if !AppModel.debugRun { abHintSeen = true } }
                 }
@@ -350,7 +353,14 @@ private struct MarksPanel: View {
         }
         .animation(.easeOut(duration: 0.18), value: open == nil)
         .clipped()
-        .overlay(alignment: .bottom) { DeletedBar(model: model) }
+        // under the list and the page, not over them: their last rows (and the page's footer) scroll out above the
+        // notices instead of staying covered for as long as saving is stopped
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                SavingStoppedBar(model: model)
+                DeletedBar(model: model)
+            }
+        }
         // a page that changed under a memo being typed (⌘Z bringing a marker back) leaves the keys nowhere:
         // give them back to the timeline
         .onChange(of: model.selectedMarkID) { _, _ in
@@ -475,8 +485,36 @@ private struct LooseFixes: View {
     }
 }
 
-/// Right after a marker is deleted: which one, and 되돌리기 (⌘Z does the same). Over the panel, where the user
-/// was looking, not on the timeline like the other notices.
+/// marks.json is there but does not read, so nothing is saved until it does. A notice that stays while it lasts: a
+/// toast said it once, and every change after it looked saved.
+private struct SavingStoppedBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ZStack {
+            if model.marksUnreadable {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("marks.json을 읽지 못해 저장을 멈췄어요").font(.system(size: 12, weight: .semibold))
+                    Text("파일을 고치거나 다른 곳으로 옮기면 다시 저장해요").font(.system(size: 11)).opacity(0.75)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(Color(Theme.bg))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink).opacity(0.92)))
+                .padding(.horizontal, 12).padding(.top, 12)
+                .padding(.bottom, model.deletedMark == nil ? 12 : 0)   // the delete bar below brings its own
+                .accessibilityElement(children: .combine)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .task { Announce.say(String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")) }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: model.marksUnreadable)
+    }
+}
+
+/// Right after a marker is deleted: which one, and 되돌리기 (⌘Z does the same). At the bottom of the panel, where the
+/// user was looking, not on the timeline like the other notices.
 private struct DeletedBar: View {
     @ObservedObject var model: AppModel
 
@@ -497,7 +535,8 @@ private struct DeletedBar: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("⌘Z로도 되돌려요")
+                    // once AI marks came in after the delete, ⌘Z takes them back first: no ⌘Z promise then
+                    .help(d.commandZ ? String(localized: "⌘Z로도 되돌려요") : "")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink).opacity(0.92)))
@@ -578,6 +617,7 @@ private struct MarkPage: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(mark.kind.label).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(Theme.kind(mark.kind)))
                     .fixedSize()
+                if mark.source == "ai" { AITag(size: 11.5) }
                 if memo != nil {
                     Text(model.describe(mark)).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
                 }
@@ -638,6 +678,16 @@ private struct NumberPin: View {
     }
 }
 
+/// "AI" in grey on a marker an AI added (add_marks): a word, not a button.
+private struct AITag: View {
+    let size: CGFloat
+    var body: some View {
+        Text(verbatim: "AI").font(.system(size: size, weight: .medium)).foregroundStyle(Color(Theme.sub))
+            .lineLimit(1).fixedSize()
+            .help("AI가 추가한 마커예요")
+    }
+}
+
 private struct MarkRow: View {
     @ObservedObject var model: AppModel
     let mark: Mark
@@ -679,7 +729,8 @@ private struct MarkRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .accessibilityLabel(String(localized: "마커 \(number), \(mark.kind.label), \(memo ?? model.describe(mark)), \(Fmt.cs(mark.start))"))
+        .accessibilityLabel(String(localized: "마커 \(number), \(mark.kind.label), \(memo ?? model.describe(mark)), \(Fmt.cs(mark.start))")
+                            + (mark.source == "ai" ? ", AI" : ""))
         .accessibilityValue(Self.label(state))
         .accessibilityHint(String(localized: "열기"))
     }
@@ -692,6 +743,7 @@ private struct MarkRow: View {
                 .lineLimit(1).fixedSize()
             Text(mark.kind.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(Theme.kind(mark.kind)))
                 .lineLimit(1).fixedSize()
+            if mark.source == "ai" { AITag(size: 11) }
             if memo != nil {
                 Text(model.describe(mark)).font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
             } else if let b = mark.band {
@@ -928,7 +980,7 @@ private struct MarkDetail: View {
 }
 
 /// 직접 고치기: the processing cards, in their fixed order. A switch or a released slider makes the
-/// "이펙트 수정본" again (it replaces the previous one, in the same slot).
+/// "이펙트 수정본" again (it replaces the previous one and keeps its number).
 private struct CardsSection: View {
     @ObservedObject var model: AppModel
     let mark: Mark
@@ -1001,8 +1053,8 @@ private struct CardsSection: View {
             }
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            if let c = model.cardCandidate(for: mark.id), let slot = c.slot {
-                Text("이펙트 수정본은 위의 비교 듣기에 있어요 (\(slot) 키). 설정을 바꾸면 바로 다시 만들어요.")
+            if let c = model.cardCandidate(for: mark.id), let k = model.key(of: c) {
+                Text("이펙트 수정본은 위의 비교 듣기에 있어요 (\(k) 키). 설정을 바꾸면 바로 다시 만들어요.")
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2052,8 +2104,8 @@ private struct ListenRow: View {
         let c = current
         let tap = c.map { model.playSlot(of: $0) } ?? 0       // nil: no number key and not loaded yet
         let loading = c.map { model.spareLoadingID == $0.id } ?? false
-        // a fixed version without a key loads when its row is clicked
-        let ready = !loading && (tap.map { $0 == 0 || model.loadedSlots.contains($0) } ?? true)
+        // a fixed version without a key loads when its row is clicked; a key whose read failed reads again on a click
+        let ready = !loading && (tap.map { $0 == 0 || model.loadedSlots.contains($0) || !model.isReading($0) } ?? true)
         // the original row is heard only at this marker: a preview of another spot (비슷한 곳, a reference) also
         // plays the original, with its own selection (Codex)
         let heard = (tap.map { model.activeSlot == $0 } ?? false) && (c != nil || model.selection == nil)
@@ -2070,8 +2122,8 @@ private struct ListenRow: View {
             // VoiceOver can play a row too; a click anywhere on the row does the same
             Button { if ready { model.listen(to: c, at: markID) } } label: {
                 Group {
-                    if c == nil || c?.slot != nil {
-                        KeyCap(key: "\(c?.slot ?? 0)", color: Color(heard ? Theme.ink : Theme.sub))
+                    if let key = model.rowKey(c, at: markID) {
+                        KeyCap(key: "\(key)", color: Color(heard ? Theme.ink : Theme.sub))
                     } else {
                         PlayGlyph(playing: false).fill(Color(heard ? Theme.ink : Theme.sub)).frame(width: 9, height: 9)
                     }
@@ -2144,7 +2196,7 @@ private struct ListenRow: View {
             // with the key caps when they fit; a narrow panel keeps the words whole and drops the caps
             ViewThatFits(in: .horizontal) {
                 Segmented(items: items, selection: pick, compact: true,
-                          keys: Dictionary(uniqueKeysWithValues: members.compactMap { m in m.slot.map { (m.id, "\($0)") } }))
+                          keys: Dictionary(uniqueKeysWithValues: members.compactMap { m in model.key(of: m).map { (m.id, "\($0)") } }))
                     .fixedSize()
                 Segmented(items: items, selection: pick, compact: true)
             }
@@ -2221,7 +2273,7 @@ private struct ListenRow: View {
                 Button("보관") { model.archive(members) }
                     .buttonStyle(TextButtonStyle(size: 11.5))
                     .fixedSize()
-                    .help("안 쓸 수정본을 접어 둬요. 숫자 키가 모자라면 새 수정본이 이 키를 이어받아요")
+                    .help("안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요")
             }
         }
     }
@@ -2251,11 +2303,10 @@ private struct ListenRow: View {
     private func help(_ c: Candidate?) -> String {
         var parts: [String] = []
         if let n = c?.shownNote, !n.isEmpty { parts.append(n) }
-        if let c, c.slot == nil {
-            parts.append(String(localized: "숫자 키 없음: 줄을 눌러 들어요"))
+        if let key = model.rowKey(c, at: markID) {
+            parts.append(key == 0 ? String(localized: "0 키로 재생") : String(localized: "\(key) 키로 재생"))
         } else {
-            let slot = c?.slot ?? 0
-            parts.append(slot == 0 ? String(localized: "0 키로 재생") : String(localized: "\(slot) 키로 재생"))
+            parts.append(String(localized: "숫자 키 없음: 줄을 눌러 들어요"))
         }
         return parts.joined(separator: "\n")
     }

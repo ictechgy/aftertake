@@ -120,6 +120,7 @@ final class TimelineContainer: NSView {
                 case .fit: c.fitAll()
                 case .zoomIn: c.zoom(by: 1.6, around: px)
                 case .zoomOut: c.zoom(by: 1 / 1.6, around: px)
+                case .start: c.showStart()
                 }
             }
         }.store(in: &bag)
@@ -258,6 +259,14 @@ final class TimelineContentView: NSView {
         guard b > a else { return }
         pps = Double(contentWidth) / (b - a)
         viewStart = a
+        clampView()
+        redrawAll()
+    }
+
+    /// The song's start in view, at the same zoom (처음으로).
+    func showStart() {
+        guard viewStart > 0 else { return }
+        viewStart = 0
         clampView()
         redrawAll()
     }
@@ -1165,6 +1174,7 @@ final class TimelineContentView: NSView {
         let shift = e.modifierFlags.contains(.shift)
         switch e.keyCode {
         case 49: model.togglePlay(); return                         // space
+        case 115: model.goToStart(); return                         // home (fn ← on a laptop)
         case 123, 124:                                              // left, right
             let dir: Double = e.keyCode == 123 ? -1 : 1
             if model.selectedMarkID != nil, model.markFocused { model.nudgeSelectedMark(dir * (shift ? 0.001 : 0.01)) }
@@ -1185,7 +1195,7 @@ final class TimelineContentView: NSView {
         // key codes, not characters: with the Korean input source "m" arrives as "ㅡ"
         let digits: [UInt16: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9,
                                      82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5, 88: 6, 89: 7, 91: 8, 92: 9]
-        if let d = digits[e.keyCode] { model.setActive(d); return }
+        if let d = digits[e.keyCode] { model.pressDigit(d); return }   // 1-9: the open marker's fixes
         switch e.keyCode {
         case 37: model.looping.toggle()                                   // L
         case 46: model.addMark()                                          // M

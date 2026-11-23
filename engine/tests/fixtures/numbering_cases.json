@@ -1,0 +1,272 @@
+{
+  "about": "Fix numbers per marker. Shared by the engine (test_numbering.py) and the app (NumberingTests.swift): both must give every candidate the number in `expected`. Group = mark_id (no mark_id is its own group). Numbers already stored stay. The rest of a group, ordered by legacy slot (an integer 1-9; anything else counts as none and goes last) and then by position in the list, are numbered after the group's highest stored number or its `numbering` high-water mark, whichever is larger.",
+  "cases": [
+    {
+      "name": "legacy project: global slots become per-marker numbers in slot order",
+      "numbering": {},
+      "candidates": [
+        {
+          "id": "a",
+          "mark_id": "m1",
+          "slot": 2
+        },
+        {
+          "id": "b",
+          "mark_id": "m1",
+          "slot": 3
+        },
+        {
+          "id": "c",
+          "mark_id": "m1",
+          "slot": 4
+        },
+        {
+          "id": "d",
+          "mark_id": "m2",
+          "slot": 5
+        },
+        {
+          "id": "e",
+          "mark_id": "m2",
+          "slot": 6
+        },
+        {
+          "id": "cards-m3",
+          "mark_id": "m3",
+          "slot": 1
+        },
+        {
+          "id": "g",
+          "mark_id": "m3",
+          "slot": 8
+        },
+        {
+          "id": "h",
+          "mark_id": "m3",
+          "slot": 9
+        },
+        {
+          "id": "i",
+          "mark_id": "m3",
+          "slot": null
+        },
+        {
+          "id": "j",
+          "mark_id": null,
+          "slot": 7
+        }
+      ],
+      "expected": {
+        "a": 1,
+        "b": 2,
+        "c": 3,
+        "d": 1,
+        "e": 2,
+        "cards-m3": 1,
+        "g": 2,
+        "h": 3,
+        "i": 4,
+        "j": 1
+      }
+    },
+    {
+      "name": "no slot sorts after slots, then list position decides",
+      "numbering": {},
+      "candidates": [
+        {
+          "id": "n",
+          "mark_id": "m4",
+          "slot": 7
+        },
+        {
+          "id": "o",
+          "mark_id": "m4"
+        },
+        {
+          "id": "p",
+          "mark_id": "m4",
+          "slot": 2
+        },
+        {
+          "id": "q",
+          "mark_id": "m4",
+          "slot": null
+        },
+        {
+          "id": "r",
+          "mark_id": "m4",
+          "slot": 12
+        },
+        {
+          "id": "s",
+          "mark_id": "m4",
+          "slot": "3"
+        }
+      ],
+      "expected": {
+        "p": 1,
+        "n": 2,
+        "o": 3,
+        "q": 4,
+        "r": 5,
+        "s": 6
+      }
+    },
+    {
+      "name": "partly numbered group: the rest continue after the highest stored number or high-water mark",
+      "numbering": {
+        "m1": 3
+      },
+      "candidates": [
+        {
+          "id": "k",
+          "mark_id": "m1",
+          "number": 2
+        },
+        {
+          "id": "l",
+          "mark_id": "m1",
+          "slot": 1
+        },
+        {
+          "id": "m",
+          "mark_id": "m1"
+        },
+        {
+          "id": "t",
+          "mark_id": "m5",
+          "number": 4,
+          "slot": 9
+        },
+        {
+          "id": "u",
+          "mark_id": "m5",
+          "slot": 1
+        }
+      ],
+      "expected": {
+        "k": 2,
+        "l": 4,
+        "m": 5,
+        "t": 4,
+        "u": 5
+      }
+    },
+    {
+      "name": "loose fixes (no mark_id, or a missing key) are one group; the high-water key for them is the empty string",
+      "numbering": {
+        "": 1
+      },
+      "candidates": [
+        {
+          "id": "v",
+          "mark_id": null
+        },
+        {
+          "id": "w"
+        },
+        {
+          "id": "x",
+          "mark_id": "m6",
+          "slot": 3
+        }
+      ],
+      "expected": {
+        "v": 2,
+        "w": 3,
+        "x": 1
+      }
+    },
+    {
+      "name": "a slot written as a float orders as the integer",
+      "numbering": {},
+      "candidates": [
+        {
+          "id": "a",
+          "mark_id": "m",
+          "slot": 5
+        },
+        {
+          "id": "b",
+          "mark_id": "m",
+          "slot": 2.0
+        }
+      ],
+      "expected": {
+        "a": 2,
+        "b": 1
+      }
+    },
+    {
+      "name": "a stored number below 1 counts as none",
+      "numbering": {},
+      "candidates": [
+        {
+          "id": "a",
+          "mark_id": "m",
+          "number": 0
+        },
+        {
+          "id": "b",
+          "mark_id": "m"
+        }
+      ],
+      "expected": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "name": "a number written 3.0 is 3, and a high-water mark written 2.0 is 2",
+      "numbering": {
+        "n": 2.0
+      },
+      "candidates": [
+        {
+          "id": "a",
+          "mark_id": "m",
+          "number": 3.0
+        },
+        {
+          "id": "b",
+          "mark_id": "m"
+        },
+        {
+          "id": "c",
+          "mark_id": "n"
+        }
+      ],
+      "expected": {
+        "a": 3,
+        "b": 4,
+        "c": 3
+      }
+    },
+    {
+      "name": "a number that is not a whole number from 1 (a string, a fraction, true) counts as none",
+      "numbering": {},
+      "candidates": [
+        {
+          "id": "a",
+          "mark_id": "m",
+          "number": "3"
+        },
+        {
+          "id": "b",
+          "mark_id": "m",
+          "number": 3.5
+        },
+        {
+          "id": "c",
+          "mark_id": "m",
+          "number": true
+        }
+      ],
+      "expected": {
+        "a": 1,
+        "b": 2,
+        "c": 3
+      }
+    }
+  ]
+}
