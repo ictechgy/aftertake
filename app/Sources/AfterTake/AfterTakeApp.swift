@@ -31,6 +31,7 @@ struct AfterTakeApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("곡 폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
+                Button("새 비트…") { Panels.newBeat(model) }.keyboardShortcut("n")
                 Button("프로젝트 열기…") { Panels.openProject(model) }.keyboardShortcut("o")
                 Menu("프로젝트") {
                     ForEach(model.projectList, id: \.path) { url in
@@ -111,6 +112,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let id = env["AFTERTAKE_DELETE_MARK"], env["AFTERTAKE_OPEN"] != nil { model.deleteMark(id) }
                 if env["AFTERTAKE_RENDER"] == "1", let id = model.selectedMarkID { model.scheduleRender(id) }   // cards
                 if env["AFTERTAKE_LOOP"] == "1" { model.looping = true }                                // 구간 반복
+                if let b = model.beat {                                                                  // 비트
+                    if let n = env["AFTERTAKE_BEAT_SECTION"].flatMap(Int.init), n < b.doc.sections.count {
+                        b.select(b.doc.sections[n].id)
+                    }
+                    if env["AFTERTAKE_LOOP"] == "1" { b.toggleLoop() }
+                    if env["AFTERTAKE_BEAT_EXPORT"] == "1" { b.exportBase() }
+                    if env["AFTERTAKE_BEAT_BENCH"] == "1" {   // how long a whole build and an export take here
+                        let d = b.doc
+                        DispatchQueue.global().async {
+                            let t0 = Date()
+                            let s = BeatScheduler().build(d)
+                            let t1 = Date()
+                            _ = BeatMixer.renderAll(s)
+                            let t2 = Date()
+                            let line = String(format: "beat bench: build %.3fs, export render %.3fs\n",
+                                              t1.timeIntervalSince(t0), t2.timeIntervalSince(t1))
+                            FileHandle.standardError.write(Data(line.utf8))
+                        }
+                    }
+                }
                 if env["AFTERTAKE_BUILD_MASTER"] == "1" { model.buildMaster() }                         // 완성본 만들기
                 if let r = env["AFTERTAKE_SPEED"].flatMap(Float.init) { model.speed = r }               // 재생 속도
                 if let part = env["AFTERTAKE_SOLO"] { model.toggleSolo(part) }                          // 스템
@@ -191,6 +212,28 @@ enum Panels {
             UserDefaults.standard.set(url.path, forKey: "lastExportParent")
             model.exportMaster(to: url)
         }
+    }
+
+    /// 새 비트: a name and the beat to start from (one that plays at once; the grid is edited from there).
+    static func newBeat(_ model: AppModel) {
+        let a = NSAlert()
+        a.messageText = String(localized: "새 비트")
+        a.informativeText = String(localized: "바로 들리는 비트에서 시작해 고쳐 나가요.")
+        let name = NSTextField(frame: NSRect(x: 0, y: 32, width: 260, height: 24))
+        name.placeholderString = String(localized: "비트 이름")
+        let pick = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
+        for t in BeatDocument.Template.allCases { pick.addItem(withTitle: t.title) }
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 58))
+        box.addSubview(name)
+        box.addSubview(pick)
+        a.accessoryView = box
+        a.addButton(withTitle: String(localized: "만들기"))
+        a.addButton(withTitle: String(localized: "취소"))
+        a.window.initialFirstResponder = name
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let title = name.stringValue.trimmingCharacters(in: .whitespaces)
+        model.newBeat(title: title.isEmpty ? String(localized: "새 비트") : title,
+                      template: BeatDocument.Template.allCases[max(0, pick.indexOfSelectedItem)])
     }
 
     static func openProject(_ model: AppModel) {

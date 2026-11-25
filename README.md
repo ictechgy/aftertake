@@ -2,6 +2,8 @@
 
 A macOS app for refining songs made with Suno. Point at the exact spot to fix on a timeline that shows the waveform, the spectrogram and the sung words. Then compare the original with an AI's processed candidates instantly, using the number keys. An AI coding tool (Claude Code, Codex, Grok, Antigravity, OpenCode, Devin) reads what you marked over MCP and adds candidates.
 
+You can also start from a beat: lay down drums, chords and bass section by section, save the beat, and have your AI make songs on it with Suno (see [Start from a beat](#start-from-a-beat)).
+
 It works only on copies of song folders and never changes the original folder. The design notes (in Korean) are in [DESIGN.md](DESIGN.md).
 
 AfterTake is an independent project. It is not made by, affiliated with or endorsed by Suno. It uses only Suno's official MCP server/API, through your own AI tool and your own Suno account.
@@ -76,6 +78,23 @@ uv run --project engine aftertake-engine import path/to/my-song [--suno-words al
 - The audio is copied as-is into `projects/<slug>/audio.wav`. The app's time axis follows this file. The Suno Studio clock was off by about 2.3 seconds, but here the file and the screen use the same clock.
 - Word timings come from Suno's lyric alignment if you have it (`--suno-words`, the saved `audio-lyrics-alignment` result from the Suno MCP). Otherwise they come from `build/transcript.json` and `lyrics.lrc`. Without any of these the song is imported without lyric timings. Estimated words are shown dimmed. Whisper times run early (up to a second), so for a project that already exists, fetch the alignment (free) for the confirmed take and run `aftertake-engine lyrics <project> --suno <file>`, or ask the AI to use `retime_lyrics`.
 
+## Start from a beat
+
+**새 비트…** (`⌘N`, or **새 비트** when no song is open) makes a beat project. It starts from a beat that plays at once: **붐뱁 90** (the default), **로파이 80**, or **빈 비트** (chords only). The beat screen replaces the song's timeline:
+
+| Action | How |
+|---|---|
+| Play, to the start, loop | `Space`, **처음으로** or `Home`, **구간 반복** or `L` (loops the selected section, wrapping on its exact first frame) |
+| Sections | The strip under the top bar (전주, 1절, 후렴 …, the song screen's words). Click one to edit it, double-click to play from there. Right-click to rename, duplicate (the copy is edited on its own), move or delete. **구간 추가** adds one after the selected section |
+| Drums | A 16-step grid per bar; the pattern (1, 2 or 4 bars) repeats to the end of the section. Click a step to toggle it, drag along a row to paint, drag a hit up or down to change how hard it hits (the cell fills from the bottom). Click a row's name to hear its sound, the arrow to pick another. Headphones solo a row while you listen (the saved beat is not affected); the speaker leaves the row out of this section |
+| Chords | One chord per bar, repeating every 1–8 bars. Click one for the key's chords, any other chord, **앞 코드 그대로** (hold) or **쉬기 (N.C.)**; the chord plays when picked. Changing the key moves the chords with it |
+| Keys and bass | The keys (an electric piano) play the chords as **길게**, **리듬**, **짧게** or **반 마디**; the bass (an 808) plays their roots **킥 따라** (on the kick), **마디마다**, **반 마디** or **8분** |
+| Feel | Tempo, swing (**곧게 / 약간 / 많이**) and **사람 손맛** (a few ms of timing and a little velocity per hit, the same every time) |
+| Undo | `⌘Z`; a drag is one step |
+| Save the beat | **비트 파일 저장** writes `bases/beat-<id>.wav` (48 kHz, 24-bit, exactly as you hear it) and a copy of the beat it was made from |
+
+The sounds are built in (synthesized; no samples). Nothing clips: a smooth limiter turns peaks down. Then tell your AI "이 비트로 곡 뽑아 줘": with `get_beat` it reads the sections, bars and chords, uploads the saved beat with the official Suno MCP and makes the song with your lyrics, style and voice. **커버** plays the beat again in that style (tempo and form stay, the sound is new), **연장** keeps the beat as it is up to a section and continues from there, **악기 추가** keeps the beat's own audio under a new layer of voice and instruments. Suno calls cost credits and the AI asks first.
+
 ## Using the app
 
 | Action | How |
@@ -148,7 +167,8 @@ What the AI can do:
 - `retime_lyrics`: replace word timings with Suno's own alignment (refuses one that matches under 60% of the words)
 - `make_master`: make the finished song (완성본) with the settings you chose in the app, and export it when you name a folder. `get_project` reports whether one exists, whether it is out of date, and its notes
 - `codec_preview`: the codec preview (AAC 256, Opus 128, Vorbis 96) of the finished song, for the user to hear in the app; returns each decode's true peak and any samples over full scale with their times
-- `remove_candidate`, `import_song`, `get_lyrics`, `list_projects`
+- `get_beat`: a beat project (made in the app): tempo, key, the sections with their bars, times and one chord per bar, and the saved beat files to upload. Its description says how to make a song from it; song tools refuse a beat
+- `remove_candidate`, `import_song`, `get_lyrics`, `list_projects` (each with its `kind`: `song` or `beat`)
 
 Example flow: add markers in the app and press 요청 목록에 추가 on each, then tell the AI "요청한 곳 고쳐 줘". It reads the requests and adds one fix at three strengths. You click the row under 비교 듣기, switch 약하게 / 보통 / 세게, press `R` to hear what each one changed, and press 이걸로 선택 on the one you like.
 
@@ -172,7 +192,7 @@ open --env AFTERTAKE_SNAPSHOT=/tmp/shot.png --env AFTERTAKE_VIEW=29.2,31.2 \
      --env AFTERTAKE_SELECT_MARK=m1a2b3c --env AFTERTAKE_ACTIVE=1 build/AfterTake.app
 ```
 
-Here `m1a2b3c` stands for a mark id from the project's `marks.json`. You can also use `AFTERTAKE_CURSOR=<seconds>`, `AFTERTAKE_SELECT=a,b`, `AFTERTAKE_MARK=1` (creates a mark), `AFTERTAKE_SELECT_MARK=<id>` (opens that marker's page), `AFTERTAKE_ACTIVE=<n>` (`1`–`9` press that number key after `AFTERTAKE_SELECT_MARK`, so the opened marker's fix with that number plays, once it has loaded; with no marker open they only show the hint. `0` plays the original; `11` and `12`–`14` as below), `AFTERTAKE_DELETE_MARK=<id>` (deletes it, showing 되돌리기; only with `AFTERTAKE_OPEN` on a copy, since the deletion is saved), `AFTERTAKE_REMOVED=1` (hear what the active candidate removed), `AFTERTAKE_SPECTRUM=1` (frequency view on), `AFTERTAKE_RENDER=1` (render the selected mark's cards), `AFTERTAKE_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `AFTERTAKE_SOLO=<part>` / `AFTERTAKE_MUTE=<part>` (스템 솔로 / 뮤트), `AFTERTAKE_LOOP=1` (구간 반복 on), `AFTERTAKE_SPEED=0.5` (재생 속도), `AFTERTAKE_WINDOW=w,h` (창 크기), `AFTERTAKE_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `AFTERTAKE_PICK=<seconds>` (음표 줄에서 그 시각의 음을 선택, `AFTERTAKE_MARK=1`과 함께면 마커 추가), `AFTERTAKE_MASTER=1` (완성본 section open; `AFTERTAKE_ACTIVE=11` plays the 완성본; `AFTERTAKE_BUILD_MASTER=1` presses 완성본 만들기; `AFTERTAKE_ACTIVE=12`–`14` plays a codec preview version), `AFTERTAKE_HINTS=1` (show the one-time bubbles in a screenshot run), `AFTERTAKE_BAND=lo,hi` (Hz, a box with `AFTERTAKE_SELECT`), `AFTERTAKE_APPEARANCE=light|dark`, `AFTERTAKE_OPEN=<project folder>` (opens that folder without remembering it) and `AFTERTAKE_SNAPSHOT_DELAY=<seconds>`. To see another language, add `--args -AppleLanguages "(en)"` (or `ja`, `zh-Hans`) after the app path.
+Here `m1a2b3c` stands for a mark id from the project's `marks.json`. You can also use `AFTERTAKE_CURSOR=<seconds>`, `AFTERTAKE_SELECT=a,b`, `AFTERTAKE_MARK=1` (creates a mark), `AFTERTAKE_SELECT_MARK=<id>` (opens that marker's page), `AFTERTAKE_ACTIVE=<n>` (`1`–`9` press that number key after `AFTERTAKE_SELECT_MARK`, so the opened marker's fix with that number plays, once it has loaded; with no marker open they only show the hint. `0` plays the original; `11` and `12`–`14` as below), `AFTERTAKE_DELETE_MARK=<id>` (deletes it, showing 되돌리기; only with `AFTERTAKE_OPEN` on a copy, since the deletion is saved), `AFTERTAKE_REMOVED=1` (hear what the active candidate removed), `AFTERTAKE_SPECTRUM=1` (frequency view on), `AFTERTAKE_RENDER=1` (render the selected mark's cards), `AFTERTAKE_ACCEPT_FINDING=<id>` (accept a 곡 점검 finding from checkup.json), `AFTERTAKE_SOLO=<part>` / `AFTERTAKE_MUTE=<part>` (스템 솔로 / 뮤트), `AFTERTAKE_LOOP=1` (구간 반복 on), `AFTERTAKE_SPEED=0.5` (재생 속도), `AFTERTAKE_WINDOW=w,h` (창 크기), `AFTERTAKE_NOTES=<part>` (음표 줄에 그 악기, 빈 값이면 숨김), `AFTERTAKE_PICK=<seconds>` (음표 줄에서 그 시각의 음을 선택, `AFTERTAKE_MARK=1`과 함께면 마커 추가), `AFTERTAKE_MASTER=1` (완성본 section open; `AFTERTAKE_ACTIVE=11` plays the 완성본; `AFTERTAKE_BUILD_MASTER=1` presses 완성본 만들기; `AFTERTAKE_ACTIVE=12`–`14` plays a codec preview version), `AFTERTAKE_HINTS=1` (show the one-time bubbles in a screenshot run), `AFTERTAKE_BAND=lo,hi` (Hz, a box with `AFTERTAKE_SELECT`), `AFTERTAKE_APPEARANCE=light|dark`, `AFTERTAKE_OPEN=<project folder>` (opens that folder without remembering it; a beat folder opens the beat screen, where `AFTERTAKE_BEAT_SECTION=<n>` selects section n from 0, `AFTERTAKE_LOOP=1` loops it, `AFTERTAKE_BEAT_EXPORT=1` presses 비트 파일 저장 and `AFTERTAKE_BEAT_BENCH=1` prints how long a whole build and an export take) and `AFTERTAKE_SNAPSHOT_DELAY=<seconds>`. To see another language, add `--args -AppleLanguages "(en)"` (or `ja`, `zh-Hans`) after the app path.
 
 ## Rules
 

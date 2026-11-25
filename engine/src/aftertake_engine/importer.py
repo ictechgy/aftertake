@@ -214,6 +214,8 @@ def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug
     song = parse_song((src / "song.md").read_text(encoding="utf-8"))
 
     dst = projects_root() / (slug or _slug(src))
+    if (read_json(dst / "project.json") or {}).get("kind") == "beat":
+        raise ProjectError(tr("이 이름은 비트 프로젝트가 쓰고 있어요: {path} (다른 이름으로 가져오세요)", path=dst))
     if (dst / "project.json").exists() and not force:
         raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
     dst.mkdir(parents=True, exist_ok=True)

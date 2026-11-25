@@ -12,6 +12,8 @@ from . import candidates as C
 from .melody import name as name_of_pitch
 from .importer import import_song as _import_song
 from .importer import retime_lyrics as _retime_lyrics
+from . import beat as B
+from .messages import t as tr
 from .project import Project, ProjectError, list_projects as _list, read_json
 
 mcp = MCPServer(
@@ -43,11 +45,10 @@ mcp = MCPServer(
         "band_path; add_candidate band_only=true). A `stem` mark is fixed on that instrument only. A `pitch` "
         "mark is one note of `pitch_part` (10 ms before to 40 ms after it). Stems: the user may ask you to split "
         "with the Suno MCP audio-stems-create (two: 10 credits, twelve: 50); confirm the clip ID and cost first, "
-        "save <part>-<take>.wav outside the project and call import_stems. Notes: see import_midi. 완성본: "
-        "make_master builds the finished song from the chosen fixes with the app's settings; call it only when "
-        "asked, pass export_dir only for a folder the user named, and pass on get_project `master` warnings. "
-        "codec_preview runs the finished song through the codecs streaming services use, for the user to hear "
-        "in the app (완성본 → 코덱 미리듣기); call it when asked, and pass on any decoded peak over full scale."
+        "save <part>-<take>.wav outside the project and call import_stems. Notes: see import_midi. make_master "
+        "(완성본) only when asked: export_dir only for a folder the user named; pass on get_project `master` "
+        "warnings. codec_preview (완성본 → 코덱 미리듣기) only when asked; pass on any decoded peak over full scale. "
+        "A project of kind beat is a beat laid down in the app: read get_beat (it says how to make a song from it)."
     ),
 )
 
@@ -110,7 +111,16 @@ def list_projects() -> list[dict]:
     for d in _list():
         p = Project(d)
         m = p.meta
-        out.append({"slug": m["slug"], "title": m["title"], "duration": m["duration"],
+        if B.is_beat(p):
+            try:
+                doc = read_json(p.root / "beat.json") or {}
+                bars = sum(int(s.get("bars", 0)) for s in doc.get("sections", []))
+                out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "tempo": doc.get("tempo"),
+                            "bars": bars})
+            except (ValueError, TypeError, AttributeError):
+                out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "unreadable": True})
+            continue
+        out.append({"slug": m["slug"], "title": m["title"], "kind": "song", "duration": m["duration"],
                     "marks": len(p.marks), "candidates": len(p.candidates)})
     return out
 
@@ -120,8 +130,10 @@ def get_project(project: str) -> dict:
     """Everything about one project: audio path (absolute), sample rate, lyric lines with times, marks with the
     lyric words around them (as get_marks gives them: `number` is the 마커 N the user says), candidates (each
     with its fix `number`, counted per marker) and what the user is doing in the app right now (`app_session`,
-    as get_selection gives it)."""
+    as get_selection gives it). A beat project gives what get_beat gives."""
     p = Project.open(project)
+    if B.is_beat(p):
+        return B.summary(p)
     m = p.meta
     marks = _marks(p)
     return {
@@ -231,7 +243,7 @@ def get_marks(project: str, status: str | None = None) -> list[dict]:
     instrument only), pitch/pitch_part/pitch_name (made on one note of that part in the notes view, e.g. D#4).
     AI marks the app has not taken yet come last, with pending: true and no number.
     status: filter, "open", "resolved", or "requested" (asked for and still open)."""
-    return _marks(Project.open(project), status)
+    return _marks(_song(project), status)
 
 
 def _wanted(mk: dict, status: str | None) -> bool:
@@ -277,20 +289,49 @@ def get_requests(project: str | None = None) -> list[dict]:
     chosen a result yet, across all projects (or one). Each item: project slug and title, plus the mark with
     the words around it, `candidates` (how many already answer it) and `candidates_since_request`.
     Work on the ones with candidates_since_request == 0 first."""
-    dirs = [Project.open(project).root] if project else _list()
+    dirs = [_song(project).root] if project else _list()
     out = []
     for d in dirs:
         p = Project(d)
+        if B.is_beat(p):
+            continue
         reqs = _requests(p)
         if reqs:
             out.append({"project": p.meta["slug"], "title": p.meta["title"], "marks": reqs})
     return out
 
 
+def _song(project: str) -> Project:
+    """A song project: a beat has no audio, marks or fixes of its own (get_beat reads it)."""
+    p = Project.open(project)
+    if B.is_beat(p):
+        raise ProjectError(tr("비트 프로젝트예요. get_beat으로 읽어 주세요: {slug}", slug=p.root.name))
+    return p
+
+
+@mcp.tool()
+def get_beat(project: str) -> dict:
+    """A beat the user laid down in the app (project kind "beat"): tempo, swing, key, the sections in order (name,
+    bars, start bar, start/end seconds, one chord per bar with holds filled in, which drums play, whether keys
+    and bass play), and the beat files saved from it (`bases`, newest first: the WAV to upload to Suno and the
+    beat it was made from). Song tools refuse a beat; beat.json is the app's (never write it).
+
+    To make a song from it when asked: the user saves the beat file in the app (비트 파일 저장). Upload the
+    newest base with the official Suno MCP (audio-upload-create, send the file, audio-upload-complete), then
+    make the song with the user's lyrics, style and voice, writing lyrics to these sections' bars and times
+    (a rap line usually fills a bar). Cover (audio-covers-create, audio_influence 0.85 unless the user says how
+    closely to follow) re-plays the beat: tempo and form hold, the sound is new, the song can come out shorter.
+    Extend (audio-extensions-create) keeps the beat as it is up to a section boundary (the end of the intro by
+    default) and continues from there; audio-full-song joins it. Add vocal (audio-create, the upload in
+    reference_audio_ids, a description naming it by title) keeps the beat's own audio, turned down, under a
+    new layer of voice and instruments. With a clean beat the user found all three keep the beat alive."""
+    return B.summary(Project.open(project))
+
+
 @mcp.tool()
 def get_lyrics(project: str, start: float | None = None, end: float | None = None) -> list[dict]:
     """Word timings (seconds) between start and end, or the whole song. `est` words were interpolated."""
-    p = Project.open(project)
+    p = _song(project)
     words = p.words()
     if start is not None or end is not None:
         lo, hi = start or 0.0, end if end is not None else 1e9
@@ -308,7 +349,7 @@ def get_selection(project: str) -> dict:
     `open_mark`: the marker open in the app (null: none), with `open_mark_number` its 마커 N; it is the marker a
     bare "3번 수정본" means. `open`: the app has this song open. `caps`: what this app build supports
     ("ai_marks", "numbers"); empty for an older build."""
-    p = Project.open(project)
+    p = _song(project)
     s = _session(p) or {}
     sel = s.get("selection")
     if sel:
@@ -357,7 +398,7 @@ def add_candidate(project: str, file: str, label: str, mark_id: str | None = Non
     does not (db: mean dB per band in 5 ms past the original's own change; 1.6 and up for a jump is worth a
     listen, a missing crossfade is usually 2.5 or more). Hints, not verdicts.
     """
-    return C.add_candidate(Project.open(project), file, label, mark_id, note, offset, align, xfade_ms,
+    return C.add_candidate(_song(project), file, label, mark_id, note, offset, align, xfade_ms,
                            base_candidate_id, group, strength, band_only)
 
 
@@ -377,14 +418,14 @@ def add_marks(project: str, marks: list) -> list[dict]:
     find_similar and find_donors: fixes made on a pending id join its marker when the app takes it."""
     # a plain list, not list[dict]: a null or a string among the entries is refused on its own (with a reason),
     # not the whole call by MCP's argument check
-    return AM.add_marks(Project.open(project), marks)
+    return AM.add_marks(_song(project), marks)
 
 
 @mcp.tool()
 def check_candidates(project: str, force: bool = False) -> list[dict]:
     """Run the melody and seam checks on candidates made before they existed (or on all with force). Returns
     each candidate's id, fix number, mark_id, label, melody {kept, similarity, differs, removed} and seams."""
-    return C.check_candidates(Project.open(project), force)
+    return C.check_candidates(_song(project), force)
 
 
 @mcp.tool()
@@ -400,7 +441,7 @@ def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
     `tone_hz` in the result; any length)."""
     from .similar import find_similar as _find
 
-    return _find(Project.open(project), mark_id, limit)
+    return _find(_song(project), mark_id, limit)
 
 
 @mcp.tool()
@@ -431,7 +472,7 @@ def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI
     cards (`chain` in get_marks) are the user's; read them, never assume they are yours."""
     from .chain import render
 
-    return render(Project.open(project), mark_id, chain, label, draft=True)
+    return render(_song(project), mark_id, chain, label, draft=True)
 
 
 @mcp.tool()
@@ -448,7 +489,7 @@ def find_donors(project: str, mark_id: str, limit: int = 3) -> dict:
     picked automatically. Empty when the line does not repeat."""
     from .donors import find_donors as _find
 
-    return _find(Project.open(project), mark_id, limit)
+    return _find(_song(project), mark_id, limit)
 
 
 @mcp.tool()
@@ -461,7 +502,7 @@ def extract_region(project: str, start: float | None = None, end: float | None =
     only that band. Process band_path and add it with add_candidate(..., band_only=True, mark_id=...)."""
     from .bands import mark_band
 
-    p = Project.open(project)
+    p = _song(project)
     band = None
     if mark_id:
         mk = AM.find_mark(p, mark_id)
@@ -480,7 +521,7 @@ def make_master(project: str, export_dir: str | None = None, rebuild: bool = Fal
     and how it was made. Returns the master's summary (and the export folder)."""
     from .master import build, export, status
 
-    p = Project.open(project)
+    p = _song(project)
     if export_dir:
         if rebuild:
             build(p)
@@ -502,14 +543,14 @@ def codec_preview(project: str, rebuild: bool = False) -> dict:
     완성본's own true peak. It changes nothing in the 완성본; a new 완성본 removes it."""
     from .codec import ensure
 
-    return {"codec": _codec_summary(ensure(Project.open(project), rebuild))}
+    return {"codec": _codec_summary(ensure(_song(project), rebuild))}
 
 
 @mcp.tool()
 def remove_candidate(project: str, candidate_id: str) -> bool:
     """Delete a candidate and its audio file. The marker's other fixes keep their numbers, and its number is
     not given again."""
-    return C.remove_candidate(Project.open(project), candidate_id)
+    return C.remove_candidate(_song(project), candidate_id)
 
 
 @mcp.tool()
@@ -531,7 +572,7 @@ def checkup(project: str) -> dict:
     found and let them listen."""
     from .checkup import checkup as _checkup
 
-    return _checkup(Project.open(project))
+    return _checkup(_song(project))
 
 
 @mcp.tool()
@@ -552,7 +593,7 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
 
     logs: list[str] = []
     source = {"clip_id": clip_id, "mode": mode, **({"clips": clips} if clips else {})}
-    data = _import(Project.open(project), folder, source, log=logs.append)
+    data = _import(_song(project), folder, source, log=logs.append)
     data = {**data, "parts": [{k: v for k, v in q.items() if k != "pieces"} for q in data["parts"]]}
     return {**data, "log": logs}
 
@@ -569,7 +610,7 @@ def import_midi(project: str, folder: str) -> dict:
     from .melody import import_midi as _import
 
     logs: list[str] = []
-    data = _import(Project.open(project), folder, log=logs.append) or {"tracks": []}
+    data = _import(_song(project), folder, log=logs.append) or {"tracks": []}
     return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
                        for t in data["tracks"]], "log": logs}
 
@@ -581,7 +622,7 @@ def retime_lyrics(project: str, suno_alignment: str) -> dict:
     song, then pass the result here as a JSON string or a saved file path. The lyric text stays; an alignment
     that matches under 60% of the words is refused as probably another take."""
     logs: list[str] = []
-    out = _retime_lyrics(Project.open(project), suno_alignment, log=logs.append)
+    out = _retime_lyrics(_song(project), suno_alignment, log=logs.append)
     return {**out, "log": logs}
 
 

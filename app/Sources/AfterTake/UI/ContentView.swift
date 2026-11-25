@@ -9,6 +9,15 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
+        if let beat = model.beat {
+            BeatView(model: model, beat: beat)
+                .id(ObjectIdentifier(beat))
+        } else {
+            songBody
+        }
+    }
+
+    private var songBody: some View {
         VStack(spacing: 0) {
             TopBar(model: model, clock: model.clock)
             Rectangle().fill(Color(Theme.line)).frame(height: 1)
@@ -228,7 +237,7 @@ private struct KeyHint: View {
     }
 }
 
-private struct IconButton: View {
+struct IconButton: View {
     let symbol: String
     let help: String
     let action: () -> Void
@@ -283,7 +292,7 @@ private struct Bubble: View {
 }
 
 /// A status line that shows for a few seconds at the bottom left of the timeline.
-private struct Toast: View {
+struct Toast: View {
     let text: String
     @State private var shown = ""
 
@@ -317,6 +326,7 @@ private struct EmptyProject: View {
                 .font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
             HStack(spacing: 10) {
                 Button("곡 가져오기") { Panels.importSong(model) }.buttonStyle(PrimaryButtonStyle())
+                Button("새 비트") { Panels.newBeat(model) }.buttonStyle(OutlineButtonStyle())
                 Button("프로젝트 열기") { Panels.openProject(model) }.buttonStyle(OutlineButtonStyle())
             }
             .padding(.top, 6)

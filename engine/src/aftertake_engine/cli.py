@@ -19,6 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--force", action="store_true", help="이미 있으면 오디오와 가사만 다시 가져오기")
 
     sub.add_parser("list", help="프로젝트 목록")
+    nb = sub.add_parser("new-beat", help="새 비트 프로젝트 만들기 (project.json만; 비트는 앱이 씀)")
+    nb.add_argument("title")
 
     c = sub.add_parser("add-candidate", help="후보 등록")
     c.add_argument("project")
@@ -78,6 +80,10 @@ def main(argv: list[str] | None = None) -> int:
             from .importer import import_song
 
             import_song(args.song_dir, args.suno_words, args.slug, args.force)
+        elif args.cmd == "new-beat":
+            from .beat import new_beat
+
+            print(f"프로젝트: {new_beat(args.title)}")
         elif args.cmd == "list":
             for d in list_projects():
                 p = Project(d)

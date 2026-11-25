@@ -34,6 +34,8 @@ final class AppModel: ObservableObject {
     // project
     @Published private(set) var root: URL?
     @Published private(set) var meta: ProjectMeta?
+    /// An open beat (project.json `kind: "beat"`, 2026-11-25): its own screen and player; the song state is empty.
+    @Published private(set) var beat: BeatModel?
     @Published private(set) var lines: [LyricLine] = []
     @Published private(set) var words: [FlatWord] = []
     @Published private(set) var lineSpans: [LineSpan] = []
@@ -219,7 +221,7 @@ final class AppModel: ObservableObject {
     private let work = DispatchQueue(label: "aftertake.decode", qos: .userInitiated, attributes: .concurrent)
 
     var duration: Double { meta?.duration ?? 0 }
-    var title: String { meta?.title ?? "AfterTake" }
+    var title: String { meta?.title ?? beat?.title ?? "AfterTake" }
 
     // MARK: open
 
@@ -227,11 +229,17 @@ final class AppModel: ObservableObject {
         // the new song is read first: one that cannot be opened leaves the song on screen as it was (still playing,
         // its session still saying open, its 0.5 s check still taking AI marks)
         let f = ProjectFiles(root: url)
+        if let k = f.read(ProjectKind.self, "project.json"), k.kind == "beat" {
+            openBeat(url, title: k.title ?? url.lastPathComponent)
+            return
+        }
         guard let m = f.read(ProjectMeta.self, "project.json") else {
             status = String(localized: "프로젝트를 열 수 없어요: \(url.lastPathComponent)")
             return
         }
         if files != nil { flush() }
+        beat?.close()
+        beat = nil
         marksWork = nil
         sessionWork = nil
         stop()
@@ -2931,9 +2939,77 @@ final class AppModel: ObservableObject {
 
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
     func flush() {
+        beat?.flush()
         sessionWork?.cancel()
         writeMarks()
         writeSession(open: false)
+    }
+
+    // MARK: beats
+
+    private struct ProjectKind: Decodable {
+        var kind: String?
+        var title: String?
+    }
+
+    /// A beat opens on its own screen: the song that was open is saved and closed (its player let go).
+    private func openBeat(_ url: URL, title: String) {
+        if files != nil { flush() }
+        marksWork = nil
+        sessionWork = nil
+        stop()
+        pollTimer?.invalidate()
+        tickTimer?.invalidate()
+        player = nil
+        files = nil
+        meta = nil
+        marks = []; candidates = []; lines = []; words = []; lineSpans = []
+        selection = nil; selectedMarkID = nil
+        undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
+        beat?.close()
+        let b = BeatModel(root: url, title: title)
+        b.undoManager = undoManager
+        beat = b
+        root = url
+        shownRoot = url
+        UserDefaults.standard.set(url.path, forKey: "lastProject")
+        projectList = Paths.listProjects()
+        status = String(localized: "\(title) 열림")
+    }
+
+    /// 새 비트: the engine makes the folder and project.json (`kind: "beat"`), the app writes the beat in it.
+    func newBeat(title: String, template: BeatDocument.Template) {
+        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+        status = String(localized: "비트 만드는 중…")
+        let engine = Paths.engineDir.path
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: uv)
+            p.arguments = ["run", "--project", engine, "aftertake-engine", "new-beat", "--", title]
+            var env = Paths.engineEnvironment
+            env["AFTERTAKE_PROJECTS"] = Paths.projectsRoot.path
+            p.environment = env
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = out
+            do { try p.run() } catch {
+                DispatchQueue.main.async { self?.status = String(localized: "비트 만들기 실행 실패: \(error.localizedDescription)") }
+                return
+            }
+            p.waitUntilExit()
+            let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if p.terminationStatus == 0,
+                   let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
+                    let url = URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count)))
+                    ProjectFiles(root: url).write(BeatDocument.template(template), "beat.json")
+                    self.open(url)
+                } else {
+                    self.status = text.split(separator: "\n").last.map(String.init) ?? String(localized: "비트를 만들지 못했어요")
+                }
+            }
+        }
     }
 
     // MARK: import

@@ -10,6 +10,31 @@ from __future__ import annotations
 import os
 
 TABLE: dict[str, dict[str, str]] = {
+    "비트 프로젝트예요. get_beat으로 읽어 주세요: {slug}": {
+        "en": "This is a beat project. Read it with get_beat: {slug}",
+        "ja": "ビートのプロジェクトです。get_beat で読んでください: {slug}",
+        "zh-Hans": "这是节拍项目。请用 get_beat 读取: {slug}",
+    },
+    "비트 프로젝트가 아니에요: {slug}": {
+        "en": "Not a beat project: {slug}",
+        "ja": "ビートのプロジェクトではありません: {slug}",
+        "zh-Hans": "不是节拍项目: {slug}",
+    },
+    "이 이름은 비트 프로젝트가 쓰고 있어요: {path} (다른 이름으로 가져오세요)": {
+        "en": "A beat project uses this name: {path} (import under another name)",
+        "ja": "この名前はビートのプロジェクトが使っています: {path}（別の名前で取り込んでください）",
+        "zh-Hans": "这个名称已被节拍项目使用：{path}（请用其他名称导入）",
+    },
+    "beat.json을 읽지 못했어요: {slug}": {
+        "en": "Couldn't read beat.json: {slug}",
+        "ja": "beat.json を読めませんでした: {slug}",
+        "zh-Hans": "无法读取 beat.json：{slug}",
+    },
+    "beat.json이 아직 없어요: {slug}": {
+        "en": "There is no beat.json yet: {slug}",
+        "ja": "beat.json がまだありません: {slug}",
+        "zh-Hans": "还没有 beat.json: {slug}",
+    },
     "모르는 카드입니다: {kind} ({cards} 중 하나)": {
         "en": "Unknown effect: {kind} (one of {cards})",
         "ja": "不明なエフェクトです: {kind}（{cards} のどれか）",

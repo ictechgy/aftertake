@@ -148,6 +148,28 @@
         }
       }
     },
+    "%@ 단조": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ minor"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 短調"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 小调"
+          }
+        }
+      }
+    },
     "%@ 스템 소리를 아직 불러오지 못했어요": {
       "localizations": {
         "en": {
@@ -254,6 +276,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "用钢琴卷帘显示%@音符"
+          }
+        }
+      }
+    },
+    "%@ 장조": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ major"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 長調"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 大调"
           }
         }
       }
@@ -719,6 +763,78 @@
         }
       }
     },
+    "%lld마디": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld bars"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小節"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 小节"
+          }
+        }
+      }
+    },
+    "%lld마디 · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld bars · %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小節 · %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "%1$lld마디 · %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 小节 · %@"
+          }
+        }
+      }
+    },
+    "%lld마디마다 되풀이": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repeats every %lld bars"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小節ごとに繰り返し"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每 %lld 小节重复"
+          }
+        }
+      }
+    },
     "%lld번 수정본을 읽는 중이에요": {
       "localizations": {
         "en": {
@@ -759,6 +875,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "没有修复版 %lld"
+          }
+        }
+      }
+    },
+    "%lld번째 마디의 코드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chord of bar %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld小節目のコード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 小节的和弦"
           }
         }
       }
@@ -983,6 +1121,50 @@
         }
       }
     },
+    "1마디": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 bar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1小節"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 小节"
+          }
+        }
+      }
+    },
+    "1절": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse 1"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1番"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主歌 1"
+          }
+        }
+      }
+    },
     "1초보다 긴 마커는 비슷한 곳 찾기를 할 수 없어요": {
       "localizations": {
         "en": {
@@ -1027,6 +1209,50 @@
         }
       }
     },
+    "2마디": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 bars"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2小節"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2 小节"
+          }
+        }
+      }
+    },
+    "2절": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verse 2"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2番"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主歌 2"
+          }
+        }
+      }
+    },
     "4kHz 이상의 날카로운 울림": {
       "localizations": {
         "en": {
@@ -1045,6 +1271,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "4 kHz 以上尖锐的鸣响"
+          }
+        }
+      }
+    },
+    "4마디": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 bars"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4小節"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 小节"
           }
         }
       }
@@ -1089,6 +1337,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "7.5kHz 以上 −4.5dB"
+          }
+        }
+      }
+    },
+    "8분": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "8ths"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "8分"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "八分"
           }
         }
       }
@@ -1616,6 +1886,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 aftertake MCP 中读取项目 %@ 的标记 %@，保持旋律不变，"
+          }
+        }
+      }
+    },
+    "beat.json을 읽지 못해 저장하지 않아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can't read beat.json, so nothing is saved"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "beat.json を読めないため保存しません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取 beat.json，因此不会保存"
+          }
+        }
+      }
+    },
+    "beat.json을 저장하지 못했어요. 편집은 남아 있고 다음 편집 때 다시 저장해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't save beat.json. Your edits are kept and saved again with the next edit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "beat.json を保存できませんでした。編集は残っていて、次の編集で保存し直します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存 beat.json。编辑仍然保留，下次编辑时会再次保存"
           }
         }
       }
@@ -2606,6 +2920,72 @@
         }
       }
     },
+    "건반 리듬 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change keys rhythm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーボードのリズムを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改键盘节奏"
+          }
+        }
+      }
+    },
+    "고른 구간까지는 이 비트 그대로, 그 뒤를 이어 불러요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This beat as it is up to the chosen section, then the song carries on from there."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ区間まではこのビートのまま、その先を続けて歌います。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "到所选段落为止保持这个节拍，之后接着唱下去。"
+          }
+        }
+      }
+    },
+    "고른 구간만 되풀이해서 들어요 (L)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loop the chosen section (L)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ区間だけを繰り返して聴きます (L)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只循环所选段落 (L)"
+          }
+        }
+      }
+    },
     "고른 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV(24비트), 가사(TXT, LRC, TTML), 만든 과정을 넣어요": {
       "localizations": {
         "en": {
@@ -3046,6 +3426,28 @@
         }
       }
     },
+    "곧게": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Straight"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ストレート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "平直"
+          }
+        }
+      }
+    },
     "공진음": {
       "localizations": {
         "en": {
@@ -3178,6 +3580,72 @@
         }
       }
     },
+    "구간 복제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間を複製"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制段落"
+          }
+        }
+      }
+    },
+    "구간 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間を削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除段落"
+          }
+        }
+      }
+    },
+    "구간 옮기기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間を移動"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移动段落"
+          }
+        }
+      }
+    },
     "구간 음량": {
       "localizations": {
         "en": {
@@ -3196,6 +3664,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "段落音量"
+          }
+        }
+      }
+    },
+    "구간 이름": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Section name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間名"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "段落名称"
+          }
+        }
+      }
+    },
+    "구간 이름 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間名を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名段落"
+          }
+        }
+      }
+    },
+    "구간 추가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間を追加"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加段落"
+          }
+        }
+      }
+    },
+    "구간에서 빼기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave out of section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "区間から外す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从段落中移除"
           }
         }
       }
@@ -3376,6 +3932,50 @@
         }
       }
     },
+    "길게": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロング"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长音"
+          }
+        }
+      }
+    },
+    "길이": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Length"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "長さ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长度"
+          }
+        }
+      }
+    },
     "꺼내기": {
       "localizations": {
         "en": {
@@ -3552,6 +4152,28 @@
         }
       }
     },
+    "넣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insert"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入れる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放入"
+          }
+        }
+      }
+    },
     "노이즈 제거": {
       "localizations": {
         "en": {
@@ -3640,6 +4262,28 @@
         }
       }
     },
+    "누르면 이 구간을 고치고, 두 번 누르면 여기서부터 들어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to edit this section; double-click to play from here"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリックでこの区間を編集、ダブルクリックでここから再生"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单击编辑这个段落，双击从这里播放"
+          }
+        }
+      }
+    },
     "눈금자의 마커 핀 가장자리를 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요": {
       "localizations": {
         "en": {
@@ -3658,6 +4302,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "拖动标尺上标记的边缘，或用 ← →（0.01 秒）、⇧← →（0.001 秒）移动"
+          }
+        }
+      }
+    },
+    "눌러서 소리 듣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Click to hear it"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クリックで音を聴く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击试听"
           }
         }
       }
@@ -3724,6 +4390,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在查找重复…"
+          }
+        }
+      }
+    },
+    "다른 코드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other chord"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ほかのコード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他和弦"
           }
         }
       }
@@ -3856,6 +4544,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一个标记 (↓)"
+          }
+        }
+      }
+    },
+    "단조": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minor"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短調"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小调"
           }
         }
       }
@@ -4036,6 +4746,50 @@
         }
       }
     },
+    "드럼 칸": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drum grid"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラムのグリッド"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓格子"
+          }
+        }
+      }
+    },
+    "드럼 패턴": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drum pattern"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラムパターン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼓型"
+          }
+        }
+      }
+    },
     "듣기": {
       "localizations": {
         "en": {
@@ -4142,6 +4896,138 @@
           "stringUnit": {
             "state": "translated",
             "value": "去齿音"
+          }
+        }
+      }
+    },
+    "로파이 80": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo-fi 80"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローファイ 80"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lo-fi 80"
+          }
+        }
+      }
+    },
+    "리듬": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comp"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リズム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节奏"
+          }
+        }
+      }
+    },
+    "림": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rim"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "边击"
+          }
+        }
+      }
+    },
+    "마디 수 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change bar count"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小節数を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改小节数"
+          }
+        }
+      }
+    },
+    "마디.박": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bar.beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小節.拍"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小节.拍"
+          }
+        }
+      }
+    },
+    "마디마다": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Every bar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "小節ごと"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每小节"
           }
         }
       }
@@ -4924,6 +5810,28 @@
         }
       }
     },
+    "많이": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Heavy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "強め"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "较多"
+          }
+        }
+      }
+    },
     "메모": {
       "localizations": {
         "en": {
@@ -5392,6 +6300,28 @@
         }
       }
     },
+    "바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改"
+          }
+        }
+      }
+    },
     "바뀐 구간에서 원본과 음높이를 비교하니 달라요. 이 수정본은 음이 바뀌었을 수 있어요": {
       "localizations": {
         "en": {
@@ -5410,6 +6340,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "修改处的音高和原版不同。这个修复版可能改变了音"
+          }
+        }
+      }
+    },
+    "바로 뒤에 같은 구간을 하나 더 만들어요. 따로 고칠 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make a copy right after it, edited on its own"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すぐ後ろに同じ区間をもう一つ作ります。別々に直せます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在后面再做一个同样的段落，可以单独修改"
+          }
+        }
+      }
+    },
+    "바로 들리는 비트에서 시작해 고쳐 나가요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start from a beat that plays right away, then make it yours."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すぐ鳴るビートから始めて、直していきます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从一个马上能听的节拍开始，再慢慢改。"
           }
         }
       }
@@ -5454,6 +6428,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "节拍稍有偏差"
+          }
+        }
+      }
+    },
+    "반 마디": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Half bars"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "半小節"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "半小节"
           }
         }
       }
@@ -5678,6 +6674,28 @@
         }
       }
     },
+    "베이스 리듬 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change bass rhythm"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ベースのリズムを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改贝斯节奏"
+          }
+        }
+      }
+    },
     "보관": {
       "localizations": {
         "en": {
@@ -5898,6 +6916,50 @@
         }
       }
     },
+    "복제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制"
+          }
+        }
+      }
+    },
+    "붐뱁 90": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boom bap 90"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブーンバップ 90"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Boom bap 90"
+          }
+        }
+      }
+    },
     "브릿지": {
       "localizations": {
         "en": {
@@ -6052,6 +7114,314 @@
         }
       }
     },
+    "비트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节拍"
+          }
+        }
+      }
+    },
+    "비트 만드는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the beat…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートを作成中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在创建节拍…"
+          }
+        }
+      }
+    },
+    "비트 만들기 실행 실패: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't run beat creation: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビート作成を実行できませんでした: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法运行节拍创建：%@"
+          }
+        }
+      }
+    },
+    "비트 이름": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beat name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビート名"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节拍名称"
+          }
+        }
+      }
+    },
+    "비트 파일 만드는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making the beat file…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートファイルを作成中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在生成节拍文件…"
+          }
+        }
+      }
+    },
+    "비트 파일 저장": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save beat file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートファイルを保存"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存节拍文件"
+          }
+        }
+      }
+    },
+    "비트 파일 저장됨: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beat file saved: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートファイルを保存しました: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "节拍文件已保存：%@"
+          }
+        }
+      }
+    },
+    "비트 파일을 만들지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't make the beat file"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートファイルを作れませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法生成节拍文件"
+          }
+        }
+      }
+    },
+    "비트 파일을 저장한 뒤 Claude에게 \"이 비트로 곡 뽑아 줘\"라고 말해 주세요. Suno가 이 비트를 바탕으로 노래를 만들어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the beat file, then tell Claude \"make a song from this beat\". Suno makes a song on it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートファイルを保存してから、Claude に「このビートで曲を作って」と伝えてください。Suno がこのビートをもとに歌を作ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存节拍文件后，对 Claude 说“用这个节拍做首歌”。Suno 会以这个节拍为基础做歌。"
+          }
+        }
+      }
+    },
+    "비트를 만들지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't make the beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートを作れませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法创建节拍"
+          }
+        }
+      }
+    },
+    "빈 비트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blank beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空のビート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空白节拍"
+          }
+        }
+      }
+    },
+    "사람 손맛": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Human feel"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヒューマナイズ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "人性化"
+          }
+        }
+      }
+    },
+    "사람 손맛 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change human feel"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ヒューマナイズを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改人性化"
+          }
+        }
+      }
+    },
+    "삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除"
+          }
+        }
+      }
+    },
     "삭제된 수정본": {
       "localizations": {
         "en": {
@@ -6092,6 +7462,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "新标记"
+          }
+        }
+      }
+    },
+    "새 비트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいビート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新节拍"
+          }
+        }
+      }
+    },
+    "새 비트…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Beat…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいビート…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新节拍…"
           }
         }
       }
@@ -6426,6 +7840,50 @@
         }
       }
     },
+    "세기 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change velocity"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "強さを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改力度"
+          }
+        }
+      }
+    },
+    "셰이커": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shaker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "シェイカー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沙锤"
+          }
+        }
+      }
+    },
     "소리": {
       "localizations": {
         "en": {
@@ -6444,6 +7902,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "声音"
+          }
+        }
+      }
+    },
+    "소리 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change sound"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换声音"
           }
         }
       }
@@ -6554,6 +8034,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "独奏：只听%@。打开多个就一起听，⌥-点击只听这一个（Suno 分轨）"
+          }
+        }
+      }
+    },
+    "솔로: 들을 때 이 줄만 (저장하는 비트에는 영향 없음)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo: hear only this row (the saved beat is not affected)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ソロ: 聴くときこの行だけ（保存するビートには影響しません）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独奏：试听时只听这一行（不影响保存的节拍）"
           }
         }
       }
@@ -7086,6 +8588,94 @@
         }
       }
     },
+    "쉬기 (N.C.)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rest (N.C.)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "休み (N.C.)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "休止 (N.C.)"
+          }
+        }
+      }
+    },
+    "스네어": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Snare"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スネア"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "军鼓"
+          }
+        }
+      }
+    },
+    "스윙": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Swing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スウィング"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摇摆"
+          }
+        }
+      }
+    },
+    "스윙 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change swing"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スウィングを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改摇摆"
+          }
+        }
+      }
+    },
     "스템": {
       "localizations": {
         "en": {
@@ -7394,6 +8984,28 @@
         }
       }
     },
+    "악기 추가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add vocals"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカルを重ねる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "叠加人声"
+          }
+        }
+      }
+    },
     "안 쓰기로 한 수정본이에요. 눌러서 펼치면 다시 들을 수 있어요": {
       "localizations": {
         "en": {
@@ -7482,6 +9094,28 @@
         }
       }
     },
+    "앞 코드 그대로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold the chord before"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "前のコードのまま"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延续前一个和弦"
+          }
+        }
+      }
+    },
     "앞뒤": {
       "localizations": {
         "en": {
@@ -7544,6 +9178,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "前后：和标记前后紧挨的声音比较（需要频段）。另一处重复：和再次唱相同歌词的地方比较"
+          }
+        }
+      }
+    },
+    "약간": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Light"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "少し"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻微"
           }
         }
       }
@@ -7702,6 +9358,28 @@
         }
       }
     },
+    "연장": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extend"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延長"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "延长"
+          }
+        }
+      }
+    },
     "열기": {
       "localizations": {
         "en": {
@@ -7786,6 +9464,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法读取音频：%@"
+          }
+        }
+      }
+    },
+    "오른쪽으로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move right"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右へ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向右移"
+          }
+        }
+      }
+    },
+    "오픈 햇": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open hat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オープンハット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开镲"
           }
         }
       }
@@ -7984,6 +9706,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "还没有成品"
+          }
+        }
+      }
+    },
+    "왼쪽으로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move left"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左へ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向左移"
           }
         }
       }
@@ -8606,6 +10350,28 @@
         }
       }
     },
+    "음량 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change level"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改音量"
+          }
+        }
+      }
+    },
     "음원 사이트의 압축과 비슷한 설정으로 만든 소리예요. 완성본과 같은 자리에서 바꿔 들어요.": {
       "localizations": {
         "en": {
@@ -8936,6 +10702,50 @@
         }
       }
     },
+    "이 구간에서 다시 넣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Put back in this section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この区間に戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "放回这个段落"
+          }
+        }
+      }
+    },
+    "이 구간에서 빼기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave out of this section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この区間から外す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从这个段落中移除"
+          }
+        }
+      }
+    },
     "이 구간에서는 이 스템이 원곡과 달라 스템에서만 수정하면 어긋나요. 곡 전체에서 수정해 주세요": {
       "localizations": {
         "en": {
@@ -8980,6 +10790,28 @@
         }
       }
     },
+    "이 길이의 드럼이 구간 끝까지 되풀이돼요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drums of this length repeat to the end of the section"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この長さのドラムが区間の終わりまで繰り返されます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个长度的鼓会重复到段落结束"
+          }
+        }
+      }
+    },
     "이 대역만 듣기": {
       "localizations": {
         "en": {
@@ -8998,6 +10830,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "只听这个频段"
+          }
+        }
+      }
+    },
+    "이 마디는 건반과 베이스가 쉬어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keys and bass rest in this bar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この小節はキーボードとベースが休みます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个小节键盘和贝斯休止"
+          }
+        }
+      }
+    },
+    "이 마디는 앞 마디의 코드를 이어서 쳐요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This bar plays on the chord of the bar before"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この小節は前の小節のコードを続けて弾きます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个小节延续前一小节的和弦"
           }
         }
       }
@@ -9112,6 +10988,50 @@
         }
       }
     },
+    "이 비트로 곡 뽑기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Make a song from this beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このビートで曲を作る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这个节拍做歌"
+          }
+        }
+      }
+    },
+    "이 비트를 그대로 깔고 목소리와 악기를 얹어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps this beat as it is and lays voice and instruments on top."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このビートをそのまま敷いて、声と楽器を重ねます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留这个节拍，在上面叠加人声和乐器。"
+          }
+        }
+      }
+    },
     "이 소리와 비슷하게 튀는 곳을 곡 전체에서 찾아요. 찾은 곳은 들어 보고 마커를 추가해요": {
       "localizations": {
         "en": {
@@ -9178,6 +11098,28 @@
         }
       }
     },
+    "이 스타일로 다시 연주해요. 템포와 구성은 남고 소리는 새로 나와요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plays it again in this style: the tempo and form stay, the sound is new."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このスタイルで弾き直します。テンポと構成は残り、音は新しくなります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用这个风格重新演奏：速度和结构保留，声音是新的。"
+          }
+        }
+      }
+    },
     "이 주파수 대역만 남겨서 듣기. 수정본에도 똑같이 적용돼요 (B)": {
       "localizations": {
         "en": {
@@ -9196,6 +11138,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "只保留这个频段来听，修复版也一样（B）"
+          }
+        }
+      }
+    },
+    "이 줄의 소리 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change this row's sound"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この行の音を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换这一行的声音"
+          }
+        }
+      }
+    },
+    "이 키의 코드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chords in this key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このキーのコード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个调的和弦"
           }
         }
       }
@@ -9262,6 +11248,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "用这个压缩版循环播放这里"
+          }
+        }
+      }
+    },
+    "이름 바꾸기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前を変更…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名…"
           }
         }
       }
@@ -9592,6 +11600,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "杂音"
+          }
+        }
+      }
+    },
+    "장조": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Major"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "長調"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大调"
           }
         }
       }
@@ -10234,6 +12264,28 @@
         }
       }
     },
+    "짧게": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stabs"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短促"
+          }
+        }
+      }
+    },
     "찌그러진 곳 %lld군데": {
       "localizations": {
         "en": {
@@ -10614,6 +12666,28 @@
         }
       }
     },
+    "취소": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
     "치찰음": {
       "localizations": {
         "en": {
@@ -10632,6 +12706,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "齿音"
+          }
+        }
+      }
+    },
+    "칸 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change step"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステップを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改格子"
+          }
+        }
+      }
+    },
+    "칸마다 몇 ms씩 앞뒤로, 세기도 조금씩 달라요. 다시 들어도 같아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Each step a few ms early or late, a little louder or softer; the same every time you play it"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステップごとに数ms前後し、強さも少しずつ変わります。何度聴いても同じです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每格前后偏几毫秒，力度也略有不同；每次播放都一样"
+          }
+        }
+      }
+    },
+    "커버": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cover"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カバー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻唱"
           }
         }
       }
@@ -10790,6 +12930,72 @@
         }
       }
     },
+    "코드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chords"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "和弦"
+          }
+        }
+      }
+    },
+    "코드 길이 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change chord cycle"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コードの長さを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改和弦长度"
+          }
+        }
+      }
+    },
+    "코드 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change chord"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コードを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改和弦"
+          }
+        }
+      }
+    },
     "코러스": {
       "localizations": {
         "en": {
@@ -10808,6 +13014,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "和声"
+          }
+        }
+      }
+    },
+    "클랩": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clap"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クラップ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拍手"
           }
         }
       }
@@ -11010,6 +13238,116 @@
         }
       }
     },
+    "키": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "调"
+          }
+        }
+      }
+    },
+    "키 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change key"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改调"
+          }
+        }
+      }
+    },
+    "키를 바꾸면 코드도 같이 옮겨져요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changing the key moves the chords with it"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーを変えるとコードも一緒に移ります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改调时和弦也会一起移调"
+          }
+        }
+      }
+    },
+    "킥": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kick"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キック"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "底鼓"
+          }
+        }
+      }
+    },
+    "킥 따라": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With the kick"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キックに合わせる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随底鼓"
+          }
+        }
+      }
+    },
     "타악기": {
       "localizations": {
         "en": {
@@ -11076,6 +13414,94 @@
         }
       }
     },
+    "템포": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンポ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速度"
+          }
+        }
+      }
+    },
+    "템포 1 내리기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo down 1"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンポを1下げる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速度降低 1"
+          }
+        }
+      }
+    },
+    "템포 1 올리기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tempo up 1"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンポを1上げる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "速度提高 1"
+          }
+        }
+      }
+    },
+    "템포 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change tempo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンポを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改速度"
+          }
+        }
+      }
+    },
     "툭 튀는 클릭·팝": {
       "localizations": {
         "en": {
@@ -11116,6 +13542,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "修好该文件或把它移到别处后，会恢复保存"
+          }
+        }
+      }
+    },
+    "패턴 길이 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change pattern length"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パターンの長さを変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改鼓型长度"
           }
         }
       }
@@ -11298,6 +13746,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "峰值到了 %@，所以停在 %@。不用限幅器。"
+          }
+        }
+      }
+    },
+    "하이햇": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hi-hat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハイハット"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "踩镲"
           }
         }
       }

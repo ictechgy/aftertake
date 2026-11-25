@@ -25,10 +25,12 @@ final class ProjectFiles {
         }
     }
 
-    func write<T: Encodable>(_ value: T, _ name: String) {
+    /// Whether it was written (most callers carry on either way; the beat says so).
+    @discardableResult
+    func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? enc.encode(value) else { return }
+        guard let data = try? enc.encode(value) else { return false }
         let target = url(name)
         let tmp = root.appendingPathComponent(".\(name).\(UUID().uuidString.prefix(8)).tmp")
         do {
@@ -37,13 +39,16 @@ final class ProjectFiles {
         } catch {
             try? FileManager.default.removeItem(at: tmp)
             // replaceItemAt fails when the target does not exist yet on some volumes
-            if !FileManager.default.fileExists(atPath: target.path) {
-                try? data.write(to: target, options: .atomic)
-            } else {
-                NSLog("AfterTake: write \(name) failed: \(error)")
+            if !FileManager.default.fileExists(atPath: target.path), (try? data.write(to: target, options: .atomic)) != nil {
+                lastSeen[name] = stamp(name)
+                return true
             }
+            NSLog("AfterTake: write \(name) failed: \(error)")
+            lastSeen[name] = stamp(name)   // as before: the file on disk is what the next check compares against
+            return false
         }
         lastSeen[name] = stamp(name)
+        return true
     }
 
     func stamp(_ name: String) -> FileStamp? { Self.stamp(at: url(name)) }
