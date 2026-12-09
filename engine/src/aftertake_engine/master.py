@@ -14,25 +14,34 @@ being built on the other are both added, and reported (`check`).
 from __future__ import annotations
 
 import contextlib
-import fcntl
+import hashlib
+import json
+import math
 import re
 import shutil
 import subprocess
+import threading
 import uuid
+import wave
 from datetime import datetime
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 import numpy as np
 
 from .candidates import MAX_LAG, measure_lag
-from .checks import melody_check, seam_check
+from .checks import master_diagnostics, melody_check, seam_check
+from .limiter import true_peak_limit
 from .messages import t as tr
-from .project import Project, ProjectError, decode, encode, ffmpeg, now_iso, read_json, write_json
+from .project import (
+    Project, ProjectError, decode, encode, ffmpeg, file_lock, now_iso, read_json, safe_project_path, write_json,
+)
 
 SCHEMA_VERSION = 1
-DEFAULTS = {"denoise": False, "soften": False, "loudness": True, "target": -14.0, "ceiling": -1.0}
+DEFAULTS = {"denoise": False, "soften": False, "polish": False, "loudness": True, "target": -14.0, "ceiling": -1.0,
+            "loudness_mode": "gain", "lra": 11.0}
 # the song pass the user picked on 2026-11-10 (YouTube master) and used on 2026-11-15 (release)
 DENOISE = "afftdn=nr=18:nf=-40"
 SOFTEN = "highshelf=f=7500:g=-4.5"
@@ -42,6 +51,34 @@ TAIL = 0.5
 PEAK_MARGIN = 0.05     # dB: ffmpeg's summary gives the true peak to 0.1 dB, so the gain keeps this much more room
 EDGE = 0.005           # s: a region's times are rounded to 1 ms; its window reaches this far past them
 LRC_GAP = 3.0          # seconds after a line's end with no singing: LRC gets an empty line there
+
+_AUDIO_SHA_LOCK = threading.Lock()
+_SOURCE_SHA_CACHE: dict[tuple[str, int, int, int, int], str] = {}
+
+
+def _source_audio_sha256(project: Project) -> str | None:
+    """Stat-cached SHA-256 of `project.audio_path` so source audio replacements invalidate masters."""
+    from .stems import _audio_sha256
+
+    try:
+        path = project.audio_path
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    with _AUDIO_SHA_LOCK:
+        cached = _SOURCE_SHA_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        digest = _audio_sha256(path)
+    except OSError:
+        return None
+    with _AUDIO_SHA_LOCK:
+        if len(_SOURCE_SHA_CACHE) >= 64:
+            _SOURCE_SHA_CACHE.clear()
+        _SOURCE_SHA_CACHE[key] = digest
+    return digest
 
 
 # -- settings and what goes in --------------------------------------------------------------------
@@ -61,18 +98,34 @@ class _Frozen:
 
 
 
-def settings(project: Project) -> dict:
-    """The app's 완성본 settings (app.json `master`), filled with defaults and kept in range."""
-    raw = project.app_settings.get("master") or {}
+def _settings(raw: dict | None) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
     s = dict(DEFAULTS)
-    for k in ("denoise", "soften", "loudness"):
+    for k in ("denoise", "soften", "polish", "loudness"):
         if isinstance(raw.get(k), bool):
             s[k] = raw[k]
     for k, lo, hi in (("target", -30.0, -6.0), ("ceiling", -6.0, 0.0)):
         v = raw.get(k)
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             s[k] = float(min(hi, max(lo, v)))
+    if raw.get("loudness_mode") in ("gain", "true_peak_limit", "loudnorm_dynamic"):
+        s["loudness_mode"] = raw["loudness_mode"]
+    lra = raw.get("lra", s["lra"])
+    if not isinstance(lra, bool):
+        try:
+            lra = float(lra)
+        except (TypeError, ValueError, OverflowError):
+            pass
+        else:
+            if math.isfinite(lra):
+                clamped = min(20.0, max(1.0, lra))
+                s["lra"] = math.floor(clamped * 10.0 + 0.5) / 10.0
     return s
+
+
+def settings(project: Project) -> dict:
+    """The app's 완성본 settings (app.json `master`), filled with defaults and kept in range."""
+    return _settings(project.app_settings.get("master"))
 
 
 def chosen(project: Project) -> list[dict]:
@@ -106,10 +159,13 @@ def inputs(project: Project) -> dict:
             ok = a is not None and (project.root / a["file"]).exists()
             bases.append({"id": b, "file": a["file"] if ok else None})
             c = a if ok else None
-    return {"fixes": [{"mark_id": f["mark_id"], "candidate_id": f["candidate_id"], "file": f["file"]}
-                      for f in fixes],
-            "bases": bases,
-            "settings": settings(project)}
+    out = {"fixes": [{"mark_id": f["mark_id"], "candidate_id": f["candidate_id"], "file": f["file"]}
+                     for f in fixes],
+           "bases": bases,
+           "settings": settings(project)}
+    if (sha := _source_audio_sha256(project)) is not None:
+        out["audio_sha256"] = sha
+    return out
 
 
 def _members(project: Project, fixes: list[dict]) -> list[dict]:
@@ -311,28 +367,120 @@ def _delay(x: np.ndarray, y: np.ndarray, sr: int) -> int:
     return measure_lag(x, y[at:], at, sr, span=4.0)
 
 
-def song_pass(y: np.ndarray, sr: int, s: dict) -> tuple[np.ndarray, int]:
+def _polish_tile(tile: np.ndarray, sr: int, global_abs_thr: float | None = None) -> np.ndarray:
+    """Apply zero-lag dyneq, Side HF ICC stabilization, and HF slew softening to one bounded tile."""
+    from .chain import _istft, _stft, dyneq
+    from .spectral import hf_slew_soften, icc_side_glitter_cut
+
+    if len(tile) == 0 or float(np.max(np.abs(tile))) < 1e-5:
+        return tile.astype(np.float32, copy=True)
+    z = dyneq(tile, sr, 0.45, band=(2000.0, min(11500.0, sr * 0.45)))
+    if z.shape[1] == 2:
+        n, hop = 2048, 512
+        spec, win, n_out, n_pad = _stft(z, n, hop)
+        f = np.fft.rfftfreq(n, 1.0 / sr)
+        cut_s = icc_side_glitter_cut(spec[:, :, 0], spec[:, :, 1], f, sr, hop, 0.8, lo=6500.0, max_db=2.8)
+        if np.any(cut_s > 0.05):
+            side = (spec[:, :, 0] - spec[:, :, 1]) / np.sqrt(2.0)
+            gain_s = 10.0 ** (-cut_s / 20.0)
+            delta_s = _istft(side[:, :, None] * (gain_s[:, :, None] - 1.0), win, n_out, n_pad, n, hop)[:, 0]
+            del spec, cut_s, side, gain_s
+            s_out = z.astype(np.float64)
+            inv_sq2 = 1.0 / np.sqrt(2.0)
+            s_out[:, 0] += delta_s * inv_sq2
+            s_out[:, 1] -= delta_s * inv_sq2
+            z = s_out.astype(np.float32)
+            del s_out, delta_s
+    return hf_slew_soften(z, sr, 0.35, cutoff_hz=8000.0, global_abs_thr=global_abs_thr)
+
+
+def _song_polish(y: np.ndarray, sr: int, skip_spans: list[tuple[float, float]] | None = None) -> np.ndarray:
+    """Zero-FFmpeg, zero-lag dynamic AI glare/metallic polish for whole songs (overlap-tiled for bounded RAM).
+
+    - Tames dynamic 2-6 kHz glare and 4-12 kHz harshness (skipping spans already fixed by markers).
+    - Stabilizes incoherent HF stereo Side fizz (6.5-15 kHz) while keeping Mid bit-identical.
+    - Softens extreme HF acceleration spikes (> 8 kHz) without dulling steady highs.
+    """
+    n = len(y)
+    if n == 0:
+        return y.astype(np.float32)
+    stride = max(1, n // 100_000)
+    global_abs_thr = float(np.percentile(np.abs(y[::stride]), 99.5)) * 0.015 + 1e-5
+    core_n = min(int(round(4.0 * sr)), 192_000)
+    ctx_n = min(int(round(1.0 * sr)), 64_000)
+    xf_n = min(core_n // 4, int(round(0.20 * sr)))
+
+    if n <= core_n + 2 * ctx_n:
+        z = _polish_tile(y.astype(np.float32), sr, global_abs_thr=global_abs_thr)
+    else:
+        z = np.empty((n, y.shape[1]), dtype=np.float32)
+        step = max(1, core_n - xf_n)
+        ramp = (np.sin(np.linspace(0.0, np.pi / 2.0, xf_n)) ** 2).astype(np.float32)[:, None]
+        s = 0
+        while s < n:
+            e = min(n, s + core_n)
+            in_a = max(0, s - ctx_n)
+            in_b = min(n, e + ctx_n)
+            seg = _polish_tile(y[in_a:in_b].astype(np.float32), sr, global_abs_thr=global_abs_thr)[s - in_a:e - in_a]
+            if s == 0:
+                z[0:e] = seg
+            else:
+                ov = min(xf_n, e - s)
+                if ov > 0:
+                    z[s:s + ov] = z[s:s + ov] * (1.0 - ramp[:ov]) + seg[:ov] * ramp[:ov]
+                if e - s > ov:
+                    z[s + ov:e] = seg[ov:]
+            if e >= n:
+                break
+            s += step
+
+    if skip_spans:
+        # Preserve already marker-fixed regions with a 150 ms raised-cosine crossfade
+        fade_n = max(1, int(round(0.15 * sr)))
+        keep = np.ones(len(z), dtype=np.float32)
+        for s0, e0 in skip_spans:
+            a = max(0, int(round(float(s0) * sr)))
+            b = min(len(z), int(round(float(e0) * sr)))
+            if b <= a:
+                continue
+            keep[a:b] = 0.0
+            k0 = min(fade_n, a)
+            if k0 > 0:
+                ramp = (np.sin(np.linspace(0, np.pi / 2, k0)) ** 2).astype(np.float32)
+                keep[a - k0:a] = np.minimum(keep[a - k0:a], ramp[::-1])
+            k1 = min(fade_n, len(z) - b)
+            if k1 > 0:
+                ramp = (np.sin(np.linspace(0, np.pi / 2, k1)) ** 2).astype(np.float32)
+                keep[b:b + k1] = np.minimum(keep[b:b + k1], ramp)
+        z = (y.astype(np.float32) + (z - y.astype(np.float32)) * keep[:, None]).astype(np.float32)
+    return z
+
+
+def song_pass(y: np.ndarray, sr: int, s: dict, skip_spans: list[tuple[float, float]] | None = None) -> tuple[np.ndarray, int]:
     """The optional song-wide pass. Returns (audio, delay removed in samples)."""
     af = ",".join(f for on, f in ((s["denoise"], DENOISE), (s["soften"], SOFTEN)) if on)
-    if not af:
-        return y, 0
-    ch = y.shape[1]
-    pad = np.zeros((int(0.2 * sr), ch), np.float32)   # silence after the end, so the delay keeps the real tail
-    r = subprocess.run(
-        [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-", "-af", af,
-         "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-"],
-        input=np.ascontiguousarray(np.concatenate([y, pad]), dtype=np.float32).tobytes(),
-        capture_output=True, check=True)
-    z = np.frombuffer(r.stdout, dtype=np.float32).reshape(-1, ch)
-    lag = _delay(y, z, sr) if s["denoise"] else 0      # afftdn delays its output (about 1200 samples)
-    if lag > 0:
-        z = z[lag:]
-    return _fit(z, len(y)), lag
+    lag = 0
+    z = y.astype(np.float32)
+    if af:
+        ch = y.shape[1]
+        pad = np.zeros((int(0.2 * sr), ch), np.float32)   # silence after the end, so the delay keeps the real tail
+        r = subprocess.run(
+            [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-", "-af", af,
+             "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-"],
+            input=np.ascontiguousarray(np.concatenate([y, pad]), dtype=np.float32).tobytes(),
+            capture_output=True, check=True)
+        z = np.frombuffer(r.stdout, dtype=np.float32).reshape(-1, ch)
+        lag = _delay(y, z, sr) if s["denoise"] else 0      # afftdn delays its output (about 1200 samples)
+        if lag > 0:
+            z = z[lag:]
+        z = _fit(z, len(y))
+    if s.get("polish"):
+        z = _song_polish(z, sr, skip_spans=skip_spans)
+    return z, lag
 
 
 def measure(y: np.ndarray | Path, sr: int) -> dict:
-    """Integrated loudness (LUFS) and true peak (dBTP) by ffmpeg's EBU R128 meter (BS.1770, 4x true peak), of
-    samples or of a file (the WAV as written)."""
+    """Integrated loudness, true peak and loudness range by ffmpeg's EBU R128 meter (BS.1770, 4x true peak)."""
     if isinstance(y, Path):
         src, data = ["-i", str(y)], None
     else:
@@ -345,13 +493,54 @@ def measure(y: np.ndarray | Path, sr: int) -> dict:
     summary = text[text.rfind("Summary:"):]
     i = re.search(r"I:\s+(-?[\d.]+|-inf)\s+LUFS", summary)
     tp = re.search(r"Peak:\s+(-?[\d.]+|-inf)\s+dB(?:FS|TP)", summary)
+    lra = re.search(r"LRA:\s+([\d.]+)\s+LU", summary)
     if r.returncode != 0 or not i or not tp:
         raise ProjectError(tr("음량을 재지 못했어요."))
 
     def num(m):
         return None if "inf" in m.group(1) else round(float(m.group(1)), 2)
 
-    return {"i": num(i), "tp": num(tp)}
+    peak = num(tp)
+    return {"i": num(i) if peak is not None else None, "tp": peak,
+            "lra": num(lra) if lra and peak is not None else None}
+
+
+def _loudnorm_report(result: subprocess.CompletedProcess) -> dict:
+    """FFmpeg's final loudnorm report, amid the stream information and progress on stderr."""
+    start = result.stderr.rfind(b"{")
+    stop = result.stderr.find(b"}", start)
+    if result.returncode == 0 and 0 <= start < stop:
+        try:
+            return json.loads(result.stderr[start:stop + 1])
+        except ValueError:
+            pass
+    raise ProjectError(tr("음량을 재지 못했어요."))
+
+
+def _loudnorm_dynamic(y: np.ndarray, sr: int, s: dict) -> tuple[np.ndarray, str] | None:
+    """Measure and then normalize the same PCM. A non-finite report leaves the gain path in charge."""
+    ch = y.shape[1]
+    command = [ffmpeg(), "-hide_banner", "-nostats", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-"]
+    data = np.ascontiguousarray(y, dtype="<f4").tobytes()
+    af = f"loudnorm=I={s['target']}:TP={s['ceiling']}:LRA={s['lra']}"
+    first = _loudnorm_report(subprocess.run(
+        [*command, "-af", af + ":print_format=json", "-f", "null", "-"], input=data, capture_output=True))
+    if any(str(v).lower().lstrip("+-") in ("inf", "infinity", "nan") for v in first.values()):
+        return None
+    fields = (("measured_I", "input_i"), ("measured_TP", "input_tp"), ("measured_LRA", "input_lra"),
+              ("measured_thresh", "input_thresh"), ("offset", "target_offset"))
+    try:
+        measured = ":".join(f"{option}={float(first[key]):g}" for option, key in fields)
+    except (KeyError, TypeError, ValueError) as e:
+        raise ProjectError(tr("음량을 재지 못했어요.")) from e
+    second = subprocess.run(
+        [*command, "-af", f"{af}:{measured}:linear=true:print_format=json", "-ar", str(sr), "-ac", str(ch),
+         "-f", "f32le", "-"], input=data, capture_output=True)
+    mode = _loudnorm_report(second).get("normalization_type")
+    if mode not in ("linear", "dynamic"):
+        raise ProjectError(tr("음량을 재지 못했어요."))
+    # Dynamic processing resamples internally, and its flush can emit a full final block.
+    return _fit(np.frombuffer(second.stdout, dtype="<f4").reshape(-1, ch), len(y)), mode
 
 
 def loudness_gain(before: dict, s: dict, peak: float) -> tuple[float, bool]:
@@ -373,12 +562,8 @@ def loudness_gain(before: dict, s: dict, peak: float) -> tuple[float, bool]:
 def _building(project: Project):
     """One 완성본 at a time per project (the app and an AI may both ask). Not the engine lock: a build takes
     seconds and must not hold up add_candidate."""
-    with open(project.root / ".master.lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+    with file_lock(project.root / ".master.lock"):
+        yield
 
 
 def _ranges(members: list[dict]) -> list[list[float]]:
@@ -397,7 +582,13 @@ def status(project: Project) -> dict | None:
     m = read_json(project.root / "master.json")
     if not m or not (project.root / m.get("file", "")).exists():
         return None
-    return {**m, "out_of_date": m.get("inputs") != inputs(project)}
+    recorded = m.get("inputs")
+    now = inputs(project)
+    if isinstance(recorded, dict) and isinstance(recorded.get("settings"), dict):
+        recorded = {**recorded, "bases": recorded.get("bases", []), "settings": _settings(recorded["settings"])}
+        if "audio_sha256" not in recorded and "audio_sha256" in now:
+            now = {k: v for k, v in now.items() if k != "audio_sha256"}
+    return {**m, "out_of_date": recorded != now}
 
 
 def build(project: Project) -> dict:
@@ -418,15 +609,40 @@ def _build(live: Project) -> dict:
     own = _ranges(members)
     # the fixes together, before the song pass: each was checked alone, but two side by side can still
     # change notes or leave a step between them
-    checks = {"melody": melody_check(x, y, sr, own), "seams": seam_check(x, y, sr, own)} if own else None
+    intended: list[dict] = []
+    seen_intended: set[tuple] = set()
+    for c in members:
+        for it in (c.get("intended") or []):
+            if not isinstance(it, dict) or "start" not in it or "end" not in it:
+                continue
+            key = (round(float(it["start"]), 3), round(float(it["end"]), 3),
+                   round(float(it.get("cents") or 0.0), 2), round(float(it.get("shift_ms") or 0.0), 2))
+            if key not in seen_intended:
+                seen_intended.add(key)
+                intended.append(it)
+    checks = {"melody": melody_check(x, y, sr, own, intended=intended or None),
+              "seams": seam_check(x, y, sr, own)} if own else None
     if checks and checks["melody"]["kept"] is False and not any(w["key"] == "melody" for w in warnings):
-        warnings.append({"key": "combined", "marks": [], "at": checks["melody"]["differs"][0]})
+        differs = checks["melody"].get("differs") or []
+        warnings.append({"key": "combined", "marks": [], **({"at": differs[0]} if differs else {})})
     del x
-    y, lag = song_pass(y, sr, s)
+    y, lag = song_pass(y, sr, s, skip_spans=own)
     before = measure(y, sr)
-    gain, stopped = loudness_gain(before, s, float(np.abs(y).max()) if len(y) else 0.0)
-    if gain:
-        y = (y.astype(np.float64) * 10 ** (gain / 20)).astype(np.float32)
+    mode = s["loudness_mode"]
+    dynamic = s["loudness"] and mode == "loudnorm_dynamic"
+    limit_mode = s["loudness"] and mode == "true_peak_limit"
+    norm = _loudnorm_dynamic(y, sr, s) if dynamic and before["i"] is not None and len(y) >= 0.5 * sr else None
+    effective_mode, gain, stopped, max_gr_db = "gain", 0.0, False, None
+    if limit_mode and before["i"] is not None and len(y) > 0:
+        y, lim_info = true_peak_limit(y, sr, s["target"], s["ceiling"], before_lufs=before["i"], max_gain_db=MAX_GAIN)
+        effective_mode = "true_peak_limit"
+        max_gr_db = lim_info.get("max_gr_db")
+    elif norm is None:
+        gain, stopped = loudness_gain(before, s, float(np.abs(y).max()) if len(y) else 0.0)
+        if gain:
+            y = (y.astype(np.float64) * 10 ** (gain / 20)).astype(np.float32)
+    else:
+        y, effective_mode = norm
     by_id = {c["id"]: c for c in project.candidates}
     marks = {m["id"]: m for m in project.marks}
     fixes = []
@@ -438,30 +654,75 @@ def _build(live: Project) -> dict:
                       "strength": c.get("strength") if c else None, "missing": f["file"] is None})
     old = read_json(project.root / "master.json") or {}
     rel = f"master-{uuid.uuid4().hex[:8]}.wav"
-    encode(y, project.root / rel, sr)            # audio first, then the JSON that points at it
-    after = measure(project.root / rel, sr)      # what was written (24-bit)
-    out = {
-        "schema_version": SCHEMA_VERSION, "created": now_iso(), "file": rel,
-        "sample_rate": sr, "channels": int(y.shape[1]), "duration": round(len(y) / sr, 3),
-        "inputs": inp, "fixes": fixes, "members": [c["id"] for c in members], "changed": own,
-        "checks": checks,
-        "song_pass": {"filters": [f for on, f in ((s["denoise"], DENOISE), (s["soften"], SOFTEN)) if on],
-                      "delay_samples": lag},
-        "loudness": {"on": s["loudness"], "target": s["target"], "ceiling": s["ceiling"], "before": before,
-                     "gain_db": gain, "after": after, "stopped_by_peak": stopped},
-        "warnings": warnings,
-    }
+    wav_path = project.root / rel
+    ch = int(y.shape[1])
+    n_samples = len(y)
     try:
+        encode(y, wav_path, sr)
+        del y
+        after = measure(wav_path, sr)          # measure the actual 24-bit release WAV
+        tp_after = after.get("tp")
+        target_met = not s["loudness"] or (
+            after["i"] is not None
+            and abs(after["i"] - s["target"]) <= 0.35
+            and tp_after is not None
+            and tp_after <= s["ceiling"] + 0.15
+        )
+        if dynamic:
+            gain = round(after["i"] - before["i"], 2) if after["i"] is not None and before["i"] is not None else 0.0
+            stopped = not target_met
+        elif effective_mode == "true_peak_limit":
+            gain = round(after["i"] - before["i"], 2) if after["i"] is not None and before["i"] is not None else 0.0
+            stopped = False
+        y_release = decode(wav_path, sr, ch)
+        diagnostics = master_diagnostics(y_release, sr, after=after)
+        del y_release
+        stems_data = read_json(project.root / "stems.json") or {}
+        used_stems = sorted({str(c["stem"]) for c in members if c.get("stem")})
+        stem_provenance = None
+        if isinstance(stems_data, dict) and stems_data.get("parts"):
+            s_src = stems_data.get("source") if isinstance(stems_data.get("source"), dict) else {}
+            w_lic = s_src.get("weights_license")
+            non_comm = isinstance(w_lic, str) and (
+                "#327" in w_lic or "research" in w_lic.lower() or "non-commercial" in w_lic.lower()
+            )
+            if used_stems or non_comm:
+                stem_provenance = {
+                    "provider": s_src.get("provider") or "suno",
+                    "model": s_src.get("model"),
+                    "weights_license": w_lic,
+                    "commercial_safe": not non_comm,
+                    "used_stems": used_stems,
+                }
+        out = {
+            "schema_version": SCHEMA_VERSION, "created": now_iso(), "file": rel,
+            "sample_rate": sr, "channels": ch, "duration": round(n_samples / sr, 3),
+            "inputs": inp, "fixes": fixes, "members": [c["id"] for c in members], "changed": own,
+            "checks": checks,
+            **({"stem_provenance": stem_provenance} if stem_provenance is not None else {}),
+            "song_pass": {"filters": [f for on, f in ((s["denoise"], DENOISE), (s["soften"], SOFTEN),
+                                                    (s.get("polish"), "polish")) if on],
+                          "delay_samples": lag},
+            "loudness": {"on": s["loudness"], "target": s["target"], "ceiling": s["ceiling"], "before": before,
+                         "gain_db": gain, "after": after, "stopped_by_peak": stopped, "mode": mode,
+                         "effective_mode": effective_mode, "target_met": target_met,
+                         "lra_before": before.get("lra"), "lra_after": after.get("lra"),
+                         **({"max_gr_db": max_gr_db} if max_gr_db is not None else {})},
+            "diagnostics": diagnostics,
+            "warnings": warnings,
+        }
         write_json(project.root / "master.json", out)
     except BaseException:
         # not published (unless the rename happened before the stop): the old 완성본 and its preview stay
         if (read_json(project.root / "master.json") or {}).get("file") != rel:
-            (project.root / rel).unlink(missing_ok=True)
+            wav_path.unlink(missing_ok=True)
         raise
     if old.get("file") and old["file"] != rel:
         try:
-            (project.root / old["file"]).unlink(missing_ok=True)
-        except OSError:      # published already: an old file that won't go is left, not reported as a failure
+            old_path = safe_project_path(project.root, old["file"])
+            if old_path.parent == project.root.resolve():
+                old_path.unlink(missing_ok=True)
+        except (ProjectError, OSError):      # published already: an old file that won't go or points outside is left
             pass
     from .codec import clear
 
@@ -592,20 +853,161 @@ def versions() -> dict:
     return out
 
 
-def export(project: Project, dest: str | Path) -> dict:
-    """Write `<dest>/<title>-<date>/`: the 완성본 WAV, lyrics (TXT, LRC, TTML; none without lyrics) and how it
-    was made (README.md, aftertake.json). Makes the 완성본 first when there is none or it is out of date. The
-    folder is written under a temporary name and renamed at the end, so a failed export leaves no half folder."""
+def _rpp_string(value: str) -> str:
+    """Quote a single REAPER field using one of its three quote delimiters."""
+    value = " ".join(value.replace("\x00", " ").splitlines())
+    for quote in ('"', "'", "`"):
+        if quote not in value:
+            return f"{quote}{value}{quote}"
+    return "`" + value.replace("`", "'") + "`"
+
+
+def _reaper_bpm(project: Project) -> float:
+    audio = project.audio_path
+    if not audio.is_file():
+        return 120.0
+    actual_sha = None
+    for filename in ("tempo.json", "beats.json"):
+        path = project.root / filename
+        if path.is_symlink():
+            continue
+        try:
+            tempo = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(tempo, dict):
+            continue
+        bpm = tempo.get("bpm")
+        if type(bpm) not in (int, float) or not math.isfinite(bpm) or bpm <= 0:
+            continue
+        sha = tempo.get("audio_sha256")
+        if sha is not None:
+            if actual_sha is None:
+                with audio.open("rb") as f:
+                    actual_sha = hashlib.file_digest(f, "sha256").hexdigest()
+            if sha == actual_sha:
+                return bpm
+        elif filename == "tempo.json" and tempo.get("audio", audio.name) == project.meta["audio"]:
+            if path.stat().st_mtime_ns >= audio.stat().st_mtime_ns:
+                return bpm
+    return 120.0
+
+
+def _rpp_track(title: str, wav: str, duration: float, *, muted: bool) -> list[str]:
+    return [f"  <TRACK {{{uuid.uuid4()}}}", f"    NAME {_rpp_string(title)}", f"    SEL {int(not muted)}",
+            "    MAINSEND 1 0", "    <ITEM", "      POSITION 0", f"      LENGTH {duration:.12f}", "      LOOP 0",
+            f"      MUTE {int(muted)} 0", "      <SOURCE WAVE", f"        FILE {_rpp_string(wav)}", "      >",
+            "    >", "  >"]
+
+
+def _write_reaper(project: Project, folder: Path, wav: str, duration: float, st_lines: list[list[dict]]) -> list[str]:
+    rows = ["<REAPER_PROJECT 0.1", "  TIMELOCKMODE 0", "  TEMPOENVLOCKMODE 0",
+            f"  TEMPO {_reaper_bpm(project):.12g} 4 4"]
+    marks = project.marks
+    for n, mark in enumerate(marks, 1):
+        start = mark.get("start")
+        if type(start) not in (int, float) or not math.isfinite(start):
+            continue
+        time = min(duration, max(0.0, start))
+        label = mark.get("note") or mark.get("kind") or f"Marker {n}"
+        rows.append(f"  MARKER {n} {time:.12f} {_rpp_string(label)} 0")
+    lines = (ln for stanza in st_lines for ln in stanza)
+    for n, (section, group) in enumerate(groupby(lines, key=lambda ln: ln["section"]), len(marks) + 1):
+        section_lines = list(group)
+        start = min(duration, section_lines[0]["s"])
+        end = min(duration, max(ln["e"] for ln in section_lines))
+        if section and end > start:
+            rows += [f"  MARKER {n} {start:.12f} {_rpp_string(section)} 1 0 1 R {{{uuid.uuid4()}}} 0",
+                     f'  MARKER {n} {end:.12f} "" 1']
+
+    rows += _rpp_track(project.meta["title"], wav, duration, muted=False)
+    written = []
+    stems_dir = project.root.resolve() / "stems"
+    manifest = read_json(project.root / "stems.json") or {}
+    for stem in manifest.get("parts", []):
+        part, file = stem.get("part"), stem.get("file")
+        if not isinstance(part, str) or not re.fullmatch(r"[\w-]+", part) or not file:
+            continue
+        try:
+            source = safe_project_path(project.root, file, allowed_subdirs=("stems",))
+        except ProjectError:
+            continue
+        rel = f"stems/{part}.wav"
+        if source.parent != stems_dir or source.suffix.lower() != ".wav" or not source.is_file() or rel in written:
+            continue
+        (folder / "stems").mkdir(exist_ok=True)
+        shutil.copyfile(source, folder / rel)
+        rows += _rpp_track(stem.get("name") or part, rel, duration, muted=True)
+        written.append(rel)
+    rpp = Path(wav).with_suffix(".rpp").name
+    (folder / rpp).write_text("\n".join(rows + [">", ""]), encoding="utf-8")
+    return [rpp, *written]
+
+
+EXPORT_FORMATS = (None, "wav", "alac", "aac")
+
+
+def _encode_export_audio(wav_src: Path, folder: Path, name: str, sr: int, ch: int, export_format: str) -> str:
+    """Encode an additional Apple delivery file (24-bit ALAC or ADM AAC-256) alongside the release WAV."""
+    import os
+
+    afconvert = "/usr/bin/afconvert"
+    has_af = os.access(afconvert, os.X_OK)
+    if export_format == "alac":
+        out_name = f"{name}-alac.m4a"
+        out_path = folder / out_name
+        cmd = ([afconvert, str(wav_src), "-d", "alac", "-f", "m4af", str(out_path)]
+               if has_af else [ffmpeg(), "-v", "error", "-y", "-i", str(wav_src), "-c:a", "alac", str(out_path)])
+        subprocess.run(cmd, check=True, capture_output=True)
+        return out_name
+    out_name = f"{name}-aac.m4a"
+    out_path = folder / out_name
+    rate = min(sr, 48000)
+    if has_af:
+        fmt = "aac" if rate == sr else f"aac@{rate}"
+        src_arg = wav_src
+        mono_tmp: Path | None = None
+        if ch == 1:
+            mono_tmp = folder / f".{name}-mono-st.wav"
+            encode(np.repeat(decode(wav_src, sr, 1) * np.float32(2 ** -0.5), 2, axis=1), mono_tmp, sr, float32=True)
+            src_arg = mono_tmp
+        cmd = [afconvert, str(src_arg), "-d", fmt, "-f", "m4af", "-b", "256000", "-q", "127", "-s", "2"]
+        if rate != sr:
+            cmd += ["-r", "127", "--src-complexity", "bats"]
+        cmd += ["--soundcheck-generate", "--media-kind", "Music", str(out_path)]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+        finally:
+            if mono_tmp is not None:
+                mono_tmp.unlink(missing_ok=True)
+        return out_name
+    cmd = [ffmpeg(), "-v", "error", "-y", "-i", str(wav_src), "-ac", "2", "-ar", str(rate),
+           "-c:a", "aac", "-b:a", "256k", str(out_path)]
+    subprocess.run(cmd, check=True, capture_output=True)
+    return out_name
+
+
+def export(project: Project, dest: str | Path, export_daw: str | None = None,
+           export_format: str | None = None) -> dict:
+    """Write `<dest>/<title>-<date>/`: the 완성본 WAV (plus optional ALAC/AAC Apple delivery copy), lyrics
+    (TXT, LRC, TTML; none without lyrics) and how it was made (README.md, aftertake.json). Makes the 완성본
+    first when there is none or it is out of date. `export_daw="reaper"` adds a REAPER project with markers,
+    lyric regions and the project's stems. `export_format` may be None/"wav", "alac", or "aac"."""
+    if export_daw not in (None, "reaper"):
+        raise ProjectError(tr("지원하지 않는 DAW 형식이에요: {format}", format=export_daw))
+    if export_format not in EXPORT_FORMATS:
+        raise ProjectError(tr("지원하지 않는 오디오 형식이에요: {format}", format=export_format))
     base = Path(dest).expanduser()
     if not base.is_dir():
         raise ProjectError(tr("폴더가 없어요: {path}", path=base))
     with _building(project):
         st = status(project)
         m = _build(project) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}
-        return _export(project, base, m)
+        return _export(project, base, m, export_daw, export_format)
 
 
-def _export(project: Project, base: Path, m: dict) -> dict:
+def _export(project: Project, base: Path, m: dict, export_daw: str | None,
+            export_format: str | None = None) -> dict:
     title = project.meta["title"]
     name = _safe(title)
     day = datetime.now().strftime("%Y-%m-%d")
@@ -613,14 +1015,23 @@ def _export(project: Project, base: Path, m: dict) -> dict:
     tmp.mkdir()
     try:
         wav = f"{name}.wav"
-        shutil.copyfile(project.root / m["file"], tmp / wav)
+        shutil.copyfile(safe_project_path(project.root, m["file"]), tmp / wav)
         written = [wav]
-        st_lines = stanzas(project, m["duration"])
+        if export_format in ("alac", "aac"):
+            written.append(_encode_export_audio(tmp / wav, tmp, name, int(m["sample_rate"]),
+                                                int(m["channels"]), export_format))
+        duration = m["duration"]
+        if export_daw == "reaper":
+            with wave.open(str(tmp / wav), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+        st_lines = stanzas(project, duration)
         if st_lines:
             for fname, text in (("lyrics.txt", lyrics_txt(st_lines)), ("lyrics.lrc", lyrics_lrc(st_lines, title)),
-                                ("lyrics.ttml", lyrics_ttml(st_lines, m["duration"]))):
+                                ("lyrics.ttml", lyrics_ttml(st_lines, duration))):
                 (tmp / fname).write_text(text, encoding="utf-8")
                 written.append(fname)
+        if export_daw == "reaper":
+            written.extend(_write_reaper(project, tmp, wav, duration, st_lines))
         record = {**m, "exported": now_iso(), "title": title, "project": project.meta["slug"],
                   "lyrics_offset": project.lyrics_offset, "versions": versions(), "files": written}
         if cp := _codec_record(project, m["file"]):
@@ -675,16 +1086,26 @@ def readme(r: dict) -> str:
     if not r["fixes"]:
         rows.append("- None: the original as it was.")
     sp = r["song_pass"]["filters"]
-    rows += ["", "## Song pass", "", ("- ffmpeg " + ", ".join(f"`{x}`" for x in sp)
-                                      + (f" (delay of {r['song_pass']['delay_samples']} samples removed)"
-                                         if r["song_pass"]["delay_samples"] else "")) if sp else "- None.",
+    sp_ff = [x for x in sp if x != "polish"]
+    sp_lines = []
+    if sp_ff:
+        sp_lines.append("- ffmpeg " + ", ".join(f"`{x}`" for x in sp_ff)
+                        + (f" (delay of {r['song_pass']['delay_samples']} samples removed)"
+                           if r["song_pass"]["delay_samples"] else ""))
+    if "polish" in sp:
+        sp_lines.append("- `polish` (zero-lag NumPy dynamic glare, HF Side coherence, and slew polish)")
+    rows += ["", "## Song pass", "", *(sp_lines if sp_lines else ["- None."]),
              "", "## Loudness", ""]
     if L["on"]:
         rows.append(f"- Target {L['target']:g} LUFS, ceiling {L['ceiling']:g} dBTP: gain {L['gain_db']:+.2f} dB from "
-                    f"{L['before']['i']} LUFS, {L['before']['tp']} dBTP. No limiter."
-                    + (" The ceiling stopped it before the target." if L["stopped_by_peak"] else ""))
+                    f"{L['before']['i']} LUFS, {L['before']['tp']} dBTP."
+                    + (" The ceiling stopped it before the target."
+                       if L["stopped_by_peak"] and L.get("mode", "gain") == "gain" else ""))
     else:
         rows.append("- Off." + (f" Gain {L['gain_db']:+.2f} dB so nothing clips." if L["gain_db"] else ""))
+    rows.append(f"- Mode `{L.get('mode', 'gain')}` with `{L.get('effective_mode', 'gain')}` processing."
+                + (f" Max gain reduction {L['max_gr_db']:.2f} dB." if L.get("max_gr_db") is not None else "")
+                + (f" Target {'met' if L['target_met'] else 'missed'}." if "target_met" in L else ""))
     words = {"unchosen": "Fixed versions there, none chosen (left as the original): markers",
              "missing": "The chosen fixed version was gone (left out): markers",
              "melody": "The chosen fix may have moved notes: markers",
@@ -702,6 +1123,13 @@ def readme(r: dict) -> str:
         rows += ["", "## Lyrics", "",
                  f"`lyrics.txt` (stanzas), `lyrics.lrc` and `lyrics.ttml` (line times on this file's clock; "
                  f"lyric offset {r['lyrics_offset']:+.2f} s; no tempo change)."]
+    if spv := r.get("stem_provenance"):
+        used = ", ".join(spv.get("used_stems") or []) or "none directly in fixes"
+        lic = f" ({spv['weights_license']})" if spv.get("weights_license") else ""
+        model_info = f" `{spv['model']}`" if spv.get("model") else ""
+        notice = " — research/non-commercial weights (#327) notice applies." if not spv.get("commercial_safe", True) else ""
+        rows += ["", "## Stems", "",
+                 f"- Source `{spv.get('provider')}`{model_info}{lic}; stems used: {used}{notice}"]
     cp = r.get("codec_preview")
     if cp:
         rows += ["", "## Codec preview", "",

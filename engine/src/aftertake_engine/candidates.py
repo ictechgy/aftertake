@@ -10,8 +10,10 @@ import numpy as np
 
 from .ai_marks import find_mark, taken_as
 from .bands import check_band, mark_band, split_band
-from .checks import melody_check, seam_check
-from .project import INT_MAX, Project, ProjectError, clean_numbering, decode, encode, json_int, now_iso, read_json
+from .checks import clean_intended, melody_check, seam_check
+from .project import (
+    INT_MAX, Project, ProjectError, clean_numbering, decode, encode, json_int, now_iso, read_json, safe_project_path,
+)
 
 MAX_LAG = 0.060  # seconds searched each way when lining a candidate up with the original
 STRENGTHS = ("soft", "normal", "hard")
@@ -149,12 +151,41 @@ def numbered(project: Project) -> list[dict]:
     return items
 
 
+def _merged_intended(own: list[dict] | None, base_id: str | None, items: list[dict],
+                     changed: list[list[float]]) -> list[dict] | None:
+    """Combine a candidate's own intended moves with still-active ancestor moves overlapped by `changed`."""
+    own_clean = clean_intended(own)
+    by_id = {c["id"]: c for c in items if isinstance(c, dict) and "id" in c}
+    inherited: list[dict] = []
+    seen_ids: set[str] = set()
+    cur = by_id.get(base_id) if base_id else None
+    while cur is not None and cur["id"] not in seen_ids:
+        seen_ids.add(cur["id"])
+        for it in clean_intended(cur.get("intended")):
+            overlaps_changed = any(
+                min(float(b), it["end"] + 0.05) > max(float(a), it["start"] - 0.05)
+                for a, b in (changed or ())
+            )
+            overridden = any(min(o["end"], it["end"]) > max(o["start"], it["start"]) for o in own_clean)
+            if overlaps_changed and not overridden:
+                inherited.append(it)
+        cur = by_id.get(cur.get("base") or "")
+    deduped: list[dict] = []
+    seen_keys: set[tuple] = set()
+    for it in own_clean + inherited:
+        key = (round(it["start"], 3), round(it["end"], 3), round(it["cents"], 2), round(it["shift_ms"], 2))
+        if key not in seen_keys:
+            seen_keys.add(key)
+            deduped.append(it)
+    return deduped or None
+
+
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
                   note: str = "", offset: float | None = None, align: bool = True,
                   xfade_ms: float = 10.0, base_candidate_id: str | None = None,
                   group: str | None = None, strength: str | None = None, band_only: bool = False,
                   extra: dict | None = None, replace: str | None = None,
-                  candidate_id: str | None = None) -> dict:
+                  candidate_id: str | None = None, intended: list[dict] | None = None) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
@@ -163,7 +194,11 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     as one row with a 약하게 | 보통 | 세게 switch.
     `band_only`: the file is only the mark's frequency band (fmin..fmax), processed, as cut by extract_region's
     `band_path`. Only the change inside the band is kept (the difference from the base's band, put through the
-    band again), so nothing outside the band moves; the delay is measured against the base's own band."""
+    band again), so nothing outside the band moves; the delay is measured against the base's own band.
+    `intended`: notes this candidate moved on purpose, [{start, end, cents, shift_ms}] in song seconds (the
+    음정/박자 card; also read from extra["intended"]): the melody check measures those moves instead of calling
+    them moved notes, and the list is stored on the candidate so every later check (check_candidates, the
+    완성본) does the same."""
     if strength is not None and strength not in STRENGTHS:
         raise ProjectError(f"strength는 {', '.join(STRENGTHS)} 중 하나여야 합니다: {strength}")
     if strength is not None and not group:
@@ -187,7 +222,7 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
         base = next((c for c in items if c["id"] == base_candidate_id), None)
         if base is None:
             raise ProjectError(f"기준 후보가 없습니다: {base_candidate_id}")
-        base_path = project.root / base["file"]
+        base_path = safe_project_path(project.root, base["file"], allowed_subdirs=("candidates",))
     cand = decode(src, sr, ch)
     orig = decode(project.audio_path, sr, ch)
     base_audio = orig if base_path == project.audio_path else decode(base_path, sr, ch)
@@ -231,39 +266,60 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     cid = candidate_id or _safe_id(label)
     # a fixed id (the user's card render) still gets a new file each time, so the app reloads the audio
     rel = f"candidates/{cid}.wav" if candidate_id is None else f"candidates/{cid}-{uuid.uuid4().hex[:6]}.wav"
+    if intended is None and extra:
+        intended = extra.get("intended")
+    if intended is not None:
+        moves = clean_intended(intended)
+        if len(moves) != len(intended):
+            raise ProjectError("intended는 [{start, end, cents, shift_ms}] 목록이어야 해요 (start < end, 숫자).")
+        intended = [{k: round(v, 3 if k in ("start", "end") else 2) for k, v in it.items()} for it in moves] or None
     changed = changed_ranges(orig, cand, sr)
-    melody = melody_check(orig, cand, sr, changed)
+    checked_intended = _merged_intended(intended, base_candidate_id, items, changed)
+    melody = melody_check(orig, cand, sr, changed, intended=checked_intended)
     seams = seam_check(orig, cand, sr, changed)
     encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
     gone = None
     replace = replace or candidate_id     # a fixed id always replaces its previous version
-    with project.lock():
-        items = project.candidates        # re-read: another call may have added one meanwhile
-        if mark_id:
-            # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
-            # goes to that mark, numbered there (taken_as never raises: the audio is written already)
-            mark_id = taken_as(project, mark_id)
-        # numbers first, on the whole list: a legacy group is numbered with the replaced one still in it
-        numbering = backfill_numbers(items, project.numbering)
-        if replace:
-            # a new version of a candidate (the user's card render): it takes over the old one's number
-            gone = next((c for c in items if c["id"] == replace), None)
-            items = [c for c in items if c["id"] != replace]
-        item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
-                     len(cand) / sr, group, strength, melody, seams)
-        if gone is not None and group_of(gone) == group_of(item):
-            item["number"] = gone["number"]
-        else:
-            item["number"] = next_number(items, numbering, group_of(item))
-        if band_only:
-            item["band"] = [band[0], band[1]]
-        if base_candidate_id:
-            item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
-        if extra:
-            item.update(extra)
-        project.save_candidates(items + [item], numbering)
+    try:
+        with project.lock():
+            items = project.candidates        # re-read: another call may have added one meanwhile
+            if mark_id:
+                # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
+                # goes to that mark, numbered there (taken_as never raises: the audio is written already)
+                mark_id = taken_as(project, mark_id)
+            # numbers first, on the whole list: a legacy group is numbered with the replaced one still in it
+            numbering = backfill_numbers(items, project.numbering)
+            if replace:
+                # a new version of a candidate (the user's card render): it takes over the old one's number
+                gone = next((c for c in items if c["id"] == replace), None)
+                items = [c for c in items if c["id"] != replace]
+            item = _item(cid, label, rel, mark_id, note, base_candidate_id, region, changed, lag,
+                         len(cand) / sr, group, strength, melody, seams)
+            if gone is not None and group_of(gone) == group_of(item):
+                item["number"] = gone["number"]
+            else:
+                item["number"] = next_number(items, numbering, group_of(item))
+            if band_only:
+                item["band"] = [band[0], band[1]]
+            if base_candidate_id:
+                item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
+            if extra:
+                item.update(extra)
+            if intended:
+                item["intended"] = intended    # stored: every recheck measures the same moves
+            else:
+                item.pop("intended", None)
+            project.save_candidates(items + [item], numbering)
+    except BaseException:
+        if not any(c.get("file") == rel for c in project.candidates):
+            (project.root / rel).unlink(missing_ok=True)
+        raise
     if gone is not None:
-        (project.root / gone["file"]).unlink(missing_ok=True)
+        try:
+            old_path = safe_project_path(project.root, gone["file"], allowed_subdirs=("candidates",))
+            old_path.unlink(missing_ok=True)
+        except (ProjectError, OSError):
+            pass
     return item
 
 
@@ -305,12 +361,17 @@ def _item(cid, label, rel, mark_id, note, base, region, changed, lag, duration, 
 
 def check_candidates(project: Project, force: bool = False) -> list[dict]:
     """Run the melody and seam checks on candidates that do not have them yet, or were checked before the
-    melody check told removed sounds apart (all of them with `force`)."""
+    melody check told removed sounds apart (all of them with `force`). A candidate's stored `intended` moves
+    are measured, not called moved notes (an intended move checked before that is checked again)."""
     sr, ch = project.meta["sample_rate"], project.meta["channels"]
     orig = decode(project.audio_path, sr, ch)
     results: dict[tuple[str, str], dict] = {}
-    for c in project.candidates:
-        current = c.get("melody") is not None and "removed" in c["melody"] and "seams" in c
+    all_items = project.candidates
+    for c in all_items:
+        merged_intended = _merged_intended(c.get("intended"), c.get("base"), all_items, c.get("changed") or [])
+        pf = c.get("melody", {}).get("pitch_fix") if isinstance(c.get("melody"), dict) else None
+        current = c.get("melody") is not None and "removed" in c["melody"] and "seams" in c and \
+            (not merged_intended or (isinstance(pf, dict) and "measured_shift_ms" in pf))
         if current and not force:
             continue
         f = project.root / c["file"]
@@ -320,7 +381,9 @@ def check_candidates(project: Project, force: bool = False) -> list[dict]:
         changed = c.get("changed")
         if changed is None:
             changed = changed_ranges(orig, cand, sr)
-        results[(c["id"], c["file"])] = {"changed": changed, "melody": melody_check(orig, cand, sr, changed),
+        check_intended = _merged_intended(c.get("intended"), c.get("base"), all_items, changed)
+        results[(c["id"], c["file"])] = {"changed": changed,
+                                         "melody": melody_check(orig, cand, sr, changed, intended=check_intended),
                                          "seams": seam_check(orig, cand, sr, changed)}
     with project.lock():
         items = project.candidates
@@ -371,8 +434,9 @@ def remove_candidate(project: Project, cid: str) -> bool:
         gone = next((c for c in items if c["id"] == cid), None)
         if gone is None:
             return False
+        target = safe_project_path(project.root, gone["file"], allowed_subdirs=("candidates",))
         # numbered with the removed one still in the list, so a legacy group's numbers do not shift
         numbering = backfill_numbers(items, project.numbering)
         project.save_candidates([c for c in items if c["id"] != cid], numbering)
-    (project.root / gone["file"]).unlink(missing_ok=True)
+    target.unlink(missing_ok=True)
     return True

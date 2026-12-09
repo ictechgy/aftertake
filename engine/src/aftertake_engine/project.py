@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import math
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from datetime import datetime
@@ -134,7 +136,56 @@ def probe(path: Path) -> tuple[int, int]:
     return int(m.group(1)), ch
 
 
+@contextlib.contextmanager
+def file_lock(path: Path):
+    """Exclusive advisory lock on a regular file without following symlinks or truncating existing data."""
+    flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path)) from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 # -- project ----------------------------------------------------------------------------------------
+def safe_project_path(root: Path, rel: str | Path, *, allowed_subdirs: tuple[str, ...] | None = None) -> Path:
+    """Resolve a relative project-owned path inside `root`, rejecting escapes and symlinks."""
+    if not isinstance(rel, (str, Path)):
+        raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+    raw = str(rel).strip()
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+    rel_p = Path(raw)
+    if rel_p.is_absolute() or ".." in rel_p.parts or not rel_p.parts:
+        raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+    cur = root
+    for part in rel_p.parts:
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        if cur.is_symlink():
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=rel))
+    root_res = root.resolve()
+    cand_res = (root / rel_p).resolve()
+    if not cand_res.is_relative_to(root_res) or cand_res == root_res:
+        raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+    rel_parts = cand_res.relative_to(root_res).parts
+    if allowed_subdirs is not None and (len(rel_parts) < 2 or rel_parts[0] not in allowed_subdirs):
+        raise ProjectError(tr("허용된 프로젝트 하위 폴더 안의 파일만 다룰 수 있어요: {path}", path=rel))
+    return cand_res
+
+
 class Project:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -143,13 +194,16 @@ class Project:
 
     @classmethod
     def open(cls, name_or_path: str) -> "Project":
-        p = Path(name_or_path).expanduser()
-        if p.is_absolute() or p.exists():
+        raw = name_or_path.strip() if isinstance(name_or_path, str) else ""
+        if not raw:
+            raise ProjectError(tr("프로젝트를 찾지 못했어요: {name}", name=name_or_path))
+        p = Path(raw).expanduser()
+        if p.is_absolute() or (p / "project.json").exists():
             return cls(p)
         base = projects_root()
-        if (base / name_or_path / "project.json").exists():
-            return cls(base / name_or_path)
-        hits = [d for d in list_projects() if name_or_path in d.name]
+        if "/" not in raw and "\\" not in raw and raw not in (".", "..") and (base / raw / "project.json").exists():
+            return cls(base / raw)
+        hits = [d for d in list_projects() if raw in d.name]
         if len(hits) == 1:
             return cls(hits[0])
         if not hits:
@@ -163,7 +217,7 @@ class Project:
 
     @property
     def audio_path(self) -> Path:
-        return self.root / self.meta["audio"]
+        return safe_project_path(self.root, self.meta["audio"])
 
     @property
     def lyrics(self) -> dict:
@@ -213,12 +267,8 @@ class Project:
     @contextlib.contextmanager
     def lock(self):
         """Exclusive lock for read-modify-write of engine-owned JSON (parallel MCP calls run in threads)."""
-        with open(self.root / ".engine.lock", "w") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
+        with file_lock(self.root / ".engine.lock"):
+            yield
 
     def save_candidates(self, items: list[dict], numbering: dict[str, int] | None = None) -> None:
         """Write candidates.json with every candidate numbered (candidates.backfill_numbers, in place). Pass the
@@ -246,4 +296,4 @@ def list_projects() -> list[Path]:
     base = projects_root()
     if not base.exists():
         return []
-    return sorted(d for d in base.iterdir() if (d / "project.json").exists())
+    return sorted(d for d in base.iterdir() if not d.name.startswith(".") and (d / "project.json").exists())

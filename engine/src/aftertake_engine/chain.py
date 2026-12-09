@@ -6,13 +6,20 @@ Order (each card sees what the cards before it left):
     attenuate 기준만큼 inside the marked span, what stands above the clean stretches around it (or the same
                         moment in another repetition, a "donor") turned down to that level
     denoise  광대역 잡음 ffmpeg afftdn
-    deess    치찰음     5-10 kHz turned down where it jumps above the voice's own 1-3 kHz body (ㅅ·ㅈ·ㅊ)
-    deshimmer 쉬머/공진  per-frame cut of narrow peaks above ~1.5 kHz that stick out of the smoothed spectrum
+    deess    치찰음     adaptive 3-band (3.4-5.2/5.2-8.2/8.2-12kHz) sibilance cut with lisp guard & Mid gate
+    deshimmer 쉬머/공진  per-frame cut of narrow peaks above ~2.0 kHz (or mark band) + TCS + hash + Side ICC
     eq       EQ         the mark's band turned down, or a gentle high shelf when it has none
+    dyneq    동적 정리   dynamic EQ for mud & harsh glare
+    warmth   목소리 온기  inter-harmonic buzz tame, clean even-harmonic warmth, HF slew control (& booth air)
+    pitch    음정/박자   one note moved by `cents` (and its start by `shift_ms`) on a stem that is sample-locked to
+                        the mix (a local split): the moved stem goes back in by waveform, rest + stem (render)
 
 The chain lives in the mark (marks.json, written by the app); the engine renders it into a candidate. An AI
 may draft a chain (render_chain), which the user opens as cards and adjusts. Everything works on the mark's
 range plus PAD seconds, and with a band only the change inside the band is kept (see bands.py).
+pitch is last so the cards before it hear the note where it was sung (tonal's partial protection and
+attenuate's repeat both read melody.json's pitch), and a card left off is no error on any mark (the app writes
+every card).
 """
 from __future__ import annotations
 
@@ -27,17 +34,23 @@ from .candidates import add_candidate, measure_lag, remove_candidate
 from .messages import lang, t as tr
 from .project import Project, ProjectError, decode, encode, ffmpeg
 
-CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq")
+CARDS = ("declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch")
 NAMES = {"declick": "클릭", "tonal": "고정음", "attenuate": "기준만큼", "denoise": "광대역 잡음", "deess": "치찰음",
-         "deshimmer": "쉬머/공진", "eq": "EQ"}
+         "deshimmer": "쉬머/공진", "eq": "EQ", "dyneq": "동적 정리", "warmth": "목소리 온기", "pitch": "음정/박자"}
 REFS = ("near", "repeat")   # attenuate's reference: the stretches around the mark, or another repetition
 SPOT_CARDS = ("declick", "tonal")   # held to their spot and tones already; a mark's harmonics leave them alone
 PAD = 0.75        # seconds of the result on each side of the mark
 CONTEXT = 2.0     # seconds processed on each side, then trimmed to PAD (afftdn and others settle in)
 AMOUNT = {"soft": 0.3, "normal": 0.5, "hard": 0.8}
 # Where each card starts relative to the mark's 고칠 세기: the broad ones start gentler (they touch more).
-START = {"declick": 1.0, "tonal": 0.5, "attenuate": 1.0, "denoise": 0.6, "deess": 1.0, "deshimmer": 0.6, "eq": 0.6}
+START = {"declick": 1.0, "tonal": 0.5, "attenuate": 1.0, "denoise": 0.6, "deess": 1.0, "deshimmer": 0.6, "eq": 0.6,
+         "dyneq": 0.6, "warmth": 0.5, "pitch": 0.75}
 EDGE_FADE = 0.05  # seconds over which the change fades in and out at the ends of the rendered stretch
+PITCH_CENTS = 200.0     # the pitch card moves a note at most this far (cents, either way)
+PITCH_SHIFT_MS = 120.0  # ...and its start at most this far (ms, either way)
+PITCH_XFADE = 0.018     # s: the moved note is crossfaded with the stem this far inside its edges
+PITCH_CONTEXT = 0.12    # s: the stretcher runs on this much more on each side, then is trimmed (no edge attack)
+PITCH_SILENT_DB = -40.0  # a stem this far under the mix over the note has no note there to move
 
 
 def default_chain(mark: dict) -> list[dict]:
@@ -52,7 +65,35 @@ def default_chain(mark: dict) -> list[dict]:
             on |= {"deshimmer", "eq"}
         else:
             on.add("denoise")
-    return [{"kind": k, "on": k in on, "amount": round(amt * START[k], 2)} for k in CARDS]
+    out = [{"kind": k, "on": k in on, "amount": round(amt * START[k], 2)} for k in CARDS]
+    for c in out:
+        if c["kind"] == "pitch":
+            c.update(cents=0.0, shift_ms=0.0)    # off, and moving nothing until the user sets it
+    return out
+
+
+def _bounded(value, limit: float, message: str) -> float:
+    """A finite number within +-limit (None is 0), or a ProjectError with `message` ({value})."""
+    if value is None:
+        return 0.0
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        raise ProjectError(tr(message, value=value)) from None
+    if not np.isfinite(v) or abs(v) > limit:
+        raise ProjectError(tr(message, value=value))
+    return v
+
+
+def pitch_active(card: dict | None) -> bool:
+    """A pitch card that moves something: on, a strength above 0, and cents or shift_ms not 0."""
+    return bool(card and card.get("on") and float(card.get("amount", 0)) > 0
+                and (abs(float(card.get("cents") or 0.0)) > 1e-6 or abs(float(card.get("shift_ms") or 0.0)) > 1e-6))
+
+
+def _active(c: dict) -> bool:
+    """A card that does something when rendered (a pitch card also needs cents or shift_ms)."""
+    return pitch_active(c) if c["kind"] == "pitch" else bool(c["on"] and c["amount"] > 0)
 
 
 def check_chain(chain: list[dict]) -> list[dict]:
@@ -81,16 +122,30 @@ def check_chain(chain: list[dict]) -> list[dict]:
                     raise ProjectError(tr("다른 반복까지의 거리(offset)는 0.5초 이상이어야 합니다: {offset}",
                                           offset=c["offset"]))
                 card["offset"] = round(off, 3)
+        if k == "pitch":
+            # kept on the card (a candidate's chain opened as cards brings the same move back)
+            card["cents"] = round(_bounded(c.get("cents"), PITCH_CENTS,
+                                           "음정 이동(cents)은 -200~200 사이의 숫자여야 합니다: {value}"), 2)
+            card["shift_ms"] = round(_bounded(c.get("shift_ms"), PITCH_SHIFT_MS,
+                                              "박자 이동(shift_ms)은 -120~120 사이의 숫자여야 합니다: {value}"), 2)
+            if c.get("formant") is not None:
+                card["formant"] = bool(c["formant"])
         out.append(card)
     return sorted(out, key=lambda c: CARDS.index(c["kind"]))
 
 
 def describe(chain: list[dict]) -> str:
-    """"클릭 50 · 광대역 잡음 30": the cards that are on, for a label or note."""
-    on = [c for c in chain if c["on"]]
-    def name(c):
-        return NAMES[c["kind"]] + ("(다른 반복)" if c.get("ref") == "repeat" else "")
-    return " · ".join(f"{name(c)} {round(c['amount'] * 100)}" for c in on) or "모두 끔"
+    """"클릭 50 · 광대역 잡음 30 · 음정/박자 -38¢ · 75": the cards that do something, for a label or note (a pitch
+    card with its cents and ms, then its strength)."""
+    on = [c for c in chain if (pitch_active(c) if c["kind"] == "pitch" else c["on"])]
+
+    def text(c):
+        if c["kind"] == "pitch":
+            moves = [f"{float(c[key]):+g}{unit}" for key, unit in (("cents", "¢"), ("shift_ms", "ms"))
+                     if abs(float(c.get(key) or 0.0)) > 1e-6]
+            return f"{NAMES['pitch']} {' '.join(moves)} · {round(c['amount'] * 100)}"
+        return NAMES[c["kind"]] + ("(다른 반복)" if c.get("ref") == "repeat" else "") + f" {round(c['amount'] * 100)}"
+    return " · ".join(text(c) for c in on) or "모두 끔"
 
 
 # -- steps --------------------------------------------------------------------------------------------
@@ -152,30 +207,138 @@ def declick(x, sr, a, focus=None):
     return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
 
 
-def deess(x, sr, a, focus=None):
-    """치찰음: where 5-10 kHz jumps above the voice's own 1-3 kHz body more than it usually does around there
-    (the ±0.4 s median of that ratio), turn 5-10 kHz down by the jump, at most 10 dB * a. Only inside `focus`
-    (the marked syllable ± 30 ms) when given; cymbals that keep ringing don't jump, so they are left alone."""
-    from .similar import _running_median
+def deess(x, sr, a, focus=None, f0=None, is_stem=False):
+    """치찰음 v2: Korean/English adaptive 3-band sibilance suppressor (3.4-5.0, 5.0-7.5, 7.5-12 kHz) vs
+    active 150-3000 Hz vocal body reference, protecting normal Korean ㅅ/ㅆ 4-7 kHz while catching
+    palatal affricates, harsh piercing bursts, and narrow sibilant whistles (patent-clean: zero ZCR
+    and zero previous-buffer division)."""
+    from .spectral import spectral_moments, voiced_running_median
 
+    if a <= 0 or len(x) < 128:
+        return x.astype(np.float32)
     n, hop = 1024, 256
     spec, win, n_out, n_pad = _stft(x, n, hop)
     p = (np.abs(spec) ** 2).sum(axis=2)
     f = np.fft.rfftfreq(n, 1 / sr)
     fps = sr / hop
-    hi = 10 * np.log10(p[:, (f >= 5000) & (f < 10000)].sum(axis=1) + 1e-12)
-    body = 10 * np.log10(p[:, (f >= 1000) & (f < 3000)].sum(axis=1) + 1e-12)
-    ratio = (hi - body)[:, None]
-    excess = (ratio - _running_median(ratio, fps, half=0.4, step=4))[:, 0]
-    thr = 6.0 - 3.0 * a                                               # dB above the usual: 6 .. 3
-    cut = np.clip(excess - thr, 0, None) * (0.5 + 0.5 * a)
-    cut = np.minimum(cut, 10.0 * a)
-    centre = (np.arange(len(cut)) * hop - n + n / 2) / sr
-    if focus is not None:
-        cut[(centre < focus[0] - 0.03) | (centre > focus[1] + 0.03)] = 0
-    cut = np.convolve(cut, np.ones(5) / 5, "same")                     # no lisp: ease in and out
-    shape = np.clip((f - 4000) / 1000, 0, 1) * np.clip((11000 - f) / 1000, 0, 1)   # 5-10 kHz, soft edges
-    gain = 10 ** (-(cut[:, None] * shape[None, :]) / 20)
+    centre = (np.arange(len(p)) * hop - n + n / 2) / sr
+
+    # Active vocal body reference (150-3000 Hz) avoids collapsing to -120 dB during unvoiced consonants
+    body = 10.0 * np.log10(p[:, (f >= 150.0) & (f < 3000.0)].sum(axis=1) + 1e-12)
+    voiced = None
+    if f0 is not None:
+        pitch = f0(centre) if callable(f0) else np.full(len(centre), float(f0))
+        voiced = np.asarray(pitch, dtype=float) > 0
+    body_active = body > (float(np.percentile(body, 95)) - 24.0)
+    if voiced is not None and np.any(voiced & body_active):
+        body_mask = voiced & body_active
+    elif np.any(body_active):
+        body_mask = body_active
+    else:
+        body_mask = None
+    body_ref = voiced_running_median(body, body_mask, fps, half=1.2, step=4)
+    eff_body = np.maximum(body, body_ref)
+
+    hi_top = min(12000.0, sr * 0.45)
+    m1_in, _ = spectral_moments(p, f, 3400.0, hi_top)
+
+    # Korean alveolar fricatives (ㅅ/ㅆ) carry >= 7.2 kHz broadband energy; palatals (ㅊ/ㅈ) sit in 3.4-5.2 kHz
+    e_pal = p[:, (f >= 3400.0) & (f < 5200.0)].sum(axis=1)
+    e_47 = p[:, (f >= 4000.0) & (f < 7200.0)].sum(axis=1)
+    e_hi = p[:, (f >= 7200.0) & (f < hi_top)].sum(axis=1)
+    hi_share = e_hi / np.maximum(e_pal + e_hi, 1e-18)
+
+    db = 10.0 * np.log10(p + 1e-18)
+    erb = _erb_smooth_freq(db, f, scale=2.0)
+    spike = np.clip((db - erb - 2.0) / 8.0, 0.0, 1.0)
+    b47_mask = (f >= 4000.0) & (f < 7200.0)
+    whistle_47 = (
+        np.clip((np.max(db[:, b47_mask] - erb[:, b47_mask], axis=1) - 7.0) / 5.0, 0.0, 1.0)
+        if np.any(b47_mask) else np.zeros(len(p))
+    )
+    alveolar_w = np.clip((hi_share - 0.22) / 0.20, 0.0, 1.0) * (1.0 - whistle_47)
+
+    thr = 5.5 - 2.5 * a
+    bands = [
+        (3400.0, 5000.0, 6.5 * a, -15.0, "pal"),
+        (5000.0, 7500.0, 9.0 * a, -14.0, "mid"),
+        (7500.0, hi_top, 10.0 * a, -14.0, "hi"),
+    ]
+    cut = np.zeros((len(p), len(f)), dtype=np.float64)
+    in_focus = None if focus is None else (centre >= focus[0] - 0.03) & (centre <= focus[1] + 0.03)
+    for lo_b, hi_b, max_b, floor_rel, tag in bands:
+        if hi_b <= lo_b + 200.0:
+            continue
+        bmask = (f >= lo_b) & (f < hi_b)
+        if not np.any(bmask):
+            continue
+        _, flat_b = spectral_moments(p, f, lo_b, hi_b)
+        noise_gate_b = np.clip((flat_b - 0.06) / 0.14, 0.25, 1.0)
+        if focus is None and not is_stem and spec.shape[2] == 2:
+            mid_e = (np.abs(spec[:, bmask, 0] + spec[:, bmask, 1]) ** 2 * 0.5).sum(axis=1)
+            side_e = (np.abs(spec[:, bmask, 0] - spec[:, bmask, 1]) ** 2 * 0.5).sum(axis=1)
+            if len(mid_e) >= 5:
+                k5 = np.ones(5, dtype=np.float64) / 5.0
+                mid_e = np.convolve(mid_e, k5, mode="same")
+                side_e = np.convolve(side_e, k5, mode="same")
+            mid_share = mid_e / (mid_e + side_e + 1e-18)
+            mix_gate_b = np.clip((mid_share - 0.62) / 0.22, 0.0, 1.0)
+        else:
+            mix_gate_b = 1.0
+        hb = 10.0 * np.log10(p[:, bmask].sum(axis=1) + 1e-12)
+        ratio = hb - eff_body
+        base = np.maximum(voiced_running_median(ratio, body_mask, fps, half=1.2, step=4), floor_rel)
+        if focus is None:
+            sib_frames = (ratio > -24.0) & (flat_b > 0.12)
+            if int(sib_frames.sum()) >= 6:
+                base = np.maximum(base, min(float(np.median(ratio[sib_frames])), -10.0))
+        excess = ratio - base
+        cb = np.clip(excess - thr, 0.0, None) * (0.5 + 0.5 * a) * noise_gate_b * mix_gate_b
+        if tag == "pal":
+            cb = np.minimum(cb * (1.0 - 0.9 * alveolar_w), max_b)
+        elif tag == "mid":
+            pierce_mid = np.clip((ratio - (-8.0)) / 5.0, 0.0, 1.0)
+            cb = np.minimum(cb * (1.0 - alveolar_w * (1.0 - pierce_mid)), max_b)
+        else:
+            pierce_hi = np.clip((ratio - (-5.0)) / 5.0, 0.0, 1.0)
+            whistle_hi = np.clip((np.max(db[:, bmask] - erb[:, bmask], axis=1) - 6.0) / 5.0, 0.0, 1.0)
+            cap_hi = np.where(alveolar_w > 0.5, 2.8 * a + (max_b - 2.8 * a) * np.maximum(pierce_hi, whistle_hi), max_b)
+            cb = np.minimum(cb, cap_hi)
+        if in_focus is not None:
+            cb = np.where(in_focus, cb, 0.0)
+        cb = _asym_smooth_time(cb[:, None], sr, hop, att_ms=3.5, rel_ms=24.0)[:, 0]
+        if in_focus is not None:
+            cb = np.where((centre >= focus[0] - 0.06) & (centre <= focus[1] + 0.08), cb, 0.0)
+        shape_b = np.clip((f - (lo_b - 400.0)) / 600.0, 0.0, 1.0) * np.clip(((hi_b + 400.0) - f) / 600.0, 0.0, 1.0)
+        cut = np.maximum(cut, cb[:, None] * shape_b[None, :])
+
+    cut = np.minimum(cut * (0.80 + 0.35 * spike), 10.0 * a)
+    # Hard 4-7 kHz Korean ㅅ/ㅆ phonetic shield (exempt only when 4-7 kHz itself is extreme piercing or whistling)
+    shield_f = np.clip((f - 3800.0) / 300.0, 0.0, 1.0) * np.clip((7300.0 - f) / 300.0, 0.0, 1.0)
+    r47 = 10.0 * np.log10(e_47 + 1e-12) - eff_body
+    extreme_47 = np.clip((r47 - (-7.0)) / 5.0, 0.0, 1.0)
+    shield = alveolar_w * (1.0 - extreme_47)
+    cap47 = 10.0 * a * (1.0 - shield[:, None] * shield_f[None, :]) + 0.35 * (shield[:, None] * shield_f[None, :])
+    cut = np.minimum(cut, cap47)
+
+    # Jongman M1 centroid guard: avoid dulling /s/ into a lisp
+    hot_f = np.flatnonzero((cut.max(axis=1) > 0.4) & (m1_in > 0.0))
+    if len(hot_f):
+        lo_s = np.zeros(len(hot_f), dtype=np.float64)
+        hi_s = np.ones(len(hot_f), dtype=np.float64)
+        p_hot, c_hot, tgt_m1 = p[hot_f], cut[hot_f], 0.88 * m1_in[hot_f]
+        m1_full, _ = spectral_moments(p_hot * 10.0 ** (-c_hot / 10.0), f, 3400.0, hi_top)
+        need = m1_full < tgt_m1
+        if np.any(need):
+            for _ in range(5):
+                mid_s = 0.5 * (lo_s + hi_s)
+                m1_try, _ = spectral_moments(p_hot * 10.0 ** (-(c_hot * mid_s[:, None]) / 10.0), f, 3400.0, hi_top)
+                too_low = need & (m1_try < tgt_m1)
+                hi_s = np.where(too_low, mid_s, hi_s)
+                lo_s = np.where(need & ~too_low, mid_s, lo_s)
+            cut[hot_f] *= np.where(need, lo_s, 1.0)[:, None]
+
+    gain = 10 ** (-cut / 20)
     return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
 
 
@@ -213,24 +376,94 @@ def _smooth_freq(db, width):
     return np.apply_along_axis(lambda r: np.convolve(r, k, "valid"), 1, p)[:, :db.shape[1]]
 
 
-def deshimmer(x, sr, a, lo=4000.0):
-    """Turn down narrow peaks that stick out of the spectrum around them (harsh ringing, metallic shimmer).
-    Only above `lo` (4 kHz, or the mark's band); only what rises more than 6 dB above a ~300 Hz-wide average,
-    never below that average; at most 8 dB * a. Gains are smoothed over 5 frames against warbling."""
+SHIMMER_DB = 6.0   # dB a peak must stand above the ~300 Hz-wide average before the 쉬머 card touches it
+
+
+def _erb_smooth_freq(db: np.ndarray, f: np.ndarray, scale: float = 2.5) -> np.ndarray:
+    """Psychoacoustic ERB-scaled moving average over frequency bins per frame."""
+    df = float(f[1] - f[0])
+    erb = 24.7 * (4.37 * (f / 1000.0) + 1.0)
+    half = np.maximum(1, np.round(0.5 * scale * erb / df).astype(int))
+    bins = np.arange(db.shape[1])
+    lo = np.maximum(0, bins - half)
+    hi = np.minimum(db.shape[1], bins + half + 1)
+    cs = np.concatenate([np.zeros((db.shape[0], 1), dtype=db.dtype), np.cumsum(db, axis=1)], axis=1)
+    return (cs[:, hi] - cs[:, lo]) / np.maximum(1, hi - lo)[None, :]
+
+
+def _asym_smooth_time(cut: np.ndarray, sr: int, hop: int, att_ms: float = 8.0, rel_ms: float = 65.0) -> np.ndarray:
+    """Stereo/frame asymmetric attack/release smoother along axis 0 (prevents pre-ringing and warbling)."""
+    if len(cut) <= 1:
+        return cut
+    dt = hop / float(sr)
+    a_att = float(np.exp(-dt / max(1e-4, att_ms / 1000.0)))
+    a_rel = float(np.exp(-dt / max(1e-4, rel_ms / 1000.0)))
+    out = cut.copy()
+    prev = out[0]
+    for i in range(1, len(out)):
+        cur = out[i]
+        alpha = np.where(cur > prev, a_att, a_rel)
+        prev = alpha * prev + (1.0 - alpha) * cur
+        out[i] = prev
+    return out
+
+
+def deshimmer(x, sr, a, lo=4000.0, f0=None):
+    """Turn down narrow peaks that stick out of the ERB-smoothed spectrum around them (harsh ringing, metallic
+    shimmer), with cepstral-temporal gain smoothing (reduces musical noise), f0 inter-harmonic hash suppression,
+    and Side-only HF coherence smoothing (keeps Mid identical)."""
+    from .spectral import (
+        cepstral_smooth_gain,
+        icc_side_glitter_cut,
+        interharmonic_hash_cut,
+        partial_weight,
+        persistence_mask,
+        transient_weight,
+    )
+
     n, hop = 2048, 512
     spec, win, n_out, n_pad = _stft(x, n, hop)
     mag = np.abs(spec).sum(axis=2)                                   # channels together
     db = 20 * np.log10(mag + 1e-9)
     f = np.fft.rfftfreq(n, 1 / sr)
-    width = max(3, int(round(300 / (sr / n))) | 1)
-    excess = db - _smooth_freq(db, width)
-    cut = np.clip(excess - 6.0, 0, None) * (0.5 + 0.5 * a)            # dB to remove, < excess
+    excess = db - _erb_smooth_freq(db, f, scale=2.2)
+    above = (f >= lo)[None, :]
+    held = persistence_mask((excess > SHIMMER_DB) & above)
+    cut = np.clip(excess - SHIMMER_DB, 0, None) * (0.5 + 0.5 * a)     # dB to remove, < excess
     cut = np.minimum(cut, 8.0 * a)
+    protect = 1.0 - transient_weight(mag)
+    pitch_arr = None
+    if f0 is not None:
+        centre = (np.arange(len(mag)) * hop - n + n / 2) / sr
+        pitch_arr = np.asarray(f0(centre) if callable(f0) else np.full(len(centre), float(f0)), dtype=float)
+        protect *= 1.0 - partial_weight(f, pitch_arr)
+    cut = np.where(held, cut, 0.0) * protect
     cut[:, f < lo] = 0
-    k = np.ones(5) / 5                                                # smooth over time: less "musical noise"
-    cut = np.apply_along_axis(lambda c: np.convolve(c, k, "same"), 0, cut)
+    cut = _asym_smooth_time(cut, sr, hop, att_ms=6.0, rel_ms=60.0)
+    if np.any(cut > 0.02):
+        cut = cepstral_smooth_gain(cut, sr, n, f0=pitch_arr, alpha_env=0.15, alpha_rest=0.45)
+    if pitch_arr is not None:
+        hash_cut = interharmonic_hash_cut(db, f, pitch_arr, sr, hop, a, lo=max(float(lo), 1500.0),
+                                          hi=min(8000.0, sr * 0.45), max_db=3.0)
+        cut = np.maximum(cut, hash_cut)
+    cut = np.minimum(cut, (8.0 * a) * protect)
+    cut[:, f < lo] = 0
     gain = 10 ** (-cut / 20)
-    return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
+    y = _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
+    if spec.shape[2] == 2 and a > 0:
+        cut_s = icc_side_glitter_cut(spec[:, :, 0], spec[:, :, 1], f, sr, hop, a, lo=max(float(lo), 6500.0), max_db=4.2)
+        if pitch_arr is not None:
+            cut_s *= 1.0 - partial_weight(f, pitch_arr)
+        if np.any(cut_s > 0.05):
+            side = (spec[:, :, 0] - spec[:, :, 1]) / np.sqrt(2.0)
+            delta_s = _istft(side[:, :, None] * (10.0 ** (-cut_s[:, :, None] / 20.0) - 1.0),
+                             win, n_out, n_pad, n, hop)[:, 0]
+            inv_sq2 = 1.0 / np.sqrt(2.0)
+            y64 = y.astype(np.float64)
+            y64[:, 0] += delta_s * inv_sq2
+            y64[:, 1] -= delta_s * inv_sq2
+            y = y64.astype(np.float32)
+    return y
 
 
 TONE_N, TONE_HOP = 8192, 1024   # 5.9 Hz bins at 48 kHz, 21 ms hop
@@ -544,37 +777,212 @@ def eq(x, sr, a, band=None):
     return (x + (g - 1) * part).astype(np.float32)
 
 
+def dyneq(x, sr, a, band=None, f0=None):
+    """Cut-only stereo-linked dynamic EQ for Suno mud (200-400 Hz) & glare (2-6 kHz), or `band` if given.
+
+    Attenuates only frames rising past the local running median + spectral ERB peak excess, with soft-knee
+    shaping, asymmetric attack/release, and transient/sung-partial protection so steady brilliance stays.
+    """
+    from .similar import _running_median
+    from .spectral import partial_weight, transient_weight
+
+    n, hop = 2048, 512
+    spec, win, n_out, n_pad = _stft(x, n, hop)
+    mag = np.abs(spec).sum(axis=2)
+    if len(mag) < 3:
+        return x.astype(np.float32)
+    db = 20 * np.log10(mag + 1e-9)
+    f = np.fft.rfftfreq(n, 1 / sr)
+    fps = sr / hop
+    # Time excess above local ±0.6 s median + gentle ERB spectral prominence
+    base_time = _running_median(db, fps, half=0.6, step=4)
+    excess_t = np.maximum(0.0, db - base_time)
+    excess_f = np.maximum(0.0, db - _erb_smooth_freq(db, f, scale=2.5))
+    score = excess_t * (1.0 + 0.35 * np.clip((excess_f - 4.0) / 10.0, 0.0, 1.0))
+
+    # Absolute noise-floor gate: do not pump quiet tails (keep bins within 55 dB of track loud level)
+    loud = float(np.percentile(db, 95))
+    score = np.where(db > loud - 55.0, score, 0.0)
+
+    protect = 1.0 - 0.85 * transient_weight(mag)
+    if f0 is not None:
+        centre = (np.arange(len(mag)) * hop - n + n / 2) / sr
+        pitch = f0(centre) if callable(f0) else np.full(len(centre), float(f0))
+        pw = partial_weight(f, np.asarray(pitch, dtype=float))
+        # Preserve sung fundamental / warm chest harmonics especially tightly
+        pw *= np.where(f < 1500.0, 1.0, 0.7)[None, :]
+        protect *= 1.0 - pw
+
+    if band:
+        lo, hi = band
+        span = max(80.0, (hi - lo) * 0.15)
+        shape = np.clip((f - (lo - span)) / span, 0.0, 1.0) * np.clip(((hi + span) - f) / span, 0.0, 1.0)
+        thr = 3.2 - 1.8 * a
+        cap = 4.5 * a
+    else:
+        mud = np.clip((f - 160.0) / 40.0, 0.0, 1.0) * np.clip((450.0 - f) / 50.0, 0.0, 1.0)
+        glare = np.clip((f - 1700.0) / 300.0, 0.0, 1.0) * np.clip((6800.0 - f) / 800.0, 0.0, 1.0)
+        shape = mud * (3.0 / 4.5) + glare
+        thr = 3.2 - 1.8 * a
+        cap = 4.5 * a
+
+    knee = np.clip((score - thr) / 3.0, 0.0, 1.0)
+    raw_cut = np.minimum(cap, np.maximum(0.0, score - thr) * knee * (0.55 + 0.45 * a))
+    cut = raw_cut * shape[None, :] * protect
+    cut = _asym_smooth_time(cut, sr, hop, att_ms=12.0, rel_ms=120.0)
+    cut = np.minimum(cut, cap * shape[None, :] * protect)
+    gain = 10.0 ** (-cut / 20.0)
+    return _istft(spec * gain[:, :, None], win, n_out, n_pad, n, hop)
+
+
+_BOOTH_IR_CACHE: dict[int, np.ndarray] = {}
+
+
+def _micro_booth_ir(sr: int) -> np.ndarray:
+    """Seeded MIT deterministic velvet-noise booth early-reflection IR (~0.12 s, 180-7500 Hz)."""
+    if sr in _BOOTH_IR_CACHE:
+        return _BOOTH_IR_CACHE[sr]
+    frames = max(64, int(round(0.12 * sr)))
+    ir = np.zeros((frames, 2), dtype=np.float32)
+    rng = np.random.default_rng(0x57A4_B007)
+    er0, er1 = int(0.014 * sr), min(frames - 1, int(0.036 * sr))
+    for idx in range(10):
+        frac = idx / 10.0
+        amp = float(0.28 * np.exp(-frac * 1.6))
+        for ch_idx in range(2):
+            pos = min(frames - 1, er0 + int((frac + 0.04 * rng.random()) * max(1, er1 - er0)))
+            sign = 1.0 if ((idx + ch_idx) % 2 == 0) else -1.0
+            ir[pos, ch_idx] += np.float32(sign * amp)
+    pos = max(er1, int(0.024 * sr))
+    while pos < frames:
+        step = max(12, int(round((0.000375 + rng.random() * 0.0005) * sr)))
+        env = float(np.exp(-max(0, pos - er0) / (0.045 * sr)))
+        for ch_idx in range(2):
+            p_ch = min(frames - 1, max(0, pos + int((rng.random() - 0.5) * (8.0 * sr / 48000.0))))
+            sign = 1.0 if rng.random() < 0.5 else -1.0
+            ir[p_ch, ch_idx] += np.float32(sign * (0.12 + 0.06 * rng.random()) * env)
+        pos += step
+    hi_cut = min(7500.0, sr * 0.45)
+    shaped, _ = split_band(ir, sr, 180.0, hi_cut)
+    # Suppress linear-phase filter pre-ringing before early reflections while keeping a smooth 2 ms ramp-in
+    pre_ramp = min(er0, max(1, int(round(0.002 * sr))))
+    if er0 > pre_ramp:
+        shaped[:er0 - pre_ramp] = 0.0
+        shaped[er0 - pre_ramp:er0] *= np.linspace(0.0, 1.0, pre_ramp, dtype=np.float32)[:, None]
+    # Taper tail to exact zero over last 15 ms
+    taper = min(frames // 2, int(round(0.015 * sr)))
+    if taper > 0:
+        shaped[-taper:] *= np.linspace(1.0, 0.0, taper, dtype=np.float32)[:, None]
+    # Normalize by passband transfer RMS so wet/dry level is invariant to sample rate & IR duration
+    n_fft = 1 << int(np.ceil(np.log2(max(256, frames * 2))))
+    H = np.fft.rfft(shaped.astype(np.float64), n=n_fft, axis=0)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    in_band = (freqs >= 220.0) & (freqs <= min(6800.0, hi_cut * 0.9))
+    pass_rms = np.sqrt(np.mean(np.abs(H[in_band]) ** 2, axis=0, keepdims=True) + 1e-18)
+    norm_ir = (shaped / np.maximum(pass_rms, 1e-6)).astype(np.float32)
+    _BOOTH_IR_CACHE[sr] = norm_ir
+    return norm_ir
+
+
+def warmth(x, sr, a, f0=None, allow_additive=True, micro_space=False):
+    """목소리 온기: (1) cut inter-harmonic breath/vocoder buzz between partials, (2) zero-aliasing 2nd-harmonic
+    warmth (140-2400 Hz -> 280-4800 Hz, gated cleanly on active passages), (3) local sample-locked vocal stem
+    micro-booth air (14-36 ms velvet reflections), and (4) gentle HF acceleration spike control (>8 kHz)."""
+    from .spectral import hf_slew_soften, interharmonic_hash_cut, transient_weight
+
+    y = np.asarray(x, dtype=np.float32)
+    if a <= 0 or len(y) < 32:
+        return y
+    if f0 is not None:
+        n, hop = 2048, 512
+        spec, win, n_out, n_pad = _stft(y, n, hop)
+        mag = np.abs(spec).sum(axis=2)
+        db = 20.0 * np.log10(mag + 1e-9)
+        f = np.fft.rfftfreq(n, 1.0 / sr)
+        centre = (np.arange(len(mag)) * hop - n + n / 2) / sr
+        pitch_arr = np.asarray(f0(centre) if callable(f0) else np.full(len(centre), float(f0)), dtype=float)
+        cut = interharmonic_hash_cut(db, f, pitch_arr, sr, hop, a, lo=1500.0, hi=min(7500.0, sr * 0.45), max_db=2.5)
+        cut *= 1.0 - 0.85 * transient_weight(mag)
+        if np.any(cut > 0.02):
+            y = _istft(spec * (10.0 ** (-cut[:, :, None] / 20.0)), win, n_out, n_pad, n, hop)
+
+    if allow_additive and sr >= 12000:
+        body, _ = split_band(y, sr, 140.0, min(2400.0, sr * 0.22))
+        u = body.astype(np.float64)
+        sq = (u ** 2).mean(axis=1)
+        rms_win = max(1, min(len(sq), int(round(0.02 * sr))))
+        kernel = np.ones(rms_win, dtype=np.float64) / float(rms_win)
+        env = np.sqrt(np.maximum(0.0, np.convolve(sq, kernel, mode="same")))
+        ref_env = float(np.percentile(env, 95)) + 1e-9
+        env_gate = np.clip((env - ref_env * 0.01) / max(ref_env * 0.08, 1e-9), 0.0, 1.0)
+        peak_u = float(np.percentile(np.abs(u), 99)) + 1e-9
+        coeff = (0.14 if micro_space else 0.06) * float(a) * min(2.0, 0.28 / max(peak_u, 0.05))
+        q_raw = (u * u * coeff).astype(np.float32)
+        q_band, _ = split_band(q_raw, sr, 140.0, min(4800.0, sr * 0.45))
+        y64 = y.astype(np.float64) + q_band.astype(np.float64) * env_gate[:, None]
+        if micro_space:
+            ir = _micro_booth_ir(sr)
+            dry_gated = (y * env_gate[:, None].astype(np.float32))
+            if dry_gated.shape[1] == 1:
+                dry_gated = np.repeat(dry_gated, 2, axis=1)
+            fft_n = 1 << int(np.ceil(np.log2(len(dry_gated) + len(ir))))
+            wet = np.fft.irfft(
+                np.fft.rfft(dry_gated.astype(np.float64), n=fft_n, axis=0)
+                * np.fft.rfft(ir.astype(np.float64), n=fft_n, axis=0),
+                n=fft_n,
+                axis=0,
+            )[:len(y)]
+            wet_gain = 0.045 + 0.045 * float(a)
+            # Attenuate wet tail steeply past active vocal gate so silent ends remain clean
+            tail_gate = np.clip(env_gate * 1.4, 0.0, 1.0)[:, None]
+            if y64.shape[1] == 1:
+                wet = wet.mean(axis=1, keepdims=True)
+            y64 += wet * (wet_gain * tail_gate)
+        y = y64.astype(np.float32)
+
+    y = hf_slew_soften(y, sr, float(a) * 0.45, cutoff_hz=8000.0)
+    return y
+
+
 STEPS = {"tonal": tonal, "denoise": denoise, "deshimmer": deshimmer}
 
 
 def process(x: np.ndarray, sr: int, chain: list[dict], band: tuple[float, float] | None = None,
-            focus: tuple[float, float] | None = None, f0=None, donor=None, report=None) -> np.ndarray:
+            focus: tuple[float, float] | None = None, f0=None, donor=None, report=None,
+            is_stem: bool = False, allow_additive: bool = True, micro_space: bool = False) -> np.ndarray:
     """Run the cards that are on, in order. With a band, keep only the change inside it. `focus` is the
     marked span in seconds within x (클릭 works only there). `f0(times)`: the sung pitch (Hz, 0 unknown) at
     times in seconds within x, from melody.json, or None. `donor`: another repetition of x's moment, on x's
     clock and level (same shape), for attenuate with ref "repeat"; without it attenuate uses the stretches
-    around the mark. `report`: a dict tonal fills with what it found (see tonal)."""
+    around the mark. `report`: a dict tonal fills with what it found (see tonal).
+    The pitch card is not run here: it moves a note on a sample-locked stem, which render does (stretch_note)."""
     y = x.astype(np.float32)
     for c in check_chain(chain):
         if not c["on"] or c["amount"] <= 0:
             continue
         k, a = c["kind"], c["amount"]
+        if k == "pitch":
+            continue
         if k == "eq":
             y = eq(y, sr, a, band)
         elif k == "declick":
             y = declick(y, sr, a, focus)
         elif k == "deess":
-            y = deess(y, sr, a, focus)
-        elif k == "deshimmer" and band:
-            y = deshimmer(y, sr, a, lo=max(150.0, band[0] / 2))
+            y = deess(y, sr, a, focus, f0=f0, is_stem=is_stem)
+        elif k == "deshimmer":
+            y = deshimmer(y, sr, a, lo=max(150.0, band[0] / 2) if band else 2000.0, f0=f0)
+        elif k == "dyneq":
+            y = dyneq(y, sr, a, band=band, f0=f0)
+        elif k == "warmth":
+            y = warmth(y, sr, a, f0=f0, allow_additive=allow_additive, micro_space=micro_space)
         elif k == "tonal":
             y = tonal(y, sr, a, band, focus, f0, report)
         elif k == "attenuate":
             if focus is None:
                 continue
             y = attenuate(y, sr, a, focus, band, donor if c.get("ref") == "repeat" else None)
-        else:
-            y = STEPS[k](y, sr, a)
+        elif (step := STEPS.get(k)) is not None:
+            y = step(y, sr, a)
     if band:
         delta, _ = split_band(y - x, sr, *band)
         y = (x + delta).astype(np.float32)
@@ -648,6 +1056,128 @@ def _fit_len(x: np.ndarray, n: int) -> np.ndarray:
     return np.concatenate([x, np.zeros((n - len(x), x.shape[1]), np.float32)])
 
 
+# -- 음정/박자 (pitch) ------------------------------------------------------------------------------------
+def _stretch(x: np.ndarray, sr: int, semis: float, factor: float, keep_formant: bool = True,
+             formant_base_hz: float = 0.0, info: dict | None = None) -> np.ndarray:
+    """x (samples, channels) through Signalsmith Stretch C++ shim (with formant preservation) or python-stretch.
+    Flush is sample-aligned so zero latency shifts occur."""
+    from ._stretch_native import stretch
+
+    return stretch(x, int(sr), float(semis), float(factor), keep_formant=keep_formant,
+                   formant_base_hz=float(formant_base_hz), info=info)
+
+
+def _render_span(x: np.ndarray, sr: int, p0: int, p1: int, anchor_out: int, anchor_in: int, factor: float,
+                 semis: float, keep_formant: bool = True, formant_base_hz: float = 0.0,
+                 info: dict | None = None) -> np.ndarray:
+    """Output samples p0..p1 of x played at `factor` and transposed by `semis`, where output sample anchor_out
+    plays input sample anchor_in. Rendered from the input it needs plus PITCH_CONTEXT on each side, then trimmed,
+    so neither end is the stretcher's own start or end."""
+    ctx = int(PITCH_CONTEXT * sr)
+    i0 = anchor_in + (p0 - anchor_out) * factor
+    i1 = anchor_in + (p1 - anchor_out) * factor
+    a, b = max(0, int(np.floor(i0)) - ctx), min(len(x), int(np.ceil(i1)) + ctx)
+    y = _stretch(x[a:b], sr, semis, factor, keep_formant=keep_formant, formant_base_hz=formant_base_hz, info=info)
+    o = max(0, int(round((i0 - a) / factor)))
+    seg = y[o:o + (p1 - p0)]
+    if len(seg) < p1 - p0:                               # the song's end: what the stretcher had left
+        seg = np.concatenate([seg, np.zeros((p1 - p0 - len(seg), x.shape[1]), np.float32)])
+    return seg
+
+
+def stretch_note(x: np.ndarray, sr: int, span: tuple[float, float], cents: float, shift_ms: float = 0.0,
+                 keep_formant: bool = True, formant_base_hz: float = 0.0, info: dict | None = None) -> np.ndarray:
+    """x (a stem, samples x channels) with the note at `span` (seconds into x) moved by `cents` and its start by
+    `shift_ms` (later when positive); the note's end and everything outside stay where they were.
+
+    The note is played at a rate that takes its start from span[0] + shift to span[1] (time factor 1 without a
+    shift) and transposed; the stretch before it, checks.shift_guard long, is played faster or slower to make
+    room, untransposed. The note crosses over from the stem PITCH_XFADE inside each of its edges (the stretch
+    before it crosses over at its own start), so nothing outside [span[0] - guard, span[1]] changes."""
+    from .checks import shift_guard
+
+    x = np.asarray(x, dtype=np.float32)
+    i_s, i_e = int(round(span[0] * sr)), int(round(span[1] * sr))
+    i_s, i_e = max(0, i_s), min(len(x), i_e)
+    n = i_e - i_s
+    d = int(round(shift_ms / 1000 * sr))
+    if n <= 0 or (abs(cents) < 1e-6 and d == 0):
+        return x.copy()
+    if abs(d) > n // 2:
+        raise ProjectError(tr("음이 짧아 박자를 그만큼 옮길 수 없어요. 박자 이동을 줄여 주세요."))
+    xf = max(1, int(min(PITCH_XFADE, n / sr / 4) * sr))
+    ramp = (np.sin(np.linspace(0, np.pi / 2, xf)) ** 2).astype(np.float32)[:, None]
+    y = x.copy()
+    k0 = i_s + d                                          # where the note starts now
+    if d:
+        guard = int(round(shift_guard(shift_ms) * sr))
+        if i_s - guard < 0 or guard + d < 2 * xf:
+            raise ProjectError(tr("곡 처음에 너무 가까워 음의 시작을 옮길 수 없어요."))
+        g = i_s - guard
+        # g..i_s plays g..k0, and runs on xf into the note for the crossover there
+        pre = _render_span(x, sr, g, k0 + xf, g, g, guard / (guard + d), 0.0, keep_formant=False)
+        pre[:xf] = x[g:g + xf] * (1 - ramp) + pre[:xf] * ramp
+        y[g:k0 + xf] = pre
+    note = _render_span(x, sr, k0, i_e, k0, i_s, n / (n - d), cents / 100,
+                        keep_formant=keep_formant and abs(cents) > 1e-6,
+                        formant_base_hz=formant_base_hz, info=info)
+    w = np.ones((len(note), 1), np.float32)
+    w[:xf], w[-xf:] = ramp, ramp[::-1]
+    y[k0:i_e] = y[k0:i_e] * (1 - w) + note * w
+    return y
+
+
+def _pitchable(data: dict, entry: dict) -> bool:
+    """A stem that is sample-locked to the mix (mix = this stem + the others, to the sample), so a note moved on
+    it can go back in by waveform: the part's own `pitch_ok` when stems.json says it, else a `fix_mode` of
+    "sample_locked", else a local split (source provider "local-mlx", or `sample_locked`). Suno's stems are
+    generative and out of phase with the mix: taking one out leaves the voice in, and the moved one doubles it."""
+    if entry.get("pitch_ok") is not None:
+        return bool(entry["pitch_ok"])
+    if entry.get("fix_mode") == "sample_locked":
+        return True
+    src = data.get("source") or {}
+    return src.get("provider") == "local-mlx" or src.get("sample_locked") is True
+
+
+def stem_pitchable(project: Project, part: str) -> bool:
+    """Whether the project has `part` as a sample-locked stem a note may be moved on (see _pitchable)."""
+    from .stems import read, stems_match_audio
+
+    data = read(project) or {}
+    if not data or not stems_match_audio(project, data):
+        return False
+    entry = next((p for p in data.get("parts", []) if p.get("part") == part and p.get("file")), None)
+    return entry is not None and _pitchable(data, entry)
+
+
+def _pitch_span(mark: dict, melody: dict | None) -> tuple[float, float]:
+    """(start, end) in song seconds of the note the pitch card moves: the picked note itself (melody.json's note
+    of `pitch_part` at `pitch` that overlaps the mark most), not the mark's 40 ms past it, which on a legato line
+    is the next note's start; without melody.json a picked note's mark less its 10 ms before and 40 ms after;
+    any other mark its own span (at least spectral.NOTE_SPAN)."""
+    from .spectral import NOTE_SPAN, note_span
+
+    s, e = max(0.0, float(mark["start"])), max(0.0, float(mark["end"]))
+    pitch, part = mark.get("pitch"), mark.get("pitch_part")
+    if pitch is not None and melody:
+        best, most = None, 0.0
+        for t in melody.get("tracks", []):
+            if part and t.get("part") != part:
+                continue
+            for nt in t.get("notes", []):
+                if int(nt.get("pitch", -1)) != int(pitch):
+                    continue
+                o = min(e, float(nt["e"])) - max(s, float(nt["s"]))
+                if o > most:
+                    best, most = (max(0.0, max(s, float(nt["s"]))), min(e, float(nt["e"]))), o
+        if best is not None and best[1] > best[0]:
+            return best
+    if pitch is not None and e - s - 0.05 >= NOTE_SPAN:
+        return max(0.0, s + 0.01), e - 0.04
+    return (s, e) if e - s >= NOTE_SPAN else note_span(mark)
+
+
 def render(project: Project, mark_id: str, chain: list[dict] | None = None, label: str | None = None,
            draft: bool = False) -> dict:
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
@@ -662,11 +1192,22 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     fix (there, with declick on, nothing is masked: one STFT carries every stem card's gain). The candidate
     records the mark's setting either way: opening it as cards brings the same recipe back.
     On a stem only STEM_CARDS run; an AI draft with another card on is refused (the user's own cards for a
-    stem mark show the others greyed out)."""
+    stem mark show the others greyed out).
+
+    음정/박자 (pitch), when it moves something, needs a stem mark on a sample-locked stem (a local split; Suno's
+    stems are refused: the moved voice would sound over the one left in the mix) and no `harmonics` (the mask is
+    the note's old partials and would take the move back); `shift_ms` is refused when the mark keeps its timing.
+    The stem's cards run, the note is moved (stretch_note), and the stem goes back in by waveform: the mix plus
+    (moved stem - stem), which is the rest of the song plus the moved stem (no guided gains, which only cut and
+    would carve the old note out instead of moving it). The candidate carries `intended` [{start, end, cents,
+    shift_ms}] (the move made, strength applied), so the melody check, now and on every recheck, measures the
+    note there instead of calling it moved. A pitch card that is off or moves nothing is no error anywhere."""
     mark = find_mark(project, mark_id)
     mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
     chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
-    if not any(c["on"] and c["amount"] > 0 for c in chain):
+    pitch = next((c for c in chain if c["kind"] == "pitch"), None)
+    shifting = pitch_active(pitch)
+    if not any(_active(c) for c in chain):
         if draft:
             raise ProjectError(tr("켜진 이펙트가 없어요."))
         # the user turned every card off: their card sound goes away
@@ -685,6 +1226,12 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     part = mark.get("stem")
     fit = None
     mode = mark.get("harmonics")
+    intended = None
+    if shifting:
+        if mode in ("partials", "gaps"):
+            raise ProjectError(tr("음정/박자 교정은 배음만/배음 사이 고치기와 함께 쓸 수 없어요. 마커의 배음 설정을 끄거나 음정/박자 카드를 꺼 주세요."))
+        if not part:
+            raise ProjectError(tr("음정/박자 교정은 로컬로 나눈 스템(예: 보컬)에서만 쓸 수 있어요."))
     from .project import read_json
     from .spectral import sung_pitch
 
@@ -701,32 +1248,89 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     if part:
         # fix one instrument: process its stem, then turn the mix down bin by bin by what the fix took from
         # the stem, weighted by that stem's share of the mix (see stems.guided)
-        from .stems import STEM_CARDS, card_band, check_spot, guided, others_of, stem_entry
-        entry = stem_entry(project, part)
-        if not entry.get("fix"):
+        from .stems import STEM_CARDS, card_band, check_spot, guided, others_of, read as read_stems, stems_match_audio
+        stems_data = read_stems(project)
+        if not stems_data:
+            raise ProjectError(tr("이 프로젝트에는 스템이 없어요."))
+        if not stems_match_audio(project, stems_data):
+            raise ProjectError(tr("원곡 오디오가 바뀌어 이전 스템으로 수정할 수 없어요. 스템을 다시 나누거나 가져와 주세요."))
+        entry = next((p for p in stems_data.get("parts", []) if p.get("part") == part and p.get("file")), None)
+        if entry is None:
+            have = ", ".join(p["part"] for p in stems_data.get("parts", []) if p.get("file"))
+            raise ProjectError(tr("스템이 없어요: {part} (있는 것: {have})", part=part, have=have))
+        locked = _pitchable(stems_data, entry)
+        if shifting and not locked:
+            raise ProjectError(tr("Suno 스템은 원곡과 위상이 달라 음정을 옮기면 목소리가 겹쳐 들려요. 로컬 스템 분리 후 사용해 주세요."))
+        if shifting and abs(pitch["shift_ms"]) > 0.01 and "timing" in (mark.get("keep") or []):
+            raise ProjectError(tr("이 마커는 박자 지키기 설정이 켜져 있어요. 박자 이동(shift_ms)을 0으로 두거나 박자 지키기를 꺼 주세요."))
+        if not entry.get("fix") and not (shifting and locked):
             raise ProjectError(tr("{name} 스템은 원곡과 잘 맞지 않아 듣기 전용이에요. 곡 전체에서 수정해 주세요.", name=entry["name"]))
         stem = _fit_len(decode(project.root / entry["file"], sr, ch), len(audio))
-        rest = others_of(project, part, sr, ch, len(audio))
-        on_stem = [c for c in chain if c["kind"] in STEM_CARDS]
-        off_stem = [NAMES[c["kind"]] for c in chain if c["kind"] not in STEM_CARDS and c["on"] and c["amount"] > 0]
+        # the pitch card is handled here, not by process (stems.STEM_CARDS may or may not list it)
+        on_stem = [c for c in chain if c["kind"] in STEM_CARDS and c["kind"] != "pitch"]
+        off_stem = [NAMES[c["kind"]] for c in chain
+                    if c["kind"] not in STEM_CARDS and c["kind"] != "pitch" and c["on"] and c["amount"] > 0]
         if draft and off_stem:
-            raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.",
+            raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거, 동적 정리, 목소리 온기만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.",
                                   names=", ".join(off_stem)))
-        if not any(c["on"] and c["amount"] > 0 for c in on_stem):
-            raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 그중 하나를 켜 주세요."))
+        cards_on = any(c["on"] and c["amount"] > 0 for c in on_stem)
+        if not cards_on and not shifting:
+            raise ProjectError(tr("스템에서는 클릭 제거, 디에서, 쇳소리 제거, 동적 정리, 목소리 온기만 쓸 수 있어요. 그중 하나를 켜 주세요."))
         xs = stem[ca:cb]
         focus = (s - ca / sr, e - ca / sr)
-        ys = process(xs, sr, on_stem, band, focus)
-        spot = check_spot(audio[ca:cb], xs, ys, sr, card_band(on_stem, band, sr), focus)
-        if not spot["ok"]:
-            raise ProjectError(tr(spot["why"]))
-        clicks = any(c["kind"] == "declick" and c["on"] and c["amount"] > 0 for c in on_stem)
-        y = guided(audio[ca:cb], xs, ys, sr, None if rest is None else rest[ca:cb], n=512 if clicks else 1024)
-        y = y[a - ca:b - ca]
-        if mode in ("partials", "gaps") and not clicks:
-            y = _keep_harmonics(x, y, sr, mode, melody, mark, a / sr, band)
+        additive_stem = locked and any(c["kind"] == "warmth" and c["on"] and c["amount"] > 0 for c in on_stem)
+        # the sung pitch protects the vocal's partials from the 쉬머 card (another part's partials are not its)
+        ys = process(xs, sr, on_stem, band, focus, f0 if part == "vocals" else None,
+                     is_stem=True, allow_additive=locked, micro_space=(locked and part == "vocals")) if cards_on else xs
+        if shifting:
+            n_s, n_e = _pitch_span(mark, melody)
+            s0 = max(ca, int(round(n_s * sr)))
+            s1 = min(cb, int(round(n_e * sr)))
+            if s1 <= s0:
+                raise ProjectError(tr("선택한 음이 곡 범위를 벗어나 음정을 옮길 수 없어요."))
+            i0, i1 = s0 - ca, s1 - ca
+            lead = float(np.sum(xs[i0:i1].astype(np.float64) ** 2))
+            whole = float(np.sum(audio[s0:s1].astype(np.float64) ** 2))
+            if lead <= whole * 10 ** (PITCH_SILENT_DB / 10):
+                raise ProjectError(tr("이 음 자리에는 {name} 스템 소리가 거의 없어 음정을 옮길 수 없어요.", name=entry["name"]))
+            cents, shift_ms = pitch["cents"] * pitch["amount"], pitch["shift_ms"] * pitch["amount"]
+            keep_fmt = bool(pitch.get("formant", True))
+            base_hz = 0.0
+            if keep_fmt and f0 is not None and part == "vocals":
+                vals = np.asarray(f0(np.linspace(i0 / sr, i1 / sr, 17)), dtype=float)
+                voiced = vals[vals > 40.0]
+                if len(voiced):
+                    base_hz = float(np.median(voiced))
+            stretch_info: dict = {}
+            ys = stretch_note(ys, sr, (i0 / sr, i1 / sr), cents, shift_ms, keep_formant=keep_fmt,
+                              formant_base_hz=base_hz, info=stretch_info)
+            # sample-locked: the mix is this stem plus the rest, so the rest plus the moved stem is the mix plus
+            # (moved - stem); the split's residual stays in
+            y = (audio[ca:cb] + (ys - xs))[a - ca:b - ca]
+            spot = {"mag_r": None, "overlap": None, "ok": True, "warn": False, "why": None, "why_key": None,
+                    "pitch_ok": True,
+                    **({"formant": "unavailable"} if keep_fmt and stretch_info.get("formant") == "unavailable" else {})}
+            intended = [{"start": round(s0 / sr, 3), "end": round(s1 / sr, 3), "cents": round(cents, 2),
+                         "shift_ms": round(shift_ms, 2)}]
+        elif additive_stem:
+            clicks = any(c["kind"] == "declick" and c["on"] and c["amount"] > 0 for c in on_stem)
+            y = (audio[ca:cb] + (ys - xs))[a - ca:b - ca]
+            if mode in ("partials", "gaps") and not clicks:
+                y = _keep_harmonics(x, y, sr, mode, melody, mark, a / sr, band)
+            spot = {"mag_r": None, "overlap": None, "ok": True, "warn": False, "why": None, "why_key": None,
+                    "pitch_ok": True}
+        else:
+            rest = others_of(project, part, sr, ch, len(audio))
+            spot = check_spot(audio[ca:cb], xs, ys, sr, card_band(on_stem, band, sr), focus)
+            if not spot["ok"]:
+                raise ProjectError(tr(spot["why"]))
+            clicks = any(c["kind"] == "declick" and c["on"] and c["amount"] > 0 for c in on_stem)
+            y = guided(audio[ca:cb], xs, ys, sr, None if rest is None else rest[ca:cb], n=512 if clicks else 1024)
+            y = y[a - ca:b - ca]
+            if mode in ("partials", "gaps") and not clicks:
+                y = _keep_harmonics(x, y, sr, mode, melody, mark, a / sr, band)
         fit = {"part": part, "name": entry["name"], **spot}
-        chain = on_stem
+        chain = on_stem + ([pitch] if pitch is not None else [])   # the pitch card kept as set (opening keeps it)
     else:
         focus = (s - ca / sr, e - ca / sr)
         if mode in ("partials", "gaps"):
@@ -766,7 +1370,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
                                     **({"donor": donor_info} if donor_info else {}),
                                     **({"tones": tones} if tones else {}),
                                     **({"harmonics": mode} if mode in ("partials", "gaps") else {})},
-                             replace=old["id"] if old else None, candidate_id=cid)
+                             replace=old["id"] if old else None, candidate_id=cid, intended=intended)
     finally:
         f.unlink(missing_ok=True)
     return item

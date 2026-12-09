@@ -142,9 +142,13 @@ def _align(audio: np.ndarray, sr: int, s: float, e: float, guess: float, lag: fl
     """(offset, score, inside): the donor offset near `guess` whose envelopes around the mark match best
     (`side` "before" / "after": that side alone). `inside` is false when the best lag sits on the edge of the
     search: the true one may lie beyond it."""
-    hop = 1 / 200                                           # similar._grid: 5 ms frames
-    T = _env(audio, sr, s - CONTEXT, e + CONTEXT)
-    D = _env(audio, sr, s - CONTEXT + guess - lag, e + CONTEXT + guess + lag)
+    from .similar import _grid, populated_bands
+
+    _, hop_samples = _grid(sr)
+    hop = hop_samples / sr
+    pop = populated_bands(sr)
+    T = _env(audio, sr, s - CONTEXT, e + CONTEXT)[:, pop]
+    D = _env(audio, sr, s - CONTEXT + guess - lag, e + CONTEXT + guess + lag)[:, pop]
     n = len(T)
     t = np.arange(n) * hop + (s - CONTEXT)
     keep = (t < s - GUARD) | (t > e + GUARD)
@@ -152,11 +156,16 @@ def _align(audio: np.ndarray, sr: int, s: float, e: float, guess: float, lag: fl
         keep &= t < s
     elif side == "after":
         keep &= t > e
+    if not keep.any():
+        return guess, 0.0, False
     floor = np.percentile(T, 95) - 60
     T = np.maximum(T, floor)
     D = np.maximum(D, floor)
     tk = T[keep] - T[keep].mean(axis=0)
-    tk /= np.sqrt((tk ** 2).mean()) + 1e-9
+    tk_std = float(np.sqrt((tk ** 2).mean()))
+    if tk_std < 1e-6:
+        return guess, 0.0, False
+    tk /= tk_std
     rs = []
     for k in range(0, len(D) - n + 1):
         dk = D[k:k + n][keep]
@@ -194,16 +203,19 @@ def _chroma(audio: np.ndarray, sr: int, a: float, b: float) -> np.ndarray:
 
 
 def _band_rows(band: tuple[float, float] | None, sr: int) -> np.ndarray:
-    from .similar import band_edges
+    from .similar import band_edges, populated_bands
 
     edges = band_edges(sr)                                   # the same bands _env measured
     centre = np.sqrt(edges[:-1] * edges[1:])
+    pop = populated_bands(sr)
     lo, hi = band if band else (1000.0, 16000.0)
-    rows = (centre >= lo) & (centre <= hi)
+    rows = pop & (centre >= lo) & (centre <= hi)
     if rows.sum() < 2:
-        rows = np.argsort(np.abs(np.log(centre / np.sqrt(lo * hi))))[:2]
+        pop_idx = np.flatnonzero(pop)
         m = np.zeros(len(centre), bool)
-        m[rows] = True
+        if len(pop_idx):
+            nearest = pop_idx[np.argsort(np.abs(np.log(centre[pop_idx] / np.sqrt(lo * hi))))[:2]]
+            m[nearest] = True
         rows = m
     return rows
 
@@ -211,9 +223,13 @@ def _band_rows(band: tuple[float, float] | None, sr: int) -> np.ndarray:
 def judge(audio: np.ndarray, sr: int, s: float, e: float, offset: float,
           band: tuple[float, float] | None) -> dict:
     """Level and key checks of a donor at `offset` (see the module notes)."""
+    from .similar import _grid
+
+    _, hop_samples = _grid(sr)
+    hop = hop_samples / sr
     T = _env(audio, sr, s - CONTEXT, e + CONTEXT)
     D = _env(audio, sr, s - CONTEXT + offset, e + CONTEXT + offset)
-    t = np.arange(len(T)) / 200 + (s - CONTEXT)
+    t = np.arange(len(T)) * hop + (s - CONTEXT)
     rows = _band_rows(band, sr)
     ctx = (t < s - GUARD) | (t > e + GUARD)
     at = (t >= s - 0.03) & (t <= max(e, s) + 0.03)
@@ -262,9 +278,9 @@ def search(project: Project, mark: dict, audio: np.ndarray, sr: int, limit: int 
         if abs(offset) < MIN_OFFSET or s + offset < 0 or e + offset > dur:
             continue
         j_ = judge(audio, sr, s, e, offset, band)
-        left, _, _ = _align(audio, sr, s, e, offset, REFINE, "before")
-        right, _, _ = _align(audio, sr, s, e, offset, REFINE, "after")
-        if abs(left - right) > TIMING or not inside:      # timed differently, or the best fit is off the search
+        left, left_score, _ = _align(audio, sr, s, e, offset, REFINE, "before")
+        right, right_score, _ = _align(audio, sr, s, e, offset, REFINE, "after")
+        if (left_score > 0 and right_score > 0 and abs(left - right) > TIMING) or not inside:
             j_["flags"].append("timing")
         found.append({"id": f"{mark['id']}@L{j + 1}", "line": j + 1, "section": lines[j].get("section"),
                       "text": lines[j].get("text", ""), "start": round(s + offset, 3), "end": round(e + offset, 3),

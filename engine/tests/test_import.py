@@ -1,11 +1,16 @@
-"""Importing a song folder (song.md + audio) without any outside package."""
+"""Importing song folders and Suno ZIP archives."""
 import json
+import stat
+import zipfile
 
 import numpy as np
 import pytest
 
+import subprocess
+from pathlib import Path
+
 from aftertake_engine.importer import import_song
-from aftertake_engine.project import ProjectError, encode, read_json
+from aftertake_engine.project import ProjectError, decode, encode, ffmpeg, read_json
 from aftertake_engine.songfile import SongFormatError, parse_song
 
 SR = 48000
@@ -80,3 +85,255 @@ def test_import_refuses_a_folder_without_song_md(tmp_path, monkeypatch):
     monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
     with pytest.raises(ProjectError):
         import_song(tmp_path, log=lambda *_: None)
+
+
+def test_import_refuses_path_escape_slug(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "my-song"
+    src.mkdir()
+    (src / "song.md").write_text(SONG_MD, encoding="utf-8")
+    encode((np.random.default_rng(1).standard_normal((SR * 2, 2)) * 0.1).astype(np.float32), src / "audio.wav", SR)
+    with pytest.raises(ProjectError):
+        import_song(src, slug="../escape", log=lambda *_: None)
+    assert not (tmp_path / "escape").exists()
+
+
+def test_import_wrapped_suno_zip_selects_the_mix_and_imports_stems_and_lyrics(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    t = np.arange(SR * 3) / SR
+    vocals = (0.12 * np.sin(2 * np.pi * 440 * t) * (0.7 + 0.3 * np.sin(2 * np.pi * t))).astype(np.float32)
+    drums = (0.04 * np.random.default_rng(0).standard_normal(len(t))).astype(np.float32)
+    mix = vocals + drums
+    archive = tmp_path / "Suno Take.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for name, frames in (("Moon Theme.wav", mix), ("Alternate.wav", mix[:SR]),
+                             ("stems/Vocals (Take 1).wav", vocals), ("stems/drums-2.wav", drums)):
+            audio = tmp_path / name
+            encode(np.column_stack((frames, frames)), audio, SR)
+            z.write(audio, f"Suno Export/{name}")
+        z.writestr("Suno Export/lyrics.txt", "[Verse 1]\n잘 지내니\n\n[Chorus]\n오늘도 걷는다\n")
+        z.writestr("Suno Export/lyrics.lrc", "[ti:작은 노래]\n[00:00.50]잘 지내니\n[00:01.80]오늘도 걷는다\n")
+        z.writestr("__MACOSX/Suno Export/._Moon Theme.wav", b"metadata")
+
+    dst = import_song(archive, log=lambda *_: None)
+
+    assert dst == projects / "Suno-Take"
+    meta = read_json(dst / "project.json")
+    assert meta["title"] == "작은 노래" and meta["audio"] == "audio.wav" and meta["duration"] == 3.0
+    assert meta["source"]["song_dir"] == str(archive.resolve()) and meta["source"]["audio"] == "Moon Theme.wav"
+    assert np.allclose(decode(dst / "audio.wav", SR, 2)[:, 0], mix, atol=2e-7)
+    lyrics = read_json(dst / "lyrics.json")
+    assert [(ln["text"], ln["start"], ln["section"]) for ln in lyrics["lines"]] == [
+        ("잘 지내니", 0.5, "1절"), ("오늘도 걷는다", 1.8, "후렴")]
+    parts = {p["part"]: p["file"] for p in read_json(dst / "stems.json")["parts"]}
+    assert set(parts) == {"vocals", "drums"}
+    assert all(len(decode(dst / rel, SR, 2)) == len(mix) for rel in parts.values())
+
+
+def test_import_flat_zip_with_untimed_lyrics_and_the_canonical_mix_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    long, short = tmp_path / "Longer.wav", tmp_path / "audio.wav"
+    encode(np.zeros((SR * 3, 1), np.float32), long, SR)
+    encode(np.zeros((SR * 2, 1), np.float32), short, SR)
+    archive = tmp_path / "On the Hill.ZIP"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.write(long, long.name)
+        z.write(short, short.name)
+        z.writestr("lyrics.txt", "first line\nsecond line\n")
+
+    dst = import_song(archive, log=lambda *_: None)
+
+    meta = read_json(dst / "project.json")
+    assert meta["title"] == "On the Hill" and meta["duration"] == 2.0
+    lyrics = read_json(dst / "lyrics.json")
+    assert lyrics["source"] == "text" and [ln["text"] for ln in lyrics["lines"]] == ["first line", "second line"]
+    assert all(w["est"] for ln in lyrics["lines"] for w in ln["words"])
+
+
+@pytest.mark.parametrize("unsafe_name", ["../evil", "/evil", "C:/evil", "nested/../evil", "nested\\..\\evil", "nulZevil"])
+def test_zip_checks_every_path_before_extraction(tmp_path, monkeypatch, unsafe_name):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    archive = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("safe/lyrics.txt", "first member")
+        z.writestr(unsafe_name, "last member")
+    if unsafe_name == "nulZevil":
+        archive.write_bytes(archive.read_bytes().replace(b"nulZevil", b"nul\x00evil"))
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", lambda *_: pytest.fail("unsafe archive reached extraction"))
+
+    with pytest.raises(ProjectError):
+        import_song(archive, log=lambda *_: None)
+
+    assert not projects.exists()
+
+
+def test_zip_rejects_symbolic_links_before_extraction(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    archive = tmp_path / "symlink.zip"
+    link = zipfile.ZipInfo("stems/vocals.wav")
+    link.create_system = 3
+    link.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(link, "../evil")
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", lambda *_: pytest.fail("symlink archive reached extraction"))
+
+    with pytest.raises(ProjectError):
+        import_song(archive, log=lambda *_: None)
+
+
+def test_zip_rejects_bomb_limits_and_case_collisions_and_single_track_mix(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+
+    # Case-insensitive collision (APFS)
+    dup = tmp_path / "dup.zip"
+    with zipfile.ZipFile(dup, "w") as z:
+        z.writestr("Vocals.wav", b"1")
+        z.writestr("vocals.wav", b"2")
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", lambda *_: pytest.fail("collision reached extraction"))
+    with pytest.raises(ProjectError, match="중복 경로"):
+        import_song(dup, log=lambda *_: None)
+
+    # Too many files (>512)
+    many = tmp_path / "many.zip"
+    with zipfile.ZipFile(many, "w") as z:
+        for i in range(513):
+            z.writestr(f"f/{i}.txt", b"x")
+    with pytest.raises(ProjectError, match="너무 많아요"):
+        import_song(many, log=lambda *_: None)
+
+    # Oversized total uncompressed bytes (>4 GiB) or compression ratio >200 on >4 MiB entry
+    bomb = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        z.writestr("huge.wav", b"\x00" * (5 * 1024 * 1024))
+    with pytest.raises(ProjectError, match="압축률"):
+        import_song(bomb, log=lambda *_: None)
+
+
+def test_single_audio_with_stem_word_is_mix_and_symlink_dest_and_force_stems_invalidation(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+
+    # Single audio named "Drums of War.wav" must import as the mix, not stems
+    mix = (np.sin(2 * np.pi * 220 * np.arange(SR * 2) / SR) * 0.2).astype(np.float32)
+    mix_wav = tmp_path / "Drums of War.wav"
+    encode(np.column_stack((mix, mix)), mix_wav, SR)
+    archive = tmp_path / "Drums of War.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.write(mix_wav, "Drums of War.wav")
+    dst = import_song(archive, log=lambda *_: None)
+    assert read_json(dst / "project.json")["source"]["audio"] == "Drums of War.wav"
+
+    # Symlink project directory inside AFTERTAKE_PROJECTS must be rejected before reading/writing project.json
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (projects / "link-proj").symlink_to(outside)
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        import_song(archive, slug="link-proj", log=lambda *_: None)
+    assert not (outside / "project.json").exists()
+
+    # --force re-import with different audio invalidates stale stems.json so pitch fixes are refused
+    from aftertake_engine import chain, stems_local
+    from aftertake_engine.project import Project, write_json
+
+    p = Project(dst)
+    voc = (0.15 * np.sin(2 * np.pi * 440 * np.arange(SR * 2) / SR)).astype(np.float32)
+    voc2 = np.column_stack((voc, voc))
+    encode(voc2, dst / "stems/vocals-aaa111.wav", SR, float32=True)
+    write_json(dst / "stems.json", {
+        "schema_version": 1, "at": "2026-12-06T00:00:00Z", "audio_sha256": "oldsha",
+        "source": {"provider": "local-mlx", "sample_locked": True},
+        "parts": [
+            {"part": "vocals", "name": "보컬", "file": "stems/vocals-aaa111.wav", "fix": True, "pitch_ok": True},
+            {"part": "instrumental", "name": "반주", "file": "stems/vocals-aaa111.wav", "fix": True, "pitch_ok": True},
+        ],
+    })
+    write_json(dst / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 0.3, "end": 0.9, "kind": "melody", "note": "", "stem": "vocals",
+         "keep": ["melody"], "chain": [{"kind": "pitch", "on": True, "amount": 1.0, "cents": -50.0, "shift_ms": 0.0}]}
+    ]})
+    alt_mix = (np.sin(2 * np.pi * 330 * np.arange(SR * 2) / SR) * 0.25).astype(np.float32)
+    encode(np.column_stack((alt_mix, alt_mix)), mix_wav, SR)
+    archive2 = tmp_path / "Updated.zip"
+    with zipfile.ZipFile(archive2, "w") as z:
+        z.write(mix_wav, "audio.wav")
+    import_song(archive2, slug=dst.name, force=True, log=lambda *_: None)
+    sdata = read_json(dst / "stems.json")
+    assert all(part["fix"] is False and part["pitch_ok"] is False for part in sdata["parts"])
+    with pytest.raises(ProjectError, match="원곡 오디오가 바뀌어"):
+        chain.render(p, "m1")
+
+
+def test_import_single_audio_file_and_rejects_unsupported(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    (downloads / "lyrics.txt").write_text("should be ignored for single file", encoding="utf-8")
+    (downloads / "build").mkdir()
+    (downloads / "build" / "transcript.json").write_text("{broken", encoding="utf-8")
+
+    tone = (0.15 * np.sin(2 * np.pi * 440 * np.arange(SR * 2) / SR)).astype(np.float32)
+    stereo = np.column_stack((tone, tone))
+    wav_file = downloads / "Moonlight (Demo).wav"
+    encode(stereo, wav_file, SR)
+
+    dst = import_song(wav_file, log=lambda *_: None)
+    assert dst == projects / "Moonlight-Demo"
+    meta = read_json(dst / "project.json")
+    assert meta["title"] == "Moonlight (Demo)"
+    assert meta["audio"] == "audio.wav"
+    assert meta["source"]["song_dir"] == str(wav_file.resolve())
+    assert meta["source"]["audio"] == "Moonlight (Demo).wav"
+    assert read_json(dst / "lyrics.json")["lines"] == []
+    assert (downloads / "lyrics.txt").read_text(encoding="utf-8") == "should be ignored for single file"
+
+    mp3_file = downloads / "Single Take.mp3"
+    subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", str(wav_file), "-b:a", "192k", str(mp3_file)], check=True)
+    dst_mp3 = import_song(mp3_file, log=lambda *_: None)
+    meta_mp3 = read_json(dst_mp3 / "project.json")
+    assert meta_mp3["title"] == "Single Take" and meta_mp3["audio"] == "audio.mp3"
+
+    bad_file = downloads / "readme.txt"
+    bad_file.write_text("hello", encoding="utf-8")
+    with pytest.raises(ProjectError, match="지원하지 않는 파일 형식"):
+        import_song(bad_file, log=lambda *_: None)
+
+
+def test_import_loose_folder_without_song_md_keeps_source_readonly(tmp_path, monkeypatch):
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+
+    # 1. Loose folder with audio + untimed lyrics.txt and no song.md
+    plain = tmp_path / "plain-folder"
+    plain.mkdir()
+    audio = np.column_stack((
+        (0.12 * np.sin(2 * np.pi * 330 * np.arange(SR * 2) / SR)).astype(np.float32),
+        (0.12 * np.sin(2 * np.pi * 330 * np.arange(SR * 2) / SR)).astype(np.float32),
+    ))
+    encode(audio, plain / "My Song.wav", SR)
+    (plain / "lyrics.txt").write_text("첫째 줄\n둘째 줄\n", encoding="utf-8")
+    dst1 = import_song(plain, log=lambda *_: None)
+    assert read_json(dst1 / "project.json")["title"] == "My Song"
+    lyrics1 = read_json(dst1 / "lyrics.json")
+    assert lyrics1["source"] == "text" and [ln["text"] for ln in lyrics1["lines"]] == ["첫째 줄", "둘째 줄"]
+
+    # 2. Loose folder with mix + stem files copies stems read-only without renaming or deleting sources
+    multi = tmp_path / "multi-folder"
+    multi.mkdir()
+    t = np.arange(SR * 2) / SR
+    voc = (0.12 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    drm = (0.04 * np.random.default_rng(1).standard_normal(len(t))).astype(np.float32)
+    mix = voc + drm
+    encode(np.column_stack((mix, mix)), multi / "Full Song.wav", SR)
+    encode(np.column_stack((voc, voc)), multi / "Vocals (Take 1).wav", SR)
+    encode(np.column_stack((drm, drm)), multi / "Drums.wav", SR)
+    before_names = sorted(p.name for p in multi.iterdir())
+
+    dst2 = import_song(multi, log=lambda *_: None)
+    assert sorted(p.name for p in multi.iterdir()) == before_names
+    assert read_json(dst2 / "project.json")["source"]["audio"] == "Full Song.wav"
+    parts = {p["part"] for p in read_json(dst2 / "stems.json")["parts"]}
+    assert parts == {"vocals", "drums"}

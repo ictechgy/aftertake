@@ -28,6 +28,12 @@ Antigravity and GLM, and measuring 「네가 불행했음 좋겠어」):
                the song's own tuning (the median of all notes). Slides and vibrato do not hold steady; more than
                90 cents is the note being read wrong, not sung wrong. 2026-11-14, 「네가 불행했음 좋겠어」: half the
                410 measured notes within 6 cents; 31 between 30 and 90 cents, of which 5 held steady.
+               With the vocal as a sample-locked stem (a local split) a finding also proposes the 음정/박자 card
+               (75% of the way back, the note's start kept: keep ["timing"]); on Suno's stems or none, only the
+               suggestion (the card would be refused there).
+               Without a vocal pitch line, the sung line is estimated from the mix with RMVPE (ONNX, [ml-onnx])
+               when it can run here (onnxruntime installed and the model cached): those findings say so in
+               `detail`, carry `from_mix: true` and never the card; the guess is not written to melody.json.
 
 Every finding also carries `msg` {key, args}: the app shows it in the user's language (the Korean `title` and
 `detail` are for the AI and older apps). Keys: sibilance, level.louder/quieter, stereo, clipping, clipping.song,
@@ -50,6 +56,8 @@ from .project import Project, ProjectError, decode, now_iso, read_json, write_js
 
 ALGORITHM = "checkup-v1"
 SIBILANT = {9, 10, 12, 13, 14}           # Hangul initials ㅅ ㅆ ㅈ ㅉ ㅊ
+PALATAL_INITIALS = {12, 13, 14}          # ㅈ ㅉ ㅊ (palatal affricates with 3.4-5.2 kHz centroid)
+PALATAL_VOWELS = {2, 6, 12, 17, 20}      # ㅑ ㅕ ㅛ ㅠ ㅣ (palatalized ㅅ/ㅆ before high-front glides)
 MAX_PLACES = {"sibilance": 3, "resonance": 2, "level": 3, "stereo": 3, "clipping": 5, "ending": 1, "pitch": 5}
 CHECKS = {"sibilance": "ㅅ·ㅈ·ㅊ 소리", "resonance": "계속 울리는 소리", "level": "구간 크기", "stereo": "낮은 소리 좌우",
           "clipping": "소리 잘림", "top": "고음", "ending": "곡 끝", "pitch": "음정"}
@@ -60,6 +68,11 @@ PITCH_NOTE = 0.2                                  # seconds: shorter notes are p
 def _initial(ch: str) -> int | None:
     c = ord(ch) - 0xAC00
     return c // 588 if 0 <= c < 11172 else None
+
+
+def _medial(ch: str) -> int | None:
+    c = ord(ch) - 0xAC00
+    return (c % 588) // 28 if 0 <= c < 11172 else None
 
 
 def _syllables(project: Project, lines: list[dict]) -> list[tuple[float, str, str]]:
@@ -102,12 +115,18 @@ def _spectrogram(m: np.ndarray, sr: int, n: int = 2048, hop: int = 512):
 
 
 def check_sibilance(project, lines, P, f, ht) -> list[dict]:
-    hi_b, body_b = (f >= 5000) & (f < 10000), (f >= 1000) & (f < 3000)
+    body_b = (f >= 1000) & (f < 3000)
+    raw_dur = (getattr(project, "meta", None) or {}).get("duration") if project else None
+    dur = float(raw_dur) if raw_dur else float(len(P) * ht)
     rows = []
     syl = sorted(_syllables(project, lines))
     for k, (t, ch, word) in enumerate(syl):
-        if _initial(ch) not in SIBILANT:
+        init = _initial(ch)
+        if init not in SIBILANT:
             continue
+        palatal = init in PALATAL_INITIALS or _medial(ch) in PALATAL_VOWELS
+        flo, fhi = (3400, 11000) if palatal else (5000, 10000)
+        hi_b = (f >= flo) & (f < fhi)
         a, b = max(0, int((t - 0.03) / ht)), int((t + 0.12) / ht)
         if b >= len(P) or b <= a:
             continue
@@ -116,20 +135,24 @@ def check_sibilance(project, lines, P, f, ht) -> list[dict]:
         nxt = syl[k + 1][0] if k + 1 < len(syl) else t + 0.25
         body_end = int((t + max(0.06, min(0.25, nxt - t))) / ht)
         body = 10 * np.log10(P[a:max(a + 1, body_end)][:, body_b].sum(axis=1).max() + 1e-12)
-        rows.append((hi - body, t, ch, _word_of(lines, t, project.lyrics_offset) or word, hi))
+        rows.append((hi - body, t, ch, _word_of(lines, t, project.lyrics_offset) or word, hi, flo, fhi))
     if len(rows) < 5:
         return []
     med = float(np.median([r[0] for r in rows]))
     med_hi = float(np.median([r[4] for r in rows]))
     out = []
-    for v, t, ch, word, hi in sorted(rows, reverse=True):
+    for v, t, ch, word, hi, flo, fhi in sorted(rows, reverse=True):
         over = v - med
         if over <= 10:
             break
         if hi < med_hi + 3:
             continue
-        out.append({"check": "sibilance", "start": round(t - 0.03, 3), "end": round(t + 0.15, 3),
-                    "fmin": 5000, "fmax": 10000, "score": round(over, 1), "kind": "noise",
+        cs = round(max(0.0, t - 0.03), 3)
+        ce = round(min(dur, t + 0.15), 3)
+        if ce <= cs:
+            continue
+        out.append({"check": "sibilance", "start": cs, "end": ce,
+                    "fmin": flo, "fmax": fhi, "score": round(over, 1), "kind": "noise",
                     "title": f"「{word}」의 '{ch}' 소리가 날카로운 것 같아요",
                     "detail": f"이 곡의 다른 ㅅ·ㅈ·ㅊ보다 {over:.0f}dB 세요",
                     "msg": {"key": "sibilance", "args": {"word": word, "syllable": ch, "db": round(over)}},
@@ -153,6 +176,7 @@ def _sections(lines: list[dict], off: float) -> list[tuple[str, float, float]]:
 
 
 def check_level(lines, m, sr, off) -> list[dict]:
+    dur = len(m) / sr
     secs = _sections(lines, off)
     kinds: dict[str, list[tuple[str, float, float, float]]] = {}
     for name, s, e in secs:
@@ -169,7 +193,10 @@ def check_level(lines, m, sr, off) -> list[dict]:
             ref = float(np.median([it[3] for j, it in enumerate(items) if j != i]))
             d = db - ref
             if abs(d) > 4:
-                out.append({"check": "level", "start": round(s, 3), "end": round(e, 3), "score": round(abs(d), 1),
+                cs, ce = max(0.0, min(dur, s)), max(0.0, min(dur, e))
+                if ce <= cs:
+                    continue
+                out.append({"check": "level", "start": round(cs, 3), "end": round(ce, 3), "score": round(abs(d), 1),
                             "kind": "other",
                             "title": f"{name} 구간이 다른 {kind}보다 {'큰' if d > 0 else '작은'} 것 같아요",
                             "detail": f"같은 {kind}끼리 견주면 {abs(d):.1f}dB {'커요' if d > 0 else '작아요'}",
@@ -212,6 +239,7 @@ def check_stereo(x, sr) -> list[dict]:
 
 
 def check_clipping(x, sr) -> list[dict]:
+    dur = len(x) / sr
     hit = (np.abs(x) >= 0.999).any(axis=1).astype(np.int8)
     d = np.diff(np.concatenate([[0], hit, [0]]))
     starts, ends = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
@@ -228,8 +256,8 @@ def check_clipping(x, sr) -> list[dict]:
                  "title": f"소리가 천장에 닿아 잘린 곳이 {len(clusters)}군데예요",
                  "detail": "곡 전체가 세게 눌려 있어요. 처리로 되살리긴 어려워요",
                  "msg": {"key": "clipping.song", "args": {"count": len(clusters)}}}]
-    return [{"check": "clipping", "start": round(s / sr - 0.02, 3), "end": round(e / sr + 0.02, 3), "score": float(n),
-             "kind": "noise", "title": "소리가 천장에 닿아 잘린 것 같아요", "detail": f"찌그러진 곳 {n}군데",
+    return [{"check": "clipping", "start": round(max(0.0, s / sr - 0.02), 3), "end": round(min(dur, e / sr + 0.02), 3),
+             "score": float(n), "kind": "noise", "title": "소리가 천장에 닿아 잘린 것 같아요", "detail": f"찌그러진 곳 {n}군데",
              "msg": {"key": "clipping", "args": {"count": n}}}
             for s, e, n in clusters]
 
@@ -273,8 +301,13 @@ def check_resonance(m, sr) -> list[dict]:
 
 
 def check_top(P, f) -> list[dict]:
+    if len(f) == 0 or float(f[-1]) < 18000:
+        return []
+    ref_mask = (f >= 2000) & (f < 8000)
+    if not ref_mask.any():
+        return []
     lt = 10 * np.log10(P.mean(axis=0) + 1e-15)
-    ref = lt[(f >= 2000) & (f < 8000)].mean()
+    ref = lt[ref_mask].mean()
     above = np.flatnonzero((f > 8000) & (lt < ref - 35))
     if not len(above):
         return []
@@ -307,15 +340,55 @@ def check_ending(x, sr, lines=(), off=0.0) -> list[dict]:
     return []
 
 
-def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] | None:
+MIX_NOTE = " (믹스에서 추정 — 스템을 나누면 더 정확해요)"
+
+
+def _mix_vocal_track(project: Project, *, allow_download: bool, _session=None) -> dict | None:
+    """The sung line guessed from the mix with RMVPE, as a melody track {notes, contour} in song time, or None
+    when it cannot run here without asking (no onnxruntime, or the model not cached and no download allowed).
+    Never written anywhere: melody.json's "vocals" stays the stem's own."""
+    from . import melody
+    if _session is None:
+        if not melody.onnxruntime_importable():
+            return None
+        from . import models
+        try:
+            cached = bool(models.model_status("rmvpe-onnx")["cached"])
+        except ProjectError:
+            return None
+        if not (cached or allow_download):
+            return None
+    try:
+        x = decode(project.audio_path, melody.RMVPE_SR, 1)[:, 0]
+        m, lvl = melody.rmvpe_vocal_contour(x, melody.RMVPE_SR, allow_download=allow_download, _session=_session)
+    except (ProjectError, OSError, RuntimeError, ValueError):
+        if _session is not None:
+            raise
+        return None             # an optional guess that could not run: the check is "not measured"
+    return {"part": "vocals", "notes": melody.notes(m, lvl),
+            "contour": [None if np.isnan(v) else round(float(v), 2) for v in m]}
+
+
+def check_pitch(project: Project, lines: list[dict], off: float, *, allow_mix_fallback: bool = True,
+                allow_download: bool = False, _rmvpe_session=None) -> list[dict] | None:
     """Notes sung steadily off their pitch (cents, against the song's own tuning). None: nothing to measure (no
     vocal pitch line, or no note long and clear enough). Notes and the pitch line are both in song time (the
-    lyrics offset moves only the words)."""
-    from .melody import name
+    lyrics offset moves only the words). Each carries the 음정/박자 card (`chain`) only when the vocal is a stem a
+    note may be moved on (chain.stem_pitchable); accepting it elsewhere would make a card that is refused.
+
+    Without melody.json's vocal pitch line (and `allow_mix_fallback`), the line is guessed from the mix with
+    RMVPE when it can run (see _mix_vocal_track): those findings carry `from_mix` and a note in `detail`, never
+    the card."""
+    from .melody import HOP, name
 
     mel = read_json(project.root / "melody.json", None) or {}
     hop = float(mel.get("hop") or 0.01)
     track = next((t for t in mel.get("tracks", []) if t.get("part") == "vocals" and t.get("contour")), None)
+    from_mix = False
+    if track is None and allow_mix_fallback:
+        track = _mix_vocal_track(project, allow_download=allow_download, _session=_rmvpe_session)
+        if track is not None:
+            hop, from_mix = HOP, True
     if track is None or hop <= 0:
         return None
     end_of_song = float(project.meta.get("duration") or 1e9)
@@ -325,7 +398,9 @@ def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] |
         d = n["e"] - n["s"]
         if d < PITCH_NOTE:
             continue
-        frames = [v for v in c[int((n["s"] + 0.3 * d) / hop):int((n["e"] - 0.1 * d) / hop)] if v is not None]
+        i0 = max(0, int((n["s"] + 0.3 * d) / hop))
+        i1 = max(i0, int((n["e"] - 0.1 * d) / hop))
+        frames = [v for v in c[i0:i1] if v is not None]
         if len(frames) < 8:
             continue
         q1, med, q3 = np.percentile(frames, [25, 50, 75])
@@ -334,6 +409,8 @@ def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] |
     if not measured:
         return None
     tuning = float(np.median([dev for _, dev, _ in measured]))
+    from .chain import stem_pitchable
+    movable = not from_mix and stem_pitchable(project, "vocals")
     out = []
     for n, dev, spread in measured:
         cents = dev - tuning
@@ -355,6 +432,13 @@ def check_pitch(project: Project, lines: list[dict], off: float) -> list[dict] |
                     "msg": {"key": "pitch.high" if cents > 0 else "pitch.low",
                             "args": {"word": word, "note": name(int(n["pitch"])), "cents": round(abs(cents)),
                                      "tuning": round(tuning) if abs(tuning) >= 10 else 0}}})
+        if from_mix:
+            out[-1]["detail"] += MIX_NOTE
+            out[-1]["from_mix"] = True
+        if movable:
+            # back toward the note (the song's own tuning stays), the start where it was sung
+            out[-1]["chain"] = [{"kind": "pitch", "on": True, "amount": 0.75, "cents": round(-cents, 1), "shift_ms": 0.0}]
+            out[-1]["keep"] = ["timing"]
     return out
 
 

@@ -1,0 +1,487 @@
+"""On-demand AI model registry and cache (outside projects/), tracking code vs weights licenses and SHA-256."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import shutil
+import tempfile
+import urllib.request
+from pathlib import Path
+
+from .messages import t as tr
+from .project import ProjectError, file_lock, now_iso, read_json, write_json
+
+SCHEMA_VERSION = 1
+
+MODELS: dict[str, dict] = {
+    "rmvpe-onnx": {
+        "name": "RMVPE (ONNX)",
+        "repo_id": "Scicom-intl/rmvpe-onnx",
+        "filename": "rmvpe.onnx",
+        "revision": "df25b8a1296f183d0bd8ddabeb616f0dcbf26d54",
+        "sha256": "648e1a7bf3795f39498841d35c2a100ab4997c045e7d5ed555b02aef0f3dfa32",
+        "code_license": "Apache-2.0",
+        "weights_license": "MIT",
+        "commercial_safe": True,
+        "runtime": "ml-onnx",
+        "size_mb": 177,
+        "notice": "Dream-High/RMVPE (Apache-2.0) / RVC rmvpe.pt (MIT)",
+    },
+    "basic-pitch-onnx": {
+        "name": "Spotify Basic Pitch (nmp.onnx)",
+        "repo_id": "spotify/basic-pitch",
+        "filename": "nmp.onnx",
+        "url": "https://raw.githubusercontent.com/spotify/basic-pitch/dfb20ef559dff1792e11e022f3f0c7008c1dee6d/basic_pitch/saved_models/icassp_2022/nmp.onnx",
+        "revision": "dfb20ef559dff1792e11e022f3f0c7008c1dee6d",
+        "sha256": "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec",
+        "code_license": "Apache-2.0",
+        "weights_license": "Apache-2.0",
+        "commercial_safe": True,
+        "runtime": "ml-onnx",
+        "size_mb": 0.23,
+        "notice": "Copyright 2022 Spotify AB (Apache-2.0)",
+    },
+    "beat-this-onnx": {
+        "name": "Beat This! (ONNX)",
+        "repo_id": "musetric/beat-this-onnx",
+        "filename": "beat_this.onnx",
+        "extra_files": ["mel-filterbank.bin", "config.json"],
+        "extra_sha256": {
+            "mel-filterbank.bin": "1ee975d96f44ccf2c3bfe37825c1c1f0b089f5703c7a12a84b1f0a3bce004533",
+            "config.json": "966f271e9a44c8f1b9e438622b34165ecdf6df9adedc8a9c0a6f7fd9d3458cc2",
+        },
+        "revision": "25308706dda545c0d5950065bb0604ad71bcf1f5",
+        "sha256": "1337dc6c21257ed6b803418efc320df42b5d8eb296ef16648ef60457cd4b9e55",
+        "code_license": "MIT",
+        "weights_license": "MIT",
+        "commercial_safe": True,
+        "runtime": "ml-onnx",
+        "size_mb": 182,
+        "notice": "CPJKU/beat_this (MIT) / musetric/beat-this-onnx (MIT)",
+    },
+    "clap-onnx": {
+        "name": "LAION CLAP Audio/Text ONNX",
+        "repo_id": "Xenova/clap-htsat-unfused",
+        "filename": "onnx/model.onnx",
+        "extra_files": ["tokenizer.json", "config.json"],
+        "extra_sha256": {
+            "tokenizer.json": "dc239041d98de27ffc3975473a1a23e3db4c937b23c138c38bbc66588bd247e5",
+            "config.json": "39c6d90fe29cf2cce650dd5c92c38a1e35b130d9ce0bb98585222ad687ad979b",
+        },
+        "revision": "c28f2883575e590e04d3146ff0713c2448d691ba",
+        "sha256": "a8cbfb96dda10259964e678c1557466f925001f66b8cd1b24c84bd88b0f84345",
+        "code_license": "CC0-1.0 / MIT",
+        "weights_license": "Apache-2.0",
+        "commercial_safe": True,
+        "runtime": "ml-onnx",
+        "size_mb": 590,
+        "notice": "LAION-AI/CLAP weights (Apache-2.0)",
+    },
+    "kim-melband-roformer": {
+        "name": "Kim MelBand RoFormer Vocal 2 (MLX)",
+        "repo_id": "mlx-community/mel-roformer-kim-vocal-2-mlx",
+        "filename": "model.safetensors",
+        "extra_files": ["config.json"],
+        "extra_sha256": {
+            "config.json": "3300eacac960ab46933ef6df6b838eb35de1f0321db9242c1b06e6d2a6a62b58",
+        },
+        "revision": "64cbfcb004e39430e5f584552c05949440ec39ce",
+        "sha256": "312c38e5b698f8dfaa4d6064e8f79010744825828917871a9d22673a43eb7fe5",
+        "code_license": "MIT",
+        "weights_license": "MIT (KimberleyJSN)",
+        "commercial_safe": True,
+        "runtime": "ml-mlx",
+        "size_mb": 435,
+        "notice": "KimberleyJSN/melbandroformer (MIT)",
+    },
+    "htdemucs": {
+        "name": "HTDemucs 4-Stem (MLX)",
+        "repo_id": "ssmall256/demucs-mlx",
+        "filename": "htdemucs.safetensors",
+        "extra_files": ["htdemucs_config.json"],
+        "extra_sha256": {
+            "htdemucs_config.json": "23657b19db14771aecf366ceedbf846c1386836c10043c97f4569acf05526b78",
+        },
+        "revision": "35ecb1a906ec420b1a28069db575ad070d35860e",
+        "sha256": "339d267a7a6983a11eedbdc00413c602a65e9b9103f695fb5c2b2a481cd9d297",
+        "code_license": "MIT",
+        "weights_license": "Research / MUSDB18 (#327)",
+        "commercial_safe": False,
+        "runtime": "ml-mlx",
+        "size_mb": 160,
+        "notice": (
+            "demucs-mlx 코드는 MIT이지만, Meta HTDemucs 가중치는 MUSDB18 등 연구용 데이터셋 제약(#327)으로 "
+            "상업 발매곡 기본 사용에 주의가 필요합니다."
+        ),
+    },
+    "htdemucs_6s": {
+        "name": "HTDemucs 6-Stem (MLX)",
+        "repo_id": "ssmall256/demucs-mlx",
+        "filename": "htdemucs_6s.safetensors",
+        "extra_files": ["htdemucs_6s_config.json"],
+        "extra_sha256": {
+            "htdemucs_6s_config.json": "d5e18c0209be583027d6eb5ec3013a02cd7ef55bc3096e644d8d3577d92e9bd0",
+        },
+        "revision": "35ecb1a906ec420b1a28069db575ad070d35860e",
+        "sha256": "d298f7f746bf53c21baad44fb08e88807ef47feb551dd22f1601a546c85b8e02",
+        "code_license": "MIT",
+        "weights_license": "Research / MUSDB18 (#327)",
+        "commercial_safe": False,
+        "runtime": "ml-mlx",
+        "size_mb": 105,
+        "notice": (
+            "demucs-mlx 코드는 MIT이지만, Meta HTDemucs 가중치는 MUSDB18 등 연구용 데이터셋 제약(#327)으로 "
+            "상업 발매곡 기본 사용에 주의가 필요합니다."
+        ),
+    },
+}
+
+
+def cache_root() -> Path:
+    """Global on-demand AI model cache (kept strictly outside song projects/)."""
+    env = os.environ.get("AFTERTAKE_MODEL_CACHE")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / "Library" / "Caches" / "AfterTake" / "models"
+
+
+def manifest_path() -> Path:
+    return cache_root() / "models_manifest.json"
+
+
+@contextlib.contextmanager
+def _manifest_lock():
+    root = cache_root()
+    root.mkdir(parents=True, exist_ok=True)
+    with file_lock(root / ".models.lock"):
+        yield
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _load_manifest() -> dict:
+    data = read_json(manifest_path(), None)
+    if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+        return {"schema_version": SCHEMA_VERSION, "models": {}, "consents": {}}
+    if not isinstance(data.get("consents"), dict):
+        data["consents"] = {}
+    return data
+
+
+def has_consent(model_id: str) -> bool:
+    """Return whether explicit user-side consent is persisted in `models_manifest.json`."""
+    consents = _load_manifest().get("consents")
+    entry = consents.get(model_id) if isinstance(consents, dict) else None
+    return isinstance(entry, dict) and bool(entry.get("consent_at"))
+
+
+def record_consent(model_id: str) -> dict:
+    """Persist user acknowledgment for a non-commercial/research model in `models_manifest.json`."""
+    spec = get_spec(model_id)
+    with _manifest_lock():
+        man = _load_manifest()
+        entry = {"consent_at": now_iso(), "weights_license": spec["weights_license"]}
+        man["consents"][model_id] = entry
+        write_json(manifest_path(), man)
+        return dict(entry)
+
+
+def check_commercial_gate(
+    model_id: str,
+    *,
+    accept_non_commercial_notice: bool = False,
+    require_stored_consent: bool = False,
+) -> None:
+    """Enforce research/non-commercial notice acknowledgment and optional persisted user consent."""
+    spec = get_spec(model_id)
+    if spec.get("commercial_safe", True):
+        return
+    if not accept_non_commercial_notice:
+        raise ProjectError(
+            tr(
+                "{name} 모델({license})은 상업 사용 주의가 필요합니다. 주의 안내를 확인한 뒤 다시 실행해 주세요.",
+                name=spec["name"],
+                license=spec["weights_license"],
+            )
+        )
+    if require_stored_consent:
+        if not has_consent(model_id):
+            raise ProjectError(
+                tr(
+                    "{name} 모델({license})은 앱의 #327 안내 버튼 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.",
+                    name=spec["name"],
+                    license=spec["weights_license"],
+                    id=model_id,
+                )
+            )
+    else:
+        record_consent(model_id)
+
+
+def _local_candidate(model_id: str, spec: dict) -> Path:
+    return cache_root() / model_id / Path(spec["filename"]).name
+
+
+def _copy_atomic(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    os.close(fd)
+    tmp_p = Path(tmp)
+    try:
+        shutil.copy2(src, tmp_p)
+        os.chmod(tmp_p, 0o644)
+        os.replace(tmp_p, dst)
+    except BaseException:
+        tmp_p.unlink(missing_ok=True)
+        raise
+
+
+def get_spec(model_id: str) -> dict:
+    if model_id not in MODELS:
+        raise ProjectError(tr("알 수 없는 모델입니다: {id}", id=model_id))
+    return dict(MODELS[model_id])
+
+
+def _download_url(url: str, dst: Path, expected_sha: str | None = None, name: str = "") -> str:
+    if not url.startswith("https://"):
+        raise ProjectError(tr("안전한 HTTPS 모델 주소만 지원합니다: {url}", url=url))
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    os.close(fd)
+    tmp_p = Path(tmp)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "aftertake-engine"})
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_p, "wb") as out:
+            shutil.copyfileobj(resp, out)
+        actual = sha256_file(tmp_p)
+        if expected_sha and actual != expected_sha:
+            raise ProjectError(
+                tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=name or dst.name)
+            )
+        os.chmod(tmp_p, 0o644)
+        os.replace(tmp_p, dst)
+        return actual
+    except BaseException:
+        tmp_p.unlink(missing_ok=True)
+        raise
+
+
+def _verify_or_fetch_extras(
+    repo: str,
+    revision: str,
+    target: Path,
+    extra_files: list[str] | tuple[str, ...],
+    extra_sha256: dict[str, str],
+    spec: dict,
+    *,
+    allow_download: bool,
+) -> None:
+    for extra_name in extra_files:
+        basename = Path(extra_name).name
+        dest = target.parent / basename
+        expected = extra_sha256.get(extra_name) or extra_sha256.get(basename)
+        if dest.exists():
+            if expected and sha256_file(dest) != expected:
+                raise ProjectError(
+                    tr("모델 부속 파일 체크섬이 맞지 않습니다({id}/{file}).", id=target.parent.name, file=basename)
+                )
+            continue
+        if not allow_download:
+            raise ProjectError(
+                tr("모델 부속 파일이 없습니다({id}/{file}). 모델을 다시 내려받아 주세요.", id=target.parent.name, file=basename)
+            )
+        from huggingface_hub import hf_hub_download
+
+        edl = hf_hub_download(
+            repo_id=repo,
+            filename=extra_name,
+            revision=revision,
+            cache_dir=str(cache_root() / "_hf"),
+        )
+        edl_p = Path(edl)
+        if expected and sha256_file(edl_p) != expected:
+            raise ProjectError(
+                tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=f"{spec['name']} ({basename})")
+            )
+        _copy_atomic(edl_p, dest)
+
+
+def resolve_model(
+    model_id: str,
+    *,
+    allow_download: bool = True,
+    accept_non_commercial_notice: bool = False,
+    require_stored_consent: bool = False,
+) -> Path:
+    """Resolve (or download) a pinned AI model file into the global cache and verify its SHA-256.
+
+    Research/non-commercial-flagged models refuse both download AND loading unless
+    `accept_non_commercial_notice=True` is explicitly provided (and, when `require_stored_consent=True`,
+    explicit user consent was already persisted in `models_manifest.json`).
+    """
+    spec = get_spec(model_id)
+    check_commercial_gate(
+        model_id,
+        accept_non_commercial_notice=accept_non_commercial_notice,
+        require_stored_consent=require_stored_consent,
+    )
+    target = _local_candidate(model_id, spec)
+    expected_sha = spec.get("sha256")
+    extra_files = list(spec.get("extra_files") or ())
+    extra_sha256 = dict(spec.get("extra_sha256") or {})
+    revision = spec.get("revision") or "main"
+    with _manifest_lock():
+        man = _load_manifest()
+        entry = man["models"].get(model_id)
+        if target.exists():
+            actual = sha256_file(target)
+            pinned = expected_sha or (entry.get("sha256") if isinstance(entry, dict) else None)
+            if pinned and actual != pinned:
+                raise ProjectError(
+                    tr("모델 파일 체크섬이 맞지 않습니다({id}). 캐시를 지운 뒤 다시 받아 주세요.", id=model_id)
+                )
+            if extra_files:
+                repo_for_extra = (entry or {}).get("repo_id") if isinstance(entry, dict) else None
+                _verify_or_fetch_extras(
+                    repo_for_extra or spec["repo_id"],
+                    revision,
+                    target,
+                    extra_files,
+                    extra_sha256,
+                    spec,
+                    allow_download=allow_download,
+                )
+            if not entry:
+                man["models"][model_id] = {
+                    "repo_id": spec["repo_id"],
+                    "revision": revision,
+                    "filename": spec["filename"],
+                    "file": str(target),
+                    "sha256": actual,
+                    "code_license": spec["code_license"],
+                    "weights_license": spec["weights_license"],
+                    "commercial_safe": spec["commercial_safe"],
+                    "recorded_at": now_iso(),
+                }
+                write_json(manifest_path(), man)
+            return target
+    if not allow_download:
+        raise ProjectError(
+            tr(
+                "모델 파일이 아직 내려받아져 있지 않습니다({id}, 약 {mb} MB). 먼저 모델을 받아 주세요.",
+                id=model_id,
+                mb=spec["size_mb"],
+            )
+        )
+
+    if spec.get("url"):
+        actual = _download_url(spec["url"], target, expected_sha=expected_sha, name=spec["name"])
+        used_repo = spec["repo_id"]
+    else:
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as e:
+            raise ProjectError(
+                tr(
+                    "선택 의존성({extra})이 설치되어 있지 않아 {name} 모델을 내려받을 수 없어요.",
+                    extra=spec["runtime"],
+                    name=spec["name"],
+                )
+            ) from e
+
+        repos = [spec["repo_id"], *spec.get("fallback_repos", ())]
+        last_err: Exception | None = None
+        downloaded: Path | None = None
+        used_repo = spec["repo_id"]
+        for repo in repos:
+            try:
+                dl = hf_hub_download(
+                    repo_id=repo,
+                    filename=spec["filename"],
+                    revision=revision,
+                    cache_dir=str(cache_root() / "_hf"),
+                )
+                dl_path = Path(dl)
+                actual = sha256_file(dl_path)
+                if expected_sha and actual != expected_sha:
+                    raise ProjectError(
+                        tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=spec["name"])
+                    )
+                _verify_or_fetch_extras(
+                    repo,
+                    revision,
+                    target,
+                    extra_files,
+                    extra_sha256,
+                    spec,
+                    allow_download=True,
+                )
+                downloaded = dl_path
+                used_repo = repo
+                break
+            except ProjectError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                last_err = e
+        if downloaded is None or not downloaded.exists():
+            raise ProjectError(tr("{name} 모델을 내려받지 못했어요: {err}", name=spec["name"], err=last_err))
+        _copy_atomic(downloaded, target)
+
+    with _manifest_lock():
+        man = _load_manifest()
+        man["models"][model_id] = {
+            "repo_id": used_repo,
+            "revision": revision,
+            "filename": spec["filename"],
+            "file": str(target),
+            "sha256": actual,
+            "code_license": spec["code_license"],
+            "weights_license": spec["weights_license"],
+            "commercial_safe": spec["commercial_safe"],
+            "recorded_at": now_iso(),
+        }
+        write_json(manifest_path(), man)
+    return target
+
+
+def list_models() -> list[dict]:
+    """List every registered on-demand model with cache and license status."""
+    man = _load_manifest()
+    models_map = man.get("models", {})
+    consents = man.get("consents", {})
+    out = []
+    for mid, spec in MODELS.items():
+        local = _local_candidate(mid, spec)
+        extras_ok = all((local.parent / Path(ef).name).exists() for ef in (spec.get("extra_files") or ()))
+        ready = local.exists() and extras_ok
+        entry = models_map.get(mid) if isinstance(models_map.get(mid), dict) else None
+        consent = consents.get(mid) if isinstance(consents, dict) else None
+        out.append({
+            "id": mid,
+            "name": spec["name"],
+            "repo_id": spec["repo_id"],
+            "revision": spec["revision"],
+            "code_license": spec["code_license"],
+            "weights_license": spec["weights_license"],
+            "commercial_safe": spec["commercial_safe"],
+            "consented": True if spec.get("commercial_safe", True) else bool(isinstance(consent, dict) and consent.get("consent_at")),
+            "runtime": spec["runtime"],
+            "size_mb": spec["size_mb"],
+            "notice": spec.get("notice"),
+            "cached": ready,
+            "file": str(local) if ready else None,
+            "sha256": (entry or {}).get("sha256") or spec.get("sha256"),
+        })
+    return out
+
+
+def model_status(model_id: str) -> dict:
+    get_spec(model_id)
+    return next(item for item in list_models() if item["id"] == model_id)

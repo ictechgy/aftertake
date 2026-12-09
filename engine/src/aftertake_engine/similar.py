@@ -46,6 +46,16 @@ def band_edges(sr: int) -> np.ndarray:
     return np.geomspace(LO_HZ, min(HI_HZ, sr / 2 * 0.98), BANDS + 1)
 
 
+def populated_bands(sr: int) -> np.ndarray:
+    """Boolean mask of the `BANDS` bands that actually receive at least one FFT bin at `sr`."""
+    nfft, _ = _grid(sr)
+    f = np.fft.rfftfreq(nfft, 1 / sr)
+    edges = band_edges(sr)
+    bi = np.digitize(f, edges) - 1
+    ok = (bi >= 0) & (bi < BANDS)
+    return np.bincount(bi[ok], minlength=BANDS) > 0
+
+
 def band_db(audio: np.ndarray, sr: int) -> np.ndarray:
     """(frames, BANDS) band power in dB, channel powers added (a sound only in one side still counts)."""
     nfft, hop = _grid(sr)
@@ -125,14 +135,18 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     if end - start > MAX_LEN:
         raise ProjectError(tr("{max}초보다 긴 마커는 비슷한 곳 찾기를 할 수 없어요. 더 짧게 지정해 주세요", max=f"{MAX_LEN:g}"))
     d = band_db(audio, sr)
-    keep = np.ones(BANDS, bool)
+    pop = populated_bands(sr)
+    keep = pop.copy()
     if band is not None:
-        # a mark with a frequency band: look only at what stands out inside it (at least the two nearest bands)
+        # a mark with a frequency band: look only at what stands out inside it (at least the two nearest populated bands)
         edges = band_edges(sr)
         centres = np.sqrt(edges[:-1] * edges[1:])
-        keep = (centres >= band[0]) & (centres <= band[1])
+        keep = pop & (centres >= band[0]) & (centres <= band[1])
         if keep.sum() < 2:
-            keep[np.argsort(np.abs(np.log(centres / np.sqrt(band[0] * band[1]))))[:2]] = True
+            pop_idx = np.flatnonzero(pop)
+            if len(pop_idx):
+                nearest = pop_idx[np.argsort(np.abs(np.log(centres[pop_idx] / np.sqrt(band[0] * band[1]))))[:2]]
+                keep[nearest] = True
     frame = lambda t: int(round((t - nfft / 2 / sr) * fps))    # frame whose centre is at t
     if end - start < 1e-6:
         c0 = stand_out(d, 1, fps)
@@ -188,13 +202,13 @@ def search(audio: np.ndarray, sr: int, start: float, end: float, exclude: list[t
     return {"template": [round(float(centre(a)), 3), round(float(centre(b - 1)), 3)], "suggestions": out}
 
 
-def assign_ids(mark_id: str, before: list[dict], found: list[dict], tag: str = "") -> list[dict]:
+def assign_ids(mark_id: str, before: list[dict], found: list[dict], tag: str = "", *, reserved=()) -> list[dict]:
     """Give each found place an id. The same place found again keeps its id, so what the user dismissed stays
     dismissed: each old id goes once, to the nearest new place within SAME_PLACE. A new id never repeats one.
     `tag` names the kind of search in new ids ("~5215" for a tone), so a tone found where a dismissed
     stand-out place was does not inherit its id (the caller passes `before` only from the same kind)."""
     used: set[str] = set()
-    old_ids = {o["id"] for o in before}
+    old_ids = {o["id"] for o in before} | set(reserved)
     out = []
     for s in found:
         near = [o for o in before if o["id"] not in used and abs(o["start"] - s["start"]) <= SAME_PLACE]
@@ -211,6 +225,7 @@ def assign_ids(mark_id: str, before: list[dict], found: list[dict], tag: str = "
 
 
 TONE_ALGORITHM = "tone-v1"
+SEMANTIC_ALGORITHM = "clap-v1"
 TONE_EXTRA = 6           # bins kept beyond the ring (+-200 Hz) on each side of the tone
 TONE_MIN = 3             # frames (~64 ms) a tone must stand out to count as a place
 TONE_JOIN = 0.1          # s between two stretches that are still one place
@@ -269,7 +284,7 @@ def tone_search(audio: np.ndarray, sr: int, hz: float, exclude: list[tuple[float
     return out[:limit]
 
 
-def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int) -> float | None:
+def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int, *, require_card: bool = True) -> float | None:
     """The tone a marker is about, when its 고정음 card is on: the strongest tone the card finds in it (a band
     makes any tone in the band count). None when there is none or the card is off."""
     from .bands import mark_band
@@ -277,7 +292,7 @@ def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int) -> float
     from .project import read_json
     from .spectral import sung_pitch
 
-    if not any(c.get("kind") == "tonal" and c.get("on") for c in (mark.get("chain") or [])):
+    if require_card and not any(c.get("kind") == "tonal" and c.get("on") for c in (mark.get("chain") or [])):
         return None
     s, e = float(mark["start"]), float(mark["end"])
     ca, cb = max(0, int((s - CONTEXT) * sr)), min(len(audio), int((e + CONTEXT) * sr))
@@ -292,30 +307,74 @@ def mark_tone(project: Project, mark: dict, audio: np.ndarray, sr: int) -> float
     return None
 
 
-def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
-    """Search for places like the mark and store them in suggestions.json (replacing that mark's last search).
-    A mark whose 고정음 card is on and finds a tone is searched as that tone (tone_search, "tone-v1")."""
-    from .ai_marks import find_mark
+def _search_key(entry: dict) -> tuple:
+    return entry.get("mark_id"), entry.get("algorithm"), entry.get("query")
 
+
+def save_search(project: Project, entry: dict) -> dict:
+    """Replace this search and keep the others; give new suggestions stable ids in the same transaction."""
+    with project.lock():
+        path = project.root / "suggestions.json"
+        data = read_json(path, {}) or {}
+        key = _search_key(entry)
+        searches = data.get("searches", [])
+        old = next((x for x in searches if _search_key(x) == key), {})
+        remaining = [x for x in searches if _search_key(x) != key]
+        found = entry.get("suggestions", [])
+        if any("id" not in suggestion for suggestion in found):
+            before = old.get("suggestions", [])
+            hz = entry.get("tone_hz")
+            if hz is not None and abs((old.get("tone_hz") or 0) - hz) >= 6:
+                before = []
+            tag = "~clap" if key[1] == SEMANTIC_ALGORITHM else f"~{round(hz)}" if hz is not None else ""
+            reserved = {s["id"] for x in remaining if x.get("mark_id") == key[0]
+                        for s in x.get("suggestions", []) if "id" in s}
+            entry = {**entry, "suggestions": assign_ids(key[0], before, found, tag=tag, reserved=reserved)}
+        # The app displays the first result for a marker, so its most recent search goes before earlier
+        # searches for the same marker; the first search for a marker appends at the end.
+        idx = next((i for i, x in enumerate(remaining) if x.get("mark_id") == key[0]), None)
+        if idx is None:
+            searches_out = [*remaining, entry]
+        else:
+            searches_out = [*remaining[:idx], entry, *remaining[idx:]]
+        write_json(path, {**data, "schema_version": SCHEMA_VERSION, "searches": searches_out})
+    return entry
+
+
+def find_similar(project: Project, mark_id: str, limit: int = LIMIT, mode: str = "auto") -> dict:
+    """Search by the marked sound, a fixed tone, or the description in the marker's note."""
+    from .ai_marks import find_mark
+    from .bands import mark_band
+
+    if mode not in ("auto", "standout", "tone", "semantic"):
+        raise ProjectError(tr("검색 모드는 auto, standout, tone, semantic 중 하나여야 해요."))
     mark = find_mark(project, mark_id)       # a pending AI mark has no cards: searched as a stand-out sound
     mark_id = mark["id"]
+    start, end = float(mark["start"]), float(mark["end"])
+    note = mark.get("note") or ""
+    if mode == "semantic" or (mode == "auto" and end - start > MAX_LEN and note.strip()):
+        from . import semantic
+
+        if mode == "semantic" and not note.strip():
+            raise ProjectError(tr("시맨틱 검색에 쓸 소리 설명을 마커 메모에 적어 주세요."))
+        if mode == "semantic" or semantic.available():
+            return semantic._search_audio(project, note, limit, mark=mark)
     meta = project.meta
     sr = int(meta["sample_rate"])
     audio = decode(project.audio_path, sr, int(meta.get("channels", 2)))
     others = [(float(m["start"]), float(m["end"])) for m in project.marks if m.get("id") != mark_id]
     # Places already marked are kept in the file (the app hides them while the mark is there, and shows them
     # again if it is deleted), so search past them: the user still gets `limit` new places.
-    from .bands import mark_band
-
-    hz = mark_tone(project, mark, audio, sr)
+    hz = None if mode == "standout" else mark_tone(project, mark, audio, sr, require_card=mode != "tone")
+    if mode == "tone" and hz is None:
+        raise ProjectError(tr("이 마커에서 고정음을 찾지 못했어요."))
     n = min(MAX_STORED, limit + len(others))
     if hz is not None:
-        own = [(float(mark["start"]), float(mark["end"]))]
-        res = {"template": [mark["start"], mark["end"]], "suggestions": tone_search(audio, sr, hz, own, n)}
-        algorithm, tag = TONE_ALGORITHM, f"~{round(hz)}"
+        res = {"template": [start, end], "suggestions": tone_search(audio, sr, hz, [(start, end)], n)}
+        algorithm = TONE_ALGORITHM
     else:
-        res = search(audio, sr, float(mark["start"]), float(mark["end"]), (), n, band=mark_band(mark))
-        algorithm, tag = ALGORITHM, ""
+        res = search(audio, sr, start, end, (), n, band=mark_band(mark))
+        algorithm = ALGORITHM
     entry = {
         "mark_id": mark_id,
         "mark": [mark["start"], mark["end"]],
@@ -323,20 +382,11 @@ def find_similar(project: Project, mark_id: str, limit: int = LIMIT) -> dict:
         "band": mark_band(mark) and list(mark_band(mark)),
         "at": now_iso(),
         "template": res["template"],
-        "suggestions": [],
+        "suggestions": res["suggestions"],
     }
     if hz is not None:
         entry["tone_hz"] = round(hz, 1)
-    with project.lock():
-        path = project.root / "suggestions.json"
-        data = read_json(path, {}) or {}
-        old = next((x for x in data.get("searches", []) if x.get("mark_id") == mark_id), None)
-        same = old and old.get("algorithm") == algorithm and (hz is None or abs((old.get("tone_hz") or 0) - hz) < 6)
-        before = old.get("suggestions", []) if same else []
-        entry["suggestions"] = assign_ids(mark_id, before, res["suggestions"], tag)
-        searches = [x for x in data.get("searches", []) if x.get("mark_id") != mark_id]
-        searches.append(entry)
-        write_json(path, {"schema_version": SCHEMA_VERSION, "searches": searches})
+    entry = save_search(project, entry)
     # What the user will see: not on a mark already, best first.
     shown = [s for s in entry["suggestions"]
              if not any(s["start"] < e + EXCLUDE_PAD and s["end"] > b - EXCLUDE_PAD for b, e in others)][:limit]

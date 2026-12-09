@@ -1,5 +1,8 @@
 """완성본: the chosen fixes together, song pass, loudness, export."""
+import hashlib
 import json
+import wave
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -160,6 +163,79 @@ def test_build_measures_and_records_what_went_in(song):
     assert not (song.root / first).exists() and (song.root / again["file"]).exists()
 
 
+@pytest.mark.parametrize(("seconds", "expected_mode"), [(2, "linear"), (4, "dynamic")])
+def test_two_pass_loudness_remeasures_the_written_wav_and_preserves_its_clock(song, seconds, expected_mode):
+    sr = 44100
+    frames = seconds * sr + 31
+    amplitude = 0.1 if seconds == 2 else 0.04
+    tone = amplitude * np.sin(2 * np.pi * 413 * np.arange(frames) / sr)
+    x = np.column_stack((tone, tone)).astype(np.float32)
+    if seconds == 4:
+        # These peaks force dynamic processing and make a shifted or dropped edge easy to see.
+        x[0, 0], x[-1, 1] = 0.45, -0.49
+    encode(x, song.audio_path, sr)
+    write_json(song.root / "project.json", {**song.meta, "sample_rate": sr, "duration": frames / sr})
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "loudnorm_dynamic", "lra": 7.0}})
+
+    out = M.build(song)
+
+    wav = song.root / out["file"]
+    with wave.open(str(wav), "rb") as f:
+        assert (f.getnframes(), f.getframerate(), f.getnchannels(), f.getsampwidth()) == (frames, sr, 2, 3)
+    assert out["song_pass"]["delay_samples"] == 0
+    level = out["loudness"]
+    assert level["mode"] == "loudnorm_dynamic" and level["effective_mode"] == expected_mode
+    assert level["after"] == M.measure(wav, sr)
+    assert level["target_met"] is True and level["stopped_by_peak"] is False
+    assert level["gain_db"] == round(level["after"]["i"] - level["before"]["i"], 2)
+    assert level["lra_before"] is not None and level["lra_after"] is not None
+    if expected_mode == "dynamic":
+        y = decode(wav, sr, 2)
+        assert np.argmax(np.abs(y[:64, 0])) == 0
+        assert np.argmax(np.abs(y[-64:, 1])) == 63
+
+
+@pytest.mark.parametrize(("seconds", "amplitude"), [(2, 0.0), (2, 0.00001), (0.49, 0.1)])
+def test_two_pass_loudness_uses_gain_for_silence_and_very_short_clips(song, seconds, amplitude):
+    x = (amplitude * np.sin(2 * np.pi * 440 * np.arange(round(seconds * SR)) / SR)).astype(np.float32)
+    encode(np.column_stack((x, x)), song.audio_path, SR)
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "loudnorm_dynamic"}})
+
+    out = M.build(song)
+
+    level = out["loudness"]
+    assert level["mode"] == "loudnorm_dynamic" and level["effective_mode"] == "gain"
+    assert len(decode(song.root / out["file"], SR, 2)) == len(x)
+    assert level["stopped_by_peak"] is (not level["target_met"])
+    if amplitude == 0.0:
+        assert level["after"]["i"] is None and level["gain_db"] == 0.0 and level["target_met"] is False
+
+
+def test_loudness_disabled_with_dynamic_mode_still_meets_the_target(song):
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "loudnorm_dynamic", "loudness": False}})
+    level = M.build(song)["loudness"]
+    assert level["effective_mode"] == "gain" and level["target_met"] is True
+    assert level["stopped_by_peak"] is False and level["gain_db"] == 0.0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("3.48", 3.5), (7.25, 7.3), (7.35, 7.4), (True, 11.0), (-8, 1.0), (50, 20.0), ("invalid", 11.0)])
+def test_master_settings_normalize_lra_and_mode(song, raw, expected):
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "unknown", "lra": raw}})
+    settings = M.settings(song)
+    assert settings["loudness_mode"] == "gain" and settings["lra"] == expected
+
+
+def test_an_older_master_with_missing_settings_and_bases_stays_current(song):
+    old = M.build(song)
+    del old["inputs"]["settings"]["loudness_mode"], old["inputs"]["settings"]["lra"], old["inputs"]["bases"]
+    write_json(song.root / "master.json", old)
+    assert M.status(song)["out_of_date"] is False
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "gain", "lra": 11}})
+    assert M.status(song)["out_of_date"] is False
+    write_json(song.root / "app.json", {"master": {"loudness_mode": "loudnorm_dynamic"}})
+    assert M.status(song)["out_of_date"] is True
+
+
 def test_a_card_fix_made_again_makes_the_master_out_of_date(song):
     from aftertake_engine.chain import render
     data = read_json(song.root / "marks.json")
@@ -223,6 +299,59 @@ def test_export_without_lyrics_writes_no_lyric_files(song, tmp_path):
         M.export(song, tmp_path / "nope")
 
 
+def test_export_reaper_uses_the_wav_clock_and_copies_only_manifest_stems(song, tmp_path):
+    x = _noise(6.0)[:-5]
+    encode(x, song.audio_path, SR)
+    duration = len(x) / SR
+    write_json(song.root / "app.json", {"lyrics_offset": 0.25})
+    write_json(song.root / "lyrics.json", {"lines": [
+        {"text": "one", "start": -0.5, "end": 0.5, "section": 'First "verse"', "stanza": 0},
+        {"text": "two", "start": 1.0, "end": 2.0, "section": 'First "verse"', "stanza": 1},
+        {"text": "three", "start": 5.0, "end": 7.0, "section": "Chorus", "stanza": 2},
+    ]})
+    marks = song.marks
+    marks[0].update(start=-1.0, note='Click "here"\nplease')
+    marks[-1].update(start=9.0, end=9.1)
+    write_json(song.root / "marks.json", {"marks": marks})
+    tempo = song.root / "tempo.json"
+    write_json(tempo, {"bpm": 104.5, "audio_sha256": hashlib.sha256(song.audio_path.read_bytes()).hexdigest()})
+    stem = song.root / "stems" / "vocals-generation.wav"
+    encode(x * 0.5, stem, SR, float32=True)
+    (song.root / "stems" / "drums.wav").symlink_to(song.audio_path)
+    (song.root / "stems" / "bass.wav").write_bytes(b"unlisted")
+    write_json(song.root / "stems.json", {"parts": [
+        {"part": "vocals", "file": "stems/vocals-generation.wav"},
+        {"part": "drums", "file": "stems/drums.wav"},
+        {"part": "instrumental", "file": "audio.wav"},
+    ]})
+
+    result = M.export(song, tmp_path, export_daw="reaper")
+
+    folder = Path(result["folder"])
+    rpp = (folder / "달-밤.rpp").read_text(encoding="utf-8")
+    assert rpp.startswith("<REAPER_PROJECT 0.1\n  TIMELOCKMODE 0\n") and "  TEMPO 104.5 4 4\n" in rpp
+    assert "MARKER 1 0.000000000000 'Click \"here\" please' 0\n" in rpp
+    assert f'MARKER 3 {duration:.12f} "noise" 0\n' in rpp
+    assert "MARKER 4 0.000000000000 'First \"verse\"' 1 " in rpp
+    assert 'MARKER 4 2.250000000000 "" 1\n' in rpp
+    assert 'MARKER 5 5.250000000000 "Chorus" 1 ' in rpp and f'MARKER 5 {duration:.12f} "" 1\n' in rpp
+    master_track, stem_track = rpp.split("  <TRACK ")[1:]
+    assert 'MUTE 0 0\n' in master_track and 'FILE "달-밤.wav"\n' in master_track
+    assert 'MUTE 1 0\n' in stem_track and 'FILE "stems/vocals.wav"\n' in stem_track
+    assert sorted(p.name for p in (folder / "stems").iterdir()) == ["vocals.wav"]
+    assert (folder / "stems" / "vocals.wav").read_bytes() == stem.read_bytes()
+    for rel in ("달-밤.rpp", "stems/vocals.wav"):
+        assert rel in result["files"] and rel in read_json(folder / "aftertake.json")["files"]
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert "Mode `gain` with `gain` processing." in readme and "Target " in readme
+
+    write_json(tempo, {"bpm": 104.5, "audio_sha256": "stale"})
+    fallback = Path(M.export(song, tmp_path, export_daw="reaper")["folder"])
+    assert "  TEMPO 120 4 4\n" in (fallback / "달-밤.rpp").read_text(encoding="utf-8")
+    with pytest.raises(ProjectError):
+        M.export(song, tmp_path, export_daw="unsupported")
+
+
 def test_mcp_reports_the_master_and_makes_it_only_when_needed(song, tmp_path):
     from aftertake_engine import mcp_server
     assert mcp_server.get_project("p")["master"] == {"exists": False, "settings": M.DEFAULTS}
@@ -230,6 +359,7 @@ def test_mcp_reports_the_master_and_makes_it_only_when_needed(song, tmp_path):
     _choose(song, m1=a["id"])
     first = mcp_server.make_master("p")["master"]
     assert first["exists"] and not first["out_of_date"] and first["fixes"][0]["candidate_id"] == a["id"]
+    assert first["diagnostics"] and "true_peak_4x_db" in first["diagnostics"] and "crest_db" in first["diagnostics"]
     again = mcp_server.make_master("p")["master"]
     assert again["file"] == first["file"]                # up to date: not made again
     out = tmp_path / "x"
@@ -292,3 +422,254 @@ def test_a_fix_starting_between_rounded_milliseconds_keeps_its_first_samples(son
     y, _ = M.composite(song)
     a = int(round(at * SR))
     assert np.abs(y[a:a + 40]).max() < 1e-4 and np.abs(x[a:a + 40]).max() > 0.01
+
+
+def test_master_respects_intended_pitch_fix_without_combined_warning(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    root = tmp_path / "pitch-master"
+    sr = SR
+    t = np.arange(int(4.0 * sr)) / sr
+    # 440 Hz vocal tone + soft 110 Hz bass bed; mark 1 is [1.0, 2.0] shifted -50 cents to 440*2^(-0.5/12)
+    f_orig = 440.0 * (2 ** (0.5 / 12))
+    sig = 0.25 * np.sin(2 * np.pi * f_orig * t) + 0.08 * np.sin(2 * np.pi * 110.0 * t)
+    orig = np.stack([sig, sig], axis=1).astype(np.float32)
+    encode(orig, root / "audio.wav", sr)
+    write_json(root / "project.json", {"schema_version": 1, "title": "pitch", "slug": "pitch-master",
+                                       "audio": "audio.wav", "sample_rate": sr, "channels": 2, "duration": 4.0,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 1.0, "end": 2.0, "kind": "melody", "note": ""}
+    ]})
+    write_json(root / "lyrics.json", {"lines": []})
+    p = Project(root)
+
+    cand_arr = orig.copy()
+    i0, i1 = int(1.0 * sr), int(2.0 * sr)
+    shifted = 0.25 * np.sin(2 * np.pi * 440.0 * t[i0:i1]) + 0.08 * np.sin(2 * np.pi * 110.0 * t[i0:i1])
+    cand_arr[i0:i1] = np.stack([shifted, shifted], axis=1).astype(np.float32)
+    f = root / "pitched.wav"
+    encode(cand_arr[int(0.8 * sr):int(2.2 * sr)], f, sr)
+    cand = C.add_candidate(p, f, "음정 교정", "m1", offset=0.8, align=False,
+                           intended=[{"start": 1.0, "end": 2.0, "cents": -50.0, "shift_ms": 0.0}])
+    assert cand["melody"]["kept"] is True
+    _choose(p, m1=cand["id"])
+    res = M.build(p)
+    assert res["checks"]["melody"]["kept"] is True
+    assert not any(w["key"] in ("melody", "combined") for w in res["warnings"])
+
+
+def test_master_records_research_stem_provenance_in_json_and_readme(song, tmp_path):
+    write_json(song.root / "stems.json", {
+        "schema_version": 1, "at": "2026-12-06T00:00:00Z",
+        "source": {"provider": "local-mlx", "model": "htdemucs", "weights_license": "Research / MUSDB18 (#327)", "sample_locked": True},
+        "parts": [{"part": "vocals", "name": "보컬", "file": "stems/vocals.wav", "fix": True, "pitch_ok": True}],
+    })
+    out_dir = tmp_path / "export_prov"
+    out_dir.mkdir()
+    exported = M.export(song, out_dir)
+    folder = Path(exported["folder"])
+    assert exported["master"]["stem_provenance"]["commercial_safe"] is False
+    assert "#327" in exported["master"]["stem_provenance"]["weights_license"]
+    rec = read_json(folder / "aftertake.json")
+    assert rec["stem_provenance"]["model"] == "htdemucs"
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert "## Stems" in readme and "#327" in readme
+
+
+def test_true_peak_limiter_reaches_target_on_intersample_and_spiky_mix(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    root = tmp_path / "tp-lim"
+    sr = SR
+    t = np.arange(int(4.0 * sr)) / sr
+    # Phase-shifted 12 kHz carrier + drum transient spike that would stall gain mode
+    bed = 0.09 * np.sin(2 * np.pi * 12000 * t + 0.35) + 0.08 * np.sin(2 * np.pi * 220 * t)
+    x = np.stack([bed, -bed], axis=1).astype(np.float32)
+    x[sr:sr + 12, :] = 0.85
+    encode(x, root / "audio.wav", sr)
+    write_json(root / "project.json", {"schema_version": 1, "title": "tplim", "slug": "tp-lim",
+                                       "audio": "audio.wav", "sample_rate": sr, "channels": 2, "duration": 4.0,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "marks.json", {"schema_version": 1, "marks": []})
+    write_json(root / "lyrics.json", {"lines": []})
+    p = Project(root)
+
+    # Gain mode stalls well under -14 LUFS because of the transient spike
+    g_res = M.build(p)
+    assert g_res["loudness"]["effective_mode"] == "gain" and g_res["loudness"]["stopped_by_peak"] is True
+
+    write_json(root / "app.json", {"master": {"loudness_mode": "true_peak_limit", "target": -14.0, "ceiling": -1.0}})
+    l_res = M.build(p)
+    L = l_res["loudness"]
+    assert L["mode"] == "true_peak_limit" and L["effective_mode"] == "true_peak_limit"
+    assert L["target_met"] is True and L["stopped_by_peak"] is False
+    assert L["after"]["i"] is not None and abs(L["after"]["i"] - (-14.0)) <= 0.35
+    assert L["after"]["tp"] is not None and L["after"]["tp"] <= -0.85
+    assert (L.get("max_gr_db") or 0) > 0
+    diag = l_res["diagnostics"]
+    assert diag["true_peak_4x_db"] <= -0.85 and diag["plr_db"] is not None and diag["clip_runs"] == 0
+
+
+def test_master_diagnostics_detects_phase_inversion_and_clip_runs():
+    from aftertake_engine.checks import master_diagnostics
+
+    sr = SR
+    t = np.arange(sr) / sr
+    low = 0.3 * np.sin(2 * np.pi * 65 * t)
+    inv = np.stack([low, -low], axis=1).astype(np.float32)
+    inv[2000:2010, 0] = 1.0
+    d = master_diagnostics(inv, sr, {"i": -14.0, "tp": 0.0})
+    assert d["low_corr"] is not None and d["low_corr"] < -0.9
+    assert d["clip_runs"] == 1 and d["plr_db"] == 14.0
+
+
+def test_export_supports_alac_and_aac_apple_delivery(song, tmp_path):
+    dest = tmp_path / "apple_out"
+    dest.mkdir()
+    r_alac = M.export(song, dest, export_format="alac")
+    alac_dir = Path(r_alac["folder"])
+    assert "달-밤-alac.m4a" in r_alac["files"] and (alac_dir / "달-밤-alac.m4a").stat().st_size > 1000
+    r_aac = M.export(song, dest, export_format="aac")
+    aac_dir = Path(r_aac["folder"])
+    assert "달-밤-aac.m4a" in r_aac["files"] and (aac_dir / "달-밤-aac.m4a").stat().st_size > 1000
+    with pytest.raises(ProjectError):
+        M.export(song, dest, export_format="flac")
+
+
+def test_limiter_4x_phase_alignment_and_clip_only2_clean_channel_high_sr():
+    from aftertake_engine.limiter import _SUBFILTERS_4X, clip_only2_safety
+
+    # Linear ramp interpolation hits +0.25 / +0.50 / +0.75 within tiny Kaiser window precision
+    ramp = np.arange(64, dtype=np.float64)
+    for p, h in enumerate(_SUBFILTERS_4X, 1):
+        padded = np.pad(ramp, (5, 6), mode="edge")
+        out = np.convolve(padded, h, mode="valid")[:len(ramp)]
+        err = np.abs(out[12:48] - (ramp[12:48] + p / 4.0)).max()
+        assert err < 0.02
+
+    # Clean channel 1 must stay bit-for-bit untouched at 48 / 96 / 192 kHz when channel 0 clips
+    for sr in (48000, 96000, 192000):
+        buf = np.zeros((256, 2), dtype=np.float32)
+        buf[:, 1] = np.linspace(-0.5, 0.5, 256, dtype=np.float32)
+        buf[120, 0] = 1.5
+        out = clip_only2_safety(buf, sr, 0.891)
+        assert out[120, 0] <= 0.891
+        assert np.array_equal(out[:, 1], buf[:, 1])
+
+
+def test_song_pass_polish_zero_lag_tames_glare_fizz_and_skips_marked_spans():
+    rng = np.random.default_rng(7)
+    n = 3 * SR
+    t = np.arange(n) / SR
+    clean = 0.18 * np.sin(2 * np.pi * 240 * t) + 0.08 * np.sin(2 * np.pi * 480 * t)
+    glare = np.where((t >= 1.2) & (t <= 1.7), 0.22 * np.sin(2 * np.pi * 3100 * t), 0.0)
+    hi_band = np.fft.rfft(rng.standard_normal(n))
+    freqs = np.fft.rfftfreq(n, 1.0 / SR)
+    hi_band[(freqs < 7500) | (freqs > 13000)] = 0.0
+    fizz = np.fft.irfft(hi_band, n=n) * 1.8
+    x = np.stack([clean + glare + fizz, clean + glare - fizz], axis=1).astype(np.float32)
+
+    s = dict(M.DEFAULTS, polish=True)
+    y, lag = M.song_pass(x, SR, s, skip_spans=[(2.0, 2.5)])
+    assert lag == 0 and y.shape == x.shape
+    # Marker-fixed region [2.0, 2.5] stays bit-identical
+    assert np.allclose(y[int(2.05 * SR):int(2.45 * SR)], x[int(2.05 * SR):int(2.45 * SR)], atol=1e-6)
+    # Anti-phase HF Side fizz outside skip span is attenuated
+    side_in = (x[int(0.3 * SR):int(0.9 * SR), 0] - x[int(0.3 * SR):int(0.9 * SR), 1]) * 0.5
+    side_out = (y[int(0.3 * SR):int(0.9 * SR), 0] - y[int(0.3 * SR):int(0.9 * SR), 1]) * 0.5
+    assert np.mean(side_out ** 2) < np.mean(side_in ** 2) * 0.85
+
+
+def test_checkup_palatal_korean_syllables_widen_sibilance_band():
+    from aftertake_engine.checkup import check_sibilance
+
+    ht = 512 / SR
+    n_frames = 800
+    f = np.fft.rfftfreq(2048, 1.0 / SR)
+    P = np.ones((n_frames, len(f)), dtype=np.float64) * 1e-6
+    lines = [{"words": [
+        {"w": "사", "s": 0.5, "e": 0.7},
+        {"w": "서", "s": 1.0, "e": 1.2},
+        {"w": "소", "s": 1.5, "e": 1.7},
+        {"w": "수", "s": 2.0, "e": 2.2},
+        {"w": "치", "s": 3.0, "e": 3.2},
+    ]}]
+    # Strong 4.1 kHz palatal spike on "치" at t=3.0 (below 5 kHz old cutoff!)
+    pal_bin = (f >= 3800) & (f <= 4500)
+    P[int(2.97 / ht):int(3.12 / ht), pal_bin] = 100.0
+    body_bin = (f >= 1000) & (f < 3000)
+    P[:, body_bin] = 0.01
+
+    class _P:
+        root = Path("/tmp")
+        meta = {"duration": n_frames * ht}
+        lyrics_offset = 0.0
+
+    found = check_sibilance(_P(), lines, P, f, ht)
+    assert any(item["fmin"] == 3400 and "치" in item["title"] for item in found)
+
+
+def test_master_becomes_out_of_date_when_source_audio_changes_and_export_rebuilds(song, tmp_path):
+    first = M.build(song)
+    assert M.status(song)["out_of_date"] is False
+
+    # Replace audio.wav with a distinct take -> master immediately becomes out of date & export rebuilds
+    t = np.arange(int(2.0 * SR)) / SR
+    new_audio = np.stack([0.22 * np.sin(2.0 * np.pi * 440.0 * t)] * 2, axis=1).astype(np.float32)
+    encode(new_audio, song.audio_path, SR)
+    st = M.status(song)
+    assert st is not None and st["out_of_date"] is True
+
+    dest = tmp_path / "rebuilt_export"
+    dest.mkdir()
+    exported = M.export(song, dest)
+    assert exported["master"]["file"] != first["file"]
+    assert M.status(song)["out_of_date"] is False
+
+
+def test_target_met_rejects_zero_dbtp_against_negative_ceiling(song, monkeypatch):
+    monkeypatch.setattr(M, "measure", lambda *args, **kwargs: {"i": -14.0, "tp": 0.0, "lra": 5.0})
+    write_json(song.root / "app.json", {"master": {"loudness": True, "target": -14.0, "ceiling": -1.0}})
+    res = M.build(song)
+    assert res["loudness"]["target_met"] is False
+
+
+def test_song_polish_tiling_is_seamless_and_memory_bounded():
+    import tracemalloc
+
+    rng = np.random.default_rng(11)
+    n = 20 * SR
+    t = np.arange(n) / SR
+    sig = 0.2 * np.sin(2.0 * np.pi * 260.0 * t) + 0.08 * np.sin(2.0 * np.pi * 3200.0 * t)
+    noise = rng.normal(0.0, 0.015, (n, 2))
+    x = (sig[:, None] + noise).astype(np.float32)
+
+    tracemalloc.start()
+    y = M._song_polish(x, SR)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert y.shape == x.shape and np.isfinite(y).all()
+    assert peak < 260 * 1024 * 1024
+    # Seam around first tile boundary (core_n = 192_000) shows no step click
+    seam = 192_000
+    step_jump = float(np.max(np.abs(np.diff(y[seam - 512:seam + 512], axis=0))))
+    baseline_jump = float(np.max(np.abs(np.diff(y[seam - 4096:seam - 1024], axis=0))))
+    assert step_jump <= max(baseline_jump * 1.5, 0.08)
+
+
+def test_master_diagnostics_chunked_matches_boundaries():
+    from aftertake_engine.checks import master_diagnostics
+    from aftertake_engine.limiter import true_peak_4x_db
+
+    n = 288_000
+    t = np.arange(n) / SR
+    low = 0.25 * np.sin(2.0 * np.pi * 65.0 * t)
+    y = np.stack([low, -low], axis=1).astype(np.float32)
+    # 3-sample clip run straddling the 262_144 chunk boundary
+    y[262_143:262_146, 0] = 1.0
+
+    d = master_diagnostics(y, SR, after={"i": -14.0, "tp": -0.5})
+    assert d["low_corr"] is not None and d["low_corr"] < -0.9
+    assert d["clip_runs"] == 1
+    assert d["plr_db"] == 13.5
+    assert d["true_peak_4x_db"] == pytest.approx(true_peak_4x_db(y), abs=0.01)

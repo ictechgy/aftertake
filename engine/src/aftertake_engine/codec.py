@@ -10,6 +10,7 @@ a new 완성본 removes it (master.build), since a preview of an older master wo
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -26,8 +27,8 @@ from .messages import t as tr
 from .project import Project, ProjectError, decode, ffmpeg, now_iso, read_json, write_json
 
 SCHEMA_VERSION = 1
-RECIPE = 2             # bump when a preset or the way it is made changes: older previews are then out of date
-#                        (2: encoders tried in turn, alignment on three stretches with ties settled by the edges)
+RECIPE = 3             # bump when a preset or the way it is made changes: older previews are then out of date
+#                        (3: mono uses afconvert 32-bit float upmix + CoreAudio --src-complexity bats SRC)
 # what the services stream (2026-11): Apple Music AAC 256 from Apple's encoder at the master's rate; YouTube
 # Opus (YouTube Music's normal is 128; MVs are about 130 kbps VBR); Spotify's apps Ogg Vorbis at 44.1 kHz,
 # normal 96 kbps (high 160 and lossless are cleaner)
@@ -64,18 +65,22 @@ def recipes(preset: dict, sr: int, ch: int) -> list[tuple[str, int, list[str]]]:
     """The ways this machine can make a preset, best first: (encoder, encode rate, command with IN and OUT
     placeholders). They are tried in turn until one makes a decodable file (afconvert refuses some rates).
     AAC: Apple's own afconvert with Apple Digital Masters' settings (256 kbps constrained VBR, best quality; it
-    reads the 24-bit master as it is), ffmpeg's AudioToolbox AAC (the same encoder, from 16-bit), ffmpeg's AAC.
-    A mono song is streamed as stereo (and AAC 256 is not a mono rate): afconvert would keep it mono, so a
-    mono song skips it."""
+    reads the 24-bit master as it is), ffmpeg's AudioToolbox AAC (fallback), ffmpeg's AAC.
+    For mono tracks (`ch == 1`), `_make` prepares an equal-power (`-3.01 dB` L/R) 32-bit float stereo WAV so
+    `afconvert` runs at full float precision rather than falling back to ffmpeg `aac_at` (`s16`/`u8` only).
+    When resampling (`rate != sr`), `--src-complexity bats` (CoreAudio Mastering SRC) is requested explicitly."""
     have, kbps = encoders(), preset["kbps"]
     rate = min(preset.get("rate", sr), MAX_RATE)
     ff = [ffmpeg(), "-v", "error", "-y", "-i", "IN", "-ac", "2", "-ar", str(rate)]
     out: list[tuple[str, int, list[str]]] = []
     if preset["codec"] == "AAC":
-        if "afconvert" in have and ch == 2:
+        if "afconvert" in have and ch in (1, 2):
             fmt = "aac" if rate == sr else f"aac@{rate}"
-            out.append(("afconvert", rate, [AFCONVERT, "IN", "-d", fmt, "-f", "m4af", "-b", str(kbps * 1000),
-                                            "-q", "127", "-s", "2", "OUT"]))
+            cmd = [AFCONVERT, "IN", "-d", fmt, "-f", "m4af", "-b", str(kbps * 1000), "-q", "127", "-s", "2"]
+            if rate != sr:
+                cmd += ["-r", "127", "--src-complexity", "bats"]
+            cmd.append("OUT")
+            out.append(("afconvert", rate, cmd))
         if "aac_at" in have:
             out.append(("aac_at", rate, [*ff, "-c:a", "aac_at", "-aac_at_mode", "cvbr", "-b:a", f"{kbps}k", "OUT"]))
         if "aac" in have:
@@ -200,19 +205,55 @@ def offset(x: np.ndarray, y: np.ndarray, sr: int) -> tuple[int, int | None]:
     return lag, (lag if c_at - c_0 > SURE else 0)
 
 
-def _status(root: Path, master_file: str | None) -> dict | None:
-    c = read_json(root / "codec.json")
+def _peak(value) -> float | None:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def _peak_advice(preview: dict, master: dict) -> dict:
+    settings = (master.get("inputs") or {}).get("settings") or {}
+    ceiling = _peak(settings.get("ceiling", -1.0))
+    if ceiling is None:
+        ceiling = -1.0
+    versions, peaks = [], []
+    clipped = False
+    for v in preview.get("versions", []):
+        tp = _peak(v.get("tp"))
+        versions.append({**v, "peak_margin": round(ceiling - tp, 2) if tp is not None else None})
+        peaks.extend(p for p in (tp, _peak(v.get("peak_db"))) if p is not None)
+        clipped |= (v.get("overs") or {}).get("samples", 0) > 0
+    worst = max(peaks, default=None)
+    suggested = None
+    if worst is not None and (clipped or worst > ceiling):
+        master_tp = _peak(preview.get("master_tp"))
+        if master_tp is None:
+            raw = ceiling - max(0.3, worst - ceiling + 0.1)
+        else:
+            raw = min(ceiling, master_tp + ceiling - worst - 0.1)
+        suggested = round(min(0.0, max(-6.0, raw)), 1)
+        if suggested >= ceiling:
+            suggested = max(-6.0, (math.floor(ceiling * 10) - 1) / 10)
+    return {**preview, "versions": versions, "suggested_ceiling": suggested}
+
+
+def _status(root: Path, master_file: str | None, master: dict, *, refresh: bool = False) -> dict | None:
+    path = root / "codec.json"
+    c = read_json(path)
     if not c or not all((root / v["file"]).exists() for v in c.get("versions", [])):
         return None
-    return {**c, "out_of_date": c.get("master_file") != master_file or c.get("recipe") != RECIPE}
+    out_of_date = c.get("master_file") != master_file or c.get("recipe") != RECIPE
+    if master.get("file") and master["file"] == c.get("master_file"):
+        enriched = _peak_advice(c, master)
+        if refresh and not out_of_date and enriched != c:
+            write_json(path, enriched)
+        c = enriched
+    return {**c, "out_of_date": out_of_date}
 
 
 def status(project: Project, master_file: str | None = None) -> dict | None:
     """codec.json plus `out_of_date` (made from another 완성본 file than `master_file`, by default the one in
     master.json now, or by an older recipe), or None when there is none or its audio is gone."""
-    if master_file is None:
-        master_file = (read_json(project.root / "master.json") or {}).get("file")
-    return _status(project.root, master_file)
+    master = read_json(project.root / "master.json") or {}
+    return _status(project.root, master.get("file") if master_file is None else master_file, master)
 
 
 def clear(project: Project, keep: set[str] | None = None) -> None:
@@ -248,10 +289,10 @@ def ensure(project: Project, rebuild: bool = False) -> dict:
         m = read_json(project.root / "master.json")
         if not m or not (project.root / m.get("file", "")).exists():
             raise ProjectError(tr("완성본을 먼저 만들어 주세요."))
-        st = _status(project.root, m["file"])
+        st = _status(project.root, m["file"], m, refresh=not rebuild)
         if rebuild or st is None or st["out_of_date"]:
             _build(project)
-            st = _status(project.root, m["file"])
+            st = _status(project.root, m["file"], m)
         return st
 
 
@@ -275,10 +316,18 @@ def _make(p: dict, src: Path, tmp: Path, sr: int, ch: int, x: np.ndarray) -> tup
     and the encoders that failed and why)."""
     n = len(x)
     tried: list[dict] = []
+    af_src = src
+    if ch == 1 and any(name == "afconvert" for name, _, _ in recipes(p, sr, ch)):
+        af_src = tmp / f"{p['id']}-stereo-src.wav"
+        if not af_src.exists():
+            from .project import encode
+
+            encode(np.repeat(x * np.float32(2 ** -0.5), 2, axis=1), af_src, sr, float32=True)
     for name, rate, cmd in recipes(p, sr, ch):
+        in_path = af_src if name == "afconvert" else src
         enc = tmp / f"{p['id']}-{name}.{p['ext']}"
         try:
-            r = subprocess.run([str(src) if a == "IN" else str(enc) if a == "OUT" else a for a in cmd],
+            r = subprocess.run([str(in_path) if a == "IN" else str(enc) if a == "OUT" else a for a in cmd],
                                capture_output=True)
         except OSError as e:                         # the program would not start: the next one
             tried.append({"encoder": name, "why": "failed", "detail": str(e)[-300:]})
@@ -332,6 +381,7 @@ def _build(project: Project) -> dict:
     try:
         _encode_all(project, src, sr, ch, x, tag, versions, skipped)
         if versions:
+            out = _peak_advice(out, m)
             write_json(project.root / "codec.json", out)
     except BaseException:
         # this run's audio goes, unless the codec.json now there names it (an interrupt just after the rename)

@@ -60,10 +60,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "別の繰り返しまでの距離（offset）は0.5秒以上にしてください: {offset}",
         "zh-Hans": "到另一处重复的距离（offset）至少要 0.5 秒: {offset}",
     },
-    "스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.": {
-        "en": "On a stem only Declick, De-esser and De-shimmer work. Turn the other effects ({names}) off, or fix it on the whole song.",
-        "ja": "ステムではデクリック、ディエッサー、金属音除去だけ使えます。ほかのエフェクト（{names}）はオフにするか、曲全体で直してください。",
-        "zh-Hans": "分轨上只能用去咔嗒声、去齿音和去金属声。请关掉其他效果（{names}），或在整首歌上修。",
+    "스템에서는 클릭 제거, 디에서, 쇳소리 제거, 동적 정리, 목소리 온기만 쓸 수 있어요. 다른 이펙트({names})는 끄거나 곡 전체에서 고쳐 주세요.": {
+        "en": "On a stem only Declick, De-esser, De-shimmer, Dynamic cleanup and Vocal warmth work. Turn the other effects ({names}) off, or fix it on the whole song.",
+        "ja": "ステムではデクリック、ディエッサー、金属音除去、動的整理、声の温かみだけ使えます。ほかのエフェクト（{names}）はオフにするか、曲全体で直してください。",
+        "zh-Hans": "分轨上只能用去咔嗒声、去齿音、去金属声、动态整理和人声温暖感。请关掉其他效果（{names}），或在整首歌上修。",
     },
     "이 마커에서 고정음을 찾지 못했어요. 그 높이에 네모를 그려 대역 마커를 만들거나 1초보다 짧은 마커에서 찾아 주세요.": {
         "en": "No steady tone found in this marker. Draw a box at its pitch to make a band marker, or search from a marker shorter than 1 second.",
@@ -110,10 +110,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "{name}の音は原曲とよく合わないため、聴くだけに使います。曲全体で直してください。",
         "zh-Hans": "{name}的声音和原曲对不太上，只能用来听。请在整首歌上修。",
     },
-    "스템에서는 클릭 제거, 디에서, 쇳소리 제거만 쓸 수 있어요. 그중 하나를 켜 주세요.": {
-        "en": "On a stem only Declick, De-esser and De-shimmer work. Turn one of them on.",
-        "ja": "ステムではデクリック、ディエッサー、金属音除去だけ使えます。どれかをオンにしてください。",
-        "zh-Hans": "分轨上只能用去咔嗒声、去齿音和去金属声。请打开其中一个。",
+    "스템에서는 클릭 제거, 디에서, 쇳소리 제거, 동적 정리, 목소리 온기만 쓸 수 있어요. 그중 하나를 켜 주세요.": {
+        "en": "On a stem only Declick, De-esser, De-shimmer, Dynamic cleanup and Vocal warmth work. Turn one of them on.",
+        "ja": "ステムではデクリック、ディエッサー、金属音除去、動的整理、声の温かみだけ使えます。どれかをオンにしてください。",
+        "zh-Hans": "分轨上只能用去咔嗒声、去齿音、去金属声、动态整理和人声温暖感。请打开其中一个。",
     },
     "이 구간에는 이 스템 소리가 거의 없어 여기서 수정할 수 없어요": {
         "en": "This instrument is almost silent here, so it cannot be fixed here",
@@ -229,6 +229,396 @@ TABLE: dict[str, dict[str, str]] = {
         "en": "No such folder: {path}",
         "ja": "フォルダがありません: {path}",
         "zh-Hans": "找不到文件夹：{path}",
+    },
+    "내보낼 폴더가 없습니다: {path}": {
+        "en": "No such export folder: {path}",
+        "ja": "書き出し先のフォルダが見つかりません: {path}",
+        "zh-Hans": "找不到导出文件夹：{path}",
+    },
+    "지원하지 않는 DAW 형식이에요: {format}": {
+        "en": "Unsupported DAW format: {format}",
+        "ja": "対応していない DAW 形式です: {format}",
+        "zh-Hans": "不支持的 DAW 格式：{format}",
+    },
+    "export_daw를 쓰려면 export_dir도 함께 지정해 주세요.": {
+        "en": "Specify export_dir together when using export_daw.",
+        "ja": "export_daw を使うときは export_dir も指定してください。",
+        "zh-Hans": "使用 export_daw 时，请一并指定 export_dir。",
+    },
+    "지원하지 않는 MCP 프로파일이에요: {profile} ({names} 중 하나)": {
+        "en": "Unsupported MCP profile: {profile} (one of {names})",
+        "ja": "対応していない MCP プロファイルです: {profile}（{names} のどれか）",
+        "zh-Hans": "不支持的 MCP 配置档：{profile}（{names} 之一）",
+    },
+    "음정 이동(cents)은 -200~200 사이의 숫자여야 합니다: {value}": {
+        "en": "Pitch shift (cents) must be a number between -200 and 200: {value}",
+        "ja": "音程の移動（cents）は -200〜200 の数値にしてください: {value}",
+        "zh-Hans": "音高偏移（cents）必须是 -200 到 200 之间的数字：{value}",
+    },
+    "박자 이동(shift_ms)은 -120~120 사이의 숫자여야 합니다: {value}": {
+        "en": "Timing shift (shift_ms) must be a number between -120 and 120: {value}",
+        "ja": "タイミングの移動（shift_ms）は -120〜120 の数値にしてください: {value}",
+        "zh-Hans": "节奏偏移（shift_ms）必须是 -120 到 120 之间的数字：{value}",
+    },
+    "음이 짧아 박자를 그만큼 옮길 수 없어요. 박자 이동을 줄여 주세요.": {
+        "en": "This note is too short to shift that far. Reduce the timing shift.",
+        "ja": "音が短すぎてタイミングをそこまで動かせません。タイミングの移動量を減らしてください。",
+        "zh-Hans": "这个音太短，没法移动这么多。请减小节奏偏移。",
+    },
+    "곡 처음에 너무 가까워 음의 시작을 옮길 수 없어요.": {
+        "en": "Too close to the start of the song to shift this note's onset earlier.",
+        "ja": "曲の先頭に近すぎるため、この音の入りを前に動かせません。",
+        "zh-Hans": "离歌曲开头太近，没法把这个音的起始位置往前提。",
+    },
+    "음정/박자 교정은 배음만/배음 사이 고치기와 함께 쓸 수 없어요. 마커의 배음 설정을 끄거나 음정/박자 카드를 꺼 주세요.": {
+        "en": "Pitch/timing correction cannot be used with partials-only or between-partials mode. Turn off harmonics on this marker or turn off Pitch & Timing.",
+        "ja": "音程・タイミング補正は「倍音のみ／倍音の間」と一緒に使えません。マーカーの倍音設定をオフにするか、音程・タイミングカードをオフにしてください。",
+        "zh-Hans": "音高/节奏修正不能与“仅泛音/泛音之间”模式同时使用。请关闭此标记的泛音设置，或关闭音高/节奏效果卡。",
+    },
+    "음정/박자 교정은 로컬로 나눈 스템(예: 보컬)에서만 쓸 수 있어요.": {
+        "en": "Pitch/timing correction can only be used on locally separated stems (such as vocals).",
+        "ja": "音程・タイミング補正はローカルで分離したステム（ボーカルなど）でだけ使えます。",
+        "zh-Hans": "音高/节奏修正只能用于本地分离的分轨（例如人声）。",
+    },
+    "Suno 스템은 원곡과 위상이 달라 음정을 옮기면 목소리가 겹쳐 들려요. 로컬 스템 분리 후 사용해 주세요.": {
+        "en": "Suno stems differ in phase from the song, so shifting pitch doubles the voice. Run local stem separation first.",
+        "ja": "Suno ステムは原曲と位相が異なるため、音程を動かすと声が二重に聞こえます。ローカルでステム分離してから使ってください。",
+        "zh-Hans": "Suno 分轨与原曲相位不同，移调会让声音听起来重影。请先运行本地分轨后再使用。",
+    },
+    "이 마커는 박자 지키기 설정이 켜져 있어요. 박자 이동(shift_ms)을 0으로 두거나 박자 지키기를 꺼 주세요.": {
+        "en": "Keep timing is enabled on this marker. Set shift_ms to 0 or turn off Keep timing.",
+        "ja": "このマーカーは「リズムを保つ」がオンです。shift_ms を 0 にするか、「リズムを保つ」をオフにしてください。",
+        "zh-Hans": "此标记已开启“保持节奏”。请将 shift_ms 设为 0，或关闭保持节奏。",
+    },
+    "이 음 자리에는 {name} 스템 소리가 거의 없어 음정을 옮길 수 없어요.": {
+        "en": "There is almost no {name} stem audio at this note, so its pitch cannot be shifted.",
+        "ja": "この音の位置には {name} ステムの音がほとんどないため、音程を動かせません。",
+        "zh-Hans": "这个音的位置几乎没有 {name} 分轨的声音，没法调整音高。",
+    },
+    "심볼릭 링크에는 가져올 수 없어요: {path}": {
+        "en": "Cannot import into a symbolic link: {path}",
+        "ja": "シンボリックリンクには取り込めません: {path}",
+        "zh-Hans": "不能导入到符号链接路径：{path}",
+    },
+    "ZIP 파일을 읽지 못했어요: {path}": {
+        "en": "Could not read ZIP file: {path}",
+        "ja": "ZIP ファイルを読めませんでした: {path}",
+        "zh-Hans": "无法读取 ZIP 文件：{path}",
+    },
+    "올바른 프로젝트 이름이 아니에요: {slug}": {
+        "en": "Not a valid project name: {slug}",
+        "ja": "正しいプロジェクト名ではありません: {slug}",
+        "zh-Hans": "不是有效的项目名称：{slug}",
+    },
+    "ZIP에서 안전하지 않은 경로를 찾았어요: {path}": {
+        "en": "Found an unsafe path inside the ZIP archive: {path}",
+        "ja": "ZIP 内に安全でないパスが見つかりました: {path}",
+        "zh-Hans": "在 ZIP 压缩包中发现不安全的路径：{path}",
+    },
+    "whisper 전사 파일을 읽지 못했어요: {error}": {
+        "en": "Could not read Whisper transcript file: {error}",
+        "ja": "Whisper の書き起こしファイルを読めませんでした: {error}",
+        "zh-Hans": "无法读取 Whisper 转录文件：{error}",
+    },
+    "프로젝트 밖의 파일은 다룰 수 없어요: {path}": {
+        "en": "Cannot access a path outside the project: {path}",
+        "ja": "プロジェクト外のファイルは扱えません: {path}",
+        "zh-Hans": "无法访问项目文件夹以外的路径：{path}",
+    },
+    "허용된 프로젝트 하위 폴더 안의 파일만 다룰 수 있어요: {path}": {
+        "en": "Only files inside allowed project subfolders can be accessed: {path}",
+        "ja": "許可されたプロジェクト内のサブフォルダのファイルだけ扱えます: {path}",
+        "zh-Hans": "只能访问允许的项目子文件夹中的文件：{path}",
+    },
+    "심볼릭 링크는 다룰 수 없어요: {path}": {
+        "en": "Cannot access a symbolic link: {path}",
+        "ja": "シンボリックリンクは扱えません: {path}",
+        "zh-Hans": "无法操作符号链接：{path}",
+    },
+    "알 수 없는 모델입니다: {id}": {
+        "en": "Unknown model: {id}",
+        "ja": "不明なモデルです: {id}",
+        "zh-Hans": "未知的模型：{id}",
+    },
+    "안전한 HTTPS 모델 주소만 지원합니다: {url}": {
+        "en": "Only HTTPS model URLs are supported: {url}",
+        "ja": "安全な HTTPS のモデル URL のみ対応しています: {url}",
+        "zh-Hans": "仅支持安全的 HTTPS 模型下载地址：{url}",
+    },
+    "{name} 모델({license})은 상업 사용 주의가 필요합니다. 주의 안내를 확인한 뒤 다시 실행해 주세요.": {
+        "en": "The {name} model ({license}) requires caution for commercial release. Review the notice and run again with explicit confirmation.",
+        "ja": "{name} モデル（{license}）は商用利用に注意が必要です。案内を確認したうえで再実行してください。",
+        "zh-Hans": "{name} 模型（{license}）用于商业发行时需要注意授权限制。请确认提示后再重新运行。",
+    },
+    "모델 파일이 아직 내려받아져 있지 않습니다({id}, 약 {mb} MB). 먼저 모델을 받아 주세요.": {
+        "en": "Model file is not downloaded yet ({id}, ~{mb} MB). Download it first.",
+        "ja": "モデルファイルがまだダウンロードされていません（{id}、約 {mb} MB）。先にダウンロードしてください。",
+        "zh-Hans": "模型文件尚未下载（{id}，约 {mb} MB）。请先下载模型。",
+    },
+    "내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.": {
+        "en": "The downloaded {name} model failed SHA-256 verification.",
+        "ja": "ダウンロードした {name} モデルの SHA-256 チェックサムが一致しません。",
+        "zh-Hans": "下载的 {name} 模型 SHA-256 校验和不匹配。",
+    },
+    "모델 부속 파일이 없습니다({id}/{file}). 모델을 다시 내려받아 주세요.": {
+        "en": "Missing model sidecar file ({id}/{file}). Re-download the model.",
+        "ja": "モデルの付属ファイルが見つかりません（{id}/{file}）。モデルを再ダウンロードしてください。",
+        "zh-Hans": "缺少模型附属文件（{id}/{file}）。请重新下载该模型。",
+    },
+    "{name} 모델을 내려받지 못했어요: {err}": {
+        "en": "Could not download the {name} model: {err}",
+        "ja": "{name} モデルをダウンロードできませんでした: {err}",
+        "zh-Hans": "未能下载 {name} 模型：{err}",
+    },
+    "모델 부속 파일 체크섬이 맞지 않습니다({id}/{file}).": {
+        "en": "Model sidecar checksum mismatch ({id}/{file}).",
+        "ja": "モデルの付属ファイルのチェックサムが一致しません（{id}/{file}）。",
+        "zh-Hans": "模型附属文件校验和不匹配（{id}/{file}）。",
+    },
+    "모델 파일 체크섬이 맞지 않습니다({id}). 캐시를 지운 뒤 다시 받아 주세요.": {
+        "en": "Model checksum mismatch ({id}). Clear the cache and re-download.",
+        "ja": "モデルのチェックサムが一致しません（{id}）。キャッシュを消してから再ダウンロードしてください。",
+        "zh-Hans": "模型文件校验和不匹配（{id}）。请清除缓存后重新下载。",
+    },
+    "선택 의존성({extra})이 설치되어 있지 않아 {name} 모델을 내려받을 수 없어요.": {
+        "en": "Optional dependency ({extra}) is not installed, so {name} cannot be downloaded.",
+        "ja": "オプション依存（{extra}）が入っていないため、{name} モデルをダウンロードできません。",
+        "zh-Hans": "未安装可选依赖（{extra}），无法下载 {name} 模型。",
+    },
+    "스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요.": {
+        "en": "The original song file changed while separating stems. Please run again.",
+        "ja": "ステム処理中に原曲ファイルが変わりました。やり直してください。",
+        "zh-Hans": "处理分轨期间原曲文件发生了变化，请重试。",
+    },
+    "로컬 스템 분리를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx": {
+        "en": "Local stem separation requires the [ml-mlx] optional extra: uv sync --extra ml-mlx",
+        "ja": "ローカルのステム分離には [ml-mlx] オプションが必要です: uv sync --extra ml-mlx",
+        "zh-Hans": "本地分轨需要安装 [ml-mlx] 可选依赖包：uv sync --extra ml-mlx",
+    },
+    "Kim MelBand RoFormer 모델 설정 파일(config.json)이 필요해요.": {
+        "en": "Kim MelBand RoFormer requires config.json alongside its weights.",
+        "ja": "Kim MelBand RoFormer には設定ファイル（config.json）が必要です。",
+        "zh-Hans": "Kim MelBand RoFormer 需要同目录下的配置文件 config.json。",
+    },
+    "Kim MelBand RoFormer의 가중치가 모델 설정과 맞지 않아요.": {
+        "en": "Kim MelBand RoFormer weights do not match config.json.",
+        "ja": "Kim MelBand RoFormer の重みがモデル設定と一致しません。",
+        "zh-Hans": "Kim MelBand RoFormer 的权重与模型配置不匹配。",
+    },
+    "Demucs 모델 파일 이름이 맞지 않아요: {name}": {
+        "en": "Unexpected Demucs model filename: {name}",
+        "ja": "Demucs モデルファイル名が一致しません: {name}",
+        "zh-Hans": "Demucs 模型文件名不匹配：{name}",
+    },
+    "로컬 스템에 NaN 또는 Inf 샘플이 있어요.": {
+        "en": "Local stem output contains NaN or Inf samples.",
+        "ja": "ローカルステムに NaN または Inf のサンプルが含まれています。",
+        "zh-Hans": "本地分轨输出包含 NaN 或 Inf 采样点。",
+    },
+    "로컬 스템의 채널 형식이 올바르지 않아요.": {
+        "en": "Local stem output has an invalid channel layout.",
+        "ja": "ローカルステムのチャンネル形式が正しくありません。",
+        "zh-Hans": "本地分轨的声道格式不正确。",
+    },
+    "로컬 스템의 채널 수가 원곡과 달라요.": {
+        "en": "Local stem channel count does not match the song.",
+        "ja": "ローカルステムのチャンネル数が原曲と異なります。",
+        "zh-Hans": "本地分轨的声道数与原曲不一致。",
+    },
+    "로컬 스템 모드는 vocals, 4stems, 6stems 중 하나여야 해요.": {
+        "en": "Local stem mode must be one of vocals, 4stems, or 6stems.",
+        "ja": "ローカルステムのモードは vocals・4stems・6stems のいずれかにしてください。",
+        "zh-Hans": "本地分轨模式必须是 vocals、4stems 或 6stems 之一。",
+    },
+    "분리할 수 있는 원곡 샘플이 없어요.": {
+        "en": "No valid song audio samples to separate.",
+        "ja": "分離できる原曲のオーディオがありません。",
+        "zh-Hans": "没有可用于分轨的原曲音频。",
+    },
+    "로컬 모델이 이 모드에 필요한 스템을 반환하지 않았어요.": {
+        "en": "The local model did not return the required stems for this mode.",
+        "ja": "ローカルモデルがこのモードに必要なステムを返しませんでした。",
+        "zh-Hans": "本地模型未返回此模式所需的分轨。",
+    },
+    "로컬 스템을 합한 결과가 원곡과 일치하지 않아요.": {
+        "en": "The summed local stems do not reconstruct the original song.",
+        "ja": "ローカルステムの合計が原曲と一致しません。",
+        "zh-Hans": "本地分轨叠加结果与原曲不一致。",
+    },
+    "로컬 스템 분리에 실패했어요: {error}": {
+        "en": "Local stem separation failed: {error}",
+        "ja": "ローカルステム分離に失敗しました: {error}",
+        "zh-Hans": "本地分轨失败：{error}",
+    },
+    "박자 분석 중 원곡 파일이 바뀌었어요. 다시 분석해 주세요.": {
+        "en": "The original audio changed during beat analysis. Please run again.",
+        "ja": "拍子・テンポ解析中に原曲ファイルが変わりました。やり直してください。",
+        "zh-Hans": "节拍分析期间原曲文件发生了变化，请重新分析。",
+    },
+    "보컬이 시작 후 0.2초 이내에 들어와요.": {
+        "en": "Vocals enter within 0.2 seconds of the start.",
+        "ja": "ボーカルが曲の開始から 0.2 秒以内に入っています。",
+        "zh-Hans": "人声在开始后 0.2 秒内就进入了。",
+    },
+    "Beat This! 모델로 박자를 분석하지 못했어요: {error}": {
+        "en": "Could not analyze beats with Beat This!: {error}",
+        "ja": "Beat This! モデルで拍子を解析できませんでした: {error}",
+        "zh-Hans": "无法使用 Beat This! 模型分析节拍：{error}",
+    },
+    "시맨틱 검색을 쓰려면 [ml-onnx] 선택 패키지가 필요합니다: uv sync --extra ml-onnx": {
+        "en": "Semantic search requires the [ml-onnx] optional extra: uv sync --extra ml-onnx",
+        "ja": "セマンティック検索には [ml-onnx] オプションが必要です: uv sync --extra ml-onnx",
+        "zh-Hans": "语义搜索需要安装 [ml-onnx] 可选依赖包：uv sync --extra ml-onnx",
+    },
+    "원곡에 NaN 또는 Inf 샘플이 있어요.": {
+        "en": "The song audio contains NaN or Inf samples.",
+        "ja": "原曲オーディオに NaN または Inf のサンプルが含まれています。",
+        "zh-Hans": "原曲音频包含 NaN 或 Inf 采样点。",
+    },
+    "시맨틱 검색어를 입력해 주세요.": {
+        "en": "Enter a semantic search query.",
+        "ja": "検索する音の説明を入力してください。",
+        "zh-Hans": "请输入要搜索的声音描述。",
+    },
+    "검색 결과 수는 1 이상이어야 해요.": {
+        "en": "Result limit must be at least 1.",
+        "ja": "検索件数は 1 以上にしてください。",
+        "zh-Hans": "搜索结果数量至少为 1。",
+    },
+    "시맨틱 검색 중 원곡 파일이 바뀌었어요. 다시 검색해 주세요.": {
+        "en": "The original audio changed during semantic search. Please search again.",
+        "ja": "検索中に原曲ファイルが変わりました。もう一度検索してください。",
+        "zh-Hans": "搜索期间原曲文件发生了变化，请重新搜索。",
+    },
+    "CLAP 모델에 RoBERTa 토크나이저(tokenizer.json)가 필요해요.": {
+        "en": "The CLAP model requires RoBERTa tokenizer.json alongside its weights.",
+        "ja": "CLAP モデルには RoBERTa トークナイザー（tokenizer.json）が必要です。",
+        "zh-Hans": "CLAP 模型需要同目录下的 RoBERTa 分词器文件 tokenizer.json。",
+    },
+    "CLAP의 오디오 임베딩 형식이 올바르지 않아요.": {
+        "en": "Invalid CLAP audio embedding shape.",
+        "ja": "CLAP の音声埋め込み形式が正しくありません。",
+        "zh-Hans": "CLAP 音频向量格式不正确。",
+    },
+    "CLAP의 텍스트 임베딩 형식이 올바르지 않아요.": {
+        "en": "Invalid CLAP text embedding shape.",
+        "ja": "CLAP のテキスト埋め込み形式が正しくありません。",
+        "zh-Hans": "CLAP 文本向量格式不正确。",
+    },
+    "CLAP 모델로 소리를 검색하지 못했어요: {error}": {
+        "en": "Could not search audio with CLAP: {error}",
+        "ja": "CLAP モデルで音を検索できませんでした: {error}",
+        "zh-Hans": "无法使用 CLAP 模型搜索声音：{error}",
+    },
+    "검색 모드는 auto, standout, tone, semantic 중 하나여야 해요.": {
+        "en": "Search mode must be one of auto, standout, tone, or semantic.",
+        "ja": "検索モードは auto・standout・tone・semantic のいずれかにしてください。",
+        "zh-Hans": "搜索模式必须是 auto、standout、tone 或 semantic 之一。",
+    },
+    "이 마커에서 고정음을 찾지 못했어요.": {
+        "en": "No steady tone found in this marker.",
+        "ja": "このマーカーでは持続音が見つかりませんでした。",
+        "zh-Hans": "在此标记中未找到持续固定音。",
+    },
+    "시맨틱 검색에 쓸 소리 설명을 마커 메모에 적어 주세요.": {
+        "en": "Write a sound description in the marker note for semantic search.",
+        "ja": "セマンティック検索に使う音の説明をマーカーのメモに書いてください。",
+        "zh-Hans": "请在标记备注中填写用于语义搜索的声音描述。",
+    },
+    "MIDI 파일 경로가 비어 있어요.": {
+        "en": "The MIDI file path is empty.",
+        "ja": "MIDI ファイルのパスが空です。",
+        "zh-Hans": "MIDI 文件路径为空。",
+    },
+    "MIDI 파일 경로는 .mid 확장자여야 해요: {path}": {
+        "en": "MIDI output path must end with .mid: {path}",
+        "ja": "MIDI ファイルのパスは .mid 拡張子にしてください: {path}",
+        "zh-Hans": "MIDI 文件路径必须以 .mid 结尾：{path}",
+    },
+    "MIDI 파일로 쓸 수 없는 경로예요: {path}": {
+        "en": "Cannot write a MIDI file to this path: {path}",
+        "ja": "このパスには MIDI ファイルを書き込めません: {path}",
+        "zh-Hans": "无法将 MIDI 文件写入该路径：{path}",
+    },
+    "심볼릭 링크에는 저장할 수 없어요: {path}": {
+        "en": "Cannot save to a symbolic link: {path}",
+        "ja": "シンボリックリンクには保存できません: {path}",
+        "zh-Hans": "无法保存到符号链接路径：{path}",
+    },
+    "{name} 모델({license})은 앱의 #327 안내 버튼 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.": {
+        "en": "The {name} weights ({license}) require prior user consent in the app's #327 dialog or CLI (`aftertake-engine models --download {id} --accept-non-commercial-notice`) before running via MCP.",
+        "ja": "{name}（{license}）を MCP から実行するには、先にアプリの #327 案内ダイアログまたは CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）で同意が必要です。",
+        "zh-Hans": "在通过 MCP 运行 {name}（{license}）之前，需先在应用的 #327 提示对话框或 CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）中由用户确认同意。",
+    },
+    "ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}": {
+        "en": "Too many entries in ZIP archive (max {n}): {path}",
+        "ja": "ZIP アーカイブ内のファイル数が多すぎます（最大 {n} 個）: {path}",
+        "zh-Hans": "ZIP 压缩包内的文件过多（最多 {n} 个）：{path}",
+    },
+    "ZIP 안에 대소문자만 다른 중복 경로가 있어요: {path}": {
+        "en": "ZIP archive contains paths that collide on case-insensitive filesystems: {path}",
+        "ja": "ZIP アーカイブ内に大文字・小文字のみ異なる重複パスがあります: {path}",
+        "zh-Hans": "ZIP 压缩包中存在仅大小写不同的冲突路径：{path}",
+    },
+    "ZIP 압축 해제 크기가 너무 커요(최대 4 GiB): {path}": {
+        "en": "ZIP archive expands past the 4 GiB limit: {path}",
+        "ja": "ZIP の展開サイズが大きすぎます（上限 4 GiB）: {path}",
+        "zh-Hans": "ZIP 解压总大小超过 4 GiB 上限：{path}",
+    },
+    "ZIP 압축률이 너무 높아 풀 수 없어요: {path}": {
+        "en": "Refusing ZIP entry with suspicious compression ratio: {path}",
+        "ja": "ZIP の圧縮率が高すぎるため展開できません: {path}",
+        "zh-Hans": "ZIP 条目压缩率异常过高，无法解压：{path}",
+    },
+    "원곡 오디오가 바뀌어 이전 스템으로 수정할 수 없어요. 스템을 다시 나누거나 가져와 주세요.": {
+        "en": "The original song audio changed, so earlier stems can no longer be used for fixes. Separate or import stems again.",
+        "ja": "原曲オーディオが変更されたため、以前のステムでは修正できません。もう一度ステムを分離または取り込んでください。",
+        "zh-Hans": "原曲音频已更改，无法继续使用旧分轨进行修复。请重新分离或导入分轨。",
+    },
+    "선택한 음이 곡 범위를 벗어나 음정을 옮길 수 없어요.": {
+        "en": "The selected note falls outside the song bounds, so pitch cannot be shifted.",
+        "ja": "選択した音が曲の範囲外にあるため、音程を動かせません。",
+        "zh-Hans": "所选音符超出歌曲范围，无法调整音高。",
+    },
+    "{name}: MIDI 파일을 읽지 못했습니다 ({error})": {
+        "en": "{name}: could not read MIDI file ({error})",
+        "ja": "{name}: MIDI ファイルを読めませんでした（{error}）",
+        "zh-Hans": "{name}：无法读取 MIDI 文件（{error}）",
+    },
+    "MIDI 파일이 없습니다: {path}": {
+        "en": "No MIDI files found: {path}",
+        "ja": "MIDI ファイルが見つかりません: {path}",
+        "zh-Hans": "未找到 MIDI 文件：{path}",
+    },
+    "폴더 밖이나 심볼릭 링크 MIDI 파일은 가져올 수 없어요: {name}": {
+        "en": "Cannot import symlink or out-of-folder MIDI file: {name}",
+        "ja": "フォルダ外やシンボリックリンクの MIDI ファイルは取り込めません: {name}",
+        "zh-Hans": "无法导入符号链接或文件夹外的 MIDI 文件：{name}",
+    },
+    "파일 이름에서 악기를 알 수 없습니다: {name} (vocals.mid, keyboard.mid …)": {
+        "en": "Cannot determine instrument part from filename: {name} (vocals.mid, keyboard.mid …)",
+        "ja": "ファイル名から楽器を判別できません: {name}（vocals.mid, keyboard.mid など）",
+        "zh-Hans": "无法从文件名识别乐器声部：{name}（如 vocals.mid、keyboard.mid 等）",
+    },
+    "{name}: 이 프로젝트의 악기별 소리에 {part}가 없습니다": {
+        "en": "{name}: this project's stems do not include {part}",
+        "ja": "{name}: このプロジェクトのステムに {part} がありません",
+        "zh-Hans": "{name}：此项目的分轨中不包含 {part}",
+    },
+    "지원하지 않는 오디오 형식이에요: {format}": {
+        "en": "Unsupported audio format: {format}",
+        "ja": "未対応のオーディオ形式です: {format}",
+        "zh-Hans": "不支持的音频格式：{format}",
+    },
+    "파일이나 폴더를 찾지 못했어요: {path}": {
+        "en": "File or folder not found: {path}",
+        "ja": "ファイルまたはフォルダが見つかりません: {path}",
+        "zh-Hans": "未找到文件或文件夹：{path}",
+    },
+    "지원하지 않는 파일 형식이에요: {path}": {
+        "en": "Unsupported file type: {path}",
+        "ja": "対応していないファイル形式です: {path}",
+        "zh-Hans": "不支持的文件类型：{path}",
     },
 }
 

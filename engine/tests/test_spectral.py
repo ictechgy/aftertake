@@ -748,3 +748,410 @@ def test_a_contour_on_the_next_note_is_not_the_picked_one():
         melody = {"hop": HOP, "tracks": [{"part": "vocals", "notes": [], "contour": [c] * 300}]}
         own = f0_from_melody(melody, t, mark)[(t >= 1.0) & (t <= 2.0)]
         assert np.allclose(own, 440 * 2 ** ((want - 69) / 12)), c
+
+
+def test_similar_and_donors_populated_low_bands():
+    from aftertake_engine import donors, similar
+
+    pop = similar.populated_bands(SR)
+    assert not pop[:5].all() and pop[-5:].all()
+    rows = donors._band_rows((150.0, 260.0), SR)
+    assert rows.sum() >= 2
+    assert np.all(rows <= pop)
+
+    t = np.arange(int(1.5 * SR)) / SR
+    burst = np.zeros_like(t)
+    s, e = int(0.45 * SR), int(0.55 * SR)
+    burst[s:e] = 0.5 * np.sin(2 * np.pi * 200 * t[s:e])
+    x = np.stack([burst + 0.005 * np.sin(2 * np.pi * 440 * t)] * 2, 1).astype(np.float32)
+    res = similar.search(x, SR, 0.45, 0.55, band=(150.0, 260.0))
+    assert res["template"][0] < 0.5
+
+
+def test_donors_align_flat_side_no_false_timing():
+    from aftertake_engine.donors import _align
+
+    x = np.zeros((int(6.0 * SR), 2), np.float32)
+    off, score, inside = _align(x, SR, 2.0, 2.5, guess=2.0, lag=0.2, side="before")
+    assert off == 2.0 and score == 0.0 and inside is False
+
+
+def test_melody_silent_stem_unvoiced_and_clamps_negative_midi(tmp_path):
+    from aftertake_engine import melody
+    from test_engine import _smf
+
+    c = melody.contour(np.zeros(SR, np.float32), SR, "vocals")
+    assert np.all(np.isnan(c))
+
+    mid = tmp_path / "early.mid"
+    mid.write_bytes(_smf([[(10, b"\x90\x3c\x64"), (480, b"\x80\x3c\x00")]]))
+    ns = melody.midi_notes(mid, [{"start": 0.0, "end": 5.0, "lag": 2400}], SR)
+    assert ns and ns[0]["s"] == 0.0
+
+
+def test_checkup_clamps_boundaries_and_low_sr():
+    from aftertake_engine import checkup
+
+    x = np.zeros((int(1.0 * SR), 2), np.float32)
+    x[:8, :] = 1.0
+    x[-8:, :] = 1.0
+    clips = checkup.check_clipping(x, SR)
+    assert all(0.0 <= c["start"] and c["end"] <= 1.0 for c in clips)
+
+    P = np.ones((20, 65), np.float64)
+    f = np.linspace(0, 8000, 65)   # 16 kHz sample rate (Nyquist 8 kHz)
+    assert checkup.check_top(P, f) == []
+
+
+def test_stems_part_of_double_digit_and_side_energy():
+    from aftertake_engine import stems
+
+    assert stems._part_of("vocals-10.wav") == ("vocals", 10)
+    t = np.arange(int(1.0 * SR)) / SR
+    tone = (0.4 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
+    # Anti-phase stereo stem (L = tone, R = -tone): mid is identically zero
+    stem = np.stack([tone, -tone], 1)
+    mix = stem.copy()
+    fixed_stem = stem * 0.5
+    out = stems.guided(mix, stem, fixed_stem, SR)
+    assert np.sqrt(np.mean(out ** 2)) < np.sqrt(np.mean(mix ** 2)) * 0.75
+
+
+# -- 쉬머/공진 (deshimmer) -------------------------------------------------------------------------------
+
+def _shimmer_scene(sec=4.0, hits=True):
+    """A held voice (200/400/600 Hz), a held 6.1 kHz shimmer between its partials, faint hiss, and (with `hits`)
+    drum hits whose metallic partials ring out over ~50 ms: (signal, hit times)."""
+    t = np.arange(int(sec * SR)) / SR
+    rng = np.random.default_rng(1)
+    voice = sum(0.2 / k * np.sin(2 * np.pi * 200 * k * t) for k in (1, 2, 3))
+    x = voice + 0.01 * np.sin(2 * np.pi * 6100 * t) + 0.002 * rng.standard_normal(len(t))
+    times = [0.4 + 0.5 * k for k in range(7)] if hits else []
+    for t0 in times:
+        a, n = int(t0 * SR), int(0.08 * SR)
+        tt = np.arange(n) / SR
+        h = np.zeros(n)
+        h[0] = 0.5
+        h += sum(0.08 * np.sin(2 * np.pi * fr * tt + rng.uniform(0, 6)) for fr in (4730, 5310, 7420, 8890, 10350)) \
+            * np.exp(-tt / 0.012)
+        h += 0.05 * rng.standard_normal(n) * np.exp(-tt / 0.01)
+        x[a:a + n] += h
+    return np.stack([x, x], axis=1).astype(np.float32), times
+
+
+def test_deshimmer_cuts_a_held_shimmer_and_keeps_the_voice_and_the_hits():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import deshimmer
+
+    x, times = _shimmer_scene()
+    y = deshimmer(x, SR, 1.0)
+    assert _level(x, 1.0, 3.0, 6050, 6150) - _level(y, 1.0, 3.0, 6050, 6150) > 6           # the ring: cut
+    for hz in (200, 400, 600):                                                                # the voice: untouched
+        assert abs(_level(x, 1.0, 3.0, hz - 10, hz + 10) - _level(y, 1.0, 3.0, hz - 10, hz + 10)) < 0.1
+    # each hit and its ring-out (narrow partials standing out like a ring for ~50 ms) keeps its bite: what the
+    # card changed around the hit, off the shimmer's own band, stays 20 dB under the hit (the card before
+    # persistence and attack protection took ~10 dB of it)
+    d = y - x
+    lo, _ = split_band(d, SR, 4000, 5600)
+    hi, _ = split_band(d, SR, 6600, 16000)
+    hit, _ = split_band(x, SR, 4000, 16000)
+    for t0 in times:
+        a, n = int(t0 * SR), int(0.08 * SR)
+        changed = (lo[a:a + n] ** 2).sum() + (hi[a:a + n] ** 2).sum()
+        assert 10 * np.log10(changed / (hit[a:a + n] ** 2).sum()) < -20
+    assert np.allclose(deshimmer(x, SR, 0.5), deshimmer(x, SR, 0.5, 4000.0))                # old calls still work
+
+
+def test_deshimmer_spares_the_sung_partials_when_the_pitch_is_known():
+    from aftertake_engine.chain import deshimmer, process
+
+    x, _ = _shimmer_scene(hits=False)
+    bare = deshimmer(x, SR, 1.0, lo=150.0)                    # a band mark down to 300 Hz: lo 150 Hz
+    kept = deshimmer(x, SR, 1.0, lo=150.0, f0=200.0)
+    for hz in (200, 400, 600):
+        assert _level(x, 1.0, 3.0, hz - 10, hz + 10) - _level(bare, 1.0, 3.0, hz - 10, hz + 10) > 3   # cut as rings
+        assert abs(_level(x, 1.0, 3.0, hz - 10, hz + 10) - _level(kept, 1.0, 3.0, hz - 10, hz + 10)) < 0.3
+    assert _level(x, 1.0, 3.0, 6050, 6150) - _level(kept, 1.0, 3.0, 6050, 6150) > 5          # between partials: cut
+    # process hands the sung pitch (melody.json's, on x's clock) to the card
+    card = [{"kind": "deshimmer", "on": True, "amount": 1.0}]
+    via = process(x, SR, card, band=(300.0, 8000.0), f0=lambda t: np.full(len(t), 200.0))
+    plain = process(x, SR, card, band=(300.0, 8000.0))
+    assert abs(_level(x, 1.0, 3.0, 390, 410) - _level(via, 1.0, 3.0, 390, 410)) < 0.3
+    assert _level(x, 1.0, 3.0, 390, 410) - _level(plain, 1.0, 3.0, 390, 410) > 3
+
+
+def test_shimmer_masks_hold_rings_and_light_only_what_a_hit_brought():
+    from aftertake_engine.spectral import persistence_mask, transient_weight
+
+    hot = np.zeros((12, 8), bool)
+    hot[1, 1] = True                                       # one frame: no ring
+    hot[3:5, 3] = True                                     # two frames: no ring
+    hot[2:7, 5] = True                                     # five frames: a ring
+    hot[6, 6], hot[7, 7], hot[8, 6] = True, True, True     # wandering a bin from frame to frame: still a ring
+    m = persistence_mask(hot)
+    assert not m[1, 1] and not m[3:5, 3].any() and m[2:7, 5].all() and m[6, 6] and m[7, 7] and m[8, 6]
+    assert not (m & ~hot).any()
+    mag = np.full((30, 64), 0.01)
+    mag[:, 20] = 1.0                                       # a ring that holds throughout
+    mag[15, :] = 1.0                                       # a hit: every bin at once
+    mag[16:19, 40] = [0.8, 0.4, 0.2]                       # ...whose partial rings on
+    w = transient_weight(mag)
+    assert w[15, 5] > 0.9 and w[15, 40] > 0.9              # the attack
+    assert w[17, 40] > 0.9                                 # its ring-out...
+    assert w[25, 40] == pytest.approx(0.5)                 # ...then the flat background's even split (H = P)
+    assert w[10, 20] < 0.1 and w[17, 20] < 0.1             # the held ring, before and after the hit
+
+
+def test_dyneq_cuts_glare_and_mud_bursts_while_leaving_clean_signal_and_transients():
+    from aftertake_engine.chain import dyneq
+
+    sec = 3.0
+    t = np.arange(int(sec * SR)) / SR
+    # Steady bright voice harmonics + warm fundamental throughout
+    clean = (0.15 * np.sin(2 * np.pi * 220 * t) + 0.08 * np.sin(2 * np.pi * 330 * t)
+             + 0.05 * np.sin(2 * np.pi * 4400 * t))
+    dirty = clean.copy()
+    a, b = int(1.2 * SR), int(1.8 * SR)
+    env = np.hanning(b - a)
+    # Harsh glare burst at 3200 Hz + muddy boxy buildup at 280 Hz in [1.2, 1.8]
+    dirty[a:b] += env * (0.28 * np.sin(2 * np.pi * 3200 * t[a:b]) + 0.25 * np.sin(2 * np.pi * 280 * t[a:b]))
+    x = np.stack([dirty, dirty], axis=1).astype(np.float32)
+
+    y = dyneq(x, SR, 1.0)
+    assert _level(x, 1.3, 1.7, 3150, 3250) - _level(y, 1.3, 1.7, 3150, 3250) > 2.0
+    assert _level(x, 1.3, 1.7, 250, 310) - _level(y, 1.3, 1.7, 250, 310) > 1.5
+    # Clean stretch outside burst remains virtually untouched
+    assert abs(_level(x, 0.2, 0.8, 200, 5000) - _level(y, 0.2, 0.8, 200, 5000)) < 0.15
+    # Steady air at 4400 Hz stays preserved
+    assert abs(_level(x, 0.2, 0.8, 4350, 4450) - _level(y, 0.2, 0.8, 4350, 4450)) < 0.2
+
+
+def test_deess_v2_catches_korean_palatal_and_protects_stereo_hihat():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import deess
+
+    rng = np.random.default_rng(19)
+    n = int(4.0 * SR)
+    t = np.arange(n) / SR
+    voice = np.zeros(n, dtype=np.float64)
+    for k in range(1, 16):
+        voice += (0.12 / (k ** 1.1)) * np.sin(2 * np.pi * (240.0 * k) * t)
+    x = np.stack([voice, voice], axis=1)
+
+    # Centered Korean palatal affricate/glide burst around 3.6-4.9 kHz at 1.20-1.34 s
+    pal_mono = rng.standard_normal((int(0.14 * SR), 1))
+    pal_raw = np.repeat(pal_mono, 2, axis=1)
+    pal, _ = split_band(pal_raw.astype(np.float32), SR, 3600.0, 4900.0)
+    pal = pal / (np.abs(pal).max() + 1e-9) * 0.42
+    x[int(1.20 * SR):int(1.34 * SR)] += pal
+
+    # Wide stereo hi-hat burst at 2.60-2.70 s (decorrelated L/R)
+    hat_l, _ = split_band(rng.standard_normal((int(0.10 * SR), 1)).astype(np.float32), SR, 6000.0, 14000.0)
+    hat_r, _ = split_band(rng.standard_normal((int(0.10 * SR), 1)).astype(np.float32), SR, 6000.0, 14000.0)
+    hat = np.concatenate([hat_l / (np.abs(hat_l).max() + 1e-9) * 0.35,
+                          hat_r / (np.abs(hat_r).max() + 1e-9) * 0.35], axis=1)
+    x[int(2.60 * SR):int(2.70 * SR)] += hat
+
+    y = deess(x.astype(np.float32), SR, 0.8, f0=lambda ts: np.where((ts < 1.18) | (ts > 1.36), 240.0, 0.0))
+    pal_in, _ = split_band(x.astype(np.float32), SR, 3500.0, 5100.0)
+    pal_out, _ = split_band(y, SR, 3500.0, 5100.0)
+    assert _level(pal_in, 1.21, 1.33, 3500, 5100) - _level(pal_out, 1.21, 1.33, 3500, 5100) > 1.5
+    # Wide stereo hi-hat is left untouched by Mix Mid-dominance gate
+    hat_in, _ = split_band(x.astype(np.float32), SR, 6500.0, 14000.0)
+    hat_out, _ = split_band(y, SR, 6500.0, 14000.0)
+    assert abs(_level(hat_in, 2.61, 2.69, 6500, 14000) - _level(hat_out, 2.61, 2.69, 6500, 14000)) < 0.15
+
+
+def test_deshimmer_v2_process_2khz_hash_and_side_icc_preserves_mid():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import process
+
+    rng = np.random.default_rng(29)
+    n = int(3.0 * SR)
+    t = np.arange(n) / SR
+    f0 = 250.0
+    voc = np.zeros(n, dtype=np.float64)
+    for k in range(1, 20):
+        voc += (0.14 / (k ** 1.15)) * np.sin(2 * np.pi * (f0 * k) * t)
+    # 2.85 kHz metallic comb ring + half-integer inter-harmonic hash at (k+0.5)*f0
+    comb = 0.14 * np.sin(2 * np.pi * 2875.0 * t)
+    sig_mid = voc + comb
+    # Stereo HF anti-phase glitter around 8.5 kHz in Side channel only
+    glit_n, _ = split_band(rng.standard_normal((n, 1)).astype(np.float32), SR, 7500.0, 11500.0)
+    glit = (glit_n[:, 0] / (np.abs(glit_n).max() + 1e-9) * 0.18).astype(np.float64)
+    x = np.stack([sig_mid + glit, sig_mid - glit], axis=1).astype(np.float32)
+
+    card = [{"kind": "deshimmer", "on": True, "amount": 0.9}]
+    y = process(x, SR, card, f0=lambda ts: np.full(len(ts), f0))
+
+    # 2.85 kHz comb ring below old 4 kHz cutoff is now caught by process()
+    assert _level(x, 0.5, 2.5, 2820, 2930) - _level(y, 0.5, 2.5, 2820, 2930) > 3.5
+    # Sung harmonic partial at 2.5 kHz is protected
+    assert abs(_level(x, 0.5, 2.5, 2460, 2540) - _level(y, 0.5, 2.5, 2460, 2540)) < 0.35
+    # Side anti-phase HF glitter was suppressed while Mid HF stays virtually identical
+    sx_in = (x[:, 0] - x[:, 1]) * (2.0 ** -0.5)
+    sx_out = (y[:, 0] - y[:, 1]) * (2.0 ** -0.5)
+    e_in = float(np.mean(sx_in[SR:2 * SR] ** 2))
+    e_out = float(np.mean(sx_out[SR:2 * SR] ** 2))
+    assert 10.0 * np.log10((e_out + 1e-18) / (e_in + 1e-18)) < -1.5
+
+
+def test_warmth_card_adds_2nd_harmonic_on_local_stem_and_stays_cut_only_on_unadditive():
+    from aftertake_engine.chain import process
+    from aftertake_engine.checks import melody_check
+    from aftertake_engine.spectral import fixed_tone_fingerprint
+
+    n = int(3.0 * SR)
+    t = np.arange(n) / SR
+    f0 = 330.0
+    env = np.where((t >= 0.4) & (t <= 2.4), 1.0, 0.0)
+    # 20 ms smooth sung fade-in/out avoids artificial square-step clicks
+    fade_k = int(0.02 * SR)
+    a0, b0 = int(0.4 * SR), int(2.4 * SR)
+    env[a0:a0 + fade_k] = np.sin(np.linspace(0, np.pi / 2, fade_k)) ** 2
+    env[b0 - fade_k:b0] = np.sin(np.linspace(np.pi / 2, 0, fade_k)) ** 2
+    tone = (0.28 * env * np.sin(2 * np.pi * f0 * t))
+    x = np.stack([tone, tone], axis=1).astype(np.float32)
+
+    card = [{"kind": "warmth", "on": True, "amount": 0.8}]
+    y_stem = process(x, SR, card, f0=lambda ts: np.where((ts >= 0.4) & (ts <= 2.4), f0, 0.0),
+                     is_stem=True, allow_additive=True, micro_space=True)
+    # 2nd harmonic at 660 Hz rises meaningfully above numerical floor (-100 dB -> > -55 dB), zero DC/silence bleed
+    h2_in = _level(x, 0.8, 2.0, 640, 680)
+    h2_out = _level(y_stem, 0.8, 2.0, 640, 680)
+    assert h2_out > h2_in + 20.0
+    assert float(np.abs(y_stem[:int(0.1 * SR)]).max()) < 1e-5
+    mc = melody_check(x, y_stem, SR, [(0.4, 2.4)])
+    assert mc["kept"] is True
+
+    # Non-additive Suno stem path leaves pure clean tone untouched
+    y_cut_only = process(x, SR, card, f0=lambda ts: np.where((ts >= 0.4) & (ts <= 2.4), f0, 0.0),
+                         is_stem=True, allow_additive=False, micro_space=False)
+    assert np.allclose(y_cut_only, x, atol=1e-5)
+
+    # Afchar fixed_tone_fingerprint catches narrow persistent AI whistle peak
+    whistle = x + (0.04 * np.sin(2 * np.pi * 5215.0 * t))[:, None].astype(np.float32)
+    fp = fixed_tone_fingerprint(whistle, SR)
+    assert any(abs(item["hz"] - 5215.0) < 20.0 for item in fp)
+
+
+def test_hf_slew_soften_reduces_spikes_and_leaves_subthreshold_and_sine_untouched():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.spectral import hf_slew_soften
+
+    rng = np.random.default_rng(42)
+    sig = (rng.standard_normal((SR, 2)) * 0.05).astype(np.float32)
+    for k in range(4000, SR - 4000, 4000):
+        sig[k] += 0.6
+        sig[k + 1] -= 0.6
+
+    def hf_acc_stats(z):
+        hi, _ = split_band(z, SR, 8000.0, 22000.0)
+        acc = hi[:-2] - 2.0 * hi[1:-1] + hi[2:]
+        return float(np.max(np.abs(acc))), float(np.percentile(np.abs(acc), 99.9))
+
+    m0, p0 = hf_acc_stats(sig)
+    m35, p35 = hf_acc_stats(hf_slew_soften(sig, SR, 0.35))
+    m100, p100 = hf_acc_stats(hf_slew_soften(sig, SR, 1.0))
+    assert m100 < m35 < m0
+    assert p100 < p35 < p0
+
+    t = np.arange(SR) / SR
+    sine = np.stack([0.2 * np.sin(2.0 * np.pi * 10000.0 * t)] * 2, axis=1).astype(np.float32)
+    sine_out = hf_slew_soften(sine, SR, 1.0)
+    assert float(np.max(np.abs(sine_out - sine))) == 0.0
+    assert abs(_level(sine_out, 0.1, 0.9, 9800, 10200) - _level(sine, 0.1, 0.9, 9800, 10200)) < 0.05
+
+    # Sub-threshold first half and clean channel 1 stay bit-identical when channel 0 has a spike later
+    half_sig = np.zeros((SR, 2), dtype=np.float32)
+    half_sig[:SR // 2, 0] = 0.01 * np.sin(2.0 * np.pi * 10000.0 * t[:SR // 2])
+    half_sig[3 * SR // 4, 0] = 0.8
+    half_sig[3 * SR // 4 + 1, 0] = -0.8
+    half_sig[:, 1] = 0.02 * np.sin(2.0 * np.pi * 10000.0 * t)
+    half_out = hf_slew_soften(half_sig, SR, 1.0)
+    assert float(np.max(np.abs(half_out[:int(0.4 * SR), 0] - half_sig[:int(0.4 * SR), 0]))) == 0.0
+    assert np.array_equal(half_out[:, 1], half_sig[:, 1])
+
+
+def test_micro_booth_ir_level_is_sr_invariant_and_warmth_handles_short_clips():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import _micro_booth_ir, warmth
+
+    rng = np.random.default_rng(17)
+    ratios_a05 = []
+    for sr_t in (44100, 48000, 96000):
+        ir = _micro_booth_ir(sr_t)
+        assert float(np.max(np.abs(ir[:int(0.011 * sr_t)]))) == 0.0
+        assert float(np.max(np.abs(ir[-1]))) == 0.0
+        noise, _ = split_band(rng.standard_normal((sr_t, 2)).astype(np.float32), sr_t, 200.0, 7000.0)
+        fft_n = 1 << int(np.ceil(np.log2(len(noise) + len(ir))))
+        wet = np.fft.irfft(
+            np.fft.rfft(noise.astype(np.float64), n=fft_n, axis=0)
+            * np.fft.rfft(ir.astype(np.float64), n=fft_n, axis=0),
+            n=fft_n,
+            axis=0,
+        )[:len(noise)]
+        dry_e = float(np.mean(noise[int(0.2 * sr_t):] ** 2))
+        for a_val, lo_db, hi_db in ((0.5, -25.0, -22.0), (1.0, -22.5, -19.5)):
+            wg = 0.045 + 0.045 * a_val
+            wet_e = float(np.mean((wet[int(0.2 * sr_t):] * wg) ** 2))
+            ratio_db = 10.0 * np.log10((wet_e + 1e-18) / (dry_e + 1e-18))
+            assert lo_db <= ratio_db <= hi_db
+            if a_val == 0.5:
+                ratios_a05.append(ratio_db)
+    assert max(ratios_a05) - min(ratios_a05) < 1.0
+
+    # Short clips under 20 ms (32..959 samples at 48 kHz) in both mono and stereo must not fail broadcast
+    for length in (32, 64, 512, 959):
+        for ch in (1, 2):
+            clip = (rng.standard_normal((length, ch)) * 0.1).astype(np.float32)
+            for micro in (False, True):
+                out = warmth(clip, SR, 0.7, allow_additive=True, micro_space=micro)
+                assert out.shape == clip.shape and np.isfinite(out).all()
+
+
+def test_deess_v2_protects_korean_alveolar_s_4_7khz_and_tames_whistle_and_harsh_s():
+    from aftertake_engine.bands import split_band
+    from aftertake_engine.chain import deess
+
+    rng = np.random.default_rng(42)
+    n = int(3.0 * SR)
+    t = np.arange(n) / SR
+    vow = sum((1.0 / (k ** 1.1)) * np.sin(2.0 * np.pi * 220.0 * k * t) for k in range(1, 16))
+    vow = vow / np.max(np.abs(vow)) * 0.25
+    s_noise, _ = split_band(rng.standard_normal((n, 1)).astype(np.float32), SR, 4000.0, 11000.0)
+    s_noise = s_noise[:, 0] / np.max(np.abs(s_noise)) * 0.12
+
+    sig = np.zeros(n, dtype=np.float64)
+    for a0, b0 in ((0.1, 0.7), (0.9, 1.5), (1.7, 2.3)):
+        sig[int(a0 * SR):int(b0 * SR)] = vow[int(a0 * SR):int(b0 * SR)]
+    for a0, b0 in ((0.72, 0.88), (1.52, 1.68)):
+        sig[int(a0 * SR):int(b0 * SR)] = s_noise[int(a0 * SR):int(b0 * SR)]
+    x = np.stack([sig, sig], axis=1).astype(np.float32)
+
+    def f0_fn(ts):
+        return np.where(((ts >= 0.1) & (ts <= 0.7)) | ((ts >= 0.9) & (ts <= 1.5)) | ((ts >= 1.7) & (ts <= 2.3)),
+                        220.0, 0.0)
+
+    for a_val in (0.5, 0.8):
+        for kw in ({}, {"f0": f0_fn}, {"focus": (0.72, 0.88), "f0": f0_fn}):
+            y = deess(x, SR, a_val, **kw)
+            assert _level(x, 0.74, 0.86, 4000, 7000) - _level(y, 0.74, 0.86, 4000, 7000) <= 0.5
+            assert _level(x, 0.74, 0.86, 7000, 10000) - _level(y, 0.74, 0.86, 7000, 10000) <= 3.0
+            assert abs(_level(x, 0.2, 0.6, 1000, 3000) - _level(y, 0.2, 0.6, 1000, 3000)) <= 0.1
+
+    # Harsh 3x broadband /s/: 4-7 kHz stays protected while >7.5 kHz is gently capped
+    x_harsh = x.copy()
+    x_harsh[int(1.52 * SR):int(1.68 * SR)] = (s_noise[int(1.52 * SR):int(1.68 * SR)] * 3.0)[:, None].astype(np.float32)
+    y_harsh = deess(x_harsh, SR, 0.8, f0=f0_fn)
+    assert _level(x_harsh, 1.54, 1.66, 4000, 7000) - _level(y_harsh, 1.54, 1.66, 4000, 7000) <= 0.5
+    hi_cut = _level(x_harsh, 1.54, 1.66, 7500, 11000) - _level(y_harsh, 1.54, 1.66, 7500, 11000)
+    assert 1.0 <= hi_cut <= 3.5
+
+    # Whistling /s/ (narrow 8.5 kHz whistle): 4-7 kHz stays protected while 8-9 kHz is attenuated >= 2 dB
+    x_whistle = x.copy()
+    ts = np.arange(int(0.16 * SR)) / SR
+    x_whistle[int(1.52 * SR):int(1.52 * SR) + len(ts)] += (0.28 * np.sin(2.0 * np.pi * 8500.0 * ts))[:, None].astype(np.float32)
+    y_whistle = deess(x_whistle, SR, 0.8, f0=f0_fn)
+    assert _level(x_whistle, 1.54, 1.66, 4000, 7000) - _level(y_whistle, 1.54, 1.66, 4000, 7000) <= 0.5
+    assert _level(x_whistle, 1.54, 1.66, 8000, 9000) - _level(y_whistle, 1.54, 1.66, 8000, 9000) >= 2.0

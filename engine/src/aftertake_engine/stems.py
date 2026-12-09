@@ -14,20 +14,27 @@ mix is limited while they are not. So:
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import uuid
 from pathlib import Path
 
 import numpy as np
 
 from .messages import t as tr
-from .project import Project, ProjectError, decode, encode, now_iso, read_json, write_json
+from .project import Project, ProjectError, decode, encode, now_iso, read_json, safe_project_path, write_json
 
 PARTS = {
     "vocals": "보컬", "backing_vocals": "코러스", "instrumental": "반주", "drums": "드럼", "bass": "베이스",
     "guitar": "기타", "keyboard": "건반", "percussion": "타악기", "strings": "현악", "synth": "신스",
-    "fx": "효과음", "brass": "금관", "woodwinds": "목관",
+    "fx": "효과음", "brass": "금관", "woodwinds": "목관", "other": "기타 음원",
 }
 ORDER = list(PARTS)
+VOCAL_SPLIT = frozenset({"vocals", "instrumental"})
+FOUR_STEM_SPLIT = frozenset({"vocals", "drums", "bass", "other"})
+SIX_STEM_SPLIT = frozenset({"vocals", "drums", "bass", "guitar", "keyboard", "other"})
+COMPLETE_SETS = (VOCAL_SPLIT, FOUR_STEM_SPLIT, SIX_STEM_SPLIT)
+_GENERATION_NAME = re.compile(r"(.+)-([0-9a-f]{6})")
 # the band each part is lined up in (broadband correlation locks onto the snare)
 BANDS = {"vocals": (300, 4000), "backing_vocals": (300, 4000), "bass": (40, 200)}
 DEFAULT_BAND = (100, 8000)
@@ -44,12 +51,16 @@ GAIN_LIMIT = 2.0       # a stem's level is matched within ±6 dB: Suno makes the
 MAX_CUT_DB = 12.0      # a stem card never turns a bin of the song down by more than this
 
 
+def _canonical_part(part: str) -> str:
+    return "keyboard" if part == "piano" else part
+
+
 def _part_of(name: str) -> tuple[str, int]:
     """'vocals-2.wav' -> ('vocals', 2); 'Backing Vocals.mp3' -> ('backing_vocals', 1)."""
     stem = Path(name).stem.lower()
-    m = re.match(r"(.+?)[\s_-]*(?:take)?[\s_-]*(\d)?$", stem)
+    m = re.match(r"(.+?)[\s_-]*(?:take)?[\s_-]*(\d+)?$", stem)
     base, take = (m.group(1), int(m.group(2) or 1)) if m else (stem, 1)
-    key = re.sub(r"[\s-]+", "_", base.strip())
+    key = _canonical_part(re.sub(r"[\s-]+", "_", base.strip()))
     if key not in PARTS:
         raise ProjectError(f"어떤 악기인지 모르는 파일입니다: {name} (이름은 {', '.join(ORDER)} 중 하나, 뒤에 -1/-2 테이크)")
     return key, take
@@ -340,17 +351,108 @@ def measure(mix: np.ndarray, raw: np.ndarray, sr: int, part: str) -> dict:
             "fix": bool(fix)}
 
 
+def _audio_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stems_match_audio(project: Project, data: dict | None = None) -> bool:
+    """Whether `stems.json` was derived from the current `project.audio_path`."""
+    data = read(project) if data is None else data
+    if not isinstance(data, dict):
+        return False
+    parts = data.get("parts") or []
+    if parts and all(isinstance(p, dict) and p.get("stale") for p in parts):
+        return False
+    recorded = data.get("audio_sha256")
+    if recorded is None:
+        return True
+    audio = project.audio_path
+    return audio.is_file() and recorded == _audio_sha256(audio)
+
+
+def _source_version(project: Project) -> tuple[Path, int, int, int, int]:
+    path = project.audio_path
+    info = path.stat()
+    return path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray], source_version: tuple, *,
+             replace_midi: bool | str, log) -> None:
+    """Publish a complete generation before retiring its predecessor."""
+    from . import melody
+
+    with project.lock():
+        stem_dir = safe_project_path(project.root, "stems")
+        midi_dir = safe_project_path(project.root, "midi") if replace_midi else None
+        old_wavs = []
+        for path in stem_dir.glob("*.wav"):
+            generated = _GENERATION_NAME.fullmatch(path.stem)
+            if _canonical_part(generated[1] if generated else path.stem) in PARTS:
+                old_wavs.append(path)
+        paths = {}
+        while audio and not paths:
+            generation = uuid.uuid4().hex[:6]
+            candidate = {part: stem_dir / f"{part}-{generation}.wav" for part in audio}
+            if not any(path.exists() or path.is_symlink() for path in candidate.values()):
+                paths = candidate
+        written = []
+        try:
+            for entry in data["parts"]:
+                if (path := paths.get(entry["part"])) is not None:
+                    encode(audio[entry["part"]], path, sr, float32=True)
+                    written.append(path)
+                    entry["file"] = f"stems/{path.name}"
+            if _source_version(project) != source_version:
+                raise ProjectError(tr("스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요."))
+            data["audio_sha256"] = _audio_sha256(source_version[0])
+            data["at"] = now_iso()
+            write_json(project.root / "stems.json", data)
+        except BaseException:
+            for path in written:
+                path.unlink(missing_ok=True)
+            raise
+        for path in old_wavs:
+            if path.is_file() or path.is_symlink():
+                path.unlink(missing_ok=True)
+        if midi_dir is not None:
+            if replace_midi == "stem":
+                manifest = melody._read_midi_manifest(project)
+                files_map = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+                for path in midi_dir.glob("*.mid"):
+                    meta_entry = files_map.get(path.name)
+                    if isinstance(meta_entry, dict) and meta_entry.get("clock") == "song":
+                        continue
+                    if path.is_file() or path.is_symlink():
+                        path.unlink(missing_ok=True)
+                    files_map.pop(path.name, None)
+                if files_map:
+                    melody._write_midi_manifest(project, manifest)
+                else:
+                    (midi_dir / "manifest.json").unlink(missing_ok=True)
+            else:
+                for path in midi_dir.glob("*.mid"):
+                    if path.is_file() or path.is_symlink():
+                        path.unlink(missing_ok=True)
+                (midi_dir / "manifest.json").unlink(missing_ok=True)
+        melody.build(project, log)
+
+
 def import_stems(project: Project, folder: str | Path, source: dict | None = None, log=print) -> dict:
     """Read stem files (`<part>[-<take>].wav|mp3`, e.g. vocals-1.wav, instrumental-2.wav) from `folder`, line
     each up with the original, keep the better-matching take of each part, drop parts the song doesn't have,
-    and write stems/<part>.wav (shifted and level-matched, float) + stems.json."""
+    and write generation-tagged WAVs (shifted and level-matched, float) and stems.json."""
     folder = Path(folder).expanduser()
     files = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".flac", ".m4a"))
     if not files:
         raise ProjectError(f"스템 파일이 없습니다: {folder}")
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
-    mix = decode(project.audio_path, sr, ch)
+    source_version = _source_version(project)
+    mix = decode(source_version[0], sr, ch)
     mix_db = db(mix)
     takes: dict[str, list[dict]] = {}
     for f in files:
@@ -366,13 +468,14 @@ def import_stems(project: Project, folder: str | Path, source: dict | None = Non
             f"{'고치기 가능' if m['fix'] else '듣기만'}")
     keys = ("part", "take", "source_file", "lag", "r", "rival", "locked", "flip", "pieces", "gain", "mag_r",
             "drift_ms", "fix", "level_db")
-    parts = []
+    parts, audio = [], {}
     for part in sorted(takes, key=ORDER.index):
         cands = takes[part]
         # the take whose loudness follows the song best, then the one that lines up in phase
         best = max(cands, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
         entry = {k: best[k] for k in keys}
         entry["name"] = PARTS[part]
+        entry["pitch_ok"] = False
         entry["takes"] = [{k: m[k] for k in ("take", "source_file", "gain", "mag_r", "r", "fix")}
                           for m in sorted(cands, key=lambda m: m["take"])]
         if best["level_db"] < SILENT_DB:
@@ -380,27 +483,17 @@ def import_stems(project: Project, folder: str | Path, source: dict | None = Non
             entry["fix"] = False
             log(f"  {PARTS[part]}: 거의 소리가 없어 뺍니다")
         else:
-            entry["file"] = f"stems/{part}.wav"
-            encode(best["audio"], project.root / entry["file"], sr, float32=True)  # level-matched: may pass ±1
+            audio[part] = best["audio"]
         parts.append(entry)
     total = np.zeros_like(mix)
-    for p in parts:
-        if p.get("file"):
-            total += next(m for m in takes[p["part"]] if m["take"] == p["take"])["audio"]
-    data = {"schema_version": 1, "at": now_iso(), "source": source or {}, "parts": parts,
+    for samples in audio.values():
+        total += samples
+    data = {"schema_version": 1, "source": source or {}, "parts": parts,
             # how much of the mix the kept stems leave unexplained (dB under the mix; lower is a closer sum)
             "leftover_db": round(db(mix - total) - mix_db, 1)}
-    keep = {p.get("file") for p in parts}
-    for f in (project.root / "stems").glob("*.wav"):
-        if f"stems/{f.name}" not in keep:
-            f.unlink()                                   # a part dropped since the last import
-    write_json(project.root / "stems.json", data)
-    log(f"스템 {sum(1 for p in parts if p.get('file'))}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
-    # MIDI transcriptions belong to the takes they were made from: new stems make them stale
-    for f in (project.root / "midi").glob("*.mid"):
-        f.unlink()
-    from . import melody
-    melody.build(project, log)
+    # MIDI transcriptions from stem-clock splits become stale on new stems; song-clock MIDI stays usable
+    _publish(project, sr, data, audio, source_version, replace_midi="stem", log=log)
+    log(f"스템 {len(audio)}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
     return data
 
 
@@ -420,36 +513,59 @@ def stem_entry(project: Project, part: str) -> dict:
 
 
 def others_of(project: Project, part: str, sr: int, ch: int, length: int) -> np.ndarray | None:
-    """The other stems added up, when they make a complete set (the two-way split: vocals + instrumental);
-    None otherwise (then the mix itself stands in for everything else)."""
+    """Sum the other stems from one complete two-, four-, or six-way split."""
     data = read(project) or {}
-    have = {p["part"]: p for p in data.get("parts", []) if p.get("file")}
-    pair = {"vocals": "instrumental", "instrumental": "vocals"}
-    other = pair.get(part)
-    if other is None or other not in have or len(have) != 2:
+    part = _canonical_part(part)
+    src = data.get("source") or {}
+    complete_residual = src.get("sample_locked") is True or (
+        src.get("provider") == "local-mlx"
+        and isinstance(src.get("residual_rms_db"), (int, float))
+        and src["residual_rms_db"] < -100
+    )
+    have = {_canonical_part(p["part"]): p for p in data.get("parts", [])
+            if p.get("file") and (complete_residual or not p.get("silent"))}
+    if part not in have or have.keys() not in COMPLETE_SETS:
         return None
-    x = decode(project.root / have[other]["file"], sr, ch)
-    return x[:length] if len(x) >= length else np.concatenate([x, np.zeros((length - len(x), ch), np.float32)])
+    paths = {key: safe_project_path(project.root, entry["file"], allowed_subdirs=("stems",))
+             for key, entry in have.items()}
+    if any(not path.is_file() for path in paths.values()):
+        return None
+    generations = {match[2] if (match := _GENERATION_NAME.fullmatch(path.stem)) else None
+                   for path in paths.values()}
+    if len(generations) > 1:
+        return None
+    total = np.zeros((length, ch), np.float32)
+    for key, path in paths.items():
+        if key != part and not have[key].get("silent"):
+            audio = decode(path, sr, ch)[:length]
+            total[:len(audio)] += audio
+    return total
+
+
+def _spec_power(sig: np.ndarray, n: int, hop: int) -> np.ndarray:
+    from .chain import _stft
+
+    S, *_ = _stft(sig, n, hop)
+    return (np.abs(S) ** 2).sum(axis=2)
 
 
 def _gains(x, xs, ys, others, n):
-    """Per-bin (frames, bins) gain change W·(G - 1) from the mids, and the mix's STFT to apply it to."""
+    """Per-bin (frames, bins) gain change W·(G - 1) from channel power sums, and the mix's STFT to apply it to."""
     from .chain import _stft
 
     hop = n // 4
     X, win, n_out, n_pad = _stft(x, n, hop)
-    S, *_ = _stft(_mid(xs)[:, None], n, hop)
-    F, *_ = _stft(_mid(ys)[:, None], n, hop)
-    S, F = np.abs(S[:, :, 0]), np.abs(F[:, :, 0])
+    ps = _spec_power(xs, n, hop)
+    pf = _spec_power(ys, n, hop)
+    S, F = np.sqrt(ps), np.sqrt(pf)
     eps = 1e-6 * (S.max() + 1e-12)
     G = np.clip((F + eps) / (S + eps), 10 ** (-MAX_CUT_DB / 20), 1.0)
-    ps = S ** 2
     if others is not None:
-        O, *_ = _stft(_mid(others)[:, None], n, hop)
-        W = ps / (ps + np.abs(O[:, :, 0]) ** 2 + 1e-20)
+        po = _spec_power(others, n, hop)
+        W = ps / (ps + po + 1e-20)
     else:
-        Xm, *_ = _stft(_mid(x)[:, None], n, hop)
-        W = np.minimum(1.0, ps / (np.abs(Xm[:, :, 0]) ** 2 + 1e-20))
+        px = (np.abs(X) ** 2).sum(axis=2)
+        W = np.minimum(1.0, ps / (px + 1e-20))
     return W * (G - 1.0), X, (win, n_out, n_pad, hop)
 
 
@@ -459,8 +575,9 @@ def guided(x: np.ndarray, xs: np.ndarray, ys: np.ndarray, sr: int, others: np.nd
 
     Per STFT bin: the gain the fix gave the stem, G = |fixed| / |stem| (between -12 dB and 1: cards only cut),
     weighted by how much of the mix in that bin is this stem, W, turns the mix down: Y = X·(1 + W·(G - 1)).
-    W = |S|² / (|S|² + |others|²) when the other stems are known (the two-way split), else min(1, |S|²/|X|²).
-    G and W come from the mids and the same gain goes to both channels, so the stereo image stays.
+    W = |S|² / (|S|² + |others|²) for a complete split, else min(1, |S|²/|X|²).
+    G and W come from summing channel powers so wide or anti-phase stereo parts do not cancel, and the same
+    gain goes to both channels so the stereo image stays.
     The change is added to the untouched mix, so a fix that does nothing gives back x exactly."""
     from .chain import _istft
 
@@ -476,9 +593,11 @@ def card_band(chain: list[dict], band, sr: int) -> tuple[float, float]:
         return float(band[0]), float(band[1])
     kinds = {c["kind"] for c in chain if c["on"] and c["amount"] > 0}
     if kinds == {"deess"}:
-        return 5000.0, 10000.0
+        return 3200.0, min(12000.0, sr / 2 * 0.95)
     if kinds <= {"deess", "deshimmer"}:
-        return 4000.0, min(16000.0, sr / 2 * 0.95)
+        return 2000.0, min(16000.0, sr / 2 * 0.95)
+    if "dyneq" in kinds or "warmth" in kinds:
+        return 140.0, min(16000.0, sr / 2 * 0.95)
     return 1000.0, min(16000.0, sr / 2 * 0.95)
 
 
@@ -518,4 +637,4 @@ def check_spot(mix: np.ndarray, xs: np.ndarray, ys: np.ndarray, sr: int, band, f
             "why_key": "close" if warn else None}
 
 
-STEM_CARDS = ("declick", "deess", "deshimmer")   # denoise, tonal and EQ stay whole-song (see DESIGN.md)
+STEM_CARDS = ("declick", "deess", "deshimmer", "dyneq", "warmth", "pitch")
