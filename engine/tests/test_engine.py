@@ -1182,3 +1182,88 @@ def test_archived_candidates_keep_their_numbers_and_are_not_answers(project):
     write_json(project.root / "marks.json", marks)
     req = M._requests(project)[0]
     assert req["candidates"] == len(project.candidates) - 2       # the two archived are not answers
+
+
+def test_remove_candidate_refuses_outside_path_and_project_open_empty(project, tmp_path):
+    outside = tmp_path / "outside.wav"
+    outside.write_bytes(b"keep-me")
+    project.save_candidates([
+        {"id": "escape", "label": "escape", "file": "../outside.wav", "mark_id": "m1"},
+    ])
+    with pytest.raises(ProjectError):
+        C.remove_candidate(project, "escape")
+    assert outside.exists()
+    assert len(project.candidates) == 1
+
+    with pytest.raises(ProjectError):
+        Project.open("")
+
+    from aftertake_engine import mcp_server as M
+    from aftertake_engine.master import build as build_master
+    build_master(project)
+    before_master = read_json(project.root / "master.json")
+    with pytest.raises(Exception, match="폴더가 없습니다"):
+        M.make_master(project.root.name, export_dir=str(tmp_path / "no-such-export-dir"), rebuild=True)
+    assert read_json(project.root / "master.json") == before_master
+
+
+def test_cli_lists_beats_and_rejects_song_commands_on_beat(project, tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+    from aftertake_engine import beat as B, cli
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(project.root.parent))
+    b = B.create_beat("CLI 비트")
+    slug = Path(b["folder"]).name
+
+    assert cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    assert slug in out and "비트" in out
+
+    assert cli.main(["checkup", slug]) == 1
+    err = capsys.readouterr().err
+    assert "비트 프로젝트" in err
+
+
+def test_mcp_validates_mark_status_limit_and_isolates_corrupt_projects(project):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from aftertake_engine import mcp_server as M
+
+    with pytest.raises(ToolError):
+        M.get_marks(project.root.name, status="bogus")
+    with pytest.raises(ToolError):
+        M.find_similar(project.root.name, "m1", limit=0)
+    with pytest.raises(ToolError):
+        M.find_donors(project.root.name, "m1", limit=0)
+
+    bad = project.root.parent / "corrupt-proj"
+    bad.mkdir()
+    (bad / "project.json").write_text("{corrupt", encoding="utf-8")
+
+    listed = {item["slug"]: item for item in M.list_projects()}
+    assert listed["corrupt-proj"]["unreadable"] is True
+    assert "p" in listed
+
+    reqs = M.get_requests()
+    assert isinstance(reqs, list)
+
+
+def test_lock_files_reject_symlinks_without_truncating_target(project, tmp_path):
+    from aftertake_engine import master as M
+
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep-me", encoding="utf-8")
+
+    eng_lock = project.root / ".engine.lock"
+    eng_lock.unlink(missing_ok=True)
+    eng_lock.symlink_to(victim)
+    with pytest.raises(ProjectError):
+        with project.lock():
+            pass
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+    mas_lock = project.root / ".master.lock"
+    mas_lock.unlink(missing_ok=True)
+    mas_lock.symlink_to(victim)
+    with pytest.raises(ProjectError):
+        M.build(project)
+    assert victim.read_text(encoding="utf-8") == "keep-me"

@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import functools
+import os
+import subprocess
 from datetime import datetime
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -12,9 +15,10 @@ from . import candidates as C
 from .melody import name as name_of_pitch
 from .importer import import_song as _import_song
 from .importer import retime_lyrics as _retime_lyrics
+from .lyrics import LyricsError
 from . import beat as B
 from .messages import t as tr
-from .project import Project, ProjectError, list_projects as _list, read_json
+from .project import Project, ProjectError, list_projects as _list, now_iso, read_json, write_json
 
 mcp = MCPServer(
     "aftertake",
@@ -24,36 +28,78 @@ mcp = MCPServer(
         "before anything that spends Suno credits; never write marks.json or app.json (the app owns them). "
         "The user marks spots (마커) on a lyric-aligned timeline: kind (noise, beat, melody, ending, other), a "
         "note, and optionally a band (fmin/fmax Hz), a stem, a picked note (pitch, pitch_part) and harmonics. "
-        "Times are seconds in the project's audio.wav. To propose a fix, render a WAV and call add_candidate "
-        "with mark_id; the user compares it with the original in the app and chooses. When the user asks you to "
-        "mark or fix a spot that has no marker, make it with add_marks (findings you were not asked about stay "
-        "suggestions). Fix numbers count from 1 per marker: '3번 수정본' is fix 3 of the marker the user means "
-        "(get_selection open_mark if unsaid). Keep what `keep` lists "
-        "(melody and timing): prefer local processing over regenerating with Suno. '요청한 곳 고쳐 줘' or "
-        "'부탁한 곳 고쳐 줘' means get_requests: fix those marks, skipping any with a candidate made after the "
-        "request unless asked again. Prefer one recipe at three strengths (group + strength soft/normal/hard). "
-        "add_candidate reports `melody`: kept false means notes moved or a sound was added (`differs`): make it "
-        "gentler before saying it is ready. `melody.removed` is where a sound was taken out: right when the mark "
-        "asks to remove a sound (tell the user to check it with 차이 듣기), too much otherwise. `seams` are sudden "
-        "jumps the original lacks: hints to check. Candidates with `archived: true` are rejected tries. "
-        "For common defects, draft with render_chain using the app's effects (직접 수정; its docstring lists "
-        "them): the user can open the draft and adjust it. tonal notches tones that stay at one frequency (hum, "
-        "whine, Suno's whistle); attenuate (기준만큼 줄이기) only turns down what stands above the clean stretches "
-        "around the mark (needs a band) or above the same lyric in another repetition (find_donors). A mark's "
-        "`harmonics` keeps the effects but declick and tonal on the note's partials or between them. find_similar finds more places "
-        "like a mark (for a whistle, the same tone). A band mark: fix only the band (extract_region gives "
-        "band_path; add_candidate band_only=true). A `stem` mark is fixed on that instrument only. A `pitch` "
-        "mark is one note of `pitch_part` (10 ms before to 40 ms after it). Stems: the user may ask you to split "
-        "with the Suno MCP audio-stems-create (two: 10 credits, twelve: 50); confirm the clip ID and cost first, "
-        "save <part>-<take>.wav outside the project and call import_stems. Notes: see import_midi. make_master "
-        "(완성본) only when asked: export_dir only for a folder the user named; pass on get_project `master` "
-        "warnings. codec_preview (완성본 → 코덱 미리듣기) only when asked; pass on any decoded peak over full scale. "
-        "A project of kind beat is a beat laid down in the app: read get_beat (it says how to make a song from it)."
+        "Times are seconds in audio.wav. Propose fixes by rendering a WAV and calling add_candidate with mark_id. "
+        "Use add_marks when asked to mark or fix an unmarked spot (unasked findings stay suggestions). Fix numbers "
+        "count from 1 per marker ('3번 수정본' is fix 3 of get_selection open_mark if unsaid). Keep `keep` "
+        "(melody, timing): prefer local fixes over Suno regen. For requests call get_requests and skip marks "
+        "with a candidate since the request unless asked again. Prefer one recipe at three strengths "
+        "(group + strength soft/normal/hard). add_candidate reports `melody` (kept/differs/removed: tell user "
+        "to check removed with 차이 듣기) and `seams` (hints >= 1.6 dB); `archived: true` are rejected tries. "
+        "For common defects draft with render_chain: declick, tonal (fixed whistle/hum), attenuate (near band "
+        "or repeat via find_donors), denoise, deess, deshimmer, eq, dyneq (cut-only dynamic mud/glare control), "
+        "warmth (vocal harmonic warmth & HF slew control), and pitch (note cents/shift_ms/formant on local stems "
+        "with pitch_ok true; refused on Suno stems or harmonics). find_similar finds matching spots, tones, or "
+        "CLAP semantic descriptions; search_audio searches text queries across the mix. extract_region cuts a "
+        "region (and band_path when banded; pass band_only=true). Stems: prefer free local MLX separation via "
+        "separate_local_stems (MIT vocal split, or ask before Demucs research weights) or import Suno stems "
+        "(two/twelve; confirm credits first) via import_stems. Notes: import_midi (Suno or multi-track .mid), "
+        "transcribe_local (free local Basic Pitch), analyze_beats / verify_beat_alignment. make_master "
+        "(완성본; export_daw='reaper' creates .rpp, export_format='alac'|'aac' adds Apple M4A) and "
+        "codec_preview only when asked; report warnings and peaks "
+        "> 0 dBFS. Beat projects: get_beat, create_beat, propose_beat, transcribe_to_beat (hum->beat), export_beat_midi. "
+        "Profile builds omit unlisted tools."
     ),
 )
 
 
 _tool = mcp.tool
+_REGISTERED_TOOLS: dict[str, object] = {}
+_ACTIVE_PROFILE = "full"
+_SERVER_RUNNING = False
+
+
+def _mcp_state_path() -> Path:
+    env = os.environ.get("AFTERTAKE_MCP_STATE")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / "Library" / "Caches" / "AfterTake" / "mcp_seen.json"
+
+
+def _record_mcp_seen(
+    tool_name: str,
+    *,
+    profile: str | None = None,
+    seen_request_slugs: list[str] | None = None,
+) -> None:
+    if not (_SERVER_RUNNING or os.environ.get("AFTERTAKE_MCP_STATE")):
+        return
+    try:
+        path = _mcp_state_path()
+        try:
+            existing = read_json(path, {})
+        except (ValueError, OSError):
+            existing = {}
+        state = existing if isinstance(existing, dict) else {}
+        now = now_iso()
+        reqs = state.get("project_requests_seen")
+        if not isinstance(reqs, dict):
+            reqs = {}
+        else:
+            reqs = {str(k): str(v) for k, v in reqs.items() if isinstance(k, str) and isinstance(v, str)}
+        if seen_request_slugs:
+            for slug in seen_request_slugs:
+                if slug:
+                    reqs[slug] = now
+        if len(reqs) > 64:
+            reqs = dict(sorted(reqs.items(), key=lambda kv: kv[1])[-64:])
+        state["schema_version"] = 1
+        state["last_seen"] = now
+        state["last_tool"] = tool_name
+        state["profile"] = profile or _ACTIVE_PROFILE
+        state["project_requests_seen"] = reqs
+        write_json(path, state)
+    except OSError:
+        pass
 
 
 def _tool_with_messages(*a, **k):
@@ -62,11 +108,21 @@ def _tool_with_messages(*a, **k):
     def deco(fn):
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
+            if wrapper.__name__ != "get_requests":
+                _record_mcp_seen(wrapper.__name__)
             try:
                 return fn(*args, **kwargs)
-            except (ProjectError, ValueError, FileNotFoundError) as e:
+            except (ProjectError, LyricsError, ValueError, FileNotFoundError) as e:
                 raise ToolError(str(e)) from e
+            except subprocess.CalledProcessError as e:
+                detail = (e.stderr or e.stdout or str(e)).strip() if hasattr(e, "stderr") else str(e)
+                if isinstance(detail, bytes):
+                    detail = detail.decode("utf-8", errors="replace").strip()
+                raise ToolError(f"오디오 처리(ffmpeg)에 실패했어요: {detail or e}") from e
+            except OSError as e:
+                raise ToolError(f"파일을 읽거나 쓰지 못했어요: {e}") from e
 
+        _REGISTERED_TOOLS[wrapper.__name__] = wrapper
         return register(wrapper)
 
     return deco
@@ -109,19 +165,22 @@ def list_projects() -> list[dict]:
     """AfterTake projects: slug, title, duration, number of marks and candidates."""
     out = []
     for d in _list():
-        p = Project(d)
-        m = p.meta
-        if B.is_beat(p):
-            try:
-                doc = read_json(p.root / "beat.json") or {}
-                bars = sum(int(s.get("bars", 0)) for s in doc.get("sections", []))
-                out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "tempo": doc.get("tempo"),
-                            "bars": bars})
-            except (ValueError, TypeError, AttributeError):
-                out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "unreadable": True})
-            continue
-        out.append({"slug": m["slug"], "title": m["title"], "kind": "song", "duration": m["duration"],
-                    "marks": len(p.marks), "candidates": len(p.candidates)})
+        try:
+            p = Project(d)
+            m = p.meta
+            if B.is_beat(p):
+                try:
+                    doc = read_json(p.root / "beat.json") or {}
+                    bars = sum(int(s.get("bars", 0)) for s in doc.get("sections", []))
+                    out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "tempo": doc.get("tempo"),
+                                "bars": bars})
+                except (ProjectError, ValueError, TypeError, AttributeError, OSError):
+                    out.append({"slug": m["slug"], "title": m["title"], "kind": "beat", "unreadable": True})
+                continue
+            out.append({"slug": m["slug"], "title": m["title"], "kind": "song", "duration": m["duration"],
+                        "marks": len(p.marks), "candidates": len(p.candidates)})
+        except (ProjectError, ValueError, KeyError, TypeError, OSError):
+            out.append({"slug": d.name, "unreadable": True})
     return out
 
 
@@ -139,7 +198,7 @@ def get_project(project: str) -> dict:
     return {
         "slug": m["slug"], "title": m["title"], "folder": str(p.root), "audio_path": str(p.audio_path),
         "sample_rate": m["sample_rate"], "channels": m["channels"], "duration": m["duration"],
-        "source_song_dir": m["source"]["song_dir"],
+        "source_song_dir": (m.get("source") or {}).get("song_dir"),
         "lyrics_source": p.lyrics.get("source"),
         "lyrics_offset": p.lyrics_offset,
         "lines": [{"n": i, "text": ln["text"], "start": round(ln["start"] + p.lyrics_offset, 3),
@@ -148,8 +207,22 @@ def get_project(project: str) -> dict:
         "marks": marks,
         "candidates": _candidates(p),
         "stems": _stems_summary(p),
+        "tempo": _tempo_summary(p),
         "master": _master_summary(p),
         "app_session": _session(p, marks),
+    }
+
+
+def _tempo_summary(p: Project) -> dict | None:
+    t = read_json(p.root / "tempo.json", None)
+    if not isinstance(t, dict):
+        return None
+    return {
+        "bpm": t.get("bpm"),
+        "time_signature": t.get("time_signature"),
+        "key": t.get("key"),
+        "bars": len(t.get("bars") or []),
+        "algorithm": t.get("algorithm"),
     }
 
 
@@ -180,8 +253,8 @@ def _master_summary(p: Project) -> dict | None:
     return {"exists": True, "out_of_date": m["out_of_date"], "file": str(p.root / m["file"]),
             "duration": m["duration"], "created": m["created"], "fixes": m["fixes"],
             "song_pass": m["song_pass"], "loudness": m["loudness"], "warnings": m["warnings"],
-            "checks": m.get("checks"), "settings": m["inputs"]["settings"],
-            "codec": _codec_summary(status_codec(p, m["file"]))}
+            "checks": m.get("checks"), "diagnostics": m.get("diagnostics"),
+            "settings": m["inputs"]["settings"], "codec": _codec_summary(status_codec(p, m["file"]))}
 
 
 def status_codec(p: Project, master_file: str) -> dict | None:
@@ -195,8 +268,9 @@ def _codec_summary(c: dict | None) -> dict | None:
     if c is None:
         return None
     return {"out_of_date": c["out_of_date"], "created": c["created"], "master_tp": c.get("master_tp"),
+            "suggested_ceiling": c.get("suggested_ceiling"),
             "versions": [{k: v.get(k) for k in ("preset", "service", "codec", "kbps", "encoder", "peak_db", "tp",
-                                                "i", "overs")} for v in c["versions"]],
+                                                "peak_margin", "i", "overs")} for v in c["versions"]],
             "skipped": c["skipped"]}
 
 
@@ -220,10 +294,14 @@ def _stems_summary(p: Project) -> list[dict] | None:
     data = read(p)
     if not data:
         return None
-    clips = (data.get("source") or {}).get("clips") or {}
+    source = data.get("source") or {}
+    clips = source.get("clips") or {}
+    provider = source.get("provider")
     notes = {t["part"]: (t["source"], len(t["notes"]))
              for t in (read_json(p.root / "melody.json") or {}).get("tracks", [])}
-    return [{**{k: q.get(k) for k in ("part", "name", "file", "fix", "mag_r", "gain", "lag", "take", "silent")},
+    return [{**{k: q.get(k) for k in ("part", "name", "file", "fix", "pitch_ok", "mag_r", "gain", "lag", "take",
+                                      "silent")},
+             **({"provider": provider} if provider else {}),
              "clip_id": clips.get(q.get("source_file")),
              "notes": {"source": notes[q["part"]][0], "count": notes[q["part"]][1]} if q["part"] in notes else None}
             for q in data["parts"]]
@@ -243,6 +321,8 @@ def get_marks(project: str, status: str | None = None) -> list[dict]:
     instrument only), pitch/pitch_part/pitch_name (made on one note of that part in the notes view, e.g. D#4).
     AI marks the app has not taken yet come last, with pending: true and no number.
     status: filter, "open", "resolved", or "requested" (asked for and still open)."""
+    if status not in (None, "open", "resolved", "requested"):
+        raise ProjectError(f"status는 open, resolved, requested 중 하나여야 해요: {status}")
     return _marks(_song(project), status)
 
 
@@ -292,12 +372,18 @@ def get_requests(project: str | None = None) -> list[dict]:
     dirs = [_song(project).root] if project else _list()
     out = []
     for d in dirs:
-        p = Project(d)
-        if B.is_beat(p):
+        try:
+            p = Project(d)
+            if B.is_beat(p):
+                continue
+            reqs = _requests(p)
+            if reqs:
+                out.append({"project": p.meta["slug"], "title": p.meta["title"], "marks": reqs})
+        except (ProjectError, ValueError, KeyError, TypeError, OSError):
+            if project is not None:
+                raise
             continue
-        reqs = _requests(p)
-        if reqs:
-            out.append({"project": p.meta["slug"], "title": p.meta["title"], "marks": reqs})
+    _record_mcp_seen("get_requests", seen_request_slugs=[item["project"] for item in out])
     return out
 
 
@@ -311,14 +397,18 @@ def _song(project: str) -> Project:
 
 @mcp.tool()
 def get_beat(project: str) -> dict:
-    """A beat the user laid down in the app (project kind "beat"): tempo, swing, key, the sections in order (name,
-    bars, start bar, start/end seconds, one chord per bar with holds filled in, which drums play, whether keys
-    and bass play), and the beat files saved from it (`bases`, newest first: the WAV to upload to Suno and the
-    beat it was made from). Song tools refuse a beat; beat.json is the app's (never write it).
+    """A beat laid down in the app or created by the AI (project kind "beat"): tempo, swing, key, keys/bass
+    settings, the sections in order (id, name, bars, start bar, start/end seconds, chords, pattern, drums, mute),
+    mixer, delay, master and automation when set, audio tracks and clips (including take/comp metadata),
+    Audio Unit descriptors saved with the beat, and MIDI CC mappings. Audio Unit metadata includes
+    component codes, names, bypass and preset, without the opaque state_b64 payload.
+    linked Song slug, AI proposals, and the beat files saved from it (`bases`,
+    newest first). Song tools refuse a beat; beat.json is the app's once created (use create_beat for a new
+    beat, or propose_beat to suggest changes on an existing beat).
 
-    To make a song from it when asked: the user saves the beat file in the app (비트 파일 저장). Upload the
-    newest base with the official Suno MCP (audio-upload-create, send the file, audio-upload-complete), then
-    make the song with the user's lyrics, style and voice, writing lyrics to these sections' bars and times
+    To make a song from it when asked: the user saves the beat file in the app (비트 저장 / 반주 파일 만들기).
+    Upload the newest base with the official Suno MCP (audio-upload-create, send the file, audio-upload-complete),
+    then make the song with the user's lyrics, style and voice, writing lyrics to these sections' bars and times
     (a rap line usually fills a bar). Cover (audio-covers-create, audio_influence 0.85 unless the user says how
     closely to follow) re-plays the beat: tempo and form hold, the sound is new, the song can come out shorter.
     Extend (audio-extensions-create) keeps the beat as it is up to a section boundary (the end of the intro by
@@ -326,6 +416,131 @@ def get_beat(project: str) -> dict:
     reference_audio_ids, a description naming it by title) keeps the beat's own audio, turned down, under a
     new layer of voice and instruments. With a clean beat the user found all three keep the beat alive."""
     return B.summary(Project.open(project))
+
+
+@mcp.tool()
+def create_beat(title: str, vibe: str = "hiphop", tempo: float | None = None, swing: float | None = None,
+                key: str | dict | None = None, mood: str | None = None, sections: list[dict] | None = None,
+                keys_rhythm: str | None = None, bass_rhythm: str | None = None,
+                keys_sound: str | None = None, bass_sound: str | None = None,
+                humanize: bool = True, room: float | None = None, seed: int | None = None,
+                instruments: list[dict] | None = None, clips: list[dict] | None = None,
+                mixer: dict | None = None, delay: dict | None = None, master: dict | None = None,
+                automation: list[dict] | None = None, audio_tracks: list[dict] | None = None,
+                audio_clips: list[dict] | None = None, linked_song: str | None = None,
+                midi_mappings: list[dict] | None = None) -> dict:
+    """Create a brand-new beat project ready to open and play in AfterTake.
+
+    - vibe: hiphop (90 BPM), ballad (72), lofi (80), pop (112), dance (124), dark (92), or empty.
+    - tempo: 50–200 BPM (defaults to vibe); swing: 0.5–0.75 (0.5 straight, 0.57 light, 0.64 heavy).
+    - key: e.g. "C", "Dm", "F#m", "B♭", or {"root": 0..11, "mode": "major"|"minor"}.
+    - mood: warm (2516), wistful (4536), bright (1564), dark (m 1637), tender (6415), chill (4321), calm (41),
+      cool (m 16), lonely (m 1765), deep (m 1451). Sets mode and default chords.
+    - keys_rhythm: hold | comp | stabs | half; bass_rhythm: kick | root | half | eighth.
+    - keys_sound: ep | piano | rhodes | pad | acoustic-guitar | sf2:<file[:preset]>.
+    - bass_sound: 808 | sub-bass | finger-bass | synth-bass | upright-bass | sf2:<file[:preset]>.
+    - room: 0.0–1.0 studio room ambience (defaults to 0.22).
+    - sections: optional list of {name, bars (1..64), energy ("quiet"|"normal"|"full"), drum_preset (boombap,
+      boombap-full, lofi, lofi-full, halftime, trap, trap-full, four, ballad, ballad-full, pop, kick-hat, hats,
+      none), pattern ({bars: 1|2|4, hits: {track: [step_or_{step, vel, offset?, ratchet?, prob?}_or_"x..x"]}}
+      where drums are kick, 808-kick, snare, clap, rim, tom-hi, tom-lo, hat, openhat, crash, shaker, perc),
+      fills ([{preset: "snare-roll"|"trap-roll"|"tom-fill"|"buildup"|"dropout"|"crash-in", start_bar}] or custom),
+      fill_preset, chords (1–8 symbols), mute (track ids, "keys", "bass")}.
+    - instruments: optional list of Piano Roll instrument tracks [{id?, name?, sound (lead, pluck, pad-synth,
+      bell, ep, 808, sub-bass, piano, rhodes, pad, acoustic-guitar, electric-guitar, strings, flute, brass,
+      organ, marimba, synth-lead, synth-pad, or sf2:...), gain_db?, pan?, room_send?, octave? (-2..2), color?,
+      au_instrument?}]. The sound remains the fallback for an unavailable or bypassed AU instrument.
+    - clips: optional list of Piano Roll MIDI clips [{id?, track_id (instrument id, "keys", or "bass"), name?,
+      start_bar, bars, loop_bars?, notes: [{pitch (MIDI 21..108 or "C4"/"F#5"), step, len, vel?}]}].
+    - audio_tracks (max 16): {id?, name?, gain_db?, pan?, room_send?, color?, muted?, input_channel?, monitor?}.
+    - audio_clips (max 128): {id?, track_id, start_bar, length_bars, name?, file?, offset_s?, gain_db?,
+      fade_in_ms?, fade_out_ms?, muted?, takes?, active_take_id?, comp?}. Files use recordings/ or samples/.
+      Takes (max 32): {id, file, duration_s, latency_comp_ms?, gain_db?, name?, recorded_at?}.
+      Comp: {id, take_id, start_s, end_s, fade_ms?}. linked_song is a sibling Song folder name.
+    - mixer maps row IDs to {eq?, comp?, delay_send? (0..1), mute? (bool)}. EQ and compressor fields match propose_beat.
+    - delay fields are enabled/ping_pong (bool), division (1/4|1/8|1/8d|1/16|1/4t), feedback (0..0.85),
+      mix (0..1), hp_hz (40..1000), lp_hz (1000..16000).
+    - master fields are gain_db (-12..6), eq, comp, limiter_ceiling_db (-3..0), limiter_drive_db (0..12).
+      Master also accepts pan (-1..1) and delay_send (0..1).
+    - au_inserts on mixer rows or master holds up to four ordered AU effects. Each instrument/insert descriptor
+      uses {type, subtype, manufacturer} (unsigned 32-bit FourCC integers), name, manufacturer_name, optional
+      bypass, preset_name, and opaque state_b64 (strict base64, 2 MiB decoded maximum).
+    - midi_mappings (max 64) uses {id, cc (0..127), channel? (0..15, omit for omni), target, param,
+      min_val?, max_val?}. Targets and parameter ranges match automation.
+    - automation lanes use {id?, target (row ID or master), param, points, muted? (bool)}. Points use
+      {id?, step (>=0), value, curve? (linear|step|exp)}. Params are gain_db (-24..12, master -12..6),
+      pan (-1..1), room_send/delay_send (0..1), eq_low_db/eq_mid_db/eq_high_db (-12..12), hp_hz (20..500)."""
+    return B.create_beat(
+        title, vibe=vibe, tempo=tempo, swing=swing, key=key, mood=mood, sections=sections,
+        keys_rhythm=keys_rhythm, bass_rhythm=bass_rhythm, keys_sound=keys_sound, bass_sound=bass_sound,
+        humanize=humanize, room=room, seed=seed, instruments=instruments, clips=clips,
+        mixer=mixer, delay=delay, master=master, automation=automation,
+        audio_tracks=audio_tracks, audio_clips=audio_clips, linked_song=linked_song, midi_mappings=midi_mappings,
+    )
+
+
+@mcp.tool()
+def propose_beat(project: str, label: str, note: str = "", vibe: str | None = None, tempo: float | None = None,
+                 swing: float | None = None, key: str | dict | None = None, mood: str | None = None,
+                 sections: list[dict] | None = None, section_edits: list[dict] | None = None,
+                 keys_rhythm: str | None = None, bass_rhythm: str | None = None,
+                 keys_sound: str | None = None, bass_sound: str | None = None,
+                 keys_gain_db: float | None = None, bass_gain_db: float | None = None,
+                 humanize: bool | None = None, room: float | None = None,
+                 instruments: list[dict] | None = None, instrument_edits: list[dict] | None = None,
+                 clips: list[dict] | None = None, clip_edits: list[dict] | None = None,
+                 mixer: dict | None = None, mixer_edits: dict | None = None,
+                 delay: dict | None = None, master: dict | None = None,
+                 automation: list[dict] | None = None, automation_edits: list[dict] | None = None,
+                 keys_pan: float | None = None, bass_pan: float | None = None,
+                 keys_room_send: float | None = None, bass_room_send: float | None = None,
+                 audio_track_edits: list[dict] | None = None, audio_clip_edits: list[dict] | None = None,
+                 midi_mapping_edits: list[dict] | None = None, au_bypass_edits: list[dict] | None = None) -> dict:
+    """Propose an edited version of an existing beat for the user to A/B audition and apply/dismiss in the app
+    (beat.json is owned by the app and never overwritten directly).
+
+    Pass a short `label` (shown on the A/B switcher), optional `note`, and only what should change. Read get_beat
+    first so section/instrument/clip ids, names and tempos match the user's current beat.
+    - `sections` (full list) OR `section_edits` (update/add/remove/move; supports `fills` / `fill_preset` and
+      StepHit `offset`, `ratchet`, `prob`).
+    - `instruments` (full list) OR `instrument_edits` ([{"action": "add"|"update"|"remove", ...}]).
+    - `clips` (full list) OR `clip_edits` ([{"action": "add"|"update"|"remove", ...}] for Piano Roll melodies,
+      counter-melodies, or overriding keys/bass on specific bar ranges).
+    - audio_track_edits / audio_clip_edits: add, update, or remove by ID. Updates merge supplied fields.
+      Read get_beat first for take IDs and safe relative audio paths. Unspecified audio and Song link are kept.
+    - keys_gain_db/bass_gain_db (-24..12), keys_pan/bass_pan (-1..1), keys_room_send/bass_room_send (0..1).
+    - mixer OR mixer_edits maps row IDs to {eq?, comp?, delay_send? (0..1), mute? (bool)}. Edits merge fields
+      and null removes a row's settings.
+    - eq fields are hp_hz (20..500), low_db/mid_db/high_db (-12..12), low_hz (40..400), mid_hz (250..6000),
+      mid_q (0.3..8), high_hz (2000..16000), bypass (bool).
+    - comp fields are threshold_db (-48..0), ratio (1..20), attack_ms (0.5..100), release_ms (20..1000),
+      makeup_db (0..24), sidechain_source (row ID), bypass (bool).
+    - delay patches use enabled/ping_pong (bool), division (1/4|1/8|1/8d|1/16|1/4t), feedback (0..0.85),
+      mix (0..1), hp_hz (40..1000), lp_hz (1000..16000). Pass {} to clear delay.
+    - master patches use gain_db (-12..6), eq, comp, limiter_ceiling_db (-3..0), limiter_drive_db (0..12).
+      They also accept pan (-1..1) and delay_send (0..1). Pass {} to clear the ordinary master controls.
+    - Existing Audio Unit state is carried through by default. Use au_bypass_edits with
+      {target, slot?, bypass} for a track instrument (omit slot) or a channel/master insert (slot 0..3).
+      Explicit au_instrument: null or au_inserts: [] removes the corresponding plugins. The tool returns
+      concise descriptors, and the app reads the captured state from the stored proposal.
+    - midi_mapping_edits adds, updates or removes mappings by id (add may omit id). Use the create_beat
+      mapping fields. A new route replaces any conflicting CC/channel or target/parameter pair.
+    - automation OR automation_edits (action add|update|remove by ID). Lanes use {id?, target (row ID or
+      master), param, points, muted? (bool)}. Points use {id?, step (>=0), value, curve? (linear|step|exp)}.
+      Params are gain_db (-24..12, master -12..6), pan (-1..1), room_send/delay_send (0..1),
+      eq_low_db/eq_mid_db/eq_high_db (-12..12), hp_hz (20..500)."""
+    return B.propose_beat(
+        Project.open(project), label=label, note=note, vibe=vibe, tempo=tempo, swing=swing, key=key, mood=mood,
+        sections=sections, section_edits=section_edits, keys_rhythm=keys_rhythm, bass_rhythm=bass_rhythm,
+        keys_sound=keys_sound, bass_sound=bass_sound, keys_gain_db=keys_gain_db, bass_gain_db=bass_gain_db,
+        keys_pan=keys_pan, bass_pan=bass_pan, keys_room_send=keys_room_send, bass_room_send=bass_room_send,
+        humanize=humanize, room=room, instruments=instruments, instrument_edits=instrument_edits,
+        clips=clips, clip_edits=clip_edits,
+        mixer=mixer, mixer_edits=mixer_edits, delay=delay, master=master,
+        automation=automation, automation_edits=automation_edits,
+        audio_track_edits=audio_track_edits, audio_clip_edits=audio_clip_edits,
+        midi_mapping_edits=midi_mapping_edits, au_bypass_edits=au_bypass_edits,
+    )
 
 
 @mcp.tool()
@@ -347,8 +562,9 @@ def get_selection(project: str) -> dict:
     `app_running` false means the app is closed and this is stale: work from the marks instead. A selection
     is only something the user is listening to; fix marks, not selections, unless the user says so.
     `open_mark`: the marker open in the app (null: none), with `open_mark_number` its 마커 N; it is the marker a
-    bare "3번 수정본" means. `open`: the app has this song open. `caps`: what this app build supports
-    ("ai_marks", "numbers"); empty for an older build."""
+    bare "3번 수정본" means. `open`: the app has this song open. `solo_stems` / `muted_stems`: stem parts soloed
+    or muted in the app right now; `open_mark_chain`: current unsaved slider cards of `open_mark`. `caps`: what
+    this app build supports ("ai_marks", "numbers"); empty for an older build."""
     p = _song(project)
     s = _session(p) or {}
     sel = s.get("selection")
@@ -429,47 +645,27 @@ def check_candidates(project: str, force: bool = False) -> list[dict]:
 
 
 @mcp.tool()
-def find_similar(project: str, mark_id: str, limit: int = 12) -> dict:
-    """비슷한 곳 찾기: search the whole song for sounds like the one at a mark (a 「칙」, a click, a burst of
-    shimmer; marks up to 1 s). Results are saved for the app, which shows them as suggestions the user
-    accepts as marks or dismisses; they are not marks yet. Returns {template: [s, e] (the sound used),
-    suggestions: [{id, start, end, score}]}, best first. score ranks similarity; it is not a probability,
-    and some suggestions will be other sounds that stand out the same way (sibilants, cymbals). Use it when
-    the user asks for it or says a defect repeats; tell the user to check the suggestions in the app.
-    A mark whose tonal effect is on (in its chain in marks.json, set by the user) is searched as the tone
-    that effect finds there (a whistle): the places where that same frequency stands out (algorithm "tone-v1",
-    `tone_hz` in the result; any length)."""
+def find_similar(project: str, mark_id: str, limit: int = 12, mode: str = "auto") -> dict:
+    """비슷한 곳 찾기: search the whole song for sounds like the one at a mark (standout defect, fixed tone, or
+    CLAP semantic query from the marker's note). Results are saved to suggestions.json; not marks until accepted.
+    mode: "auto" (tone when tonal card is on; CLAP semantic when >1 s with note & cached; else standout <= 1 s),
+    "standout", "tone", or "semantic" (requires marker note & [ml-onnx] CLAP model)."""
     from .similar import find_similar as _find
 
-    return _find(_song(project), mark_id, limit)
+    if limit < 1:
+        raise ProjectError("limit은 1 이상이어야 해요")
+    return _find(_song(project), mark_id, limit, mode=mode)
 
 
 @mcp.tool()
 def render_chain(project: str, mark_id: str, chain: list[dict], label: str = "AI 초안") -> dict:
     """Draft a fix with the app's processing cards (직접 수정). chain: [{kind, on, amount, ...}], kind one of
-    declick (클릭 제거: pulls down what jumps above the sound on both sides, at the marked spot only),
-    tonal (고정음 제거: notches at up to 3 tones that stay at one frequency while the music moves: hum, whine,
-    Suno's whistle. Without a band it looks above 1 kHz (and below 80 Hz); a tone that comes and goes is cut
-    only in the frames where it stands out, and only when the sung pitch (melody.json from stems, or a picked
-    note) shows it is no partial of the note, else it is left and named in the candidate's `tones.left`. A
-    tone standing out through nearly all of the mark +-2 s is cut throughout without that test, so in a song
-    without stems a note held that long can lose a partial (listed in `tones.cut`). A band makes it take any
-    tone in the band),
-    attenuate (기준만큼 줄이기: inside the mark, turns down only what stands above a reference, never up. "ref":
-    "near" compares with the clean stretches just before and after and needs a band on the mark; "repeat"
-    compares with the same lyric moment in another repetition, "offset" seconds away (from find_donors; left
-    out, the best one is picked and recorded as the candidate's `donor`)),
-    denoise (노이즈 제거: ffmpeg afftdn), deess (디에서: 5-10 kHz down where it jumps above the voice's body,
-    at the marked syllable only), deshimmer (쇳소리 제거: cuts narrow peaks above 4 kHz or in the band),
-    eq (the mark's band, or above 6 kHz, turned down by up to 12 dB). amount 0-1 (0.3 gentle, 0.5 normal,
-    0.8 strong). They always run in that order; with a band, only the change inside it is kept; with the
-    mark's `harmonics` ("partials" / "gaps"), only the change on the note's partials / between them (declick
-    and tonal are left out of that, and on a stem mark with declick on nothing is masked). On a `stem` mark only
-    declick, deess and deshimmer run: a draft with another effect on is refused.
-    It becomes a candidate of its own with `chain`; the app shows "이펙트로 열기" so the user can take it as
-    the starting point and adjust it. label: short Korean, plain words (e.g. "AI 초안: 칙 줄임").
-    Returns the candidate (with its fix `number` and the melody check), like add_candidate. The mark's own
-    cards (`chain` in get_marks) are the user's; read them, never assume they are yours."""
+    declick, tonal, attenuate (ref near/repeat, offset), denoise, deess, deshimmer, eq, dyneq, warmth, pitch
+    (single-note pitch and timing shift on sample-locked local stems: `cents` -200..200, `shift_ms` -120..120,
+    `formant` bool default True; keeps `intended` on the candidate and sets keep=["timing"] when timing stays;
+    refused on Suno stems or harmonics). amount 0-1. Effects run in order; bands and harmonics scope edits; on
+    stems only declick/deess/deshimmer/dyneq/warmth/pitch work. Draft becomes a candidate with `chain` so the
+    user can open and adjust it in the app."""
     from .chain import render
 
     return render(_song(project), mark_id, chain, label, draft=True)
@@ -489,6 +685,8 @@ def find_donors(project: str, mark_id: str, limit: int = 3) -> dict:
     picked automatically. Empty when the line does not repeat."""
     from .donors import find_donors as _find
 
+    if limit < 1:
+        raise ProjectError("limit은 1 이상이어야 해요")
     return _find(_song(project), mark_id, limit)
 
 
@@ -514,18 +712,27 @@ def extract_region(project: str, start: float | None = None, end: float | None =
 
 
 @mcp.tool()
-def make_master(project: str, export_dir: str | None = None, rebuild: bool = False) -> dict:
+def make_master(project: str, export_dir: str | None = None, rebuild: bool = False,
+                export_daw: str | None = None, export_format: str | None = None) -> dict:
     """Make the 완성본 (finished song) from the fixes the user chose on the marks, with the app's settings
     (song pass, loudness). Only when the user asks. It is rebuilt when missing, out of date or `rebuild`.
     `export_dir`: a folder the user named; writes <title>-<date>/ there with the WAV, lyrics (TXT, LRC, TTML)
-    and how it was made. Returns the master's summary (and the export folder)."""
+    and how it was made. `export_daw`: optional "reaper" to also write a REAPER `.rpp` project + muted stems
+    in the exported folder (requires `export_dir`). `export_format`: optional "wav", "alac" (Apple Lossless
+    24-bit `.m4a`), or "aac" (Apple Digital Masters 256 kbps `.m4a`). Returns the master's summary (and the
+    export folder)."""
     from .master import build, export, status
 
+    if (export_daw is not None or export_format is not None) and export_dir is None:
+        raise ProjectError(tr("export_daw를 쓰려면 export_dir도 함께 지정해 주세요."))
     p = _song(project)
-    if export_dir:
+    if export_dir is not None:
+        dest = Path(export_dir).expanduser()
+        if not dest.is_dir():
+            raise ProjectError(tr("내보낼 폴더가 없습니다: {path}", path=export_dir))
         if rebuild:
             build(p)
-        r = export(p, export_dir)
+        r = export(p, export_dir, export_daw=export_daw, export_format=export_format)
         return {"export_folder": r["folder"], "files": r["files"], "master": _master_summary(p)}
     st = status(p)
     if st is None or st["out_of_date"] or rebuild:
@@ -555,8 +762,9 @@ def remove_candidate(project: str, candidate_id: str) -> bool:
 
 @mcp.tool()
 def import_song(song_dir: str, suno_words: str | None = None) -> dict:
-    """Make a project from a song folder with song.md and audio.wav (copies audio; the song folder is only read). Only for songs
-    the user named. suno_words: optional path to a saved Suno audio-lyrics-alignment JSON for word timings."""
+    """Import a song from a single audio file (.wav, .mp3, .m4a, .flac, .aiff), a Suno `.zip` export archive,
+    or a song folder (with optional song.md and audio). Only for songs the user named. suno_words: optional
+    path to a saved Suno audio-lyrics-alignment JSON for word timings."""
     logs: list[str] = []
     d = _import_song(song_dir, suno_words, log=logs.append)
     return {"project": d.name, "folder": str(d), "log": logs}
@@ -580,7 +788,7 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
                  clips: dict[str, str] | None = None) -> dict:
     """Bring Suno stems into a project: every file in `folder` named <part>[-<take>].wav|mp3 (parts: vocals,
     backing_vocals, instrumental, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass,
-    woodwinds). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
+    woodwinds, other). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
     near-silent parts are dropped. Writes stems/ and stems.json; the app shows them as lanes the user can
     hear alone or leave out, and marks can then be fixed on one instrument. Returns, per part, the delay,
     level, whether its loudness follows the song well enough to fix on (`fix`, from `mag_r`), and how much of the mix the kept stems leave
@@ -600,19 +808,113 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
 
 @mcp.tool()
 def import_midi(project: str, folder: str) -> dict:
-    """Bring Suno MIDI transcriptions of the project's stems in, for the piano-roll view (음표). `folder` holds
-    <part>.mid files (vocals.mid, keyboard.mid, guitar.mid ...), each made with the Suno MCP `audio-midi` from
-    the clip of the take the project kept (get_project stems[].clip_id: free for a Get Stems stem on Premier).
-    Times are moved onto the song with the stem's alignment. Drum tracks are left out. View only: nothing
-    changes the sound. Never transcribe the whole song with audio-midi (10 credits) without asking.
-    import_stems already measures the vocal and bass notes; this adds every pitched part (chords too).
-    Returns the parts with notes and how they were found."""
+    """Import MIDI transcriptions into the project's piano-roll view (`melody.json`). `folder` may be EITHER:
+    - A folder of `<part>.mid` Suno stem transcriptions (moves stem-clock times onto the song timeline).
+    - A single multi-track `.mid` / `.midi` file (e.g. NeuralNote v2 or DAW export), split by GM program &
+      channel 9 into song-clock parts even without stems.json. Drum tracks are skipped from pitch view."""
     from .melody import import_midi as _import
 
     logs: list[str] = []
     data = _import(_song(project), folder, log=logs.append) or {"tracks": []}
     return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
                        for t in data["tracks"]], "log": logs}
+
+
+@mcp.tool()
+def separate_local_stems(project: str, mode: str = "vocals", accept_research_weights: bool = False,
+                         replace_midi: bool = False, allow_download: bool = False) -> dict:
+    """Separate the project mix locally with MLX weights (`[ml-mlx]`), sample-locked (`pitch_ok: true`, residual
+    < -100 dB) so the `pitch` card works cleanly without doubling. Free (0 Suno credits).
+    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release) or "4stems" /
+      "6stems" (HTDemucs / HTDemucs-6s MLX: requires prior user consent recorded via the app's #327 dialog or
+      `aftertake-engine models --download <id> --accept-non-commercial-notice`, plus `accept_research_weights=True`).
+    - replace_midi: set True to remove stale stem MIDI files from earlier splits.
+    - allow_download: False by default; ask before downloading large weights."""
+    from .stems_local import separate_local_stems as _sep
+
+    logs: list[str] = []
+    data = _sep(
+        _song(project),
+        mode=mode,
+        accept_research_weights=accept_research_weights,
+        replace_midi=replace_midi,
+        allow_download=allow_download,
+        require_stored_consent=True,
+        log=logs.append,
+    )
+    return {**data, "log": logs}
+
+
+@mcp.tool()
+def transcribe_local(project: str, parts: list[str] | None = None, overwrite_midi: bool = False,
+                     allow_download: bool = False) -> dict:
+    """Transcribe chord-instrument stems (`keyboard`, `guitar`, `strings`, `synth`, `other`, `bass`; skips
+    vocals and drums) locally with Spotify Basic Pitch (`nmp.onnx`, Apache-2.0, `[ml-onnx]`), writing song-clock
+    `midi/<part>.mid` files and merging them into `melody.json`."""
+    from .transcribe import transcribe_stems as _tr_stems
+
+    logs: list[str] = []
+    data = _tr_stems(
+        _song(project),
+        parts=parts,
+        allow_download=allow_download,
+        overwrite_midi=overwrite_midi,
+        log=logs.append,
+    ) or {"tracks": []}
+    return {"tracks": [{"part": t["part"], "name": t["name"], "source": t["source"], "notes": len(t["notes"])}
+                       for t in data["tracks"]], "log": logs}
+
+
+@mcp.tool()
+def transcribe_to_beat(audio_path: str, title: str | None = None, tempo: float | None = None,
+                       create: bool = True, allow_download: bool = False) -> dict:
+    """Turn a hummed or sung audio file into a chord-and-tempo beat sketch (Basic Pitch when cached/ready, else
+    SwiftF0 or YIN fallback). When `create=True` (default), creates a new beat project ready to edit in the app."""
+    from .transcribe import hum_to_beat as _hum
+
+    res = _hum(audio_path, title=title, tempo=tempo, allow_download=allow_download)
+    if create:
+        created = B.create_beat(**res["beat_args"])
+        return {**res, "project": created}
+    return res
+
+
+@mcp.tool()
+def analyze_beats(project: str, force: bool = False, allow_download: bool = False) -> dict:
+    """Analyze beats, downbeats, bars, BPM, and musical key on the song's clock and store `tempo.json`.
+    Uses Beat This! ONNX (`[ml-onnx]`) when available/downloaded, else pure-NumPy onset + DP beat tracking."""
+    from .beats_map import analyze_beats as _analyze
+
+    return _analyze(_song(project), force=force, allow_download=allow_download)
+
+
+@mcp.tool()
+def verify_beat_alignment(song_project: str, beat_project: str) -> dict:
+    """Compare a generated song project against its source beat project (BPM delta, 8-bar alignment ratio,
+    early vocal entry warning <= 0.2 s)."""
+    from .beats_map import verify_beat_alignment as _verify
+
+    bp = Project.open(beat_project)
+    if not B.is_beat(bp):
+        raise ProjectError(tr("비트 프로젝트가 아니에요: {slug}", slug=bp.root.name))
+    return _verify(_song(song_project), bp)
+
+
+@mcp.tool()
+def search_audio(project: str, query: str, limit: int = 8, allow_download: bool = False) -> dict:
+    """Search the song locally using LAION CLAP (`[ml-onnx]`, Apache-2.0 weights) for regions matching a free-text
+    description (e.g. 'metallic shimmer on chorus', 'breath before verse') and save to suggestions.json."""
+    from .semantic import search_audio as _search
+
+    return _search(_song(project), query, limit, allow_download=allow_download)
+
+
+@mcp.tool()
+def export_beat_midi(project: str, out_path: str | None = None) -> dict:
+    """Export an AfterTake beat project (`beat.json`) as a standard Type-1 `.mid` file (markers, chords,
+    voiced keys, bassline, and channel-9 drums). `out_path` must be a `.mid` file inside `<project>/bases/`
+    (defaults to `<project>/bases/beat-<slug>.mid`)."""
+    return B.export_beat_midi(Project.open(project), out_path, confine_to_project=True)
 
 
 @mcp.tool()
@@ -626,5 +928,46 @@ def retime_lyrics(project: str, suno_alignment: str) -> dict:
     return {**out, "log": logs}
 
 
-def run() -> None:
-    mcp.run()
+PROFILES: dict[str, tuple[str, ...]] = {
+    "core": (
+        "list_projects", "get_project", "get_marks", "get_requests", "get_lyrics", "get_selection",
+        "add_candidate", "add_marks", "check_candidates", "find_similar", "render_chain",
+        "find_donors", "extract_region", "remove_candidate", "checkup", "make_master", "codec_preview",
+    ),
+    "beat": (
+        "list_projects", "get_beat", "create_beat", "propose_beat", "export_beat_midi",
+        "transcribe_to_beat", "analyze_beats", "verify_beat_alignment",
+    ),
+    "studio": (
+        "list_projects", "get_project", "import_song", "import_stems", "separate_local_stems",
+        "import_midi", "transcribe_local", "transcribe_to_beat", "analyze_beats",
+        "verify_beat_alignment", "search_audio", "find_similar", "checkup", "retime_lyrics",
+        "make_master", "export_beat_midi",
+    ),
+    "full": tuple(_REGISTERED_TOOLS),
+}
+
+
+def build_server(profile: str = "full") -> MCPServer:
+    """Build an MCPServer exposing a named tool profile (`full`, `core`, `beat`, `studio`)."""
+    if profile not in PROFILES:
+        raise ProjectError(
+            tr("지원하지 않는 MCP 프로파일이에요: {profile} ({names} 중 하나)",
+               profile=profile, names=", ".join(PROFILES))
+        )
+    if profile == "full":
+        return mcp
+    srv = MCPServer("aftertake", instructions=mcp.instructions)
+    for name in PROFILES[profile]:
+        fn = _REGISTERED_TOOLS[name]
+        srv.add_tool(fn)  # type: ignore[arg-type]
+    return srv
+
+
+def run(profile: str = "full") -> None:
+    global _ACTIVE_PROFILE, _SERVER_RUNNING
+    srv = build_server(profile)
+    _ACTIVE_PROFILE = profile
+    _SERVER_RUNNING = True
+    _record_mcp_seen("server_start", profile=profile)
+    srv.run()

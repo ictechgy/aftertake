@@ -3,16 +3,26 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 
+from . import beat
+from .lyrics import LyricsError
 from .project import Project, ProjectError, list_projects, projects_root
+
+
+def _song(ref: str) -> Project:
+    p = Project.open(ref)
+    if beat.is_beat(p):
+        raise ProjectError(f"비트 프로젝트에는 쓸 수 없는 명령이에요: {p.root.name}")
+    return p
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aftertake-engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    a = sub.add_parser("import", help="곡 폴더(song.md + audio.wav)를 프로젝트로 가져오기(사본)")
+    a = sub.add_parser("import", help="오디오 파일(.mp3·.wav 등), Suno ZIP(.zip), 또는 곡 폴더를 프로젝트로 가져오기(사본)")
     a.add_argument("song_dir")
     a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
     a.add_argument("--slug")
@@ -34,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("project")
     f.add_argument("mark_id")
     f.add_argument("--limit", type=int, default=12)
+    f.add_argument("--mode", choices=["auto", "standout", "tone", "semantic"], default="auto")
 
     dn = sub.add_parser("donors", help="마커와 같은 가사의 다른 반복 찾기 (donors.json에 저장)")
     dn.add_argument("project")
@@ -57,11 +68,54 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--clip-id")
     st.add_argument("--mode", choices=["two", "twelve"])
 
-    mi = sub.add_parser("midi", help="스템의 Suno MIDI(<악기>.mid)를 가져와 음표 만들기")
+    mi = sub.add_parser("midi", help="스템의 Suno MIDI(<악기>.mid) 또는 다트랙 .mid를 가져와 음표 만들기")
     mi.add_argument("project")
     mi.add_argument("folder")
     me = sub.add_parser("melody", help="악기별 소리에서 음표 다시 만들기 (melody.json)")
     me.add_argument("project")
+    me.add_argument("--backend", choices=["yin", "swift-f0", "auto"], default="yin")
+    me.add_argument("--basic-pitch", action="store_true", help="화음 악기 스템을 Basic Pitch로 채보하기")
+    me.add_argument("--allow-download", action="store_true")
+
+    sl = sub.add_parser("stems-local", help="로컬 MLX 모델로 스템 분리 (0 크레딧)")
+    sl.add_argument("project")
+    sl.add_argument("--mode", choices=["vocals", "4stems", "6stems"], default="vocals")
+    sl.add_argument("--accept-research-weights", action="store_true", help="Demucs 연구용 가중치 안내(#327) 동의")
+    sl.add_argument("--replace-midi", action="store_true")
+    sl.add_argument("--no-download", action="store_false", dest="allow_download", default=True)
+
+    trc = sub.add_parser("transcribe", help="악기 스템을 Basic Pitch로 로컬 채보하기")
+    trc.add_argument("project")
+    trc.add_argument("--parts", nargs="+")
+    trc.add_argument("--overwrite", action="store_true")
+    trc.add_argument("--no-download", action="store_false", dest="allow_download", default=True)
+
+    hb = sub.add_parser("hum-to-beat", help="허밍 오디오에서 비트 초안(템포·키·코드) 만들기")
+    hb.add_argument("audio")
+    hb.add_argument("--title")
+    hb.add_argument("--tempo", type=float)
+    hb.add_argument("--allow-download", action="store_true")
+    hb.add_argument("--create", action="store_true", help="새 비트 프로젝트로 바로 저장하기")
+
+    bm = sub.add_parser("beats", help="박자·마디·키 분석 (tempo.json)")
+    bm.add_argument("project")
+    bm.add_argument("--force", action="store_true")
+    bm.add_argument("--allow-download", action="store_true")
+    bm.add_argument("--verify-beat", help="비교할 비트 프로젝트 이름 또는 경로")
+
+    sa = sub.add_parser("search-audio", help="LAION CLAP 시맨틱 오디오 검색")
+    sa.add_argument("project")
+    sa.add_argument("query")
+    sa.add_argument("--limit", type=int, default=8)
+    sa.add_argument("--allow-download", action="store_true")
+
+    bmid = sub.add_parser("beat-midi", help="비트 프로젝트를 Type-1 MIDI(.mid)로 내보내기")
+    bmid.add_argument("project")
+    bmid.add_argument("--out")
+
+    md = sub.add_parser("models", help="선택 AI 모델 목록 및 내려받기 상태 보기")
+    md.add_argument("--download", help="내려받을 모델 ID")
+    md.add_argument("--accept-non-commercial-notice", action="store_true")
 
     ms = sub.add_parser("master", help="선택한 수정본을 합쳐 완성본 만들기 (앱의 완성본 설정대로)")
     ms.add_argument("project")
@@ -70,8 +124,12 @@ def main(argv: list[str] | None = None) -> int:
     ex = sub.add_parser("export", help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
     ex.add_argument("project")
     ex.add_argument("folder")
+    ex.add_argument("--daw", choices=["reaper"], help="DAW 프로젝트 함께 내보내기 (reaper)")
+    ex.add_argument("--format", choices=["wav", "alac", "aac"], default=None,
+                    help="추가 Apple 전달 포맷 함께 저장 (alac: 24-bit 무손실, aac: ADM 256kbps)")
 
-    sub.add_parser("mcp", help="stdio MCP 서버 실행")
+    mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
+    mp.add_argument("--profile", choices=["full", "core", "beat", "studio"], default="full")
     sub.add_parser("root", help="프로젝트 폴더 위치 출력")
 
     args = ap.parse_args(argv)
@@ -86,62 +144,138 @@ def main(argv: list[str] | None = None) -> int:
             print(f"프로젝트: {new_beat(args.title)}")
         elif args.cmd == "list":
             for d in list_projects():
-                p = Project(d)
-                print(f"{d.name}\t{p.meta['title']}\t짚음 {len(p.marks)}\t후보 {len(p.candidates)}")
+                try:
+                    p = Project(d)
+                    m = p.meta
+                    if beat.is_beat(p):
+                        try:
+                            s = beat.summary(p)
+                            print(f"{d.name}\t{m.get('title', d.name)}\t비트\t{s['tempo']:g} BPM\t{s['bars']}마디")
+                        except (ProjectError, ValueError, KeyError, TypeError, OSError):
+                            print(f"{d.name}\t{m.get('title', d.name)}\t비트\t읽기 오류")
+                    else:
+                        print(f"{d.name}\t{m['title']}\t짚음 {len(p.marks)}\t후보 {len(p.candidates)}")
+                except (ProjectError, ValueError, KeyError, TypeError, OSError) as e:
+                    print(f"{d.name}\t읽기 오류: {e}")
         elif args.cmd == "add-candidate":
             from .candidates import add_candidate
 
-            item = add_candidate(Project.open(args.project), args.file, args.label, args.mark, args.note, args.offset)
+            item = add_candidate(_song(args.project), args.file, args.label, args.mark, args.note, args.offset)
             print(json.dumps(item, ensure_ascii=False, indent=2))
         elif args.cmd == "similar":
             from .similar import find_similar
 
-            entry = find_similar(Project.open(args.project), args.mark_id, args.limit)
+            entry = find_similar(_song(args.project), args.mark_id, args.limit, mode=args.mode)
             print(f"비슷한 곳 {len(entry['suggestions'])}개")
         elif args.cmd == "donors":
             from .donors import find_donors
 
-            entry = find_donors(Project.open(args.project), args.mark_id, args.limit)
+            entry = find_donors(_song(args.project), args.mark_id, args.limit)
             print(f"다른 반복 {len(entry['donors'])}곳")
         elif args.cmd == "render":
             from .chain import render
 
-            item = render(Project.open(args.project), args.mark_id)
+            item = render(_song(args.project), args.mark_id)
             # the fix number counts per marker; a fix has none only past the app's Int (never "None번")
             n = f" {item['number']}번" if item.get("number") is not None else ""
             print("카드를 모두 꺼서 지웠어요" if item.get("removed") else f"고친 소리{n}: {item['note']}")
         elif args.cmd == "checkup":
             from .checkup import checkup
 
-            r = checkup(Project.open(args.project))
+            r = checkup(_song(args.project))
             print(f"찾은 것 {len(r['findings'])}개")
         elif args.cmd == "lyrics":
             from .importer import retime_lyrics
 
-            retime_lyrics(Project.open(args.project), args.suno)
+            retime_lyrics(_song(args.project), args.suno)
         elif args.cmd == "stems":
             from .stems import import_stems
 
-            import_stems(Project.open(args.project), args.folder, {"clip_id": args.clip_id, "mode": args.mode})
+            import_stems(_song(args.project), args.folder, {"clip_id": args.clip_id, "mode": args.mode})
         elif args.cmd == "midi":
             from .melody import import_midi
 
-            import_midi(Project.open(args.project), args.folder)
+            import_midi(_song(args.project), args.folder)
         elif args.cmd == "melody":
             from .melody import build
 
-            build(Project.open(args.project))
+            build(
+                _song(args.project),
+                backend=args.backend,
+                use_basic_pitch=args.basic_pitch,
+                allow_download=args.allow_download,
+            )
+        elif args.cmd == "stems-local":
+            from .stems_local import separate_local_stems
+
+            separate_local_stems(
+                _song(args.project),
+                mode=args.mode,
+                accept_research_weights=args.accept_research_weights,
+                replace_midi=args.replace_midi,
+                allow_download=args.allow_download,
+            )
+        elif args.cmd == "transcribe":
+            from .transcribe import transcribe_stems
+
+            r = transcribe_stems(
+                _song(args.project),
+                parts=args.parts,
+                allow_download=args.allow_download,
+                overwrite_midi=args.overwrite,
+            )
+            if r is None:
+                print("채보할 악기 스템이 없어요")
+        elif args.cmd == "hum-to-beat":
+            from .transcribe import hum_to_beat
+
+            r = hum_to_beat(args.audio, title=args.title, tempo=args.tempo, allow_download=args.allow_download)
+            if args.create:
+                r = {**r, "project": beat.create_beat(**r["beat_args"])}
+            print(json.dumps(r, ensure_ascii=False, indent=2))
+        elif args.cmd == "beats":
+            from .beats_map import analyze_beats, verify_beat_alignment
+
+            song = _song(args.project)
+            res = analyze_beats(song, force=args.force, allow_download=args.allow_download)
+            if args.verify_beat:
+                bp = Project.open(args.verify_beat)
+                if not beat.is_beat(bp):
+                    raise ProjectError(f"비트 프로젝트가 아니에요: {bp.root.name}")
+                res = {**res, "alignment": verify_beat_alignment(song, bp)}
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "search-audio":
+            from .semantic import search_audio
+
+            res = search_audio(_song(args.project), args.query, args.limit, allow_download=args.allow_download)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "beat-midi":
+            res = beat.export_beat_midi(Project.open(args.project), args.out)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "models":
+            from . import models as M
+
+            if args.download:
+                path = M.resolve_model(
+                    args.download,
+                    allow_download=True,
+                    accept_non_commercial_notice=args.accept_non_commercial_notice,
+                )
+                print(json.dumps({"downloaded": str(path), **M.model_status(args.download)},
+                                 ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps(M.list_models(), ensure_ascii=False, indent=2))
         elif args.cmd == "master":
             from .master import build
 
-            m = build(Project.open(args.project))
+            m = build(_song(args.project))
             L = m["loudness"]
             print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
                   f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
         elif args.cmd == "codec":
             from .codec import build
 
-            c = build(Project.open(args.project))
+            c = build(_song(args.project))
             for v in c["versions"]:
                 o = v["overs"]["samples"]
                 print(f"{v['service']} · {v['codec']} {v['kbps']}: 최대 {v['tp']} dBTP"
@@ -151,15 +285,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "export":
             from .master import export
 
-            r = export(Project.open(args.project), args.folder)
+            r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format)
             print(f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run
 
-            run()
+            run(args.profile)
         elif args.cmd == "root":
             print(projects_root())
-    except ProjectError as e:
+    except (ProjectError, LyricsError, ValueError, FileNotFoundError, OSError, subprocess.CalledProcessError) as e:
         print(f"✗ {e}", file=sys.stderr)
         return 1
     return 0
