@@ -1,0 +1,331 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AT0001010001000100010001 /* AfterTakeCore in Frameworks */ = {isa = PBXBuildFile; productRef = AT0007010001000100010001 /* AfterTakeCore */; };
+		AT0001020001000100010001 /* AfterTakeiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002010001000100010001 /* AfterTakeiOSApp.swift */; };
+		AT0001030001000100010001 /* BonjourBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002020001000100010001 /* BonjourBrowser.swift */; };
+		AT0001040001000100010001 /* LinkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002030001000100010001 /* LinkClient.swift */; };
+		AT0001050001000100010001 /* MobileAppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002040001000100010001 /* MobileAppStore.swift */; };
+		AT0001060001000100010001 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002050001000100010001 /* LibraryView.swift */; };
+		AT0001070001000100010001 /* PairingSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002060001000100010001 /* PairingSheet.swift */; };
+		AT0001080001000100010001 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002070001000100010001 /* PlayerView.swift */; };
+		AT0001090001000100010001 /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002080001000100010001 /* QRScannerView.swift */; };
+		AT0001100001000100010001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AT0002100001000100010001 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AT0002000001000100010001 /* AfterTakeiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AfterTakeiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AT0002010001000100010001 /* AfterTakeiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfterTakeiOSApp.swift; sourceTree = "<group>"; };
+		AT0002020001000100010001 /* BonjourBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourBrowser.swift; sourceTree = "<group>"; };
+		AT0002030001000100010001 /* LinkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkClient.swift; sourceTree = "<group>"; };
+		AT0002040001000100010001 /* MobileAppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAppStore.swift; sourceTree = "<group>"; };
+		AT0002050001000100010001 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		AT0002060001000100010001 /* PairingSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingSheet.swift; sourceTree = "<group>"; };
+		AT0002070001000100010001 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
+		AT0002080001000100010001 /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScannerView.swift; sourceTree = "<group>"; };
+		AT0002090001000100010001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AT0002100001000100010001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AT0003010001000100010001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AT0001010001000100010001 /* AfterTakeCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AT0004010001000100010001 = {
+			isa = PBXGroup;
+			children = (
+				AT0004020001000100010001 /* Sources */,
+				AT0004030001000100010001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AT0004020001000100010001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				AT0004040001000100010001 /* AfterTakeiOS */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		AT0004030001000100010001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AT0002000001000100010001 /* AfterTakeiOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AT0004040001000100010001 /* AfterTakeiOS */ = {
+			isa = PBXGroup;
+			children = (
+				AT0002010001000100010001 /* AfterTakeiOSApp.swift */,
+				AT0002090001000100010001 /* Info.plist */,
+				AT0002100001000100010001 /* Assets.xcassets */,
+				AT0004050001000100010001 /* Sync */,
+				AT0004060001000100010001 /* Store */,
+				AT0004070001000100010001 /* UI */,
+			);
+			path = AfterTakeiOS;
+			sourceTree = "<group>";
+		};
+		AT0004050001000100010001 /* Sync */ = {
+			isa = PBXGroup;
+			children = (
+				AT0002020001000100010001 /* BonjourBrowser.swift */,
+				AT0002030001000100010001 /* LinkClient.swift */,
+			);
+			path = Sync;
+			sourceTree = "<group>";
+		};
+		AT0004060001000100010001 /* Store */ = {
+			isa = PBXGroup;
+			children = (
+				AT0002040001000100010001 /* MobileAppStore.swift */,
+			);
+			path = Store;
+			sourceTree = "<group>";
+		};
+		AT0004070001000100010001 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				AT0002050001000100010001 /* LibraryView.swift */,
+				AT0002060001000100010001 /* PairingSheet.swift */,
+				AT0002070001000100010001 /* PlayerView.swift */,
+				AT0002080001000100010001 /* QRScannerView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AT0005010001000100010001 /* AfterTakeiOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AT0009020001000100010001 /* Build configuration list for PBXNativeTarget "AfterTakeiOS" */;
+			buildPhases = (
+				AT0005020001000100010001 /* Sources */,
+				AT0003010001000100010001 /* Frameworks */,
+				AT0005030001000100010001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = AfterTakeiOS;
+			packageProductDependencies = (
+				AT0007010001000100010001 /* AfterTakeCore */,
+			);
+			productName = AfterTakeiOS;
+			productReference = AT0002000001000100010001 /* AfterTakeiOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AT0006010001000100010001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AT0005010001000100010001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = AT0009010001000100010001 /* Build configuration list for PBXProject "AfterTakeiOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ko;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ko,
+				en,
+				Base,
+			);
+			mainGroup = AT0004010001000100010001;
+			packageReferences = (
+				AT0008010001000100010001 /* XCLocalSwiftPackageReference "../app" */,
+			);
+			productRefGroup = AT0004030001000100010001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AT0005010001000100010001 /* AfterTakeiOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AT0005030001000100010001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AT0001100001000100010001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AT0005020001000100010001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AT0001020001000100010001 /* AfterTakeiOSApp.swift in Sources */,
+				AT0001030001000100010001 /* BonjourBrowser.swift in Sources */,
+				AT0001040001000100010001 /* LinkClient.swift in Sources */,
+				AT0001050001000100010001 /* MobileAppStore.swift in Sources */,
+				AT0001060001000100010001 /* LibraryView.swift in Sources */,
+				AT0001070001000100010001 /* PairingSheet.swift in Sources */,
+				AT0001080001000100010001 /* PlayerView.swift in Sources */,
+				AT0001090001000100010001 /* QRScannerView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		AT0009030001000100010001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AT0009040001000100010001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AT0009050001000100010001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = J8CB2X29B5;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Sources/AfterTakeiOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.coden.AfterTakeiOS;
+				PRODUCT_NAME = AfterTakeiOS;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AT0009060001000100010001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = J8CB2X29B5;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Sources/AfterTakeiOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.coden.AfterTakeiOS;
+				PRODUCT_NAME = AfterTakeiOS;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AT0009010001000100010001 /* Build configuration list for PBXProject "AfterTakeiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AT0009030001000100010001 /* Debug */,
+				AT0009040001000100010001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		AT0009020001000100010001 /* Build configuration list for PBXNativeTarget "AfterTakeiOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AT0009050001000100010001 /* Debug */,
+				AT0009060001000100010001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		AT0008010001000100010001 /* XCLocalSwiftPackageReference "../app" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../app;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		AT0007010001000100010001 /* AfterTakeCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AT0008010001000100010001 /* XCLocalSwiftPackageReference "../app" */;
+			productName = AfterTakeCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = AT0006010001000100010001 /* Project object */;
+}
