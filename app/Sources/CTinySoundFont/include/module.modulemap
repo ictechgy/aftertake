@@ -1,0 +1,4 @@
+module CTinySoundFont {
+    header "tsf.h"
+    export *
+}

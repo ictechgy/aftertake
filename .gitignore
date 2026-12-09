@@ -17,3 +17,7 @@ xcuserdata/
 exports/
 .omx/
 CLAUDE.local.md
+
+# compiled native stretch cache artifacts (must live outside source tree)
+engine/src/aftertake_engine/_native/*.dylib
+engine/src/aftertake_engine/_native/*.so
