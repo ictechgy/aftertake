@@ -1,6 +1,7 @@
 import AVFoundation
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 @MainActor
 final class ModelStateTests: XCTestCase {
@@ -1236,8 +1237,8 @@ final class ModelStateTests: XCTestCase {
     }
 
     func testTheReferenceCardKeepsItsRepetitionAndTheEngineOrder() throws {
-        // the engine's CARDS order: a new kind sits between tonal and denoise
-        XCTAssertEqual(CardKind.allCases.map(\.rawValue), ["declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq"])
+        // the engine's CARDS order: a new kind sits between tonal and denoise; 음정/박자 comes last
+        XCTAssertEqual(CardKind.allCases.map(\.rawValue), ["declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "dyneq", "warmth", "pitch"])
         let d = try makeProject("ref")
         let model = AppModel()
         model.open(d)
@@ -1435,5 +1436,681 @@ final class ModelStateTests: XCTestCase {
         let c = try JSONDecoder().decode(Candidate.self, from: Data(json.utf8))
         XCTAssertEqual(c.chain?.first?.amount, 0.4); XCTAssertEqual(c.cards, true)
     }
-}
 
+    func testRefreshProjectListIgnoresUnreadyBeatAndDetectsOnceReady() throws {
+        let rootDir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-watch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        let prevEnv = ProcessInfo.processInfo.environment["AFTERTAKE_PROJECTS"]
+        setenv("AFTERTAKE_PROJECTS", rootDir.path, 1)
+        defer {
+            if let prevEnv { setenv("AFTERTAKE_PROJECTS", prevEnv, 1) } else { unsetenv("AFTERTAKE_PROJECTS") }
+            try? FileManager.default.removeItem(at: rootDir)
+        }
+
+        let openDir = try makeProject("opened")
+        let model = AppModel()
+        model.open(openDir)
+
+        // Simulate external beat with only project.json (beat.json not written yet)
+        let b1 = rootDir.appendingPathComponent("ai-beat-1")
+        try FileManager.default.createDirectory(at: b1, withIntermediateDirectories: true)
+        try #"{"schema_version":1,"kind":"beat","title":"AI 1","slug":"ai-beat-1"}"#
+            .write(to: b1.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        model.refreshProjectList()
+        XCTAssertNil(model.incomingProject)
+
+        // Once beat.json appears, next poll detects it (not swallowed by previous poll)
+        ProjectFiles(root: b1).write(BeatDocument.template(.boomBap, seed: 1), "beat.json")
+        let b2 = rootDir.appendingPathComponent("ai-beat-2")
+        try FileManager.default.createDirectory(at: b2, withIntermediateDirectories: true)
+        try #"{"schema_version":1,"kind":"beat","title":"AI 2","slug":"ai-beat-2"}"#
+            .write(to: b2.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        ProjectFiles(root: b2).write(BeatDocument.template(.boomBap, seed: 2), "beat.json")
+
+        model.refreshProjectList()
+        let firstTitle = model.incomingProject?.title
+        XCTAssertNotNil(firstTitle)
+        model.dismissIncomingProject()
+        let secondTitle = model.incomingProject?.title
+        XCTAssertNotNil(secondTitle)
+        XCTAssertNotEqual(firstTitle, secondTitle)
+        model.dismissIncomingProject()
+        XCTAssertNil(model.incomingProject)
+    }
+
+    func testMarksWriteFailureDoesNotPretendSaved() throws {
+        let d = try makeProject("ro-marks")
+        let model = AppModel()
+        model.open(d)
+        model.cursor = 0.3
+        model.addMark()
+        let markID = try XCTUnwrap(model.marks.first?.id)
+        wait { (try? self.marks(d).count) == 1 }
+        XCTAssertEqual(try marks(d).count, 1)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: d.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d.path) }
+
+        model.updateMark(markID) { $0.note = "실패해야 함" }
+        model.findDonors(markID)
+        XCTAssertTrue(model.status.contains("marks.json을 저장하지 못했어요"))
+        XCTAssertEqual(try marks(d).first?.note, "")
+    }
+
+    func testMoveAndNudgeMarkPreserveSpanAtZeroAndReSort() throws {
+        let d = try makeProject("bounds")
+        let model = AppModel()
+        model.open(d)
+        model.selection = 0.1...0.3
+        model.addMark()
+        let m1 = try XCTUnwrap(model.selectedMarkID)
+        model.selection = 0.5...0.6
+        model.addMark()
+        let m2 = try XCTUnwrap(model.selectedMarkID)
+
+        model.moveMark(m1, to: -0.5)
+        let atStart = try XCTUnwrap(model.marks.first { $0.id == m1 })
+        XCTAssertEqual(atStart.start, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(atStart.end, 0.2, accuracy: 1e-6)
+
+        model.selectMark(m1, seek: false)
+        model.nudgeSelectedMark(-1.0)
+        let afterNudge = try XCTUnwrap(model.marks.first { $0.id == m1 })
+        XCTAssertEqual(afterNudge.start, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(afterNudge.end, 0.2, accuracy: 1e-6)
+
+        model.moveMark(m1, to: 0.9)
+        let atEnd = try XCTUnwrap(model.marks.first { $0.id == m1 })
+        XCTAssertEqual(atEnd.start, 0.8, accuracy: 1e-6)
+        XCTAssertEqual(atEnd.end, 1.0, accuracy: 1e-6)
+
+        model.moveMark(m1, to: 0.7)
+        XCTAssertEqual(model.marks.map(\.id), [m2, m1])
+    }
+
+    func testLoopingResetsWhenLoopRangeBecomesNil() throws {
+        let d = try makeProject("loop-nil")
+        let model = AppModel()
+        model.open(d)
+        model.selection = 0.2...0.5
+        model.looping = true
+        XCTAssertTrue(model.looping)
+
+        model.clickTo(0.3)
+        XCTAssertNil(model.selection)
+        XCTAssertNil(model.loopRange)
+        XCTAssertFalse(model.looping)
+    }
+
+    // MARK: Wave 3A: engine contracts (loudness mode, local stems, tempo, pitch card)
+
+    func testMasterSettingsReadLenientlyAndOldMastersStayCurrent() throws {
+        // an unknown mode or a number there does not fail app.json; the engine reads it as "gain"
+        let odd = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"soften":true,"loudness_mode":"brickwall","lra":42}"#.utf8))
+        XCTAssertEqual(odd.soften, true)
+        XCTAssertEqual(odd.normalized().loudness_mode, "gain")
+        XCTAssertEqual(odd.lra, 20)                                                     // kept in 1...20
+        let wrongType = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"loudness_mode":3,"lra":"x"}"#.utf8))
+        XCTAssertEqual(wrongType.loudness_mode, "gain"); XCTAssertEqual(wrongType.lra, 11)
+        XCTAssertEqual(try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"lra":-3}"#.utf8)).lra, 1)
+        let dyn = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"loudness_mode":"loudnorm_dynamic","lra":7.26}"#.utf8))
+        XCTAssertEqual(dyn.loudness_mode, "loudnorm_dynamic")
+        XCTAssertEqual(dyn.normalized().lra, 7.3)                                        // to 0.1 LU, as master.py
+        var wide = MasterSettings()
+        wide.target = -40; wide.ceiling = 2
+        XCTAssertEqual(wide.normalized().target, -30); XCTAssertEqual(wide.normalized().ceiling, 0)
+
+        // a master.json from before loudness_mode, lra and bases existed is not out of date against the defaults
+        let d = try makeProject("oldmaster")
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-old1.wav"))
+        let now = "2026-11-16T10:00:00.000+09:00"
+        try #"{"schema_version":1,"created":"\#(now)","file":"master-old1.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":6.0,"after":{"i":-14.0,"tp":-1.5},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertNotNil(model.master)
+        XCTAssertNil(model.master?.loudness.effective_mode)
+        XCTAssertFalse(model.masterOutOfDate)
+        model.setMaster { $0.loudness_mode = "loudnorm_dynamic" }
+        XCTAssertTrue(model.masterOutOfDate)
+        var saved = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertEqual(saved.master?.loudness_mode, "loudnorm_dynamic")
+        model.setMaster { $0.loudness_mode = "gain"; $0.lra = 11.04 }                   // the same 완성본 as the defaults
+        XCTAssertFalse(model.masterOutOfDate)
+        saved = try JSONDecoder().decode(AppSettingsFile.self, from: Data(contentsOf: d.appendingPathComponent("app.json")))
+        XCTAssertNil(saved.master)
+        // the engine's newer loudness fields
+        let l = try JSONDecoder().decode(MasterFile.Loudness.self, from: Data(#"{"on":true,"target":-14,"ceiling":-1,"before":{"i":-20,"tp":-6},"gain_db":6,"after":{"i":-14.2,"tp":-1.1},"stopped_by_peak":true,"mode":"loudnorm_dynamic","effective_mode":"loudnorm_dynamic","target_met":false,"lra_before":9.1,"lra_after":7.0}"#.utf8))
+        XCTAssertEqual(l.effective_mode, "loudnorm_dynamic"); XCTAssertEqual(l.target_met, false); XCTAssertEqual(l.lra_after, 7.0)
+        // codec.json's ceiling suggestion and per-version margin
+        let codec = try JSONDecoder().decode(CodecFile.self, from: Data(#"{"recipe":2,"created":"","master_file":"m.wav","sample_rate":48000,"channels":2,"suggested_ceiling":-1.6,"versions":[{"preset":"apple","service":"Apple Music","codec":"AAC","kbps":256,"file":"c.f32","tp":-0.6,"overs":{"samples":0,"count":0,"places":[]},"peak_margin":-0.4}]}"#.utf8))
+        XCTAssertEqual(codec.suggested_ceiling, -1.6); XCTAssertEqual(codec.versions.first?.peak_margin, -0.4)
+    }
+
+    func testStemsSourceReadsForOldSunoAndLocalSplits() throws {
+        // an older stems.json wrote an empty source: it reads, and its stems are not for moving notes
+        let legacy = try JSONDecoder().decode(StemsFile.self, from: Data(#"{"schema_version":1,"source":{},"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true}]}"#.utf8))
+        XCTAssertNotNil(legacy.source); XCTAssertNil(legacy.source?.provider)
+        let suno = try JSONDecoder().decode(StemsFile.self, from: Data(#"{"source":{"clip_id":"abc","mode":"two"},"parts":[{"part":"vocals","name":"보컬","file":"v.wav","fix":true,"pitch_ok":false}]}"#.utf8))
+        XCTAssertEqual(suno.source?.clip_id, "abc"); XCTAssertEqual(suno.parts.first?.pitch_ok, false)
+
+        let d = try makeProject("localstems")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        for part in ["vocals", "other"] {
+            try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/\(part).wav"))
+        }
+        try #"{"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true}],"source":{}}"#
+            .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.fixableStems.map(\.part), ["vocals"])
+        XCTAssertFalse(model.stemPitchable("vocals"))                                    // Suno's (or unknown): no
+        // as stems_local.py writes it
+        let local = #"""
+        {"schema_version":1,"parts":[
+          {"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"pitch_ok":true,"mag_r":0.9,"drift_ms":0.0,"level_db":-3.1,"silent":false},
+          {"part":"other","name":"기타 음원","file":"stems/other.wav","fix":true,"pitch_ok":true,"mag_r":0.8,"drift_ms":0.0,"level_db":-4.0,"silent":false}],
+         "leftover_db":-120.0,"source":{"provider":"local-mlx","mode":"vocals","model":"kim-melband","model_sha":"ab","weights_license":"MIT (KimberleyJSN)",
+          "sample_locked":true,"raw_residual_rms_db":-60.0,"residual_rms_db":-120.0}}
+        """#
+        try local.write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        model.flush()
+        model.open(d)
+        XCTAssertEqual(model.stems?.source?.provider, "local-mlx")
+        XCTAssertEqual(model.stems?.source?.sample_locked, true)
+        XCTAssertEqual(model.stems?.source?.weights_license, "MIT (KimberleyJSN)")
+        XCTAssertEqual(model.stems?.present.map(\.shown), ["보컬", "기타 음원"])          // "other" has its own name
+        XCTAssertEqual(model.stemIndex("other"), 1)
+        XCTAssertTrue(model.stemPitchable("vocals"))
+        XCTAssertFalse(model.stemPitchable("drums"))                                     // not there
+        XCTAssertTrue(AppModel.stemCards.contains(.pitch))
+        // the session says what is soloed and the open marker's cards
+        model.cursor = 0.3
+        model.addMark()
+        let id = try XCTUnwrap(model.marks.first?.id)
+        model.toggleSolo("vocals")
+        model.toggleMute("other")
+        model.flush()
+        let session = try JSONDecoder().decode(SessionFile.self, from: Data(contentsOf: d.appendingPathComponent("session.json")))
+        XCTAssertEqual(session.open_mark, id)
+        XCTAssertEqual(session.solo_stems, ["vocals"]); XCTAssertEqual(session.muted_stems, ["other"])
+        XCTAssertEqual(session.open_mark_chain?.map(\.kind), CardKind.allCases.map(\.rawValue))
+    }
+
+    func testTempoFileIsReadAndFollowsTheFile() throws {
+        // as beats_map.py writes it (model_sha is not read)
+        let json = #"""
+        {"schema_version":1,"at":"2026-12-05T10:00:00.000+09:00","audio_sha256":"ff","algorithm":"beat-this","model_sha":null,
+         "bpm":92.0,"time_signature":"4/4","key":{"root":9,"mode":"minor","name":"A minor","confidence":0.71},
+         "beats":[0.1,0.75,1.4,2.05],"downbeats":[0.1,2.71],
+         "bars":[{"bar":1,"start":0.1,"end":2.71,"bpm":92.0},{"bar":2,"start":2.71,"end":5.32,"bpm":null}]}
+        """#
+        let t = try JSONDecoder().decode(TempoFile.self, from: Data(json.utf8))
+        XCTAssertEqual(t.key?.root, 9); XCTAssertEqual(t.key?.mode, "minor"); XCTAssertEqual(t.bars?.last?.bpm, nil)
+        let d = try makeProject("tempo")
+        try json.write(to: d.appendingPathComponent("tempo.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.tempo?.bpm, 92)
+        XCTAssertEqual(model.tempo?.bars?.map(\.bar), [1, 2])
+        XCTAssertEqual(model.tempo?.time_signature, "4/4")
+        // a new analysis is picked up by the 0.5 s check
+        try #"{"schema_version":1,"bpm":120.5,"bars":[{"bar":1,"start":0.0,"end":2.0}]}"#
+            .write(to: d.appendingPathComponent("tempo.json"), atomically: true, encoding: .utf8)
+        wait { model.tempo?.bpm == 120.5 }
+        XCTAssertEqual(model.tempo?.bars?.count, 1)
+        // bar numbers stay at least 28 points apart however far out the view is
+        XCTAssertEqual(TimelineContentView.barStride(barWidth: 30), 1)
+        XCTAssertEqual(TimelineContentView.barStride(barWidth: 10), 4)
+        XCTAssertEqual(TimelineContentView.barStride(barWidth: 0), Int.max)
+        // another project starts without the old bars
+        let other = try makeProject("notempo")
+        model.open(other)
+        XCTAssertNil(model.tempo)
+    }
+
+    func testThePitchCardReadsLenientlyAndStaysWithItsNote() throws {
+        // an odd cents / shift_ms is dropped, not a broken marks.json
+        let odd = try JSONDecoder().decode(ChainCard.self, from: Data(#"{"kind":"pitch","on":true,"amount":0.75,"cents":"abc","shift_ms":[1]}"#.utf8))
+        XCTAssertNil(odd.cents); XCTAssertNil(odd.shift_ms)
+        let fine = try JSONDecoder().decode(ChainCard.self, from: Data(#"{"kind":"pitch","on":true,"amount":0.75,"cents":-38,"shift_ms":20}"#.utf8))
+        XCTAssertEqual(fine.cents, -38); XCTAssertEqual(fine.shift_ms, 20)
+        XCTAssertTrue(fine.isActive)
+        XCTAssertFalse(ChainCard(kind: "pitch", on: true, amount: 0.75, cents: 0, shift_ms: 0).isActive)   // moves nothing
+        XCTAssertFalse(ChainCard(kind: "pitch", on: true, amount: 0, cents: -38).isActive)
+        XCTAssertTrue(ChainCard(kind: "eq", on: true, amount: 0.6).isActive)
+        let plain = String(decoding: try JSONEncoder().encode(ChainCard(kind: "eq", on: true, amount: 0.6)), as: UTF8.self)
+        XCTAssertFalse(plain.contains("cents")); XCTAssertFalse(plain.contains("shift_ms"))
+        let marksJSON = #"{"schema_version":1,"marks":[{"id":"m","start":1,"end":1.2,"kind":"melody","note":"","amount":"normal","keep":["timing"],"status":"open","created":"","updated":"","chain":[{"kind":"pitch","on":true,"amount":0.75,"cents":null,"shift_ms":"x"}]}]}"#
+        XCTAssertEqual(try JSONDecoder().decode(MarksFile.self, from: Data(marksJSON.utf8)).marks.first?.chain?.first?.kind, "pitch")
+        var shown = Candidate(id: "cards-m", label: "이펙트 수정본", file: "c.wav")
+        shown.chain = [fine]
+        XCTAssertEqual(shown.shownNote, "음정/박자 -38¢ +20ms 75")
+
+        let d = try makeProject("pitchcard")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/vocals.wav"))
+        try #"{"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"pitch_ok":true}],"source":{"provider":"local-mlx","sample_locked":true}}"#
+            .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        let checkup = #"""
+        {"schema_version":1,"algorithm":"checkup-v1","at":"","checks":[{"check":"pitch","name":"음정","found":2,"ran":true}],
+         "findings":[
+          {"id":"pitch-0.2","check":"pitch","scope":"place","start":0.2,"end":0.35,"score":38,"kind":"melody","title":"「하」 음정이 조금 낮음",
+           "detail":"A3보다 38센트 낮음","pitch":57,"pitch_part":"vocals","keep":["timing"],
+           "chain":[{"kind":"pitch","on":true,"amount":0.75,"cents":38,"shift_ms":0}],
+           "msg":{"key":"pitch.low","args":{"word":"하","note":"A3","cents":38,"tuning":0}}},
+          {"id":"pitch-0.7","check":"pitch","scope":"place","start":0.7,"end":0.8,"score":40,"kind":"melody","title":"음정이 조금 높음",
+           "detail":"B3보다 40센트 높음 (믹스에서 추정)","pitch":59,"pitch_part":"vocals","from_mix":true,
+           "msg":{"key":"pitch.high","args":{"note":"B3","cents":40,"tuning":0}}}]}
+        """#
+        try checkup.write(to: d.appendingPathComponent("checkup.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        let local = try XCTUnwrap(model.shownFindings.first { $0.id == "pitch-0.2" })
+        let mixed = try XCTUnwrap(model.shownFindings.first { $0.id == "pitch-0.7" })
+        XCTAssertFalse(local.shownDetail.contains("믹스에서 추정"))
+        XCTAssertTrue(mixed.shownDetail.hasSuffix(" (믹스에서 추정 — 스템을 나누면 더 정확해요)"))   // why there is no card
+        let lid = try XCTUnwrap(model.acceptFinding(local))
+        model.renderWork.values.forEach { $0.cancel() }                                   // no engine run in a test
+        let lm = try XCTUnwrap(model.marks.first { $0.id == lid })
+        XCTAssertEqual(lm.keep, ["timing"])                                               // its note may move
+        XCTAssertEqual(lm.stem, "vocals")
+        XCTAssertEqual(model.cards(for: lm).last?.kind, "pitch")
+        XCTAssertEqual(model.cards(for: lm).last?.cents, 38)
+        let mid = try XCTUnwrap(model.acceptFinding(mixed))
+        let mm = try XCTUnwrap(model.marks.first { $0.id == mid })
+        XCTAssertNil(mm.stem)                                                             // a guess from the mix: whole song
+        XCTAssertEqual(mm.keep, ["melody", "timing"])
+        XCTAssertEqual(model.cards(for: mm).last, ChainCard(kind: "pitch", on: false, amount: 0.75, cents: 0, shift_ms: 0))
+        // the slider range is the engine's
+        model.setCard(lid, .pitch, cents: 512, shiftMs: -999, render: false)
+        var card = try XCTUnwrap(model.marks.first { $0.id == lid }?.chain?.last)
+        XCTAssertEqual(card.cents, 200); XCTAssertEqual(card.shift_ms, -120)
+        model.setCard(lid, .pitch, cents: -37.96, render: false)
+        card = try XCTUnwrap(model.marks.first { $0.id == lid }?.chain?.last)
+        XCTAssertEqual(card.cents, -38); XCTAssertEqual(card.shift_ms, -120)
+
+        // a place found like this note does not take its move: same cards, nothing moved
+        let search = #"{"schema_version":1,"searches":[{"mark_id":"\#(lid)","template":[0.2,0.35],"suggestions":[{"id":"\#(lid)@500","start":0.5,"end":0.62,"score":0.9}]},{"mark_id":"\#(lid)","algorithm":"clap-v1","query":"flat vocal","suggestions":[{"id":"\#(lid)@900","start":0.9,"end":0.95,"score":0.5}]}]}"#
+        try search.write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        model.flush()
+        model.open(d)
+        XCTAssertEqual(model.searches.count, 2)
+        XCTAssertEqual(model.allSuggestions.map(\.suggestion.id), ["\(lid)@500"])     // one mark, listed once
+        let s = try XCTUnwrap(model.suggestions(for: lid).first)
+        model.acceptSuggestion(s, from: lid)
+        model.renderWork.values.forEach { $0.cancel() }
+        let copied = try XCTUnwrap(model.marks.first { $0.start == 0.5 })
+        let moved = try XCTUnwrap(copied.chain?.first { $0.kind == "pitch" })
+        XCTAssertEqual(moved.on, true); XCTAssertEqual(moved.cents, 0); XCTAssertEqual(moved.shift_ms, 0)
+        XCTAssertFalse(moved.isActive)
+        XCTAssertEqual(copied.stem, "vocals")
+    }
+
+    func testWave4ParitySessionSchedulingAndStemlessNoteTrackSelection() throws {
+        // 1. PitchFix decodes engine field names (expected_cents, within_tol, expected_shift_ms, measured_shift_ms)
+        let pfJSON = #"{"start":2.0,"end":3.0,"expected_cents":-50.0,"measured_cents":-49.2,"expected_shift_ms":20.0,"measured_shift_ms":19.5,"orig_left_db":-12.3,"within_tol":true}"#
+        let pf = try JSONDecoder().decode(PitchFix.self, from: Data(pfJSON.utf8))
+        XCTAssertEqual(pf.start, 2.0)
+        XCTAssertEqual(pf.end, 3.0)
+        XCTAssertEqual(pf.asked_cents, -50.0)
+        XCTAssertEqual(pf.measured_cents, -49.2)
+        XCTAssertEqual(pf.shift_ms, 20.0)
+        XCTAssertEqual(pf.measured_shift_ms, 19.5)
+        XCTAssertEqual(pf.orig_left_db, -12.3)
+        XCTAssertEqual(pf.kept, true)
+
+        // 2. MasterSettings LRA parity: numeric strings, booleans ignored, half-up rounding matching Python
+        let lra725 = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"lra":7.25}"#.utf8)).normalized().lra
+        let lra735 = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"lra":7.35}"#.utf8)).normalized().lra
+        let lraStr = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"lra":"3.48"}"#.utf8)).normalized().lra
+        let lraBool = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"lra":true}"#.utf8)).normalized().lra
+        XCTAssertEqual(lra725, 7.3)
+        XCTAssertEqual(lra735, 7.4)
+        XCTAssertEqual(lraStr, 3.5)
+        XCTAssertEqual(lraBool, 11.0)
+
+        // 3. Stemless song with multiple melody tracks can switch tracks via selectNoteTrack
+        let d = try makeProject("stemless_midi")
+        try #"{"schema_version":1,"hop":0.01,"tracks":[{"part":"keyboard","name":"건반","source":"midi","notes":[{"s":0.1,"e":0.4,"pitch":60}]},{"part":"bass","name":"베이스","source":"midi","notes":[{"s":0.2,"e":0.5,"pitch":40}]}]}"#
+            .write(to: d.appendingPathComponent("melody.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.notePart, "keyboard")
+        model.selectNoteTrack("bass")
+        XCTAssertEqual(model.notePart, "bass")
+        XCTAssertEqual(model.noteTrack?.part, "bass")
+
+        // 4. Solo/mute from original and card slider changes on open mark schedule session.json automatically
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("stems/vocals.wav"))
+        try #"{"schema_version":1,"at":"2026-12-06T00:00:00Z","parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true}]}"#
+            .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        model.open(d)
+        model.cursor = 0.2
+        model.addMark()
+        let markID = try XCTUnwrap(model.marks.first?.id)
+        model.setCard(markID, .deess, on: true, amount: 0.72, render: false)
+        model.toggleSolo("vocals")
+        wait {
+            guard let s = try? JSONDecoder().decode(SessionFile.self, from: Data(contentsOf: d.appendingPathComponent("session.json"))) else { return false }
+            let deess = s.open_mark_chain?.first(where: { $0.kind == "deess" })
+            return s.solo_stems == ["vocals"] && deess?.on == true && deess?.amount == 0.72
+        }
+
+        // 5. Opening another project prevents an in-flight bad stem load in the old project from overwriting status
+        let broken = try makeProject("broken_stems")
+        try FileManager.default.createDirectory(at: broken.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        try Data("not-a-wav".utf8).write(to: broken.appendingPathComponent("stems/vocals.wav"))
+        try #"{"schema_version":1,"at":"old","parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true}]}"#
+            .write(to: broken.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        model.open(broken)
+        let fresh = try makeProject("fresh_clean")
+        model.open(fresh)
+        model.status = "깨끗한 프로젝트"
+        let exp = expectation(description: "wait background stem load")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { exp.fulfill() }
+        wait(for: [exp], timeout: 1.0)
+        XCTAssertEqual(model.status, "깨끗한 프로젝트")
+        model.flush()
+    }
+
+    @MainActor
+    func testWave3AudioQualityModelsDecodeFormantTruePeakLimitAndDiagnostics() throws {
+        // true_peak_limit decodes cleanly and normalizes without falling back to gain
+        let lim = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"loudness_mode":"true_peak_limit","target":-14,"ceiling":-1}"#.utf8))
+        XCTAssertEqual(lim.normalized().loudness_mode, "true_peak_limit")
+
+        // MasterFile decodes max_gr_db & diagnostics leniently
+        let masterJSON = #"{"file":"master-tp.wav","created":"2026-12-06","duration":3.0,"inputs":{"fixes":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14,"ceiling":-1,"loudness_mode":"true_peak_limit","lra":11}},"changed":[],"loudness":{"on":true,"target":-14,"ceiling":-1,"before":{"i":-18,"tp":-2},"gain_db":4,"after":{"i":-14,"tp":-1},"stopped_by_peak":false,"mode":"true_peak_limit","effective_mode":"true_peak_limit","target_met":true,"max_gr_db":3.4},"diagnostics":{"true_peak_4x_db":-1.02,"crest_db":9.5,"plr_db":13.0,"low_corr":0.92,"clip_runs":0},"warnings":[]}"#
+        let decoded = try JSONDecoder().decode(MasterFile.self, from: Data(masterJSON.utf8))
+        XCTAssertEqual(decoded.loudness.max_gr_db, 3.4)
+        XCTAssertEqual(decoded.diagnostics?.true_peak_4x_db, -1.02)
+        XCTAssertEqual(decoded.diagnostics?.low_corr, 0.92)
+        XCTAssertEqual(decoded.diagnostics?.clip_runs, 0)
+
+        // ChainCard preserves formant toggle through JSON encode/decode
+        let card = try JSONDecoder().decode(ChainCard.self, from: Data(#"{"kind":"pitch","on":true,"amount":1.0,"cents":-35,"shift_ms":0,"formant":false}"#.utf8))
+        XCTAssertEqual(card.formant, false)
+        let encoded = try JSONEncoder().encode(card)
+        XCTAssertEqual(try JSONDecoder().decode(ChainCard.self, from: encoded).formant, false)
+
+        // Round 3: polish toggle defaults false for legacy files, decodes true, and defaultChain populates .dyneq & .warmth
+        let pol = try JSONDecoder().decode(MasterSettings.self, from: Data(#"{"polish":true}"#.utf8))
+        XCTAssertTrue(pol.polish)
+        XCTAssertFalse(MasterSettings().polish)
+        let sampleMark = Mark(id: "m_r3", start: 1.0, end: 2.0, kind: .noise, note: "", amount: .normal, keep: [], status: "open", created: "", updated: "")
+        let defChain = AppModel.defaultChain(for: sampleMark)
+        XCTAssertEqual(defChain.first { $0.kind == "dyneq" }?.amount, 0.3)
+        XCTAssertEqual(defChain.first { $0.kind == "warmth" }?.amount, 0.25)
+        XCTAssertEqual(defChain.first { $0.kind == "warmth" }?.on, false)
+    }
+
+    @MainActor
+    func testMasterOutOfDateDetectsSourceAudioShaChange() throws {
+        let d = try makeProject("shachange")
+        try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"), to: d.appendingPathComponent("master-s1.wav"))
+        // Legacy master without audio_sha256 stays current even if project.json has audio_sha256
+        try #"{"schema_version":1,"title":"t","slug":"shachange","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":1.0,"audio_sha256":"sha-v1"}"#
+            .write(to: d.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        try #"{"schema_version":1,"created":"2026-12-07T10:00:00.000+09:00","file":"master-s1.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        XCTAssertFalse(model.masterOutOfDate)
+
+        // Matching audio_sha256 stays current; mismatch marks masterOutOfDate = true
+        try #"{"schema_version":1,"created":"2026-12-07T10:00:00.000+09:00","file":"master-s1.wav","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{"fixes":[],"bases":[],"settings":{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0},"audio_sha256":"sha-v1"},"changed":[],"loudness":{"on":true,"target":-14.0,"ceiling":-1.0,"before":{"i":-20.0,"tp":-6.0},"gain_db":5.0,"after":{"i":-15.0,"tp":-1.0},"stopped_by_peak":false},"warnings":[]}"#
+            .write(to: d.appendingPathComponent("master.json"), atomically: true, encoding: .utf8)
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        XCTAssertFalse(model.masterOutOfDate)
+
+        try #"{"schema_version":1,"title":"t","slug":"shachange","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":1.0,"audio_sha256":"sha-v2"}"#
+            .write(to: d.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        model.open(d)
+        wait { model.loadedSlots.contains(Player.masterSlot) }
+        XCTAssertTrue(model.masterOutOfDate)
+    }
+
+    @MainActor
+    func testMCPStatusReadsReceiptAndMarksSeen() throws {
+        let d = try makeProject("mcpcheck")
+        let model = AppModel()
+        model.open(d)
+        model.addMark()
+        let markID = try XCTUnwrap(model.marks.first?.id)
+        model.request(markID)
+        let mark = try XCTUnwrap(model.marks.first)
+
+        let mcpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-mcp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: mcpDir, withIntermediateDirectories: true)
+        dirs.append(mcpDir)
+        let mcpURL = mcpDir.appendingPathComponent("mcp_seen.json")
+
+        let now = Date()
+        let future = ISO.formatter.string(from: now.addingTimeInterval(5))
+        let freshJSON = #"{"schema_version":1,"last_seen":"\#(ISO.now())","last_tool":"get_requests","profile":"full","project_requests_seen":{"mcpcheck":"\#(future)"}}"#
+        try Data(freshJSON.utf8).write(to: mcpURL)
+        model.refreshEnvironmentStatus(force: true, mcpURL: mcpURL)
+        if case .connected(_, let prof) = model.mcpStatus {
+            XCTAssertEqual(prof, "full")
+        } else {
+            XCTFail("Expected .connected, got \(model.mcpStatus)")
+        }
+        XCTAssertTrue(model.hasSeenMCP)
+        XCTAssertTrue(model.markRequestSeenByAI(mark))
+
+        let oldTS = ISO.formatter.string(from: now.addingTimeInterval(-3600))
+        let staleJSON = #"{"schema_version":1,"last_seen":"\#(oldTS)","last_tool":"get_requests","profile":"core","project_requests_seen":{"mcpcheck":"\#(oldTS)"}}"#
+        try Data(staleJSON.utf8).write(to: mcpURL)
+        model.refreshEnvironmentStatus(force: true, mcpURL: mcpURL)
+        if case .seenBefore(_, let prof) = model.mcpStatus {
+            XCTAssertEqual(prof, "core")
+        } else {
+            XCTFail("Expected .seenBefore, got \(model.mcpStatus)")
+        }
+        XCTAssertFalse(model.markRequestSeenByAI(mark))
+
+        try FileManager.default.removeItem(at: mcpURL)
+        model.refreshEnvironmentStatus(force: true, mcpURL: mcpURL)
+        XCTAssertEqual(model.mcpStatus, .notConnected)
+        XCTAssertFalse(model.hasSeenMCP)
+    }
+
+    @MainActor
+    func testUniqueProjectSlugDuplicateExtractionAndErrorState() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ss-slugs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("my-song"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("my-song-2"), withIntermediateDirectories: true)
+        dirs.append(root)
+
+        XCTAssertEqual(AppModel.uniqueProjectSlug(base: "my-song", in: root), "my-song-3")
+
+        let koOut = "✗ 이미 있는 프로젝트예요: /tmp/projects/Song (Remix) (다시 가져오려면 --force. 마커와 수정본은 남겨요)"
+        let enOut = "✗ The project already exists: /tmp/projects/Song (Remix) (use --force to import again; markers and fixes are kept)"
+        let jaOut = "✗ プロジェクトはすでにあります: /tmp/projects/Song (Remix)（もう一度取り込むには --force。マークと修正版は残ります）"
+        let zhOut = "✗ 项目已存在：/tmp/projects/Song (Remix)（要重新导入请用 --force，标记和修复版会保留）"
+        for out in [koOut, enOut, jaOut, zhOut] {
+            XCTAssertEqual(AppModel.extractDuplicateProjectURL(from: out)?.path, "/tmp/projects/Song (Remix)")
+        }
+
+        let model = AppModel()
+        model.presentError(title: "오류 제목", summary: "요약 메시지", detail: "세부 로그\n")
+        XCTAssertEqual(model.activeError?.title, "오류 제목")
+        XCTAssertEqual(model.activeError?.detail, "세부 로그")
+        XCTAssertEqual(model.status, "요약 메시지")
+        XCTAssertEqual(model.toastText, "")
+
+        model.status = "새 상태"
+        XCTAssertEqual(model.toastText, "새 상태")
+
+        model.dismissError()
+        XCTAssertNil(model.activeError)
+    }
+
+    @MainActor
+    func testDroppedUnsupportedFileShowsPersistentError() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("ss-drop-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        dirs.append(tmpDir)
+        let txt = tmpDir.appendingPathComponent("notes.txt")
+        try "hello".write(to: txt, atomically: true, encoding: .utf8)
+
+        let model = AppModel()
+        model.handleDroppedURL(txt)
+        XCTAssertNotNil(model.activeError)
+        XCTAssertEqual(model.activeError?.title, String(localized: "가져올 수 없는 파일이에요"))
+    }
+
+    func testSongUndoCoversKindClearBandResetCardsChooseDragAndDismissFinding() throws {
+        func step(_ undo: UndoManager, _ body: () -> Void) {
+            undo.beginUndoGrouping()
+            body()
+            undo.endUndoGrouping()
+        }
+
+        let d = try makeProject("song-undo")
+        let id = "m1"
+        try #"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.5,"fmin":1000,"fmax":3000,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        try writeCandidates(d, [("c1", 1, id)])
+        let model = AppModel()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.selectMark(id)
+
+        // setKind undo/redo
+        step(undo) { model.setKind(id, .melody) }
+        XCTAssertTrue(model.canUndo)
+        XCTAssertEqual(model.marks.first?.kind, .melody)
+        model.performUndo()
+        XCTAssertEqual(model.marks.first?.kind, .noise)
+        undo.redo()
+        XCTAssertEqual(model.marks.first?.kind, .melody)
+
+        // clearBand undo/redo
+        step(undo) { model.clearBand(id) }
+        XCTAssertNil(model.marks.first?.fmin)
+        XCTAssertNil(model.marks.first?.fmax)
+        model.performUndo()
+        XCTAssertEqual(model.marks.first?.fmin, 1000.0)
+        XCTAssertEqual(model.marks.first?.fmax, 3000.0)
+        undo.redo()
+        XCTAssertNil(model.marks.first?.fmin)
+
+        // resetCards undo
+        model.setCard(id, .deess, on: true, amount: 0.7, render: false)
+        XCTAssertNotNil(model.marks.first?.chain)
+        step(undo) { model.resetCards(id) }
+        XCTAssertNil(model.marks.first?.chain)
+        model.performUndo()
+        XCTAssertEqual(model.marks.first?.chain?.first { $0.kind == CardKind.deess.rawValue }?.amount, 0.7)
+
+        // choose + reopen undo
+        let cand = try XCTUnwrap(model.candidates.first { $0.id == "c1" })
+        step(undo) { model.choose(cand, for: id) }
+        XCTAssertEqual(model.marks.first?.status, "resolved")
+        XCTAssertEqual(model.marks.first?.chosen_candidate_id, "c1")
+        step(undo) { model.reopen(id) }
+        XCTAssertEqual(model.marks.first?.status, "open")
+        XCTAssertNil(model.marks.first?.chosen_candidate_id)
+        model.performUndo()
+        XCTAssertEqual(model.marks.first?.status, "resolved")
+        XCTAssertEqual(model.marks.first?.chosen_candidate_id, "c1")
+        model.performUndo()
+        XCTAssertEqual(model.marks.first?.status, "open")
+        XCTAssertNil(model.marks.first?.chosen_candidate_id)
+
+        // nudgeSelectedMark + dragMark undo
+        let s0 = try XCTUnwrap(model.marks.first?.start)
+        step(undo) { model.nudgeSelectedMark(0.1) }
+        XCTAssertEqual(try XCTUnwrap(model.marks.first?.start), s0 + 0.1, accuracy: 1e-6)
+        model.performUndo()
+        XCTAssertEqual(try XCTUnwrap(model.marks.first?.start), s0, accuracy: 1e-6)
+
+        step(undo) {
+            model.beginMarkDrag(id)
+            model.moveMark(id, to: s0 + 0.25)
+            model.endMarkDrag(id)
+        }
+        XCTAssertEqual(try XCTUnwrap(model.marks.first?.start), s0 + 0.25, accuracy: 1e-6)
+        model.performUndo()
+        XCTAssertEqual(try XCTUnwrap(model.marks.first?.start), s0, accuracy: 1e-6)
+
+        // dismissFinding + resetDismissedFindings undo
+        let f = Finding(id: "sib-1", check: "sibilance", scope: "place", start: 0.1, end: 0.3,
+                          fmin: nil, fmax: nil, score: nil, kind: .noise, title: "치찰음", detail: "detail", chain: nil)
+        step(undo) { model.dismissFinding(f) }
+        XCTAssertTrue(model.dismissedFindings.contains("sib-1"))
+        model.performUndo()
+        XCTAssertFalse(model.dismissedFindings.contains("sib-1"))
+        step(undo) { model.dismissFinding(f) }
+        step(undo) { model.resetDismissedFindings() }
+        XCTAssertTrue(model.dismissedFindings.isEmpty)
+        model.performUndo()
+        XCTAssertTrue(model.dismissedFindings.contains("sib-1"))
+
+        // deleteMark -> subsequent field edit -> undoDelete() preserves newer field undo
+        model.selection = 0.6...0.8
+        model.selectionBand = nil
+        model.addMark()
+        let id2 = try XCTUnwrap(model.marks.last?.id)
+        let origKind2 = try XCTUnwrap(model.marks.first { $0.id == id2 }?.kind)
+        step(undo) { model.deleteMark(id) }
+        XCTAssertNotNil(model.deletedMark)
+        step(undo) { model.setKind(id2, .ending) }
+        XCTAssertEqual(model.deletedMark?.commandZ, false)
+        model.undoDelete()
+        XCTAssertTrue(model.marks.contains { $0.id == id })
+        XCTAssertTrue(model.canUndo)
+        XCTAssertEqual(undo.undoActionName, String(localized: "마커 유형 변경"))
+        model.performUndo()
+        XCTAssertEqual(model.marks.first { $0.id == id2 }?.kind, origKind2)
+    }
+
+    func testStaleChosenMarkTrackedOnMoveAndClearedOnRenderOrReopen() throws {
+        let d = try makeProject("stale-fix")
+        let id = "m1"
+        let cardCandID = "cards-\(id)"
+        try #"{"schema_version":1,"marks":[{"id":"m1","start":0.1,"end":0.4,"fmin":800,"fmax":2500,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        try writeCandidates(d, [(cardCandID, 1, id)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.selectMark(id)
+
+        let cand = try XCTUnwrap(model.candidates.first { $0.id == cardCandID })
+
+        model.choose(cand, for: id)
+        XCTAssertTrue(model.staleChosenMarks.isEmpty)
+
+        // Moving mark flags chosen card fix as stale
+        model.nudgeSelectedMark(0.1)
+        XCTAssertTrue(model.staleChosenMarks.contains(id))
+        XCTAssertEqual(model.staleChosenMarkNumbers, [1])
+
+        // Completing a render clears stale flag
+        model.renderFinished(id, ok: true, text: "")
+        XCTAssertFalse(model.staleChosenMarks.contains(id))
+        XCTAssertTrue(model.staleChosenMarkNumbers.isEmpty)
+
+        // Resizing mark flags stale again, reopening clears it
+        model.updateMark(id) { $0.end += 0.1 }
+        XCTAssertTrue(model.staleChosenMarks.contains(id))
+        model.reopen(id)
+        XCTAssertFalse(model.staleChosenMarks.contains(id))
+
+        // Clearing band on chosen card fix flags stale, choosing original clears it
+        model.choose(cand, for: id)
+        model.clearBand(id)
+        XCTAssertTrue(model.staleChosenMarks.contains(id))
+        model.choose(nil, for: id)
+        XCTAssertFalse(model.staleChosenMarks.contains(id))
+    }
+}

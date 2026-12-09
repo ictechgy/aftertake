@@ -73,6 +73,7 @@ def test_each_codec_comes_back_on_the_masters_clock(song):
         near = {k: float(np.sum(x[mid] * np.roll(y, k, axis=0)[mid])) for k in range(-3, 4)}
         assert max(near, key=near.get) == 0, (v["preset"], near)
         assert v["tp"] is not None and v["peak_db"] < 0 and v["overs"]["samples"] == 0
+        assert v["peak_margin"] == round(m["inputs"]["settings"]["ceiling"] - v["tp"], 2)
     assert {v["preset"]: v["encoder"] for v in c["versions"]}["apple"] in ("afconvert", "aac_at", "aac")
     assert {v["preset"]: v["rate"] for v in c["versions"]} == {"apple": SR, "youtube": 48000, "spotify": 44100}
     # what the encoders really wrote, read back from the encoded files
@@ -91,10 +92,42 @@ def test_a_decode_past_full_scale_is_counted_and_placed(song):
     c = C.build(song)
     hot = [v for v in c["versions"] if v["overs"]["samples"] > 0]
     assert hot, [v["peak_db"] for v in c["versions"]]
+    worst = max(max(v["tp"], v["peak_db"]) for v in c["versions"])
+    assert c["suggested_ceiling"] == round(-1.0 - max(0.3, worst + 1.1), 1)
+    assert read_json(song.root / "codec.json")["suggested_ceiling"] == c["suggested_ceiling"]
     for v in hot:
         assert v["peak_db"] > 0 and v["tp"] > 0 and v["overs"]["count"] >= len(v["overs"]["places"]) > 0
         assert all(1.95 <= s and e <= 2.55 for s, e in v["overs"]["places"]), v["overs"]["places"]
         assert float(np.abs(_audio(song, v)).max()) > 1.0        # kept as decoded, not clipped
+
+
+@pytest.mark.parametrize(("ceiling", "master_tp", "tp", "peak_db", "overs", "margin", "suggested"), [
+    (-1.5, -2.0, -1.7, -1.1, 0, 0.2, -2.5),       # sample peak is the worst decoded measurement
+    (None, None, None, 0.12, 5, None, -2.2),       # missing master peak and ceiling
+    (-2.0, -0.5, -1.9, -2.5, 0, -0.1, -2.1),     # force the recommendation below the current setting
+    (-6.0, -5.2, 4.1, 3.4, 5, -10.1, -6.0),      # clamp to the supported range
+    (-1.0, -1.5, -1.6, -2.0, 0, 0.6, None),
+    (-1.0, None, None, None, 0, None, None),       # a silent decode
+])
+def test_cached_recipe_three_derives_peak_advice_without_reencoding(song, monkeypatch, ceiling, master_tp,
+                                                                   tp, peak_db, overs, margin, suggested):
+    master = _given_master(song, _tonal(2.0))
+    if ceiling is not None:
+        master["inputs"] = {"settings": {"ceiling": ceiling}}
+        write_json(song.root / "master.json", master)
+    audio = "codec-apple-test.f32"
+    np.zeros((8, 2), dtype="<f4").tofile(song.root / audio)
+    path = song.root / "codec.json"
+    write_json(path, {"recipe": 3, "master_file": master["file"], "master_tp": master_tp,
+                      "versions": [{"file": audio, "tp": tp, "peak_db": peak_db, "overs": {"samples": overs}}]})
+    monkeypatch.setattr(C, "_build", lambda *_: pytest.fail("recipe-3 preview was re-encoded"))
+
+    status = C.status(song)
+    assert status["out_of_date"] is False and status["recipe"] == 3
+    assert status["versions"][0]["peak_margin"] == margin and status["suggested_ceiling"] == suggested
+    assert C.ensure(song) == status
+    saved = read_json(path)
+    assert saved["versions"][0]["peak_margin"] == margin and saved["suggested_ceiling"] == suggested
 
 
 def test_overs_merge_samples_close_together_and_keep_at_most_twenty():
@@ -195,8 +228,8 @@ def test_a_mono_song_is_streamed_as_stereo(tmp_path, monkeypatch):
     m = M.build(p)
     c = C.build(p)
     assert len(c["versions"]) == 3 and c["channels"] == 1
-    # afconvert would keep it mono (and at a mono rate): ffmpeg's Apple encoder takes it as stereo
-    assert {v["preset"]: v["encoder"] for v in c["versions"]}["apple"] in ("aac_at", "aac")
+    # recipe 3 upmixes mono through afconvert (-c 2 -m 0 0) at 32-bit float precision
+    assert {v["preset"]: v["encoder"] for v in c["versions"]}["apple"] in ("afconvert", "aac_at", "aac")
     assert all(v["stream"]["channels"] == 2 for v in c["versions"])
     x = decode(p.root / m["file"], SR, 1)
     mid = slice(int(0.5 * SR), int(2.5 * SR))
@@ -206,6 +239,14 @@ def test_a_mono_song_is_streamed_as_stereo(tmp_path, monkeypatch):
         # up to stereo and back down is level for level (not 3 dB louder or quieter)
         ratio = 20 * np.log10(np.sqrt(np.mean(y[mid] ** 2)) / np.sqrt(np.mean(x[mid] ** 2)))
         assert abs(ratio) < 0.5, (v["preset"], ratio)
+
+
+def test_afconvert_recipes_cover_mono_and_bats_resampling(monkeypatch):
+    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", "aac_at", "aac"}))
+    mono = C.recipes(C.PRESETS[0], 48000, 1)[0]
+    assert mono[0] == "afconvert" and "-q" in mono[2] and "--src-complexity" not in mono[2]
+    hi_res = C.recipes(C.PRESETS[0], 96000, 2)[0]
+    assert hi_res[0] == "afconvert" and "--src-complexity" in hi_res[2] and "bats" in hi_res[2] and "127" in hi_res[2]
 
 
 def test_a_96khz_song_is_encoded_at_48khz_and_comes_back_at_its_own_rate(tmp_path, monkeypatch):
@@ -554,7 +595,7 @@ def test_the_app_knows_the_engines_recipe():
     change together, or the app hides every new preview."""
     import re
     from pathlib import Path
-    swift = (Path(__file__).resolve().parents[2] / "app/Sources/AfterTake/Model/Models.swift").read_text("utf-8")
+    swift = (Path(__file__).resolve().parents[2] / "app/Sources/AfterTakeCore/Model/Models.swift").read_text("utf-8")
     assert int(re.search(r"static let currentRecipe = (\d+)", swift).group(1)) == C.RECIPE
 
 

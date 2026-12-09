@@ -1,5 +1,6 @@
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// The transport: 처음으로 (the button and Home).
 final class TransportTests: ProjectTestCase {
@@ -37,5 +38,48 @@ final class TransportTests: ProjectTestCase {
         settle()
         XCTAssertEqual(c.viewStart, 0, accuracy: 1e-9)
         XCTAssertEqual(c.pps, zoom, accuracy: 1e-9, "the zoom stays")
+    }
+
+    func testTimelineLayoutKeepsSpectrogramAnd12StemsAccessibleOnSmallWindows() {
+        let sizes = [
+            CGSize(width: 960, height: 540),
+            CGSize(width: 1100, height: 760),
+        ]
+        for size in sizes {
+            for noteRows in [0, 16] {
+                var layout = TimelineLayout(
+                    bounds: CGRect(origin: .zero, size: size),
+                    showSpectrum: true,
+                    stemCount: 12,
+                    gutter: TimelineLayout.gutterStems,
+                    noteRows: noteRows
+                )
+                XCTAssertGreaterThanOrEqual(layout.spectro.height, TimelineLayout.spectroMin)
+                XCTAssertGreaterThanOrEqual(layout.wave.height, TimelineLayout.waveMin)
+                if size.height == 540 || noteRows > 0 {
+                    XCTAssertGreaterThan(layout.maxScrollY, 0)
+                }
+                XCTAssertEqual(layout.rulerLane.minY, 0)
+                XCTAssertEqual(layout.lyricsLane.minY, TimelineLayout.ruler)
+
+                // Every stem has easy-to-hit height and is reachable between pinned lyrics and window bottom
+                for i in 0..<12 {
+                    layout.scrollY = 0
+                    let stem = layout.stemRect(i)
+                    XCTAssertGreaterThanOrEqual(stem.height, 26)
+                    layout.scrollY = min(layout.maxScrollY, max(0, stem.minY - layout.lyricsLane.maxY))
+                    let scrolledStem = layout.stemRect(i)
+                    XCTAssertGreaterThanOrEqual(scrolledStem.minY, layout.lyricsLane.maxY - 0.5)
+                    XCTAssertLessThanOrEqual(scrolledStem.maxY, size.height + 0.5)
+                }
+
+                // Scrolling to bottom reveals the entire spectrogram below pinned lanes
+                layout.scrollY = layout.maxScrollY
+                XCTAssertEqual(layout.rulerLane.minY, 0)
+                XCTAssertEqual(layout.lyricsLane.minY, TimelineLayout.ruler)
+                XCTAssertGreaterThanOrEqual(layout.spectro.minY, layout.lyricsLane.maxY)
+                XCTAssertLessThanOrEqual(layout.spectro.maxY, size.height + 0.5)
+            }
+        }
     }
 }

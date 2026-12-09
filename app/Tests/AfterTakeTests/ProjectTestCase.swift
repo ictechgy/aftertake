@@ -1,6 +1,7 @@
 import AVFoundation
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// Model tests on throwaway project folders: a one-second silent song, with marks, fixes and AI marks written as
 /// the app and the engine write them.

@@ -1,6 +1,7 @@
 import AVFoundation
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 final class ModelTests: XCTestCase {
     func testMarkRoundTripKeepsEngineFields() throws {
@@ -99,5 +100,72 @@ final class ModelTests: XCTestCase {
         let left = try FileManager.default.contentsOfDirectory(atPath: cache.path)
         XCTAssertEqual(left.filter { $0.hasSuffix(".f32") }.count, 12, "one cache file per audio file: \(left)")
         XCTAssertEqual(left.filter { $0.hasSuffix(".part") }, [], "no temp file left")
+    }
+
+    func testPCMMapRejectsZeroChannels() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pcm-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let raw = dir.appendingPathComponent("test.f32")
+        try Data(repeating: 0, count: 128).write(to: raw)
+        XCTAssertThrowsError(try PCM.map(raw, channels: 0, sampleRate: 48000)) { error in
+            guard case PCM.LoadError.unreadable = error else {
+                XCTFail("Expected PCM.LoadError.unreadable, got \(error)")
+                return
+            }
+        }
+        XCTAssertThrowsError(try PCM.map(raw, channels: 2, sampleRate: 0))
+    }
+
+    func testBeatMixerReclaimReleasesRetiredAndFinishedAuditions() {
+        let shortVoice = VoiceBuffer(mono: [Float](repeating: 0.25, count: 100))
+        let snap1 = BeatSnapshot(
+            id: 101,
+            events: [BeatEvent(frame: 0, voice: 0, gainL: 1, gainR: 1, row: 0, step: 0)],
+            voices: [shortVoice],
+            lengthFrames: 4800,
+            stepFrames: 300,
+            sectionStarts: [0, 4800],
+            rowCount: 1
+        )
+        let snap2 = BeatSnapshot(
+            id: 102,
+            events: [],
+            voices: [],
+            lengthFrames: 4800,
+            stepFrames: 300,
+            sectionStarts: [0, 4800],
+            rowCount: 1
+        )
+        let m = BeatMixer()
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: 512)
+        let r = UnsafeMutablePointer<Float>.allocate(capacity: 512)
+        defer { l.deallocate(); r.deallocate() }
+
+        m.install(snap1)
+        m.play()
+        m.render(50, l, r)
+        m.install(snap2)
+
+        // snap1's voice still has 50 frames left: reclaim must keep it
+        let (free1, heard1) = m.reclaim()
+        XCTAssertTrue(free1.isEmpty)
+        XCTAssertTrue(heard1.isEmpty)
+
+        let shortAudition = VoiceBuffer(mono: [Float](repeating: 0.2, count: 100))
+        let longAudition = VoiceBuffer(mono: [Float](repeating: 0.2, count: 2000))
+        m.audition(shortAudition, gain: 0.5)
+        m.audition(longAudition, gain: 0.5)
+
+        m.render(200, l, r)
+        let (free2, heard2) = m.reclaim()
+        XCTAssertEqual(free2.map(\.id), [101])
+        XCTAssertEqual(heard2.count, 1)
+        XCTAssertTrue(heard2.first === shortAudition)
+
+        for _ in 0..<5 { m.render(512, l, r) }
+        let (_, heard3) = m.reclaim()
+        XCTAssertEqual(heard3.count, 1)
+        XCTAssertTrue(heard3.first === longAudition)
     }
 }

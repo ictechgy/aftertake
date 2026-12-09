@@ -1,5 +1,6 @@
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// The app speaks Korean, English, Japanese and Chinese (Simplified). These tests read the String Catalog itself
 /// (the test bundle has no translations, so lookups would just return the Korean key).

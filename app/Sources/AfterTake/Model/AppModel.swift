@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     // project
     @Published private(set) var root: URL?
     @Published private(set) var meta: ProjectMeta?
+    @Published private(set) var linkedBeatURL: URL?
     /// An open beat (project.json `kind: "beat"`, 2026-11-25): its own screen and player; the song state is empty.
     @Published private(set) var beat: BeatModel?
     @Published private(set) var lines: [LyricLine] = []
@@ -55,6 +56,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var checkingUp = false
     /// 악기별 소리 (stems.json): the parts, which are loaded, and what the user is listening to.
     @Published private(set) var stems: StemsFile?
+    /// A local split (stems-local) running.
+    @Published private(set) var splittingStems = false
+    /// A MIDI import running.
+    @Published private(set) var importingMIDI = false
+    /// 박자·마디 (tempo.json), and an analysis running.
+    @Published private(set) var tempo: TempoFile?
+    @Published private(set) var analyzingBeats = false
     /// 음표 (melody.json) and the part shown in the piano-roll lane (nil: lane hidden).
     @Published private(set) var melody: MelodyFile?
     @Published var notePart: String?
@@ -89,8 +97,141 @@ final class AppModel: ObservableObject {
     /// this slot once it is loaded, if the user is still at that mark (nil: any) and the slot still holds that
     /// fix; `removed` hears its difference. Any newer choice (setActive, a row) drops it.
     private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool)?
-    @Published var status: String = ""
+    @Published var status: String = "" {
+        didSet {
+            statusSerial &+= 1
+            if activeError != nil && status != suppressToastForStatus {
+                suppressToastForStatus = nil
+            }
+        }
+    }
+    @Published private(set) var statusSerial = 0
+    @Published private(set) var activeJobs: [AppJob] = []
+    @Published var activeError: AppError?
+    @Published var showSetupGuide = false
+    @Published var showSaveSheet = false
+    @Published var showShortcuts = false
+    @Published var showLinkSheet = false
+    @Published var linkRunning = false
+    @Published var linkPort = 48120
+    @Published var linkPIN = ""
+    @Published var linkPairingOpen = false
+    @Published var linkConnectedCount = 0
+    @Published var linkPairedDevices: [LinkPairedDevice] = []
+    @Published var linkAddresses: [(name: String, ip: String)] = []
+    @Published var linkEnabled: Bool = UserDefaults.standard.bool(forKey: "afterTakeLinkEnabled")
+    var linkServer: AfterTakeLinkServer?
+    let linkDeviceStore = UserDefaultsLinkDeviceStore()
+    var linkServerID: String {
+        if let existing = UserDefaults.standard.string(forKey: "afterTakeLink.serverID"), !existing.isEmpty {
+            return existing
+        }
+        let created = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(created, forKey: "afterTakeLink.serverID")
+        return created
+    }
+    @Published private(set) var canUndo = false
+    @Published private(set) var staleChosenMarks: Set<String> = []
+    @Published private(set) var engineUVPath: String?
+    @Published private(set) var engineDirPresent = false
+    @Published private(set) var mcpStatus: MCPConnectionStatus = .notConnected
+    @Published private(set) var mcpRequestsSeen: [String: Date] = [:]
+
+    var engineReady: Bool { engineUVPath != nil && engineDirPresent }
+    var hasSeenMCP: Bool { mcpStatus.hasBeenSeen }
+    var isImportingOrCreating: Bool { activeJobs.contains { $0.kind == .importing || $0.kind == .creatingBeat } }
+    var toastText: String {
+        if activeError != nil, status == suppressToastForStatus { return "" }
+        return status
+    }
+
+    private var suppressToastForStatus: String?
+    private var runningProcesses: [UUID: Process] = [:]
+    private var cancelledJobIDs: Set<UUID> = []
+    private var projectJobIDs: Set<UUID> = []
+    private var navigationGeneration = 0
+    private var lastMCPStamp: ProjectFiles.FileStamp?
+    private var undoObservers: [NSObjectProtocol] = []
+    private var markDragStart: [String: (start: Double, end: Double)] = [:]
+
+    var staleChosenMarkNumbers: [Int] {
+        marks.enumerated().compactMap { i, m in staleChosenMarks.contains(m.id) ? i + 1 : nil }
+    }
+
+    struct AppJob: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case importing, creatingBeat, stems, midi, beats, checkup, master, export, codec, similar, donors
+        }
+        let id: UUID
+        let kind: Kind
+        let title: String
+        var detail: String?
+        let cancellable: Bool
+    }
+
+    struct AppError: Identifiable, Equatable {
+        enum ActionKind: Equatable {
+            case retryImport(URL, slug: String?)
+            case openExistingProject(URL)
+            case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
+            case retryLocalStems(mode: String, acceptResearch: Bool)
+            case retryMIDI(URL)
+            case retryBeats(force: Bool)
+            case retryCheckup
+            case retryBuildMaster
+            case retryExport(dir: URL, exportDAW: String?, exportFormat: String?)
+            case retryCodec
+            case openSetupGuide
+        }
+        struct Action: Identifiable, Equatable {
+            let id = UUID()
+            let label: String
+            let primary: Bool
+            let kind: ActionKind
+        }
+        let id = UUID()
+        let title: String
+        let summary: String
+        let detail: String?
+        let actions: [Action]
+    }
+
+    enum MCPConnectionStatus: Equatable {
+        case connected(lastSeen: Date, profile: String?)
+        case seenBefore(lastSeen: Date, profile: String?)
+        case notConnected
+        var isConnected: Bool { if case .connected = self { return true }; return false }
+        var hasBeenSeen: Bool { if case .notConnected = self { return false }; return true }
+        var profile: String? {
+            switch self {
+            case .connected(_, let p), .seenBefore(_, let p): return p
+            case .notConnected: return nil
+            }
+        }
+    }
+
+    private struct MCPStateFile: Decodable {
+        var schema_version: Int?
+        var last_seen: String?
+        var last_tool: String?
+        var profile: String?
+        var project_requests_seen: [String: String]?
+    }
+
     @Published private(set) var projectList: [URL] = []
+    /// A project created/imported in the background or outside the app (e.g. via AI `create_beat`) ready for a 1-click switch.
+    struct IncomingProject: Equatable {
+        let url: URL
+        let title: String
+        let isBeat: Bool
+    }
+    @Published private(set) var incomingProject: IncomingProject?
+    private var incomingQueue: [IncomingProject] = []
+    private var knownProjects: Set<String> = []
+    private var seededKnownProjects = false
+    private var creatingBeatInApp = false
+    private var projectListTimer: Timer?
+    private var activeObserver: NSObjectProtocol?
 
     // audio + analysis
     private(set) var player: Player?
@@ -116,8 +257,52 @@ final class AppModel: ObservableObject {
             scheduleSession()   // open_mark: the AI reads "3번 수정본" as this marker's
         }
     }
-    /// The window's undo manager (the window's view hands it over): ⌘Z brings a deleted marker back.
-    weak var undoManager: UndoManager?
+    /// The window's undo manager (the window's view hands it over): ⌘Z undoes mark/card/choice/checkup changes.
+    weak var undoManager: UndoManager? {
+        didSet {
+            if oldValue !== undoManager { syncUndoObservers() }
+            syncCanUndo()
+        }
+    }
+
+    func performUndo() {
+        guard let u = undoManager, u.canUndo else { return }
+        u.undo()
+        syncCanUndo()
+        DispatchQueue.main.async { [weak self] in self?.syncCanUndo() }
+    }
+
+    private func syncCanUndo() {
+        let can = undoManager?.canUndo ?? false
+        if canUndo != can { canUndo = can }
+    }
+
+    private func syncUndoObservers() {
+        for obs in undoObservers { NotificationCenter.default.removeObserver(obs) }
+        undoObservers = []
+        guard let u = undoManager else { return }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            .NSUndoManagerDidCloseUndoGroup,
+            .NSUndoManagerDidUndoChange,
+            .NSUndoManagerDidRedoChange,
+        ]
+        for name in names {
+            undoObservers.append(nc.addObserver(forName: name, object: u, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.syncCanUndo() }
+            })
+        }
+        undoObservers.append(nc.addObserver(forName: .NSUndoManagerDidOpenUndoGroup, object: u, queue: .main) { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in self?.syncCanUndo() }
+        })
+    }
+
+    private func registerFieldUndo(named name: String, _ block: @escaping (AppModel) -> Void) {
+        undoManager?.registerUndo(withTarget: self, handler: block)
+        undoManager?.setActionName(name)
+        deletedMark?.commandZ = false
+        syncCanUndo()
+    }
     /// The marker just deleted, for the panel's 되돌리기 (the same as ⌘Z) while it shows.
     struct DeletedMark: Equatable {
         let mark: Mark
@@ -189,8 +374,12 @@ final class AppModel: ObservableObject {
     /// One-time bubbles: not in screenshot runs unless AFTERTAKE_HINTS=1 asks to check them.
     static let showsHints = !debugRun || ProcessInfo.processInfo.environment["AFTERTAKE_HINTS"] == "1"
     @Published var showSpectrum = UserDefaults.standard.bool(forKey: "showSpectrum") {
-        didSet { if !Self.debugRun { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") } }
+        didSet {
+            if !Self.debugRun { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") }
+            if showSpectrum { ensureLoadedSpectrograms() }
+        }
     }
+    private var pendingSpectrogramPaths: Set<String> = []
     @Published private(set) var appliedGains = [Float](repeating: 1, count: Player.slotCount)
     @Published private(set) var isPlaying = false
     @Published var lastKind: MarkKind = .noise
@@ -201,7 +390,7 @@ final class AppModel: ObservableObject {
     /// Debug (AFTERTAKE_VIEW=a,b): viewport to show.
     @Published var debugView: (Double, Double)?
 
-    private var files: ProjectFiles?
+    private(set) var files: ProjectFiles?
     private var pollTimer: Timer?
     private var tickTimer: Timer?
     private var sessionWork: DispatchWorkItem?
@@ -223,6 +412,269 @@ final class AppModel: ObservableObject {
     var duration: Double { meta?.duration ?? 0 }
     var title: String { meta?.title ?? beat?.title ?? "AfterTake" }
 
+    init() {
+        refreshEnvironmentStatus(force: true)
+    }
+
+    // MARK: environment, MCP state, jobs, and errors
+
+    func refreshEnvironmentStatus(force: Bool = false, mcpURL: URL = Paths.mcpStateURL) {
+        let uv = Paths.uv
+        if engineUVPath != uv { engineUVPath = uv }
+        let dirOK = FileManager.default.fileExists(atPath: Paths.engineDir.appendingPathComponent("pyproject.toml").path)
+        if engineDirPresent != dirOK { engineDirPresent = dirOK }
+
+        let stamp = ProjectFiles.stamp(at: mcpURL)
+        guard force || stamp != lastMCPStamp else { return }
+        lastMCPStamp = stamp
+        guard stamp != nil,
+              let data = try? Data(contentsOf: mcpURL),
+              let state = try? JSONDecoder().decode(MCPStateFile.self, from: data),
+              let seenStr = state.last_seen,
+              let seenDate = ISO.parse(seenStr) else {
+            if mcpStatus != .notConnected { mcpStatus = .notConnected }
+            if !mcpRequestsSeen.isEmpty { mcpRequestsSeen = [:] }
+            return
+        }
+        let nextStatus: MCPConnectionStatus = Date().timeIntervalSince(seenDate) <= 1800
+            ? .connected(lastSeen: seenDate, profile: state.profile)
+            : .seenBefore(lastSeen: seenDate, profile: state.profile)
+        if mcpStatus != nextStatus { mcpStatus = nextStatus }
+        var seenMap: [String: Date] = [:]
+        for (slug, ts) in state.project_requests_seen ?? [:] {
+            if let d = ISO.parse(ts) { seenMap[slug] = d }
+        }
+        if mcpRequestsSeen != seenMap { mcpRequestsSeen = seenMap }
+    }
+
+    func markRequestSeenByAI(_ mark: Mark) -> Bool {
+        guard let reqStr = mark.requested,
+              let reqDate = ISO.parse(reqStr),
+              let slug = meta?.slug ?? root?.lastPathComponent,
+              let seenDate = mcpRequestsSeen[slug] else { return false }
+        return seenDate >= reqDate
+    }
+
+    func dismissError() {
+        activeError = nil
+        suppressToastForStatus = nil
+    }
+
+    func presentError(title: String, summary: String, detail: String? = nil, actions: [AppError.Action] = []) {
+        let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeError = AppError(title: title, summary: summary,
+                               detail: (cleanDetail?.isEmpty ?? true) ? nil : cleanDetail,
+                               actions: actions)
+        suppressToastForStatus = summary
+        status = summary
+    }
+
+    private static func isUVMissing(_ text: String) -> Bool {
+        text.contains(String(localized: "uv를 찾지 못했어요"))
+    }
+
+    private func presentUVMissingError(detail: String? = nil) {
+        let msg = String(localized: "uv를 찾지 못했어요")
+        presentError(
+            title: String(localized: "엔진(uv)을 찾지 못했어요"),
+            summary: String(localized: "오디오 처리와 곡 가져오기를 쓰려면 Python 패키지 도구 uv가 설치돼 있어야 해요."),
+            detail: detail,
+            actions: [AppError.Action(label: String(localized: "설치 및 연결 안내"), primary: true, kind: .openSetupGuide)]
+        )
+        suppressToastForStatus = msg
+        status = msg
+    }
+
+    func performErrorAction(_ action: AppError.Action) {
+        dismissError()
+        switch action.kind {
+        case .retryImport(let url, let slug):
+            importSong(url, slug: slug)
+        case .openExistingProject(let url):
+            open(url)
+        case .retryNewBeat(let title, let template, let showVibePicker):
+            newBeat(title: title, template: template, showVibePicker: showVibePicker)
+        case .retryLocalStems(let mode, let acceptResearch):
+            separateLocalStems(mode: mode, acceptResearchWeights: acceptResearch)
+        case .retryMIDI(let url):
+            importMIDI(url)
+        case .retryBeats(let force):
+            analyzeBeats(force: force)
+        case .retryCheckup:
+            runCheckup()
+        case .retryBuildMaster:
+            buildMaster()
+        case .retryExport(let dir, let daw, let format):
+            exportMaster(to: dir, exportDAW: daw, exportFormat: format)
+        case .retryCodec:
+            buildCodec()
+        case .openSetupGuide:
+            refreshEnvironmentStatus(force: true)
+            showSetupGuide = true
+        }
+    }
+
+    func cancelJob(_ id: UUID) {
+        guard activeJobs.contains(where: { $0.id == id }) else { return }
+        cancelledJobIDs.insert(id)
+        updateJobDetail(id, String(localized: "취소하는 중…"))
+        guard let p = runningProcesses[id] else { return }
+        if p.isRunning {
+            p.terminate()
+            let pid = p.processIdentifier
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                if let active = self?.runningProcesses[id], active === p, active.isRunning {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
+    private func cancelProjectJobs() {
+        for id in projectJobIDs {
+            cancelledJobIDs.insert(id)
+            if let p = runningProcesses[id], p.isRunning {
+                p.terminate()
+            }
+            activeJobs.removeAll { $0.id == id }
+        }
+        projectJobIDs.removeAll()
+    }
+
+    private func updateJobDetail(_ id: UUID, _ line: String) {
+        guard let i = activeJobs.firstIndex(where: { $0.id == id }) else { return }
+        if activeJobs[i].detail != line { activeJobs[i].detail = line }
+    }
+
+    private func launchEngineJob(
+        kind: AppJob.Kind,
+        title: String,
+        initialDetail: String? = nil,
+        args: [String],
+        extraEnv: [String: String] = [:],
+        cancellable: Bool = true,
+        in projectFiles: ProjectFiles? = nil,
+        done: @escaping (_ ok: Bool, _ cancelled: Bool, _ text: String) -> Void
+    ) {
+        refreshEnvironmentStatus(force: false)
+        guard let uv = Paths.uv else {
+            presentUVMissingError()
+            done(false, false, "✗ " + String(localized: "uv를 찾지 못했어요"))
+            return
+        }
+        dismissError()
+        let jobID = UUID()
+        activeJobs.append(AppJob(id: jobID, kind: kind, title: title, detail: initialDetail, cancellable: cancellable))
+        if projectFiles != nil { projectJobIDs.insert(jobID) }
+
+        let engine = Paths.engineDir.path
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: uv)
+        p.arguments = ["run", "--project", engine, "aftertake-engine"] + args
+        var env = Paths.engineEnvironment
+        for (k, v) in extraEnv { env[k] = v }
+        p.environment = env
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        runningProcesses[jobID] = p
+
+        work.async { [weak self] in
+            var ok = false
+            var acc = Data()
+            var lineBuf = Data()
+            var launchError: String?
+            do {
+                try p.run()
+                DispatchQueue.main.async { [weak self] in
+                    if let self, self.cancelledJobIDs.contains(jobID), p.isRunning { p.terminate() }
+                }
+                let handle = out.fileHandleForReading
+                while true {
+                    let chunk = handle.availableData
+                    if chunk.isEmpty { break }
+                    acc.append(chunk)
+                    lineBuf.append(chunk)
+                    while let idx = lineBuf.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                        let lineData = lineBuf.prefix(upTo: idx)
+                        lineBuf.removeSubrange(...idx)
+                        if let raw = String(data: lineData, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           !raw.isEmpty,
+                           !raw.hasPrefix("프로젝트: "),
+                           !raw.hasPrefix("내보냄: ") {
+                            let display = raw.hasPrefix("✗ ") ? String(raw.dropFirst(2)) : raw
+                            DispatchQueue.main.async { [weak self] in
+                                self?.updateJobDetail(jobID, display)
+                            }
+                        }
+                    }
+                }
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                launchError = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
+            }
+            let text = launchError ?? (String(data: acc, encoding: .utf8) ?? "")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.runningProcesses.removeValue(forKey: jobID)
+                self.projectJobIDs.remove(jobID)
+                self.activeJobs.removeAll { $0.id == jobID }
+                let cancelled = self.cancelledJobIDs.remove(jobID) != nil
+                if let projectFiles, self.files !== projectFiles { return }
+                done(ok && !cancelled, cancelled, text)
+            }
+        }
+    }
+
+    static func uniqueProjectSlug(base: String, in root: URL = Paths.projectsRoot) -> String {
+        let trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = trimmed.isEmpty ? "song" : trimmed
+        let fm = FileManager.default
+        var n = 2
+        while fm.fileExists(atPath: root.appendingPathComponent("\(clean)-\(n)").path) {
+            n += 1
+        }
+        return "\(clean)-\(n)"
+    }
+
+    static let supportedAudioExtensions: Set<String> = ["wav", "flac", "mp3", "m4a", "aiff", "aif"]
+
+    func handleDroppedURL(_ url: URL) {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        if isDir.boolValue {
+            if fm.fileExists(atPath: url.appendingPathComponent("project.json").path) {
+                open(url)
+            } else {
+                importSong(url)
+            }
+            return
+        }
+        let ext = url.pathExtension.lowercased()
+        if ext == "mid" || ext == "midi" {
+            if files != nil {
+                importMIDI(url)
+            } else {
+                presentError(
+                    title: String(localized: "MIDI를 넣을 곡이 열려 있지 않아요"),
+                    summary: String(localized: "먼저 곡을 가져오거나 연 다음 .mid 파일을 놓아 주세요.")
+                )
+            }
+            return
+        }
+        if ext == "zip" || Self.supportedAudioExtensions.contains(ext) {
+            importSong(url)
+        } else {
+            presentError(
+                title: String(localized: "가져올 수 없는 파일이에요"),
+                summary: String(localized: "오디오 파일(.mp3·.wav·.m4a·.flac·.aiff), Suno ZIP, 또는 곡 폴더를 놓아 주세요.")
+            )
+        }
+    }
+
     // MARK: open
 
     func open(_ url: URL) {
@@ -234,9 +686,13 @@ final class AppModel: ObservableObject {
             return
         }
         guard let m = f.read(ProjectMeta.self, "project.json") else {
-            status = String(localized: "프로젝트를 열 수 없어요: \(url.lastPathComponent)")
+            let msg = String(localized: "프로젝트를 열 수 없어요: \(url.lastPathComponent)")
+            presentError(title: String(localized: "프로젝트를 열지 못했어요"), summary: msg)
             return
         }
+        navigationGeneration &+= 1
+        dismissError()
+        cancelProjectJobs()
         if files != nil { flush() }
         beat?.close()
         beat = nil
@@ -247,14 +703,18 @@ final class AppModel: ObservableObject {
         files = f
         root = url
         meta = m
+        refreshLinkedBeat()
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]   // a read of the project left (or of this one before) is not waited for: it reads again here
+        pendingSpectrogramPaths.removeAll()
         spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         // a deleted marker belongs to the project it came from: never bring it back into another one
         if url != shownRoot { deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:] }
         shownRoot = url
+        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        syncCanUndo()
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
         marks = []; lyricsOffset = 0; takenAIMarks = [:]; marksUnreadable = false; marksOnDisk = []; numbers = [:]
@@ -264,7 +724,9 @@ final class AppModel: ObservableObject {
         donorSearches = []; searchingDonorsMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
+        splittingStems = false; importingMIDI = false
         melody = nil; notePart = nil; pickedNote = nil
+        tempo = nil; analyzingBeats = false
         master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
         codec = nil; codecPartner = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
@@ -274,7 +736,7 @@ final class AppModel: ObservableObject {
         player?.rate = speed
         _ = f.changed("project.json")
         reloadLyrics(); reloadMarks(); reloadSettings(); reloadCandidates(); reloadSuggestions(); reloadDonors(); reloadCheckup()
-        reloadStems(); reloadMelody(); reloadMaster()
+        reloadStems(); reloadMelody(); reloadTempo(); reloadMaster()
         loadSource(slot: 0, file: f.url(m.audio))
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
@@ -288,11 +750,26 @@ final class AppModel: ObservableObject {
         // marker of its own) are in; its status is the newer news
         reloadAIMarks()
         projectList = Paths.listProjects()
+        if !seededKnownProjects {
+            knownProjects = Set(projectList.map(\.path))
+            seededKnownProjects = true
+        }
+        knownProjects.insert(url.path)
+        incomingQueue.removeAll { $0.url == url }
+        if incomingProject?.url == url {
+            incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
+        }
         writeSession()
+        linkServer?.broadcastChange(slug: url.lastPathComponent)
     }
 
     func openLastOrFirst() {
+        let projects = Paths.projectsRoot
+        DispatchQueue.global(qos: .utility).async { BeatSongBridge.sweepStaleStages(in: projects) }
         projectList = Paths.listProjects()
+        knownProjects = Set(projectList.map(\.path))
+        seededKnownProjects = true
+        if !Self.debugRun { startProjectWatch() }
         if let debug = ProcessInfo.processInfo.environment["AFTERTAKE_OPEN"] {   // debug: open this folder, remember nothing
             let last = UserDefaults.standard.string(forKey: "lastProject")
             open(URL(fileURLWithPath: debug))
@@ -307,11 +784,83 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func startProjectWatch() {
+        guard projectListTimer == nil else { return }
+        projectListTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshProjectList() }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshProjectList() }
+        }
+    }
+
+    func refreshProjectList() {
+        refreshEnvironmentStatus(force: false)
+        let current = Paths.listProjects()
+        if current != projectList {
+            projectList = current
+            refreshLinkedBeat()
+            beat?.refreshLinkedSong()
+            linkServer?.broadcastChange(slug: nil)
+        }
+        let currentPaths = Set(current.map(\.path))
+        incomingQueue.removeAll { !currentPaths.contains($0.url.path) || $0.url == root }
+        if let inc = incomingProject, !currentPaths.contains(inc.url.path) || inc.url == root {
+            incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
+        }
+        guard seededKnownProjects else {
+            knownProjects = currentPaths
+            seededKnownProjects = true
+            return
+        }
+        knownProjects.formIntersection(currentPaths)
+        guard !creatingBeatInApp else { return }
+        let added = current.filter { !knownProjects.contains($0.path) && $0 != root }.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if da != db { return da > db }
+            return a.lastPathComponent > b.lastPathComponent
+        }
+        for url in added {
+            let f = ProjectFiles(root: url)
+            guard let k = f.read(ProjectKind.self, "project.json") else { continue }
+            if k.kind == "beat" {
+                guard f.exists("beat.json") else { continue }
+                knownProjects.insert(url.path)
+                let item = IncomingProject(url: url, title: k.title ?? url.lastPathComponent, isBeat: true)
+                if incomingProject == nil {
+                    incomingProject = item
+                } else if incomingProject?.url != url && !incomingQueue.contains(where: { $0.url == url }) {
+                    incomingQueue.append(item)
+                }
+            } else {
+                knownProjects.insert(url.path)
+            }
+        }
+    }
+
+    func openIncomingProject() {
+        guard let inc = incomingProject else { return }
+        incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
+        open(inc.url)
+    }
+
+    func dismissIncomingProject() {
+        incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
+    }
+
     // MARK: polling and reloads
 
     private func poll() {
+        refreshEnvironmentStatus(force: false)
         guard let f = files else { return }
         let stopped = marksUnreadable
+        if f.changed("project.json") {
+            reloadProjectMeta()
+            if files !== f { return }
+        }
         if f.changed("lyrics.json") { reloadLyrics() }
         if f.changed("candidates.json") { reloadCandidates() }
         if f.changed("marks.json") { reloadMarks() }
@@ -321,6 +870,7 @@ final class AppModel: ObservableObject {
         if f.changed("checkup.json") { reloadCheckup() }
         if f.changed("stems.json") { reloadStems() }
         if f.changed("melody.json") { reloadMelody() }
+        if f.changed("tempo.json") { reloadTempo() }
         if f.changed("master.json") { reloadMaster() }
         if f.changed("codec.json") { reloadCodec() }
         // last, as in open(): the marks, lyrics, stems and fixes of this check are in (a stem that just became fixable
@@ -360,7 +910,11 @@ final class AppModel: ObservableObject {
             stemFiles[part.part] = key
             work.async { [weak self] in
                 guard let pcm = try? PCM.load(url, cacheDir: cache) else {
-                    DispatchQueue.main.async { self?.status = String(localized: "스템을 읽지 못했어요: \(part.shown)") }
+                    DispatchQueue.main.async {
+                        guard let self, self.files === f, self.stemFiles[part.part] == key else { return }
+                        self.stemFiles.removeValue(forKey: part.part)
+                        self.status = String(localized: "스템을 읽지 못했어요: \(part.shown)")
+                    }
                     return
                 }
                 let pk = Peaks(pcm)
@@ -386,6 +940,7 @@ final class AppModel: ObservableObject {
         else if soloStems.contains(part) { soloStems.remove(part) } else { soloStems.insert(part) }
         stemsReplaceFix()
         applyStemMix()
+        scheduleSession()
     }
 
     /// 뮤트 (M): leaves this part out. With no solo on, the other parts play (Suno's own stems, not the song minus
@@ -394,9 +949,10 @@ final class AppModel: ObservableObject {
         if mutedStems.contains(part) { mutedStems.remove(part) } else { mutedStems.insert(part) }
         stemsReplaceFix()
         applyStemMix()
+        scheduleSession()
     }
 
-    func hearAllStems() { soloStems = []; mutedStems = []; applyStemMix() }
+    func hearAllStems() { soloStems = []; mutedStems = []; applyStemMix(); scheduleSession() }
 
     /// A solo or mute plays the original's own stems, never a fixed version: the switch goes to the original so it
     /// says what is heard. Going back to a fixed version turns the solo and mute off again (setActive).
@@ -435,13 +991,23 @@ final class AppModel: ObservableObject {
     var fixableStems: [StemPart] { (stems?.present ?? []).filter { $0.fix ?? false } }
 
     /// The cards that work on one instrument (the engine's STEM_CARDS); the rest stay whole-song.
-    static let stemCards: Set<CardKind> = [.declick, .deess, .deshimmer]
+    static let stemCards: Set<CardKind> = [.declick, .deess, .deshimmer, .dyneq, .warmth, .pitch]
+
+    /// 음정/박자 can move a note on this part: a fixable stem that adds up to the original (the engine's
+    /// `_pitchable`: the part's own `pitch_ok` when the file says it, else a local split). Suno's stems are
+    /// generative: a note moved on one doubles the voice left in the mix.
+    func stemPitchable(_ part: String) -> Bool {
+        guard let s = stems, let p = s.present.first(where: { $0.part == part }), p.fix ?? false else { return false }
+        if let ok = p.pitch_ok { return ok }
+        return s.source?.provider == "local-mlx" || s.source?.sample_locked == true
+    }
 
     /// 어느 소리에서 고칠까요: the whole song (nil) or one part. Re-renders when cards are on.
     func setMarkStem(_ markID: String, _ part: String?) {
         guard let m = marks.first(where: { $0.id == markID }), m.stem != part else { return }
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
         updateMark(markID) { $0.stem = part }
-        if cards(for: m).contains(where: { $0.on && $0.amount > 0 }) { scheduleRender(markID) }
+        if cards(for: m).contains(where: \.isActive) { scheduleRender(markID) }
     }
 
     /// The sentence to give an AI so it makes the stems through Suno (the app never calls Suno itself).
@@ -455,6 +1021,125 @@ final class AppModel: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(stemsRequestText(mode: mode), forType: .string)
         status = String(localized: "요청문 복사됨. Claude Code 같은 AI 창에 붙여 넣으세요")
+    }
+
+    /// 로컬 분리 (engine `stems-local`, no credits): "vocals" (MIT weights) splits vocal and the rest; "4stems" and
+    /// "6stems" use Demucs weights trained for research (#327), so they run only with `acceptResearchWeights`,
+    /// which the UI passes after the user agreed to that notice.
+    func separateLocalStems(mode: String = "vocals", acceptResearchWeights: Bool = false) {
+        guard !splittingStems, let f = files else { return }
+        guard mode == "vocals" || acceptResearchWeights else {
+            status = String(localized: "연구용 가중치 안내(#327)에 동의해야 4·6스템으로 나눌 수 있어요")
+            return
+        }
+        splittingStems = true
+        status = String(localized: "로컬에서 스템 나누는 중… (처음엔 모델을 내려받아요)")
+        let args = ["stems-local", f.root.path, "--mode", mode] + (acceptResearchWeights ? ["--accept-research-weights"] : [])
+        let jobTitle = mode == "vocals"
+            ? String(localized: "목소리와 반주 나누는 중…")
+            : String(localized: "로컬 4·6스템 나누는 중…")
+        launchEngineJob(
+            kind: .stems,
+            title: jobTitle,
+            initialDetail: String(localized: "처음 실행할 때는 모델을 내려받아 시간이 조금 걸릴 수 있어요"),
+            args: args,
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.splittingStems = false
+            self.reloadStems(); self.reloadMelody()
+            if cancelled {
+                self.status = String(localized: "스템 분리를 취소했어요")
+            } else if ok {
+                self.status = String(localized: "로컬 스템을 나눴어요")
+            } else if text.contains("ml-mlx") || text.contains("No module named 'mlx") {
+                let msg = String(localized: "로컬 분리에 필요한 MLX 모듈이 없어요. engine에서 uv sync --extra ml-mlx 후 다시 해 주세요")
+                self.presentError(
+                    title: String(localized: "로컬 스템 분리 환경이 아직 준비되지 않았어요"),
+                    summary: msg,
+                    detail: text,
+                    actions: [
+                        AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, acceptResearch: acceptResearchWeights)),
+                        AppError.Action(label: String(localized: "설치 안내"), primary: false, kind: .openSetupGuide),
+                    ]
+                )
+            } else if !Self.isUVMissing(text) {
+                let errLine = Self.lastError(text)
+                let summary = String(localized: "스템을 나누지 못했어요: ") + errLine
+                self.presentError(
+                    title: String(localized: "로컬 스템을 나누지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, acceptResearch: acceptResearchWeights))]
+                )
+            }
+        }
+    }
+
+    /// MIDI 가져오기 (engine `midi`): a folder of `<part>.mid` (Suno's) or one multi-track .mid becomes the notes.
+    func importMIDI(_ url: URL) {
+        guard !importingMIDI, let f = files else { return }
+        importingMIDI = true
+        status = String(localized: "MIDI 가져오는 중: \(url.lastPathComponent)…")
+        launchEngineJob(
+            kind: .midi,
+            title: String(localized: "MIDI 가져오는 중…"),
+            initialDetail: url.lastPathComponent,
+            args: ["midi", f.root.path, url.path],
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.importingMIDI = false
+            self.reloadMelody()
+            if cancelled {
+                self.status = String(localized: "MIDI 가져오기를 취소했어요")
+            } else if ok {
+                self.status = String(localized: "MIDI를 가져왔어요")
+            } else if !Self.isUVMissing(text) {
+                let summary = String(localized: "MIDI를 가져오지 못했어요: ") + Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "MIDI를 가져오지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryMIDI(url))]
+                )
+            }
+        }
+    }
+
+    /// 박자·마디 분석 (engine `beats`): tempo.json, read again when done. Cached by the engine unless `force`.
+    func analyzeBeats(force: Bool = false) {
+        guard !analyzingBeats, let f = files else { return }
+        analyzingBeats = true
+        status = String(localized: "박자·마디 분석 중…")
+        launchEngineJob(
+            kind: .beats,
+            title: String(localized: "박자·마디 분석 중…"),
+            args: ["beats", f.root.path] + (force ? ["--force"] : []),
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.analyzingBeats = false
+            self.reloadTempo()
+            if cancelled {
+                self.status = String(localized: "박자 분석을 취소했어요")
+            } else if ok, let bpm = self.tempo?.bpm {
+                self.status = String(format: String(localized: "박자 분석: %.0f BPM, 마디 %d개"), bpm, self.tempo?.bars?.count ?? 0)
+            } else if ok {
+                self.status = String(localized: "박자를 찾지 못했어요")
+            } else if !Self.isUVMissing(text) {
+                let summary = String(localized: "박자를 분석하지 못했어요: ") + Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "박자를 분석하지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryBeats(force: force))]
+                )
+            }
+        }
     }
 
     /// The vocal's notes show by default; a part that lost its notes hides the lane.
@@ -508,7 +1193,23 @@ final class AppModel: ObservableObject {
         notePart = notePart == part ? nil : part
     }
 
+    /// Shows `part`'s notes from `melody.json` (or hides the notes lane when `nil`).
+    func selectNoteTrack(_ part: String?) {
+        if let part, melody?.track(part) == nil { return }
+        guard notePart != part else { return }
+        notePart = part
+        if let pk = pickedNote, pk.part != part { pickedNote = nil }
+    }
+
     var noteTrack: MelodyTrack? { notePart.flatMap { melody?.track($0) } }
+
+    /// tempo.json (engine `beats`): bar lines on the timeline. A file from another audio is still shown: the
+    /// engine checks the audio hash itself when asked to analyze again.
+    private func reloadTempo() {
+        guard let f = files else { return }
+        _ = f.changed("tempo.json")
+        tempo = f.read(TempoFile.self, "tempo.json")
+    }
 
     private func reloadCheckup() {
         guard let f = files else { return }
@@ -533,6 +1234,7 @@ final class AppModel: ObservableObject {
         _ = f.changed("lyrics.json")
         lines = f.read(LyricsFile.self, "lyrics.json")?.lines ?? []
         rebuildWords()
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
     }
 
     private func reloadSettings() {
@@ -621,6 +1323,7 @@ final class AppModel: ObservableObject {
             status = String(localized: "marks.json 저장을 다시 시작했어요")
             renderWaiting()
         }
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
     }
 
     /// Saving resumed: the card renders asked for while it was stopped, for marks still there with cards to make
@@ -628,7 +1331,7 @@ final class AppModel: ObservableObject {
     private func renderWaiting() {
         let ids = renderAfterStop
         renderAfterStop = []
-        for m in marks where ids.contains(m.id) && (cards(for: m).contains { $0.on && $0.amount > 0 } || cardCandidate(for: m.id) != nil) {
+        for m in marks where ids.contains(m.id) && (cards(for: m).contains(where: \.isActive) || cardCandidate(for: m.id) != nil) {
             scheduleRender(m.id)
         }
     }
@@ -660,7 +1363,35 @@ final class AppModel: ObservableObject {
         numbers = file?.numbers ?? [:]
         // only candidates whose audio is already on disk (the engine writes the WAV before the JSON)
         candidates = (file?.candidates ?? []).filter { FileManager.default.fileExists(atPath: f.url($0.file).path) }
+        cleanCandidateCache(in: f)
         fillSlots(for: slotOwner)
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
+    }
+
+    /// Removes orphaned `.f32` candidate caches left behind by replaced or removed renders.
+    private func cleanCandidateCache(in f: ProjectFiles) {
+        let cache = f.root.appendingPathComponent(".cache")
+        var keepPrefixes: [String] = []
+        if let audio = meta?.audio {
+            keepPrefixes.append(((audio as NSString).lastPathComponent as NSString).deletingPathExtension + "-")
+        }
+        if let m = master {
+            keepPrefixes.append(((m.file as NSString).lastPathComponent as NSString).deletingPathExtension + "-")
+        }
+        for c in candidates {
+            keepPrefixes.append(((c.file as NSString).lastPathComponent as NSString).deletingPathExtension + "-")
+        }
+        for p in loadingSlots.values {
+            keepPrefixes.append(((p as NSString).lastPathComponent as NSString).deletingPathExtension + "-")
+        }
+        for p in reads.keys {
+            keepPrefixes.append(((p as NSString).lastPathComponent as NSString).deletingPathExtension + "-")
+        }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
+        where !name.hasPrefix("master-") && name.hasSuffix(".f32")
+            && !keepPrefixes.contains(where: { name.hasPrefix($0) }) {
+            try? FileManager.default.removeItem(at: cache.appendingPathComponent(name))
+        }
     }
 
     /// Player slots 1-9 take fixes 1-9 of `owner` (nil: none), changing only the slots whose fix changed; then the
@@ -813,6 +1544,7 @@ final class AppModel: ObservableObject {
         let stamp = ProjectFiles.stamp(at: file)
         let known = stamp.flatMap { s in analysed[file.path].flatMap { $0.stamp == s ? $0 : nil } }
         if known != nil { analysedClock += 1; analysed[file.path]?.used = analysedClock }
+        let wantSpectrum = showSpectrum
         work.async { [weak self] in
             do {
                 let pcm = try raw.map { try PCM.map(file, channels: $0.channels, sampleRate: $0.sampleRate) }
@@ -823,15 +1555,21 @@ final class AppModel: ObservableObject {
                     read.audio = (pcm, pk)
                     for s in read.slots.sorted() where self.loadingSlots[s] == file.path { self.took(pcm, pk, from: file, into: s) }
                 }
-                let sp = known?.spectrogram ?? Spectrogram.compute(pcm)
+                let sp: Spectrogram? = (wantSpectrum || known?.spectrogram != nil)
+                    ? (known?.spectrogram ?? Spectrogram.compute(pcm))
+                    : nil
                 DispatchQueue.main.async {
                     guard let self else { return }
                     if known == nil, let stamp, self.root == root { self.remember(file.path, stamp, pk, sp) }
                     guard self.reads[file.path] === read else { return }
                     self.reads[file.path] = nil
-                    for s in read.slots where self.loadingSlots[s] == file.path {
-                        self.spectrograms[s] = sp
-                        self.analysisVersion += 1
+                    if let sp {
+                        for s in read.slots where self.loadingSlots[s] == file.path {
+                            self.spectrograms[s] = sp
+                            self.analysisVersion += 1
+                        }
+                    } else if self.showSpectrum {
+                        self.ensureLoadedSpectrograms()
                     }
                 }
             } catch {
@@ -899,6 +1637,40 @@ final class AppModel: ObservableObject {
         analysed[path] = (stamp, peaks, spectrogram, analysedClock)
         while analysed.count > Self.analysedLimit, let old = analysed.min(by: { $0.value.used < $1.value.used })?.key {
             analysed[old] = nil
+        }
+    }
+
+    private func ensureLoadedSpectrograms() {
+        guard showSpectrum, let root else { return }
+        for slot in loadedSlots.sorted() {
+            guard spectrograms[slot] == nil, let path = loadedFiles[slot], let pcm = player?.source(slot) else { continue }
+            let stamp = ProjectFiles.stamp(at: URL(fileURLWithPath: path))
+            if let entry = analysed[path], stamp == nil || entry.stamp == stamp, let cached = entry.spectrogram {
+                analysedClock += 1
+                analysed[path]?.used = analysedClock
+                spectrograms[slot] = cached
+                analysisVersion += 1
+                continue
+            }
+            guard !pendingSpectrogramPaths.contains(path) else { continue }
+            pendingSpectrogramPaths.insert(path)
+            let slotPeak = peaks[slot]
+            work.async { [weak self] in
+                let sp = Spectrogram.compute(pcm)
+                let pk = slotPeak ?? Peaks(pcm)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.pendingSpectrogramPaths.remove(path)
+                    guard self.root == root else { return }
+                    if let stamp { self.remember(path, stamp, pk, sp) }
+                    var updated = false
+                    for s in self.loadedSlots where self.loadedFiles[s] == path && self.spectrograms[s] == nil {
+                        self.spectrograms[s] = sp
+                        updated = true
+                    }
+                    if updated { self.analysisVersion += 1 }
+                }
+            }
         }
     }
 
@@ -1203,7 +1975,12 @@ final class AppModel: ObservableObject {
     }
 
     private func applyLoop() {
-        guard let p = player, !seekingWithLoop else { return }
+        guard !seekingWithLoop else { return }
+        if looping, loopRange == nil {
+            looping = false
+            return
+        }
+        guard let p = player else { return }
         if looping, let r = loopRange {
             p.setLoop(r)
             if !p.isPlaying, !r.contains(cursor) { p.seek(r.lowerBound); cursor = r.lowerBound }
@@ -1286,6 +2063,7 @@ final class AppModel: ObservableObject {
     }
 
     func nudgeLyrics(_ delta: Double) {
+        guard meta != nil else { return }
         lyricsOffset = (lyricsOffset + delta).rounded(toPlaces: 3)
         writeSettings()
         rebuildWords()
@@ -1299,15 +2077,16 @@ final class AppModel: ObservableObject {
                                      dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted(),
                                      dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted(),
                                      archived_candidates: archived.isEmpty ? nil : archived.sorted(),
-                                     master: masterSettings == MasterSettings() ? nil : masterSettings),
+                                     master: masterSettings.normalized() == MasterSettings() ? nil : masterSettings),
                      "app.json")
+        linkServer?.broadcastChange(slug: files?.root.lastPathComponent)
     }
 
     // MARK: marks
 
     var selectedMark: Mark? { marks.first { $0.id == selectedMarkID } }
 
-    func anchor(for t: Double) -> Anchor? {
+    func anchor(for t: Double) -> AfterTakeCore.Anchor? {
         guard !words.isEmpty else { return nil }
         let w: FlatWord
         if let inside = word(at: t) {
@@ -1319,7 +2098,7 @@ final class AppModel: ObservableObject {
         } else {
             w = words[0]
         }
-        return Anchor(line: w.line, word: w.index, text: w.text, word_start: w.s.rounded(toPlaces: 3),
+        return AfterTakeCore.Anchor(line: w.line, word: w.index, text: w.text, word_start: w.s.rounded(toPlaces: 3),
                       offset: (t - w.s).rounded(toPlaces: 3), est: w.est)
     }
 
@@ -1367,23 +2146,99 @@ final class AppModel: ObservableObject {
         status = String(localized: "마커 추가됨: \(describe(m))")
     }
 
+    func addMarkFromMobile(_ incoming: Mark) -> Mark {
+        if let same = marks.first(where: { Self.isSameSpot($0, incoming) }) {
+            return same
+        }
+        marks.append(incoming)
+        marks.sort { $0.start < $1.start }
+        saveMarks()
+        status = String(localized: "iPhone에서 마커 추가됨: \(describe(incoming))")
+        return incoming
+    }
+
+    func restoreMarksSnapshotFromMobile(_ snapshot: [Mark], selected: String?, stale: Set<String>) {
+        marks = snapshot
+        selectedMarkID = selected
+        staleChosenMarks = stale
+    }
+
     func updateMark(_ id: String, _ body: (inout Mark) -> Void) {
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
-        var m = marks[i]
+        let oldMark = marks[i]
+        let oldStart = oldMark.start
+        var m = oldMark
         body(&m)
         if m.end < m.start { swap(&m.start, &m.end) }
         m.start = max(0, m.start); m.end = max(m.start, m.end)
         m.anchor = anchor(for: m.start)
         m.updated = ISO.now()
         marks[i] = m
+        let spotChanged = abs(m.start - oldMark.start) > 1e-6 || abs(m.end - oldMark.end) > 1e-6
+            || m.fmin != oldMark.fmin || m.fmax != oldMark.fmax
+        if spotChanged, m.chosen_candidate_id == "cards-\(m.id)" {
+            staleChosenMarks.insert(m.id)
+        }
+        if m.start != oldStart, !zip(marks, marks.dropFirst()).allSatisfy({ $0.start <= $1.start }) {
+            marks = marks.enumerated().sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
+        }
         saveMarks()
         if looping { applyLoop() }
         if m.id == selectedMarkID { applyBand() }
     }
 
+    func moveMark(_ id: String, to rawStart: Double) {
+        updateMark(id) { m in
+            let len = max(0, m.end - m.start)
+            let maxStart = duration > 0 ? max(0, duration - len) : max(0, rawStart)
+            let s = min(maxStart, max(0, rawStart))
+            m.start = s
+            m.end = s + len
+        }
+    }
+
+    func beginMarkDrag(_ id: String) {
+        guard markDragStart[id] == nil, let m = marks.first(where: { $0.id == id }) else { return }
+        markDragStart[id] = (m.start, m.end)
+    }
+
+    func endMarkDrag(_ id: String) {
+        guard let initial = markDragStart.removeValue(forKey: id),
+              let cur = marks.first(where: { $0.id == id }) else { return }
+        guard abs(cur.start - initial.start) > 1e-6 || abs(cur.end - initial.end) > 1e-6 else { return }
+        let name = String(localized: "마커 이동")
+        registerFieldUndo(named: name) { model in
+            model.setMarkTiming(id, start: initial.start, end: initial.end, actionName: name)
+        }
+    }
+
+    private func setMarkTiming(_ id: String, start: Double, end: Double, actionName: String) {
+        guard let cur = marks.first(where: { $0.id == id }) else { return }
+        let oldStart = cur.start, oldEnd = cur.end
+        updateMark(id) {
+            $0.start = start
+            $0.end = end
+        }
+        guard let updated = marks.first(where: { $0.id == id }),
+              abs(updated.start - oldStart) > 1e-6 || abs(updated.end - oldEnd) > 1e-6 else { return }
+        registerFieldUndo(named: actionName) { model in
+            model.setMarkTiming(id, start: oldStart, end: oldEnd, actionName: actionName)
+        }
+    }
+
     func setKind(_ id: String, _ k: MarkKind) {
         lastKind = k
-        updateMark(id) { $0.kind = k }
+        restoreKind(id, to: k, actionName: String(localized: "마커 유형 변경"))
+    }
+
+    private func restoreKind(_ id: String, to kind: MarkKind, actionName: String) {
+        guard let cur = marks.first(where: { $0.id == id }), cur.kind != kind else { return }
+        let prev = cur.kind
+        lastKind = kind
+        updateMark(id) { $0.kind = kind }
+        registerFieldUndo(named: actionName) { model in
+            model.restoreKind(id, to: prev, actionName: actionName)
+        }
     }
 
     /// Delete a marker. It can come back (⌘Z, or 되돌리기 on the panel) with everything it had: the memo, band,
@@ -1401,6 +2256,7 @@ final class AppModel: ObservableObject {
         deletedMark = d
         undoManager?.registerUndo(withTarget: self) { $0.restoreMark(d) }
         undoManager?.setActionName(String(localized: "마커 삭제"))
+        syncCanUndo()
     }
 
     /// Put a deleted marker back where it was (in time order), and reopen it if it was open.
@@ -1418,20 +2274,21 @@ final class AppModel: ObservableObject {
             u.registerUndo(withTarget: self) { $0.deleteMark(d.mark.id) }
             u.setActionName(String(localized: "마커 삭제"))
         }
+        syncCanUndo()
         if d.wasOpen { selectMark(d.mark.id) }
         status = String(localized: "마커를 되돌렸어요")
     }
 
     /// 되돌리기 on the panel: ⌘Z when this delete is the last thing done, else put the marker back directly and
-    /// drop the marker steps from ⌘Z (an older step would act on a list that has changed since). AI marks that came
-    /// in after it keep their ⌘Z step: it takes them out by id, so it still fits the list (it used to be dropped too).
+    /// drop older marker steps if needed (preserving newer undoable edits recorded after the delete).
     func undoDelete() {
         guard let d = deletedMark else { return }
         if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "마커 삭제") {
             u.undo()
+            syncCanUndo()
             if marks.contains(where: { $0.id == d.mark.id }) { return }
         }
-        if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "AI 마커 추가") {
+        if !d.commandZ || (undoManager?.canUndo == true && undoManager?.undoActionName == String(localized: "AI 마커 추가")) {
             restoreMark(d)
             return
         }
@@ -1592,9 +2449,12 @@ final class AppModel: ObservableObject {
 
     /// Arrow keys: move the selected mark by `delta` seconds (both edges).
     func nudgeSelectedMark(_ delta: Double) {
-        guard let id = selectedMarkID else { return }
-        updateMark(id) { $0.start += delta; $0.end += delta }
-        if let m = selectedMark { status = "\(describe(m))" }
+        guard let id = selectedMarkID, let m = selectedMark else { return }
+        let len = max(0, m.end - m.start)
+        let maxStart = duration > 0 ? max(0, duration - len) : max(0, m.start + delta)
+        let s = min(maxStart, max(0, m.start + delta))
+        setMarkTiming(id, start: s, end: s + len, actionName: String(localized: "마커 이동"))
+        if let updated = selectedMark { status = "\(describe(updated))" }
     }
 
     /// Record the choice for a mark: a fixed version, or `nil` to keep the original there.
@@ -1603,13 +2463,36 @@ final class AppModel: ObservableObject {
             status = String(localized: "마커를 먼저 선택하세요")
             return
         }
-        updateMark(id) { $0.chosen_candidate_id = c?.id ?? "original"; $0.status = "resolved" }
-        status = c.map { String(localized: "선택됨: \($0.shownLabel)") } ?? String(localized: "원본 유지로 선택함")
+        let targetID = c?.id ?? "original"
+        let actionName = c == nil ? String(localized: "원본 유지") : String(localized: "수정본 선택")
+        let toast = c.map { String(localized: "선택됨: \($0.shownLabel)") } ?? String(localized: "원본 유지로 선택함")
+        setMarkChoice(id, status: "resolved", chosenCandidateID: targetID, actionName: actionName, toast: toast)
+        status = toast
     }
 
     func reopen(_ id: String) {
-        updateMark(id) { $0.status = "open"; $0.chosen_candidate_id = nil }
+        setMarkChoice(id, status: "open", chosenCandidateID: nil, actionName: String(localized: "선택 취소"), toast: String(localized: "선택 취소됨"))
         status = String(localized: "선택 취소됨")
+    }
+
+    private func setMarkChoice(_ id: String, status newStatus: String, chosenCandidateID newChosen: String?, actionName: String, toast: String? = nil) {
+        guard let cur = marks.first(where: { $0.id == id }) else { return }
+        let oldStatus = cur.status
+        let oldChosen = cur.chosen_candidate_id
+        guard oldStatus != newStatus || oldChosen != newChosen else {
+            staleChosenMarks.remove(id)
+            return
+        }
+        staleChosenMarks.remove(id)
+        updateMark(id) {
+            $0.status = newStatus
+            $0.chosen_candidate_id = newChosen
+        }
+        if let toast { self.status = toast }
+        registerFieldUndo(named: actionName) { model in
+            let revertToast = oldStatus == "open" ? String(localized: "선택 취소됨") : nil
+            model.setMarkChoice(id, status: oldStatus, chosenCandidateID: oldChosen, actionName: actionName, toast: revertToast)
+        }
     }
 
     // MARK: asking Claude
@@ -1867,12 +2750,23 @@ final class AppModel: ObservableObject {
     }
 
     func clearBand(_ id: String) {
-        updateMark(id) { $0.fmin = nil; $0.fmax = nil }
-        status = String(localized: "대역 지움")
+        setMarkBand(id, fmin: nil, fmax: nil, actionName: String(localized: "대역 지우기"), toast: String(localized: "대역 지움"))
+    }
+
+    private func setMarkBand(_ id: String, fmin: Double?, fmax: Double?, actionName: String, toast: String? = nil) {
+        guard let cur = marks.first(where: { $0.id == id }) else { return }
+        let oldMin = cur.fmin, oldMax = cur.fmax
+        guard oldMin != fmin || oldMax != fmax else { return }
+        updateMark(id) { $0.fmin = fmin; $0.fmax = fmax }
+        if let toast { status = toast }
         // the effects fix was made for the band: make it again for the whole range (or say why it can't be)
         if let m = marks.first(where: { $0.id == id }), cardCandidate(for: id) != nil || m.chain != nil,
-           cards(for: m).contains(where: { $0.on && $0.amount > 0 }) {
+           cards(for: m).contains(where: \.isActive) {
             scheduleRender(id)
+        }
+        registerFieldUndo(named: actionName) { model in
+            let revertToast = oldMin != nil ? String(localized: "대역 복원됨") : String(localized: "대역 지움")
+            model.setMarkBand(id, fmin: oldMin, fmax: oldMax, actionName: actionName, toast: revertToast)
         }
     }
 
@@ -1945,8 +2839,15 @@ final class AppModel: ObservableObject {
         let w = DispatchWorkItem { [weak self] in
             // it stopped reading meanwhile, or broke since the last check: saving stops instead of writing over it
             if let self, self.files === target, self.marksUnreadable || self.marksBrokeUnseen() { return }
-            target?.write(snapshot, "marks.json")
-            if let self, self.files === target { self.marksOnDisk = snapshot.marks }
+            let ok = target?.write(snapshot, "marks.json") ?? false
+            if let self, self.files === target {
+                if ok {
+                    self.marksOnDisk = snapshot.marks
+                    self.linkServer?.broadcastChange(slug: target?.root.lastPathComponent)
+                } else {
+                    self.status = String(localized: "marks.json을 저장하지 못했어요")
+                }
+            }
         }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
@@ -1954,11 +2855,14 @@ final class AppModel: ObservableObject {
 
     /// marks.json now, not after the debounce: the engine is about to read it, or the project is being left. False
     /// when nothing was written (saving stopped: the file there does not read).
+    @discardableResult func writeMarksNow() -> Bool { writeMarks() }
+
     @discardableResult private func writeMarks() -> Bool {
         marksWork?.cancel()
         guard let f = files, !marksUnreadable, !marksBrokeUnseen() else { return false }
-        f.write(marksFile, "marks.json")
+        guard f.write(marksFile, "marks.json") else { return false }
         marksOnDisk = marks
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
         return true
     }
 
@@ -1974,7 +2878,9 @@ final class AppModel: ObservableObject {
     /// the engine would work from the file's old marks and cards, not the ones on screen.
     private func marksWritten() -> Bool {
         if writeMarks() { return true }
-        status = String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")
+        status = marksUnreadable
+            ? String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")
+            : String(localized: "marks.json을 저장하지 못했어요")
         return false
     }
 
@@ -2000,11 +2906,40 @@ final class AppModel: ObservableObject {
                 c = a
             }
         }
-        return MasterFile.Inputs(fixes: fixes, bases: bases, settings: masterSettings)
+        return MasterFile.Inputs(fixes: fixes, bases: bases, settings: masterSettings, audio_sha256: meta?.audio_sha256)
     }
 
-    /// Made, but the choices or the settings changed since.
-    var masterOutOfDate: Bool { master.map { $0.inputs != masterInputs } ?? false }
+    /// Made, but the choices, settings, or source audio changed since.
+    /// Settings are compared as the engine uses them, so a master.json from before a setting existed (no
+    /// `loudness_mode`, no `lra`) is not out of date against the same defaults.
+    var masterOutOfDate: Bool {
+        guard let m = master else { return false }
+        let now = masterInputs
+        return m.inputs.fixes != now.fixes || (m.inputs.bases ?? []) != (now.bases ?? [])
+            || m.inputs.settings.normalized() != now.settings.normalized()
+            || (m.inputs.audio_sha256 != nil && now.audio_sha256 != nil && m.inputs.audio_sha256 != now.audio_sha256)
+    }
+
+    private func reloadProjectMeta() {
+        guard let f = files, let new = f.read(ProjectMeta.self, "project.json"), new != meta else { return }
+        let audioSame = new.audio == meta?.audio
+            && new.audio_sha256 == meta?.audio_sha256
+            && new.sample_rate == meta?.sample_rate
+            && new.channels == meta?.channels
+            && new.duration == meta?.duration
+        if audioSame {
+            let linkChanged = new.linked_beat != meta?.linked_beat
+            meta = new
+            if linkChanged { refreshLinkedBeat() }
+        } else if let root {
+            open(root)
+        }
+    }
+
+    func refreshLinkedBeat() {
+        let resolved = root.flatMap { BeatSongBridge.counterpart(meta?.linked_beat, of: $0, kind: "beat") }
+        if linkedBeatURL != resolved { linkedBeatURL = resolved }
+    }
 
     /// The marks whose chosen fixed version goes in, in order: (number, mark, the fixed version or nil if gone).
     var chosenFixes: [(number: Int, mark: Mark, candidate: Candidate?)] {
@@ -2048,30 +2983,55 @@ final class AppModel: ObservableObject {
     /// Put the chosen fixes together with the song pass and loudness (engine `master`). The marks and settings
     /// are written first; a card fix still being made has to finish (its file is what goes in).
     func buildMaster() {
-        runMaster("master", [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, text in
+        runMaster("master", [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, cancelled, text in
             guard let self else { return }
-            self.status = ok ? String(localized: "완성본을 만들었어요") : String(localized: "만들지 못했어요: ") + Self.lastError(text)
+            if cancelled {
+                self.status = String(localized: "완성본 만들기를 취소했어요")
+            } else if ok {
+                self.status = String(localized: "완성본을 만들었어요")
+            } else if !Self.isUVMissing(text) {
+                let summary = String(localized: "만들지 못했어요: ") + Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "완성본을 만들지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryBuildMaster)]
+                )
+            }
         }
     }
 
     /// Export to a new `<title>-<date>` folder in `dir` (engine `export`; it makes the 완성본 first if needed).
-    func exportMaster(to dir: URL) {
-        runMaster("export", [dir.path], .exporting, String(localized: "내보내는 중…")) { [weak self] ok, text in
+    /// `exportDAW` "reaper" adds a REAPER project (.rpp) of the song and its fixes.
+    func exportMaster(to dir: URL, exportDAW: String? = nil, exportFormat: String? = nil) {
+        var args = [dir.path]
+        if let exportDAW { args += ["--daw", exportDAW] }
+        if let exportFormat { args += ["--format", exportFormat] }
+        runMaster("export", args, .exporting,
+                  String(localized: "내보내는 중…")) { [weak self] ok, cancelled, text in
             guard let self else { return }
             let line = text.split(separator: "\n").last { $0.hasPrefix("내보냄: ") }
-            if ok, let line {
+            if cancelled {
+                self.status = String(localized: "내보내기를 취소했어요")
+            } else if ok, let line {
                 let folder = URL(fileURLWithPath: String(line.dropFirst("내보냄: ".count)))
                 self.lastExport = folder
                 self.status = String(localized: "내보냈어요: \(folder.lastPathComponent)")
                 if !AppModel.debugRun { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-            } else {
-                self.status = String(localized: "내보내지 못했어요: ") + Self.lastError(text)
+            } else if !Self.isUVMissing(text) {
+                let summary = String(localized: "내보내지 못했어요: ") + Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "내보내지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryExport(dir: dir, exportDAW: exportDAW, exportFormat: exportFormat))]
+                )
             }
         }
     }
 
     private func runMaster(_ command: String, _ extra: [String], _ kind: MasterWork, _ busy: String,
-                           needsFixes: Bool = true, done: @escaping (Bool, String) -> Void) {
+                           needsFixes: Bool = true, done: @escaping (Bool, Bool, String) -> Void) {
         guard let f = files, masterWork == nil else { return }
         // the 완성본 is made of the fixes' files: one being made has to finish (a codec preview only reads the 완성본)
         if needsFixes, renderingMarkID != nil || !renderAgain.isEmpty || !renderWork.isEmpty {
@@ -2080,36 +3040,21 @@ final class AppModel: ObservableObject {
         }
         // the 완성본 is made of the choices in marks.json: not from a file that is not this app's list any more
         if needsFixes { guard marksWritten() else { return } } else { writeMarks() }
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         writeSettings()
         masterWork = kind
         status = busy
-        let full = [command, f.root.path] + extra
-        let engine = Paths.engineDir.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine"] + full
-            p.environment = Paths.engineEnvironment
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            var ok = false
-            var text = ""
-            do {
-                try p.run()
-                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            } catch {
-                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
-            }
-            DispatchQueue.main.async {
-                guard let self, self.files === f else { return }
-                self.masterWork = nil
-                self.reloadMaster()
-                done(ok, text)
-            }
+        let jobKind: AppJob.Kind = kind == .building ? .master : (kind == .exporting ? .export : .codec)
+        launchEngineJob(
+            kind: jobKind,
+            title: busy,
+            args: [command, f.root.path] + extra,
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.masterWork = nil
+            if !cancelled { self.reloadMaster() }
+            done(ok, cancelled, text)
         }
     }
 
@@ -2141,6 +3086,7 @@ final class AppModel: ObservableObject {
             if loadingSlots[Player.masterSlot] != nil || loadedSlots.contains(Player.masterSlot) { clearSlot(Player.masterSlot) }
         }
         reloadCodec()   // a preview belongs to one 완성본 file
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
     }
 
     /// codec.json: its versions into the codec slots when it was made from the 완성본 there now, else nothing
@@ -2166,6 +3112,7 @@ final class AppModel: ObservableObject {
                 clearSlot(slot)
             }
         }
+        linkServer?.broadcastChange(slug: f.root.lastPathComponent)
     }
 
     /// Each codec preset has its own slot, so a preview made again without one never moves another's name
@@ -2264,10 +3211,21 @@ final class AppModel: ObservableObject {
 
     /// 코덱 미리듣기 (engine `codec`): the 완성본 through the streaming codecs, decoded back. Needs a 완성본.
     func buildCodec() {
-        runMaster("codec", [], .codec, String(localized: "코덱 미리듣기 만드는 중…"), needsFixes: false) { [weak self] ok, text in
+        runMaster("codec", [], .codec, String(localized: "코덱 미리듣기 만드는 중…"), needsFixes: false) { [weak self] ok, cancelled, text in
             guard let self else { return }
-            // the engine's own message says what failed (no second "만들지 못했어요" in front of it)
-            self.status = ok ? String(localized: "코덱 미리듣기를 만들었어요") : Self.lastError(text)
+            if cancelled {
+                self.status = String(localized: "코덱 미리듣기를 취소했어요")
+            } else if ok {
+                self.status = String(localized: "코덱 미리듣기를 만들었어요")
+            } else if !Self.isUVMissing(text) {
+                let errLine = Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "코덱 미리듣기를 만들지 못했어요"),
+                    summary: errLine,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryCodec)]
+                )
+            }
         }
     }
 
@@ -2278,7 +3236,8 @@ final class AppModel: ObservableObject {
     static func defaultChain(for m: Mark) -> [ChainCard] {
         let amt: Double = m.amount == .soft ? 0.3 : m.amount == .hard ? 0.8 : 0.5
         // the broad cards start gentler (the engine's START)
-        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .attenuate: 1.0, .denoise: 0.6, .deess: 1.0, .deshimmer: 0.6, .eq: 0.6]
+        let start: [CardKind: Double] = [.declick: 1.0, .tonal: 0.5, .attenuate: 1.0, .denoise: 0.6, .deess: 1.0,
+                                         .deshimmer: 0.6, .eq: 0.6, .dyneq: 0.6, .warmth: 0.5, .pitch: 0.75]
         var on: Set<CardKind> = []
         if m.kind == .noise {
             if m.isPoint || m.end - m.start < 0.3 { on = [.declick] }   // a short sound, inside the band if any
@@ -2286,33 +3245,61 @@ final class AppModel: ObservableObject {
             else { on = [.denoise] }
         }
         return CardKind.allCases.map {
-            ChainCard(kind: $0.rawValue, on: on.contains($0), amount: (amt * (start[$0] ?? 1) * 100).rounded() / 100)
+            var c = ChainCard(kind: $0.rawValue, on: on.contains($0), amount: (amt * (start[$0] ?? 1) * 100).rounded() / 100)
+            if $0 == .pitch { c.cents = 0; c.shift_ms = 0 }     // off, and moving nothing until the user sets it
+            return c
         }
     }
 
+    /// A card a stored chain does not have (an older file, or a card added since): off, at its usual strength.
+    static func missingCard(_ k: CardKind) -> ChainCard {
+        k == .pitch ? ChainCard(kind: k.rawValue, on: false, amount: 0.75, cents: 0, shift_ms: 0)
+                    : ChainCard(kind: k.rawValue, on: false, amount: 0.5)
+    }
+
+    /// Every card, in the engine's order (음정/박자 last).
     func cards(for m: Mark) -> [ChainCard] {
         let mine = m.chain ?? Self.defaultChain(for: m)
-        return CardKind.allCases.map { k in mine.first { $0.kind == k.rawValue } ?? ChainCard(kind: k.rawValue, on: false, amount: 0.5) }
+        return CardKind.allCases.map { k in mine.first { $0.kind == k.rawValue } ?? Self.missingCard(k) }
     }
 
     /// The user's own card render for a mark, if made.
     func cardCandidate(for markID: String) -> Candidate? { candidates.first { $0.id == "cards-\(markID)" } }
 
-    /// Change one card. `render` false while a slider is being dragged; true on release or a switch.
-    func setCard(_ markID: String, _ kind: CardKind, on: Bool? = nil, amount: Double? = nil, render: Bool = true) {
+    /// Change one card. `render` false while a slider is being dragged; true on release or a switch. 음정/박자's
+    /// move is kept in the engine's range: `cents` ±200, `shiftMs` ±120 (to 0.1).
+    func setCard(_ markID: String, _ kind: CardKind, on: Bool? = nil, amount: Double? = nil,
+                 cents: Double? = nil, shiftMs: Double? = nil, formant: Bool? = nil, render: Bool = true) {
         guard let m = marks.first(where: { $0.id == markID }) else { return }
         var chain = cards(for: m)
         guard let i = chain.firstIndex(where: { $0.kind == kind.rawValue }) else { return }
         if let on { chain[i].on = on }
-        if let amount { chain[i].amount = (min(1, max(0, amount)) * 100).rounded() / 100 }
+        if let amount, amount.isFinite { chain[i].amount = (min(1, max(0, amount)) * 100).rounded() / 100 }
+        if let cents, cents.isFinite { chain[i].cents = (min(200, max(-200, cents)) * 10).rounded() / 10 }
+        if let shiftMs, shiftMs.isFinite { chain[i].shift_ms = (min(120, max(-120, shiftMs)) * 10).rounded() / 10 }
+        if let formant { chain[i].formant = formant }
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
         updateMark(markID) { $0.chain = chain }
+        if markID == selectedMarkID { scheduleSession() }
         if render { scheduleRender(markID) }
     }
 
     /// 처음대로: back to the defaults for this spot.
     func resetCards(_ markID: String) {
-        updateMark(markID) { $0.chain = nil }
+        setMarkChain(markID, chain: nil, actionName: String(localized: "이펙트 초기화"))
+    }
+
+    private func setMarkChain(_ markID: String, chain: [ChainCard]?, actionName: String) {
+        guard let cur = marks.first(where: { $0.id == markID }) else { return }
+        let oldChain = cur.chain
+        guard oldChain != chain else { return }
+        if cur.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        updateMark(markID) { $0.chain = chain }
+        if markID == selectedMarkID { scheduleSession() }
         scheduleRender(markID)
+        registerFieldUndo(named: actionName) { model in
+            model.setMarkChain(markID, chain: oldChain, actionName: actionName)
+        }
     }
 
     /// 기준만큼 줄이기의 기준: "near" (the stretches around the mark; needs a band) or "repeat" (another repetition
@@ -2323,7 +3310,9 @@ final class AppModel: ObservableObject {
         guard let i = chain.firstIndex(where: { $0.kind == CardKind.attenuate.rawValue }), chain[i].ref ?? "near" != ref else { return }
         chain[i].ref = ref
         chain[i].offset = nil
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
         updateMark(markID) { $0.chain = chain }
+        if markID == selectedMarkID { scheduleSession() }
         if ref == "repeat", donorSearch(for: m) == nil { findDonors(markID) }
         if chain[i].on { scheduleRender(markID) }
     }
@@ -2336,7 +3325,9 @@ final class AppModel: ObservableObject {
         chain[i].ref = "repeat"
         chain[i].offset = d.offset
         chain[i].on = true
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
         updateMark(markID) { $0.chain = chain }
+        if markID == selectedMarkID { scheduleSession() }
         scheduleRender(markID)
         status = String(localized: "기준을 바꿨어요: \(donorLabel(d))")
     }
@@ -2370,35 +3361,23 @@ final class AppModel: ObservableObject {
     func findDonors(_ markID: String) {
         guard searchingDonorsMarkID == nil, let f = files, marks.contains(where: { $0.id == markID }) else { return }
         guard marksWritten() else { return }   // the engine reads the mark from marks.json
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         searchingDonorsMarkID = markID
-        let engine = Paths.engineDir.path, root = f.root.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "donors", root, markID]
-            p.environment = Paths.engineEnvironment
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            var ok = false
-            var text = ""
-            do {
-                try p.run()
-                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            } catch {
-                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
-            }
-            DispatchQueue.main.async {
-                guard let self, self.files === f else { return }
-                self.searchingDonorsMarkID = nil
-                self.reloadDonors()
-                if !ok {
-                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
-                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? String(localized: "찾지 못했어요")
-                }
+        launchEngineJob(
+            kind: .donors,
+            title: String(localized: "다른 반복 찾는 중…"),
+            args: ["donors", f.root.path, markID],
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.searchingDonorsMarkID = nil
+            self.reloadDonors()
+            if cancelled {
+                self.status = String(localized: "다른 반복 찾기를 취소했어요")
+            } else if !ok, !Self.isUVMissing(text) {
+                let err = Self.lastError(text)
+                let summary = err.isEmpty ? String(localized: "찾지 못했어요") : err
+                self.presentError(title: String(localized: "다른 반복을 찾지 못했어요"), summary: summary, detail: text)
             }
         }
     }
@@ -2406,8 +3385,9 @@ final class AppModel: ObservableObject {
     /// 배음 제한: keep every effect on the note's partials ("partials"), between them ("gaps"), or nil.
     func setHarmonics(_ markID: String, _ mode: String?) {
         guard let m = marks.first(where: { $0.id == markID }), m.harmonics != mode else { return }
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
         updateMark(markID) { $0.harmonics = mode }
-        if cards(for: m).contains(where: { $0.on && $0.amount > 0 }) { scheduleRender(markID) }
+        if cards(for: m).contains(where: \.isActive) { scheduleRender(markID) }
     }
 
     /// 배음만 needs the note's pitch: a picked note, or the vocal's measured pitch over a third of the mark.
@@ -2444,13 +3424,13 @@ final class AppModel: ObservableObject {
         guard let f = files, let m = marks.first(where: { $0.id == markID }) else { return }
         if renderingMarkID != nil { renderAgain.insert(markID); return }
         // with every card off the engine removes the card sound (nothing to make)
-        if !cards(for: m).contains(where: { $0.on && $0.amount > 0 }), cardCandidate(for: markID) == nil {
+        if !cards(for: m).contains(where: \.isActive), cardCandidate(for: markID) == nil {
             status = String(localized: "켜진 이펙트가 없어요")
             return
         }
         // the engine reads the cards from marks.json: with saving stopped, made once it saves again (renderWaiting)
         guard marksWritten() else { renderAfterStop.insert(markID); return }
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+        guard let uv = Paths.uv else { presentUVMissingError(); return }
         renderingMarkID = markID
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
@@ -2485,9 +3465,11 @@ final class AppModel: ObservableObject {
     func renderFinished(_ markID: String, ok: Bool, text: String) {
         renderingMarkID = nil
         if ok, text.contains("모두 꺼서") {
+            staleChosenMarks.remove(markID)
             reloadCandidates()
             status = String(localized: "이펙트를 모두 꺼서 이펙트 수정본을 지웠어요")
         } else if ok {
+            staleChosenMarks.remove(markID)
             reloadCandidates()
             if let c = cardCandidate(for: markID) {
                 if selectedMark?.id != markID, let m = marks.first(where: { $0.id == markID }), let n = number(of: c) {
@@ -2509,8 +3491,9 @@ final class AppModel: ObservableObject {
             }
         } else {
             // the previous render stays as it was
-            let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
-            status = String(localized: "만들지 못했어요: ") + (last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? "")
+            let err = Self.lastError(text)
+            let summary = String(localized: "만들지 못했어요: ") + err
+            presentError(title: String(localized: "수정본을 만들지 못했어요"), summary: summary, detail: text)
         }
         // the next one waiting; one that cannot start (nothing on, saving stopped) does not hold up the rest
         while renderingMarkID == nil, let next = renderAgain.first {
@@ -2551,8 +3534,11 @@ final class AppModel: ObservableObject {
     }
 
     /// Every visible suggestion with the mark it came from, for the timeline.
+    /// A mark searched more than once (a tone, a spot and a description search) still gives its list once.
     var allSuggestions: [(markID: String, suggestion: Suggestion)] {
-        searches.flatMap { s in suggestions(for: s.mark_id).map { (markID: s.mark_id, suggestion: $0) } }
+        var seen = Set<String>()
+        return searches.filter { seen.insert($0.mark_id).inserted }
+            .flatMap { s in suggestions(for: s.mark_id).map { (markID: s.mark_id, suggestion: $0) } }
     }
 
     /// On the timeline only the open mark's suggestions show, so the ruler isn't full of guesses.
@@ -2569,39 +3555,27 @@ final class AppModel: ObservableObject {
         }
         // the engine reads marks.json: write the latest now rather than after the debounce
         guard marksWritten() else { return }
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         searchingMarkID = markID
         status = String(localized: "비슷한 곳 찾는 중…")
-        let engine = Paths.engineDir.path, root = f.root.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "similar", root, markID]
-            p.environment = Paths.engineEnvironment
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            var ok = false
-            var text = ""
-            do {
-                try p.run()
-                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            } catch {
-                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
-            }
-            DispatchQueue.main.async {
-                guard let self, self.files === f else { return }
-                self.searchingMarkID = nil
-                self.reloadSuggestions()
-                if ok {
-                    let n = self.suggestions(for: markID).count
-                    self.status = n > 0 ? String(localized: "비슷한 곳 \(n)개를 찾았어요. 들어 보고 같은 소리면 마커 추가를 누르세요") : String(localized: "비슷한 곳이 없어요")
-                } else {
-                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
-                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? String(localized: "찾지 못했어요")
-                }
+        launchEngineJob(
+            kind: .similar,
+            title: String(localized: "비슷한 곳 찾는 중…"),
+            args: ["similar", f.root.path, markID],
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.searchingMarkID = nil
+            self.reloadSuggestions()
+            if cancelled {
+                self.status = String(localized: "비슷한 곳 찾기를 취소했어요")
+            } else if ok {
+                let n = self.suggestions(for: markID).count
+                self.status = n > 0 ? String(localized: "비슷한 곳 \(n)개를 찾았어요. 들어 보고 같은 소리면 마커 추가를 누르세요") : String(localized: "비슷한 곳이 없어요")
+            } else if !Self.isUVMissing(text) {
+                let err = Self.lastError(text)
+                let summary = err.isEmpty ? String(localized: "찾지 못했어요") : err
+                self.presentError(title: String(localized: "비슷한 곳을 찾지 못했어요"), summary: summary, detail: text)
             }
         }
     }
@@ -2631,6 +3605,8 @@ final class AppModel: ObservableObject {
                 var c = c
                 c.offset = nil                       // that repetition belongs to the source's place
                 if c.kind == CardKind.attenuate.rawValue, c.ref == "repeat", m.band != nil { c.ref = "near" }
+                // one note's move is not another's: the new place starts moving nothing
+                if c.kind == CardKind.pitch.rawValue { c.cents = 0; c.shift_ms = 0 }
                 return c
             }
         }
@@ -2652,7 +3628,7 @@ final class AppModel: ObservableObject {
         saveMarks()
         status = String(localized: "마커 추가됨: \(describe(m))")
         // the same fix, made right away at the new place (모두 마커 추가 leaves them to be made when opened)
-        if m.chain?.contains(where: { $0.on && $0.amount > 0 }) == true { scheduleRender(m.id) }
+        if m.chain?.contains(where: \.isActive) == true { scheduleRender(m.id) }
     }
 
     func acceptAllSuggestions(from markID: String) {
@@ -2698,39 +3674,32 @@ final class AppModel: ObservableObject {
 
     func runCheckup() {
         guard !checkingUp, let f = files else { return }
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
         checkingUp = true
         status = String(localized: "곡 전체 점검 중…")
-        let engine = Paths.engineDir.path, root = f.root.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "checkup", root]
-            p.environment = Paths.engineEnvironment
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            var ok = false
-            var text = ""
-            do {
-                try p.run()
-                text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                p.waitUntilExit()
-                ok = p.terminationStatus == 0
-            } catch {
-                text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
-            }
-            DispatchQueue.main.async {
-                guard let self, self.files === f else { return }
-                self.checkingUp = false
-                self.reloadCheckup()
-                if ok {
-                    let n = self.shownFindings.count
-                    self.status = n > 0 ? String(localized: "확인할 곳 \(n)개를 찾았어요. 들어 보고 정하세요") : String(localized: "찾은 문제가 없어요")
-                } else {
-                    let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
-                    self.status = last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? String(localized: "점검 실패")
-                }
+        launchEngineJob(
+            kind: .checkup,
+            title: String(localized: "곡 전체 점검 중…"),
+            args: ["checkup", f.root.path],
+            cancellable: true,
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.checkingUp = false
+            self.reloadCheckup()
+            if cancelled {
+                self.status = String(localized: "곡 점검을 취소했어요")
+            } else if ok {
+                let n = self.shownFindings.count
+                self.status = n > 0 ? String(localized: "확인할 곳 \(n)개를 찾았어요. 들어 보고 정하세요") : String(localized: "찾은 문제가 없어요")
+            } else if !Self.isUVMissing(text) {
+                let err = Self.lastError(text)
+                let summary = err.isEmpty ? String(localized: "점검 실패") : err
+                self.presentError(
+                    title: String(localized: "곡 점검을 마치지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryCheckup)]
+                )
             }
         }
     }
@@ -2742,33 +3711,65 @@ final class AppModel: ObservableObject {
     func acceptFinding(_ f: Finding) -> String? {
         guard f.isPlace, let s = f.start, let e = f.end else { return nil }
         let now = ISO.now()
+        // what the finding says to keep (a pitch finding on a local stem: only the timing, its note may move)
+        let keep = f.keep.flatMap { $0.isEmpty ? nil : $0 } ?? ["melody", "timing"]
         var m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
                      start: s.rounded(toPlaces: 4), end: max(s, e).rounded(toPlaces: 4), kind: f.kind, note: f.shownTitle,
-                     amount: .normal, keep: ["melody", "timing"], anchor: anchor(for: s), status: "open",
+                     amount: .normal, keep: keep, anchor: anchor(for: s), status: "open",
                      chosen_candidate_id: nil, created: now, updated: now)
         if let lo = f.fmin, let hi = f.fmax, hi > lo { m.fmin = lo; m.fmax = hi }
         if let p = f.pitch, let part = f.pitch_part {
             m.pitch = p; m.pitch_part = part
-            if fixableStems.contains(where: { $0.part == part }) { m.stem = part }
+            // a guess from the mix has no stem to fix on (and no card): it stays a whole-song mark
+            if f.from_mix != true, fixableStems.contains(where: { $0.part == part }) { m.stem = part }
         }
         let proposed = f.chain ?? []
-        m.chain = CardKind.allCases.map { k in
-            proposed.first { $0.kind == k.rawValue } ?? ChainCard(kind: k.rawValue, on: false, amount: 0.5)
-        }
+        m.chain = CardKind.allCases.map { k in proposed.first { $0.kind == k.rawValue } ?? Self.missingCard(k) }
         marks.append(m)
         marks.sort { $0.start < $1.start }
         saveMarks()
         selectMark(m.id)
-        if m.chain?.contains(where: { $0.on }) == true { scheduleRender(m.id) }
+        if m.chain?.contains(where: \.isActive) == true { scheduleRender(m.id) }
         status = String(localized: "마커 추가됨: \(describe(m))")
         return m.id
     }
 
     func dismissFinding(_ f: Finding) {
-        dismissedFindings.insert(f.id)
+        setFindingDismissed(f.id, dismissed: true, finding: f, actionName: String(localized: "점검 항목 제외"))
+    }
+
+    func resetDismissedFindings() {
+        guard !dismissedFindings.isEmpty else { return }
+        restoreDismissedFindings(to: [], actionName: String(localized: "제외한 항목 다시 보기"))
+    }
+
+    private func setFindingDismissed(_ id: String, dismissed: Bool, finding: Finding?, actionName: String) {
+        if dismissed {
+            guard dismissedFindings.insert(id).inserted else { return }
+            writeSettings()
+            if let f = finding, let s = f.start, let e = f.end, isHearing(s, min(e, s + 6)) {
+                selection = nil; selectionChanged()
+            }
+            status = String(localized: "목록에서 제외함")
+        } else {
+            guard dismissedFindings.remove(id) != nil else { return }
+            writeSettings()
+            status = String(localized: "점검 항목을 다시 표시해요")
+        }
+        registerFieldUndo(named: actionName) { model in
+            model.setFindingDismissed(id, dismissed: !dismissed, finding: finding, actionName: actionName)
+        }
+    }
+
+    private func restoreDismissedFindings(to target: Set<String>, actionName: String) {
+        let prev = dismissedFindings
+        guard prev != target else { return }
+        dismissedFindings = target
         writeSettings()
-        if let s = f.start, let e = f.end, isHearing(s, min(e, s + 6)) { selection = nil; selectionChanged() }
-        status = String(localized: "목록에서 제외함")
+        if target.isEmpty { status = String(localized: "제외했던 점검 항목을 다시 보여줘요") }
+        registerFieldUndo(named: actionName) { model in
+            model.restoreDismissedFindings(to: prev, actionName: actionName)
+        }
     }
 
     /// Hear a finding on the original (at most its first 6 s).
@@ -2836,6 +3837,7 @@ final class AppModel: ObservableObject {
             u.setActionName(String(localized: "AI 마커 추가"))
             // ⌘Z now takes this batch back first: the delete panel stops saying ⌘Z brings its marker back
             deletedMark?.commandZ = false
+            syncCanUndo()
         }
         let text = String(localized: "AI가 마커 \(made.count)개를 추가했어요")
         status = text
@@ -2894,6 +3896,7 @@ final class AppModel: ObservableObject {
         saveMarks()
         undoManager?.registerUndo(withTarget: self) { $0.putBackAIMarks(gone) }
         undoManager?.setActionName(String(localized: "AI 마커 추가"))
+        syncCanUndo()
     }
 
     /// Its redo: the same marks back, as they were when undone. One whose spot was marked meanwhile joins that mark
@@ -2906,6 +3909,7 @@ final class AppModel: ObservableObject {
         saveMarks()
         undoManager?.registerUndo(withTarget: self) { $0.removeAIMarks(Set(back.map(\.id))) }
         undoManager?.setActionName(String(localized: "AI 마커 추가"))
+        syncCanUndo()
     }
 
     // MARK: session
@@ -2934,6 +3938,9 @@ final class AppModel: ObservableObject {
                             selection: sel, active_source: active, active_label: activeLabel,
                             residual: hearingRemoved && activeSlot != 0, loop: looping,
                             open_mark: selectedMark?.id, open: open, caps: Self.caps,
+                            solo_stems: soloStems.isEmpty ? nil : soloStems.sorted(),
+                            muted_stems: mutedStems.isEmpty ? nil : mutedStems.sorted(),
+                            open_mark_chain: selectedMark.map { cards(for: $0) },
                             updated: ISO.now()), "session.json")
     }
 
@@ -2953,7 +3960,10 @@ final class AppModel: ObservableObject {
     }
 
     /// A beat opens on its own screen: the song that was open is saved and closed (its player let go).
-    private func openBeat(_ url: URL, title: String) {
+    private func openBeat(_ url: URL, title: String, showVibePicker: Bool = false) {
+        navigationGeneration &+= 1
+        dismissError()
+        cancelProjectJobs()
         if files != nil { flush() }
         marksWork = nil
         sessionWork = nil
@@ -2963,131 +3973,188 @@ final class AppModel: ObservableObject {
         player = nil
         files = nil
         meta = nil
+        linkedBeatURL = nil
         marks = []; candidates = []; lines = []; words = []; lineSpans = []
         selection = nil; selectedMarkID = nil
+        deletedMark = nil
+        peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
+        reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
+        spareLoadingID = nil; spareListen = nil; archived = []
+        renderWork.values.forEach { $0.cancel() }; renderWork = [:]
+        master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
+        tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
+        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
+        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        syncCanUndo()
         beat?.close()
-        let b = BeatModel(root: url, title: title)
+        let b = BeatModel(root: url, title: title, showVibePicker: showVibePicker)
         b.undoManager = undoManager
         beat = b
         root = url
         shownRoot = url
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         projectList = Paths.listProjects()
+        if !seededKnownProjects {
+            knownProjects = Set(projectList.map(\.path))
+            seededKnownProjects = true
+        }
+        knownProjects.insert(url.path)
+        incomingQueue.removeAll { $0.url == url }
+        if incomingProject?.url == url {
+            incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
+        }
         status = String(localized: "\(title) 열림")
+        linkServer?.broadcastChange(slug: nil)
     }
 
     /// 새 비트: the engine makes the folder and project.json (`kind: "beat"`), the app writes the beat in it.
-    func newBeat(title: String, template: BeatDocument.Template) {
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+    func newBeat(title: String, template: BeatDocument.Template = .boomBap, showVibePicker: Bool = false) {
+        guard !isImportingOrCreating else { return }
+        creatingBeatInApp = true
+        let gen = navigationGeneration
         status = String(localized: "비트 만드는 중…")
-        let engine = Paths.engineDir.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "new-beat", "--", title]
-            var env = Paths.engineEnvironment
-            env["AFTERTAKE_PROJECTS"] = Paths.projectsRoot.path
-            p.environment = env
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            do { try p.run() } catch {
-                DispatchQueue.main.async { self?.status = String(localized: "비트 만들기 실행 실패: \(error.localizedDescription)") }
+        launchEngineJob(
+            kind: .creatingBeat,
+            title: String(localized: "새 비트 만드는 중: \(title)"),
+            args: ["new-beat", "--", title],
+            extraEnv: ["AFTERTAKE_PROJECTS": Paths.projectsRoot.path],
+            cancellable: true
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.creatingBeatInApp = false
+            if cancelled {
+                self.status = String(localized: "비트 만들기를 취소했어요")
                 return
             }
-            p.waitUntilExit()
-            let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if p.terminationStatus == 0,
-                   let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
-                    let url = URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count)))
-                    ProjectFiles(root: url).write(BeatDocument.template(template), "beat.json")
-                    self.open(url)
+            if ok,
+               let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
+                let url = URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count)))
+                self.knownProjects.insert(url.path)
+                ProjectFiles(root: url).write(BeatDocument.template(template), "beat.json")
+                self.projectList = Paths.listProjects()
+                if self.navigationGeneration == gen {
+                    self.openBeat(url, title: title, showVibePicker: showVibePicker)
                 } else {
-                    self.status = text.split(separator: "\n").last.map(String.init) ?? String(localized: "비트를 만들지 못했어요")
+                    self.enqueueIncomingProject(IncomingProject(url: url, title: title, isBeat: true))
                 }
+            } else if !Self.isUVMissing(text) {
+                let err = Self.lastError(text)
+                let summary = err.isEmpty ? String(localized: "비트를 만들지 못했어요") : err
+                self.presentError(
+                    title: String(localized: "새 비트를 만들지 못했어요"),
+                    summary: summary,
+                    detail: text,
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true,
+                                              kind: .retryNewBeat(title: title, template: template, showVibePicker: showVibePicker))]
+                )
             }
         }
     }
 
     // MARK: import
 
-    func importSong(_ dir: URL) {
-        guard let uv = Paths.uv else { status = String(localized: "uv를 찾지 못했어요"); return }
+    /// 가져오기: an audio file (.mp3/.wav/...), a Suno .zip, or a song folder; the engine's `import` takes any of them.
+    func importSong(_ url: URL, slug: String? = nil) {
+        guard !isImportingOrCreating else { return }
+        let dir = url
+        let gen = navigationGeneration
         status = String(localized: "가져오는 중: \(dir.lastPathComponent)…")
-        let engine = Paths.engineDir.path
-        work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "import", dir.path]
-            var env = Paths.engineEnvironment
-            env["AFTERTAKE_PROJECTS"] = Paths.projectsRoot.path
-            p.environment = env
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
-            do { try p.run() } catch {
-                DispatchQueue.main.async { self?.status = String(localized: "가져오기 실행 실패: \(error.localizedDescription)") }
+        var args = ["import"]
+        if let slug { args += ["--slug", slug] }
+        args += ["--", dir.path]
+        launchEngineJob(
+            kind: .importing,
+            title: String(localized: "가져오는 중: \(dir.lastPathComponent)"),
+            initialDetail: String(localized: "오디오 파일을 확인하고 사본을 만드는 중이에요"),
+            args: args,
+            extraEnv: ["AFTERTAKE_PROJECTS": Paths.projectsRoot.path],
+            cancellable: true
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            if cancelled {
+                self.status = String(localized: "가져오기를 취소했어요")
                 return
             }
-            p.waitUntilExit()
-            let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if p.terminationStatus == 0,
-                   let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
-                    self.open(URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count))))
+            if ok,
+               let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
+                let destURL = URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count)))
+                self.projectList = Paths.listProjects()
+                if self.navigationGeneration == gen {
+                    self.open(destURL)
                 } else {
-                    self.status = text.split(separator: "\n").last.map(String.init) ?? String(localized: "가져오기 실패")
+                    let meta = ProjectFiles(root: destURL).read(ProjectMeta.self, "project.json")
+                    self.enqueueIncomingProject(IncomingProject(url: destURL, title: meta?.title ?? destURL.lastPathComponent, isBeat: false))
                 }
+            } else if !Self.isUVMissing(text) {
+                self.presentImportError(sourceURL: url, attemptedSlug: slug, output: text)
             }
         }
+    }
+
+    private func enqueueIncomingProject(_ item: IncomingProject) {
+        knownProjects.insert(item.url.path)
+        if incomingProject == nil {
+            incomingProject = item
+        } else if incomingProject?.url != item.url && !incomingQueue.contains(where: { $0.url == item.url }) {
+            incomingQueue.append(item)
+        }
+    }
+
+    private func presentImportError(sourceURL: URL, attemptedSlug: String?, output: String) {
+        let errLine = Self.lastError(output)
+        if let existingURL = Self.extractDuplicateProjectURL(from: output) {
+            let newSlug = Self.uniqueProjectSlug(base: existingURL.lastPathComponent)
+            presentError(
+                title: String(localized: "같은 이름의 프로젝트가 이미 있어요"),
+                summary: String(localized: "'\(existingURL.lastPathComponent)' 프로젝트가 이미 있어요. 기존 작업을 열거나 새 사본('\(newSlug)')으로 가져올 수 있어요."),
+                detail: output,
+                actions: [
+                    AppError.Action(label: String(localized: "기존 작업 열기"), primary: true, kind: .openExistingProject(existingURL)),
+                    AppError.Action(label: String(localized: "새 사본으로 가져오기"), primary: false, kind: .retryImport(sourceURL, slug: newSlug)),
+                ]
+            )
+            return
+        }
+        let summary = errLine.isEmpty ? String(localized: "가져오기 실패") : errLine
+        presentError(
+            title: String(localized: "곡을 가져오지 못했어요"),
+            summary: summary,
+            detail: output,
+            actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryImport(sourceURL, slug: attemptedSlug))]
+        )
+    }
+
+    static func extractDuplicateProjectURL(from output: String) -> URL? {
+        let prefixes = [
+            "이미 있는 프로젝트예요: ",
+            "The project already exists: ",
+            "プロジェクトはすでにあります: ",
+            "项目已存在：",
+        ]
+        let suffixes = [
+            " (다시 가져오려면",
+            " (use --force",
+            "（もう一度取り込む",
+            "（要重新导入",
+        ]
+        for rawLine in output.split(separator: "\n") {
+            let line = String(rawLine).replacingOccurrences(of: "✗ ", with: "")
+            for prefix in prefixes {
+                guard let r = line.range(of: prefix) else { continue }
+                var rest = String(line[r.upperBound...])
+                for suf in suffixes {
+                    if let sr = rest.range(of: suf) {
+                        rest = String(rest[..<sr.lowerBound])
+                        break
+                    }
+                }
+                let path = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !path.isEmpty { return URL(fileURLWithPath: path) }
+            }
+        }
+        return nil
     }
 }
 
 enum ZoomCommand { case fit, zoomIn, zoomOut, start }
-
-enum Fmt {
-    static func time(_ t: Double, ms: Bool = false) -> String {
-        let t = max(0, t)
-        let m = Int(t / 60), s = t - Double(m * 60)
-        return ms ? String(format: "%d:%06.3f", m, s) : String(format: "%d:%04.1f", m, s)
-    }
-
-    /// "2.1–6.0kHz", "300Hz–1.2kHz".
-    static func band(_ b: ClosedRange<Double>) -> String {
-        func f(_ hz: Double, unit: Bool) -> String {
-            hz >= 1000 ? String(format: "%.1f", hz / 1000) + (unit ? "kHz" : "") : "\(Int(hz.rounded()))Hz"
-        }
-        let bothK = b.lowerBound >= 1000
-        return "\(f(b.lowerBound, unit: !bothK))–\(f(b.upperBound, unit: true))"
-    }
-
-    /// "0:30.25": hundredths, for range edges.
-    static func cs(_ t: Double) -> String {
-        let t = max(0, t)
-        let m = Int(t / 60), s = t - Double(m * 60)
-        return String(format: "%d:%05.2f", m, s)
-    }
-
-    /// "0.5×".
-    static func speed(_ r: Float) -> String { r == 1 ? "1×" : String(format: "%g×", r) }
-
-    /// "2.00초" (a length in seconds).
-    static func seconds(_ d: Double) -> String { String(format: String(localized: "%.2f초"), d) }
-
-    /// m:ss, for the ruler and anything shown to a person at song scale.
-    static func clock(_ t: Double) -> String {
-        let t = max(0, t)
-        return String(format: "%d:%02d", Int(t) / 60, Int(t) % 60)
-    }
-}
-
-extension Double {
-    func rounded(toPlaces p: Int) -> Double {
-        let k = pow(10, Double(p))
-        return (self * k).rounded() / k
-    }
-}

@@ -1,6 +1,7 @@
 import AVFoundation
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// Offline checks of the render loop: sample-locked sources, click-free switches, seamless loops.
 final class RenderTests: XCTestCase {
@@ -44,6 +45,35 @@ final class RenderTests: XCTestCase {
         _ = render(st, 480)                                           // the crossfade itself stays plain
         let out = render(st, 960)
         XCTAssertEqual(out.last ?? 0, 0.1, accuracy: 1e-4)            // then only the stem, not the whole original
+    }
+
+    func testTheFourteenthStemOtherMixesLikeTheRest() {
+        // engine stems.py has 14 parts: Suno's twelve, the 2-track instrumental and a local split's "other"
+        XCTAssertEqual(Player.stemCount, 14)
+        let st = RenderState()
+        let n = 4800
+        st.with { s in
+            XCTAssertEqual(s.stems.count, 14)
+            XCTAssertEqual(s.coef.count, 14)
+            s.sources[0] = pcm(Array(repeating: 0.5, count: n))      // original
+            s.stems[0] = pcm(Array(repeating: 0.3, count: n))        // vocals
+            s.stems[13] = pcm(Array(repeating: 0.1, count: n))       // other, the 14th
+            s.recomputeLength()
+            var coefs = [Float](repeating: 0, count: Player.stemCount)
+            coefs[13] = 1
+            s.setStemMix(base: 0, coefs: coefs)                       // solo "other", set while stopped: at once
+            XCTAssertEqual(s.coef[13], 1)
+            s.playing = true
+        }
+        let solo = render(st, 960)
+        XCTAssertEqual(solo.last ?? 0, 0.1, accuracy: 1e-4)          // only the 14th stem, not the song or the vocal
+        st.with { s in
+            var coefs = [Float](repeating: 0, count: Player.stemCount)
+            coefs[0] = 1; coefs[13] = 1
+            s.setStemMix(base: 0, coefs: coefs)                       // vocals + other: they add up, gliding there
+        }
+        let both = render(st, 2400)
+        XCTAssertEqual(both.last ?? 0, 0.4, accuracy: 1e-4)
     }
 
     func testSwitchIsSampleLockedAndCrossfaded() {

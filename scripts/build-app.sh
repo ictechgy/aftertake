@@ -1,6 +1,15 @@
 #!/bin/sh
-# Build AfterTake.app into <repo>/build. Usage: scripts/build-app.sh [--open]
+# Build AfterTake.app into <repo>/build. Usage: scripts/build-app.sh [--open] [--no-sync-strings]
 set -eu
+OPEN=0
+SYNC=1
+for arg in "$@"; do
+    case "$arg" in
+        --open) OPEN=1 ;;
+        --no-sync-strings) SYNC=0 ;;
+        *) echo "usage: build-app.sh [--open] [--no-sync-strings]" >&2; exit 2 ;;
+    esac
+done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 swift build -c release --package-path "$ROOT/app"
 BIN="$(swift build -c release --package-path "$ROOT/app" --show-bin-path)/AfterTake"
@@ -14,8 +23,10 @@ cp "$BIN" "$APP/Contents/MacOS/AfterTake"
 # translations: collect the text the code uses into the String Catalog, warn about anything not translated yet,
 # then compile one .lproj per language (Korean, the source, needs only the folder)
 xcrun --find xcstringstool >/dev/null 2>&1 || { echo "xcstringstool not found: install Xcode" >&2; exit 1; }
-"$ROOT/scripts/sync-strings.sh" >/dev/null
-python3 "$ROOT/scripts/apply-translations.py" --check >/dev/null 2>"$ROOT/app/.build/translations.txt" || {
+if [ "$SYNC" -eq 1 ]; then
+    "$ROOT/scripts/sync-strings.sh" >/dev/null
+fi
+python3 -B "$ROOT/scripts/apply-translations.py" --check >/dev/null 2>"$ROOT/app/.build/translations.txt" || {
     echo "warning: some text is not translated (shown in Korean there): see app/.build/translations.txt" >&2; }
 xcrun xcstringstool compile "$ROOT/app/Localizable.xcstrings" --output-directory "$APP/Contents/Resources" >/dev/null
 mkdir -p "$APP/Contents/Resources/ko.lproj"
@@ -37,10 +48,19 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>ko</string><string>en</string><string>ja</string><string>zh-Hans</string></array>
+  <key>NSLocalNetworkUsageDescription</key><string>같은 Wi-Fi의 iPhone AfterTake 앱과 곡, 마커, 수정본을 실시간으로 동기화하기 위해 로컬 네트워크 접근이 필요해요.</string>
+  <key>NSMicrophoneUsageDescription</key><string>비트에 목소리나 악기 소리를 녹음하기 위해 마이크 접근이 필요해요.</string>
+  <key>NSBonjourServices</key><array><string>_aftertake._tcp</string></array>
 </dict></plist>
 PLIST
 # A stable identity keeps macOS privacy grants (Desktop folder access) across rebuilds; ad-hoc as fallback.
 IDENTITY="${AFTERTAKE_SIGN:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ {print $2; exit}')}"
-codesign --force --sign "${IDENTITY:--}" "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP"
+if [ -n "$IDENTITY" ] && codesign --force --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+    :
+else
+    echo "note: signed ad-hoc (no Apple Development identity found)" >&2
+    codesign --force --sign - "$APP" >/dev/null
+fi
 echo "$APP"
-if [ "${1:-}" = "--open" ]; then open "$APP"; fi
+if [ "$OPEN" -eq 1 ]; then open "$APP"; fi
+echo 'Build complete!'

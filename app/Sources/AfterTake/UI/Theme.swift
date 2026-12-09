@@ -29,10 +29,10 @@ enum Theme {
     // Colour only answers a question about the song (2026-11-13 redesign, after "너무 칙칙함"):
     // blue = the song as it is, green = fixed / chosen, red = an open problem. Chrome stays ink and grey.
     static let wave = dyn(0x7D96DB, 0x6680C8)        // the original's waveform
-    static let candidate = dyn(0x3F8F66, 0x66B78D)   // where the heard fixed version differs; 골랐어요
+    static let candidate = dyn(0x2D734F, 0x6EC498)   // where the heard fixed version differs; 골랐어요
     static let fixed = candidate
     /// 구간 반복 on: the loop button, its tag and bar on the ruler (a deeper shade of the song's blue).
-    static let loop = dyn(0x3E66C4, 0x4F74D6)
+    static let loop = dyn(0x3358B8, 0x7093EC)
     static let selection = dyn(0x1C1C1E, 0xF2F2F7, alpha: 0.07)
     static let playhead = dyn(0x1C1C1E, 0xF2F2F7)
     static let lyricInk = dyn(0x3A3A3C, 0xD1D1D6)    // lyric text, a step softer than body text
@@ -50,18 +50,17 @@ enum Theme {
     /// Each kind's colour: its tag in the list, its pin, band and outline on the timeline.
     static func kind(_ k: MarkKind) -> NSColor {
         switch k {
-        case .noise: return dyn(0xD0603F, 0xE07A5C)
-        case .beat: return dyn(0x5B7FD6, 0x7D9BE8)
-        case .melody: return dyn(0x7E6BB0, 0x9C8CC9)
-        case .ending: return dyn(0x4E8E8B, 0x6FB0AD)
+        case .noise: return dyn(0xC26D1F, 0xE59A4B)
+        case .beat: return dyn(0x4266C2, 0x7D9BE8)
+        case .melody: return dyn(0x6D56A3, 0xA896D8)
+        case .ending: return dyn(0x2F7471, 0x6FB8B4)
         case .other: return sub
         }
     }
 
     /// Spectrogram ramp, quiet → loud: the waveform's blue, deepening (light) or brightening (dark). No rainbow.
     static func spectrumStops(dark: Bool) -> [(Double, Double, Double)] {
-        dark ? [(0x1C, 0x1C, 0x1E), (0x2E, 0x41, 0x60), (0x4C, 0x6C, 0x9C), (0x9D, 0xB9, 0xE8), (0xE8, 0xEF, 0xFB)]
-             : [(0xFF, 0xFF, 0xFF), (0xC9, 0xD8, 0xEF), (0x7F, 0xA0, 0xD6), (0x3E, 0x66, 0xA8), (0x1E, 0x33, 0x66)]
+        Spectrogram.defaultStops(dark: dark)
     }
 
     static func isDark(_ view: NSView?) -> Bool {
@@ -242,23 +241,23 @@ struct Segmented<T: Hashable>: View {
         HStack(spacing: 2) {
             ForEach(items, id: \.0) { value, label in
                 let on = value == selection
-                HStack(spacing: 5) {
-                    Text(label)
-                        .font(.system(size: compact ? 11.5 : 12.5, weight: on ? .semibold : .regular))
-                        .foregroundStyle(Color(on ? Theme.ink : Theme.sub))
-                        .lineLimit(1)
-                    if let key = keys[value] { KeyCap(key: key) }
-                }
+                Button { selection = value } label: {
+                    HStack(spacing: 5) {
+                        Text(label)
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: on ? .semibold : .regular))
+                            .foregroundStyle(Color(on ? Theme.ink : Theme.sub))
+                            .lineLimit(1)
+                        if let key = keys[value] { KeyCap(key: key) }
+                    }
                     .padding(.horizontal, compact ? 8 : 11).padding(.vertical, compact ? 3 : 4)
                     .frame(minWidth: compact ? 0 : 28)
                     .background(RoundedRectangle(cornerRadius: 6).fill(on ? Color(Theme.segOn) : Color.clear)
                         .shadow(color: .black.opacity(on ? 0.08 : 0), radius: 1, y: 0.5))
                     .contentShape(Rectangle())
-                    .onTapGesture { selection = value }
-                    .accessibilityElement()
-                    .accessibilityLabel(label)
-                    .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityAction { selection = value }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
         }
         .padding(2)

@@ -1,5 +1,7 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+@_exported import AfterTakeCore
 
 @main
 struct AfterTakeApp: App {
@@ -26,11 +28,13 @@ struct AfterTakeApp: App {
                 .onAppear {
                     delegate.model = model
                     if model.root == nil { model.openLastOrFirst() }
+                    model.startLinkServerIfEnabled()
                 }
         }
+        .defaultSize(width: 1180, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("곡 폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
+                Button("노래 파일·ZIP·폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
                 Button("새 비트…") { Panels.newBeat(model) }.keyboardShortcut("n")
                 Button("프로젝트 열기…") { Panels.openProject(model) }.keyboardShortcut("o")
                 Menu("프로젝트") {
@@ -39,22 +43,46 @@ struct AfterTakeApp: App {
                     }
                 }
                 Divider()
+                Button("MIDI 가져오기…") { Panels.importMIDI(model) }
+                    .disabled(model.meta == nil || model.importingMIDI)
+                Button("박자·마디 분석") { model.analyzeBeats() }
+                    .disabled(model.meta == nil || model.analyzingBeats)
+                Divider()
                 Button("Finder에서 프로젝트 폴더 보기") {
                     if let r = model.root { NSWorkspace.shared.activateFileViewerSelecting([r]) }
                 }
+                .disabled(model.root == nil)
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("고친 곡 저장…") { model.showSaveSheet = true }.keyboardShortcut("s")
+                    .disabled(model.meta == nil || model.beat != nil)
             }
             CommandGroup(after: .toolbar) {
                 Toggle("스펙트로그램 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
                     .keyboardShortcut("2", modifiers: [.command])
+                    .disabled(model.meta == nil)
                 Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
+                    .disabled(model.meta == nil)
                 Divider()
             }
             CommandMenu("가사") {
                 Button("가사 0.01초 당기기") { model.nudgeLyrics(-0.01) }.keyboardShortcut("[", modifiers: [.command])
+                    .disabled(model.meta == nil || model.lines.isEmpty)
                 Button("가사 0.01초 밀기") { model.nudgeLyrics(0.01) }.keyboardShortcut("]", modifiers: [.command])
+                    .disabled(model.meta == nil || model.lines.isEmpty)
                 Button("가사 0.1초 당기기") { model.nudgeLyrics(-0.1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+                    .disabled(model.meta == nil || model.lines.isEmpty)
                 Button("가사 0.1초 밀기") { model.nudgeLyrics(0.1) }.keyboardShortcut("]", modifiers: [.command, .shift])
+                    .disabled(model.meta == nil || model.lines.isEmpty)
                 Button("가사 오프셋 초기화") { model.resetLyricsOffset() }
+                    .disabled(model.meta == nil || model.lines.isEmpty)
+            }
+            CommandGroup(replacing: .help) {
+                Button("단축키 보기…") { model.showShortcuts = true }.keyboardShortcut("/")
+                Divider()
+                Button("iPhone 연결 (AfterTake Link)…") { model.showLinkSheet = true }
+                Divider()
+                Button("엔진 및 AI 연결 안내…") { model.showSetupGuide = true }
             }
         }
     }
@@ -69,12 +97,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         // After typing a memo, SwiftUI keeps the text field focused when a row or button is clicked, so 1-9,
         // Space and M would go into the memo. A click anywhere but on text hands the keys back to the timeline.
-        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { e in
-            Self.returnKeysToTimeline(after: e)
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            MainActor.assumeIsolated { Self.returnKeysToTimeline(after: e, beat: self?.model?.beat) }
             return e
         }
         // Esc while typing a memo ends typing, so ↑ ↓, Esc and 1-9 work again (a text view keeps Esc for itself)
-        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in Self.escapeLeavesText(e) ? nil : e }
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            MainActor.assumeIsolated { Self.escapeLeavesText(e, beat: self?.model?.beat) } ? nil : e
+        }
         // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
         if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
@@ -117,6 +147,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         b.select(b.doc.sections[n].id)
                     }
                     if env["AFTERTAKE_LOOP"] == "1" { b.toggleLoop() }
+                    if env["AFTERTAKE_BEAT_DETAILED"] == "1" { b.detailedMode = true }
+                    if env["AFTERTAKE_BEAT_PICKER"] == "initial" { b.showVibePicker = true }
+                    else if env["AFTERTAKE_BEAT_PICKER"] == "1" { b.openVibePicker() }
+                    if env["AFTERTAKE_BEAT_OPEN"] == "1" { b.detailedMode = true; b.showGrid = true; b.showMore = true }   // the folded parts
+                    if env["AFTERTAKE_BEAT_PREVIEW_PROPOSAL"] == "1", let p = b.proposals.first {
+                        b.previewOnPick = false
+                        b.previewProposal(p.id)
+                    }
                     if env["AFTERTAKE_BEAT_EXPORT"] == "1" { b.exportBase() }
                     if env["AFTERTAKE_BEAT_BENCH"] == "1" {   // how long a whole build and an export take here
                         let d = b.doc
@@ -145,23 +183,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    static func returnKeysToTimeline(after e: NSEvent) {
-        guard let win = e.window, let text = win.firstResponder as? NSTextView, text.isEditable,
-              let timeline = TimelineContentView.keys, timeline.window === win else { return }
+    @MainActor
+    static func returnKeysToTimeline(after e: NSEvent, beat: BeatModel? = nil) {
+        guard let win = e.window, let text = win.firstResponder as? NSTextView, text.isEditable else { return }
         var v = win.contentView?.hitTest(e.locationInWindow)
         while let view = v {
             if view is NSText || view is NSTextField { return }   // clicking into text keeps typing
             v = view.superview
         }
-        win.makeFirstResponder(timeline)
+        if let timeline = TimelineContentView.keys, timeline.window === win {
+            win.makeFirstResponder(timeline)
+        } else if let beat, !(win is NSPanel), !win.isSheet {
+            win.makeFirstResponder(nil)
+            beat.giveKeysBack()
+        }
     }
 
     /// Esc in an editable text view of the timeline's window hands the keys back to the timeline. Not while an
     /// input method is composing (Korean): that Esc belongs to the composition.
-    static func escapeLeavesText(_ e: NSEvent) -> Bool {
+    @MainActor
+    static func escapeLeavesText(_ e: NSEvent, beat: BeatModel? = nil) -> Bool {
         guard e.keyCode == 53, let win = e.window, let text = win.firstResponder as? NSTextView, text.isEditable,
-              !text.hasMarkedText(), let timeline = TimelineContentView.keys, timeline.window === win else { return false }
-        return win.makeFirstResponder(timeline)
+              !text.hasMarkedText() else { return false }
+        if let timeline = TimelineContentView.keys, timeline.window === win {
+            return win.makeFirstResponder(timeline)
+        }
+        if let beat, !(win is NSPanel), !win.isSheet {
+            win.makeFirstResponder(nil)
+            beat.cancelTempoEdit()
+            return true
+        }
+        return false
     }
 
     static func snapshot(to path: String) {
@@ -174,17 +226,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated { model?.flush() }
+        MainActor.assumeIsolated {
+            model?.flush()
+            model?.stopLinkServerForQuit()
+        }
     }
 }
 
 @MainActor
 enum Panels {
+    /// 가져오기: an audio file (.mp3/.wav/...), a Suno .zip, or a song folder; the engine's import takes any of them.
     static func importSong(_ model: AppModel) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
-        p.canChooseFiles = false
-        p.message = String(localized: "곡 폴더(song.md와 audio.wav가 있는 폴더)를 선택하세요. 사본으로 가져오며 원래 폴더는 바뀌지 않아요.")
+        p.canChooseFiles = true
+        p.allowedContentTypes = [.audio, .zip, .folder]
+        p.prompt = String(localized: "가져오기")
+        p.message = String(localized: "노래 파일(.mp3·.wav·.m4a·.flac·.aiff), Suno ZIP, 또는 곡 폴더를 선택하세요. 사본으로 가져오며 원래 파일은 바뀌지 않아요.")
         if let last = UserDefaults.standard.string(forKey: "lastImportParent") {
             p.directoryURL = URL(fileURLWithPath: last)
         }
@@ -194,46 +252,83 @@ enum Panels {
         }
     }
 
+    /// MIDI 가져오기: a folder of `<part>.mid` (Suno's stems MIDI) or one multi-track .mid / .midi, e.g. from
+    /// NeuralNote (its v2 weights are CC-BY-NC-4.0, so it stays an outside app and its MIDI comes in here).
+    static func importMIDI(_ model: AppModel) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowedContentTypes = [.midi, .folder]
+        p.prompt = String(localized: "가져오기")
+        p.message = String(localized: "악기별 .mid가 든 폴더(Suno MIDI)나 다트랙 .mid 파일 하나를 선택하세요. NeuralNote 같은 외부 앱에서 만든 MIDI도 돼요 (NeuralNote v2 가중치는 CC-BY-NC-4.0 비상업용이라 앱 밖에서 써요).")
+        if p.runModal() == .OK, let url = p.url { model.importMIDI(url) }
+    }
+
+    static func defaultExportParent() -> URL {
+        let repoExports = Paths.projectsRoot.deletingLastPathComponent().appendingPathComponent("exports")
+        if let last = UserDefaults.standard.string(forKey: "lastExportParent"), FileManager.default.fileExists(atPath: last) {
+            return URL(fileURLWithPath: last)
+        }
+        if FileManager.default.fileExists(atPath: repoExports.path) {
+            return repoExports
+        }
+        return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    static func pickExportParent(initial: URL? = nil) -> URL? {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = false
+        p.canCreateDirectories = true
+        p.prompt = String(localized: "폴더 선택")
+        p.message = String(localized: "완성한 곡 폴더를 어디에 저장할까요?")
+        p.directoryURL = initial ?? defaultExportParent()
+        guard p.runModal() == .OK, let url = p.url else { return nil }
+        UserDefaults.standard.set(url.path, forKey: "lastExportParent")
+        return url
+    }
+
     /// 내보내기: pick the folder the export folder goes into (remembered; at first the repo's exports/ if any).
-    static func exportMaster(_ model: AppModel) {
+    /// `exportDAW` "reaper" adds a REAPER project (.rpp).
+    static func exportMaster(_ model: AppModel, exportDAW: String? = nil, exportFormat: String? = nil) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = false
         p.canCreateDirectories = true
         p.prompt = String(localized: "여기에 내보내기")
-        p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV, 가사, 만든 과정을 넣어요.")
-        let repoExports = Paths.projectsRoot.deletingLastPathComponent().appendingPathComponent("exports")
-        if let last = UserDefaults.standard.string(forKey: "lastExportParent"), FileManager.default.fileExists(atPath: last) {
-            p.directoryURL = URL(fileURLWithPath: last)
-        } else if FileManager.default.fileExists(atPath: repoExports.path) {
-            p.directoryURL = repoExports
+        if exportDAW == "reaper" {
+            p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV, 가사, 만든 과정과 REAPER 프로젝트(.rpp)를 넣어요.")
+        } else if exportFormat == "alac" {
+            p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV와 Apple 무손실(ALAC .m4a), 가사, 만든 과정을 넣어요.")
+        } else if exportFormat == "aac" {
+            p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV와 Apple AAC-256(.m4a), 가사, 만든 과정을 넣어요.")
+        } else {
+            p.message = String(localized: "이 폴더 안에 새 폴더(곡 이름-날짜)를 만들어 WAV, 가사, 만든 과정을 넣어요.")
         }
+        p.directoryURL = defaultExportParent()
         if p.runModal() == .OK, let url = p.url {
             UserDefaults.standard.set(url.path, forKey: "lastExportParent")
-            model.exportMaster(to: url)
+            model.exportMaster(to: url, exportDAW: exportDAW, exportFormat: exportFormat)
         }
     }
 
-    /// 새 비트: a name and the beat to start from (one that plays at once; the grid is edited from there).
+    /// 새 비트: a simple name first, then the full-window Vibe Picker chooses the starting mood.
     static func newBeat(_ model: AppModel) {
         let a = NSAlert()
         a.messageText = String(localized: "새 비트")
-        a.informativeText = String(localized: "바로 들리는 비트에서 시작해 고쳐 나가요.")
-        let name = NSTextField(frame: NSRect(x: 0, y: 32, width: 260, height: 24))
-        name.placeholderString = String(localized: "비트 이름")
-        let pick = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26))
-        for t in BeatDocument.Template.allCases { pick.addItem(withTitle: t.title) }
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 58))
-        box.addSubview(name)
-        box.addSubview(pick)
-        a.accessoryView = box
+        a.informativeText = String(localized: "이름을 정하면 다음 화면에서 분위기를 들어 보고 고를 수 있어요.")
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        name.placeholderString = String(localized: "예: 새벽 산책")
+        a.accessoryView = name
         a.addButton(withTitle: String(localized: "만들기"))
         a.addButton(withTitle: String(localized: "취소"))
         a.window.initialFirstResponder = name
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let title = name.stringValue.trimmingCharacters(in: .whitespaces)
         model.newBeat(title: title.isEmpty ? String(localized: "새 비트") : title,
-                      template: BeatDocument.Template.allCases[max(0, pick.indexOfSelectedItem)])
+                      template: .boomBap,
+                      showVibePicker: true)
     }
 
     static func openProject(_ model: AppModel) {

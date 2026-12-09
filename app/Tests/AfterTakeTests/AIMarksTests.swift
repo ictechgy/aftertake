@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// AI-made marks: the engine's add_marks writes ai_marks.json, the app takes each entry once and writes a receipt
 /// for it in marks.json (taken_ai_marks), in the same write as the marks.

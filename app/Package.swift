@@ -3,16 +3,34 @@ import PackageDescription
 
 let package = Package(
     name: "AfterTake",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v17)],
+    products: [
+        .library(name: "AfterTakeCore", targets: ["AfterTakeCore"]),
+        .executable(name: "AfterTake", targets: ["AfterTake"]),
+    ],
     targets: [
+        .target(name: "CTinySoundFont", path: "Sources/CTinySoundFont", publicHeadersPath: "include"),
+        .target(
+            name: "CFFTConvolver",
+            path: "Sources/CFFTConvolver",
+            publicHeadersPath: "include",
+            cxxSettings: [.define("AUDIOFFT_APPLE_ACCELERATE")],
+            linkerSettings: [.linkedFramework("Accelerate")]
+        ),
+        .target(
+            name: "AfterTakeCore",
+            path: "Sources/AfterTakeCore",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .executableTarget(
             name: "AfterTake",
+            dependencies: ["AfterTakeCore", "CTinySoundFont", "CFFTConvolver"],
             path: "Sources/AfterTake",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "AfterTakeTests",
-            dependencies: ["AfterTake"],
+            dependencies: ["AfterTakeCore", "AfterTake"],
             path: "Tests/AfterTakeTests",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

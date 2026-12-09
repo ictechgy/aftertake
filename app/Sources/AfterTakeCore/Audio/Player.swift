@@ -9,22 +9,22 @@ import os
 /// fades out over its last few ms (a song or a fix that ends mid-sound).
 /// What is heard is a "tap": a slot 0...14, or `removed(slot)` = 15...29, the slot's reference minus the slot at
 /// its natural level: what a fix took out of the original, or what a codec changed in the 완성본.
-final class Player {
+public final class Player {
     /// 0 = original, 1...9 = fixes 1-9 of the marker last opened (the number keys; AppModel refills them),
     /// 10 = a fixed version without a key, loaded when its row is clicked, 11 = the 완성본 (the chosen fixes
     /// together, song pass and loudness),
     /// 12...14 = the 완성본 through streaming codecs (코덱 미리듣기).
-    static let slotCount = 15
-    static let spareSlot = 10
-    static let masterSlot = 11
-    static let codecSlots = 12...14
-    static func removed(_ slot: Int) -> Int { slot + slotCount }
-    static func isCodec(_ slot: Int) -> Bool { codecSlots.contains(slot) }
+    public static let slotCount = 15
+    public static let spareSlot = 10
+    public static let masterSlot = 11
+    public static let codecSlots = 12...14
+    public static func removed(_ slot: Int) -> Int { slot + slotCount }
+    public static func isCodec(_ slot: Int) -> Bool { codecSlots.contains(slot) }
     /// What a slot is heard against (the other side of `, and what its difference is taken from): the 완성본
     /// for a codec version, the original for everything else.
-    static func reference(of slot: Int) -> Int { isCodec(slot) ? masterSlot : 0 }
+    public static func reference(of slot: Int) -> Int { isCodec(slot) ? masterSlot : 0 }
     /// Whether a tap reads a slot (a difference tap reads its slot and that slot's reference).
-    static func uses(_ tap: Int, _ slot: Int) -> Bool {
+    public static func uses(_ tap: Int, _ slot: Int) -> Bool {
         tap < slotCount ? tap == slot : (tap - slotCount == slot || reference(of: tap - slotCount) == slot)
     }
 
@@ -32,17 +32,18 @@ final class Player {
     /// makes many models, never binds one; binding while earlier engines tear down can stall in coreaudiod).
     private var engine: AVAudioEngine?
     private var node: AVAudioSourceNode!
+    private var observer: NSObjectProtocol?
     private let format: AVAudioFormat
     /// 이 대역만 듣기: two high-passes at the band's bottom and two low-passes at its top (24 dB/octave each
     /// side), bypassed unless a band is soloed.
     private let eq = AVAudioUnitEQ(numberOfBands: 4)
     /// 재생 속도: slower without lowering the pitch. Bypassed at 1×, so normal playback stays sample-exact.
     private let timePitch = AVAudioUnitTimePitch()
-    private let state = RenderState()
-    let sampleRate: Double
-    let channels: Int
+    let state = RenderState()
+    public let sampleRate: Double
+    public let channels: Int
 
-    init(sampleRate: Double, channels: Int) {
+    public init(sampleRate: Double, channels: Int) {
         self.sampleRate = sampleRate
         self.channels = max(1, min(2, channels))
         format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(self.channels))!
@@ -64,7 +65,10 @@ final class Player {
         timePitch.bypass = true
     }
 
-    deinit { engine?.stop() }
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        engine?.stop()
+    }
 
     private func makeEngine() -> AVAudioEngine {
         if let engine { return engine }
@@ -76,8 +80,8 @@ final class Player {
         e.connect(timePitch, to: eq, format: format)
         e.connect(eq, to: e.mainMixerNode, format: format)
         e.prepare()
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
-                                               queue: .main) { [weak self] _ in
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
+                                                          queue: .main) { [weak self] _ in
             guard let self else { return }
             // output device changed: the engine stopped itself, mid-sound and maybe mid-fade. Nothing from before
             // goes on (paused too: a fade left over would sound at the next play); playing restarts rising
@@ -93,13 +97,13 @@ final class Player {
     /// Source frames between the render position and the speakers: the output latency, scaled by the speed
     /// (at half speed the output's latency covers half as much of the song).
     /// The time-stretch unit buffers audio of its own when it is on; that is counted too.
-    private var latencyFrames: Int {
+    var latencyFrames: Int {
         let out = (engine?.outputNode.presentationLatency ?? 0) + (timePitch.bypass ? 0 : timePitch.latency)
         return Int(out * sampleRate * Double(rate))
     }
 
     /// Playback speed (0.5, 0.75, 1). The pitch stays.
-    var rate: Float {
+    public var rate: Float {
         get { timePitch.bypass ? 1 : timePitch.rate }
         set {
             let r = min(1, max(0.25, newValue))
@@ -110,7 +114,7 @@ final class Player {
 
     // MARK: control (main thread)
 
-    func setSource(_ slot: Int, _ pcm: PCM?) {
+    public func setSource(_ slot: Int, _ pcm: PCM?) {
         var old: PCM? = pcm
         let done = state.with { s -> [RenderState.Tail] in
             s.replaceSource(slot, &old)
@@ -120,10 +124,10 @@ final class Player {
         withExtendedLifetime((old, done)) {}
     }
 
-    func source(_ slot: Int) -> PCM? { state.with { $0.sources[slot] } }
+    public func source(_ slot: Int) -> PCM? { state.with { $0.sources[slot] } }
 
     /// Hear only `band` (Hz), or everything with nil.
-    func setBand(_ band: ClosedRange<Double>?) {
+    public func setBand(_ band: ClosedRange<Double>?) {
         let nyquist = Float(sampleRate / 2 * 0.95)
         for (i, b) in eq.bands.enumerated() {
             guard let band else { b.bypass = true; continue }
@@ -135,22 +139,27 @@ final class Player {
         }
     }
 
-    var soloedBand: ClosedRange<Double>? {
+    public var soloedBand: ClosedRange<Double>? {
         guard let lo = eq.bands.first, !lo.bypass, let hi = eq.bands.last else { return nil }
         let edge = pow(2.0, 1.0 / 6)
         return Double(lo.frequency) * edge...Double(hi.frequency) / edge
     }
 
-    var isPlaying: Bool { state.with { $0.playing } }
+    public var isPlaying: Bool { state.with { $0.playing } }
 
-    func play() {
+    public func play() {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+        #endif
         let e = makeEngine()
         if !e.isRunning { try? e.start() }
         state.with { $0.start() }
     }
 
     /// Stops where the listener is (the render position minus output latency), so play resumes there.
-    func pause() {
+    public func pause() {
         let lat = latencyFrames
         let done = state.with { s -> [RenderState.Tail] in
             let d = s.takeFinishedTails()
@@ -164,7 +173,7 @@ final class Player {
     /// end of a song came back one frame short and Play there played one silent frame, Codex).
     private func frame(_ seconds: Double) -> Int { max(0, Int((seconds * sampleRate).rounded())) }
 
-    func seek(_ seconds: Double) {
+    public func seek(_ seconds: Double) {
         let f = frame(seconds)
         let done = state.with { s -> [RenderState.Tail] in
             let d = s.takeFinishedTails()
@@ -176,7 +185,7 @@ final class Player {
 
     /// A move and the loop that goes with it (nil: none), in one step: a render between the two can neither wrap
     /// the place into the old loop nor stop at the old one's end.
-    func seek(_ seconds: Double, loop range: ClosedRange<Double>?) {
+    public func seek(_ seconds: Double, loop range: ClosedRange<Double>?) {
         seek(seconds, loop: range, tap: nil)
     }
 
@@ -187,7 +196,7 @@ final class Player {
     /// taken its own: set after, the new place started at the old section's level (Codex 12차, 13차). `tap` nil: a
     /// move with no switch. Returns whether the switch was made (no audio for that tap: the move is made all the same).
     @discardableResult
-    func seek(_ seconds: Double, loop range: ClosedRange<Double>?, tap: Int?, gains: [Float]? = nil) -> Bool {
+    public func seek(_ seconds: Double, loop range: ClosedRange<Double>?, tap: Int?, gains: [Float]? = nil) -> Bool {
         let f = frame(seconds)
         let new = loopFrames(range)
         let lat = latencyFrames
@@ -209,7 +218,7 @@ final class Player {
     /// heard fades out at the old place only (Codex 12차). A range too short to loop still moves there (13차). `gains`
     /// as for `seek(_:loop:tap:gains:)`.
     @discardableResult
-    func returnTo(_ range: ClosedRange<Double>, tap: Int?, gains: [Float]? = nil) -> Bool {
+    public func returnTo(_ range: ClosedRange<Double>, tap: Int?, gains: [Float]? = nil) -> Bool {
         let lo = frame(range.lowerBound), hi = frame(range.upperBound)
         let new = loopFrames(range)
         let lat = latencyFrames
@@ -232,7 +241,7 @@ final class Player {
 
     /// Switch what is heard (a slot, or `removed(slot)`). Crossfades over 5 ms; false when there is no audio.
     @discardableResult
-    func setActive(_ tap: Int) -> Bool {
+    public func setActive(_ tap: Int) -> Bool {
         let (ok, done) = state.with { s -> (Bool, [RenderState.Tail]) in
             let d = s.takeFinishedTails()
             guard s.has(tap) else { return (false, d) }
@@ -243,15 +252,15 @@ final class Player {
         return ok
     }
 
-    var active: Int { state.with { $0.active } }
+    public var active: Int { state.with { $0.active } }
 
     /// Whether a crossfade still reads this slot on its way out.
-    func fadesOut(_ slot: Int) -> Bool { state.with { $0.fadeLeft > 0 && Player.uses($0.previous, slot) } }
+    public func fadesOut(_ slot: Int) -> Bool { state.with { $0.fadeLeft > 0 && Player.uses($0.previous, slot) } }
 
     /// What is heard was copied to another slot (the same audio): hear it from there. No crossfade, as nothing
     /// changes; a fade already running goes on.
     @discardableResult
-    func moveActive(to tap: Int) -> Bool {
+    public func moveActive(to tap: Int) -> Bool {
         state.with { s in
             guard s.has(tap) else { return false }
             s.moveActive(to: tap)
@@ -259,7 +268,7 @@ final class Player {
         }
     }
 
-    func setLoop(_ range: ClosedRange<Double>?) {
+    public func setLoop(_ range: ClosedRange<Double>?) {
         let new = loopFrames(range)
         let lat = latencyFrames
         let done = state.with { s -> [RenderState.Tail] in
@@ -272,7 +281,7 @@ final class Player {
 
     /// A slot's level (loudness match). The slot playing glides to it over a few ms (a step would click); any
     /// other takes it at once.
-    func setGain(_ slot: Int, _ gain: Float) {
+    public func setGain(_ slot: Int, _ gain: Float) {
         state.with { s in
             guard s.gains[slot] != gain else { return }
             s.gains[slot] = gain
@@ -286,25 +295,26 @@ final class Player {
     }
 
     // MARK: stems (악기별 듣기)
-    static let stemCount = 13
+    /// Suno's twelve parts, the 2-track instrumental and a local split's "other" (engine stems.py PARTS)
+    public static let stemCount = 14
 
-    func setStem(_ i: Int, _ pcm: PCM?) {
+    public func setStem(_ i: Int, _ pcm: PCM?) {
         var old: PCM? = pcm
         state.with { swap(&old, &$0.stems[i]) }
         old = nil
     }
 
-    func stem(_ i: Int) -> PCM? { state.with { $0.stems[i] } }
+    public func stem(_ i: Int) -> PCM? { state.with { $0.stems[i] } }
 
     /// What is heard becomes `base · tap + Σ coef[i] · stem[i]`. Normal: base 1, all 0. Hearing some parts
     /// (만 듣기, or every part but some for 빼기): base 0, those parts 1. Changes glide over 5 ms.
     /// A removed tap (what a fix took out) is never mixed with stems.
-    func setStemMix(base: Float, coefs: [Float]) {
+    public func setStemMix(base: Float, coefs: [Float]) {
         state.with { $0.setStemMix(base: base, coefs: coefs) }
     }
 
     /// Seconds of the audio now leaving the speakers (render position minus output latency).
-    var currentTime: Double {
+    public var currentTime: Double {
         let lat = latencyFrames
         let pos = state.with { s in s.playing ? s.heard(latency: lat) : s.position }
         return Double(pos) / sampleRate
@@ -868,10 +878,11 @@ final class RenderState {
         }
         /// What a voice gives at `pos` on channel `c`: each side of its switch (blended by `fade`), crossing into its
         /// loop's head over the seam, with its stem mix added to the side that is a slot.
-        func mixed(_ cur: (PCM?, Float, PCM?), _ prev: (PCM?, Float, PCM?), _ curStems: Bool, _ prevStems: Bool,
-                   _ loop: Range<Int>?, _ seam: Int, _ stemPCM: [PCM?], _ stemCoef: [Float], _ stemBase: Float,
-                   _ prevStemCoef: [Float], _ prevStemBase: Float,
-                   _ pos: Int, _ c: Int, _ fade: Float) -> Float {
+        @inline(__always) func mixed(_ cur: (PCM?, Float, PCM?), _ prev: (PCM?, Float, PCM?),
+                                   _ curStems: Bool, _ prevStems: Bool, _ loop: Range<Int>?, _ seam: Int,
+                                   _ stemPCM: borrowing [PCM?], _ stemCoef: borrowing [Float], _ stemBase: Float,
+                                   _ prevStemCoef: borrowing [Float], _ prevStemBase: Float,
+                                   _ pos: Int, _ c: Int, _ fade: Float) -> Float {
             let loopEnd = loop?.upperBound ?? Int.max
             var sm: Float = 0, sf = 0
             if let l = loop, seam > 0, pos >= l.upperBound - seam, pos < l.upperBound {
@@ -885,7 +896,7 @@ final class RenderState {
             }
             let usePrev = fade > 0 && prevStems
             let useStems = curStems || usePrev
-            @inline(__always) func stemSum(_ coefs: [Float]) -> Float {
+            @inline(__always) func stemSum(_ coefs: borrowing [Float]) -> Float {
                 var sum: Float = 0
                 for k in 0..<min(stemPCM.count, coefs.count) where coefs[k] != 0 {
                     var st = Self.value(stemPCM[k], pos, c, E, loopEnd)
@@ -925,18 +936,15 @@ final class RenderState {
         }
         let tailing = s.tailing
         let canPlay = s.has(s.active)
+        let liveStems = s.stems
+        let livePrevStemCoef = s.prevStemCoef
         for i in 0..<n {
             var o0: Float = 0, o1: Float = 0
             let e: Float = s.env < 1 ? Self.shape(s.env) : 1
-            // the tails first: the live way is heard at the share of playback they leave. A tail is copied out and
-            // back: an inout access into `s` while mixed() reads it would overlap. The copy only retains its audio
-            // (the tail still holds it); a finished tail is released on the main thread.
             var held: Float = 0
             if tailing {
                 for k in 0..<RenderState.tailCount where s.tails[k].left > 0 {
-                    var t = s.tails[k]
-                    held += tailFrame(&t, e, &o0, &o1)
-                    s.tails[k] = t
+                    held += tailFrame(&s.tails[k], e, &o0, &o1)
                 }
             }
             if s.playing && s.length > 0 && canPlay {
@@ -958,11 +966,11 @@ final class RenderState {
                     }
                     let fade: Float = s.fadeLeft > 0 ? Float(s.fadeLeft) / Float(F) : 0
                     let g: Float = e * max(0, 1 - held)
-                    o0 += mixed(cur, prev, curStems, prevStems, loop, seam, s.stems, s.coef, s.base,
-                                s.prevStemCoef, s.prevStemBase, s.position, 0, fade) * g
+                    o0 += mixed(cur, prev, curStems, prevStems, loop, seam, liveStems, s.coef, s.base,
+                                livePrevStemCoef, s.prevStemBase, s.position, 0, fade) * g
                     if chans > 1 {
-                        o1 += mixed(cur, prev, curStems, prevStems, loop, seam, s.stems, s.coef, s.base,
-                                    s.prevStemCoef, s.prevStemBase, s.position, 1, fade) * g
+                        o1 += mixed(cur, prev, curStems, prevStems, loop, seam, liveStems, s.coef, s.base,
+                                    livePrevStemCoef, s.prevStemBase, s.position, 1, fade) * g
                     }
                     if stemsGliding { glideStems() }
                     if s.fadeLeft > 0 { s.fadeLeft -= 1 }

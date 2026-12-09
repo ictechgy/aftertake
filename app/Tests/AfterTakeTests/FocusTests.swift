@@ -77,6 +77,77 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(win.firstResponder === timeline)
     }
 
+    func testBeatScreenClickOutsideAndEscLeaveTextButIgnoreAlerts() throws {
+        let dir = tempBeat()
+        let beat = BeatModel(root: dir, title: "t")
+        defer { beat.close() }
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                           backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: VStack(spacing: 20) {
+            TextField("빠르기", text: .constant("90")).frame(width: 100, height: 30)
+            Text("타임라인").frame(width: 200, height: 60)
+        }.frame(width: 400, height: 300, alignment: .top))
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        win.contentView = host
+        win.orderFront(nil)
+        defer { win.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+
+        func click(_ p: NSPoint, in w: NSWindow) -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0,
+                               windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func escKey(in w: NSWindow) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                             context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+                             keyCode: 53)!
+        }
+
+        let field = try XCTUnwrap(Self.textView(in: host))
+        XCTAssertTrue(win.makeFirstResponder(field))
+        XCTAssertTrue(win.firstResponder is NSTextView)
+
+        // clicking inside the field keeps typing
+        AppDelegate.returnKeysToTimeline(after: click(NSPoint(x: 200, y: 285), in: win), beat: beat)
+        XCTAssertTrue(win.firstResponder is NSTextView)
+        XCTAssertEqual(beat.keysBack, 0)
+
+        // clicking outside hands keys back to the beat screen
+        AppDelegate.returnKeysToTimeline(after: click(NSPoint(x: 200, y: 50), in: win), beat: beat)
+        XCTAssertFalse(win.firstResponder is NSTextView)
+        XCTAssertEqual(beat.keysBack, 1)
+
+        // Esc cancels tempo editing and hands keys back
+        XCTAssertTrue(win.makeFirstResponder(field))
+        XCTAssertTrue(AppDelegate.escapeLeavesText(escKey(in: win), beat: beat))
+        XCTAssertFalse(win.firstResponder is NSTextView)
+        XCTAssertEqual(beat.tempoCancel, 1)
+        XCTAssertEqual(beat.keysBack, 2)
+
+        // NSPanel (dialogs/alerts) is ignored so Cancel still handles Esc
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 300, height: 120), styleMask: [.titled],
+                            backing: .buffered, defer: false)
+        let panelHost = NSHostingView(rootView: TextField("이름", text: .constant("새 비트")).frame(width: 200, height: 30))
+        panelHost.frame = NSRect(x: 0, y: 0, width: 300, height: 120)
+        panel.contentView = panelHost
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        panelHost.layoutSubtreeIfNeeded()
+        let panelField = try XCTUnwrap(Self.textView(in: panelHost))
+        XCTAssertTrue(panel.makeFirstResponder(panelField))
+        XCTAssertFalse(AppDelegate.escapeLeavesText(escKey(in: panel), beat: beat))
+        AppDelegate.returnKeysToTimeline(after: click(NSPoint(x: 10, y: 10), in: panel), beat: beat)
+        XCTAssertEqual(beat.tempoCancel, 1)
+        XCTAssertEqual(beat.keysBack, 2)
+    }
+
+    private func tempBeat() -> URL {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("focus-beat-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: d) }
+        return d
+    }
+
     private static func textView(in view: NSView) -> NSView? {
         if view is NSTextView || view is NSTextField { return view }
         for v in view.subviews { if let t = textView(in: v) { return t } }

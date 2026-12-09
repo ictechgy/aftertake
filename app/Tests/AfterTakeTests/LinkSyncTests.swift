@@ -1,0 +1,416 @@
+import CryptoKit
+import Foundation
+import XCTest
+@testable import AfterTake
+@testable import AfterTakeCore
+
+final class LinkSyncTests: XCTestCase {
+    private var tempDirs: [URL] = []
+
+    override func tearDown() {
+        for dir in tempDirs {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        tempDirs.removeAll()
+        super.tearDown()
+    }
+
+    private func makeTempProject(slug: String = "test-song") throws -> URL {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertake-link-tests-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let dir = base.appendingPathComponent(slug, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDirs.append(base)
+
+        var wav = Data("RIFF".utf8)
+        let dataBytes: UInt32 = 256 * 2 * 2
+        let chunkSize: UInt32 = 36 + dataBytes
+        withUnsafeBytes(of: chunkSize.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(Data("WAVEfmt ".utf8))
+        let fmtLen: UInt32 = 16; withUnsafeBytes(of: fmtLen.littleEndian) { wav.append(contentsOf: $0) }
+        let audioFmt: UInt16 = 1; withUnsafeBytes(of: audioFmt.littleEndian) { wav.append(contentsOf: $0) }
+        let channels: UInt16 = 2; withUnsafeBytes(of: channels.littleEndian) { wav.append(contentsOf: $0) }
+        let sampleRate: UInt32 = 44100; withUnsafeBytes(of: sampleRate.littleEndian) { wav.append(contentsOf: $0) }
+        let byteRate: UInt32 = 44100 * 4; withUnsafeBytes(of: byteRate.littleEndian) { wav.append(contentsOf: $0) }
+        let blockAlign: UInt16 = 4; withUnsafeBytes(of: blockAlign.littleEndian) { wav.append(contentsOf: $0) }
+        let bits: UInt16 = 16; withUnsafeBytes(of: bits.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(Data("data".utf8))
+        let dataLen: UInt32 = dataBytes; withUnsafeBytes(of: dataLen.littleEndian) { wav.append(contentsOf: $0) }
+        wav.append(Data(repeating: 0x2A, count: Int(dataBytes)))
+        try wav.write(to: dir.appendingPathComponent("audio.wav"))
+
+        let pf = ProjectFiles(root: dir)
+        pf.write(ProjectMeta(title: "테스트 곡", slug: slug, audio: "audio.wav",
+                             sample_rate: 44100, channels: 2, duration: 120.0), "project.json")
+        pf.write(MarksFile(marks: []), "marks.json")
+        return dir
+    }
+
+    func testPairingPayloadRoundTrip() {
+        let payload = LinkPairingPayload(host: "192.168.0.42", port: 48120, pin: "123456", name: "Studio Mac")
+        let url = URL(string: payload.urlString)!
+        let parsed = LinkPairingPayload(url: url)
+        XCTAssertEqual(parsed, payload)
+
+        XCTAssertNil(LinkPairingPayload(url: URL(string: "https://example.com?host=a&port=1&pin=123456")!))
+        XCTAssertNil(LinkPairingPayload(url: URL(string: "aftertake-link://pair?host=&port=48120&pin=123456")!))
+        XCTAssertNil(LinkPairingPayload(url: URL(string: "aftertake-link://pair?host=1.2.3.4&port=99999&pin=123456")!))
+    }
+
+    func testValidationHelpers() {
+        XCTAssertTrue(LinkValidation.isValidMarkID("m1a2b3c"))
+        XCTAssertTrue(LinkValidation.isValidMarkID("m_01-ab"))
+        XCTAssertFalse(LinkValidation.isValidMarkID(""))
+        XCTAssertFalse(LinkValidation.isValidMarkID("../escape"))
+        XCTAssertFalse(LinkValidation.isValidMarkID("has space"))
+        XCTAssertFalse(LinkValidation.isValidMarkID("UpperCase"))
+        XCTAssertFalse(LinkValidation.isValidMarkID(String(repeating: "a", count: 33)))
+
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("localhost"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("MacBook.local"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("192.168.0.15"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("10.1.2.3"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("172.16.5.4"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("100.88.1.2"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("::1"))
+        XCTAssertTrue(LinkValidation.isAllowedLocalHost("fe80::1"))
+        XCTAssertFalse(LinkValidation.isAllowedLocalHost("evil.example.com"))
+        XCTAssertFalse(LinkValidation.isAllowedLocalHost("8.8.8.8"))
+    }
+
+    func testSSEFrameParserBlankLinesChunksAndComments() {
+        var parser = SSEFrameParser()
+        let raw = ": keepalive\n\nevent: hello\ndata: {\"event\":\"hello\"}\r\n\r\nevent: changed\ndata: {\"event\":\ndata: \"changed\"}\n\n"
+        let bytes = Array(raw.utf8)
+
+        // Feed byte-by-byte to verify arbitrary chunk boundaries preserve blank lines
+        var frames: [String] = []
+        for idx in stride(from: 0, to: bytes.count, by: 3) {
+            let chunk = bytes[idx..<min(bytes.count, idx + 3)]
+            frames.append(contentsOf: parser.feed(chunk))
+        }
+        XCTAssertEqual(frames.count, 2)
+        XCTAssertEqual(frames[0], "{\"event\":\"hello\"}")
+        XCTAssertEqual(frames[1], "{\"event\":\n\"changed\"}")
+    }
+
+    func testAnchorHelperAndPeakDownsample() {
+        let lyrics = LyricsFile(lines: [
+            LyricLine(text: "첫 번째 줄", start: 10.0, end: 13.0, words: [
+                Word(w: "첫", s: 10.0, e: 11.0, est: false),
+                Word(w: "번째", s: 11.1, e: 12.0, est: false),
+            ])
+        ])
+        let anchor = LinkAnchorHelper.anchor(for: 11.5, in: lyrics, offset: 0.2)
+        XCTAssertEqual(anchor?.line, 1)
+        XCTAssertEqual(anchor?.word, 1)
+        XCTAssertEqual(anchor?.text, "번째")
+
+        var floats = [Float](repeating: 0, count: 4096)
+        floats[100] = 0.75
+        floats[3000] = -0.9
+        let data = floats.withUnsafeBytes { Data($0) }
+        let pcm = PCM(frames: 4096, channels: 1, sampleRate: 44100, data: data)
+        let fullPeaks = Peaks(pcm, blockSize: 16)
+        let down = LinkPeaks.downsample(fullPeaks, sampleRate: 44100, maxBins: 32)
+        XCTAssertLessThanOrEqual(down.mins.count, 32)
+        XCTAssertEqual(down.mins.count, down.maxs.count)
+        XCTAssertGreaterThan(down.top, 0.89)
+    }
+
+    @MainActor
+    func testRealAppModelApplyMobileOpsClosedAndCorruptMarks() throws {
+        let dir = try makeTempProject(slug: "real-closed")
+        let pf = ProjectFiles(root: dir)
+
+        // Create two mock candidate files on disk for two different marks
+        try Data("c1".utf8).write(to: dir.appendingPathComponent("cand1.wav"))
+        try Data("c2".utf8).write(to: dir.appendingPathComponent("cand2.wav"))
+        pf.write(CandidatesFile(candidates: [
+            Candidate(id: "c-for-m1", label: "Fix 1", file: "cand1.wav", mark_id: "m1valid"),
+            Candidate(id: "c-for-m2", label: "Fix 2", file: "cand2.wav", mark_id: "m2other"),
+        ]), "candidates.json")
+
+        let model = AppModel()
+
+        // 1. Safe canonical ID enforcement on ../escape ID, out-of-range band rejected
+        let addBadBand = LinkOp(op_id: "op-band", type: .addMark, mark_id: "mbadband",
+                                start: 5.0, end: 6.0, fmin: 5.0, fmax: 50_000.0)
+        let addTraversal = LinkOp(op_id: "op-add-1", type: .addMark, mark_id: "../escape/path",
+                                  start: 10.0, end: 11.0, kind: .noise, note: "klik")
+        let addValid = LinkOp(op_id: "op-add-2", type: .addMark, mark_id: "m1valid",
+                              start: 20.0, end: 21.0, kind: .beat)
+        let triggerClosed = LinkOp(op_id: "op-master", type: .triggerMaster)
+
+        let resp1 = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-jphone", ops: [addBadBand, addTraversal, addValid, triggerClosed]),
+            forSlug: "real-closed",
+            inDir: dir
+        ))
+        XCTAssertEqual(resp1.receipts[0].status, "rejected")
+        XCTAssertEqual(resp1.receipts[0].reason, "invalid_band")
+        XCTAssertEqual(resp1.receipts[1].status, "applied")
+        XCTAssertNotEqual(resp1.receipts[1].mark_id, "../escape/path")
+        XCTAssertTrue(LinkValidation.isValidMarkID(resp1.receipts[1].mark_id ?? ""))
+        XCTAssertEqual(resp1.receipts[2].status, "applied")
+        XCTAssertEqual(resp1.receipts[2].mark_id, "m1valid")
+        XCTAssertEqual(resp1.receipts[3].status, "rejected")
+        XCTAssertEqual(resp1.receipts[3].reason, "project_not_open")
+
+        // 2. Mismatched mark_id on chooseCandidate is rejected; matching succeeds; duplicate op_id deduped
+        let wrongCand = LinkOp(op_id: "op-choose-wrong", type: .chooseCandidate,
+                               mark_id: "m1valid", candidate_id: "c-for-m2")
+        let rightCand = LinkOp(op_id: "op-choose-ok", type: .chooseCandidate,
+                               mark_id: "m1valid", candidate_id: "c-for-m1")
+        let dupAdd = LinkOp(op_id: "op-add-2", type: .addMark, mark_id: "m1valid", start: 20.0, end: 21.0)
+        let resp2 = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-jphone", ops: [wrongCand, rightCand, dupAdd]),
+            forSlug: "real-closed",
+            inDir: dir
+        ))
+        XCTAssertEqual(resp2.receipts[0].status, "rejected")
+        XCTAssertEqual(resp2.receipts[0].reason, "candidate_not_found")
+        XCTAssertEqual(resp2.receipts[1].status, "applied")
+        XCTAssertEqual(resp2.receipts[2].status, "duplicate")
+
+        // 3. Corrupt marks.json MUST be rejected without overwriting disk!
+        let corruptPayload = Data("{corrupt json!".utf8)
+        try corruptPayload.write(to: dir.appendingPathComponent("marks.json"))
+        let opAfterCorrupt = LinkOp(op_id: "op-after-corrupt", type: .addMark, start: 30.0, end: 30.0)
+        let resp3 = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-jphone", ops: [opAfterCorrupt]),
+            forSlug: "real-closed",
+            inDir: dir
+        ))
+        XCTAssertEqual(resp3.receipts.first?.status, "rejected")
+        XCTAssertEqual(resp3.receipts.first?.reason, "marks_unreadable")
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("marks.json")), corruptPayload)
+    }
+
+    func testLinkServerAuthRangeOpsAndSSE() async throws {
+        let projectDir = try makeTempProject()
+        let slug = projectDir.lastPathComponent
+        let store = InMemoryLinkDeviceStore()
+        final class TestStateBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var receipts = MobileReceiptsFile()
+            func run<T>(_ body: (inout MobileReceiptsFile) -> T) -> T {
+                lock.lock()
+                defer { lock.unlock() }
+                return body(&receipts)
+            }
+        }
+        let stateBox = TestStateBox()
+
+        let makeServer: () -> AfterTakeLinkServer = {
+            AfterTakeLinkServer(
+                port: 0,
+                serverID: "srv-test-1",
+                serverName: "TestMac",
+                appVersion: "0.1.0",
+                enableBonjour: false,
+                deviceStore: store,
+                projectsProvider: {
+                    let pf = ProjectFiles(root: projectDir)
+                    let marks = pf.read(MarksFile.self, "marks.json")?.marks ?? []
+                    return [LinkProjectSummary(slug: slug, title: "테스트 곡", kind: "song",
+                                               duration: 120, marks_count: marks.count, resolved_count: 0,
+                                               has_master: false, updated: nil, open_on_mac: true)]
+                },
+                stateProvider: { reqSlug in
+                    guard reqSlug == slug else { return nil }
+                    let pf = ProjectFiles(root: projectDir)
+                    guard let meta = pf.read(ProjectMeta.self, "project.json") else { return nil }
+                    let marks = pf.read(MarksFile.self, "marks.json")?.marks ?? []
+                    return LinkProjectState(revision: "rev-\(marks.count)", project: meta, lyrics: nil,
+                                            lyrics_offset: 0, marks: marks, candidates: [],
+                                            master: nil, codec: nil,
+                                            assets: [LinkAsset(asset_id: "original", label: "원본",
+                                                               kind: "original", format: "wav",
+                                                               sample_rate: 44100, channels: 2,
+                                                               size_bytes: 1068, cache_key: "orig-k")],
+                                            peaks: nil)
+                },
+                projectDirProvider: { reqSlug in reqSlug == slug ? projectDir : nil },
+                opsHandler: { reqSlug, batch in
+                    guard reqSlug == slug else { return nil }
+                    return stateBox.run { receipts in
+                        let pf = ProjectFiles(root: projectDir)
+                        var mf = pf.read(MarksFile.self, "marks.json") ?? MarksFile(marks: [])
+                        var out: [LinkOpReceipt] = []
+                        for op in batch.ops {
+                            let key = "\(batch.client_id):\(op.op_id)"
+                            if let prior = receipts.applied_ops[key] {
+                                out.append(LinkOpReceipt(op_id: op.op_id, status: "duplicate", mark_id: prior))
+                                continue
+                            }
+                            if op.type == .addMark {
+                                let id = op.mark_id ?? "m1"
+                                let m = Mark(id: id, start: op.start ?? 1.0, end: op.end ?? 1.0,
+                                             kind: op.kind ?? .noise, note: op.note ?? "",
+                                             amount: .normal, keep: ["melody", "timing"], anchor: nil,
+                                             status: "open", chosen_candidate_id: nil,
+                                             created: ISO.now(), updated: ISO.now(), source: "ios")
+                                mf.marks.append(m)
+                                receipts.applied_ops[key] = id
+                                out.append(LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id))
+                            }
+                        }
+                        pf.write(mf, "marks.json")
+                        pf.write(receipts, ".mobile_receipts.json")
+                        return LinkOpBatchResponse(receipts: out, revision: "rev-\(mf.marks.count)")
+                    }
+                }
+            )
+        }
+
+        let server1 = makeServer()
+        let port1 = try await server1.start()
+        defer { server1.stop() }
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.urlCache = nil
+        sessionCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: sessionCfg)
+        let base1 = "http://127.0.0.1:\(port1)"
+
+        // 1. /info is public and includes server_id
+        let (infoData, infoResp) = try await session.data(from: URL(string: "\(base1)/api/v1/info")!)
+        XCTAssertEqual((infoResp as? HTTPURLResponse)?.statusCode, 200)
+        let info = try JSONDecoder().decode(LinkServerInfo.self, from: infoData)
+        XCTAssertEqual(info.server_id, "srv-test-1")
+        XCTAssertEqual(info.port, port1)
+
+        // 2. Pairing closed by default -> 403
+        var closedPairReq = URLRequest(url: URL(string: "\(base1)/api/v1/pair")!)
+        closedPairReq.httpMethod = "POST"
+        closedPairReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        closedPairReq.httpBody = try JSONEncoder().encode(LinkPairRequest(pin: server1.currentPIN, device_name: "JPhone", device_id: "dev1"))
+        let (_, closedPairResp) = try await session.data(for: closedPairReq)
+        XCTAssertEqual((closedPairResp as? HTTPURLResponse)?.statusCode, 403)
+
+        // 3. Open pairing window -> wrong PIN 403 + rate limit 429 + PIN rotates after 5 failures
+        server1.openPairingWindow(seconds: 60)
+        let initialPIN = server1.currentPIN
+        let wrongPIN = initialPIN == "000000" ? "111111" : "000000"
+        for attempt in 0..<6 {
+            var badReq = URLRequest(url: URL(string: "\(base1)/api/v1/pair")!)
+            badReq.httpMethod = "POST"
+            badReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            badReq.httpBody = try JSONEncoder().encode(LinkPairRequest(pin: wrongPIN, device_name: "JPhone", device_id: "dev1"))
+            let (_, badResp) = try await session.data(for: badReq)
+            XCTAssertEqual((badResp as? HTTPURLResponse)?.statusCode, attempt < 5 ? 403 : 429)
+        }
+        XCTAssertNotEqual(server1.currentPIN, initialPIN)
+        server1.stop()
+
+        // 4. Fresh server: valid pair rotates PIN & issues hashed token; ?token= SSE fallback rejected
+        let server2 = makeServer()
+        let port2 = try await server2.start()
+        defer { server2.stop() }
+        let base2 = "http://127.0.0.1:\(port2)"
+        server2.openPairingWindow(seconds: 60)
+        let prePairPIN = server2.currentPIN
+
+        var pairReq = URLRequest(url: URL(string: "\(base2)/api/v1/pair")!)
+        pairReq.httpMethod = "POST"
+        pairReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        pairReq.httpBody = try JSONEncoder().encode(LinkPairRequest(pin: prePairPIN, device_name: "JPhone", device_id: "dev-jphone"))
+        let (pairData, pairResp) = try await session.data(for: pairReq)
+        XCTAssertEqual((pairResp as? HTTPURLResponse)?.statusCode, 200)
+        let paired = try JSONDecoder().decode(LinkPairResponse.self, from: pairData)
+        XCTAssertEqual(paired.server_id, "srv-test-1")
+        XCTAssertNotEqual(server2.currentPIN, prePairPIN)
+        XCTAssertNil(store.device(forTokenHash: paired.token))
+        XCTAssertNotNil(store.device(forTokenHash: AfterTakeLinkServer.sha256Hex(paired.token)))
+
+        // Query-param token on /events must return 401
+        let (_, querySseResp) = try await session.data(from: URL(string: "\(base2)/api/v1/events?token=\(paired.token)")!)
+        XCTAssertEqual((querySseResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // Wrong Content-Type POST -> 415
+        var badCT = URLRequest(url: URL(string: "\(base2)/api/v1/pair")!)
+        badCT.httpMethod = "POST"
+        badCT.setValue("text/plain", forHTTPHeaderField: "Content-Type")
+        badCT.httpBody = Data("{}".utf8)
+        let (_, badCTResp) = try await session.data(for: badCT)
+        XCTAssertEqual((badCTResp as? HTTPURLResponse)?.statusCode, 415)
+
+        // 5. Range 206, If-Range mismatch -> 200, ETag 304 (no Content-Length)
+        var rangeReq = URLRequest(url: URL(string: "\(base2)/api/v1/projects/\(slug)/assets/original")!)
+        rangeReq.setValue("Bearer \(paired.token)", forHTTPHeaderField: "Authorization")
+        rangeReq.setValue("bytes=0-63", forHTTPHeaderField: "Range")
+        let (rangeData, rangeResp) = try await session.data(for: rangeReq)
+        let rangeHTTP = try XCTUnwrap(rangeResp as? HTTPURLResponse)
+        XCTAssertEqual(rangeHTTP.statusCode, 206)
+        XCTAssertEqual(rangeData.count, 64)
+        let etag = try XCTUnwrap(rangeHTTP.value(forHTTPHeaderField: "ETag"))
+
+        var mismatchRangeReq = rangeReq
+        mismatchRangeReq.setValue("\"stale-etag\"", forHTTPHeaderField: "If-Range")
+        let (fullData, fullResp) = try await session.data(for: mismatchRangeReq)
+        XCTAssertEqual((fullResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertGreaterThan(fullData.count, 64)
+
+        var etagReq = URLRequest(url: URL(string: "\(base2)/api/v1/projects/\(slug)/assets/original")!)
+        etagReq.setValue("Bearer \(paired.token)", forHTTPHeaderField: "Authorization")
+        etagReq.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        let (_, etagResp) = try await session.data(for: etagReq)
+        let etagHTTP = try XCTUnwrap(etagResp as? HTTPURLResponse)
+        XCTAssertEqual(etagHTTP.statusCode, 304)
+        XCTAssertNil(etagHTTP.value(forHTTPHeaderField: "Content-Length"))
+
+        // 6. Ops + idempotency
+        let op = LinkOp(op_id: "op-unique-1", type: .addMark, mark_id: "m-ios1", start: 4.5, end: 4.5, kind: .noise, note: "klik")
+        var opsReq = URLRequest(url: URL(string: "\(base2)/api/v1/projects/\(slug)/ops")!)
+        opsReq.httpMethod = "POST"
+        opsReq.setValue("Bearer \(paired.token)", forHTTPHeaderField: "Authorization")
+        opsReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        opsReq.httpBody = try JSONEncoder().encode(LinkOpBatchRequest(client_id: "dev-jphone", ops: [op]))
+
+        let (opsData1, opsResp1) = try await session.data(for: opsReq)
+        XCTAssertEqual((opsResp1 as? HTTPURLResponse)?.statusCode, 200)
+        let batch1 = try JSONDecoder().decode(LinkOpBatchResponse.self, from: opsData1)
+        XCTAssertEqual(batch1.receipts.first?.status, "applied")
+
+        let (opsData2, _) = try await session.data(for: opsReq)
+        let batch2 = try JSONDecoder().decode(LinkOpBatchResponse.self, from: opsData2)
+        XCTAssertEqual(batch2.receipts.first?.status, "duplicate")
+
+        // 7. Raw-byte SSE parser live check with expectation (no fixed sleep)
+        var sseReq = URLRequest(url: URL(string: "\(base2)/api/v1/events")!)
+        sseReq.setValue("Bearer \(paired.token)", forHTTPHeaderField: "Authorization")
+        let (bytes, sseResp) = try await session.bytes(for: sseReq)
+        XCTAssertEqual((sseResp as? HTTPURLResponse)?.statusCode, 200)
+
+        actor EventCollector {
+            var events: [LinkEvent] = []
+            func append(_ e: LinkEvent) -> [LinkEvent] {
+                events.append(e)
+                return events
+            }
+        }
+        let collector = EventCollector()
+        let exp = expectation(description: "SSE changed event received")
+        let sseTask = Task {
+            var parser = SSEFrameParser()
+            for try await b in bytes {
+                if let payload = parser.feedByte(b),
+                   let d = payload.data(using: .utf8),
+                   let evt = try? JSONDecoder().decode(LinkEvent.self, from: d) {
+                    let all = await collector.append(evt)
+                    if evt.event == "hello" {
+                        server2.broadcastChange(slug: slug)
+                    }
+                    if evt.event == "changed" && all.contains(where: { $0.event == "hello" }) {
+                        exp.fulfill()
+                        break
+                    }
+                }
+            }
+        }
+        await fulfillment(of: [exp], timeout: 5.0)
+        sseTask.cancel()
+        let collected = await collector.events
+        XCTAssertTrue(collected.contains { $0.event == "changed" && $0.slug == slug })
+    }
+}

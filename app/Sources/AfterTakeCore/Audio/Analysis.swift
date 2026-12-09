@@ -3,26 +3,32 @@ import CoreGraphics
 import Foundation
 
 /// Min/max of the mono mix per block of `blockSize` frames, for drawing the waveform when zoomed out.
-struct Peaks {
-    let blockSize: Int
-    let mins: [Float]
-    let maxs: [Float]
+public struct Peaks: Sendable {
+    public let frames: Int
+    public let blockSize: Int
+    public let mins: [Float]
+    public let maxs: [Float]
     /// The loudest absolute value anywhere (for drawing a part at its own scale).
-    let top: Float
+    public let top: Float
 
-    init(_ pcm: PCM, blockSize: Int = 64) {
+    public init(_ pcm: PCM, blockSize: Int = 64) {
+        self.init(interleaved: pcm.base, frames: pcm.frames, channels: pcm.channels, blockSize: blockSize)
+    }
+
+    public init(interleaved: UnsafePointer<Float>, frames: Int, channels: Int, blockSize: Int) {
+        self.frames = frames
         self.blockSize = blockSize
-        let n = (pcm.frames + blockSize - 1) / blockSize
+        let n = (frames + blockSize - 1) / blockSize
         var mins = [Float](repeating: 0, count: n)
         var maxs = [Float](repeating: 0, count: n)
-        let ch = pcm.channels
+        let ch = channels
         let inv = 1 / Float(ch)
         for b in 0..<n {
-            let a = b * blockSize, e = min(pcm.frames, a + blockSize)
+            let a = b * blockSize, e = min(frames, a + blockSize)
             var lo: Float = .greatestFiniteMagnitude, hi: Float = -.greatestFiniteMagnitude
             for f in a..<e {
                 var m: Float = 0
-                for c in 0..<ch { m += pcm.base[f * ch + c] }
+                for c in 0..<ch { m += interleaved[f * ch + c] }
                 m *= inv
                 lo = min(lo, m); hi = max(hi, m)
             }
@@ -38,27 +44,32 @@ struct Peaks {
 /// grayscale image for the current appearance: louder is darker on white, lighter on black.
 /// Sendable by hand: made on the decode queue and handed to the main thread, the only one that draws it (the
 /// image cache is the only thing that changes).
-final class Spectrogram: @unchecked Sendable {
-    let levels: Data
-    let width: Int
-    let hop: Int
-    let sampleRate: Double
-    let rows: Int
-    let fMin: Double
-    let fMax: Double
+public final class Spectrogram: @unchecked Sendable {
+    public let levels: Data
+    public let width: Int
+    public let hop: Int
+    public let sampleRate: Double
+    public let rows: Int
+    public let fMin: Double
+    public let fMax: Double
     /// Time (s) of the left edge of column 0: columns are centred on their FFT window.
-    let timeOffset: Double
+    public let timeOffset: Double
     private var images: [Bool: CGImage] = [:]
 
-    init(levels: Data, width: Int, hop: Int, sampleRate: Double, rows: Int, fMin: Double, fMax: Double, timeOffset: Double) {
+    public init(levels: Data, width: Int, hop: Int, sampleRate: Double, rows: Int, fMin: Double, fMax: Double, timeOffset: Double) {
         self.levels = levels; self.width = width; self.hop = hop; self.sampleRate = sampleRate
         self.rows = rows; self.fMin = fMin; self.fMax = fMax; self.timeOffset = timeOffset
     }
 
-    func image(dark: Bool) -> CGImage? {
+    public static func defaultStops(dark: Bool) -> [(Double, Double, Double)] {
+        dark ? [(0x1C, 0x1C, 0x1E), (0x2E, 0x41, 0x60), (0x4C, 0x6C, 0x9C), (0x9D, 0xB9, 0xE8), (0xE8, 0xEF, 0xFB)]
+             : [(0xFF, 0xFF, 0xFF), (0xC9, 0xD8, 0xEF), (0x7F, 0xA0, 0xD6), (0x3E, 0x66, 0xA8), (0x1E, 0x33, 0x66)]
+    }
+
+    public func image(dark: Bool) -> CGImage? {
         if let img = images[dark] { return img }
         var table = [UInt8]()
-        let stops = Theme.spectrumStops(dark: dark)
+        let stops = Self.defaultStops(dark: dark)
         for i in 0..<256 {
             let t = pow(Double(i) / 255, dark ? 1.7 : 1.5) * Double(stops.count - 1)   // keep quiet parts quiet
             let k = min(Int(t), stops.count - 2), f = t - Double(k)
@@ -78,13 +89,13 @@ final class Spectrogram: @unchecked Sendable {
     }
 
     /// Row (0 = top) for a frequency, for drawing a frequency scale.
-    func row(for hz: Double) -> Double {
+    public func row(for hz: Double) -> Double {
         let t = log(hz / fMin) / log(fMax / fMin)
         return Double(rows) * (1 - t)
     }
 
-    static func compute(_ pcm: PCM, fftSize: Int = 2048, hop: Int = 256, rows: Int = 256,
-                        fMin: Double = 40, fMax: Double = 20000, floorDB: Float = -75) -> Spectrogram? {
+    public static func compute(_ pcm: PCM, fftSize: Int = 2048, hop: Int = 256, rows: Int = 256,
+                               fMin: Double = 40, fMax: Double = 20000, floorDB: Float = -75) -> Spectrogram? {
         let log2n = vDSP_Length(log2(Double(fftSize)))
         guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else { return nil }
         defer { vDSP_destroy_fftsetup(setup) }

@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import XCTest
 @testable import AfterTake
+@testable import AfterTakeCore
 
 /// Fix numbers per marker: the numbering rule shared with the engine, the digit keys that play the open marker's
 /// fixes, and player slots 1-9 refilled for each marker opened.
@@ -280,10 +281,16 @@ final class NumberingTests: ProjectTestCase {
     }
 
     func testAnalysisOfAFixIsKeptForTheNextVisit() throws {
+        let prev = UserDefaults.standard.object(forKey: "showSpectrum")
+        defer {
+            if let prev { UserDefaults.standard.set(prev, forKey: "showSpectrum") }
+            else { UserDefaults.standard.removeObject(forKey: "showSpectrum") }
+        }
         let d = try makeProject("cache")
         try writeMarks(d, [markRow("mA", 0.1, 0.2), markRow("mB", 0.6, 0.7)])
         try writeFixes(d, [("a1", 1, "mA"), ("b1", 1, "mB")])
         let model = AppModel()
+        model.showSpectrum = true
         model.open(d)
         model.selectMark("mA")
         wait { model.loadedSlots.contains(1) && model.spectrograms[1] != nil }
@@ -293,6 +300,24 @@ final class NumberingTests: ProjectTestCase {
         model.selectMark("mA")
         wait { model.candidate(slot: 1)?.id == "a1" && model.spectrograms[1] != nil }
         XCTAssertTrue(model.spectrograms[1] === first, "worked out once, then taken from the cache")
+    }
+
+    func testSpectrogramComputedLazilyWhenShowSpectrumToggledOn() throws {
+        let prev = UserDefaults.standard.object(forKey: "showSpectrum")
+        defer {
+            if let prev { UserDefaults.standard.set(prev, forKey: "showSpectrum") }
+            else { UserDefaults.standard.removeObject(forKey: "showSpectrum") }
+        }
+        UserDefaults.standard.set(false, forKey: "showSpectrum")
+        let d = try makeProject("lazy-spectrum")
+        let model = AppModel()
+        model.showSpectrum = false
+        model.open(d)
+        wait { model.loadedSlots.contains(0) && model.peaks[0] != nil }
+        XCTAssertNil(model.spectrograms[0])
+
+        model.showSpectrum = true
+        wait { model.spectrograms[0] != nil }
     }
 
     /// Stored numbers and high-water marks below 1 are no numbers, as the engine reads them (`_whole(v, 1)`,
@@ -349,7 +374,7 @@ final class NumberingTests: ProjectTestCase {
             model.openAdjacentMark(1)                                 // ↓
             model.openAdjacentMark(-1)                                // ↑ back while A's fixes are still being read
             XCTAssertEqual(model.selectedMarkID, "mA")
-            wait { model.loadedSlots.isSuperset(of: [1, 2]) && model.spectrograms[2] != nil }
+            wait { model.loadedSlots.isSuperset(of: [1, 2]) && model.peaks[1] != nil && model.peaks[2] != nil }
             XCTAssertTrue(model.loadedSlots.isSuperset(of: [1, 2]), "run \(run): \(model.loadedSlots.sorted())")
             XCTAssertFalse(model.status.hasPrefix("오디오를 읽지 못했어요"), "run \(run): \(model.status)")
             XCTAssertEqual(model.candidate(slot: 1)?.id, "a1")
