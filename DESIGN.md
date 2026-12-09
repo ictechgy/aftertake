@@ -20,10 +20,10 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 └───────────────┬───────────────────────────────────────────┘
                 │ 파일 (프로젝트 폴더가 유일한 진실)
 ┌───────────────┴───────────────────────────────────────────┐
-│ engine/ (Python, uv): aftertake-engine                    │
-│  - import: 곡 폴더(song.md + 오디오) → 프로젝트(사본)     │
-│  - mcp: stdio MCP 서버. AI 도구(Claude Code 등)가 띄운다  │
-│  - render: 처리 카드 체인, 후보 등록, 점검, 스템, 음표     │
+│ engine/ (Python, uv): aftertake-engine                               │
+│  - import: 단일 오디오·Suno ZIP·곡 폴더 → 프로젝트(사본)               │
+│  - mcp: stdio MCP 서버. AI 도구(Claude Code 등)가 띄운다             │
+│  - render: 처리 카드 체인, 후보 등록, 점검, 스템, 음표                │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -34,30 +34,39 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 
 | 파일 | 쓰는 쪽 | 내용 |
 |---|---|---|
-| `project.json` | 엔진(import, new-beat) | `{schema_version, title, slug, audio, sample_rate, channels, duration, source: {song_dir(절대 경로), audio, imported_at}}`. 비트는 `{schema_version, kind: "beat", title, slug, sample_rate: 48000, channels: 2, created}`(2026-11-25, 아래 "비트부터"). `kind`가 없으면 곡이다 |
-| `beat.json` | 앱 | 비트의 음악(2026-11-25, 아래 "비트부터"의 BeatDocument). 비트 프로젝트에만 있다 |
-| `bases/beat-<hash>.wav`, `bases/beat-<hash>.json` | 앱(비트 파일 저장) | 들은 그대로의 비트(48 kHz 24비트)와 그때의 beat.json 사본. WAV를 먼저 쓴다 |
-| `audio.wav` | 엔진(import) | 원본 사본. 앱의 시간축은 이 파일 기준이다 |
+| `project.json` | 엔진(import, new-beat, create_beat) 또는 앱(비트에서 곡을 만들 때) | `{schema_version, title, slug, audio, sample_rate, channels, duration, audio_sha256?, source: {song_dir(절대 경로: 단일 파일·ZIP·폴더), audio, imported_at}}`. 단일 오디오(`.wav`·`.mp3`·`.m4a`·`.flac`·`.aiff`/`.aif`)와 `song.md` 없는 느슨한 폴더(원본 읽기 전용, 선택적 가사/스템)도 바로 가져온다. 비트는 `{schema_version, kind: "beat", title, slug, sample_rate: 48000, channels: 2, created}`(2026-11-25, 아래 "비트부터"). `kind`가 없으면 곡이다. 비트에서 만든 곡은 `linked_beat`에 비트 slug, `source`에 `{beat, audio: "audio.wav", imported_at}`을 기록한다 |
+| `beat.json` | 앱 (`create_beat` 시작 본 포함) | 비트의 음악(2026-11-25, 아래 "비트부터"의 BeatDocument). 비트 프로젝트에만 있으며 `project.json` 생성 뒤에는 앱만 쓴다 |
+| `beat_proposals.json` | 엔진(MCP `propose_beat`) | `{schema_version, proposals: [{id, label, note, created, base_updated, beat}]}`(2026-12-04): AI가 제안한 비트 수정안(최대 12개). 앱이 실시간 감지해 A/B 미리 듣기 후 적용·닫기한다 |
+| `bases/beat-<hash>.wav`, `bases/beat-<hash>.json` | 앱(비트 저장) | 들은 그대로의 비트(48 kHz 24비트)와 그때의 beat.json 사본. WAV를 먼저 쓴다 |
+| `audio.wav` | 엔진(import) 또는 앱(비트에서 곡을 만들 때) | 원본 사본 또는 비트의 48 kHz·24비트 스테레오 믹스. 앱의 시간축은 이 파일 기준이다 |
+| `recordings/` | 앱 | 비트의 48 kHz 모노 녹음 테이크, 가져온 오디오 사본, 병합한 컴프. 숨김 임시 파일을 완성한 뒤 게시한다 |
 | `lyrics.json` | 엔진(import, lyrics) | `{schema_version, source: "suno"|"whisper"(+"+lrc"), lines: [{text, start, end, section?, stanza?, words: [{w, s, e, est}]}]}`. `section`은 song.md의 [Verse 1]·[Chorus] 태그에서 온 이름("1절", "후렴" …). `stanza`는 song.md에서 빈 줄이나 태그 줄로 나뉜 연 번호(0부터, 2026-11-16. 내보내기의 가사 파일이 쓴다. 한 구간에 연이 둘일 수 있다) |
 | `marks.json` | 앱 | `{schema_version, marks: [Mark], taken_ai_marks?}`. `taken_ai_marks`(2026-11-23): 앱이 처리한 AI 마커마다 영수증 `{AI id: 마커 id}`. 마커가 되면 같은 id, 같은 자리의 마커에 합쳤으면 그 마커 id, 받지 않았으면 `""`. 마커와 같은 쓰기에 들어가고 지우지 않는다(아래 "AI가 만든 마커") |
 | `ai_marks.json` | 엔진(MCP `add_marks`) | `{schema_version, marks: [{id, start, end, kind, note, amount, keep, fmin?, fmax?, stem?, created}]}`(2026-11-23): AI가 만든 마커를 앱이 받을 때까지 두는 곳. 잠금 안에서 쓰고, 영수증이 생긴 항목은 다음 `add_marks`가 지운다 |
-| `app.json` | 앱 | `{schema_version, lyrics_offset, dismissed_suggestions?, dismissed_findings?, archived_candidates?, master?}`: 가사 전체를 당기거나 미는 초, 사용자가 "아니에요"라고 한 제안 id와 곡 점검 결과 id, 보관한 수정본 id(엔진은 AI에게 `archived: true`로 알리고, 부탁 이후 수정본 수와 완성본의 "고르지 않은 마커" 알림에서 뺀다. 2026-11-23 전에는 숫자 키를 넘길 때도 읽었다), 완성본 설정 `{denoise, soften, loudness, target, ceiling}`(없으면 기본값 false, false, true, −14, −1. 아래 "완성본") |
-| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end,fmin?,fmax?}?, active_source, active_label, residual, loop, open_mark?, open?, caps?, updated}`. `active_source`: `"original"`, 후보 id, 완성본이면 `"master"`, 코덱 미리듣기면 `"codec:<preset>"`. `active_label`: 듣는 것의 이름. 2026-11-23부터 앞에 번호("3. ")를 붙이지 않는다(수정본 번호는 마커마다라서, 어느 수정본인지는 `active_source`가 말한다). `residual`: 지금 듣는 것의 차이(수정본은 원본 − 수정본, 압축본은 완성본 − 압축본). `open_mark`: 열린 마커 id(없으면 null). `open`: 이 곡을 이 앱에서 열어 둔 동안 true, 다른 곡을 열거나 앱을 끌 때 false. `caps`: 이 빌드가 엔진에서 받는 것 `["ai_marks", "numbers"]`(옛 빌드는 쓰지 않는다) |
-| `candidates.json` | 엔진(MCP) | `{schema_version, numbering, candidates: [Candidate]}`. `numbering`(2026-11-23): 번호 묶음(마커 id, 마커 없는 수정본은 `""`)마다 지금까지 준 가장 큰 수정본 번호(아래 Candidate `number`). 새 수정본에는 `slot`이 없다 |
+| `app.json` | 앱 | `{schema_version, lyrics_offset, dismissed_suggestions?, dismissed_findings?, archived_candidates?, master?, handled_proposals?}`: 가사 전체를 당기거나 미는 초, 사용자가 "아니에요"라고 한 제안 id와 곡 점검 결과 id, 보관한 수정본 id(엔진은 AI에게 `archived: true`로 알리고, 부탁 이후 수정본 수와 완성본의 "고르지 않은 마커" 알림에서 뺀다), 완성본 설정 `{denoise, soften, polish?, loudness, target, ceiling, loudness_mode?, lra?}`(없으면 기본값 false, false, false, true, −14, −1, `"gain"`, `11.0`; `loudness_mode`는 `"gain" | "true_peak_limit" | "loudnorm_dynamic"`, 모르는 값은 `"gain"`으로 정규화해 파일을 버리지 않는다). 비트 프로젝트에서는 AI 비트 제안 영수증 `handled_proposals`를 남긴다 |
+| `session.json` | 앱 | `{schema_version, pid, playhead, selection: {start,end,fmin?,fmax?}?, active_source, active_label, residual, loop, open_mark?, open?, caps?, solo_stems?, muted_stems?, open_mark_chain?, updated}`. `active_source`: `"original"`, 후보 id, 완성본이면 `"master"`, 코덱 미리듣기면 `"codec:<preset>"`. `open_mark`: 열린 마커 id. `open`: 이 곡을 연 동안 true. `caps`: `["ai_marks", "numbers"]`. `solo_stems`/`muted_stems`/`open_mark_chain`(2026-12-06): AI가 지금 솔로·뮤트 상태와 열려 있는 슬라이더 값을 읽는다 |
+| `candidates.json` | 엔진(MCP) | `{schema_version, numbering, candidates: [Candidate]}`. `numbering`(2026-11-23): 번호 묶음마다 지금까지 준 가장 큰 수정본 번호. 각 후보는 음정·박자 카드가 남긴 `intended: [{start, end, cents, shift_ms}]`를 함께 저장해 `check_candidates`/`master` 멜로디 검사가 오탐하지 않게 한다 |
 | `candidates/<id>.wav` | 엔진(MCP) | 원본과 같은 시간축(같은 0초, 같은 템포)의 전체 길이 파일. 끝 처리는 더 길어도 된다 |
-| `work/` | 엔진(MCP) | `extract_region`이 자른 구간 파일 |
-| `checkup.json` | 엔진(checkup) | `{schema_version, algorithm, at, checks: [{check, name, found, ran}], findings: [Finding]}`. Finding: `{id, check, scope: "place"|"song", start?, end?, fmin?, fmax?, score, kind, title, detail, chain?, pitch?, pitch_part?}`: 곡 전체 점검 결과(제안). `pitch`, `pitch_part`는 음정 결과의 음(받으면 짚은 곳에 그대로). `chain`은 받으면 표시에 넣을 카드(없으면 모두 끈 채) |
-| `stems.json` | 엔진(stems) | `{schema_version, at, source: {clip_id, mode, group_id?, clips?: {파일 이름: 스템 clip id}}, parts: [StemPart], leftover_db}`: 악기별 소리. 아래 "악기별 소리" |
-| `melody.json` | 엔진(melody) | `{schema_version, at, hop, tracks: [{part, name, source: "suno"\|"pitch", notes: [{s, e, pitch, vel?, cents?}], contour?}]}`: 악기별 음표. 아래 "음표" |
-| `midi/<part>.mid` | 엔진(melody) | 남긴 테이크의 Suno MIDI 사본(스템 시간 그대로). 새 스템을 가져오면 지운다 |
-| `stems/<part>.wav` | 엔진(stems) | 원곡 시간축에 맞추고 크기를 맞춘 스템(float WAV). 앱은 `.cache/stems/`에 PCM 캐시 |
-| `master.json` | 엔진(master) | `{schema_version, created, file, sample_rate, channels, duration, inputs: {fixes: [{mark_id, candidate_id, file}], bases: [{id, file}], settings}, fixes: [{mark_id, number, kind, start, end, candidate_id, label, note, strength, missing}], members, changed, checks: {melody, seams}?, song_pass: {filters, delay_samples}, loudness: {on, target, ceiling, before: {i, tp}, gain_db, after: {i, tp}, stopped_by_peak}, warnings: [{key, marks, at?}]}`: 완성본(아래 "완성본") |
+| `work/` | 엔진(MCP) | `extract_region`이 자른 구간 파일 및 `work/clap-embeddings.npz`(CLAP 시맨틱 오디오 임베딩 캐시) |
+| `checkup.json` | 엔진(checkup) | `{schema_version, algorithm, at, checks: [{check, name, found, ran}], findings: [Finding]}`. Finding: `{id, check, scope: "place"|"song", start?, end?, fmin?, fmax?, score, kind, title, detail, chain?, keep?, pitch?, pitch_part?, from_mix?, msg?}`: 곡 전체 점검 결과(제안). 스템 없는 곡에서 RMVPE 믹스 fallback이 동작하면 `from_mix: true`로 표시하고 `chain`은 붙이지 않는다. 로컬 스템 보컬의 음정 Finding은 `chain`(pitch 카드)과 `keep: ["timing"]`을 함께 제안한다 |
+| `stems.json` | 엔진(stems, stems_local) 또는 앱(비트에서 곡을 만들 때) | `{schema_version, at, audio_sha256?, source: {provider?, mode?, model?, model_sha?, weights_license?, sample_locked?, raw_residual_rms_db?, residual_rms_db?, clip_id?, clips?}, parts: [StemPart], leftover_db}`: 악기별 소리(`other` 포함 14종, 세대별 파일 `stems/<part>-<gen>.wav`, 파트별 `pitch_ok: true|false`). 원곡 오디오를 교체하면 이전 스템을 무효화해 음정 보정에 재사용하지 않는다 |
+| `tempo.json` | 엔진(beats_map) | `{schema_version, at, audio_sha256, algorithm, model_sha, bpm, time_signature, key, beats, downbeats, bars}`(2026-12-06): 마디·다운비트·BPM·조성 지도(앱의 beat.json과 별개). Beat This! ONNX(또는 pure-NumPy DP fallback) + Krumhansl 조성 |
+| `melody.json` | 엔진(melody, transcribe) | `{schema_version, at, hop, tracks: [{part, name, source: "suno"\|"midi"\|"basic-pitch"\|"pitch", algorithm?, notes: [{s, e, pitch, vel?, cents?}], contour?}]}`: 악기별 음표(`yin`/`swift-f0`/`basic-pitch`). `basic-pitch`는 화음 악기만 채보하며 보컬은 건드리지 않는다 |
+| `midi/<part>.mid`, `midi/manifest.json` | 엔진(melody, transcribe) | 스템 기준 Suno MIDI(`clock: "stem"`, `stem_at`) 또는 다트랙 `.mid`/Basic Pitch 곡 시계 MIDI(`clock: "song"`). 새 스템 세대와 `stem_at`이 어긋나면 오래된 stem-clock MIDI를 건너뛴다 |
+| `midi/arrangement.mid` | 앱(비트에서 곡을 만들 때) | 새 곡의 Type-1 편곡 MIDI |
+| `stems/<part>.wav` | 앱(비트에서 곡을 만들 때) | 새 곡의 믹스와 샘플 단위로 정렬한 채널별 또는 묶음 스템 |
+| `stems/<part>-<gen>.wav` | 엔진(stems, stems_local) | 원곡 시간축에 맞추고 크기를 맞춘 세대별 스템(float WAV). 앱은 `.cache/stems/`에 PCM 캐시(최대 14개 파트) |
+| `master.json` | 엔진(master) | `{schema_version, created, file, sample_rate, channels, duration, inputs: {fixes, bases, settings, audio_sha256?}, fixes, members, changed, checks?, stem_provenance?, song_pass, loudness: {on, target, ceiling, mode?, effective_mode?, target_met?, lra_before?, lra_after?, max_gr_db?, ...}, diagnostics?, warnings}`: 완성본(`gain` / `true_peak_limit` / 2-pass `loudnorm_dynamic` 지원, 구 마스터 `inputs` 호환). `export(..., export_daw="reaper", export_format?)` 시 REAPER `.rpp`와 뮤트된 스템 트랙, 선택적 Apple 납품용 ALAC/AAC M4A(`--format wav\|alac\|aac`) 생성 |
 | `master-<id>.wav` | 엔진(master) | 완성본 오디오(24비트, 원본과 같은 시간축). 만들 때마다 새 이름이고 JSON을 쓴 뒤 옛 파일을 지운다 |
-| `codec.json` | 엔진(codec) | `{schema_version, recipe, created, master_file, master_tp, sample_rate, channels, frames, format: "f32le", versions: [{preset, service, codec, kbps, encoder, rate, stream: {rate, channels}, file, delay_measured, delay_applied, tail_trimmed, peak_db, tp, i, overs: {samples, count, places}, size_bytes, tried?}], skipped: [{preset, why, tried?}]}`. `tried`: 실패한 인코더와 까닭: 코덱 미리듣기(아래 "완성본") |
+| `codec.json` | 엔진(codec) | `{schema_version, recipe, created, master_file, master_tp, suggested_ceiling?, sample_rate, channels, frames, format: "f32le", versions: [{..., peak_margin?, overs}], skipped}`: 코덱 미리듣기(`suggested_ceiling`은 0 dBFS 넘김 시 권장 목표 최대치) |
 | `codec-<preset>-<id>.f32` | 엔진(codec) | 압축했다 되돌린 완성본. 머리 없는 32비트 float, 채널 교차(`codec.json`의 `sample_rate`, `channels`), 완성본과 같은 길이. 앱은 캐시 없이 그대로 맵한다. 만들 때마다 새 이름이고 JSON을 쓴 뒤 옛 파일을 지운다 |
-| `suggestions.json` | 엔진(similar) | `{schema_version, searches: [{mark_id, mark, algorithm, band, at, template, suggestions: [{id, start, end, score}], tone_hz?}]}`: 비슷한 곳 찾기 결과. 고정음 찾기면 `algorithm: "tone-v1"`과 `tone_hz` |
+| `suggestions.json` | 엔진(similar, semantic) | `{schema_version, searches: [{mark_id, mark, algorithm, query?, band, at, template, suggestions: [{id, start, end, score}], tone_hz?}]}`: 비슷한 곳 찾기 결과(`stand-out-v1`, `tone-v1`, 또는 CLAP 시맨틱 검색 `clap-v1` + `query`) |
 | `donors.json` | 엔진(donors) | `{schema_version, searches: [{mark_id, mark, band, lyrics_offset, at, algorithm, donors: [{id, line, section, text, start, end, offset, score, clean_db, context_db, flags}]}]}`: 다른 반복 찾기 결과(아래 "다른 반복"). 사용자의 고른 반복은 marks.json의 카드에 들어간다 |
 | `.cache/` | 앱 | 소스별 float32 원시 PCM(mmap용), 스펙트로그램 |
+| `models_manifest.json` | 엔진(models) | 프로젝트 밖 전역 모델 캐시(`~/Library/Caches/AfterTake/models/models_manifest.json`, `AFTERTAKE_MODEL_CACHE`로 재정의). 내려받은 가중치의 `repo_id`, 커밋 리비전, SHA-256과 연구용(`#327`) 사용자 동의 기록(`consents`)을 저장한다 |
+| `mcp_seen.json` | 엔진(MCP 서버) | 프로젝트 밖 AI 연결 상태·요청 확인 영수증(`~/Library/Caches/AfterTake/mcp_seen.json`, `AFTERTAKE_MCP_STATE`로 재정의): `{schema_version, last_seen, last_tool, profile, project_requests_seen}`. 앱은 읽기 전용으로 연결 배지와 "AI가 확인했어요" 표시에 쓴다 |
+
+앱은 비트에서 곡을 만들 때 같은 프로젝트 루트 안의 숨김 `.aftertake-<UUID>` 폴더에 `project.json`, `audio.wav`, `stems.json`, `stems/`, `midi/`를 완성한다. `renameatx_np(RENAME_EXCL)`로 새 곡 폴더를 한 번에 게시한 뒤 비트의 `linked_song`을 갱신한다. 프로젝트 목록은 숨김 폴더를 건너뛴다. 실행 시 하루 이상 지난 작업 폴더 중 잠겨 있지 않은 앱 소유 폴더만 지운다.
 
 **Mark**: `{id, start, end, kind, note, amount, keep, anchor, status, chosen_candidate_id, created, updated, requested?, fmin?, fmax?, chain?, stem?, pitch?, pitch_part?, harmonics?, source?}`
 - `start == end`이면 점 표시다(「칙」 같은 짧은 소리).
@@ -140,7 +149,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 「언제부터였을까」 0:46 표시: 2절 후렴(+62.29초, 0.737)과 마지막 후렴(+124.86초, 0.726). 첫 후렴의 같은 줄을 마지막 후렴과 맞추면 `level`(18dB)과 `timing`, 곡 끝의 다르게 부른 반복은 `key`, `level`, `timing`이 붙었다.
 
 **처리 카드** (`engine/src/aftertake_engine/chain.py`)
-- 순서는 고정: 클릭·칙(`declick`) → 고정음(`tonal`) → 기준만큼 줄이기(`attenuate`, 2026-11-21) → 바탕 잡음(`denoise`) → 치찰음(`deess`) → 쇳소리(`deshimmer`) → EQ(`eq`). 카드마다 켜기/끄기와 세기 0~1. 세기 0은 처리하지 않는다. 기준만큼 줄이기를 넓게 깎는 카드들 앞에 둔 것은 기준(앞뒤나 다른 반복의 원본 소리)과 견줄 때 둘 다 손대지 않은 소리여야 해서다.
+- 순서는 고정(10종): 클릭·칙(`declick`) → 고정음(`tonal`) → 기준만큼 줄이기(`attenuate`, 2026-11-21) → 바탕 잡음(`denoise`) → 치찰음(`deess`) → 쇳소리(`deshimmer`, 2026-12-06 3프레임 지속성·HPSS 타격 링아웃·f0 배음 보호) → EQ(`eq`) → 동적 정리(`dyneq`) → 목소리 온기(`warmth`) → 음정/박자(`pitch`, 2026-12-06, `CardKind` 맨 끝). 카드마다 켜기/끄기와 세기 0~1(pitch는 `cents` ±200, `shift_ms` ±120, `formant` bool 기본 `true` 포함). 세기 0은 처리하지 않는다. 한 악기 전용 스템 카드(`STEM_CARDS`)는 `declick`, `deess`, `deshimmer`, `dyneq`, `warmth`, `pitch` 6종이다.
+  - `pitch` 카드는 로컬 분리(`pitch_ok: true`, `sample_locked`) 스템에서만 동작하며(검증 불능 `unknown`·위상/지연 불일치 `unaligned` 스템은 거부) 네이티브 캐시(`AFTERTAKE_NATIVE_CACHE`)의 Signalsmith Stretch C++ 심(`setFormantFactor`/`setFormantBase`, 0-지연) 또는 `python-stretch` 폴백(포먼트 보존 미지원 시 `RuntimeWarning`과 `stem.formant = "unavailable"` 보고)으로 한 음의 높이와 시작 박자를 바꾸고 `audio + (ys - xs)` 파형 재합성으로 믹스에 반영한다(Suno 스템은 위상 차이로 보컬이 겹쳐 들리므로 거절하고, `harmonics`·`keep: ["timing"]` 이동도 막는다). 후보 `intended`에 교정 내역을 남겨 `melody_check`와 `master`가 의도된 교정을 멜로디 변경으로 오인하지 않게 한다. 기준만큼 줄이기를 넓게 깎는 카드들 앞에 둔 것은 기준(앞뒤나 다른 반복의 원본 소리)과 견줄 때 둘 다 손대지 않은 소리여야 해서다.
   - 클릭·칙: STFT(512/128)에서 각 칸이 60~100ms 앞과 뒤의 평균보다 모두 솟은 만큼(문턱 10−6·세기 dB)을 눌러 준다. 짚은 자리 ±60ms 안에서만 한다(주변 드럼은 그대로). ffmpeg adeclick은 40ms짜리 칙을 전혀 줄이지 못해서 쓰지 않는다. 시험 곡 사본에 넣은 칙은 오차가 원래의 10~15%로(중앙값 43%), 깨끗한 자리에 쓰면 변화는 중앙값 −33dB.
   - 고정음(2026-11-21부터 움직이는 노치): 8192/1024 STFT에서 둘레(±25~200Hz, 봉우리 자기 자락은 빼고) 평균보다 12dB 넘게 솟은 봉우리가 표시 구간(짧으면 0.3초)의 30% 넘는 프레임에 있는 높이, 또는 늘 서 있는 높이(옛 규칙: 처리 구간 프레임의 90%에서 6dB, 평균 10dB. 웅·윙 소리. 옛 카드처럼 그 칸을 포함한 ~60Hz 평균과 견준다: 둘레 고리로 재면 떨림 있는 긴 음의 배음과 패드를 늘 서 있다고 보고 12dB씩 깎았다, 내부 검토. 그 높이가 평균 스펙트럼에서도, 프레임 90%에서도(±1칸) 봉우리여야 한다: 82Hz 베이스 음의 자락 칸이 80Hz 아래라서 잡혀 그 음을 깎았고(Grok 재검토), 베이스 줄은 음들 사이 칸이 늘 평균보다 솟아 웅 소리로 잡혔다. 노래 음높이를 알면 배음 보호가 되돌릴 높이(흔들림 없이 긴 음의 배음)는 자리를 차지하지 않고 `cut`에도 적지 않는다: 그 배음들이 세 자리를 채워 휘파람은 보지도 못했다, Grok 재검토)를 최대 3개 찾는다. 오갔다 하는 높이는 솟은 프레임에서만 (솟은 만큼 − 3dB, 최대 12·세기 dB) 깎고, 늘 서 있는 높이는 예전처럼 내내 12·세기 dB. 노치 폭은 그 높이의 선 폭(아래와 위를 따로, 6dB 안의 칸 수 중앙값의 1.5배, 3칸~45Hz. 한쪽에 다른 봉우리가 있어도 반대쪽은 넓어지지 않는다, Grok), 같은 폭의 코사인 자락. 대역이 있으면 대역 안의 높이는 무엇이든 깎는다(사용자의 뜻). 대역이 없으면 늘 서 있는 높이는 1kHz 위와 80Hz 아래(웅 소리)에서, 오갔다 하는 높이는 1kHz 위에서만 찾고(1kHz 아래의 오가는 높이는 베이스 음이다: 노래 음의 반 아래라 배음이 아니라고 보고, 스템이 있으면 베이스 줄을 깎을 뻔했다. 11-22 사본 재측정에서 찾음), 오갔다 하는 높이는 노래 음높이(음표에서 고른 표시면 그 음, 그 밖은 melody.json의 보컬. melody.json이 없어도 고른 음은 그 음의 높이)로 그 음의 배음이 아님이 보일 때만(높이/f0가 정수에서 0.30 넘게 떨어짐, 프레임 중앙값) 깎는다. 곡 자체의 음높이 추정(배음 합)은 "배음 같다"(0.18 안)로 막는 데만 쓴다. 알 수 없으면 남기고, 그중 배음 같지 않은 것(노래 음높이, 없으면 곡 자체 추정으로 정수에서 0.18 이상. 40번째 배음 너머라 거리를 모르면 그대로, Grok 재검토)만 후보의 `tones.left`에 적는다(배음까지 적으면 앱이 노래 배음을 가리켰다, 내부 검토. 0.30으로 자르면 「언제부터였을까」 0:46의 휘파람(곡 자체 추정으로 0.29)이 빠지고 엉뚱한 높이를 가리켰다). 노래 음높이를 알면 노치가 배음의 자락에 닿지 않게 그 프레임에서 깎임을 줄인다(대역이 없으면 노치와 겹치는 배음도. 휘파람이 그친 뒤 음이 바뀌어 배음이 그 높이에 오면 그 배음이 12dB 깎이는 것을 Codex가 재현). 대역이 있으면 그 높이의 선(노치 가운데)은 늘 다 깎고 자락만 배음을 피한다(배음 자락이 0.2~0.4·f0까지 넓어서, 60~120Hz 떨어진 배음 때문에 대역 안 휘파람 깎기가 12dB에서 0~5dB로 줄었다. Grok, 내부 검토). 기본은 늘 꺼짐.
     - 잰 것(「언제부터였을까」 0:46 「은」, 5215Hz 휘파람): 옛 카드는 아무것도 하지 않았다(4초 중 1초만 서 있다). 대역 5150~5280Hz를 주면 5215Hz 대역이 세기 0.5에 −6dB, 1.0에 −10.7dB, 2~8kHz와 200~2000Hz는 그대로. 그 자리의 배음 3727, 4951, 5631Hz는 D#4(311Hz)의 11.93~11.98, 15.83~15.92, 18.0~18.1배였고 휘파람은 16.67~16.77배였다. 그 곡은 스템이 없어 노래 음높이를 몰라서, 대역 없이는 남기고 "그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요"라고 알린다.
@@ -151,9 +161,11 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
     - 기준은 비교 전에 주변 ±2칸(±47Hz)과, 반복이면 ±2프레임(±21ms)과 ±40센트의 최댓값으로 넓힌다(다른 테이크는 음이 조금 다르고 떨림도 따로라, 넓히지 않으면 40센트 다르게 부른 반복에서 음악이 6.6dB 깎였다. 앞뒤 기준에는 넣지 않는다: 배음 사이의 휘파람을 가린다). 그래서 표시와 똑같은 기준은 아무것도 바꾸지 않고(Codex: 기준만 1/12옥타브 평균으로 뭉개면 같은 기준에서도 3kHz 사인파가 8.6dB 깎였다), 조금 다르게 부른 배음은 깎이지 않는다. 표시 쪽은 칸 그대로 견주고(3칸 평균이라고 적혀 있던 것을 코드에 맞췄다, Grok), 깎는 양은 3칸×3프레임 평활, 양끝 20ms 경사.
     - 대역 안의 좁은 휘파람에는 약하다: 둘레 배음과 비슷한 크기면 기준이 그것을 덮는다(「언제부터였을까」 0:46은 앞뒤에도 휘파람이 있고, 반복으로도 0dB). 그런 소리는 고정음 제거로 고친다.
   - 바탕 잡음: ffmpeg afftdn `nr = 2 + 14·세기^1.5` dB(짧은 노래 구간에서 세게 걸면 목소리를 잡음으로 본다). 지연은 상호상관으로 맞춘다.
-  - 치찰음: STFT(1024/256)에서 5~10kHz와 목소리 몸통(1~3kHz)의 차가 ±0.4초 중앙값보다 솟은 만큼(문턱 6−3·세기 dB)을 5~10kHz에서만(4~5, 10~11kHz는 부드럽게) 최대 10·세기 dB 낮춘다. 시간 5프레임 평활(혀 짧은 소리 방지). 짚은 자리 ±30ms 안에서만. 기본은 꺼짐이고, 곡 점검의 ㅅ·ㅈ·ㅊ 결과를 받으면 켜진다. 실제 곡의 「스토리」「진짜」에서 세기 0.5로 그 음절의 5~10kHz가 −4.5dB, 다른 곳은 바뀌지 않았다.
-  - 쇳소리: STFT(2048/512)에서 300Hz 폭 평균보다 6dB 넘게 솟은 칸을 그 평균 아래로는 깎지 않고, 최대 8·세기 dB, 시간으로 5프레임 평활. 4kHz 위(대역이 있으면 그 대역 아래 절반부터).
-  - EQ: 대역이 있으면 그 대역을, 없으면 6kHz 위를 최대 12·세기 dB 낮춘다.
+  - 치찰음 v2(`deess`): STFT(1024/256)에서 3.4–5.0(구개음 ㅊ/ㅈ)·5.0–7.5·7.5–12 kHz 3개 대역을 활성 150–3000 Hz 목소리 몸통 기준선과 견주며, 한국어 평범한 치경 마찰음 `ㅅ/ㅆ`의 4–7 kHz를 보호하고(>7.5 kHz는 일반 `ㅅ/ㅆ`에서 완만히 제한, 휘파람·극심한 치찰만 깊게 다룸) 비스템 전체 믹스의 넓은 스테레오 하이햇은 Mid 점유율 게이트로 건드리지 않는다. 짚은 자리 ±30ms 안에서만 동작하고 Jongman M1 무게중심 가드로 혀 짧은 소리를 막는다. 기본은 꺼짐이고, 곡 점검의 ㅅ·ㅈ·ㅊ 결과를 받으면 켜진다.
+  - 쇳소리(`deshimmer`): STFT(2048/512)에서 300Hz/ERB 폭 평균보다 6dB 넘게 솟은 칸을 3프레임 지속성(`persistence_mask`), 타격 링아웃 보호(`transient_weight`), `f0` 배음 보호(`partial_weight`), 배음 사이 잡음 정리, HF Side 비상관 정리와 함께 다듬는다. 4kHz(대역이 있으면 그 대역 아래 절반, `process`에서는 2kHz) 위.
+  - EQ(`eq`): 대역이 있으면 그 대역을, 없으면 6kHz 위를 최대 12·세기 dB 낮춘다.
+  - 동적 정리(`dyneq`): STFT(2048/512)에서 200–400 Hz 웅웅거림과 2–6 kHz 거친 자극음(또는 마커 대역)을 국소 이동 중앙값·ERB 돌출 초과분만큼만(transient·노래 배음 보호) 동적으로 낮춘다.
+  - 목소리 온기(`warmth`): 노래 `f0`가 있으면 1.5–7.5 kHz 배음 사이 치찰·보코더 잡음을 줄이고, 가산 가능 경로에서는 활성 구간의 140–2400 Hz 2차 배음 온기(`280–4800 Hz`), 로컬 샘플 락 보컬 스템에서는 통과대역 RMS 정규화된 120 ms 미세 부스 반사(`_micro_booth_ir`), 마지막으로 8 kHz 이상 가속도 스파이크 완화(`hf_slew_soften`)를 적용한다.
 - 대역이 있으면 모든 카드의 변화 중 대역 안의 것만 남긴다(`x + 대역(y − x)`).
 - 배음 제한(`harmonics`, 2026-11-21): 클릭 제거와 고정음 제거를 뺀 카드들의 변화에 8192/1024 STFT 가중을 한 번 더 건다(`y = x + M(y − x)`, `spectral.keep_masked`). 클릭과 고정음은 이미 자리와 높이에 묶여 있고, 배음 사이에 있는 휘파람을 깎은 노치를 마스크가 되돌리면 안 된다(Grok). M은 원곡에서 만든다.
   - 음높이: 음표에서 고른 표시는 표시 구간(0.1초보다 짧으면 가운데 ±0.05초)에서 그 악기의 곡선이 그 음에서 1반음보다 가까우면 곡선(바로 옆 음은 이 음이 아니다, Grok 재검토), 아니면 그 음의 높이(+잰 센트), 구간 밖은 없음. 고정음 제거도 같은 음높이를 쓴다(구간 안에서 곡선을 벗어난 프레임에 보컬을 쓰던 것을 맞췄다, Grok). 그 밖의 표시는 보컬 곡선. 곡 자체의 추정은 쓰지 않는다(엉뚱한 악기의 배음을 고친다. 다섯 곳 모두 같은 의견).
@@ -163,7 +175,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - M은 원곡에서 읽고(클릭·고정음 제거를 거친 소리가 아니라), 대역이 있으면 마스크를 건 변화를 대역으로 한 번 더 거른다(8192 STFT 가중이 대역 밖으로 번지지 않게. Antigravity).
   - AI가 자기 처리로 `add_candidate`에 넣는 것에는 걸리지 않는다(render_chain과 앱의 이펙트에만). 요청문에 적어 AI가 스스로 지키게 한다.
 - 렌더: 표시 ±2초를 처리해(잡음 정리가 자리 잡게) ±0.75초만 남기고, 변화는 양끝 50ms에 걸쳐 들어오고 나간다. 그다음 구간 후보로 넣는다(멜로디 확인 포함). 0.2~0.5초.
-- 기본 카드(`default_chain`, 앱의 `defaultChain`과 같다): 잡음 문제에서 점이나 0.3초 미만이면 클릭·칙(대역이 있으면 그 안에서), 대역이 있는 긴 구간이면 쇳소리와 EQ, 아니면 바탕 잡음. 다른 문제는 모두 꺼짐. 기준만큼 줄이기는 늘 꺼짐. 세기는 고칠 세기(약하게 0.3, 보통 0.5, 세게 0.8)에 카드별 비율(클릭 1, 고정음 0.5, 기준만큼 1, 치찰음 1, 나머지 0.6)을 곱한다.
+- 기본 카드(`default_chain`, 앱의 `defaultChain`과 같다): 잡음 문제에서 점이나 0.3초 미만이면 클릭·칙(대역이 있으면 그 안에서), 대역이 있는 긴 구간이면 쇳소리와 EQ, 아니면 바탕 잡음. 다른 문제는 모두 꺼짐. 기준만큼 줄이기는 늘 꺼짐. 세기는 고칠 세기(약하게 0.3, 보통 0.5, 세게 0.8)에 카드별 비율(`START`: 클릭 1, 고정음 0.5, 기준만큼 1, 바탕 잡음 0.6, 치찰음 1, 쇳소리 0.6, EQ 0.6, 동적 정리 0.6, 목소리 온기 0.5, 음정/박자 0.75)을 곱한다.
 - 앱: 스위치를 바꾸거나 슬라이더를 놓으면 0.3초 뒤 CLI `aftertake-engine render <project> <mark_id>`를 부른다(marks.json을 먼저 쓴다). 한 번에 하나만 돌고, 도는 동안 바뀐 표시는 끝나고 한 번 더 만든다. 새 소리가 다 읽힐 때까지 이전 소리를 계속 들려준다. 그 표시가 열려 있고 원본을 듣고 있었으면 새 소리로 넘어가고, 다른 고친 소리를 듣고 있었으면 그대로 둔다. 끝나면 "이펙트 수정본 완성 (N번)"이다. N은 그 마커의 수정본 번호이고, 열려 있지 않은 마커면 "마커 M의 이펙트 수정본 완성 (N번)", 10번부터는 "(N번, 숫자 키 없음: 줄을 눌러 들어요)"다(2026-11-23). 실패하면 이전 소리와 카드 설정이 남고 이유를 보여 준다. 카드를 모두 끄면 엔진이 카드 소리를 지운다. marks.json을 읽지 못해 저장이 멈춘 동안에는 만들지 않고(엔진이 파일의 옛 카드로 만들게 된다), 다시 저장되면 그때 만든다(아래 "앱 화면"의 저장 멈춤).
 
 - `session.json`의 `residual`:
@@ -214,11 +226,11 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - 기준이 지워졌거나 다시 만들어진 구간 수정본은 구간 안만 쓰므로 기준의 다른 곳 변화는 들어오지 않는다. 기준의 변화가 그 구간과 겹치면 알림 `remade`. 전체 길이 수정본의 기준이 그렇게 되면 자기 변화를 떼어 낼 수 없어서 만들지 않는다(오류).
   - 끝 처리가 더 길면 곡이 길어지고, 더 짧으면(뒤가 무음) 무음을 0.5초만 남기고 자른다. 원본이 원래 가진 끝의 무음은 그대로 둔다(수정본이 소리를 0.5초 넘게 일찍 끝냈을 때만 자른다).
   - 쌓이지 않은 두 수정본의 자기 변화가 겹치면 둘 다 더하고 알림 `overlap`(시각 포함). 합친 뒤 원본과 멜로디 확인·이음새 점검을 한 번 더 해서 `checks`에 남기고, 하나씩은 괜찮았는데 합쳐서 멜로디가 바뀌면 알림 `combined`.
-- 곡 전체 처리(둘 다 기본 꺼짐): `denoise` = ffmpeg `afftdn=nr=18:nf=-40`, `soften` = `highshelf=f=7500:g=-4.5`. 사용자가 2026-11-10에 고르고 11-15 발매에 쓴 값 그대로다. 세기 슬라이더는 없다. afftdn의 지연(약 1200샘플)은 큰 채널의 가장 큰 4초에서 재서 뺀다(조용한 전주는 지연을 알려 주지 않고, 좌우 반대 위상 소리는 두 채널을 더하면 사라진다). 끝에 0.2초 무음을 붙여 처리한 뒤 잘라서 진짜 꼬리가 처리된 채 남는다. 수정한 곳에도 한 번 더 걸린다(11-15와 같음).
-- 음량(기본 켜짐): ffmpeg `ebur128`(BS.1770, 4배 true peak)로 곡 전체 처리 뒤에 잰다. 이득 = min(목표 − I, 천장 − 0.05 − TP, +12dB), 목표 −14 LUFS, 천장 −1 dBTP. 0.05dB는 ffmpeg 요약이 true peak를 0.1dB 단위로 주기 때문에 남기는 여유다(빼지 않으면 −3.9로 읽힌 −3.86이 +2.9dB를 받아 −0.96이 된다. Codex). **리미터는 없다**: 다이내믹을 바꾸지 않고, 천장에 먼저 닿으면 거기서 멈추고 그렇게 알린다(`stopped_by_peak`). 11-15 스크립트도 같은 식(`min(-14 - I, -1 - TP)`)이었다. 끄면 이득 0, 24비트에서 잘릴 샘플이 있을 때만 그 아래로 줄인다. "after"는 쓴 WAV를 다시 잰 값이다.
-- 파일: 설정은 앱이 `app.json`의 `master`에 쓰고, 엔진은 만들 때 marks.json, candidates.json, app.json을 처음에 한 번만 읽어 그 상태로 끝까지 만든다(중간에 바뀐 선택이 소리에는 들어가고 기록에는 빠지는 일이 없게). 엔진은 `master-<id>.wav`를 쓴 뒤 `master.json`을 쓴다(만드는 동안 사용자가 설정을 바꾸면 결과는 바로 "바뀌었어요"가 된다). 한 프로젝트에 한 번에 하나(`.master.lock`, 수정본 등록의 잠금과 따로).
-- 최신인지: `master.json`의 `inputs`(마커마다 고른 수정본 id와 파일, 고른 수정본이 쌓인 기준 후보들의 id와 파일(`bases`, 마커 순서대로 사슬을 내려가며 만난 순서, 없는 것에서 멈춤), 설정)와 지금 상태를 앱이 같은 모양으로 만들어 비교한다. 카드 수정본은 다시 만들 때마다 파일 이름이 바뀌어 잡힌다. 내보내기도 같은 잠금 안에서 하므로, 내보내는 중에 다른 쪽이 새로 만들어 옛 WAV를 지우지 못한다.
-- 내보내기: `<폴더>/<곡 제목>-<날짜>/`(있으면 `-2`, `-3`)에 `<곡 제목>.wav`(완성본 사본), `lyrics.txt`(연마다 빈 줄, 제목·크레딧·구간 태그 없음. 11-15 배급사 형식), `lyrics.lrc`(줄마다 시각, 3초 넘게 쉬는 곳에 빈 줄. 제목 줄의 `[`, `]`, 줄바꿈은 공백으로), `lyrics.ttml`(연마다 div, 줄마다 p, 둘 다 곡 기준 시각. 11-15에 보낸 형식이고 Apple 가사 TTML이 이렇게 쓴다. W3C TTML로 엄격히 읽으면 p 시각이 div 시작에 더해진다는 지적이 있었다(Codex). 배급사가 거절하면 div의 시각을 뺀다), `aftertake.json`(master.json에 내보낸 시각, 가사 오프셋, 엔진·ffmpeg 버전), `README.md`(영어, 무엇이 들어갔는지). 가사가 없으면 가사 파일을 만들지 않는다. 연은 lyrics.json의 `stanza`, 없으면 song.md에서 읽고, 그것도 안 되면 구간이 바뀌는 곳에서 나눈다. 가사 시각은 앱의 가사 오프셋을 더하고, 짧아진 끝 뒤의 줄은 자른다. 임시 이름의 폴더에 쓰고 마지막에 이름을 바꿔 반쯤 쓴 폴더가 남지 않는다. 완성본이 없거나 바뀌었으면 먼저 만든다.
+- 곡 전체 처리(세 스위치 모두 기본 꺼짐): `denoise` = ffmpeg `afftdn=nr=18:nf=-40`, `soften` = `highshelf=f=7500:g=-4.5`, `polish` = 블록 타일링된 0-지연 동적 정리(`dyneq` + Side 6.5–15 kHz ICC 안정화 + HF 가속도 완화, 마커 수정 구간은 150 ms 크로스페이드로 건너뜀). afftdn의 지연(약 1200샘플)은 큰 채널의 가장 큰 4초에서 재서 뺀다(조용한 전주는 지연을 알려 주지 않고, 좌우 반대 위상 소리는 두 채널을 더하면 사라진다). 끝에 0.2초 무음을 붙여 처리한 뒤 잘라서 진짜 꼬리가 처리된 채 남는다. 수정한 곳에도 한 번 더 걸린다(11-15와 같음).
+- 음량(기본 켜짐): ffmpeg `ebur128`(BS.1770, 4배 true peak)로 곡 전체 처리 뒤에 잰다. 모드(`loudness_mode`)는 `"gain"`(기본, 리미터 없이 `min(목표 − I, 천장 − 0.05 − TP, +12dB)`), `"true_peak_limit"`(4× 폴리페이즈 5 ms 선행 리미터 + ClipOnly2 안전 클리퍼로 `max_gr_db` 기록), `"loudnorm_dynamic"`(2-pass EBU R128). 기본 목표 −14 LUFS, 천장 −1 dBTP, LRA 11.0 LU. 끄면 이득 0, 24비트에서 잘릴 샘플이 있을 때만 그 아래로 줄인다. 완성본 WAV(24비트)를 다시 잰 값(`after`)과 스트리밍 진단(`diagnostics`: 4배 true peak, crest factor, PLR, 120 Hz 미만 L/R 상관, 3샘플 이상 클리핑 횟수, DC 오프셋)을 함께 남긴다.
+- 파일: 설정은 앱이 `app.json`의 `master`에 쓰고, 엔진은 만들 때 marks.json, candidates.json, app.json을 처음에 한 번만 읽어 그 상태로 끝까지 만든다(중간에 바뀐 선택이 소리에는 들어가고 기록에는 빠지는 일이 없게). 엔진은 `master-<id>.wav`를 쓴 뒤 `master.json`을 쓴다(만드는 동안 사용자가 설정을 바꾸면 결과는 바로 "바뀌었어요"가 된다). 한 프로젝트에 한 번에 하나(`.master.lock`, 수정본 등록의 잠금과 따로, 비절단 심볼릭 링크 차단 `file_lock`).
+- 최신인지: `master.json`의 `inputs`(마커마다 고른 수정본 id와 파일, 고른 수정본이 쌓인 기준 후보들의 id와 파일(`bases`, 마커 순서대로 사슬을 내려가며 만난 순서, 없는 것에서 멈춤), 설정, 원곡 `audio_sha256`)와 지금 상태를 앱이 같은 모양으로 만들어 비교한다(구 `master.json`에 `audio_sha256`이 없으면 누락만으로 구버전 판정하지 않는다). 카드 수정본은 다시 만들 때마다 파일 이름이 바뀌어 잡힌다. 내보내기도 같은 잠금 안에서 하므로, 내보내는 중에 다른 쪽이 새로 만들어 옛 WAV를 지우지 못한다.
+- 내보내기: `<폴더>/<곡 제목>-<날짜>/`(있으면 `-2`, `-3`)에 `<곡 제목>.wav`(완성본 사본), 선택적 Apple 납품용 파일(`export_format` / `--format`: `alac`이면 `<곡 제목>-alac.m4a`, `aac`이면 256 kbps `<곡 제목>-aac.m4a`), `lyrics.txt`(연마다 빈 줄, 제목·크레딧·구간 태그 없음. 11-15 배급사 형식), `lyrics.lrc`(줄마다 시각, 3초 넘게 쉬는 곳에 빈 줄. 제목 줄의 `[`, `]`, 줄바꿈은 공백으로), `lyrics.ttml`(연마다 div, 줄마다 p, 둘 다 곡 기준 시각. 11-15에 보낸 형식이고 Apple 가사 TTML이 이렇게 쓴다. W3C TTML로 엄격히 읽으면 p 시각이 div 시작에 더해진다는 지적이 있었다(Codex). 배급사가 거절하면 div의 시각을 뺀다), `aftertake.json`(master.json에 내보낸 시각, 가사 오프셋, 엔진·ffmpeg 버전), `README.md`(영어, 무엇이 들어갔는지). 가사가 없으면 가사 파일을 만들지 않는다. 연은 lyrics.json의 `stanza`, 없으면 song.md에서 읽고, 그것도 안 되면 구간이 바뀌는 곳에서 나눈다. 가사 시각은 앱의 가사 오프셋을 더하고, 짧아진 끝 뒤의 줄은 자른다. 임시 이름의 폴더에 쓰고 마지막에 이름을 바꿔 반쯤 쓴 폴더가 남지 않는다. 완성본이 없거나 바뀌었으면 먼저 만든다.
 - 알림(`warnings`, 앱이 문장으로): `unchosen`(수정본이 있는데 고르지 않은 마커: 원본 그대로), `missing`(고른 수정본이 지워짐), `melody`(고른 수정본의 멜로디 확인이 false), `base`, `loose`(마커 없는 수정본 위에 만든 것: 그 곡 전체 처리는 들어가지 않음), `remade`, `overlap`, `combined`.
 - 코덱 미리듣기(2026-11-22, `engine/src/aftertake_engine/codec.py`, CLI `aftertake-engine codec <project>`, MCP `codec_preview`): 완성본 파일을 음원 사이트가 쓰는 압축으로 구웠다 되돌려, 완성본과 같은 자리에서 바꿔 듣는다(RX Streaming Preview, Apple AURoundTripAAC와 같은 방식). 완성본은 바꾸지 않는다.
   - 세 가지. 사이트마다 똑같은 인코딩은 아니고 비슷한 설정이다.
@@ -331,12 +343,24 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `find_donors(project, mark_id, limit?)` | 다른 반복 찾기(2026-11-21). `donors.json`에 저장하고 `{donors: [{line, section, start, end, offset, score, flags, …}]}`를 돌려준다. 앱의 "다른 반복"은 CLI `aftertake-engine donors <project> <mark_id>` |
 | `checkup(project)` | 곡 전체 점검(위 "곡 전체 점검"). `checkup.json`을 쓰고 결과를 돌려준다. 찾은 것은 사용자가 받거나 빼는 제안이다 |
 | `remove_candidate(project, candidate_id)` | 후보와 그 오디오 삭제. 그 마커의 다른 수정본 번호는 그대로이고, 지운 번호는 다시 주지 않는다 |
-| `make_master(project, export_dir?, rebuild?)` | 완성본을 앱의 설정대로 만든다(없거나 바뀌었거나 `rebuild`일 때만). `export_dir`는 사용자가 말한 폴더일 때만 주고, 그 안에 내보낸다. 사용자가 원할 때만 부르고 `app.json`은 쓰지 않는다. `get_project`의 `master`가 있는지, 바뀌었는지, 알림을 준다 |
-| `codec_preview(project, rebuild?)` | 코덱 미리듣기(2026-11-22). 완성본이 있어야 하고, 없거나 옛 완성본(또는 옛 recipe)의 것이거나 `rebuild`일 때만 만든다. 압축마다 `tp`, `peak_db`, `overs`(넘친 샘플과 시각), 그리고 완성본의 `master_tp`를 돌려준다. 사용자가 원할 때만 부른다. `get_project`의 `master.codec`에 요약 |
-| `import_song(song_dir, suno_words?)` | 곡 폴더(song.md + audio.wav)를 사본으로 프로젝트화 |
+| `make_master(project, export_dir?, rebuild?, export_daw?, export_format?)` | 완성본을 앱의 설정대로 만든다(없거나 바뀌었거나 `rebuild`일 때만). `export_dir`는 사용자가 말한 폴더일 때만 주고(`export_daw="reaper"`를 주면 `.rpp` 프로젝트와 뮤트 스템, `export_format="alac"\|"aac"`이면 Apple 납품용 M4A 함께 저장), 그 안에 내보낸다. 사용자가 원할 때만 부르고 `app.json`은 쓰지 않는다. `get_project`의 `master`가 있는지, 바뀌었는지, 알림을 준다 |
+| `codec_preview(project, rebuild?)` | 코덱 미리듣기(2026-11-22). 완성본이 있어야 하고, 없거나 옛 완성본(또는 옛 recipe)의 것이거나 `rebuild`일 때만 만든다. 압축마다 `tp`, `peak_db`, `peak_margin`, `overs`(넘친 샘플과 시각), `suggested_ceiling`, 그리고 완성본의 `master_tp`를 돌려준다. 사용자가 원할 때만 부른다. `get_project`의 `master.codec`에 요약 |
+| `import_song(song_dir, suno_words?)` | 곡 폴더(song.md + audio.wav) 또는 Suno `.zip` 아카이브를 사본으로 프로젝트화(안전 경로/심볼릭 링크 검사) |
 | `retime_lyrics(project, suno_alignment)` | 가사 단어 시각을 Suno 정렬로 바꾼다(아래 "가사 단어 시각"). JSON 문자열이나 저장한 파일 경로. 가사 글은 그대로이고, 맞는 단어가 60%가 안 되면 다른 테이크로 보고 거절한다 |
-| `import_stems(project, folder, clip_id?, mode?, clips?)` | Suno 스템 파일을 원곡에 맞춰 가져오고 보컬·베이스 음표를 잰다. `clips`는 파일마다 Suno clip id. `get_project`의 `stems`에 요약(`clip_id`, `notes`) |
-| `import_midi(project, folder)` | 남긴 테이크의 Suno MIDI(`<part>.mid`)를 가져와 음표를 바꾼다. 보기만 |
+| `import_stems(project, folder, clip_id?, mode?, clips?)` | Suno 스템 파일을 원곡에 맞춰 가져오고 보컬·베이스 음표를 잰다. `clips`는 파일마다 Suno clip id. `get_project`의 `stems`에 요약(`clip_id`, `pitch_ok`, `notes`) |
+| `separate_local_stems(project, mode?, accept_research_weights?, replace_midi?, allow_download?)` | 로컬 MLX 모델로 크레딧 없이 스템 분리(`vocals` Kim MelBand RoFormer MIT 기본값, `4stems`/`6stems`는 앱 `#327` 대화상자 또는 CLI로 먼저 저장된 사용자 동의 + `accept_research_weights` 필수). 잔차를 나머지 트랙에 접어 합이 원곡과 100 dB 이상 일치(`pitch_ok: true`), MCP `allow_download` 기본값은 `false` |
+| `import_midi(project, folder)` | 남긴 테이크의 Suno MIDI(`<part>.mid` 폴더) 또는 다트랙 `.mid` 파일 하나(예: NeuralNote v2/DAW 출력)를 가져와 `melody.json`을 만든다. 보기만 |
+| `transcribe_local(project, parts?, overwrite_midi?, allow_download?)` | Spotify Basic Pitch ONNX(`nmp.onnx`, Apache-2.0)로 화음 악기 스템(`keyboard`, `guitar`, `strings`, `synth`, `other`, `bass`; 보컬 제외)을 로컬 채보해 `midi/<part>.mid`와 `melody.json` 갱신(MCP `allow_download` 기본값은 `false`) |
+| `transcribe_to_beat(audio_path, title?, tempo?, create?, allow_download?)` | 허밍 오디오를 음표·템포·키·마디별 코드로 채보해 비트 초안 또는 새 비트 프로젝트를 생성 |
+| `analyze_beats(project, force?, allow_download?)` | 원곡 박자·마디·BPM(Beat This! ONNX / pure-NumPy DP)·조성(Krumhansl)을 분석해 `tempo.json` 저장 |
+| `verify_beat_alignment(song_project, beat_project)` | 비트 프로젝트 대비 생성 곡의 BPM 차, 8마디 배수 정합성, 보컬 0.2초 조기 진입 여부를 점검 |
+| `search_audio(project, query, limit?, allow_download?)` | LAION CLAP ONNX(Apache-2.0)로 자연어 설명에 맞는 구간을 찾아 `suggestions.json`에 저장 |
+| `get_beat(project)` | 비트의 구간, AI 제안(`proposals`), 저장된 반주(`bases`), 설정된 믹서·딜레이·마스터·오토메이션을 읽는다 |
+| `create_beat(title, ..., mixer?, delay?, master?, automation?)` | 새 비트의 `beat.json`과 `project.json`을 순서대로 쓴다. `project.json` 생성 뒤 `beat.json`은 앱이 소유한다 |
+| `propose_beat(project, label, ..., mixer_edits?, delay?, master?, automation_edits?)` | `beat_proposals.json`에 수정안을 써서 앱에서 A/B 미리 듣기·적용·닫기를 하게 한다 |
+| `export_beat_midi(project, out_path?)` | 비트의 섹션 마커, 코드, 건반 보이싱, 베이스, 채널 9 드럼을 Type-1 UTF-8 `.mid` 파일로 내보낸다(MCP 호출은 프로젝트 `bases/*.mid` 안으로 제한) |
+
+(참고: `aftertake-engine mcp --profile full|core|beat|studio`로 작업 성격에 맞는 도구 묶음만 노출할 수 있으며, 기본값은 `full`이다.)
 
 마커 id를 받는 도구(`add_candidate`, `render_chain`, `extract_region`, `find_similar`, `find_donors`)는 한 곳(`ai_marks.find_mark`)에서 마커를 찾는다(2026-11-23):
 1. marks.json의 마커.
@@ -593,14 +617,16 @@ Claude Code 등록: `claude mcp add -s user aftertake -- uv run --project <after
 - 비용: 곡 호출 한 번(2곡)에 15크레딧, 다운로드는 MP3도 다운로드 크레딧 하나.
 
 **파일** (위 표)
-- `project.json`은 엔진의 `new-beat`가 쓴다. 앱은 엔진이 만든 폴더에 시작할 비트를 `beat.json`으로 쓴다.
-- `beat.json`은 앱만 쓴다. 0.3초 묶음 저장이고, 앱을 끌 때와 다른 곡을 열 때는 바로 쓴다. 저장이 실패하면 알리고 다음 편집 때 다시 쓴다. 읽을 수 없으면 아무것도 저장하지 않는다. 읽은 값은 범위 안으로 맞춘다(템포 50~200, 마디 1~64, 패턴 1·2·4마디, 칸은 패턴 안).
-- 비트 파일 저장은 `bases/beat-<hash>.wav`와 `.json`이다.
+- `project.json`은 엔진의 `new-beat` 또는 `create_beat`가 쓴다. `new-beat`는 `project.json`만 쓰고 앱이 시작 `beat.json`을 채우며, `create_beat`는 입력 검증을 마친 뒤 `beat.json`을 먼저 원자적으로 쓰고 `project.json`을 써서 불완전한 폴더가 보이지 않게 한다.
+- `project.json`이 생긴 뒤 `beat.json`은 앱만 쓴다. 0.3초 묶음 저장이고, 앱을 끌 때와 다른 곡을 열 때는 바로 쓴다. 저장이 실패하면 알리고 다음 편집 때 다시 쓴다. 읽을 수 없으면 아무것도 저장하지 않는다. 읽은 값은 범위 안으로 맞춘다(템포 50~200, 마디 1~64, 패턴 1·2·4마디, 칸은 패턴 안, 구간 id 고유화).
+- `beat_proposals.json`은 엔진(`propose_beat`, 잠금 안)만 쓴다. 기존 비트에 대한 AI의 수정 제안(`{id, label, note, created, base_updated, beat}`)이 쌓이고, 앱이 0.5초마다 변경을 감지해 들어 보고 `적용하기`(단일 ⌘Z 단계) 또는 `버리기`로 처리한다. 앱은 영수증을 `app.json`의 `handled_proposals`에 남기고(`applied`/`dismissed`), 다음 `propose_beat`가 처리된 항목을 `beat_proposals.json`에서 걷어 낸다.
+- 비트 저장은 `bases/beat-<hash>.wav`와 `.json`이다.
   - `<hash>`는 비트 내용(저장 시각은 빼고)과 소리 판(`rendererVersion`)의 SHA-256 앞 12자리다.
   - 같은 비트는 같은 이름, 같은 샘플이다.
 
 **BeatDocument** (`Beat/BeatDocument.swift`)
-- 모양: `{schema_version, tempo, swing, key: {root, mode}, tracks: [{id, name, sound, gain_db, pan}], sections: [{id, name, bars, pattern: {bars: 1|2|4, hits: {트랙: [{step, vel}]}}, chords: [기호|null], mute: [트랙 id, "keys", "bass"]}], keys: {sound, rhythm, gain_db}, bass: {sound, rhythm, gain_db}, humanize, seed, updated}`.
+- 모양: `{schema_version, tempo, swing, key: {root, mode}, tracks: [{id, name, sound, gain_db, pan}], sections: [{id, name, bars, pattern: {bars: 1|2|4, hits: {트랙: [{step, vel}]}}, chords: [기호|null], mute: [트랙 id, "keys", "bass"]}], keys: {sound, rhythm, gain_db}, bass: {sound, rhythm, gain_db}, humanize, seed, updated, room?}`.
+- `room`(0…1, 2026-12-06): 선택적 스튜디오 룸 리버브 send. `nil`이면 레거시 드라이 프로젝트를 그대로 유지하고, 새 템플릿은 `0.22`를 기본값으로 쓴다. `BeatMixer`가 행별 send 비율(`rowRoomSend`: 킥/베이스 0, 스네어/클랩/림/건반 등 룸 비율 반영)에 따라 vendored MIT `CFFTConvolver`와 결정론적 `BeatRoomIR`로 오디오 스레드 무할당 룸 버스를 합성한다.
 - 구간은 순서대로 이어진다.
   - 드럼 패턴은 구간마다 따로다. 복제하면 따로 고친다.
   - 패턴이 구간보다 짧으면 되풀이하고 구간 끝에서 자른다.
@@ -619,8 +645,12 @@ Claude Code 등록: `claude mcp add -s user aftertake -- uv run --project <after
   - 다시 렌더해도 같다. 한 마디를 고쳐도 다른 마디는 그대로다.
 - 시작용 비트: 붐뱁 90(시험 비트 v2), 로파이 80, 빈 비트(코드만).
 
-**소리와 재생** (`Beat/`)
-- 내장 소리는 시제품 v2를 옮긴 것이다: 808식 킥, 스네어, 하이햇, 오픈 햇, 셰이커, 클랩, 림, FM 전자 피아노, 사인 808 베이스.
+**소리와 재생** (`Beat/`, `BeatSoundBank.swift`, `CTinySoundFont`)
+- 기본 내장 신스(`ep` FM 전자 피아노, 사인 `808` 베이스, 드럼 7종)는 시제품 v2와 비트 단위까지 완전히 같게 유지된다.
+- 2026-12-06부터 실제 악기 음색을 오프라인 빌드 큐에서 미리 렌더한다(재생 스레드 무잠금):
+  - **macOS 내장 DLS (`AVAudioUnitSampler`)**: `/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls`로 `piano`, `rhodes`, `pad`, `acoustic-guitar`, `finger-bass`, `synth-bass`, `upright-bass` 제공(OS 버전에 따라 다를 수 있어 RenderTests 바이트 동등성 검사에서는 제외하며, DLS가 없으면 기본 신스로 안전하게 폴백한다).
+  - **TinySoundFont (`CTinySoundFont`, MIT)**: `~/Library/Application Support/AfterTake/soundfonts/`의 `.sf2` 파일(`"sf2:<파일>[:프리셋]"`, 여기 프리셋 번호는 TinySoundFont의 정렬된 프리셋 인덱스)을 오프라인에서 결정론적으로 렌더한다.
+  - `BeatScheduler` 음표 캐시 키와 `BeatModel.hash`는 `sound`와 뱅크 SHA-256 내용 지문(파일 크기+해시+프리셋 인덱스; `mtime`은 디스크 캐시 무효화에만 사용)을 함께 포함하며, **MIDI 내보내기**(`aftertake-engine beat-midi`)와 스트러델식 리듬 문자열(`"x..X.o"`)도 지원한다.
   - 잡음은 소리마다 정한 씨앗을 써서 늘 같다.
   - 드럼은 마지막 15ms에 걸쳐 0이 된다.
   - tanh는 소리 하나 안의 포화에만 쓴다. 합친 소리는 깎지 않는다.
@@ -645,33 +675,94 @@ Claude Code 등록: `claude mcp add -s user aftertake -- uv run --project <after
 - 곡 재생기(`Player`)는 건드리지 않았다.
 - 솔로는 들을 때만 쓰고, 저장하는 비트에는 영향이 없다. 구간에서 빼기(스피커 아이콘)는 비트의 일부다.
 
-**화면** (`UI/BeatView.swift`): 비트를 열면 곡 화면 대신 나온다.
-- 위: 처음으로, 재생, 마디.박, 템포, 스윙, 키, 구간 반복(L).
-- 구간 줄:
-  - 누르면 그 구간을 고치고, 두 번 누르면 거기서부터 듣는다.
-  - 오른쪽 클릭에 이름 바꾸기, 복제, 옮기기, 삭제가 있다. 끝에 구간 추가가 있다.
-- 드럼 칸:
-  - 누르면 켜고 끈다. 가로로 끌면 칠한다. 켜진 칸을 세로로 끌면 세기가 바뀐다.
-  - 칸은 세기만큼 아래에서 찬다.
-- 코드: 누르면 이 키의 코드, 다른 코드, 앞 코드 그대로, 쉬기 중에서 고른다. 고르면 그 코드 소리가 난다.
-- 건반과 베이스: 리듬과 음량.
-- 오른쪽: 길이, 템포, 키, 사람 손맛, 곡 뽑기 안내, 비트 파일 저장.
+**화면** (`UI/BeatView.swift`, 2026-11-26 1차 재설계, 2026-12-04 초보자용 `쉽게 만들기` 기본화): 비트를 열면 곡 화면 대신 나온다.
+- 다시 만든 까닭: 1단계 화면은 고른 구간의 드럼 칸을 첫 화면으로 보였고, 11-26 재설계는 DAW 타임라인(6줄 레인)과 드럼/코드 기호를 그대로 노출해 음악 이론이 없는 사용자에게 *"어떻게 써야 하는지 하나도 모르겠다"*는 반응을 얻었다. 12-04 재설계(Claude·Codex 공동 검토)는 기본 화면을 **쉽게 만들기**로 단순화하고 기존 화면은 **자세히 고치기** 전환 뒤에 남겼으며(`beat.json` 스키마와 오디오 엔진은 그대로 유지), 이어서 사람이 혼자 찍는 흐름뿐 아니라 AI가 비트를 생성(`create_beat`)하고 수정안을 보내(`propose_beat`) 앱에서 바로 A/B 비교해 들은 뒤 한 번에 적용/되돌리기하는 협업 흐름을 붙였다.
+- AI 협업 UI (`BeatView.swift`, `AppModel.swift`):
+  - 새 AI 비트 알림(`IncomingProjectBanner`): 앱이 2초마다·활성화 시 `projects/`를 확인해 AI가 `create_beat`로 만든 새 비트를 찾으면 상단에 `AI가 새 비트를 만들었어요: 제목` + `[열기]` / `[닫기]` 줄을 띄운다.
+  - AI 제안 비교 막대(`BeatProposalBar`): `beat_proposals.json`에 대기 제안이 있으면 Vibe Picker·쉽게 만들기·자세히 고치기 위쪽에 표시된다. 제안 1개면 `[내 비트 | AI 제안 `]` 스위치로, 2개 이상이면 `[내 비트]` + 번호별 제안 알약과 `` ` `` 키로 즉시 A/B 비교 재생한다(`BeatModel.activeDoc`). 미리 듣는 동안에는 수동 편집·내보내기를 잠그고(수동 편집을 코드로 부르면 미리 듣기를 빠져 `doc`을 고친다), `[적용하기]`는 `⌘Z` 1단계로 반영하며 `[버리기]`와 함께 영수증을 `app.json`에 남긴다.
+  - 안내 막대의 `[AI와 같이 고치기 복사]`는 현재 비트를 `get_beat`으로 읽고 `propose_beat`으로 다듬어 달라는 프롬프트를 복사한다.
+- 첫 느낌 고르기(`BeatVibePickerView`, 새 비트를 만들 때): `새 비트` 창에서 이름만 받고 열면 전체 창 6개 스타일 카드(`새벽 감성 힙합`, `잔잔한 발라드`, `느긋한 로파이`, `밝은 팝`, `신나는 댄스`, `어두운 랩`)를 눌러 후렴을 바로 들어 보고 시작한다(또는 빈 비트에서 시작).
+- **쉽게 만들기** (기본 화면, `1100×760`에서 스크롤 없이 한눈에):
+  - 위: 제목, 처음으로, `[▶ 전체 듣기]`/`[⏸ 멈추기]`, 지금 자리, 반복 중일 때만 보이는 상태칩(`🔁 구간만 듣는 중 · 전체 듣기`), `[되돌리기]`, `[쉽게 만들기 | 자세히 고치기]` 전환, `[반주 파일 만들기]`/`[반주 파일 준비됨]`.
+  - 단계 안내줄: `① 느낌 고르기 → ② 구간 세기 다듬기 → ③ 반주 파일 만들고 AI에게 요청`과 상태에 따라 바뀌는 `💡` 한 줄 안내(저장 후에는 `[AI에 보낼 말 복사]`, `[Finder에서 보기]`).
+  - 전체 느낌: 스타일(`BeatVibe`, 구간 구조·길이는 유지한 채 스타일 교체 또는 들어 보고 고르기), 빠르기(`느리게`/`보통`/`빠르게` + `두드려 맞추기`), 분위기(`BeatMood`: 장/단조와 코드 진행을 함께 바꾸며 `따뜻하게`·`아련하게`·`밝게`·`어둡게` + `더 보기`).
+  - 노래 흐름(`EasyFlowMap`): 마디 눈금·6줄 레인 없이 구간 블록 한 줄만 보여 주며, 블록 높이가 실제 소리 채움(`BeatEnergy.density`)을, 너비와 시간(`약 N초`)이 길이를 나타낸다. 재생 중/편집 중을 글자와 색으로 구분하고 재생선이 지나간다. 끝에 `+ 구간 추가`.
+  - 고른 구간(`EasySectionCard`): `[▶ 이 구간만 계속 듣기]`, 소리 세기 3단(`조용히`·`보통`·`꽉 차게`, 한 번의 되돌리기로 패턴+뮤트 동시 적용, 자세히에서 고쳤으면 `직접 고침`), 길이 `[조금 짧게]` / `[조금 길게]`, `[복제]`, `[구간 관리]`(이름·옮기기·삭제).
+- **자세히 고치기** (`BeatTopBar` + `BeatTimeline` + `SectionPanel`): 기존의 마디 눈금, 6줄 레인, 드럼 카드 8개, 코드 진행 카드와 마디별 코드, 드럼 직접 고치기(16칸), 곡 전체 설정, BPM·키를 그대로 유지한다.
+- 위(`자세히 고치기`): 제목, 처음으로(0:00으로 가고, 0:00에서 시작하지 않는 구간 반복은 푼다), 재생, 지금 자리(구간 · 0:08. 마디 번호는 눈금에), 빠르기(바깥을 누르면 적용되고 Esc는 취소), 키(장조·단조), 이 구간만 반복(L), `[쉽게 만들기 | 자세히 고치기]`, 비트 저장(지금 비트가 저장된 상태면 "비트 저장됨", 고치면 다시 "비트 저장").
+- 곡 타임라인(전체 너비): 왼쪽에 줄 이름(마디, 구간, 코드, 드럼, 건반, 베이스).
+  - 눈금: 누르거나 끌면 재생 위치가 그 마디로 간다(재생을 시작하지는 않는다).
+  - 구간 블록: 마디 수만큼 길다. 가장 짧은 구간도 72pt 이상이 되게 넓히고, 넘치면 옆으로 넘긴다. 누르면 그 구간을 고른다. 오른쪽 끝을 끌면 마디 수가 바뀐다(마디 단위, 끄는 동안 "16 → 18", 끌기 한 번이 되돌리기 한 번). 고른 블록의 ⋯에 이름 바꾸기, 복제, 옮기기, 삭제. 끝에 구간 추가(고른 구간 뒤에).
+  - 코드 줄: 마디마다 그 마디에서 나는 코드(앞 코드 그대로와 쉬기를 풀어서). 구간의 코드가 다시 시작하는 곳에 긴 선. 이름이 마디에 안 들어가면 작게, 그다음 maj를 M으로 줄인다.
+  - 드럼 줄: 구간마다 패턴 이름과 "2마디씩 반복", 반복마다 눈금.
+  - 건반·베이스 줄: 실제로 치는 마디만 색칠(그 구간에서 끄지 않았고 코드가 쉬지 않는 마디).
+  - 재생선이 곡 전체를 지나간다.
+- 고른 구간(아래):
+  - 이름, 마디 수, 여기서부터 듣기, 복제·앞으로·뒤로·삭제(글자 단추).
+  - 드럼: 이름 붙은 패턴 카드 8개(붐뱁, 하프타임, 트랩, 네 박 킥, 잔잔하게, 킥과 하이햇, 하이햇만, 드럼 없음). 카드마다 한 줄 설명과 첫 마디 모양. 멈춰 있을 때 고르면 그 구간을 반복해서 들려주고, 다른 구간이 재생 중일 때 고르면 이 구간으로 옮겨 들려준다(새 빌드가 끝난 뒤 첫 박부터). 카드와 다르면 "직접 고친 패턴". 드럼 직접 고치기를 열면 1단계의 칸(되풀이 길이 1·2·4마디)이 나온다.
+  - 코드: 이름 붙은 진행 카드(장조: 재즈풍 힙합 2516, 아련한 발라드 4536, 밝은 팝 1564, 감성 팝 6415, 내려가는 로파이 4321, 두 코드 41. 단조: 1637, 16, 1765, 1451). 카드에는 지금 키로 쓴 코드가 먼저 나온다. 고르면 그 구간의 코드 순환이 된다. 그 아래 마디마다 코드 단추와 "4마디마다 되풀이".
+  - 악기: 건반, 베이스를 이 구간에서 켜고 끄는 스위치.
+  - 곡 전체 설정(접힘): 튀는 느낌(스윙), 사람이 친 느낌, 건반 치는 방식, 베이스 치는 방식, 건반·베이스 크기. 모든 구간에 똑같이 적용된다고 적는다.
+  - 곡 만들기: 비트 저장을 누르고 Claude에게 "이 비트로 곡 뽑아 줘"라고 하라는 한 줄과, 저장한 파일의 Finder 링크(저장 뒤 비트를 고쳤으면 다시 저장하라는 안내).
+- 프리셋은 파일 형식을 바꾸지 않는다(`Beat/BeatPresets.swift`): 카드를 고르면 그 DrumPattern이나 코드 순환을 구간에 쓴다. 이름은 패턴이 프리셋과 같을 때만 보인다. 시작 비트(붐뱁 90, 로파이 80, 빈 비트)도 프리셋으로 만들어서 처음부터 이름이 보인다. 붐뱁 꽉 차게와 로파이는 프리셋으로 남지만 카드는 아니다.
+- 비트를 열면 1절이 있으면 1절을 고른다(전주는 하이햇만이라 카드 첫인상이 나쁘다). 자동 재생은 하지 않는다. 접힌 곳은 닫혀 있다.
 - 단축키: Space, Home, L, ⌘Z.
+- 설계 검토(2026-11-26, Codex, Grok, DeepSeek). 브리프: `.omc/research/beat-first/redesign-brief.md`.
+  - 셋이 같은 점: 곡 타임라인을 첫 화면으로. 두 번 눌러 재생은 빼고(누르기와 부딪힌다) 듣기는 단추로. 이름 붙은 드럼 카드는 누르면 적용하고 들려준다. 코드 진행 카드는 지금 키의 코드를 먼저 보이고 숫자 표기는 작게. 오른쪽 패널은 빼고 곡 뽑기는 한 줄로. 어려운 설정은 접는다. 카드가 빠르기를 몰래 바꾸지 않는다.
+  - 갈린 것과 고른 것:
+    - 블록 끝 끌기: DeepSeek, Grok은 넣되 숫자 표시와 되돌리기, 최소 너비. Codex는 나중에. → 넣었다(72pt 최소 너비, 끄는 동안 숫자, 끌기 한 번이 되돌리기 한 번). 마디 수 단추도 그대로.
+    - 카드 목록: 붐뱁 꽉 차게는 DeepSeek, Grok이 빼자고 했다(커버는 셰이커 하나를 남기지 않는다). 로파이는 Grok이 빼자고 했다(대부분 곡 전체의 스윙이다). Codex는 기본 팝, 느긋한 R&B를 넣자고 했다. → Grok의 8개를 따랐다.
+    - 진행 이름: Grok은 4536, 6415 같은 숫자 이름, Codex와 DeepSeek은 느낌 이름에 숫자를 곁들이기. → 느낌 이름 + 숫자(로마 숫자는 쓰지 않음).
+    - 건반·베이스 줄: Grok은 블록 위 글자로, Codex는 한 줄로 합치자, DeepSeek은 줄 이름을 붙이자고 했다. → 얇은 두 줄에 이름을 붙였다(어디서 쉬는지가 보인다).
+    - 드럼 칸 위치: Grok은 열면 카드 자리를 대신하게(카드로 돌아가기). → 카드 아래에 펼친다.
+    - 멈춰 있을 때 카드를 고르면: Grok은 그 구간 반복을 켜고 재생, Codex는 그 구간에서 들려주기. → 구간 반복을 켜고 재생.
+  - 받지 않은 것: 빠르기 제안(카드가 "90 근처"라고 알려 주기, DeepSeek, Codex는 확인을 받고 바꾸기)은 나중에. 처음 한 번만 보이는 안내(DeepSeek)는 지금은 늘 보이는 한 줄.
 
 **MCP**
-- `get_beat`: 템포, 스윙, 키, 구간마다 마디와 시작 마디, 초, 마디별 코드, 실제로 나는 드럼, 건반, 베이스, 그리고 저장한 비트 파일(최신순).
+- `get_beat`: 템포, 스윙, 키, 건반·베이스 설정, 구간마다 id·마디·시작 마디·초·마디별 코드·패턴·실제로 나는 드럼·건반·베이스, AI 제안 목록(`proposals`, 대기 수 `pending_proposals`), 그리고 저장한 비트 파일(최신순).
   - 비트 파일마다 지금 비트와 같은지(`current`) 알려 준다. 다르면 그때의 템포와 구간을 함께 준다.
   - 사본이 없는 WAV(다 쓰지 못한 저장)는 내놓지 않는다.
+- `create_beat`(2026-12-04): AI가 새 비트를 처음부터 만든다(`vibe`, `tempo`, `swing`, `key`, `mood`, `keys_rhythm`, `bass_rhythm`, `sections` 등; `beat.py`에 14개 드럼 프리셋·10개 코드 진행·6개 스타일·유효성 검증을 앱과 1:1로 구현). 폴더 생성 전 모든 입력을 검증하고, `beat.json`을 먼저 쓴 뒤 `project.json`을 써서 앱이 불완전한 프로젝트를 열지 않게 한다.
+- `propose_beat`(2026-12-04): 기존 비트의 수정안을 `beat_proposals.json`에 제안한다(`beat.json`은 절대 직접 덮어쓰지 않음). `vibe`/`tempo`/`swing`/`key`(전조)/`mood`와 `sections`(전체 교체) 또는 `section_edits`(`update`, `add`, `remove`, `move`)를 받아 변화 요약을 반환하며, 변경 사항 없는 제안은 거절하고 `app.json`에 처리된 제안은 다음 제안 시 정리한다.
 - 곡 도구는 비트를 거절하고 get_beat으로 안내한다. `list_projects`는 `kind`를 준다.
-- 안내문에는 비트가 있다는 한 줄만 둔다(3,200자 제한). 곡 뽑는 법은 get_beat 설명에 있다.
+- 안내문에는 비트가 있다는 한 줄(`get_beat`, `create_beat`, `propose_beat`)만 둔다(3,200자 제한). 곡 뽑는 법은 get_beat 설명에 있다.
 
-**다음 단계**
-- 2단계:
-  - 곡 뽑기 패널을 만든다. 요청은 앱이 쓰는 파일, 결과 영수증은 엔진이 써서 크레딧이 두 번 나가지 않게 한다.
-  - 뽑은 곡을 가져온다. 테이크마다 보통 곡 프로젝트가 되고, `source: {beat, request, suno_clip, base_hash}`를 남긴다.
-  - 곡을 뽑는 순간의 비트를 얼려 둔다.
-- 3단계: Suno Sounds와 내 파일. 잘라 쓰기와 루프 그대로 둘 다 하고, 이름은 추측으로만 붙인다.
-- 4단계: MIDI 내보내기, 악기 추가.
+**다음 단계 & DAW 고도화 로드맵 (2026-12-09)**
+- **DAW Phase 1 완료 — 작곡·편곡 코어 (`Beat/` · `UI/PianoRollView.swift` · `UI/BeatTracksView.swift`)**:
+  - **파일 계약 확장 (100% 하위 호환)**: `beat.json`의 모든 신규 필드는 선택(`Optional`)으로 추가되어 레거시 파일 디코드와 `BeatModel.hash` 이름을 그대로 유지한다.
+    - `StepHit`: 선택적 `offset?`(-0.45..0.45 16분음표), `ratchet?`(2/3/4/6/8연 롤), `prob?`(0.1..1.0, `doc.seed` 기반 결정론적 확률).
+    - `BeatTrack`: 드럼 12종(`kick`, `808-kick`, `snare`, `clap`, `rim`, `tom-hi`, `tom-lo`, `hat`, `openhat`, `crash`, `shaker`, `perc`), 최대 24트랙, 선택적 `pitch_semi?`(-24..24), `sample?`(심볼릭 링크·탈출을 차단한 프로젝트 내 `samples/<파일>` 커스텀 원샷 WAV/AIFF/MP3), `room_send?`.
+    - `BeatSection.fills`: 특정 마디에 교체(`replace`) 또는 덧입힘으로 들어가는 `DrumFill` (`snare-roll`, `trap-roll`, `tom-fill`, `buildup`, `dropout`, `crash-in` 프리셋 또는 직접 편집).
+    - `InstrumentTrack` & `MidiClip` / `MidiNote`: 최대 16개 멜로디/화음 트랙(내장 신스 `lead`, `pluck`, `pad-synth`, `bell`, `sub-bass` + 확장 DLS + `.sf2`) 및 최대 128개 마디 단위 루프 가능한 MIDI 클립. `"keys"`/`"bass"`에 클립을 두면 해당 마디 범위는 자동 반주를 대체하며, 기존 코드/베이스를 피아노 롤 클립으로 변환(`convertChordsToMidiClip`)할 수 있다.
+  - **UI & 내보내기**: `자세히 고치기` 아래 `[구간 · 패턴 | 피아노 롤 | 트랙 · 샘플]` 탭 전환, 스케일 가이드/스케일 맞춤·벨로시티 레인·다중 선택 피아노 롤, 타임라인 클립 드래그 이동/리사이즈/분할(`⌘D` 복제), 드럼 트랙 원샷 샘플 드래그 앤 드롭, 트랙별 24-bit WAV 스템 일괄 내보내기(`bases/stems-<hash>/`), 다중 채널 Type-1 MIDI 내보내기(`aftertake-engine beat-midi`)와 `create_beat`/`propose_beat` MCP 협업을 지원한다.
+- **DAW Phase 2 — 믹서, 오토메이션, 음량 계측**
+  - `자세히 고치기 → 믹서`에서 드럼·건반·베이스·악기 스트립을 가로로 스크롤한다. 우측 마스터는 자리를 지킨다. 채널 스트립에서 페이더·팬·센드·뮤트·솔로와 EQ·컴프 팝오버를 쓴다. 오토메이션 패널에서 새 레인의 대상·파라미터·곡선을 고르고 레인을 추가한 뒤 그래프를 클릭해 점을 만든다. 활성 레인이 제어하는 페이더·팬·센드에 `AUTO`를 표시한다. 점은 드래그로 옮기고 더블 클릭이나 우클릭 메뉴로 지운다. 드래그 전체는 한 번의 ⌘Z로 되돌린다.
+  - `beat.json`의 선택 필드 `mixer`, `delay`, `master`, `automation`은 비어 있으면 생략한다. 기존 비트의 해시와 기본 리미터 상한 `0.891`(약 −1 dBFS)을 유지한다. 건반·베이스의 선택 필드 `pan`(−1…1)과 `room_send`(0…1)는 각 스트립에서 편집한다. 기본 룸 센드는 건반 0.35, 베이스 0이다.
+  - `mixer`는 드럼 트랙 ID, `"keys"`, `"bass"`, 악기 트랙 ID를 키로 쓴다. 트랙 ID는 서로 고유하며 `keys`, `bass`, `master`는 예약 ID다. 채널의 `eq?`, `comp?`, `delay_send?`(0…1), `mute?`를 저장한다. 솔로는 세션에서만 적용한다.
+  - `eq`는 RBJ 하이패스 `hp_hz?`(20…500), 저음 셸프 `low_db`(−12…12), `low_hz?`(40…400, 기본 100), 중음 피크 `mid_db`(−12…12), `mid_hz?`(250…6000, 기본 1000), `mid_q?`(0.3…8, 기본 1), 고음 셸프 `high_db`(−12…12), `high_hz?`(2000…16000, 기본 6000), `bypass?`를 갖는다. `hp_hz`를 생략하면 하이패스를 끈다.
+  - `comp`는 스테레오 소프트 니 컴프레서다. `threshold_db`(−48…0), `ratio`(1…20), `attack_ms`(0.5…100), `release_ms`(20…1000), `makeup_db?`(0…24), `sidechain_source?`(트랙 ID), `bypass?`를 갖는다. 외부 키는 EQ·컴프·페이더 앞의 원신호에서 읽으므로 솔로와 채널 뮤트 중에도 동작한다. 키가 없거나 자기 자신을 가리키면 해당 컴프레서의 입력으로 작동한다.
+  - `delay`는 `enabled?`, `division?`(`1/4`, `1/8`, `1/8d`, `1/16`, `1/4t`), `feedback?`(0…0.85), `mix?`(0…1), `hp_hz?`(40…1000), `lp_hz?`(1000…16000), `ping_pong?`를 갖는다. 기본값은 꺼짐, 8분음표, 피드백 0.35, 리턴 0.25, 120 Hz/6000 Hz다. 핑퐁은 좌우 입력의 평균을 왼쪽에 넣고 반복마다 반대편으로 보낸다. 이동·정지 시 짧게 페이드한다. 딜레이 꼬리는 리턴과 필터 감쇠를 반영해 −60 dB까지 계산하고 곡 끝에서 최대 6초를 더한다.
+  - `master`에 `gain_db?`(−12…6), `eq?`, `comp?`, `limiter_drive_db?`(0…12), 룩어헤드 리미터(`limiter_ceiling_db?`, −3…0)를 적용한다. 클립 표시는 드라이브 전 피크가 0 dBFS에 닿으면 켜진다. 출력에 ITU-R BS.1770-4 K-weighting을 적용해 순간(400 ms)·단기(3 s) LUFS를 읽는다. [ITU-R BS.1770-4](https://www.itu.int/rec/R-REC-BS.1770-4-201510-S)
+  - `automation` 레인은 `{id, target, param, points, muted?}`를 갖는다. `target`은 트랙 ID 또는 `master`다. 각 점은 `{id, step, value, curve?}`이며 `step`은 곡 시작부터의 16분음표 위치(0 이상)다. 점에서 다음 점까지 `linear`, `step` 또는 `exp`를 적용하고 양 끝 바깥에서는 끝값을 유지한다. `exp`는 같은 부호에서 지수 보간을, 0이나 부호가 바뀌는 선분에서 제곱 이징을 쓴다.
+  - 오토메이션 파라미터는 `gain_db`(채널 −24…12, 마스터 −12…6), `pan`(−1…1), `room_send`·`delay_send`(0…1), `eq_low_db`·`eq_mid_db`·`eq_high_db`(−12…12), `hp_hz`(20…500)다. 마스터의 룸 오토메이션은 룸 리턴 음량을, 딜레이 오토메이션은 채널 센드를 합친 뒤의 양을 조절한다. 대상과 파라미터가 같은 레인을 추가하면 기존 레인을 선택한다. 저장된 값에 중복이 있으면 마지막 레인을 남긴다.
+  - 재생·반주 WAV·스템 WAV는 같은 믹서를 거친다. 스냅샷을 만들 때 이벤트, 음원 포인터, 채널 설정, 오토메이션 점을 연속 버퍼로 준비한다. 오디오 콜백은 트랙별 원신호를 먼저 만들고 EQ 목표를 최대 64샘플 간격으로 갱신한다. 피크·컴프 게인 감소·LUFS는 원자적 스냅샷으로 믹서 미터에만 초당 약 30회 전달한다.
+  - 스템 일괄 내보내기는 전체 믹스를 한 번 렌더해 마스터 컴프·드라이브·리미터의 샘플별 게인을 기록한다. 각 스템의 채널 처리와 리턴에 마스터 게인·EQ를 적용한 뒤 기록한 게인을 룩어헤드에 맞춰 곱한다. 채널 뮤트 행은 건너뛰며, 스템의 PCM 합은 부동소수점 반올림 오차 안에서 전체 믹스와 같다. 24-bit WAV는 각 스템을 풀스케일 안에서 양자화한다.
+  - MCP `create_beat`는 네 믹서 필드의 전체 값을 받는다. `get_beat`는 들어 있는 값만 반환한다. `propose_beat`의 `mixer_edits`는 `{"bass": {"comp": {"sidechain_source": "kick"}}, "hat": null}`처럼 행별 필드를 병합하고 `null`인 행을 지운다. `automation_edits`는 레인 ID로 `add`, `update`, `remove`를 실행하고 `points`를 주면 그 레인의 점을 교체한다. `mixer` 또는 `automation` 전체 교체도 지원한다. `delay`·`master`는 필드를 병합하고 `{}`로 초기화한다. 새 입력의 범위를 검증하고 제안은 `beat_proposals.json`에만 기록한다.
+- **DAW Phase 3 — 녹음, 오디오 클립, 곡·비트 연결**
+  - 자세히 고치기의 녹음 버튼이나 `R`로 녹음을 시작하고 멈춘다. 입력 채널을 고르고, 녹음할 오디오 트랙의 `R`을 켠다. 카운트인은 꺼짐·1마디·2마디를 지원한다. 카운트인 뒤의 메트로놈은 따로 켜고 끌 수 있다. 입력 모니터와 트랙 모니터를 쓰고 입력 피크와 현재 테이크 시간을 본다. 반복 중에는 구간을 한 번 돌 때마다 테이크가 추가된다.
+  - 타임라인은 마디 기준 오디오 클립과 파형을 표시한다. 블록을 끌어 옮기고 양 끝을 끌어 자른다. 더블 클릭이나 테이크 배지에서 클립의 페이드와 컴프를 편집한다. 테이크를 눌러 듣고, 파형을 가로질러 해당 구간을 고른다. 선택이 없는 구간은 활성 테이크나 원본 파일을 재생한다. 컴프 확정은 처리된 WAV를 새로 쓰고, 되돌리면 이전 편집과 테이크를 다시 쓴다.
+  - `beat.json`에는 선택 필드 `audio_tracks`(최대 16개), `audio_clips`(최대 128개), `linked_song`을 저장한다. 각 오디오 클립에는 소스 파일이나 테이크(최대 32개), 활성 테이크, 컴프 구간을 담는다. 소스 파일은 프로젝트의 `recordings/` 또는 `samples/`에 두고 심볼릭 링크와 상위 경로를 거부한다. 링크는 같은 프로젝트 디렉터리 안의 단일 폴더 이름이다. 기존 파일의 렌더 해시는 유지하며 오디오가 있으면 소스의 SHA-256도 해시에 넣는다.
+  - 입력 콜백은 채널별 고정 크기 SPSC 버퍼와 원자적 피크를 갱신한다. 쓰기 큐가 입력을 고품질로 리샘플링하고 48 kHz WAV를 완성해 `recordings/`에 게시한다. 장치 지연과 리미터 룩어헤드를 테이크의 재생 시작 위치에 반영하며, 뒤 테이크의 시작을 겹쳐 저장해 반복 경계의 보정에 쓴다. 오디오 클립은 빌드 큐에서 리샘플링과 교차 페이드를 마치고 Phase 2 채널 경로를 함께 쓴다. 카운트인, 메트로놈과 입력 모니터는 마스터 리미터와 미터 뒤의 실시간 출력에만 섞는다. 재생에 필요한 클립을 읽지 못하면 WAV·스템 내보내기와 곡 만들기를 중단한다.
+  - 곡 다듬기로 열기는 연결된 곡이 없으면 48 kHz·24-bit 스테레오 믹스, 편집 가능한 채널별 또는 묶음 스템, Type-1 MIDI를 담은 곡 폴더를 만든다. `stems.json`의 출처는 `aftertake-beat`이고, 스템은 `fix: true`와 지연 0을 기록한다. 곡의 `linked_beat`와 비트의 `linked_song`으로 두 화면을 오간다. 새 Song으로 다시 만들기를 선택하면 이전 곡을 보존하고 비트의 연결을 새 곡으로 갱신한다. 비트에서 같은 디렉터리의 곡 원본이나 스템을 가져오면 별도 녹음 파일과 클립이 생긴다.
+  - MCP `get_beat`는 오디오 트랙·클립·테이크·컴프·연결된 곡 정보를 준다. `propose_beat`는 전달된 `audio_track_edits`와 `audio_clip_edits`만 반영해 `beat_proposals.json`에 쓴다. 제안 뒤 앱에서 바꾼 오디오 항목은 적용할 때 보존한다.
+- **DAW Phase 4 — Audio Unit과 하드웨어 MIDI**
+  - 자세히 고치기의 악기 음색 메뉴에서 설치된 macOS AUv3/AUv2 악기를 고른다. 채널과 마스터 믹서에서 AU 이펙트를 슬롯 순서대로 최대 네 개 사용하며, 각 슬롯에서 바이패스, 순서 변경, 제거를 한다. 플러그인 창은 제조사가 제공한 UI나 파라미터 슬라이더를 표시한다. 바이패스, 팩토리 프리셋, 파라미터 편집을 되돌림으로 관리한다.
+  - 악기 트랙의 `au_instrument`와 채널·마스터의 `au_inserts`는 선택 필드다. 각 기술자는 UInt32 FourCC `type`, `subtype`, `manufacturer`와 `name`, `manufacturer_name`을 저장한다. `bypass`, `preset_name`, `state_b64`를 선택으로 저장한다. 상태는 플러그인의 plist를 엄격한 Base64로 인코딩하며, 디코딩 후 2 MiB 및 인코딩 시 2,796,204바이트를 상한으로 둔다. 잘못된 상태는 건너뛴다. 설치되지 않거나 준비할 수 없는 악기는 트랙의 `sound`로 재생하고, 이펙트는 건너뛰며 상태 메시지를 표시한다.
+  - 빌드 큐에서 AU 악기의 다성 MIDI 클립을 48 kHz 음원 버퍼에 렌더하고, 예약된 MIDI 타이밍·템포·옥타브·플러그인 상태가 같으면 재사용한다. 일반 재생, 반복, A/B, WAV·스템 내보내기는 같은 클립 버퍼의 프레임을 참조한다. 채널 인서트는 EQ·컴프·페이더 앞에서, 마스터 인서트는 리턴 합산과 마스터 EQ 뒤에서 동작한다. 인서트 인스턴스와 입출력 버퍼는 스냅샷과 회수 풀에서 소유한다. 오프라인 렌더링은 별도의 인스턴스를 사용한다. 마스터 AU의 처리는 각 스템에도 적용하며, 비선형 마스터 플러그인을 사용하면 개별 스템 합과 전체 믹스가 달라질 수 있다.
+  - MIDI 기기 설정에서 입력(특정 기기 또는 모든 기기), 24 PPQN 클럭과 Start/Stop을 보낼 출력, 입력 퀀타이즈(끄기·1/16·1/8), 오버더빙 또는 교체, QWERTY 건반을 고른다. 키보드와 하드웨어 MIDI로 고른 파트를 연주한다. MIDI 녹음 대기 버튼을 켠 트랙은 녹음 버튼의 대상으로 지정된다. 카운트인 중 입력은 기록에서 제외하고, CC64로 음표 길이를 페달에서 발을 뗄 때까지 유지한다. 한 번의 녹음을 하나의 되돌림으로 피아노 롤에 저장한다.
+  - `midi_mappings`는 최대 64개의 선택 필드다. 각 항목은 `id`, `cc`(0…127), 선택 `channel`(0…15, 생략하면 옴니), `target`(행 ID 또는 `master`), `param`(오토메이션 파라미터), 선택 `min_val`과 `max_val`을 가진다. MIDI Learn으로 장치 조절기를 움직이면 같은 CC·채널 또는 같은 대상·파라미터의 기존 매핑을 교체한다. 채널이 일치하는 매핑을 우선하며, 연속 CC 변경은 한 되돌림으로 묶는다. 비어 있는 Phase 4 필드는 JSON과 해시에서 생략한다.
+  - `create_beat`는 AU 기술자와 MIDI 매핑을 검증한다. `get_beat`는 기술자와 경로 정보를 반환하며 `state_b64`는 응답에서 생략한다. `propose_beat`는 편집과 무관한 AU 상태를 그대로 보존한다. `au_bypass_edits`는 트랙 또는 마스터의 인서트 인덱스로, `midi_mapping_edits`는 매핑 ID로 변경한다. 제안은 `beat_proposals.json`에만 기록하고 사용자가 앱에서 적용하면 `beat.json`이 갱신된다.
+- Suno 연결/곡 뽑기·가져오기 연동: 요청 영수증과 테이크 비교 흐름은 별도 단계로 이어간다.
 
 ## 검토 기록
 
