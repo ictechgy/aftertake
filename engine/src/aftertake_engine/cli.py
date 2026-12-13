@@ -23,7 +23,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     a = sub.add_parser("import", help="오디오 파일(.mp3·.wav 등), Suno ZIP(.zip), 또는 곡 폴더를 프로젝트로 가져오기(사본)")
-    a.add_argument("song_dir")
+    a.add_argument("song_dir", nargs="+")
+    a.add_argument("--attach-to", help="열린 곡에 스템과 MIDI 추가")
+    a.add_argument("--stems-only", action="store_true")
+    a.add_argument("--midi-only", action="store_true")
+    a.add_argument("--json", action="store_true")
     a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
     a.add_argument("--slug")
     a.add_argument("--force", action="store_true", help="이미 있으면 오디오와 가사만 다시 가져오기")
@@ -39,12 +43,24 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--mark")
     c.add_argument("--note", default="")
     c.add_argument("--offset", type=float)
+    c.add_argument("--align", action=argparse.BooleanOptionalAction, default=True)
+    c.add_argument("--xfade-ms", type=float, default=10.0)
+    c.add_argument("--retake-range", nargs=2, type=float, metavar=("START", "END"),
+                   help="Require this exact marker range and keep the original outside it.")
+    c.add_argument("--json", action="store_true", help="Print the result on one line.")
 
     f = sub.add_parser("similar", help="짚은 곳과 비슷한 곳 찾기 (suggestions.json에 저장)")
     f.add_argument("project")
     f.add_argument("mark_id")
     f.add_argument("--limit", type=int, default=12)
     f.add_argument("--mode", choices=["auto", "standout", "tone", "semantic"], default="auto")
+
+    cs = sub.add_parser("compare-similar", help="유사 구간 후보 비교 (직접 고른 곡만)")
+    cs.add_argument("project")
+    cs.add_argument("--target-project", action="append")
+    cs.add_argument("--ref-audio", action="append")
+    cs.add_argument("--top", type=int, default=5)
+    cs.add_argument("--json", action="store_true")
 
     dn = sub.add_parser("donors", help="마커와 같은 가사의 다른 반복 찾기 (donors.json에 저장)")
     dn.add_argument("project")
@@ -109,6 +125,14 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--limit", type=int, default=8)
     sa.add_argument("--allow-download", action="store_true")
 
+    imp = sub.add_parser("beat-import-midi", help="SMF 또는 Suno MIDI 폴더를 비트로 가져오기")
+    imp.add_argument("path", nargs="+")
+    target = imp.add_mutually_exclusive_group()
+    target.add_argument("--title")
+    target.add_argument("--project")
+    imp.add_argument("--song-clock", action="store_true", help="Read Song timing JSON from stdin for a new Beat preview")
+    imp.add_argument("--preview", action="store_true", help="파일을 쓰지 않고 비트와 변환 결과를 JSON으로 반환")
+
     bmid = sub.add_parser("beat-midi", help="비트 프로젝트를 Type-1 MIDI(.mid)로 내보내기")
     bmid.add_argument("project")
     bmid.add_argument("--out")
@@ -137,7 +161,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "import":
             from .importer import import_song
 
-            import_song(args.song_dir, args.suno_words, args.slug, args.force)
+            report = {}
+            import_song(args.song_dir, args.suno_words, args.slug, args.force,
+                        attach_to=_song(args.attach_to) if args.attach_to else None, stems_only=args.stems_only, midi_only=args.midi_only,
+                        log=(lambda _: None) if args.json else print, report=report)
+            if args.json:
+                print(json.dumps(report, ensure_ascii=False))
+        elif args.cmd == "beat-import-midi":
+            result = beat.import_midi_to_beat(args.path, title=args.title, preview=args.preview,
+                                              song_clock=json.load(sys.stdin) if args.song_clock else None,
+                                              project=Project.open(args.project) if args.project else None)
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         elif args.cmd == "new-beat":
             from .beat import new_beat
 
@@ -160,8 +194,22 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "add-candidate":
             from .candidates import add_candidate
 
-            item = add_candidate(_song(args.project), args.file, args.label, args.mark, args.note, args.offset)
-            print(json.dumps(item, ensure_ascii=False, indent=2))
+            item = add_candidate(_song(args.project), args.file, args.label, args.mark, args.note, args.offset,
+                                 align=args.align, xfade_ms=args.xfade_ms,
+                                 retake_range=tuple(args.retake_range) if args.retake_range else None)
+            print(json.dumps(item, ensure_ascii=False, indent=None if args.json else 2))
+        elif args.cmd == "compare-similar":
+            from .similarity import compare_similarity
+
+            result = compare_similarity(args.project, args.target_project, args.ref_audio, args.top)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(result["note"])
+                for c in result["candidates"]:
+                    print(f"{c['self_start']:.2f}–{c['self_end']:.2f}s ↔ {c['target_label']} "
+                          f"{c['ref_start']:.2f}–{c['ref_end']:.2f}s · {c['reason']} · "
+                          f"멜로디 {c['melody_score']:.2f} 화성 {c['harmony_score']:.2f} 리듬 {c['rhythm_score']:.2f}")
         elif args.cmd == "similar":
             from .similar import find_similar
 
@@ -294,7 +342,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "root":
             print(projects_root())
     except (ProjectError, LyricsError, ValueError, FileNotFoundError, OSError, subprocess.CalledProcessError) as e:
-        print(f"✗ {e}", file=sys.stderr)
+        if args.cmd == "compare-similar" and args.json:
+            print(json.dumps({"error": str(e)}, ensure_ascii=False))
+        else:
+            print(f"✗ {e}", file=sys.stderr)
         return 1
     return 0
 

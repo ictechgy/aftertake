@@ -274,3 +274,161 @@ def test_write_beat_midi_with_instruments_clips_fills_and_ratchets(tmp_path, mon
     # Bar 0: 1 kick + 3 hat ratchets = 4 hits; Bar 1 (snare-roll fill): 1 kick + 14 snare sub-hits + 3 hats = 18 hits
     assert len(drums["notes"]) >= 20
 
+
+
+def _note(track, pitch, *, channel=0, delay=0, length=480, velocity=90):
+    track.append(mido.Message("note_on", channel=channel, note=pitch, velocity=velocity, time=delay))
+    track.append(mido.Message("note_on", channel=channel, note=pitch, velocity=0, time=length))
+
+
+def test_suno_duplicate_part_takes_staged_once_and_follow_audio(tmp_path):
+    root = tmp_path / "song"
+    root.mkdir()
+    write_json(root / "project.json", {"sample_rate": 48000})
+    write_json(root / "stems.json", {"at": "today", "parts": [
+        {"part": "keyboard", "file": "stems/keyboard.wav", "name": "Keys", "take": 2}]})
+    folder = tmp_path / "takes"
+    folder.mkdir()
+    for n in (1, 2):
+        mid = mido.MidiFile(type=0)
+        _note(mid.add_track(), 60 + n)
+        mid.save(folder / f"keyboard-{n}.mid")
+    skipped = []
+    result = melody.import_midi(Project(root), folder, skipped=skipped)
+    assert result["tracks"][0]["notes"][0]["pitch"] == 62
+    assert skipped == ["keyboard-1.mid (keyboard)"]
+    assert not list((root / "midi").glob(".midi-stage-*"))
+
+
+def test_beat_smf0_channels_drum_offsets_and_warnings(tmp_path):
+    path = tmp_path / "simple.midi"
+    mid = mido.MidiFile(type=0, ticks_per_beat=480)
+    tr = mid.add_track()
+    tr.append(mido.MetaMessage("set_tempo", tempo=250000))
+    tr.append(mido.MetaMessage("time_signature", numerator=3, denominator=4))
+    tr.append(mido.Message("program_change", channel=0, program=27))
+    tr.append(mido.Message("control_change", control=64, value=127))
+    tr.append(mido.Message("pitchwheel", pitch=200))
+    _note(tr, 115, delay=30, length=1)
+    _note(tr, 36, channel=9, length=1)
+    _note(tr, 36, channel=9, length=1, velocity=70)
+    _note(tr, 38, channel=9, delay=27, length=1)
+    tr.append(mido.MetaMessage("set_tempo", tempo=500000))
+    mid.save(path)
+    res = B.import_midi_to_beat(path, preview=True)
+    doc, report = res["beat"], res["report"]
+    assert doc["tempo"] == 200 and report["time_signature"] == "3/4"
+    assert doc["instruments"][0]["sound"] == "electric-guitar"
+    note = doc["clips"][0]["notes"][0]
+    assert (note["step"], note["pitch"], note["len"]) == (0.25, 108, 0.25)
+    hits = doc["sections"][0]["pattern"]["hits"]
+    assert hits["kick"][0]["offset"] == pytest.approx(0.258)
+    assert hits["snare"][0]["offset"] == -0.45
+    assert report["track_count"] == 2 and report["drum_hits"] == 2
+    assert {"tempo_changes", "sustain_pedal", "pitch_bend", "same_step_drum_hits", "drum_offset",
+            "clamped_notes", "non_4_4_meter", "rounded_or_clamped_tempo"} <= report["warnings"].keys()
+
+
+def test_beat_smf1_separate_similar_tracks_and_suno_folder(tmp_path):
+    path = _make_multitrack_mid(tmp_path / "Song.mid")
+    mid = mido.MidiFile(path)
+    track = mid.add_track("Piano II")
+    _note(track, 65)
+    mid.save(path)
+    more = mido.MidiFile(type=0, ticks_per_beat=960)
+    tr = more.add_track("Suno")
+    for pitch in (35, 36, 38, 39, 37, 50, 45, 42, 46, 49, 70, 60):
+        _note(tr, pitch, length=240)
+    more.save(tmp_path / "drums.MIDI")
+    res = B.import_midi_to_beat(tmp_path, preview=True)
+    doc, report = res["beat"], res["report"]
+    assert {c["name"] for c in doc["clips"]} == {"Piano", "Instrument 2", "Piano II"}
+    assert doc["bass"]["sound"] == "finger-bass" and doc["keys"]["sound"] == "piano"
+    assert len({c["track_id"] for c in doc["clips"]}) == 3
+    assert doc["instruments"][0]["sound"] == "piano"
+    assert report["drum_hits"] == 13 and report["clips"] == 3
+    assert len(doc["sections"][0]["pattern"]["hits"]) == 13
+    assert set(B.DRUM_SOUNDS) <= {t["sound"] for t in doc["tracks"]}
+
+
+def test_long_beat_clips_section_tails_and_smpte(tmp_path):
+    path = tmp_path / "long.mid"
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    tr = mid.add_track("Strings")
+    _note(tr, 60, length=120)
+    _note(tr, 61, delay=64 * 1920 - 240, length=240)
+    _note(tr, 62, delay=64 * 1920, length=1920)
+    drums = mid.add_track("Kit")
+    _note(drums, 38, channel=9, delay=129 * 1920)
+    mid.save(path)
+    result = B.import_midi_to_beat(path, preview=True)
+    doc = result["beat"]
+    assert [(c["start_bar"], c["bars"]) for c in doc["clips"]] == [(0, 64), (64, 64), (128, 2)]
+    assert doc["clips"][1]["notes"][0]["step"] == 0
+    assert doc["clips"][-1]["notes"][0]["step"] == 1
+    assert sum(s["bars"] for s in doc["sections"]) == 130 and len(doc["sections"]) <= 32
+    assert doc["sections"][-1]["pattern"]["hits"]["snare"][0]["step"] == 16
+    assert result["report"]["warnings"]["split_sustained_notes"] == 1
+    raw = path.read_bytes()
+    path.write_bytes(raw[:12] + b"\xe7\x28" + raw[14:])
+    with pytest.raises(ProjectError, match="SMPTE"):
+        B.import_midi_to_beat(path, preview=True)
+
+
+def test_import_midi_rejects_overflow_before_creation(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    mid = mido.MidiFile(type=1)
+    for _ in range(B.MAX_INSTRUMENTS + 1):
+        _note(mid.add_track("Organ"), 48)
+    path = tmp_path / "many.mid"
+    mid.save(path)
+    with pytest.raises(ProjectError, match="16 instruments"):
+        B.import_midi_to_beat(path, title="too many")
+    assert not (tmp_path / "projects").exists()
+
+
+def test_song_clock_preview_aligns_midi_and_drums_without_writing(tmp_path):
+    path = tmp_path / "guitar.mid"
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    mid.tracks.append(mido.MidiTrack([mido.MetaMessage("set_tempo", tempo=500000),
+                                      mido.MetaMessage("set_tempo", tempo=1000000, time=480)]))
+    mid.tracks.append(mido.MidiTrack([
+        mido.Message("note_on", note=60),
+        mido.Message("note_off", note=60, time=120),
+        mido.Message("note_on", note=62, time=360),
+        mido.Message("note_on", channel=9, note=36),
+        mido.Message("note_off", channel=9, note=36, time=120),
+        mido.Message("note_off", note=62, time=120),
+    ]))
+    mid.save(path)
+    clock = dict(rate=48000, bpm=124, offset=0.4, pieces={path.name: [dict(start=0, end=10, lag=4800)]})
+    result = B.import_midi_to_beat(path, preview=True, song_clock=clock)
+    doc = result["beat"]
+    assert doc["tempo"] == 124
+    assert result["report"]["warnings"]["before_downbeat"] == 1
+    note, = doc["clips"][0]["notes"]
+    assert note["step"] == 0 and note["pitch"] == 62
+    assert note["len"] == pytest.approx(0.5 * 124 / 15, abs=0.001)
+    assert doc["sections"][0]["pattern"]["hits"]["kick"][0]["step"] == 0
+    assert list(tmp_path.iterdir()) == [path]
+    with pytest.raises(ProjectError):
+        B.import_midi_to_beat(path, title="Invalid", root=tmp_path, song_clock=clock)
+    with pytest.raises(ProjectError):
+        B.import_midi_to_beat(path, preview=True, song_clock={**clock, "bpm": float("nan")})
+
+
+def test_fractional_midi_export_does_not_swing_near_odd_step(tmp_path):
+    path = _make_multitrack_mid(tmp_path / "raw.mid")
+    doc = B.import_midi_to_beat(path, preview=True)["beat"]
+    doc["swing"] = 0.75
+    doc["clips"][0]["notes"][0]["step"] = 1.01
+    pitch = doc["clips"][0]["notes"][0]["pitch"]
+    out = midi.write_beat_midi(doc, tmp_path / "out.mid")
+    onsets = []
+    for track in mido.MidiFile(out).tracks:
+        tick = 0
+        for msg in track:
+            tick += msg.time
+            if msg.type == "note_on" and msg.velocity and msg.note == pitch:
+                onsets.append(tick)
+    assert round(1.01 * 120) in onsets

@@ -337,3 +337,92 @@ def test_import_loose_folder_without_song_md_keeps_source_readonly(tmp_path, mon
     assert read_json(dst2 / "project.json")["source"]["audio"] == "Full Song.wav"
     parts = {p["part"] for p in read_json(dst2 / "stems.json")["parts"]}
     assert parts == {"vocals", "drums"}
+
+
+def _suno_bundle(folder):
+    import mido
+
+    folder.mkdir()
+    tone = (0.1 * np.sin(2 * np.pi * 330 * np.arange(SR * 2) / SR)).astype(np.float32)
+    for name in ("Title.wav", "Title - Drums.wav", "Title_Vocals.wav"):
+        encode(np.column_stack((tone, tone)), folder / name, SR)
+    (folder / "Title - Mystery.wav").write_bytes(b"must never be probed as a mix")
+    for name, pitch in (("Title (Vocals).MIDI", 67), ("keyboard.mid", 61)):
+        mid = mido.MidiFile(type=0)
+        track = mid.add_track()
+        track.append(mido.Message("note_on", note=pitch, velocity=80))
+        track.append(mido.Message("note_off", note=pitch, time=480))
+        mid.save(folder / name)
+
+
+@pytest.mark.parametrize("source", ["zip", "folder", "drop"])
+def test_bundle_import_matches_stems_then_midi_and_reports_skipped(tmp_path, monkeypatch, source):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    folder = tmp_path / "bundle"
+    _suno_bundle(folder)
+    before = {f: f.read_bytes() for f in folder.iterdir()}
+    items = folder
+    if source == "zip":
+        items = tmp_path / "song.zip"
+        with zipfile.ZipFile(items, "w") as z:
+            for f in before:
+                z.write(f, "Wrapped/" + f.name)
+    elif source == "drop":
+        items = sorted(before, reverse=True)
+    report = {}
+    dst = import_song(items, report=report)
+    assert report["skipped"] == ["Title - Mystery.wav"] and report["mix"] == "Title.wav"
+    assert {p["part"] for p in read_json(dst / "stems.json")["parts"]} == {"drums", "vocals"}
+    assert {t["part"]: t["notes"][0]["pitch"] for t in read_json(dst / "melody.json")["tracks"]} == {
+        "vocals": 67, "keyboard": 61}
+    manifest = read_json(dst / "midi/manifest.json")["files"]
+    assert manifest["vocals.mid"]["clock"] == "stem"
+    assert manifest["keyboard.mid"]["clock"] == "song"
+    assert all(f.read_bytes() == data for f, data in before.items())
+
+
+def test_stems_only_never_make_a_song_but_attach_to_open_song(tmp_path, monkeypatch):
+    from aftertake_engine.project import Project
+    from aftertake_engine import stems
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    folder = tmp_path / "stems"
+    _suno_bundle(folder)
+    mix = folder / "Title.wav"
+    project = Project(import_song(mix))
+    mix.unlink()
+    archive = tmp_path / "stems.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for f in folder.iterdir():
+            z.write(f, "stems/" + f.name)
+    for item in (archive, folder, folder / "Title - Drums.wav", list(folder.iterdir())):
+        with pytest.raises(ProjectError, match="전체 믹스.*비트"):
+            import_song(item)
+    monkeypatch.setenv("AFTERTAKE_LANG", "en")
+    with pytest.raises(ProjectError, match="full mix.*beat project"):
+        import_song(folder)
+    before = (project.root / "audio.wav").read_bytes()
+    data = stems.import_stems(project, archive)
+    assert data["skipped"] == ["Title - Mystery.wav"]
+    assert {p["part"] for p in data["parts"]} == {"vocals", "drums"}
+    assert (project.root / "melody.json").exists()
+    assert (project.root / "audio.wav").read_bytes() == before
+
+
+def test_suno_stem_suffixes_and_takes():
+    from aftertake_engine.stems import _part_of, _split_stem_part
+
+    for name in ("Title_Vocals.wav", "Title (Vocals).wav", "vocals-1.wav", "Vocals (Take 1).wav"):
+        assert _part_of(name) == ("vocals", 1)
+    assert _part_of("Title - Backing Vocals-12.flac") == ("backing_vocals", 12)
+    assert _part_of("Moon (Drums) (Take 2).wav") == ("drums", 2)
+    assert _split_stem_part("Drums of War.wav") is None
+
+
+def test_unknown_stem_is_not_a_mix_when_siblings_are_parts(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    for name in ("vocals-1.wav", "drums.wav", "Mystery.wav"):
+        (tmp_path / name).write_bytes(b"none of these should be probed")
+    with pytest.raises(ProjectError, match=r"전체 믹스.*Mystery.wav"):
+        import_song(tmp_path)
+    assert not (tmp_path / "projects").exists()

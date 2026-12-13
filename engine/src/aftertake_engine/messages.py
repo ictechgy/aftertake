@@ -10,6 +10,46 @@ from __future__ import annotations
 import os
 
 TABLE: dict[str, dict[str, str]] = {
+    "녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요.": {
+        "en": "The marker changed while recording. Check the range again.",
+        "ja": "録音中にマーカーが変わりました。範囲を確認してください。",
+        "zh-Hans": "录音期间标记有变化。请重新确认范围。",
+    },
+    "건너뛴 파일: {names}": {
+        "en": "Skipped files: {names}",
+        "ja": "スキップしたファイル: {names}",
+        "zh-Hans": "已跳过的文件：{names}",
+    },
+    "이름을 알아볼 수 있는 스템이 없어요: {names}": {
+        "en": "No recognizable stem names found: {names}",
+        "ja": "ステムと判別できる名前がありません: {names}",
+        "zh-Hans": "没有可识别的分轨名称：{names}",
+    },
+    "전체 믹스로 선택한 파일: {name}": {
+        "en": "Selected as full mix: {name}",
+        "ja": "フルミックスとして選んだファイル: {name}",
+        "zh-Hans": "选为完整混音的文件：{name}",
+    },
+    "스템이나 MIDI만 있고 전체 믹스 오디오를 찾지 못했어요. 전체 곡을 audio.wav로 추가하거나 열린 곡에 스템을 넣고, MIDI는 비트 프로젝트로 가져오세요. 확인할 파일: {names}": {
+        "en": "No clear full mix found. Include the full song as audio.wav or add stems to an open song. You can import MIDI into a beat project. Check these files: {names}",
+        "ja": "フルミックスが見つかりません。曲全体を audio.wav として追加するか、開いている曲にステムを追加してください。MIDI はビートプロジェクトに取り込めます。対象ファイル: {names}",
+        "zh-Hans": "找不到明确的完整混音。请将整首歌命名为 audio.wav 加入，或把分轨添加到已打开的歌曲中。MIDI 可导入节拍项目。请检查：{names}",
+    },
+    "SMPTE 시간 분할은 지원하지 않아요. PPQ 형식으로 저장해 주세요.": {
+        "en": "SMPTE time division is not supported. Save the MIDI using PPQ.",
+        "ja": "SMPTE 時間分割には対応していません。PPQ 形式で保存してください。",
+        "zh-Hans": "不支持 SMPTE 时间划分。请以 PPQ 格式保存 MIDI。",
+    },
+    "MIDI에 가져올 음표가 없어요.": {
+        "en": "There are no MIDI notes to import.",
+        "ja": "取り込める MIDI 音符がありません。",
+        "zh-Hans": "没有可导入的 MIDI 音符。",
+    },
+    "비트에 넣을 수 있는 한도를 넘었어요. 더 짧은 구간이나 적은 트랙을 선택하세요. ({limit})": {
+        "en": "Beat limit exceeded. Choose a shorter range or fewer tracks. ({limit})",
+        "ja": "ビートの上限を超えました。短い区間か少ないトラックを選んでください。({limit})",
+        "zh-Hans": "超过节拍项目上限。请选择较短的片段或较少的音轨。({limit})",
+    },
     "비트 프로젝트예요. get_beat으로 읽어 주세요: {slug}": {
         "en": "This is a beat project. Read it with get_beat: {slug}",
         "ja": "ビートのプロジェクトです。get_beat で読んでください: {slug}",

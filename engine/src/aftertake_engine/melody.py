@@ -661,111 +661,87 @@ def build(project: Project, log=print, *, backend: str = "yin", use_basic_pitch:
     return data
 
 
-def import_midi(project: Project, path_or_folder, log=print) -> dict | None:
-    """Import MIDI transcriptions into `midi/` and rebuild `melody.json`.
-
-    Accepts either:
-    - A folder containing per-stem `<part>.mid` files (Suno MIDI on the kept stems' clock; refuses unknown
-      parts or parts missing from stems.json when stems exist).
-    - A single multi-track `.mid` file (e.g. NeuralNote v2 / DAW export), split by GM program & channel 9 into
-      song-clock `<part>.mid` files even when stems.json does not exist."""
+def import_midi(project: Project, path_or_folder, log=print, *, skipped: list[str] | None = None) -> dict | None:
+    """Stage a whole batch before publishing one file per part. A Suno folder is strict about
+    matching stems. A bundle can also include independent song-clock SMFs and unmatched MIDI parts."""
     import os
     import shutil
     import tempfile
     from pathlib import Path
     from . import midi
-    from .stems import ORDER
+    from .stems import _split_stem_part
 
-    src = Path(path_or_folder).expanduser()
-    valid_parts = tuple(ORDER) if "other" in ORDER else (*ORDER, "other")
-    dest = safe_project_path(project.root, MIDI_DIR)
-    dest.mkdir(exist_ok=True)
-    took: list[str] = []
-
-    if src.is_file() and src.suffix.lower() in (".mid", ".midi"):
-        with tempfile.TemporaryDirectory(prefix=".midi-stage-", dir=dest) as stage_dir:
-            try:
-                split = midi.split_multitrack(src, stage_dir)
-            except (midi.MidiError, OSError, IndexError) as e:
-                raise ProjectError(tr("{name}: MIDI 파일을 읽지 못했습니다 ({error})", name=src.name, error=e)) from e
-            with project.lock():
-                dest = safe_project_path(project.root, MIDI_DIR)
-                manifest = _read_midi_manifest(project)
-                targets = {
-                    part: safe_project_path(project.root, f"{MIDI_DIR}/{written_path.name}", allowed_subdirs=(MIDI_DIR,))
-                    for part, written_path in split.items()
-                }
-                for part, staged_path in split.items():
-                    os.replace(staged_path, targets[part])
-                    manifest["files"][targets[part].name] = {
-                        "clock": "song",
-                        "source": "midi",
-                        "stem_at": None,
-                        "pieces": [],
-                    }
-                    took.append(part)
-                _write_midi_manifest(project, manifest)
-                out = build(project, log)
-        log(f"다트랙 MIDI {len(took)}개 파트: {', '.join(took)}")
-        return out
-
-    src_res = src.resolve()
-    files = sorted(src.glob("*.mid")) if src.is_dir() else []
+    src = None if isinstance(path_or_folder, list) else Path(path_or_folder).expanduser()
+    strict = src is not None and src.is_dir()
+    if src is None:
+        files = list(map(Path, path_or_folder))
+    elif strict:
+        files = sorted(f for f in src.iterdir() if f.suffix.lower() in (".mid", ".midi"))
+    else:
+        files = [src]
     if not files:
         raise ProjectError(tr("MIDI 파일이 없습니다: {path}", path=src))
-    stems = read_json(project.root / "stems.json") or {}
-    present = {p["part"]: p for p in stems.get("parts", []) if p.get("file")}
-    validated: list[tuple[str, Path]] = []
-    for f in files:
-        if f.is_symlink() or not f.is_file() or not f.resolve().is_relative_to(src_res):
-            raise ProjectError(tr("폴더 밖이나 심볼릭 링크 MIDI 파일은 가져올 수 없어요: {name}", name=f.name))
-        part = f.stem.split("-")[0].lower().replace(" ", "_")
-        if part not in valid_parts:
-            raise ProjectError(tr("파일 이름에서 악기를 알 수 없습니다: {name} (vocals.mid, keyboard.mid …)", name=f.name))
-        if present and part not in present:
-            raise ProjectError(tr("{name}: 이 프로젝트의 악기별 소리에 {part}가 없습니다", name=f.name, part=part))
-        try:
-            midi.read(f)                            # refuse a broken file before staging any copy
-        except (midi.MidiError, IndexError) as e:
-            raise ProjectError(tr("{name}: MIDI 파일을 읽지 못했습니다 ({error})", name=f.name, error=e)) from e
-        validated.append((part, f))
-
+    dest = safe_project_path(project.root, MIDI_DIR)
+    dest.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".midi-stage-", dir=dest) as stage_dir:
-        staged: list[tuple[str, Path]] = []
-        for part, f in validated:
-            sp = Path(stage_dir) / f"{part}.mid"
-            shutil.copyfile(f, sp)
-            staged.append((part, sp))
+        # Separate staging directories even for two exports whose GM split produces the same part.
+        candidates: dict[str, list[tuple[int | None, Path, Path]]] = {}
+        for index, f in enumerate(files):
+            if f.is_symlink() or not f.is_file() or (strict and not f.resolve().is_relative_to(src.resolve())):
+                raise ProjectError(tr("폴더 밖이나 심볼릭 링크 MIDI 파일은 가져올 수 없어요: {name}", name=f.name))
+            if f.suffix.lower() not in (".mid", ".midi"):
+                raise ProjectError(tr("MIDI 파일이 없습니다: {path}", path=f))
+            parsed = _split_stem_part(f.name)
+            if strict and not parsed:
+                raise ProjectError(tr("파일 이름에서 악기를 알 수 없습니다: {name} (vocals.mid, keyboard.mid …)", name=f.name))
+            try:
+                tracks = midi.read(f) if parsed else []
+                if parsed and not tracks:
+                    raise midi.MidiError(tr("MIDI에 가져올 음표가 없어요."))
+                if parsed and (strict or (len(tracks) == 1 and not tracks[0]["is_drum"])):
+                    _, part, take = parsed
+                    staged = Path(stage_dir) / f"{index}.mid"
+                    shutil.copyfile(f, staged)
+                    candidates.setdefault(part, []).append((take, staged, f))
+                else:
+                    for part, staged in midi.split_multitrack(f, Path(stage_dir) / str(index)).items():
+                        candidates.setdefault(part, []).append((None, staged, f))
+            except (midi.MidiError, OSError, IndexError, ZeroDivisionError) as e:
+                raise ProjectError(tr("{name}: MIDI 파일을 읽지 못했습니다 ({error})", name=f.name, error=e)) from e
+
         with project.lock():
-            dest = safe_project_path(project.root, MIDI_DIR)
+            safe_project_path(project.root, MIDI_DIR)
             stems = read_json(project.root / "stems.json") or {}
             present = {p["part"]: p for p in stems.get("parts", []) if p.get("file")}
             manifest = _read_midi_manifest(project)
-            for part, _sp in staged:
-                if present and part not in present:
-                    raise ProjectError(tr("{name}: 이 프로젝트의 악기별 소리에 {part}가 없습니다", name=f"{part}.mid", part=part))
-            for part, sp in staged:
+            targets = {}
+            for part, options in candidates.items():
+                if strict and present and part not in present:
+                    raise ProjectError(tr("{name}: 이 프로젝트의 악기별 소리에 {part}가 없습니다", name=options[0][2].name, part=part))
+                entry = present.get(part, {})
+                wanted = entry.get("take", 1)
+                # Prefer the take selected for the audio. Never replace the same temporary file twice.
+                chosen = min(options, key=lambda x: (x[0] != wanted, x[0] is None, x[0] or 0))
+                for option in options:
+                    if option is not chosen:
+                        label = f"{option[2].name} ({part})"
+                        log(tr("건너뛴 파일: {names}", names=label))
+                        if skipped is not None:
+                            skipped.append(label)
+                take, staged, _ = chosen
                 target = safe_project_path(project.root, f"{MIDI_DIR}/{part}.mid", allowed_subdirs=(MIDI_DIR,))
-                os.replace(sp, target)
-                if present:
-                    entry = present[part]
-                    manifest["files"][target.name] = {
-                        "clock": "stem",
-                        "source": "suno",
-                        "stem_at": stems.get("at"),
-                        "pieces": entry.get("pieces") or [],
-                    }
-                else:
-                    manifest["files"][target.name] = {
-                        "clock": "song",
-                        "source": "midi",
-                        "stem_at": None,
-                        "pieces": [],
-                    }
-                took.append(part)
+                targets[target] = staged
+                stem_clock = bool(entry) and take is not None
+                manifest["files"][target.name] = {
+                    "clock": "stem" if stem_clock else "song", "source": "suno" if stem_clock else "midi",
+                    "stem_at": stems.get("at") if stem_clock else None,
+                    "pieces": (entry.get("pieces") or []) if stem_clock else [],
+                }
+            for target, staged in targets.items():
+                os.replace(staged, target)
             _write_midi_manifest(project, manifest)
             out = build(project, log)
-    log(f"MIDI {len(took)}개: {', '.join(took)}")
+    log(f"MIDI {len(candidates)}개: {', '.join(candidates)}")
     return out
 
 

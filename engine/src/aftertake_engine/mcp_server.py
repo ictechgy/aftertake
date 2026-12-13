@@ -46,8 +46,9 @@ mcp = MCPServer(
         "transcribe_local (free local Basic Pitch), analyze_beats / verify_beat_alignment. make_master "
         "(완성본; export_daw='reaper' creates .rpp, export_format='alac'|'aac' adds Apple M4A) and "
         "codec_preview only when asked; report warnings and peaks "
-        "> 0 dBFS. Beat projects: get_beat, create_beat, propose_beat, transcribe_to_beat (hum->beat), export_beat_midi. "
-        "Profile builds omit unlisted tools."
+        "> 0 dBFS. Beat projects: get_beat, create_beat, propose_beat, transcribe_to_beat (hum->beat), import_midi_to_beat, export_beat_midi. "
+        "Use compare_similarity only for user-specified sibling songs or local audio files. Its scores suggest "
+        "passages to hear and cannot determine plagiarism or rights. Profile builds omit unlisted tools."
     ),
 )
 
@@ -645,6 +646,17 @@ def check_candidates(project: str, force: bool = False) -> list[dict]:
 
 
 @mcp.tool()
+def compare_similarity(project: str, target_projects: list[str] | None = None,
+                       ref_audio_paths: list[str] | None = None, top_k: int = 5) -> dict:
+    """유사 구간 후보 비교. Compare original audio only with explicitly selected sibling song slugs/paths
+    or local WAV/MP3/M4A/FLAC/AIFF files. Returns listening spans, relative speed, transposition and
+    separate melodic, harmonic and rhythmic scores. Never infer plagiarism, rights or release clearance."""
+    from .similarity import compare_similarity as compare
+
+    return compare(project, target_projects, ref_audio_paths, top_k)
+
+
+@mcp.tool()
 def find_similar(project: str, mark_id: str, limit: int = 12, mode: str = "auto") -> dict:
     """비슷한 곳 찾기: search the whole song for sounds like the one at a mark (standout defect, fixed tone, or
     CLAP semantic query from the marker's note). Results are saved to suggestions.json; not marks until accepted.
@@ -763,11 +775,13 @@ def remove_candidate(project: str, candidate_id: str) -> bool:
 @mcp.tool()
 def import_song(song_dir: str, suno_words: str | None = None) -> dict:
     """Import a song from a single audio file (.wav, .mp3, .m4a, .flac, .aiff), a Suno `.zip` export archive,
-    or a song folder (with optional song.md and audio). Only for songs the user named. suno_words: optional
+    or a song folder. Match the mix and stems, then load included MIDI. Report skipped files.
+    Only for songs the user named. suno_words: optional
     path to a saved Suno audio-lyrics-alignment JSON for word timings."""
     logs: list[str] = []
-    d = _import_song(song_dir, suno_words, log=logs.append)
-    return {"project": d.name, "folder": str(d), "log": logs}
+    report = {}
+    d = _import_song(song_dir, suno_words, log=logs.append, report=report)
+    return {"project": d.name, **report, "log": logs}
 
 
 @mcp.tool()
@@ -786,7 +800,7 @@ def checkup(project: str) -> dict:
 @mcp.tool()
 def import_stems(project: str, folder: str, clip_id: str | None = None, mode: str | None = None,
                  clips: dict[str, str] | None = None) -> dict:
-    """Bring Suno stems into a project: every file in `folder` named <part>[-<take>].wav|mp3 (parts: vocals,
+    """Bring Suno stems from a folder or ZIP into a project, including any MIDI. Match title suffixes or <part>[-<take>].wav|mp3 (parts: vocals,
     backing_vocals, instrumental, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass,
     woodwinds, other). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
     near-silent parts are dropped. Writes stems/ and stems.json; the app shows them as lanes the user can
@@ -910,6 +924,14 @@ def search_audio(project: str, query: str, limit: int = 8, allow_download: bool 
 
 
 @mcp.tool()
+def import_midi_to_beat(path: str, project: str | None = None, title: str | None = None) -> dict:
+    """Import a user-selected SMF 0/1 (.mid/.midi) or Suno part folder as editable clips and drums.
+    Supply exactly one of title (new beat) or project (append proposal only, never overwrite beat.json).
+    Report the returned approximations to the user."""
+    return B.import_midi_to_beat(path, project=Project.open(project) if project is not None else None, title=title)
+
+
+@mcp.tool()
 def export_beat_midi(project: str, out_path: str | None = None) -> dict:
     """Export an AfterTake beat project (`beat.json`) as a standard Type-1 `.mid` file (markers, chords,
     voiced keys, bassline, and channel-9 drums). `out_path` must be a `.mid` file inside `<project>/bases/`
@@ -931,18 +953,18 @@ def retime_lyrics(project: str, suno_alignment: str) -> dict:
 PROFILES: dict[str, tuple[str, ...]] = {
     "core": (
         "list_projects", "get_project", "get_marks", "get_requests", "get_lyrics", "get_selection",
-        "add_candidate", "add_marks", "check_candidates", "find_similar", "render_chain",
+        "add_candidate", "add_marks", "check_candidates", "find_similar", "compare_similarity", "render_chain",
         "find_donors", "extract_region", "remove_candidate", "checkup", "make_master", "codec_preview",
     ),
     "beat": (
-        "list_projects", "get_beat", "create_beat", "propose_beat", "export_beat_midi",
+        "list_projects", "get_beat", "create_beat", "propose_beat", "import_midi_to_beat", "export_beat_midi",
         "transcribe_to_beat", "analyze_beats", "verify_beat_alignment",
     ),
     "studio": (
         "list_projects", "get_project", "import_song", "import_stems", "separate_local_stems",
         "import_midi", "transcribe_local", "transcribe_to_beat", "analyze_beats",
-        "verify_beat_alignment", "search_audio", "find_similar", "checkup", "retime_lyrics",
-        "make_master", "export_beat_midi",
+        "verify_beat_alignment", "search_audio", "find_similar", "compare_similarity", "checkup", "retime_lyrics",
+        "make_master", "import_midi_to_beat", "export_beat_midi",
     ),
     "full": tuple(_REGISTERED_TOOLS),
 }

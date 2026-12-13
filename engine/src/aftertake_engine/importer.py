@@ -17,8 +17,7 @@ from .messages import t as tr
 from .project import SCHEMA_VERSION, Project, ProjectError, decode, now_iso, probe, projects_root, read_json, safe_project_path, write_json
 from .songfile import Song, parse_song
 
-AUDIO_NAMES = ("audio.wav", "audio.flac", "audio.mp3", "audio.m4a")
-AUDIO_EXTENSIONS = {Path(name).suffix for name in AUDIO_NAMES} | {".aiff", ".aif"}
+AUDIO_EXTENSIONS = stems.STEM_EXTENSIONS
 
 # Suno section tags -> the names the app shows. Style tags like [Soft, Intimate] are not sections.
 _SECTIONS = [("final chorus", "마지막 후렴"), ("pre-chorus", "프리코러스"), ("prechorus", "프리코러스"),
@@ -260,154 +259,150 @@ def _extract_zip(archive: Path, destination: Path) -> None:
         raise ProjectError(tr("ZIP 파일을 읽지 못했어요: {path}", path=archive)) from e
 
 
-def _zip_stem_part(path: Path) -> tuple[str, int] | None:
-    try:
-        return stems._part_of(path.name)
-    except ProjectError:
-        pass
-    if m_take := re.fullmatch(r"(.+?)\s*\(\s*take\s*(\d+)\s*\)", path.stem, re.IGNORECASE):
-        try:
-            return stems._part_of(f"{m_take.group(1).strip()}-{m_take.group(2)}{path.suffix}")
-        except ProjectError:
-            pass
-    if m_paren := re.search(r"\(([^()]+)\)\s*$", path.stem):
-        try:
-            return stems._part_of(f"{m_paren.group(1).strip()}{path.suffix}")
-        except ProjectError:
-            pass
-    return None
+def _bundle_files(inputs: list[Path], scratch: Path) -> list[Path]:
+    """Only use the selected files. Never scan the siblings of a loose file or follow folder links."""
+    files = []
+    for i, src in enumerate(inputs):
+        if src.is_symlink() or not src.exists():
+            raise ProjectError(tr("파일이나 폴더를 찾지 못했어요: {path}", path=src))
+        if src.is_file() and src.suffix.casefold() == ".zip":
+            root = scratch / str(i)
+            _extract_zip(src, root)
+            items = root.rglob("*")
+        elif src.is_dir():
+            root = src
+            # song.md folders often have large build trees unrelated to the song.
+            items = list(root.iterdir())
+            for sub in list(items):
+                if (not sub.is_symlink() and sub.is_dir()
+                        and re.search(r"(?:^|[\s_-])(stems?|midi|midis|tracks|audio)$", sub.name, re.I)):
+                    items.extend(sub.rglob("*"))
+        else:
+            files.append(src)
+            continue
+        files.extend(p for p in sorted(items) if not p.is_symlink() and p.is_file()
+                     and not any(s.startswith(".") or s == "__MACOSX" for s in p.relative_to(root).parts))
+    return list(dict.fromkeys(files))
 
 
-def _zip_audio(files: list[Path]) -> tuple[Path | None, dict[Path, tuple[str, int]]]:
-    audio_files = [p for p in files if p.suffix.lower() in AUDIO_EXTENSIONS]
-    mixes, parts = [], {}
-    if len(audio_files) < 2:
-        mixes = list(audio_files)
-    else:
-        for path in audio_files:
-            if parsed := _zip_stem_part(path):
-                parts[path] = parsed
-            else:
-                mixes.append(path)
-    mix = next((p for name in AUDIO_NAMES for p in mixes if p.name.casefold() == name), None)
-    if mix is None and mixes:
-        def duration(path: Path) -> float:
-            sr, ch = probe(path)
-            return len(decode(path, sr, ch)) / sr
+def _select_mix(audio: list[Path], parts: dict[Path, tuple[str, str, int]], inputs: list[Path]) -> Path | None:
+    """Prefer positive mix evidence. Never promote an unidentified part because of its duration."""
+    titles = {v[0].casefold() for v in parts.values() if v[0]}
+    names = titles | {p.stem.casefold() for p in inputs if p.is_dir() or p.suffix.casefold() == ".zip"}
+    candidates = [p for p in audio if p not in parts]
+    if not parts and len(candidates) == 1 and candidates[0] in inputs:
+        return candidates[0]
+    for p in candidates:
+        if p.stem.casefold() == "audio":
+            return p
+    for p in candidates:
+        if p.stem.casefold() in names or re.search(
+            r"(?:^|[\s_-]|\()(?:full[\s_-]*(?:mix|song)|mix(?:down)?|master|original|song|title)\)?$", p.stem, re.I
+        ):
+            return p
+    candidates = [p for p in candidates if not re.search(r"(?:^|[\s_-])stems?$", p.parent.name, re.I)]
+    if not parts and len(candidates) == 1:
+        return candidates[0]
+    # Wrapped exports sometimes have the titled song and a short alternate above a stems subfolder.
+    # Unlabelled siblings of the stems remain ambiguous, even if there's only one.
+    top = [p for p in candidates if parts and all(p.parent in f.parents[1:] for f in parts)
+           and not re.search(r"\s[-–—]\s|_|\([^)]+\)$|(?:^|[- ])(?:stem|take|unknown|other|alternate)\b|-\d+$",
+                             p.stem, re.I)]
+    return top[0] if len(top) == 1 and not titles else None
 
-        mix = mixes[0] if len(mixes) == 1 else max(mixes, key=duration)
-    return mix, parts
 
-
-def _zip_text(files: list[Path], audio: Path, suffix: str) -> str:
+def _bundle_text(files: list[Path], audio: Path, suffix: str) -> Path | None:
     texts = [p for p in files if p.suffix.casefold() == suffix]
     for name in ("lyrics", audio.stem.casefold()):
         if match := next((p for p in texts if p.stem.casefold() == name), None):
-            return match.read_text(encoding="utf-8-sig")
-    return texts[0].read_text(encoding="utf-8-sig") if texts else ""
+            return match
+    return texts[0] if texts else None
 
 
-def _import_zip(archive: Path, suno_words: str | Path | None, slug: str | None, force: bool, log) -> Path:
+def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path | None = None,
+                slug: str | None = None, force: bool = False, log=print, *, attach_to: Project | None = None,
+                stems_only: bool = False, midi_only: bool = False, report: dict | None = None) -> Path:
+    """Import a bundle, or attach its stems and MIDI to an open song. Keep the Path API for callers."""
+    from . import melody
+
+    inputs = [Path(p).expanduser().absolute() for p in (song_dir if isinstance(song_dir, list) else [song_dir])]
+    if not inputs:
+        raise ProjectError(tr("오디오가 아직 없어요: {path}", path=""))
+    first = inputs[0]
     with tempfile.TemporaryDirectory(prefix="aftertake-import-") as tmp:
-        src = Path(tmp) / "archive"
-        _extract_zip(archive, src)
-        files = sorted(path for path in src.rglob("*") if path.is_file() and not any(
-            p.startswith(".") or p == "__MACOSX" for p in path.relative_to(src).parts))
-        top = {path.relative_to(src).parts[0] for path in files}
-        if len(top) == 1 and (wrapper := src / next(iter(top))).is_dir():
-            src = wrapper
-        audio, parts = _zip_audio(files)
-        if audio is None:
-            raise ProjectError(tr("오디오가 아직 없어요: {path}", path=archive))
-        lrc = _zip_text(files, audio, ".lrc")
-        if (src / "song.md").is_file():
-            song = parse_song((src / "song.md").read_text(encoding="utf-8-sig"))
+        files = _bundle_files(inputs, Path(tmp))
+        if midi_only:
+            files = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
+            if not files:
+                raise ProjectError(tr("MIDI 파일이 없습니다: {path}", path=first))
+        audio = [p for p in files if p.suffix.casefold() in AUDIO_EXTENSIONS]
+        parts = {p: parsed for p in audio if (parsed := stems._split_stem_part(p.name))}
+        midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
+        mix = None if stems_only else _select_mix(audio, parts, inputs)
+        attach = attach_to is not None and mix is None and bool(stems_only or parts or midis)
+        if stems_only and (not attach or not parts):
+            raise ProjectError(tr("이름을 알아볼 수 있는 스템이 없어요: {names}", names=", ".join(p.name for p in files)))
+        matched = set(parts) | set(midis)
+        if attach:
+            dst = attach_to.root
+            if attach_to.meta.get("kind") == "beat":
+                raise ProjectError(tr("비트 프로젝트예요. get_beat으로 읽어 주세요: {slug}", slug=dst.name))
         else:
-            tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
-            name = archive.stem if audio.stem.casefold() == "audio" else audio.stem
-            song = Song((tag.group(1).strip() if tag else "") or name, "")
-        if not song.lyrics and not song.instrumental:
-            song.lyrics = _zip_text(files, audio, ".txt") or "\n".join(c.text for c in L.parse_lrc(lrc))
+            if mix is None:
+                if audio or midis:
+                    raise ProjectError(tr("스템이나 MIDI만 있고 전체 믹스 오디오를 찾지 못했어요. 전체 곡을 audio.wav로 추가하거나 열린 곡에 스템을 넣고, MIDI는 비트 프로젝트로 가져오세요. 확인할 파일: {names}",
+                                          names=", ".join(p.name for p in files)))
+                if first.is_file() and first.suffix.casefold() != ".zip":
+                    raise ProjectError(tr("지원하지 않는 파일 형식이에요: {path}", path=first))
+                raise ProjectError(tr("오디오가 아직 없어요: {path}", path=first))
+            matched.add(mix)
+            log(tr("전체 믹스로 선택한 파일: {name}", name=mix.name))
+            meta = next((p for p in files if p.name == "song.md"), None)
+            lrc_file = _bundle_text(files, mix, ".lrc")
+            lrc = lrc_file.read_text(encoding="utf-8-sig") if lrc_file else ""
+            if lrc_file:
+                matched.add(lrc_file)
+            if meta:
+                matched.add(meta)
+                song = parse_song(meta.read_text(encoding="utf-8-sig"))
+            else:
+                tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
+                name = first.stem if len(inputs) == 1 and mix.stem.casefold() == "audio" else mix.stem
+                song = Song((tag.group(1).strip() if tag else "") or name, "")
+            if not song.lyrics and not song.instrumental:
+                lyrics = _bundle_text(files, mix, ".txt")
+                if lyrics:
+                    matched.add(lyrics)
+                    song.lyrics = lyrics.read_text(encoding="utf-8-sig")
+                else:
+                    song.lyrics = "\n".join(c.text for c in L.parse_lrc(lrc))
 
-        stems_path = None
-        if parts:
-            stems_path = Path(tmp) / "stems"
-            stems_path.mkdir()
-            used = set()
-            for path, (part, take) in parts.items():
-                while (part, take) in used:
-                    take += 1
-                used.add((part, take))
-                name = part if take == 1 else f"{part}-{take}"
-                path.rename(stems_path / (name + path.suffix.casefold()))
-        return _import_project(src, audio, song, suno_words, slug, force, log,
-                               archive=archive, lrc_text=lrc or None, stems_path=stems_path)
-
-
-def _import_loose_dir(src: Path, direct_files: list[Path], suno_words: str | Path | None,
-                      slug: str | None, force: bool, log) -> Path:
-    direct_audio = [p for p in direct_files if p.suffix.lower() in AUDIO_EXTENSIONS]
-    if not direct_audio:
-        raise ProjectError(tr("곡 폴더가 아니에요(song.md 없음): {path}", path=src))
-    audio, parts = _zip_audio(direct_audio)
-    if audio is None:
-        raise ProjectError(tr("오디오가 아직 없어요: {path}", path=src))
-    lrc = _zip_text(direct_files, audio, ".lrc")
-    tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
-    name = src.name if audio.stem.casefold() == "audio" else audio.stem
-    song = Song((tag.group(1).strip() if tag else "") or name, "")
-    if not song.instrumental:
-        song.lyrics = _zip_text(direct_files, audio, ".txt") or "\n".join(c.text for c in L.parse_lrc(lrc))
-    if parts:
-        with tempfile.TemporaryDirectory(prefix="aftertake-stems-") as tmp:
-            stems_path = Path(tmp) / "stems"
-            stems_path.mkdir()
-            used = set()
-            for path, (part, take) in parts.items():
-                while (part, take) in used:
-                    take += 1
-                used.add((part, take))
-                stem_name = part if take == 1 else f"{part}-{take}"
-                shutil.copy2(path, stems_path / (stem_name + path.suffix.casefold()))
-            return _import_project(src, audio, song, suno_words, slug, force, log,
-                                   lrc_text=lrc or None, stems_path=stems_path, allow_untimed=True)
-    return _import_project(src, audio, song, suno_words, slug, force, log,
-                           lrc_text=lrc or None, allow_untimed=True)
-
-
-def import_song(song_dir: str | Path, suno_words: str | Path | None = None, slug: str | None = None,
-                force: bool = False, log=print) -> Path:
-    src = Path(song_dir).expanduser().resolve()
-    if not src.exists():
-        raise ProjectError(tr("파일이나 폴더를 찾지 못했어요: {path}", path=src))
-    if src.is_file():
-        if src.suffix.casefold() == ".zip":
-            return _import_zip(src, suno_words, slug, force, log)
-        if src.suffix.casefold() in AUDIO_EXTENSIONS:
-            song = Song(src.stem, "")
-            return _import_project(src.parent, src, song, suno_words, slug, force, log, archive=src)
-        raise ProjectError(tr("지원하지 않는 파일 형식이에요: {path}", path=src))
-    if not src.is_dir():
-        raise ProjectError(tr("파일이나 폴더를 찾지 못했어요: {path}", path=src))
-    if (src / "song.md").exists():
-        audio = next((src / n for n in AUDIO_NAMES if (src / n).exists()), None)
-        if audio is None:
-            direct_audio = [
-                p for p in sorted(src.iterdir())
-                if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in AUDIO_EXTENSIONS
-            ]
-            audio, _ = _zip_audio(direct_audio)
-        if audio is None:
-            raise ProjectError(tr("오디오가 아직 없어요: {path}", path=src))
-        song = parse_song((src / "song.md").read_text(encoding="utf-8"))
-        return _import_project(src, audio, song, suno_words, slug, force, log)
-    direct_files = [p for p in sorted(src.iterdir()) if p.is_file() and not p.name.startswith(".")]
-    return _import_loose_dir(src, direct_files, suno_words, slug, force, log)
+        skipped = [p.name for p in files if p not in matched]
+        if skipped:
+            log(tr("건너뛴 파일: {names}", names=", ".join(skipped)))
+        if attach:
+            if parts:
+                stems.import_stems(attach_to, list(parts), log=log)
+            if midis:
+                melody.import_midi(attach_to, midis, log=log, skipped=skipped)
+        else:
+            if mix.is_relative_to(tmp):
+                origin = inputs[int(mix.relative_to(tmp).parts[0])]
+            else:
+                origin = next(p for p in inputs if p == mix or p in mix.parents)
+            origin = origin.resolve()
+            dst = _import_project(origin if origin.is_dir() else origin.parent, mix, song, suno_words, slug, force, log,
+                                  archive=None if origin.is_dir() else origin, lrc_text=lrc or None,
+                                  stem_files=list(parts), midis=midis, skipped=skipped, allow_untimed=not meta)
+        if report is not None:
+            report.update(folder=str(dst), attached=bool(attach), mix=mix.name if mix else None,
+                          stems=[p.name for p in parts], midi=[p.name for p in midis], skipped=skipped)
+        return dst
 
 
 def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path | None, slug: str | None,
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
-                    stems_path: Path | None = None, allow_untimed: bool = False) -> Path:
+                    stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False) -> Path:
     if slug is not None:
         slug_s = slug.strip() if isinstance(slug, str) else ""
         if not slug_s or slug_s in (".", "..") or Path(slug_s).name != slug_s or "/" in slug_s or "\\" in slug_s or "\x00" in slug_s:
@@ -517,8 +512,8 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
             if not (dst / name).exists():
                 write_json(dst / name, empty)
         (dst / "candidates").mkdir(exist_ok=True)
-        if stems_path is not None:
-            stems.import_stems(Project(dst), stems_path, log=log)
+        if stem_files:
+            stems.import_stems(Project(dst), stem_files, log=log)
         elif (dst / "stems.json").is_file() and not (dst / "stems.json").is_symlink() and old_audio_sha != new_audio_sha:
             proj = Project(dst)
             with proj.lock():
@@ -532,6 +527,9 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                     if isinstance(sdata.get("source"), dict):
                         sdata["source"]["sample_locked"] = False
                     write_json(dst / "stems.json", sdata)
+        if midis:
+            from . import melody
+            melody.import_midi(Project(dst), midis, log=log, skipped=skipped)
     except BaseException:
         if created_dir:
             shutil.rmtree(dst, ignore_errors=True)

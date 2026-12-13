@@ -74,6 +74,39 @@ def test_add_region_candidate_splices_and_aligns(project):
     assert saved[0]["id"] == item["id"] and saved[0]["region"][0] == 2.0
 
 
+def test_cli_retake_stays_on_marker_and_preserves_handles(project, capsys, monkeypatch):
+    from aftertake_engine.cli import main
+
+    original = project.audio_path.read_bytes()
+    audio = decode(project.audio_path, SR, 2)
+    window = project.root / "window.wav"
+    encode(audio[SR // 2:2 * SR] * 0.25, window, SR)
+    args = ["add-candidate", str(project.root), str(window), "--label", "Retake", "--mark", "m1",
+            "--offset", "0.5", "--no-align", "--xfade-ms", "5", "--retake-range", "1", "1.2", "--json"]
+    assert main(args) == 0
+    item = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert item["region"] == [0.5, 2.0] and item["aligned_by_samples"] == 0
+    assert item["mark_id"] == "m1" and item["number"] == 1 and isinstance(item["seams"], list)
+    dest = project.root / item["file"]
+    fixed = decode(dest, SR, 2)
+    assert len(fixed) == len(audio)
+    assert np.allclose(fixed[:SR + 1], audio[:SR + 1], atol=1e-6)
+    assert np.allclose(fixed[SR + 300:SR + 1500], audio[SR + 300:SR + 1500] * 0.25, atol=1e-6)
+    assert np.allclose(fixed[round(1.2 * SR) - 1:], audio[round(1.2 * SR) - 1:], atol=1e-6)
+    saved = dest.read_bytes()
+    assert main(args) == 0
+    assert project.numbering == {"m1": 2} and project.candidates[0] == item
+    assert project.audio_path.read_bytes() == original and dest.read_bytes() == saved
+    # A marker removed during the seam check must not leave an orphan or consume a number.
+    def remove_mark(*_):
+        write_json(project.root / "marks.json", {"marks": []})
+        return []
+
+    monkeypatch.setattr(C, "seam_check", remove_mark)
+    assert main(args) == 1
+    assert project.numbering == {"m1": 2} and len(list(dest.parent.glob("*.wav"))) == 2
+
+
 def test_short_full_candidate_rejected_and_unknown_mark(project):
     f = project.root / "short.wav"
     encode(_noise(2.0), f, SR)

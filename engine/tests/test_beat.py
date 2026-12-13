@@ -1106,3 +1106,37 @@ def test_unknown_mix_field_error_lists_allowed_keys(tmp_path, beat):
     with pytest.raises(ProjectError) as unknown_delay:
         B.propose_beat(beat, label="Typo", delay={"tempo_sync": True})
     assert "tempo_sync (사용 가능: division, enabled, feedback, hp_hz, lp_hz, mix, ping_pong)" in str(unknown_delay.value)
+
+
+def test_import_midi_to_beat_cli_and_mcp_keep_single_writer(tmp_path, monkeypatch, capsys):
+    import mido
+    from aftertake_engine import cli, mcp_server as mcp
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    path = tmp_path / "flute.mid"
+    mid = mido.MidiFile(type=0)
+    track = mid.add_track("Flute")
+    track.append(mido.Message("note_on", note=67, velocity=99))
+    track.append(mido.Message("note_off", note=67, time=480))
+    mid.save(path)
+    assert cli.main(["beat-import-midi", str(path), "--title", "new"]) == 0
+    created = json.loads(capsys.readouterr().out)
+    root = tmp_path / "projects" / created["slug"]
+    before = (root / "beat.json").read_bytes()
+    assert json.loads(before)["instruments"][0]["sound"] == "flute"
+    cmd = ["beat-import-midi", "--project", created["slug"], str(path)]
+    assert cli.main([*cmd, "--preview"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["report"]["start_bar"] == 1
+    assert not (root / "beat_proposals.json").exists()
+    assert cli.main(cmd) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "pending"
+    assert mcp.import_midi_to_beat(str(path), project=created["slug"])["status"] == "pending"
+    assert mcp.import_midi_to_beat(str(path), title="another")["created"]
+    assert (root / "beat.json").read_bytes() == before
+    proposals = json.loads((root / "beat_proposals.json").read_text())["proposals"]
+    assert len(proposals) == 2
+    for proposal in proposals:
+        assert proposal["base_updated"] == json.loads(before)["updated"]
+        assert [c["start_bar"] for c in proposal["beat"]["clips"]] == [0, 1]
+    assert "import_midi_to_beat" in mcp.PROFILES["beat"]

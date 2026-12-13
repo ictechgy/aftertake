@@ -11,6 +11,7 @@ import numpy as np
 from .ai_marks import find_mark, taken_as
 from .bands import check_band, mark_band, split_band
 from .checks import clean_intended, melody_check, seam_check
+from .messages import t as tr
 from .project import (
     INT_MAX, Project, ProjectError, clean_numbering, decode, encode, json_int, now_iso, read_json, safe_project_path,
 )
@@ -180,16 +181,26 @@ def _merged_intended(own: list[dict] | None, base_id: str | None, items: list[di
     return deduped or None
 
 
+def _check_retake(project: Project, mark_id: str, bounds: tuple[float, float]) -> None:
+    # A recorded phrase cannot follow an AI duplicate receipt or a moved/deleted marker.
+    if not any(isinstance(m, dict) and m.get("id") == mark_id and (m.get("start"), m.get("end")) == bounds
+               for m in project.marks):
+        raise ProjectError(tr("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."))
+
+
 def add_candidate(project: Project, file: str | Path, label: str, mark_id: str | None = None,
                   note: str = "", offset: float | None = None, align: bool = True,
                   xfade_ms: float = 10.0, base_candidate_id: str | None = None,
                   group: str | None = None, strength: str | None = None, band_only: bool = False,
                   extra: dict | None = None, replace: str | None = None,
-                  candidate_id: str | None = None, intended: list[dict] | None = None) -> dict:
+                  candidate_id: str | None = None, intended: list[dict] | None = None,
+                  retake_range: tuple[float, float] | None = None) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
     removes a small constant delay (e.g. afftdn adds 1200 samples) by cross-correlation, up to 60 ms.
+    A `retake_range` is a marker's exact start/end in song seconds: an already aligned, padded vocal mix
+    may replace only that interval, on that same marker, without changing the original handles.
     `group` + `strength` (soft/normal/hard) mark one recipe made at three strengths: the app shows the group
     as one row with a 약하게 | 보통 | 세게 switch.
     `band_only`: the file is only the mark's frequency band (fmin..fmax), processed, as cut by extract_region's
@@ -199,6 +210,13 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     음정/박자 card; also read from extra["intended"]): the melody check measures those moves instead of calling
     them moved notes, and the list is stored on the candidate so every later check (check_candidates, the
     완성본) does the same."""
+    if not math.isfinite(xfade_ms) or xfade_ms < 0 or (offset is not None and not math.isfinite(offset)):
+        raise ProjectError("Invalid offset or crossfade.")
+    if retake_range is not None:
+        if (not mark_id or offset is None or align or not 0 <= offset <= retake_range[0] < retake_range[1]
+                or replace or candidate_id or base_candidate_id or band_only):
+            raise ProjectError("Expected an unaligned retake window covering the marker.")
+        _check_retake(project, mark_id, retake_range)
     if strength is not None and strength not in STRENGTHS:
         raise ProjectError(f"strength는 {', '.join(STRENGTHS)} 중 하나여야 합니다: {strength}")
     if strength is not None and not group:
@@ -209,7 +227,7 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     meta = project.meta
     sr, ch = meta["sample_rate"], meta["channels"]
     mark = find_mark(project, mark_id) if mark_id else None
-    if mark is not None:
+    if mark is not None and retake_range is None:
         mark_id = mark["id"]               # an AI mark the app took as a duplicate: the fix goes to that mark
     band = mark_band(mark)
     if band_only and band is None:
@@ -258,7 +276,15 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     region = None
     if offset is not None:
         region = [round(offset, 3), round(offset + len(cand) / sr, 3)]
-        cand = _splice(base_audio, cand, at, sr, xfade_ms)
+        if retake_range is not None:
+            # Keep the window as provenance, but never round-trip its handles through 48 kHz SRC.
+            start, end = (round(t * sr) for t in retake_range)
+            end = min(end, len(orig))
+            if start < at or end <= start or at + len(cand) < end - 1:
+                raise ProjectError("Incomplete retake window.")
+            cand = _splice(orig, cand[start - at:end - at], start, sr, xfade_ms)
+        else:
+            cand = _splice(base_audio, cand, at, sr, xfade_ms)
     elif len(cand) / sr < meta["duration"] - 0.5:
         raise ProjectError(
             f"후보가 원본보다 {meta['duration'] - len(cand) / sr:.2f}초 짧습니다. 구간 파일이면 offset(시작 초)을 주세요.")
@@ -277,13 +303,20 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
     checked_intended = _merged_intended(intended, base_candidate_id, items, changed)
     melody = melody_check(orig, cand, sr, changed, intended=checked_intended)
     seams = seam_check(orig, cand, sr, changed)
-    encode(cand, project.root / rel, sr)  # audio first, then the JSON that points at it
+    target = safe_project_path(project.root, rel, allowed_subdirs=("candidates",))
+    if target.exists():
+        raise ProjectError("Candidate filename already exists.")
+    encode(cand, target, sr)  # audio first, then the JSON that points at it
     gone = None
     replace = replace or candidate_id     # a fixed id always replaces its previous version
     try:
         with project.lock():
             items = project.candidates        # re-read: another call may have added one meanwhile
-            if mark_id:
+            if retake_range is not None:
+                _check_retake(project, mark_id, retake_range)
+                if project.meta != meta:
+                    raise ProjectError(tr("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."))
+            elif mark_id:
                 # the app may have taken a pending AI mark as another mark's duplicate while this rendered: the fix
                 # goes to that mark, numbered there (taken_as never raises: the audio is written already)
                 mark_id = taken_as(project, mark_id)

@@ -1,12 +1,19 @@
 """Standard MIDI File reader, multi-track GM splitter, and Beat MIDI writer."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import tempfile
+import uuid
+from bisect import bisect_right
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 import mido
+
+from .messages import t as tr
+
 
 class MidiError(ValueError):
     pass
@@ -69,6 +76,20 @@ def _events(trk: bytes):
                     yield tick, "off", (ch, a, v)
 
 
+def _tick_clock(changes: list[tuple[int, int]], ppq: int):
+    """Return the shared tick-to-seconds map for all tracks of a single SMF."""
+    marks = [(0, 0.0, 500000)]
+    for t, us in sorted(changes):
+        tick, seconds, previous = marks[-1]
+        marks.append((t, seconds + (t - tick) * previous / 1e6 / ppq, us))
+
+    def at(tick: int) -> float:
+        start, seconds, us = marks[bisect_right(marks, tick, key=lambda mark: mark[0]) - 1]
+        return seconds + (tick - start) * us / 1e6 / ppq
+
+    return at
+
+
 def read(path: str | Path) -> list[dict]:
     """[{name, program, is_drum, notes: [{s, e, pitch, vel}]}] for each track that has notes."""
     data = Path(path).read_bytes()
@@ -78,8 +99,10 @@ def read(path: str | Path) -> list[dict]:
     fmt, ntrk, div = (int.from_bytes(data[8 + 2 * k:10 + 2 * k], "big") for k in range(3))
     if fmt not in (0, 1):
         raise MidiError(f"MIDI format {fmt} is not supported")
+    if div == 0:
+        raise MidiError("Invalid MIDI PPQ")
     if div & 0x8000:
-        raise MidiError("SMPTE time division is not supported")
+        raise MidiError(tr("SMPTE 시간 분할은 지원하지 않아요. PPQ 형식으로 저장해 주세요."))
     i = 8 + hlen
     tracks = []
     for _ in range(ntrk):
@@ -89,27 +112,7 @@ def read(path: str | Path) -> list[dict]:
         tracks.append(list(_events(data[i + 8:i + 8 + n])))
         i += 8 + n
     # one tempo map for the whole file (format 1 keeps it in any track, usually the first)
-    tempo = sorted((t, v) for evs in tracks for t, k, v in evs if k == "tempo") or [(0, 500000)]
-    if tempo[0][0] > 0:
-        tempo.insert(0, (0, 500000))
-    marks = []                              # (tick, seconds at that tick, us per quarter from there)
-    sec = 0.0
-    for k, (t, us) in enumerate(tempo):
-        if k:
-            pt, pus = tempo[k - 1]
-            sec += (t - pt) * pus / 1e6 / div
-        marks.append((t, sec, us))
-
-    def seconds(tick: int) -> float:
-        lo = 0
-        for k in range(len(marks)):
-            if marks[k][0] <= tick:
-                lo = k
-            else:
-                break
-        t, s, us = marks[lo]
-        return s + (tick - t) * us / 1e6 / div
-
+    seconds = _tick_clock([(t, v) for evs in tracks for t, k, v in evs if k == "tempo"], div)
     out = []
     for evs in tracks:
         name, program, drum = "", 0, False
@@ -343,6 +346,286 @@ _INST_GM_PROG = {
     "synth-lead": 80,
     "synth-pad": 88,
 }
+
+
+# -- SMF -> editable Beat rows -----------------------------------------------------------------------
+
+_DRUM_SOUND = {
+    35: "808-kick", 36: "kick", 37: "rim", 38: "snare", 39: "clap", 40: "snare",
+    41: "tom-lo", 42: "hat", 43: "tom-lo", 44: "hat", 45: "tom-lo", 46: "openhat",
+    47: "tom-hi", 48: "tom-hi", 49: "crash", 50: "tom-hi", 51: "crash", 52: "crash",
+    53: "crash", 54: "shaker", 55: "crash", 57: "crash", 59: "crash", 69: "shaker",
+    70: "shaker", 82: "shaker",
+}
+
+
+def _beat_sound(name: str, program: int) -> str:
+    label = name.casefold().replace("_", " ").replace("-", " ")
+    for pattern, sound in (
+        (r"electric guitar|distort|overdriv", "electric-guitar"), (r"acoustic guitar", "acoustic-guitar"),
+        (r"upright bass|double bass", "upright-bass"), (r"synth bass", "synth-bass"), (r"\bbass\b", "finger-bass"),
+        (r"organ", "organ"), (r"marimba|xylophone", "marimba"), (r"flute|woodwind", "flute"),
+        (r"strings?|violin|cello", "strings"), (r"brass|trumpet|trombone", "brass"),
+        (r"pad", "pad-synth"), (r"rhodes|electric piano", "rhodes"), (r"bell", "bell"),
+        (r"lead|vocal|melody", "lead"),
+    ):
+        if re.search(pattern, label):
+            return sound
+    if program == 0:
+        if re.search(r"guitar|gtr", label):
+            return "acoustic-guitar"
+        if "synth" in label:
+            return "lead"
+    for last, sound in (
+        (3, "piano"), (7, "ep"), (11, "bell"), (13, "marimba"), (15, "bell"), (23, "organ"),
+        (25, "acoustic-guitar"), (31, "electric-guitar"), (32, "upright-bass"), (37, "finger-bass"),
+        (39, "synth-bass"), (51, "strings"), (54, "lead"), (55, "strings"), (63, "brass"),
+        (79, "flute"), (87, "lead"), (95, "pad-synth"), (103, "bell"), (111, "pluck"), (119, "marimba"),
+    ):
+        if program <= last:
+            return sound
+    return "lead"
+
+
+def _smf_streams(path: Path, warnings: Counter, tempos: list, meters: list, song_clock: dict | None = None):
+    """Keep PPQ ticks and pair overlapping notes FIFO within their original track and channel."""
+    try:
+        try:
+            mid = mido.MidiFile(str(path), charset="utf-8")
+        except UnicodeDecodeError:
+            mid = mido.MidiFile(str(path), charset="latin-1")
+    except (OSError, ValueError, EOFError, IndexError, KeyError, OverflowError) as e:
+        raise MidiError(tr("{name}: MIDI 파일을 읽지 못했습니다 ({error})", name=path.name, error=e)) from e
+    if mid.type not in (0, 1):
+        raise MidiError(f"MIDI format {mid.type} is not supported")
+    ppq = mid.ticks_per_beat
+    if ppq <= 0:
+        raise MidiError(tr("SMPTE 시간 분할은 지원하지 않아요. PPQ 형식으로 저장해 주세요.") if ppq < 0 else "Invalid MIDI PPQ")
+    if song_clock is not None:
+        # Song transcriptions can use an arbitrary PPQ/tempo (often 120 BPM). Resolve the
+        # entire SMF tempo map, including events in a separate conductor track, before
+        # translating both edges of every note onto the fixed grid shared with the audio.
+        from .melody import to_song_time
+        sr, bpm, offset = song_clock["rate"], song_clock["bpm"], song_clock["offset"]
+        pieces = song_clock.get("pieces", {}).get(path.name, [])
+        changes = []
+        for track in mid.tracks:
+            tick = 0
+            for msg in track:
+                tick += msg.time
+                if msg.type == "set_tempo":
+                    changes.append((tick, msg.tempo))
+        seconds = _tick_clock(changes, ppq)
+
+        def position(tick: int) -> float:
+            return (to_song_time(seconds(tick), pieces, sr) - offset) * bpm / 60 * ppq
+
+    for index, track in enumerate(mid.tracks):
+        tick = 0
+        programs = defaultdict(int)
+        active = defaultdict(deque)
+        streams = defaultdict(list)
+        name = track.name.strip() or path.stem
+        hint = path.stem if re.fullmatch(r"(?:track|instrument|suno|untitled)[\s_-]*\d*", name, re.I) else name
+        named_drums = bool(re.search(r"(?:^|[\s_(-])(?:drums?|kit|percussion|drumkit)(?:\s*\)|[-_ ]\d+)?$",
+                                     hint, re.I)) or path.stem.casefold() in {"drums", "percussion"}
+        for msg in track:
+            tick += msg.time
+            if msg.type == "set_tempo":
+                if not msg.tempo:
+                    raise MidiError("Invalid MIDI tempo")
+                tempos.append((tick / ppq, msg.tempo))
+            elif msg.type == "time_signature":
+                meters.append((tick / ppq, f"{msg.numerator}/{msg.denominator}"))
+            elif msg.type == "program_change":
+                programs[msg.channel] = msg.program
+            elif msg.type == "note_on" and msg.velocity:
+                ch = msg.channel
+                program = programs[ch]
+                drum = ch == 9 or named_drums
+                note = [tick, None, msg.note, msg.velocity]
+                streams[ch, program, drum].append(note)
+                active[ch, msg.note].append(note)
+            elif msg.type in ("note_off", "note_on"):
+                if active[msg.channel, msg.note]:
+                    active[msg.channel, msg.note].popleft()[1] = tick
+                else:
+                    warnings["unmatched_note_off"] += 1
+            elif msg.type == "control_change":
+                warnings["sustain_pedal" if msg.control == 64 else "control_change"] += 1
+            elif msg.type == "pitchwheel":
+                warnings["pitch_bend"] += 1
+            elif not msg.is_meta:
+                warnings[msg.type] += 1
+        for (channel, program, drum), notes in streams.items():
+            for note in notes:
+                if note[1] is None:
+                    warnings["missing_note_off"] += 1
+                    note[1] = tick
+            if song_clock is not None:
+                aligned = []
+                for start, end, pitch, velocity in notes:
+                    left, right = position(start), position(end)
+                    if right <= 0 or (drum and left < -1e-6):
+                        warnings["before_downbeat"] += 1
+                        continue
+                    aligned.append((max(0.0, left), right, pitch, velocity))
+                notes = aligned
+                if not notes:
+                    continue
+            yield (dict(file=path.name, track=index, name=name, channel=channel, program=program,
+                        drums=drum, ppq=ppq), hint, notes)
+
+
+def _midi_sections(bars: int, hits: dict, slots: int) -> list[dict]:
+    """Use non-repeating four-bar patterns. If 32 sections would overflow, subsequent four-bar
+    windows are exact replacement fills, including empty windows so early hits never repeat."""
+    if slots < 1 or bars > slots * 64:
+        raise MidiError(tr("비트에 넣을 수 있는 한도를 넘었어요. 더 짧은 구간이나 적은 트랙을 선택하세요. ({limit})",
+                           limit="32 sections × 64 bars"))
+    stride = 4 * math.ceil(bars / (4 * slots)) if hits else 64
+    windows = defaultdict(dict)
+    for (row, step), hit in sorted(hits.items()):
+        windows[step // 64].setdefault(row, []).append({**hit, "step": step % 64})
+    sections = []
+    for start in range(0, bars, stride):
+        length = min(stride, bars - start)
+        pattern = {"bars": next(n for n in (1, 2, 4) if n >= min(length, 4)), "hits": windows[start // 4]}
+        section = {"name": f"MIDI {len(sections) + 1}", "bars": length, "chords": ["N.C."], "pattern": pattern}
+        if hits:
+            for offset in range(4, length, 4):
+                other = windows[(start + offset) // 4]
+                if other != pattern["hits"]:
+                    section.setdefault("fills", []).append(dict(name="MIDI", start_bar=offset, bars=min(4, length - offset),
+                                                                replace=True, hits=other))
+        sections.append(section)
+    return sections
+
+
+def midi_to_beat_spec(path: str | Path | list, *, section_slots: int = 32, use_builtin: bool = True,
+                      song_clock: dict | None = None) -> dict:
+    """Convert SMF 0/1, or simultaneous per-part SMFs, without touching any project."""
+    if song_clock is not None:
+        if not isinstance(song_clock, dict) or not all(isinstance(song_clock.get(k), (int, float))
+                                                      and math.isfinite(song_clock[k]) for k in ("rate", "bpm", "offset")):
+            raise MidiError("Invalid song clock")
+        if song_clock["rate"] <= 0 or not 50 <= song_clock["bpm"] <= 200 or song_clock["offset"] < 0:
+            raise MidiError("Invalid song clock")
+    paths = []
+    for item in path if isinstance(path, list) else [path]:
+        src = Path(item).expanduser()
+        if src.is_symlink():
+            raise MidiError(tr("폴더 밖이나 심볼릭 링크 MIDI 파일은 가져올 수 없어요: {name}", name=src.name))
+        selected = sorted(p for p in src.iterdir() if not p.name.startswith(".")
+                          and p.suffix.lower() in (".mid", ".midi")) if src.is_dir() else [src]
+        if not selected:
+            raise MidiError(tr("MIDI 파일이 없습니다: {path}", path=src))
+        for p in selected:
+            if p.is_symlink() or not p.is_file() or p.suffix.lower() not in (".mid", ".midi"):
+                raise MidiError(tr("MIDI 파일이 없습니다: {path}", path=p))
+            paths.append(p)
+
+    warnings, tempos, meters = Counter(), [], []
+    tracks, instruments, clips, converted = [], [], [], []
+    builtins, hits = {}, {}
+    bars = 1
+    for src in dict.fromkeys(paths):
+        for info, hint, notes in _smf_streams(src, warnings, tempos, meters, song_clock):
+            ppq, name = info["ppq"], info["name"]
+            converted.append(info)
+            if info["drums"]:
+                rows = {}
+                count = 0
+                for start, _, pitch, velocity in notes:
+                    sound = _DRUM_SOUND.get(pitch, "perc")
+                    if pitch not in _DRUM_SOUND and pitch != 60:
+                        warnings["percussion_fallback"] += 1
+                    if sound not in rows:
+                        row = sound if all(t["id"] != sound for t in tracks) else f"drum-{len(tracks)}-{sound}"
+                        rows[sound] = row
+                        tracks.append(dict(id=row, sound=sound, name=sound if row == sound else f"{name} {sound}",
+                                           gain_db=0.0, pan=0.0))
+                    row = rows[sound]
+                    raw = 4 * start / ppq
+                    step = math.floor(raw + 0.5)
+                    delta = raw - step
+                    offset = max(-0.45, min(0.45, delta))
+                    if abs(delta) > 0.4500001 or 0 < abs(delta) < 0.005:
+                        warnings["drum_offset"] += 1
+                    hit = {"vel": max(0.05, velocity / 127)}
+                    if velocity < 7:
+                        warnings["clamped_velocity"] += 1
+                    if abs(offset) >= 0.005:
+                        hit["offset"] = round(offset, 3)
+                    if (row, step) in hits:
+                        warnings["same_step_drum_hits"] += 1
+                        if hits[row, step]["vel"] >= hit["vel"]:
+                            continue
+                    else:
+                        count += 1
+                    hits[row, step] = hit
+                    bars = max(bars, step // 16 + 1)
+                info.update(rows=list(rows.values()), drum_hits=count)
+                continue
+
+            sound = _beat_sound(hint, info["program"])
+            builtin = "keys" if sound in _KEYS_GM_PROG else "bass" if sound in _BASS_GM_PROG else None
+            if use_builtin and builtin and builtin not in builtins:
+                target = builtin
+                builtins[target] = sound
+            else:
+                target = f"inst-{uuid.uuid4().hex[:12]}"
+                instruments.append(dict(id=target, name=name, sound=sound))
+            chunks = defaultdict(list)
+            end_step = 0
+            for start, end, pitch, velocity in notes:
+                pos = 4 * start / ppq
+                step = min(round(pos, 3), (math.floor(pos / 1024) + 1) * 1024 - 0.001)
+                length = 4 * (end - start) / ppq
+                if not 21 <= pitch <= 108 or not 0.25 <= length <= 64 or velocity < 7:
+                    warnings["clamped_notes"] += 1
+                remaining = round(max(0.25, min(64, length)), 3)
+                while remaining > 0:
+                    chunk = int(step // 1024)
+                    local = round(step - chunk * 1024, 3)
+                    piece = min(remaining, 1024 - local)
+                    chunks[chunk].append(dict(pitch=max(21, min(108, pitch)), step=local,
+                                              len=max(0.25, round(piece, 3)), vel=max(0.05, velocity / 127)))
+                    end_step = max(end_step, step + max(0.25, piece))
+                    remaining = round(remaining - piece, 3)
+                    if remaining:
+                        warnings["split_sustained_notes"] += 1
+                        step = (chunk + 1) * 1024
+            track_bars = math.ceil(end_step / 16)
+            bars = max(bars, track_bars)
+            for chunk, chunk_notes in sorted(chunks.items()):
+                start_bar = chunk * 64
+                clips.append(dict(track_id=target, name=name, start_bar=start_bar,
+                                  bars=min(64, track_bars - start_bar), notes=chunk_notes))
+            info.update(target=target, sound=sound, clips=len(chunks), notes=len(notes))
+
+    if not converted:
+        raise MidiError(tr("MIDI에 가져올 음표가 없어요."))
+    tempos.sort(key=lambda e: e[0])
+    meters.sort(key=lambda e: e[0])
+    initial = next((v for t, v in tempos if t == 0), 500000)
+    raw_tempo = 60_000_000 / initial
+    tempo = max(50, min(200, round(raw_tempo)))
+    if abs(raw_tempo - tempo) > 0.001:
+        warnings["rounded_or_clamped_tempo"] += 1
+    for _, value in tempos:
+        if value != initial:
+            warnings["tempo_changes"] += 1
+    for _, meter in meters:
+        if meter != "4/4":
+            warnings["non_4_4_meter"] += 1
+    if song_clock is not None:
+        tempo = song_clock["bpm"]
+    return dict(tempo=tempo, tracks=tracks, instruments=instruments, clips=clips, builtins=builtins,
+                sections=_midi_sections(bars, hits, section_slots),
+                report=dict(tempo=tempo, time_signature=next((v for t, v in meters if t == 0), "4/4"),
+                            bars=bars, tracks=converted, track_count=len(converted), clips=len(clips),
+                            drum_hits=len(hits), warnings=dict(warnings)))
 
 
 def _parse_chord_symbol(symbol: str) -> tuple[int, str] | None:
@@ -595,8 +878,13 @@ def write_beat_midi(doc: dict, out_path: str | Path) -> Path:
                     continue
                 loc_step = g_step - n_bar * 16
                 dur = max(0.25, min(float(nt.get("len", 1.0)), clip_end_step - g_step))
-                t0 = step_frac_tick(n_bar, loc_step)
-                t1 = max(t0 + 20, step_frac_tick(n_bar, loc_step + dur) - 6)
+                if st.is_integer():
+                    t0 = step_frac_tick(n_bar, loc_step)
+                    t1 = max(t0 + 20, step_frac_tick(n_bar, loc_step + dur) - 6)
+                else:
+                    # The piano roll preserves raw performance timing, even near an odd step.
+                    t0 = round(g_step * step_ticks)
+                    t1 = max(t0 + 20, round((g_step + dur) * step_ticks) - 6)
                 pitch = min(108, max(21, int(nt.get("pitch", 60)) + oct_shift))
                 vel = max(1, min(127, int(round(float(nt.get("vel", 0.85)) * 127))))
                 target_evs.append((t0, mido.Message("note_on", channel=ch, note=pitch, velocity=vel, time=0)))

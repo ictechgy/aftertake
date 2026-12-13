@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -55,15 +56,39 @@ def _canonical_part(part: str) -> str:
     return "keyboard" if part == "piano" else part
 
 
+_ALIASES = {
+    "vocal": "vocals", "lead_vocals": "vocals", "lead_vocal": "vocals", "background_vocals": "backing_vocals",
+    "backing_vocal": "backing_vocals", "backingvocals": "backing_vocals", "bgv": "backing_vocals",
+    "drum": "drums", "keys": "keyboard", "keyboards": "keyboard", "guitars": "guitar",
+    "electric_guitar": "guitar", "acoustic_guitar": "guitar", "string": "strings", "synthesizer": "synth",
+    "synths": "synth", "woodwind": "woodwinds", "sound_effects": "fx", "sfx": "fx", "perc": "percussion",
+}
+STEM_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aiff", ".aif"}
+
+
+def _split_stem_part(name: str) -> tuple[str, str, int] | None:
+    """Return title, canonical part and take. Only a whole label or a delimited suffix is a part."""
+    stem = Path(name).stem.strip()
+    take = 1
+    if match := re.search(r"(?:[\s_-]*\(\s*(?:take\s*)?(\d+)\s*\)|[\s_-]*(?:take[\s_-]*)?(\d+))$", stem, re.I):
+        take = int(match[1] or match[2])
+        stem = stem[:match.start()].strip()
+    labels = [("", stem)]
+    if paren := re.fullmatch(r"(.*?)\s*\(([^()]+)\)", stem):
+        labels.append((paren[1].rstrip(" -_"), paren[2]))
+    labels.extend((stem[:m.start()], stem[m.end():]) for m in re.finditer(r"\s*[_–—-]\s*", stem))
+    for title, label in labels:
+        key = _canonical_part(re.sub(r"[\s_-]+", "_", label.strip().casefold()))
+        key = _ALIASES.get(key, key)
+        if key in PARTS:
+            return title, key, take
+    return None
+
+
 def _part_of(name: str) -> tuple[str, int]:
-    """'vocals-2.wav' -> ('vocals', 2); 'Backing Vocals.mp3' -> ('backing_vocals', 1)."""
-    stem = Path(name).stem.lower()
-    m = re.match(r"(.+?)[\s_-]*(?:take)?[\s_-]*(\d+)?$", stem)
-    base, take = (m.group(1), int(m.group(2) or 1)) if m else (stem, 1)
-    key = _canonical_part(re.sub(r"[\s-]+", "_", base.strip()))
-    if key not in PARTS:
-        raise ProjectError(f"어떤 악기인지 모르는 파일입니다: {name} (이름은 {', '.join(ORDER)} 중 하나, 뒤에 -1/-2 테이크)")
-    return key, take
+    if parsed := _split_stem_part(name):
+        return parsed[1:]
+    raise ProjectError(tr("이름을 알아볼 수 있는 스템이 없어요: {names}", names=name))
 
 
 def _mid(x: np.ndarray) -> np.ndarray:
@@ -441,22 +466,45 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
         melody.build(project, log)
 
 
-def import_stems(project: Project, folder: str | Path, source: dict | None = None, log=print) -> dict:
+def import_stems(project: Project, folder: str | Path | list[Path], source: dict | None = None, log=print) -> dict:
     """Read stem files (`<part>[-<take>].wav|mp3`, e.g. vocals-1.wav, instrumental-2.wav) from `folder`, line
     each up with the original, keep the better-matching take of each part, drop parts the song doesn't have,
     and write generation-tagged WAVs (shifted and level-matched, float) and stems.json."""
-    folder = Path(folder).expanduser()
-    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".flac", ".m4a"))
-    if not files:
-        raise ProjectError(f"스템 파일이 없습니다: {folder}")
+    if isinstance(folder, list):
+        return _import_stem_files(project, folder, source, log)
+    from . import importer, melody
+    with tempfile.TemporaryDirectory(prefix="aftertake-stems-") as tmp:
+        files = importer._bundle_files([Path(folder).expanduser().absolute()], Path(tmp))
+        midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
+        result = _import_stem_files(project, [p for p in files if p not in midis], source, log)
+        if midis:
+            melody.import_midi(project, midis, log=log, skipped=result["skipped"])
+        return result
+
+
+def _import_stem_files(project: Project, files: list[Path], source: dict | None, log) -> dict:
+    matched, skipped = {}, []
+    used = set()
+    for f in files:
+        if f.is_symlink() or not f.is_file() or f.suffix.lower() not in STEM_EXTENSIONS or not (parsed := _split_stem_part(f.name)):
+            skipped.append(f.name)
+            continue
+        _, part, take = parsed
+        while (part, take) in used:
+            take += 1
+        used.add((part, take))
+        matched[f] = part, take
+    if skipped:
+        log(tr("건너뛴 파일: {names}", names=", ".join(skipped)))
+    if not matched:
+        raise ProjectError(tr("이름을 알아볼 수 있는 스템이 없어요: {names}", names=", ".join(skipped)))
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
     source_version = _source_version(project)
     mix = decode(source_version[0], sr, ch)
     mix_db = db(mix)
     takes: dict[str, list[dict]] = {}
-    for f in files:
-        part, take = _part_of(f.name)
+    for f, (part, take) in matched.items():
         raw = decode(f, sr, ch)
         m = measure(mix, raw, sr, part)
         # silence is judged on the file as Suno made it (the level match would lift a near-silent part)
@@ -494,7 +542,7 @@ def import_stems(project: Project, folder: str | Path, source: dict | None = Non
     # MIDI transcriptions from stem-clock splits become stale on new stems; song-clock MIDI stays usable
     _publish(project, sr, data, audio, source_version, replace_midi="stem", log=log)
     log(f"스템 {len(audio)}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
-    return data
+    return {**data, "skipped": skipped}
 
 
 def read(project: Project) -> dict | None:

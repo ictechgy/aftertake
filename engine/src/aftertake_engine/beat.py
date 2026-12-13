@@ -2142,6 +2142,10 @@ def create_beat(
     doc.update(_normalize_mix(doc, dict(mixer=mixer, delay=delay, master=master, automation=automation,
                                         midi_mappings=midi_mappings), strict=True))
 
+    return _save_new_beat(doc, title, root)
+
+
+def _save_new_beat(doc: dict, title: str, root: Path | None) -> dict:
     dst, clean = _reserve_and_create_dir(title, root)
     try:
         write_json(dst / "beat.json", doc)
@@ -2551,6 +2555,10 @@ def propose_beat(
     if _same(cand, current):
         raise ProjectError("지금 비트와 바뀐 내용이 없어요")
 
+    return _save_proposal(project, current, cand, clean_label, note, audio_base)
+
+
+def _save_proposal(project: Project, current: dict, cand: dict, clean_label: str, note: str, audio_base: dict | None) -> dict:
     cand["updated"] = now_iso()
     t, b, secs = _frame(cand)
     changes = _describe_changes(current, cand)
@@ -2734,6 +2742,104 @@ def summary(p: Project) -> dict:
                        "Upload a base with current: true; if none is, ask the user to save the beat file again "
                        "(비트 저장), or use that base's own sections.",
     }
+
+
+def import_midi_to_beat(path: str | Path | list, *, title: str | None = None, project: Project | None = None,
+                        preview: bool = False, root: Path | None = None, song_clock: dict | None = None) -> dict:
+    """One converter for the app (read-only preview), new beats, and proposals on existing beats."""
+    from .midi import MidiError, midi_to_beat_spec
+
+    if song_clock is not None and (not preview or project is not None):
+        raise ProjectError("A song clock requires a standalone MIDI preview.")
+    if (title is not None and (project is not None or preview or not title.strip())) or (
+            not preview and project is None and title is None):
+        raise ProjectError("Specify either a new title or an existing beat project.")
+    current = None
+    if project is not None:
+        if not is_beat(project):
+            raise ProjectError(tr("비트 프로젝트가 아니에요: {slug}", slug=project.root.name))
+        current = _read_doc(project.root / "beat.json", project.root.name)
+        if not current:
+            raise ProjectError(tr("beat.json이 아직 없어요: {slug}", slug=project.root.name))
+        _validate_row_ids(current)
+        if not preview:
+            current = _sanitize_doc(current)
+    doc = copy.deepcopy(current) if current else {
+        "schema_version": SCHEMA_VERSION, "key": {"root": 0, "mode": "major"}, "sections": [],
+        "tracks": copy.deepcopy(DEFAULT_TRACKS), "room": DEFAULT_ROOM, "seed": random.randint(1, 999_999),
+        "keys": {"sound": "ep", "rhythm": "hold", "gain_db": 0.0},
+        "bass": {"sound": "808", "rhythm": "kick", "gain_db": 0.0},
+    }
+
+    # Only replace the empty starter. Append to real arrangements without changing their sounds or timing.
+    sections = doc["sections"]
+    if len(sections) == 1 and not any(doc.get(k) for k in ("clips", "instruments", "audio_tracks", "automation")):
+        s = sections[0]
+        if (not s.get("fills") and not s.get("mute") and not s["pattern"]["hits"]
+                and (s.get("chords") in ([None], [NO_CHORD], [])
+                     or (s["bars"] == 8 and s["chords"] == ["C", "Am", "F", "G"] and doc["tempo"] == 90))):
+            sections.clear()
+    start = sum(s["bars"] for s in sections)
+    try:
+        spec = midi_to_beat_spec(path, section_slots=32 - len(sections), use_builtin=not sections,
+                                 song_clock=song_clock)
+    except MidiError as e:
+        raise ProjectError(str(e)) from e
+    report = spec["report"]
+    if not sections:
+        doc.update(tempo=spec["tempo"], swing=0.5, humanize=False)
+        for target, sound in spec["builtins"].items():
+            doc[target]["sound"] = sound
+    else:
+        if doc["tempo"] != spec["tempo"]:
+            report["warnings"]["project_tempo"] = 1
+        if doc["swing"] != 0.5 or doc["humanize"]:
+            report["warnings"]["project_groove"] = 1
+
+    # Remap custom/occupied drum IDs once, including every fill. Reuse unchanged factory rows.
+    taken = _mix_rows(doc)
+    remap = {}
+    for row in spec["tracks"]:
+        rid = row["id"]
+        if any(t["id"] == rid and t["sound"] == row["sound"] and not t.get("sample")
+               and not t.get("pitch_semi") and not doc.get("mixer", {}).get(rid, {}).get("mute")
+               for t in doc["tracks"]):
+            continue
+        if rid in taken:
+            remap[rid] = row["id"] = "drum-" + _new_id()
+        doc["tracks"].append(row)
+        taken.add(row["id"])
+    for info in report["tracks"]:
+        if info["drums"]:
+            info["rows"] = [remap.get(k, k) for k in info["rows"]]
+    for key, maximum in (("tracks", MAX_TRACKS), ("instruments", MAX_INSTRUMENTS), ("clips", MAX_CLIPS)):
+        if len(doc.get(key, [])) + (0 if key == "tracks" else len(spec[key])) > maximum:
+            raise ProjectError(tr("비트에 넣을 수 있는 한도를 넘었어요. 더 짧은 구간이나 적은 트랙을 선택하세요. ({limit})",
+                                  limit=f"{maximum} {key}"))
+    drum_ids = {t["id"] for t in doc["tracks"]}
+    for sec in spec["sections"]:
+        for grid in [sec["pattern"], *sec.get("fills", [])]:
+            grid["hits"] = {remap.get(k, k): v for k, v in grid["hits"].items()}
+        sections.append(_build_section(sec, vibe_cfg=VIBES["empty"], key_root=0, default_chords=[NO_CHORD],
+                                       valid_tracks=drum_ids))
+    _validate_sections(sections)
+    if spec["instruments"]:
+        doc.setdefault("instruments", []).extend(_normalize_instruments(spec["instruments"], taken))
+    _validate_row_ids(doc)
+    for clip in spec["clips"]:
+        clip["start_bar"] += start
+    if spec["clips"]:
+        targets = {"keys", "bass"} | {t["id"] for t in doc.get("instruments", [])}
+        doc.setdefault("clips", []).extend(_normalize_clips(spec["clips"], targets))
+    report.update(start_bar=start, effective_tempo=doc["tempo"])
+    doc["updated"] = now_iso()
+    if preview:
+        return {"beat": doc, "report": report, "base_updated": (current or {}).get("updated", "")}
+    if current is None:
+        result = _save_new_beat(doc, title, root)
+    else:
+        result = _save_proposal(project, current, doc, "MIDI", "", None)
+    return {**result, "report": report}
 
 
 def export_beat_midi(project: Project, out_path: str | Path | None = None, *, confine_to_project: bool = False) -> dict:
