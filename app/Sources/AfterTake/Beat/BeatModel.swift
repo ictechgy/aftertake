@@ -43,6 +43,10 @@ final class BeatModel: ObservableObject {
     @Published var detailedMode = false
     enum EditorTab: String, CaseIterable { case section, pianoRoll, tracks, mixer }
     @Published var editorTab: EditorTab = .section
+    /// The mixer's selected strip (the panel beside the strips shows this one); nil = the first sensible row.
+    @Published var mixerRow: String?
+    /// The mixer's automation lanes, under the strips.
+    @Published var showAutomation = false
     @Published var selectedClipID: String? = nil
     @Published var selectedInstrumentID: String? = nil
     @Published var exportingStems = false
@@ -208,6 +212,8 @@ final class BeatModel: ObservableObject {
         auWindow.close()
         stopMIDIHardware()
         closed = true
+        let root = root
+        buildQueue.async { BeatAudioClipLoader.shared.prune(in: root, keeping: []) }
         flush()
         timer?.invalidate()
         player.shutDown()
@@ -257,6 +263,20 @@ final class BeatModel: ObservableObject {
         }
         var d = doc
         body(&d)
+        // Existing audio keeps its duration in seconds. New clips already use the destination
+        // tempo, and explicit trims in a proposal take precedence. Undo restores both together.
+        if d.tempo != doc.tempo, var clips = d.audio_clips {
+            for i in clips.indices {
+                guard let old = doc.audioClip(clips[i].id), old.length_bars == clips[i].length_bars else { continue }
+                let length = old.length_bars * d.tempo / doc.tempo
+                guard length <= BeatDocument.maxAudioBars + 1e-9 else {
+                    showError(String(localized: "오디오가 256마디를 넘어 빠르기를 바꾸지 못했어요"))
+                    return
+                }
+                clips[i].length_bars = min(length, BeatDocument.maxAudioBars)
+            }
+            d.audio_clips = clips
+        }
         if wasPreviewing, d.sectionIndex(selectedSectionID) == nil {
             selectedSectionID = saved.flatMap { d.sectionIndex($0) != nil ? $0 : nil } ?? d.sections.first?.id ?? ""
         }
@@ -715,7 +735,7 @@ final class BeatModel: ObservableObject {
     }
 
     var totalSeconds: Double {
-        Double(activeDoc.totalBars) * 4.0 * 60.0 / activeDoc.tempo
+        activeDoc.arrangementEndBar * 240 / activeDoc.tempo
     }
 
     var playingSectionName: String? {
@@ -1325,6 +1345,14 @@ final class BeatModel: ObservableObject {
         player.mixer.setLoop(loopRange(s, d))
     }
 
+    /// 쉽게 만들기: picking a section turns 구간 반복 on and goes to its start, so what is changed is what is heard.
+    func selectLooping(_ id: String) {
+        guard !recordingBusy else { return }
+        if looping, id == selectedSectionID { return }
+        looping = true
+        jump(toSection: id)
+    }
+
     func toggleSolo(_ row: String) {
         if solo.contains(row) { solo.remove(row) } else { solo.insert(row) }
         applySolo()
@@ -1737,6 +1765,7 @@ final class BeatModel: ObservableObject {
     func exportMIDI() {
         guard !exporting, !exportingMIDI, !exportingStems, !isPreviewingProposal, !unreadable else { return }
         guard let uv = Paths.uv else { showError(String(localized: "uv를 찾지 못했어요")); return }
+        guard Paths.engineReady else { showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
         guard flush() else { return }
 
         exportingMIDI = true

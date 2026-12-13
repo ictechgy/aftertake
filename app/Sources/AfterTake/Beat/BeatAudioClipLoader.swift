@@ -94,6 +94,29 @@ enum BeatAudioFiles {
         unlinkat(dir, String(path.dropFirst("recordings/".count)), 0)
     }
 
+    /// Per-session cache. Pin a read-only handle to our own inode, then remove the name
+    /// *before* decoding. Only the loader and snapshots can retain the resulting PCM.
+    static func clipBacking(in root: URL) throws -> (writer: FileHandle, reader: FileHandle) {
+        let project = try directory(root)
+        defer { Darwin.close(project) }
+        let cache = try childDirectory("cache", in: project, create: true)
+        defer { Darwin.close(cache) }
+        let clips = try childDirectory("clips", in: cache, create: true)
+        defer { Darwin.close(clips) }
+        let name = UUID().uuidString + ".pcm"
+        let fd = openat(clips, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw BeatAudioError.unsafePath }
+        let writer = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let readFD = openat(clips, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let removed = unlinkat(clips, name, 0)
+        guard readFD >= 0 else { throw BeatAudioError.unsafePath }
+        let reader = FileHandle(fileDescriptor: readFD, closeOnDealloc: true)
+        var a = stat(), b = stat()
+        guard removed == 0, fstat(fd, &a) == 0, fstat(readFD, &b) == 0, a.st_nlink == 0,
+              a.st_dev == b.st_dev, a.st_ino == b.st_ino else { throw BeatAudioError.unsafePath }
+        return (writer, reader)
+    }
+
     static func writeComp(_ voice: VoiceBuffer, in root: URL) throws -> String {
         let dir = try recordings(in: root)
         defer { Darwin.close(dir) }
@@ -156,18 +179,22 @@ private func sizeBeatAudio(_ context: UnsafeMutableRawPointer) -> Int64 {
     return fstat(context.load(as: Int32.self), &info) == 0 ? info.st_size : 0
 }
 
-/// Decompresses via a validated file descriptor and prepares resident PCM on the build queue.
+/// Decompresses via a validated file descriptor and prepares interleaved PCM on the build queue.
 final class BeatAudioClipLoader: @unchecked Sendable {
     static let shared = BeatAudioClipLoader()
     static let sampleRate = 48_000.0
     static let maxFrames = 128 * 1024 * 1024
     static let maxResidentBytes = min(512 * 1024 * 1024, Int(ProcessInfo.processInfo.physicalMemory / 8))
+    static let mappedThreshold = 8 * 1024 * 1024
+    static let maxMappedBytes = 4 * 1024 * 1024 * 1024
     private static let sourceCacheBytes = 32 * 1024 * 1024
 
     struct Asset {
         let voice: VoiceBuffer
         let peaks: Peaks
         var bytes: Int { voice.frames * voice.channels * MemoryLayout<Float>.size }
+        var residentBytes: Int { voice.isMapped ? 0 : bytes }
+        var mappedBytes: Int { voice.isMapped ? bytes : 0 }
         var duration: Double { Double(voice.frames) / BeatAudioClipLoader.sampleRate }
     }
 
@@ -198,13 +225,13 @@ final class BeatAudioClipLoader: @unchecked Sendable {
     }
     private struct CachedClip {
         let clip: AudioClip
-        let secondsPerBar: Double
+        let frames: Int
         let stamps: [String: Stamp]
         let asset: Asset
     }
     private var clips: [ClipKey: CachedClip] = [:]
     private var clipOrder: [ClipKey] = []
-    private var clipBytes = 0
+    private var clipBytes = 0, mappedBytes = 0
     private var digests: [String: (Stamp, String)] = [:]
 
     func load(_ relative: String, in root: URL) throws -> Asset {
@@ -389,6 +416,22 @@ final class BeatAudioClipLoader: @unchecked Sendable {
         }
     }
 
+    /// A song stem uses the same sample clock and seek history as an imported beat clip.
+    static func window(_ file: FileHandle, frames range: Range<Int>) throws -> VoiceBuffer {
+        let decoder = try Decoder(file)
+        // project.json reports song duration rounded to four decimal places (up to 2.4 frames).
+        guard range.lowerBound >= 0, range.lowerBound < decoder.frames, range.upperBound <= decoder.frames + 3,
+              range.count <= maxFrames, range.count * decoder.channels * 4 <= maxResidentBytes else {
+            throw BeatAudioError.unreadable
+        }
+        let voice = VoiceBuffer(frames: range.count, channels: decoder.channels)
+        try decoder.read(range.lowerBound..<min(range.upperBound, decoder.frames)) { start, count, pcm in
+            (voice.data + (start - range.lowerBound) * voice.channels).update(from: pcm, count: count * voice.channels)
+        }
+        guard try Stamp(file) == decoder.stamp else { throw BeatAudioError.unreadable }
+        return voice
+    }
+
     static func peaks(for voice: VoiceBuffer) -> Peaks {
         Peaks(interleaved: UnsafePointer(voice.data), frames: voice.frames, channels: voice.channels,
               blockSize: max(64, voice.frames / 1500))
@@ -415,15 +458,37 @@ final class BeatAudioClipLoader: @unchecked Sendable {
         let fade: Int
     }
 
+    func prune(in root: URL, keeping ids: Set<String>) {
+        lock.withLock {
+            clipOrder.removeAll { key in
+                guard key.root == root.path, !ids.contains(key.id) else { return false }
+                if let old = clips.removeValue(forKey: key)?.asset {
+                    clipBytes -= old.residentBytes
+                    mappedBytes -= old.mappedBytes
+                }
+                return true
+            }
+        }
+    }
+
     func flattened(_ clip: AudioClip, secondsPerBar: Double, in root: URL,
-                   byteLimit: Int = maxResidentBytes) throws -> Asset? {
+                   byteLimit: Int = maxResidentBytes, mappedLimit: Int = maxMappedBytes) throws -> Asset? {
         let key = ClipKey(root: root.path, id: clip.id)
-        if let cached = lock.withLock({ clips[key] }), cached.clip == clip, cached.secondsPerBar == secondsPerBar,
+        // Moves, labels, mutes and tempo edits preserving the source frame count have
+        // no effect on flattened audio, even while the previous snapshot is playing.
+        var content = clip
+        content.name = nil
+        content.muted = nil
+        content.track_id = ""
+        content.start_bar = 0
+        content.length_bars = 0
+        let frames = Self.frames(clip.length_bars * secondsPerBar)
+        if let cached = lock.withLock({ clips[key] }), cached.clip == content, cached.frames == frames,
            cached.stamps.allSatisfy({ path, stamp in
                guard let file = try? BeatAudioFiles.input(path, in: root) else { return false }
                return (try? Stamp(file)) == stamp
            }) {
-            guard cached.asset.bytes <= byteLimit else { throw BeatAudioError.tooLarge }
+            guard cached.asset.residentBytes <= byteLimit, cached.asset.mappedBytes <= mappedLimit else { throw BeatAudioError.tooLarge }
             lock.withLock {
                 if clips[key]?.asset.voice === cached.asset.voice {
                     clipOrder.removeAll { $0 == key }
@@ -440,20 +505,25 @@ final class BeatAudioClipLoader: @unchecked Sendable {
             return decoder
         }
         guard let voice = try flatten(clip, secondsPerBar: secondsPerBar, byteLimit: byteLimit,
-                                      decoder: decoder(for:)) else { return nil }
+                                      mappedLimit: mappedLimit, root: root, decoder: decoder(for:)) else { return nil }
         let stamps = try decoders.mapValues { decoder in
             guard try Stamp(decoder.file) == decoder.stamp else { throw BeatAudioError.unreadable }
             return decoder.stamp
         }
         let asset = Asset(voice: voice, peaks: Self.peaks(for: voice))
         lock.withLock {
-            clipBytes -= clips.updateValue(CachedClip(clip: clip, secondsPerBar: secondsPerBar, stamps: stamps,
-                                                     asset: asset), forKey: key)?.asset.bytes ?? 0
-            clipBytes += asset.bytes
+            let cached = CachedClip(clip: content, frames: frames, stamps: stamps, asset: asset)
+            let old = clips.updateValue(cached, forKey: key)?.asset
+            clipBytes += asset.residentBytes - (old?.residentBytes ?? 0)
+            mappedBytes += asset.mappedBytes - (old?.mappedBytes ?? 0)
             clipOrder.removeAll { $0 == key }
             clipOrder.append(key)
-            while clipBytes > Self.maxResidentBytes || clipOrder.count > 4 * BeatDocument.maxAudioClips {
-                clipBytes -= clips.removeValue(forKey: clipOrder.removeFirst())?.asset.bytes ?? 0
+            while clipBytes > Self.maxResidentBytes || mappedBytes > Self.maxMappedBytes
+                    || clipOrder.count > BeatDocument.maxAudioClips {
+                if let old = clips.removeValue(forKey: clipOrder.removeFirst())?.asset {
+                    clipBytes -= old.residentBytes
+                    mappedBytes -= old.mappedBytes
+                }
             }
         }
         return asset
@@ -466,7 +536,7 @@ final class BeatAudioClipLoader: @unchecked Sendable {
     /// Comp ranges use untrimmed clip time. Decode only the visible portions of the selected
     /// ranges and the neighbouring seam samples, accumulating straight into the final buffer.
     private func flatten(_ clip: AudioClip, secondsPerBar: Double, byteLimit: Int,
-                         decoder: (Source) throws -> Decoder) throws -> VoiceBuffer? {
+                         mappedLimit: Int, root: URL, decoder: (Source) throws -> Decoder) throws -> VoiceBuffer? {
         guard clip.file != nil || clip.activeTake != nil || clip.comp?.isEmpty == false else {
             throw BeatAudioError.unreadable
         }
@@ -536,51 +606,73 @@ final class BeatAudioClipLoader: @unchecked Sendable {
             channels = max(channels, input.channels)
             reads.append((source, input, first..<last, span, incoming, outgoing))
         }
-        guard count <= Self.maxFrames, count * channels * MemoryLayout<Float>.size <= byteLimit else {
+        let bytes = count * channels * MemoryLayout<Float>.stride
+        let mapped = bytes >= Self.mappedThreshold
+        guard count <= Self.maxFrames, bytes <= (mapped ? mappedLimit : byteLimit) else {
             throw BeatAudioError.tooLarge
         }
-        let voice = VoiceBuffer(frames: count, channels: channels)
+        let backing = mapped ? try BeatAudioFiles.clipBacking(in: root) : nil
+        // Keep the same summation order and global fade positions at every window boundary.
+        // Write instead of dirtying a writable mapping: disk-full becomes a recoverable error.
+        let window = mapped ? min(count, 524_288) : count
+        let voice = VoiceBuffer(frames: window, channels: channels)
         let amp = beatLinearGain(Float(clip.gain_db ?? 0))
         let attack = Self.frames((clip.fade_in_ms ?? 2) / 1000)
         let release = Self.frames((clip.fade_out_ms ?? 2) / 1000)
-        for read in reads {
-            let source = read.source, span = read.span
-            let input = read.decoder
-            let inEnd = span.start + read.incoming, outStart = span.end - read.outgoing
-            try input.read(read.range) { first, n, pcm in
-                let dest = first - source.shift - offset
-                for i in 0..<n {
-                    let time = dest + i + offset
-                    let edge = source.take ? min(1, Float(min(first + i, input.frames - 1 - first - i)) / 96) : 1
-                    var gain = source.gain * edge
-                    if time < inEnd, read.incoming > 0 {
-                        gain *= Float(sin(Double(time - span.start + read.incoming) * .pi / Double(4 * read.incoming)))
-                    } else if time >= outStart, read.outgoing > 0 {
-                        gain *= Float(cos(Double(time - outStart) * .pi / Double(4 * read.outgoing)))
+        for base in stride(from: 0, to: count, by: window) {
+            let end = min(count, base + window)
+            if base > 0 { voice.data.update(repeating: 0, count: (end - base) * channels) }
+            for read in reads {
+                let source = read.source, span = read.span
+                let input = read.decoder
+                let inEnd = span.start + read.incoming, outStart = span.end - read.outgoing
+                let shift = source.shift + offset
+                let lower = max(read.range.lowerBound, base + shift)
+                let upper = min(read.range.upperBound, end + shift)
+                guard lower < upper else { continue }
+                try input.read(lower..<upper) { first, n, pcm in
+                    let dest = first - source.shift - offset
+                    for i in 0..<n {
+                        let time = dest + i + offset
+                        let edge = source.take ? min(1, Float(min(first + i, input.frames - 1 - first - i)) / 96) : 1
+                        var gain = source.gain * edge
+                        if time < inEnd, read.incoming > 0 {
+                            gain *= Float(sin(Double(time - span.start + read.incoming) * .pi / Double(4 * read.incoming)))
+                        } else if time >= outStart, read.outgoing > 0 {
+                            gain *= Float(cos(Double(time - outStart) * .pi / Double(4 * read.outgoing)))
+                        }
+                        let out = (dest + i - base) * channels
+                        let sample = i * input.channels
+                        voice.data[out] += beatClean(pcm[sample]) * gain
+                        if channels == 2 { voice.data[out + 1] += beatClean(pcm[sample + input.channels - 1]) * gain }
                     }
-                    let out = (dest + i) * channels
-                    let sample = i * input.channels
-                    voice.data[out] += beatClean(pcm[sample]) * gain
-                    if channels == 2 { voice.data[out + 1] += beatClean(pcm[sample + input.channels - 1]) * gain }
                 }
             }
-        }
-        func applyEnvelope(in range: Range<Int>) {
-            for i in range {
-                let fadeIn = attack > 0 ? min(1, Float(i) / Float(attack)) : 1
-                let fadeOut = release > 0 ? min(1, Float(count - 1 - i) / Float(release)) : 1
-                let envelope = amp * min(fadeIn, fadeOut)
-                voice.data[i * channels] *= envelope
-                if channels == 2 { voice.data[i * channels + 1] *= envelope }
+            func applyEnvelope(in range: Range<Int>) {
+                for i in range {
+                    let fadeIn = attack > 0 ? min(1, Float(i) / Float(attack)) : 1
+                    let fadeOut = release > 0 ? min(1, Float(count - 1 - i) / Float(release)) : 1
+                    let envelope = amp * min(fadeIn, fadeOut)
+                    voice.data[(i - base) * channels] *= envelope
+                    if channels == 2 { voice.data[(i - base) * channels + 1] *= envelope }
+                }
+            }
+            let attackEnd = min(end, max(base, attack))
+            let releaseStart = min(end, max(attackEnd, count - release))
+            applyEnvelope(in: base..<attackEnd)
+            if amp != 1 {
+                for i in ((attackEnd - base) * channels)..<((releaseStart - base) * channels) { voice.data[i] *= amp }
+            }
+            applyEnvelope(in: releaseStart..<end)
+            if let backing {
+                try backing.writer.write(contentsOf: Data(bytesNoCopy: voice.data,
+                    count: (end - base) * channels * MemoryLayout<Float>.stride, deallocator: .none))
             }
         }
-        let attackEnd = min(count, attack)
-        let releaseStart = max(attackEnd, count - release)
-        applyEnvelope(in: 0..<attackEnd)
-        if amp != 1 {
-            for i in (attackEnd * channels)..<(releaseStart * channels) { voice.data[i] *= amp }
+        if let backing {
+            try backing.writer.close()
+            return try VoiceBuffer(mapping: backing.reader, frames: count, channels: channels)
         }
-        applyEnvelope(in: releaseStart..<count)
         return voice
     }
 

@@ -62,8 +62,12 @@ public final class Spectrogram: @unchecked Sendable {
     }
 
     public static func defaultStops(dark: Bool) -> [(Double, Double, Double)] {
-        dark ? [(0x1C, 0x1C, 0x1E), (0x2E, 0x41, 0x60), (0x4C, 0x6C, 0x9C), (0x9D, 0xB9, 0xE8), (0xE8, 0xEF, 0xFB)]
-             : [(0xFF, 0xFF, 0xFF), (0xC9, 0xD8, 0xEF), (0x7F, 0xA0, 0xD6), (0x3E, 0x66, 0xA8), (0x1E, 0x33, 0x66)]
+        // quiet is close to the lane behind it; loud runs violet → magenta → amber, so a thin tone or a hiss
+        // stands out (2026-12-12, the workbench look)
+        dark ? [(0x1B, 0x17, 0x30), (0x2B, 0x1F, 0x4D), (0x48, 0x24, 0x6B), (0x7A, 0x2B, 0x74), (0xB5, 0x44, 0x6A),
+                (0xE8, 0x79, 0x5A), (0xF7, 0xC5, 0x6B)]
+             : [(0xF4, 0xF1, 0xFA), (0xE0, 0xD6, 0xF2), (0xC7, 0xB2, 0xE6), (0xB0, 0x86, 0xCF), (0xC2, 0x60, 0x9C),
+                (0xE0, 0x70, 0x4F), (0xE9, 0xA9, 0x3A)]
     }
 
     public func image(dark: Bool) -> CGImage? {
@@ -71,7 +75,8 @@ public final class Spectrogram: @unchecked Sendable {
         var table = [UInt8]()
         let stops = Self.defaultStops(dark: dark)
         for i in 0..<256 {
-            let t = pow(Double(i) / 255, dark ? 1.7 : 1.5) * Double(stops.count - 1)   // keep quiet parts quiet
+            // keep quiet parts quiet; less so on the light ramp, where a faint high band would vanish into the paper
+            let t = pow(Double(i) / 255, dark ? 1.7 : 1.15) * Double(stops.count - 1)
             let k = min(Int(t), stops.count - 2), f = t - Double(k)
             let (a, b) = (stops[k], stops[k + 1])
             table += [a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f, a.2 + (b.2 - a.2) * f]

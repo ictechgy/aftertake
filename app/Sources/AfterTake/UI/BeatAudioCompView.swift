@@ -2,90 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct BeatRecordingBar: View {
-    @ObservedObject var beat: BeatModel
-    @ObservedObject var model: AppModel
-    @State private var showImport = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                beat.toggleRecording()
-                beat.giveKeysBack()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: beat.recordingBusy ? "stop.fill" : "circle.fill")
-                        .foregroundStyle(Color(Theme.accentText))
-                    Text(beat.recordingBusy ? String(localized: "녹음 정지")
-                         : beat.midiArmedTrackID != nil ? String(localized: "MIDI 녹음") : String(localized: "녹음"))
-                }
-            }
-            .buttonStyle(OutlineButtonStyle(on: beat.recordingBusy))
-            .disabled(beat.unreadable || beat.isPreviewingProposal || beat.recordingState == .saving || beat.bridgingSong)
-            .help(String(localized: "녹음 시작 또는 정지 (R)"))
-
-            Picker("카운트인", selection: $beat.countInBars) {
-                Text("꺼짐").tag(0)
-                Text("1마디").tag(1)
-                Text("2마디").tag(2)
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-            .disabled(beat.recordingBusy)
-            .onChange(of: beat.countInBars) { _, _ in beat.giveKeysBack() }
-
-            Button {
-                beat.metronome.toggle()
-                beat.giveKeysBack()
-            } label: {
-                Label("메트로놈", systemImage: "metronome")
-            }
-            .buttonStyle(OutlineButtonStyle(on: beat.metronome))
-            .accessibilityAddTraits(beat.metronome ? .isSelected : [])
-
-            Button {
-                beat.inputMonitor.toggle()
-                beat.giveKeysBack()
-            } label: {
-                Label("입력 모니터", systemImage: "headphones")
-            }
-            .buttonStyle(OutlineButtonStyle(on: beat.inputMonitor))
-            .accessibilityAddTraits(beat.inputMonitor ? .isSelected : [])
-
-            if beat.recordingBusy {
-                BeatRecordingBadge(meters: beat.meters, state: beat.midiRecordWhenReady ? .preparing : beat.recordingState)
-            }
-            Spacer(minLength: 6)
-            Button("곡에서 오디오 가져오기") { showImport = true }
-                .buttonStyle(OutlineButtonStyle())
-                .disabled(beat.recordingBusy || beat.importingAudio || beat.isPreviewingProposal || beat.unreadable)
-            if beat.linkedSongURL != nil {
-                Menu {
-                    Button("새 Song으로 다시 만들기") { model.openBeatAsSong(beat, rebounce: true) }
-                        .disabled(beat.isPreviewingProposal || beat.unreadable)
-                } label: {
-                    Label("곡 다듬기", systemImage: "arrow.left.arrow.right")
-                } primaryAction: {
-                    model.openLinkedSong(for: beat)
-                }
-                .buttonStyle(OutlineButtonStyle(on: true))
-                .disabled(beat.recordingBusy || beat.bridgingSong)
-            } else {
-                Button("곡 다듬기로 열기") { model.openBeatAsSong(beat) }
-                    .buttonStyle(OutlineButtonStyle())
-                    .disabled(beat.recordingBusy || beat.bridgingSong || beat.isPreviewingProposal || beat.unreadable)
-            }
-        }
-        .font(.system(size: 12))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .sheet(isPresented: $showImport, onDismiss: { beat.giveKeysBack() }) {
-            BeatSongImportView(model: model, beat: beat)
-        }
-    }
-}
-
-private struct BeatRecordingBadge: View {
+/// While recording: 준비 중, 카운트인, or the take and its seconds (the control bar shows it beside 녹음).
+struct BeatRecordingBadge: View {
     @ObservedObject var meters: BeatMeters
     let state: BeatRecordingState
 
@@ -94,11 +12,14 @@ private struct BeatRecordingBadge: View {
             if state == .preparing { Text("녹음 준비 중…") }
             else if state == .saving { Text("녹음 저장 중…") }
             else if meters.recording.countingIn { Text("카운트인") }
-            else { Text("테이크 \(meters.recording.pass) · \(meters.recording.seconds, specifier: "%.1f")초") }
+            else { Text("테이크 \(meters.recording.pass), \(meters.recording.seconds, specifier: "%.1f")초") }
         }
-        .monospacedDigit()
+        .font(Theme.digits(11.5, weight: .semibold))
         .foregroundStyle(Color(Theme.accentText))
         .lineLimit(1)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Capsule().fill(Color(Theme.accent).opacity(0.13)))
+        .overlay(Capsule().strokeBorder(Color(Theme.accent).opacity(0.4), lineWidth: 1))
     }
 }
 
@@ -114,10 +35,10 @@ struct BeatAudioTrackControls: View {
                 beat.toggleRecordArm(track.id)
                 beat.giveKeysBack()
             } label: {
-                Text(verbatim: "R").font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color(armed ? Theme.accentText : Theme.ink))
+                Text(verbatim: "R").font(.system(size: 11, weight: .bold, design: .rounded))
+                    .frame(width: 24, height: 20)
             }
-            .buttonStyle(OutlineButtonStyle(on: armed))
+            .buttonStyle(LEDButtonStyle(on: armed, color: Theme.accent))
             .accessibilityLabel(Text("녹음 대기"))
             .accessibilityAddTraits(armed ? .isSelected : [])
             .help(Text("녹음 대기"))
@@ -126,9 +47,10 @@ struct BeatAudioTrackControls: View {
                     beat.toggleTrackMonitor(track.id)
                     beat.giveKeysBack()
                 } label: {
-                    Image(systemName: "headphones")
+                    Image(systemName: "headphones").font(.system(size: 10.5, weight: .medium))
+                        .frame(width: 24, height: 20)
                 }
-                .buttonStyle(OutlineButtonStyle(on: track.monitor == true))
+                .buttonStyle(LEDButtonStyle(on: track.monitor == true, color: Theme.candidate))
                 .accessibilityLabel(Text("트랙 입력 모니터"))
                 .accessibilityAddTraits(track.monitor == true ? .isSelected : [])
                 .help(Text("트랙 입력 모니터"))
@@ -144,8 +66,11 @@ struct BeatAudioTrackControls: View {
                 .pickerStyle(.menu)
                 .fixedSize()
             }
-            BeatInputPeak(meters: beat.meters, id: track.id)
-                .frame(width: compact ? 22 : 54, height: 6)
+            // the input level, where there is room for it (a track's header in the timeline has none)
+            if !compact {
+                BeatInputPeak(meters: beat.meters, id: track.id)
+                    .frame(width: 54, height: 6)
+            }
         }
         .disabled(beat.unreadable || beat.isPreviewingProposal || beat.recordingBusy)
     }
@@ -158,9 +83,9 @@ private struct BeatInputPeak: View {
     var body: some View {
         let peak = min(1, max(0, meters.inputPeaks[id] ?? 0))
         GeometryReader { g in
-            Capsule().fill(Color(Theme.groove))
+            Capsule().fill(Color(Theme.well))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(Color(peak > 0.95 ? Theme.accentText : Theme.loop))
+                    Capsule().fill(Color(peak > 0.95 ? Theme.accent : peak > 0.7 ? Theme.caution : Theme.candidate))
                         .frame(width: g.size.width * CGFloat(peak.squareRoot()))
                 }
         }
@@ -170,24 +95,19 @@ private struct BeatInputPeak: View {
 }
 
 struct BeatAudioDrop: ViewModifier {
+    @EnvironmentObject private var model: AppModel
     let beat: BeatModel
     let trackID: String
     @Binding var targeted: Bool
 
     func body(content: Content) -> some View {
         content.onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
-            guard !beat.unreadable, !beat.isPreviewingProposal, !beat.recordingBusy, !beat.importingAudio,
-                  let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) })
+            guard !beat.unreadable, !beat.isPreviewingProposal, !beat.recordingBusy, !beat.importingAudio
             else { return false }
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
-                guard let url, url.isFileURL else { return }
-                Task { @MainActor in
-                    beat.importAudioFile(url, track: trackID)
-                    beat.giveKeysBack()
-                }
+            return model.resolveDrop(providers) { urls in
+                beat.importAudioFiles(urls, track: trackID)
+                beat.giveKeysBack()
             }
-            return true
         }
     }
 }
@@ -202,21 +122,10 @@ struct BeatAudioTimelineLane: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 5).fill(Color(targeted ? Theme.groove : Theme.panel))
-            Canvas { context, size in
-                var ticks = Path()
-                for b in stride(from: 0, to: bars, by: 4) {
-                    let x = CGFloat(b) * barWidth
-                    ticks.move(to: CGPoint(x: x, y: 0))
-                    ticks.addLine(to: CGPoint(x: x, y: size.height))
-                }
-                context.stroke(ticks, with: .color(Color(Theme.edge).opacity(0.6)))
-            }
-            .allowsHitTesting(false)
+            Rectangle().strokeBorder(Color(Theme.loop).opacity(targeted ? 1 : 0), lineWidth: 1.5)
             ForEach(beat.activeDoc.effectiveAudioClips.filter { $0.track_id == track.id }) { clip in
-                BeatAudioTimelineBlock(beat: beat, clip: clip, tint: Color(BeatColors.named(track.color ?? "cyan")),
-                                       barWidth: barWidth, height: height)
-                    .offset(x: CGFloat(clip.start_bar) * barWidth)
+                BeatAudioTimelineBlock(beat: beat, clip: clip, tint: Color(Theme.dim), barWidth: barWidth, height: height - 4)
+                    .offset(x: CGFloat(clip.start_bar) * barWidth + 1.5, y: 3)
             }
         }
         .frame(width: CGFloat(bars) * barWidth, height: height)
@@ -239,8 +148,8 @@ private struct BeatAudioTimelineBlock: View {
     @State private var drag: DragStart?
 
     var body: some View {
-        let width = max(8, CGFloat(clip.length_bars) * barWidth)
-        let shape = RoundedRectangle(cornerRadius: 5)
+        let width = max(8, CGFloat(clip.length_bars) * barWidth - 3)
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         let locked = beat.isPreviewingProposal || beat.recordingBusy || beat.unreadable
         let framesPerBar = 240 / beat.activeDoc.tempo * BeatAudioClipLoader.sampleRate
         HStack(spacing: 0) {
@@ -258,6 +167,7 @@ private struct BeatAudioTimelineBlock: View {
                     }
                     .padding(.horizontal, 3)
                     .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color(Theme.soft))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -275,8 +185,10 @@ private struct BeatAudioTimelineBlock: View {
                     .padding(.top, width > 36 ? 11 : 1)
             }
         }
-        .background(shape.fill(tint.opacity(clip.muted == true ? 0.08 : 0.21)))
-        .overlay(shape.strokeBorder(tint.opacity(beat.selectedAudioClipID == clip.id ? 1 : 0.5)))
+        .background(shape.fill(Color(Theme.dimFill)))
+        .overlay(shape.strokeBorder(Color(beat.selectedAudioClipID == clip.id ? Theme.ink : Theme.dimEdge),
+                                    lineWidth: beat.selectedAudioClipID == clip.id ? 1.5 : 1))
+        .opacity(clip.muted == true ? 0.6 : 1)
         .clipShape(shape)
         .contextMenu {
             Button("오디오 클립 편집", action: openEditor)
@@ -293,7 +205,7 @@ private struct BeatAudioTimelineBlock: View {
     }
 
     private func edge(left: Bool, width: CGFloat) -> some View {
-        Rectangle().fill(tint.opacity(0.24))
+        Rectangle().fill(tint.opacity(0.18))
             .frame(width: width)
             .contentShape(Rectangle())
             .highPriorityGesture(clipDrag(left ? .left : .right))
@@ -379,11 +291,12 @@ struct BeatAudioCompView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(beat.doc.audioClip(clipID)?.name ?? String(localized: "오디오 클립"))
-                    .font(.headline)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
                     .lineLimit(1)
                 Spacer()
-                Button("되돌리기") { beat.undo() }.disabled(!beat.canUndo)
-                Button("닫기") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("되돌리기") { beat.undo() }.buttonStyle(OutlineButtonStyle()).disabled(!beat.canUndo)
+                Button("닫기") { dismiss() }.buttonStyle(OutlineButtonStyle()).keyboardShortcut(.cancelAction)
             }
             if let clip = beat.doc.audioClip(clipID) {
                 HStack {
@@ -391,7 +304,7 @@ struct BeatAudioCompView: View {
                     fadeControl(clip, left: false)
                 }
                 if let takes = clip.takes, !takes.isEmpty {
-                    Text("테이크 파형을 쓸어 컴프에 넣어요").font(.subheadline).foregroundStyle(Color(Theme.sub))
+                    Text("테이크 파형을 쓸어 컴프에 넣어요").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     let duration = max(0.01, takes.map(\.duration_s).max() ?? 0)
                     ScrollView {
                         LazyVStack(spacing: 7) {
@@ -406,6 +319,7 @@ struct BeatAudioCompView: View {
                             Button("컴프 지우기") {
                                 beat.editAudioClip(clip.id, action: String(localized: "컴프 지우기")) { $0.comp = nil }
                             }
+                            .buttonStyle(OutlineButtonStyle())
                         }
                         Spacer()
                         Button("컴프 확정(병합)") { beat.mergeComp(clip.id) }
@@ -417,6 +331,7 @@ struct BeatAudioCompView: View {
         }
         .padding(18)
         .frame(width: 680)
+        .background(Color(Theme.canvas))
         .task(id: beat.doc.audioClip(clipID)?.takes?.map(\.file) ?? []) {
             let takes = beat.doc.audioClip(clipID)?.takes ?? []
             let root = beat.root
@@ -445,7 +360,9 @@ struct BeatAudioCompView: View {
             .buttonStyle(OutlineButtonStyle(on: active))
             .help(Text("테이크 듣기 및 선택"))
             .frame(width: 132, alignment: .leading)
-            BeatCompTakeWave(beat: beat, clip: clip, take: take, peaks: peaks[take.id], duration: duration)
+            CompTakeWave(clip: clip, take: take, peaks: peaks[take.id], duration: duration,
+                         select: { beat.selectTake(clip: clip.id, take: take) },
+                         commit: { beat.swipeComp(clip: clip.id, take: take, fileStart: $0, fileEnd: $1) })
             Button(role: .destructive) {
                 beat.deleteTake(clip: clip.id, take: take.id)
             } label: { Image(systemName: "trash") }
@@ -482,59 +399,80 @@ private struct BeatAudioFadeSlider: View {
     }
 }
 
-private struct BeatCompTakeWave: View {
-    let beat: BeatModel
+struct CompTakeWave: View {
     let clip: AudioClip
     let take: AudioTake
     let peaks: Peaks?
     let duration: Double
+    /// The song deck aligns all lanes to the compensated timeline and marks the punch range.
+    var target: Range<Double>? = nil
+    let select: () -> Void
+    let commit: (Double, Double) -> Void
     @GestureState private var swipe: (from: CGFloat, to: CGFloat)?
 
     var body: some View {
         GeometryReader { g in
             let width = g.size.width
-            let takeWidth = min(width, width * take.duration_s / duration)
-            let firstSelectable = min(takeWidth, width * max(0, take.latencySeconds) / duration)
+            let shift = target == nil ? 0 : take.latencySeconds
+            let delay = take.latencySeconds - shift
+            let takeWidth = width * take.duration_s / duration
+            let firstSelectable = width * max(0, delay, target?.lowerBound ?? 0) / duration
+            let lastSelectable = width * min(duration, take.duration_s - shift, target?.upperBound ?? duration) / duration
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 5).fill(Color(Theme.panel))
-                BeatAudioWaveform(peaks: peaks, tint: Color(Theme.loop))
+                RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.well))
+                BeatAudioWaveform(peaks: peaks, tint: Color(Theme.wave))
                     .frame(width: takeWidth)
+                    .offset(x: -width * shift / duration)
+                if let target {
+                    ForEach([target.lowerBound, target.upperBound], id: \.self) { edge in
+                        Rectangle().fill(Color(Theme.markTone)).frame(width: 1)
+                            .offset(x: min(width - 1, width * edge / duration))
+                    }
+                }
                 ForEach((clip.comp ?? []).filter { $0.take_id == take.id }) { part in
-                    let a = max(0, width * (part.start_s + take.latencySeconds) / duration)
-                    let b = min(takeWidth, width * (part.end_s + take.latencySeconds) / duration)
-                    Rectangle().fill(Color(Theme.loop).opacity(0.24))
+                    let a = max(0, width * (part.start_s + delay) / duration)
+                    let b = min(lastSelectable, width * (part.end_s + delay) / duration)
+                    Rectangle().fill(Color(Theme.candidate).opacity(0.26))
+                        .overlay(alignment: .leading) { Rectangle().fill(Color(Theme.candidate)).frame(width: 1.5) }
+                        .overlay(alignment: .trailing) { Rectangle().fill(Color(Theme.candidate)).frame(width: 1.5) }
                         .frame(width: max(0, b - a))
                         .offset(x: a)
                 }
                 if let swipe {
                     let a = max(firstSelectable, min(swipe.from, swipe.to))
-                    let b = min(takeWidth, max(swipe.from, swipe.to))
-                    Rectangle().fill(Color(Theme.loop).opacity(0.4)).frame(width: max(0, b - a)).offset(x: a)
+                    let b = min(lastSelectable, max(swipe.from, swipe.to))
+                    Rectangle().fill(Color(Theme.loop).opacity(0.32))
+                        .overlay(Rectangle().strokeBorder(Color(Theme.loop), lineWidth: 1))
+                        .frame(width: max(0, b - a)).offset(x: a)
                 }
             }
-            .clipped()
+            .frame(width: width, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 3)
                 .updating($swipe) { value, state, _ in state = (value.startLocation.x, value.location.x) }
                 .onEnded { value in
                     guard width > 0 else { return }
-                    beat.swipeComp(clip: clip.id, take: take, fileStart: Double(value.startLocation.x / width) * duration,
-                                   fileEnd: Double(value.location.x / width) * duration)
+                    func fileTime(_ x: CGFloat) -> Double {
+                        Double(min(lastSelectable, max(firstSelectable, x)) / width) * duration + shift
+                    }
+                    commit(fileTime(value.startLocation.x), fileTime(value.location.x))
                 })
-            .onTapGesture { beat.selectTake(clip: clip.id, take: take) }
+            .onTapGesture(perform: select)
         }
         .frame(height: 43)
     }
 }
 
-private struct BeatSongImportView: View {
+struct BeatSongImportView: View {
     let model: AppModel
     @ObservedObject var beat: BeatModel
     @Environment(\.dismiss) private var dismiss
     @State private var songs: [BeatSongBridge.Song] = []
     @State private var sources: [BeatSongBridge.Source] = []
     @State private var songID: String = ""
-    @State private var sourceID: String = ""
+    @State private var selected: Set<String> = []
+    @State private var warning: String?
     @State private var trackID: String = ""
 
     var body: some View {
@@ -546,9 +484,29 @@ private struct BeatSongImportView: View {
                 Picker("곡", selection: $songID) {
                     ForEach(songs) { Text($0.title).tag($0.id) }
                 }
-                Picker("오디오", selection: $sourceID) {
-                    ForEach(sources) { Text($0.name).tag($0.id) }
+                if let warning {
+                    Text(warning).foregroundStyle(Color(Theme.markTone)).fixedSize(horizontal: false, vertical: true)
                 }
+                Text("첫 마디에 맞추고 곡의 박자 분석이 있으면 비트의 빠르기도 바꿔요.")
+                    .font(.callout).foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(sources) { source in
+                            Toggle(isOn: Binding(get: { selected.contains(source.id) }, set: { on in
+                                if on { selected.insert(source.id) } else { selected.remove(source.id) }
+                            })) {
+                                if source.part == nil, selected.contains(where: { !$0.isEmpty }) {
+                                    Text("원본 오디오도 넣기 (처음에는 음소거)")
+                                } else { Text(source.name) }
+                            }
+                            .toggleStyle(.checkbox)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                }
+                .frame(height: min(250, CGFloat(sources.count) * 30 + 24))
+                .studioCard()
                 Picker("오디오 트랙", selection: $trackID) {
                     if beat.canAddAudioTrack { Text("새 오디오 트랙").tag("") }
                     ForEach(beat.doc.effectiveAudioTracks) { Text($0.name).tag($0.id) }
@@ -556,20 +514,22 @@ private struct BeatSongImportView: View {
             }
             HStack {
                 Spacer()
-                Button("취소", role: .cancel) { dismiss() }
+                Button("취소", role: .cancel) { dismiss() }.buttonStyle(TextButtonStyle())
                 Button("가져오기") {
-                    if let song = songs.first(where: { $0.id == songID }),
-                       let source = sources.first(where: { $0.id == sourceID }) {
-                        model.importSongAudio(song, source: source, into: beat, track: trackID.isEmpty ? nil : trackID)
+                    if let song = songs.first(where: { $0.id == songID }) {
+                        model.importSongAudio(song, sources: sources.filter { selected.contains($0.id) },
+                                              into: beat, track: trackID.isEmpty ? nil : trackID)
                     }
                     dismiss()
                 }
+                .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
-                .disabled(songs.isEmpty || sources.isEmpty || (trackID.isEmpty && !beat.canAddAudioTrack))
+                .disabled(songs.isEmpty || selected.isEmpty || (trackID.isEmpty && !beat.canAddAudioTrack))
             }
         }
         .padding(22)
         .frame(width: 420)
+        .background(Color(Theme.canvas))
         .task {
             let root = beat.root
             songs = await Task.detached(priority: .utility) { BeatSongBridge.songs(beside: root) }.value
@@ -578,10 +538,15 @@ private struct BeatSongImportView: View {
         }
         .task(id: songID) {
             guard let song = songs.first(where: { $0.id == songID }) else { return }
-            let next = await Task.detached(priority: .utility) { BeatSongBridge.sources(in: song.url) }.value
+            sources = []
+            selected = []
+            warning = nil
+            let next = await Task.detached(priority: .utility) { BeatSongBridge.choices(in: song.url) }.value
             guard !Task.isCancelled else { return }
-            sources = next
-            sourceID = next.first?.id ?? ""
+            sources = next.sources
+            warning = next.warning
+            selected = Set(sources.compactMap(\.part))
+            if selected.isEmpty, !sources.isEmpty { selected.insert("") }
         }
     }
 }

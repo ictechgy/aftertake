@@ -48,7 +48,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>ko</string><string>en</string><string>ja</string><string>zh-Hans</string></array>
-  <key>NSLocalNetworkUsageDescription</key><string>같은 Wi-Fi의 iPhone AfterTake 앱과 곡, 마커, 수정본을 실시간으로 동기화하기 위해 로컬 네트워크 접근이 필요해요.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Tailscale로 연결한 iPhone AfterTake 앱과 곡, 마커, 수정본을 실시간으로 동기화하기 위해 네트워크 접근이 필요해요.</string>
   <key>NSMicrophoneUsageDescription</key><string>비트에 목소리나 악기 소리를 녹음하기 위해 마이크 접근이 필요해요.</string>
   <key>NSBonjourServices</key><array><string>_aftertake._tcp</string></array>
 </dict></plist>

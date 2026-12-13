@@ -459,6 +459,7 @@ final class BeatMixer {
                                       effects: BeatAUEffectGraph?) -> [Float] {
         let m = BeatMixer()
         m.install(s, offline: .some(effects))
+        m.with { $0.offlineDryAudio = s.dryAudioOnly }
         if let heardRows { m.setImmediateHeardRows(heardRows) }
         m.play()
         // The replayed curve is already aligned to the dry input, so it needs no lookahead delay.
@@ -605,6 +606,7 @@ fileprivate struct BeatRenderState: ~Copyable {
     var inputMonitor = false
     var captureWaiting = false
     var audioStopFrame = 0
+    var offlineDryAudio = false
     var midiRecording = false
     var midiElapsed = 0
     var midiHost: UInt64 = 0
@@ -1044,8 +1046,10 @@ fileprivate struct BeatRenderState: ~Copyable {
                     }
                     limiter.process(&l, &r, ceiling: ceiling, outputGain: outputGain)
                 }
-                loudness.accumulate(l, r)
-                masterMeter.measure(l, r, reduction: useDSP ? master.reduction : 0)
+                if !offlineDryAudio {
+                    loudness.accumulate(l, r)
+                    masterMeter.measure(l, r, reduction: useDSP ? master.reduction : 0)
+                }
                 if let guide, let s, counting || guideFrame + i < s.lengthFrames {
                     let value = guide.sample(at: guideFrame + i, quarter: s.stepFrames * 4)
                     l += value
@@ -1122,6 +1126,35 @@ fileprivate struct BeatRenderState: ~Copyable {
 
     private mutating func renderChunk(_ k: Int, _ s: BeatRenderPlan?, useDSP: Bool, frame: Int,
                                       capture: UnsafeMutablePointer<BeatStemGain>?, linearMaster: Bool) {
+        // Stem replay can skip every unheard file when no sidechain, effect or event
+        // needs it. Use the normal master limiter, gain capture and replay below.
+        if offlineDryAudio, let s {
+            var index = 0
+            while index < s.audio.count {
+                let span = s.audio[index]
+                index += 1
+                let strip = s.rows[span.row]
+                if strip.mute || rowGain[span.row] == 0 { continue }
+                let gainL = strip.gain * strip.panL, gainR = strip.gain * strip.panR
+                let channels = span.voice.channels
+                let end = min(k, span.end - frame)
+                var i = max(0, span.start - frame)
+                while i < end {
+                    let src = (frame + i - span.start) * channels
+                    mixL[i] += beatClean(beatClean(span.voice.data[src]) * gainL)
+                    mixR[i] += beatClean(beatClean(span.voice.data[src + channels - 1]) * gainR)
+                    i += 1
+                }
+            }
+            var i = 0
+            while i < k {
+                mixL[i] *= BeatScheduler.masterGain
+                mixR[i] *= BeatScheduler.masterGain
+                i += 1
+            }
+            position += k
+            return
+        }
         let rowCount = s?.rows.count ?? 0
         let fadingRoom = roomFadeOut > 0
         let roomSend = !fadingRoom && s?.roomActive == true
@@ -1592,6 +1625,9 @@ final class BeatPlayer {
         let e = AVAudioEngine()
         e.attach(n)
         e.connect(n, to: e.mainMixerNode, format: fmt)
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        if ProcessInfo.processInfo.environment["AFTERTAKE_SILENT"] == "1" { e.mainMixerNode.outputVolume = 0 }   // scripted run
+        #endif
         e.prepare()
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
                                                           queue: .main) { [weak self] _ in

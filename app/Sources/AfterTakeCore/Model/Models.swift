@@ -276,6 +276,13 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
     public var strength: String? = nil
     /// The engine's check that the notes stayed the same where the sound changed.
     public var melody: MelodyCheck? = nil
+    /// Engine seam hints. An absent array predates this check, an empty one means no hints.
+    public struct Seam: Codable, Equatable, Sendable {
+        public var at: Double?
+        public var kind: String?
+        public var db: Double?
+    }
+    public var seams: [Seam]? = nil
     /// Set when only this frequency band (Hz) was changed (made with band_only).
     public var band: [Double]? = nil
     /// Made from processing cards: `cards` true for the user's own (one per mark, replaced on each change),
@@ -621,6 +628,8 @@ public struct CandidatesFile: Codable, Sendable {
 
 public struct AppSettingsFile: Codable, Sendable {
     public var schema_version: Int = schemaVersion
+    /// Return link for a Beat created from this Song. The engine owns the original project metadata.
+    public var linked_beat: String? = nil
     public var lyrics_offset: Double = 0
     /// Suggestions (비슷한 곳) the user said are not the same sound.
     public var dismissed_suggestions: [String]? = nil
@@ -781,6 +790,14 @@ public struct MasterFile: Codable, Equatable, Sendable {
     public var inputs: Inputs
     public var changed: [[Double]]
     public var loudness: Loudness
+    public struct StemProvenance: Codable, Equatable, Sendable {
+        public var provider: String?
+        public var model: String?
+        public var weights_license: String?
+        public var commercial_safe: Bool?
+        public var used_stems: [String]?
+    }
+    public var stem_provenance: StemProvenance? = nil
     public var diagnostics: MasterDiagnostics? = nil
     public var warnings: [Warning]
 
@@ -1246,12 +1263,13 @@ public struct StemsFile: Codable, Equatable, Sendable {
     }
     /// When the engine wrote it: a new import may reuse the same file names with new sound.
     public var at: String? = nil
+    public var audio_sha256: String? = nil
     public var parts: [StemPart]
     public var leftover_db: Double? = nil
     public var source: Source? = nil
     public var schema_version: Int? = nil
     /// The parts that have audio, in the engine's order.
-    public var present: [StemPart] { parts.filter { $0.file != nil } }
+    public var present: [StemPart] { parts.filter { $0.file != nil && $0.stale != true && $0.present != false } }
 
     public init(at: String? = nil, parts: [StemPart], leftover_db: Double? = nil, source: Source? = nil,
                 schema_version: Int? = nil) {
@@ -1275,6 +1293,8 @@ public struct StemPart: Codable, Equatable, Identifiable, Sendable {
     /// The part's name in the app's language (the engine writes Korean).
     public var shown: String { Names.part(part, fallback: name) }
     public var file: String? = nil
+    public var stale: Bool? = nil
+    public var present: Bool? = nil
     public var silent: Bool? = nil
     /// Its loudness follows the song well enough to fix on (song-wide `mag_r`); else listen only.
     public var fix: Bool? = nil

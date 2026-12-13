@@ -1,5 +1,6 @@
 import Accelerate
 import Foundation
+import Darwin
 
 /// A sound made once and played many times: a drum hit, or one note of the keys or the bass at a length.
 /// Interleaved float32, 1 or 2 channels. Freed only on the main thread or the build queue (never while a voice
@@ -46,7 +47,32 @@ final class VoiceBuffer: @unchecked Sendable {
         fill(data)
     }
 
-    deinit { data.deallocate() }
+    private var backing: FileHandle?
+    var isMapped: Bool { backing != nil }
+
+    /// Only the build queue creates these. The writer is closed and the file has no directory
+    /// entry, so neither a cache sweep nor an in-place replacement can truncate a live mapping.
+    init(mapping file: FileHandle, frames: Int, channels: Int) throws {
+        let bytes = frames * channels * MemoryLayout<Float>.stride
+        var info = stat()
+        guard bytes > 0, fstat(file.fileDescriptor, &info) == 0, info.st_size == bytes,
+              info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 0,
+              let base = mmap(nil, bytes, PROT_READ, MAP_SHARED, file.fileDescriptor, 0),
+              base != MAP_FAILED else { throw BeatAudioError.unreadable }
+        self.frames = frames
+        self.channels = channels
+        backing = file
+        data = base.assumingMemoryBound(to: Float.self)
+        madvise(base, bytes, MADV_SEQUENTIAL)
+    }
+
+    deinit {
+        if backing != nil {
+            munmap(data, frames * channels * MemoryLayout<Float>.stride)
+        } else {
+            data.deallocate()
+        }
+    }
 
     var peak: Float {
         guard frames > 0 else { return 0 }

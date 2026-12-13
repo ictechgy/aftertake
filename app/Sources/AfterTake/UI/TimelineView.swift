@@ -2,79 +2,225 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// Lanes, top to bottom: time ruler (with mark pins), lyrics, sound (waveform), and optionally frequency.
-/// Marks are light bands across the lanes with a pin in the ruler.
+/// The workbench timeline (2026-12-12; the folds and the header column's three columns 2026-12-13). Lanes, top to
+/// bottom, each with a header cell on the left.
+/// Pinned: 곡 전체 (the whole song, with the part in view), the time ruler (the loop's brace), 구간, 마커 (a numbered
+/// flag per marker) and 가사; 구간 and 가사 are left out while the song has none. Under them, scrolling, in groups:
+/// 원본 (L / R); the open marker's fixed versions (a fold row with the one 원본 | 수정본 switch, then one lane each, or
+/// folded only the one compared, and 차이: what the compared one took out); the spectrogram (the original's and,
+/// at an open marker, the compared fixed version's under it); 음표; the instruments. The last four fold to their
+/// header row (`TimelineLayout.Group`). With no marker open the spectrogram is the last group.
 struct TimelineLayout {
     let bounds: CGRect
     let showSpectrum: Bool
+    /// The instruments' rows (0: none, or folded: see `stemsFolded`).
     var stemCount: Int = 0
-    /// Lane names live left of the time area; with stems it is wider and holds each part's notes / solo / mute buttons.
-    var gutter: CGFloat = 48
-    /// 음표: semitone rows in the piano-roll lane (0: lane hidden).
+    /// The header column, left of the time area: lane names, the stems' buttons, a fixed version's number and name.
+    var gutter: CGFloat = TimelineLayout.gutterPlain
+    /// 음표: semitone rows in the piano-roll lane (0: lane hidden, or folded: see `notesFolded`).
     var noteRows: Int = 0
     var scrollY: CGFloat = 0
-    static let gutterPlain: CGFloat = 48
-    static let gutterStems: CGFloat = 144
-    /// Over the stem rows, in the gutter: the names of the button columns (음표 · 솔로 · 뮤트).
-    static let stemHeader: CGFloat = 15
-    static let ruler: CGFloat = 40     // time labels on top, mark pins on their own row below
-    static let lyrics: CGFloat = 68   // section names, then lyrics, then the line being sung
-    static let gap: CGFloat = 8
+    /// The open marker's fixed versions that have a lane: all of them, or one while they are folded (0: none
+    /// open, or it has none).
+    var takeCount: Int = 0
+    /// Two spectrograms: the original over the fixed version it is compared with.
+    var pairedSpectrum = false
+    /// 쉽게 다듬기: no spectrogram at all, not even its fold row (the caller also passes no stems, notes or takes).
+    var easy = false
+    /// 음표 has notes but shows no part: its header row alone (the caller passes `noteRows` 0).
+    var notesFolded = false
+    /// The instruments are folded to their header row (the caller passes `stemCount` 0).
+    var stemsFolded = false
+    /// The song has section names / lyrics: without them 구간 / 가사 take no room.
+    var hasSections = true
+    var hasLyrics = true
 
-    static let waveMax: CGFloat = 260   // the sound lane sits right under the lyrics when room allows
-    static let waveWithSpectrum: CGFloat = 160
-    static let waveMin: CGFloat = 120
+    static let gutterPlain: CGFloat = 196
+    static let gutterStems: CGFloat = 196
+    /// A group's header row: the folded spectrogram, 음표 and instruments, and the strip over the stem rows with
+    /// the names of the button columns (음표 · 솔로 · 뮤트). The fixed versions' is `takeHeader` (it holds controls).
+    static let groupHeader: CGFloat = 28
+    static let stemHeader: CGFloat = groupHeader
+    static let overview: CGFloat = 44
+    static let ruler: CGFloat = 24
+    static let sections: CGFloat = 24
+    static let markers: CGFloat = 28
+    static let lyrics: CGFloat = 38
+    /// Where the pinned lanes end and the scrolling ones begin, with every pinned lane there (`pinnedHeight`
+    /// is this layout's own).
+    static let pinned: CGFloat = overview + ruler + sections + markers + lyrics
+
+    static let waveMax: CGFloat = 260
+    static let waveEasy: CGFloat = 380
+    static let waveWithSpectrum: CGFloat = 136
+    static let waveMin: CGFloat = 96
     static let spectroMin: CGFloat = 140
+    static let spectroPairMin: CGFloat = 224
+    /// The spectrogram folded to its header row.
+    static let spectroFold: CGFloat = groupHeader
+    static let takeHeader: CGFloat = 36
+    static let takeRow: CGFloat = 40
+    static let diffRow: CGFloat = 48
 
-    var rulerLane: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: Self.ruler) }
-    var lyricsLane: CGRect { CGRect(x: 0, y: Self.ruler, width: bounds.width, height: Self.lyrics) }
-    private var rest: CGFloat { max(60, bounds.height - lyricsLane.maxY - Self.gap) }
-    /// 악기별 소리: one thin row per part under the sound lane (thinner when there are many).
-    /// With the solo / mute buttons in the gutter a row is at least 26 points, so the buttons stay easy to hit.
+    /// The groups that fold, top to bottom as they stand at an open marker.
+    enum Group: CaseIterable { case takes, spectrum, notes, stems }
+
+    var pinnedHeight: CGFloat {
+        Self.overview + Self.ruler + (hasSections ? Self.sections : 0) + Self.markers + (hasLyrics ? Self.lyrics : 0)
+    }
+    var overviewLane: CGRect { CGRect(x: 0, y: 0, width: bounds.width, height: Self.overview) }
+    var rulerLane: CGRect { CGRect(x: 0, y: overviewLane.maxY, width: bounds.width, height: Self.ruler) }
+    /// No height while the song has no section names.
+    var sectionsLane: CGRect { CGRect(x: 0, y: rulerLane.maxY, width: bounds.width, height: hasSections ? Self.sections : 0) }
+    var markersLane: CGRect { CGRect(x: 0, y: sectionsLane.maxY, width: bounds.width, height: Self.markers) }
+    /// No height while the song has no lyrics; its bottom edge is still where the pinned lanes end.
+    var lyricsLane: CGRect { CGRect(x: 0, y: markersLane.maxY, width: bounds.width, height: hasLyrics ? Self.lyrics : 0) }
+    private var rest: CGFloat { max(60, bounds.height - pinnedHeight) }
+    /// 악기별 소리: one thin row per part (thinner when there are many). With the solo / mute buttons in the header a
+    /// row is at least 26 points, so the buttons stay easy to hit.
     var stemRow: CGFloat { stemCount <= 2 ? 48 : stemCount <= 4 ? 36 : 26 }
-    private var stemsHeight: CGFloat { stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.gap + Self.stemHeader : 0 }
-    /// 음표: one part's notes as a piano roll, between the sound and the instruments, about 8 points a semitone.
+    private var hasStemsBlock: Bool { stemCount > 0 || stemsFolded }
+    private var stemsHeight: CGFloat {
+        stemCount > 0 ? CGFloat(stemCount) * stemRow + Self.stemHeader : stemsFolded ? Self.groupHeader : 0
+    }
+    /// 음표: one part's notes as a piano roll, about 8 points a semitone.
     var showNotes: Bool { noteRows > 0 }
-    var notesHeight: CGFloat {
-        let want = min(240, max(96, CGFloat(noteRows) * 8 + 4))
-        return max(96, want)
+    var notesHeight: CGFloat { max(96, min(240, CGFloat(noteRows) * 8 + 4)) }
+    private var hasNotesBlock: Bool { showNotes || notesFolded }
+    private var notesSpace: CGFloat { showNotes ? notesHeight : notesFolded ? Self.groupHeader : 0 }
+    private var takesHeight: CGFloat {
+        takeCount > 0 ? Self.takeHeader + CGFloat(takeCount) * Self.takeRow + Self.diffRow : 0
     }
-    private var notesSpace: CGFloat { showNotes ? notesHeight + Self.gap : 0 }
-    private var spectroReserve: CGFloat { showSpectrum ? Self.gap * 2 + Self.spectroMin : 0 }
+    private var spectroNeed: CGFloat {
+        showSpectrum ? (pairedSpectrum ? Self.spectroPairMin : Self.spectroMin) : easy ? 0 : Self.spectroFold
+    }
     private var waveBase: CGRect {
-        let ideal = showSpectrum ? Self.waveWithSpectrum : Self.waveMax
-        let h = max(Self.waveMin, min(rest - stemsHeight - notesSpace - spectroReserve, ideal))
-        return CGRect(x: 0, y: lyricsLane.maxY + Self.gap, width: bounds.width, height: h)
+        // 쉽게 다듬기 has the one lane under the pinned ones: it may stand taller
+        let ideal = showSpectrum ? Self.waveWithSpectrum : easy ? Self.waveEasy : Self.waveMax
+        let below = takeCount > 0 ? 0 : stemsHeight + notesSpace   // at an open marker they follow the spectrogram
+        let h = max(Self.waveMin, min(rest - below - takesHeight - spectroNeed, ideal))
+        return CGRect(x: 0, y: pinnedHeight, width: bounds.width, height: h)
     }
-    private var notesBase: CGRect {
-        guard showNotes else { return .zero }
-        return CGRect(x: 0, y: waveBase.maxY + Self.gap, width: bounds.width, height: notesHeight)
+    private var takesBase: CGRect {
+        guard takeCount > 0 else { return .zero }
+        return CGRect(x: 0, y: waveBase.maxY, width: bounds.width, height: takesHeight)
     }
-    private var stemsBase: CGRect {
-        guard stemCount > 0 else { return .zero }
-        let top = showNotes ? notesBase.maxY : waveBase.maxY
-        return CGRect(x: 0, y: top + Self.gap + Self.stemHeader, width: bounds.width, height: CGFloat(stemCount) * stemRow)
+    /// With a marker's fixed versions open, the spectrogram comes right under 차이 (it is what they are compared
+    /// on) and 음표 and the instruments follow below it; otherwise it is the last lane.
+    private var spectroFirst: Bool { takeCount > 0 }
+    private var spectroTop: CGFloat {
+        if spectroFirst { return takesBase.maxY }
+        return hasStemsBlock ? stemsBlock.maxY : hasNotesBlock ? notesBlock.maxY : waveBase.maxY
     }
     private var spectroBase: CGRect {
         guard showSpectrum else { return .zero }
-        let y = (stemCount > 0 ? stemsBase.maxY : showNotes ? notesBase.maxY : waveBase.maxY) + Self.gap * 2
-        return CGRect(x: 0, y: y, width: bounds.width, height: max(Self.spectroMin, bounds.height - y))
+        let y = spectroTop
+        let need = pairedSpectrum ? Self.spectroPairMin : Self.spectroMin
+        // open at a marker, it leaves a strip at the bottom so the lanes under it are seen to be there; when
+        // those are only folded header rows, room for the rows themselves, so they are in view without scrolling
+        var below: CGFloat = 0
+        if spectroFirst, hasNotesBlock || hasStemsBlock {
+            below = showNotes || stemCount > 0 ? 34 : notesSpace + stemsHeight
+        }
+        return CGRect(x: 0, y: y, width: bounds.width, height: max(need, bounds.height - y - below))
+    }
+    private var foldBase: CGRect {
+        guard !showSpectrum, !easy else { return .zero }
+        return CGRect(x: 0, y: spectroTop, width: bounds.width, height: Self.spectroFold)
+    }
+    private var afterSpectro: CGFloat { showSpectrum ? spectroBase.maxY : easy ? spectroTop : foldBase.maxY }
+    /// 음표, open or folded.
+    private var notesBlock: CGRect {
+        guard hasNotesBlock else { return .zero }
+        return CGRect(x: 0, y: spectroFirst ? afterSpectro : waveBase.maxY, width: bounds.width, height: notesSpace)
+    }
+    private var notesBase: CGRect { showNotes ? notesBlock : .zero }
+    /// The instruments with their header strip, or their folded row.
+    private var stemsBlock: CGRect {
+        guard hasStemsBlock else { return .zero }
+        let top = hasNotesBlock ? notesBlock.maxY : spectroFirst ? afterSpectro : waveBase.maxY
+        return CGRect(x: 0, y: top, width: bounds.width, height: stemsHeight)
+    }
+    private var stemsBase: CGRect {
+        guard stemCount > 0 else { return .zero }
+        let b = stemsBlock
+        return CGRect(x: 0, y: b.minY + Self.stemHeader, width: b.width, height: b.height - Self.stemHeader)
     }
     var contentBottom: CGFloat {
-        if showSpectrum { return spectroBase.maxY }
-        if stemCount > 0 { return stemsBase.maxY > bounds.height ? stemsBase.maxY + Self.gap : stemsBase.maxY }
-        if showNotes { return notesBase.maxY > bounds.height ? notesBase.maxY + Self.gap : notesBase.maxY }
-        return waveBase.maxY
+        guard spectroFirst else { return afterSpectro }
+        return hasStemsBlock ? stemsBlock.maxY : hasNotesBlock ? notesBlock.maxY : afterSpectro
     }
     var maxScrollY: CGFloat { max(0, contentBottom - bounds.height) }
     var clampedScrollY: CGFloat { min(maxScrollY, max(0, scrollY)) }
-    var wave: CGRect { waveBase.offsetBy(dx: 0, dy: -clampedScrollY) }
-    var notesLane: CGRect { notesBase == .zero ? .zero : notesBase.offsetBy(dx: 0, dy: -clampedScrollY) }
-    var stemsLane: CGRect { stemsBase == .zero ? .zero : stemsBase.offsetBy(dx: 0, dy: -clampedScrollY) }
+    private func scrolled(_ r: CGRect) -> CGRect { r == .zero ? .zero : r.offsetBy(dx: 0, dy: -clampedScrollY) }
+    var wave: CGRect { scrolled(waveBase) }
+    /// The fold row, the fixed versions' lanes and 차이, as one block.
+    var takesLane: CGRect { scrolled(takesBase) }
+    var takeHeaderRect: CGRect {
+        takeCount > 0 ? CGRect(x: 0, y: takesLane.minY, width: bounds.width, height: Self.takeHeader) : .zero
+    }
+    func takeRect(_ i: Int) -> CGRect {
+        CGRect(x: 0, y: takesLane.minY + Self.takeHeader + CGFloat(i) * Self.takeRow, width: bounds.width, height: Self.takeRow)
+    }
+    var diffRect: CGRect {
+        takeCount > 0 ? CGRect(x: 0, y: takesLane.maxY - Self.diffRow, width: bounds.width, height: Self.diffRow) : .zero
+    }
+    var notesLane: CGRect { scrolled(notesBase) }
+    /// 음표 folded to its header row (.zero while a part is shown, or the song has no notes).
+    var notesFoldLane: CGRect { showNotes || !notesFolded ? .zero : scrolled(notesBlock) }
+    var stemsLane: CGRect { scrolled(stemsBase) }
+    /// The strip over the stem rows (.zero while they are folded or there are none).
+    var stemsHeaderRect: CGRect {
+        guard stemCount > 0 else { return .zero }
+        return CGRect(x: 0, y: stemsLane.minY - Self.stemHeader, width: bounds.width, height: Self.stemHeader)
+    }
+    /// The instruments folded to their header row (.zero while their rows are shown, or there are none).
+    var stemsFoldLane: CGRect { stemCount > 0 || !stemsFolded ? .zero : scrolled(stemsBlock) }
     func stemRect(_ i: Int) -> CGRect {
         CGRect(x: 0, y: stemsLane.minY + CGFloat(i) * stemRow, width: bounds.width, height: stemRow)
     }
-    var spectro: CGRect { spectroBase == .zero ? .zero : spectroBase.offsetBy(dx: 0, dy: -clampedScrollY) }
+    /// The whole spectrogram area (.zero while folded).
+    var spectro: CGRect { scrolled(spectroBase) }
+    /// The spectrogram's lanes: one, or the original's over the compared fixed version's.
+    var spectroLanes: [CGRect] {
+        let r = spectro
+        guard r != .zero else { return [] }
+        guard pairedSpectrum else { return [r] }
+        let h = (r.height / 2).rounded(.down)
+        return [CGRect(x: 0, y: r.minY, width: r.width, height: h), CGRect(x: 0, y: r.minY + h, width: r.width, height: r.height - h)]
+    }
+    /// The folded spectrogram's row (.zero while it is shown).
+    var spectroFoldLane: CGRect { scrolled(foldBase) }
+
+    /// A group's header in the header column: its own row (the fixed versions' fold row, the strip over the stem
+    /// rows, a folded group's row), or the top of an open spectrogram's or 음표's cell. `.zero` while the group is
+    /// not there.
+    func headerRect(_ g: Group) -> CGRect {
+        let y: CGFloat, h: CGFloat
+        switch g {
+        case .takes:
+            guard takeCount > 0 else { return .zero }
+            y = takeHeaderRect.minY; h = Self.takeHeader
+        case .spectrum:
+            guard let top = spectroLanes.first?.minY ?? (spectroFoldLane == .zero ? nil : spectroFoldLane.minY) else { return .zero }
+            y = top; h = Self.groupHeader
+        case .notes:
+            guard hasNotesBlock else { return .zero }
+            y = showNotes ? notesLane.minY : notesFoldLane.minY; h = Self.groupHeader
+        case .stems:
+            guard hasStemsBlock else { return .zero }
+            y = stemCount > 0 ? stemsHeaderRect.minY : stemsFoldLane.minY; h = Self.groupHeader
+        }
+        return CGRect(x: 0, y: y, width: gutter, height: h)
+    }
+    /// Whether a group's header is a row of its own (the rest sit on the top of their lane's cell).
+    func headerIsRow(_ g: Group) -> Bool {
+        switch g {
+        case .takes, .stems: return true
+        case .spectrum: return !showSpectrum
+        case .notes: return !showNotes
+        }
+    }
 }
 
 private final class MarkAccessibilityElement: NSAccessibilityElement {
@@ -95,34 +241,69 @@ private final class MarkAccessibilityElement: NSAccessibilityElement {
     }
 }
 
+/// A group's header for VoiceOver: a button that folds or unfolds the group.
+private final class FoldAccessibilityElement: NSAccessibilityElement {
+    var press: (() -> Void)?
+
+    override func accessibilityPerformPress() -> Bool {
+        guard let press else { return false }
+        MainActor.assumeIsolated { press() }
+        return true
+    }
+}
+
 struct TimelineRepresentable: NSViewRepresentable {
     @ObservedObject var model: AppModel
     func makeNSView(context: Context) -> TimelineContainer { TimelineContainer(model: model) }
     func updateNSView(_ view: TimelineContainer, context: Context) {}
 }
 
-/// Static content (redrawn on model changes) with a cheap playhead overlay on top (redrawn every frame).
+/// Static content (redrawn on model changes), a cheap playhead overlay on top (redrawn every frame), and over the
+/// fold row of the open marker's fixed versions the switch that compares them (SwiftUI, so it is the same control
+/// as everywhere else).
 final class TimelineContainer: NSView {
     let content: TimelineContentView
     let overlay: PlayheadOverlay
+    private let takeHost = PassThroughView()
+    private let takeBar: NSHostingView<TakeBar>
     private var bag = Set<AnyCancellable>()
+
+    override var isFlipped: Bool { true }
 
     init(model: AppModel) {
         content = TimelineContentView(model: model)
         overlay = PlayheadOverlay(content: content)
+        takeBar = NSHostingView(rootView: TakeBar(model: model))
         super.init(frame: .zero)
         addSubview(content)
         addSubview(overlay)
+        takeBar.sizingOptions = []
+        takeHost.wantsLayer = true
+        takeHost.layer?.masksToBounds = true
+        takeHost.addSubview(takeBar)
+        addSubview(takeHost)
+        content.lanesMoved = { [weak self] in self?.placeTakeBar() }
         let redraw: () -> Void = { [weak self] in self?.content.needsDisplay = true; self?.overlay.needsDisplay = true }
         let later = { (_: Any) in DispatchQueue.main.async(execute: redraw) }
         model.$marks.sink(receiveValue: later).store(in: &bag)
         model.$selection.sink(receiveValue: later).store(in: &bag)
-        model.$selectedMarkID.sink(receiveValue: later).store(in: &bag)
+        // another marker (or none): its lanes from the top, the original first
+        model.$selectedMarkID.removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.content.scrollToTop(); redraw() }
+        }.store(in: &bag)
         model.$activeSlot.sink(receiveValue: later).store(in: &bag)
+        model.$hearingRemoved.sink(receiveValue: later).store(in: &bag)
+        model.$loadedSlots.sink(receiveValue: later).store(in: &bag)
+        model.$archived.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.content.clampVerticalScroll(); redraw() }
+        }.store(in: &bag)
         model.$analysisVersion.sink(receiveValue: later).store(in: &bag)
         model.$words.sink(receiveValue: later).store(in: &bag)
-        model.$candidates.sink(receiveValue: later).store(in: &bag)
+        model.$candidates.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.content.clampVerticalScroll(); redraw() }
+        }.store(in: &bag)
         model.$looping.sink(receiveValue: later).store(in: &bag)
+        model.$isPlaying.removeDuplicates().sink(receiveValue: later).store(in: &bag)
         model.$showSpectrum.dropFirst().removeDuplicates().sink { [weak self] on in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -130,6 +311,25 @@ final class TimelineContainer: NSView {
                 redraw()
             }
         }.store(in: &bag)
+        // a group folded or unfolded: the lanes under it move
+        model.$takesFolded.dropFirst().removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.content.clampVerticalScroll(); redraw() }
+        }.store(in: &bag)
+        model.$showStems.dropFirst().removeDuplicates().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.content.clampVerticalScroll(); redraw() }
+        }.store(in: &bag)
+        model.$lastHeard.sink(receiveValue: later).store(in: &bag)   // folded, the one lane is the fix compared
+        model.$songEasy.dropFirst().removeDuplicates().sink { [weak self] easy in
+            DispatchQueue.main.async {
+                // the two sides give the song different widths (one has no header column), and the easy side
+                // shows the whole song (it has no zoom buttons to find the way back with): fit it again
+                _ = easy
+                self?.content.fitAll()
+                self?.content.clampVerticalScroll(); redraw()
+            }
+        }.store(in: &bag)
+        model.$checkup.sink(receiveValue: later).store(in: &bag)             // 쉽게 다듬기 draws the found places
+        model.$dismissedFindings.sink(receiveValue: later).store(in: &bag)
         model.$searches.sink(receiveValue: later).store(in: &bag)
         model.$selectionBand.sink(receiveValue: later).store(in: &bag)
         model.$dismissedSuggestions.sink(receiveValue: later).store(in: &bag)
@@ -176,6 +376,66 @@ final class TimelineContainer: NSView {
         super.layout()
         content.frame = bounds
         overlay.frame = bounds
+        placeTakeBar()
+    }
+
+    /// The switch sits on the fold row's body and scrolls with it, under the pinned lanes.
+    private func placeTakeBar() {
+        let L = content.layout
+        let top = L.lyricsLane.maxY
+        takeHost.frame = CGRect(x: content.gutter, y: top, width: max(0, bounds.width - content.gutter),
+                                height: max(0, bounds.height - top))
+        takeBar.isHidden = L.takeCount == 0
+        guard L.takeCount > 0 else { return }
+        takeBar.frame = CGRect(x: 0, y: L.takeHeaderRect.minY - top, width: takeHost.bounds.width, height: TimelineLayout.takeHeader)
+    }
+}
+
+/// Holds a control over the timeline: a click anywhere else goes through to the timeline under it.
+private final class PassThroughView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let v = super.hitTest(point)
+        return v === self ? nil : v
+    }
+}
+
+/// On the fold row over the open marker's fixed versions: the one 원본 | 수정본 switch (` flips it, the digits pick),
+/// and 차이 듣기 (R). It is the same whether the lanes under it are folded or not. Before 2026-12-12 the switch was
+/// in the top bar and again in the panel's rows.
+struct TakeBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if model.selectedMark != nil, let c = model.compareFix {
+                let removed = model.hearingRemoved && model.activeSlot != 0
+                Segmented(items: [(0, String(localized: "원본")),
+                                  (1, model.number(of: c).map { String(localized: "수정본 \($0)") } ?? model.title(of: c))],
+                          selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
+                                             set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
+                          compact: true, keys: model.key(of: c).map { [0: "0", 1: "\($0)"] } ?? [0: "0"],
+                          tints: [1: removed ? Theme.diff : Theme.candidate])
+                    .help("원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 이 마커의 수정본")
+                HStack(spacing: 5) {
+                    KeyCap(key: "`")
+                    Text("오가기").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                }
+                .accessibilityHidden(true)
+                Button { model.toggleRemoved() } label: {
+                    HStack(spacing: 6) {
+                        Text(removed ? String(localized: "수정본 듣기") : String(localized: "차이 듣기")).lineLimit(1)
+                        KeyCap(key: "R")
+                    }
+                }
+                .buttonStyle(OutlineButtonStyle(on: removed))
+                .help(removed ? String(localized: "수정본으로 돌아가기 (R)")
+                      : String(localized: "원본과 이 수정본의 차이만 들어요. 목소리나 악기가 들리면 너무 강하게 수정한 거예요 (R)"))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 }
 
@@ -188,24 +448,38 @@ final class PlayheadOverlay: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let c = content, let model = c.model, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        if model.songEasy { drawEasy(ctx, c, model); return }
         let L = c.layout
         drawSung(ctx, c, model, L.lyricsLane)
+        // where the playhead is in the whole song
+        let ox = c.overviewX(model.cursor)
+        ctx.setFillColor(Theme.playhead.cgColor)
+        ctx.fill(CGRect(x: ox - 0.5, y: L.overviewLane.minY + 13, width: 1, height: L.overviewLane.height - 14))
         let x = c.x(model.cursor)
         guard x >= c.gutter - 1, x <= bounds.width + 1 else { return }
+        // the play line, from the ruler down through every lane; a faint halo keeps it legible over a dense
+        // waveform or the spectrogram
+        let top = L.rulerLane.minY
+        ctx.setFillColor(Theme.lane.withAlphaComponent(0.45).cgColor)
+        ctx.fill(CGRect(x: x - 2, y: top + 8, width: 4, height: bounds.height - top - 8))
         ctx.setFillColor(Theme.playhead.cgColor)
-        ctx.fill(CGRect(x: x - 0.75, y: TimelineLayout.ruler, width: 1.5, height: bounds.height - TimelineLayout.ruler))
+        ctx.fill(CGRect(x: x - 0.75, y: top, width: 1.5, height: bounds.height - top))
         ctx.beginPath()
-        ctx.move(to: CGPoint(x: x - 5, y: TimelineLayout.ruler - 7))
-        ctx.addLine(to: CGPoint(x: x + 5, y: TimelineLayout.ruler - 7))
-        ctx.addLine(to: CGPoint(x: x, y: TimelineLayout.ruler))
+        ctx.move(to: CGPoint(x: x - 6, y: top))
+        ctx.addLine(to: CGPoint(x: x + 6, y: top))
+        ctx.addLine(to: CGPoint(x: x, y: top + 8))
         ctx.closePath()
         ctx.fillPath()
     }
 
-    /// What is being sung now. Zoomed in: the word's bar turns to the "now" colour. Zoomed out: the line's bar
-    /// fills up to the playhead, and the whole line is shown on a plate at its start, the current word underlined.
+    /// What is being sung now. Zoomed in: the word's underline turns to the "now" colour. Zoomed out: the line's box
+    /// fills up to the playhead, and the whole line is written over it on a plate, the current word underlined.
     private func drawSung(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel, _ r: CGRect) {
+        guard r.height > 8 else { return }   // no lyrics: the lane is not there
         let t = model.cursor
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: c.gutter, y: r.minY, width: max(0, bounds.width - c.gutter), height: r.height))
+        defer { ctx.restoreGState() }
         if c.showsWords {
             guard let w = model.word(at: t) else { return }
             ctx.setFillColor(Theme.lyricNow.cgColor)
@@ -214,16 +488,23 @@ final class PlayheadOverlay: NSView {
         }
         guard let line = model.lineSpan(at: t) else { return }
         let a = c.x(line.s)
-        let box = CGRect(x: a, y: r.minY + TimelineContentView.boxTop, width: max(3, c.x(line.e) - a),
-                         height: TimelineContentView.boxHeight)
-        ctx.setFillColor(Theme.lyricNow.withAlphaComponent(0.22).cgColor)
-        ctx.addPath(CGPath(roundedRect: CGRect(x: a, y: box.minY, width: max(2, c.x(t) - a), height: box.height),
-                           cornerWidth: 3, cornerHeight: 3, transform: nil))
-        ctx.fillPath()
         let attrs = c.textAttrs(color: Theme.ink, size: 12.5, weight: .semibold)
         let size = (line.text as NSString).size(withAttributes: attrs)
-        let x0 = min(max(a, c.gutter + 4), bounds.width - size.width - 8)   // keep the whole line on screen
-        let y0 = r.minY + TimelineContentView.plateTop
+        let x0 = min(max(a + 5, c.gutter + 5), bounds.width - size.width - 8)   // keep the whole line on screen
+        let boxW = max(3, c.x(line.e) - a)
+        let plate = CGRect(x: min(a, x0 - 5), y: r.minY + TimelineContentView.boxTop,
+                           width: max(boxW, x0 + size.width + 6 - min(a, x0 - 5)), height: TimelineContentView.boxHeight)
+        ctx.setFillColor(Theme.lane.cgColor)
+        ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
+        ctx.fillPath()
+        ctx.setFillColor(Theme.selected.cgColor)
+        ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
+        ctx.fillPath()
+        ctx.setFillColor(Theme.lyricNow.withAlphaComponent(0.16).cgColor)
+        ctx.addPath(CGPath(roundedRect: CGRect(x: a, y: plate.minY, width: max(2, min(c.x(t), a + boxW) - a), height: plate.height),
+                           cornerWidth: 4, cornerHeight: 4, transform: nil))
+        ctx.fillPath()
+        let y0 = plate.midY - size.height / 2
         (line.text as NSString).draw(at: CGPoint(x: x0, y: y0), withAttributes: attrs)
         // underline the word being sung inside the full line (its place in the text, not its time)
         if let w = model.words[line.words].first(where: { $0.s <= t && t < $0.e }) {
@@ -233,8 +514,71 @@ final class PlayheadOverlay: NSView {
             let wx = x0 + (before as NSString).size(withAttributes: attrs).width
             let ww = (parts[w.index] as NSString).size(withAttributes: attrs).width
             ctx.setFillColor(Theme.lyricNow.cgColor)
-            ctx.fill(CGRect(x: wx, y: y0 + 17, width: max(2, ww), height: 1.5))
+            ctx.fill(CGRect(x: wx, y: plate.maxY - 3.5, width: max(2, ww), height: 1.5))
         }
+    }
+}
+
+/// The original's channels, each with its own peaks (AppModel keeps the mono mix).
+private struct ChannelPeaks {
+    let blockSize: Int
+    let mins: [[Float]], maxs: [[Float]]
+
+    init(_ pcm: PCM, blockSize: Int = 64) {
+        let n = (pcm.frames + blockSize - 1) / blockSize, ch = pcm.channels
+        let p = pcm.base, frames = pcm.frames
+        var mins = [[Float]](), maxs = [[Float]]()
+        for c in 0..<ch {
+            var lo = [Float](repeating: 0, count: n), hi = [Float](repeating: 0, count: n)
+            for b in 0..<n {
+                var l: Float = 0, h: Float = 0
+                var f = b * blockSize
+                let e = min(frames, f + blockSize)
+                while f < e {
+                    let v = p[f * ch + c]
+                    if v < l { l = v }
+                    if v > h { h = v }
+                    f += 1
+                }
+                lo[b] = l; hi[b] = h
+            }
+            mins.append(lo); maxs.append(hi)
+        }
+        self.blockSize = blockSize; self.mins = mins; self.maxs = maxs
+    }
+}
+
+/// What a fixed version took out of a stretch of the song: the original minus it (the channels' mean), as peaks.
+private struct DiffPeaks {
+    let start: Int          // first frame
+    let blockSize: Int
+    let mins: [Float], maxs: [Float]
+    let top: Float          // the loudest absolute value
+
+    init(original a: PCM, fixed b: PCM, frames range: Range<Int>) {
+        let n = max(1, range.count)
+        let block = max(1, n / 6000)
+        let count = (n + block - 1) / block
+        var lo = [Float](repeating: 0, count: count), hi = [Float](repeating: 0, count: count)
+        var top: Float = 0
+        let ch = min(a.channels, b.channels), inv = 1 / Float(max(1, ch))
+        let pa = a.base, pb = b.base, ca = a.channels, cb = b.channels
+        for k in 0..<count {
+            var l: Float = 0, h: Float = 0
+            var f = range.lowerBound + k * block
+            let e = min(range.upperBound, f + block)
+            while f < e {
+                var d: Float = 0
+                for c in 0..<ch { d += pa[f * ca + c] - pb[f * cb + c] }
+                d *= inv
+                if d < l { l = d }
+                if d > h { h = d }
+                f += 1
+            }
+            lo[k] = l; hi[k] = h
+            top = max(top, -l, h)
+        }
+        start = range.lowerBound; blockSize = block; mins = lo; maxs = hi; self.top = top
     }
 }
 
@@ -244,10 +588,28 @@ final class TimelineContentView: NSView {
     private(set) var pps: Double = 10
     private var dragStart: CGFloat?
     private var dragging = false
-    private var boxStartY: CGFloat?   // a drag that started on the frequency view makes a box
+    private var boxLane: CGRect?      // a drag that started on a spectrogram makes a box there
+    private var boxStartY: CGFloat?
+    private var overviewDrag = false  // dragging in 곡 전체 moves the view
     private var draggingMark: (id: String, edge: Int, grab: Double)?   // edge: 0 = move, -1 = start, 1 = end
-    private var drawnGutter = TimelineLayout.gutterPlain
     private var scrollY: CGFloat = 0
+    /// The fold row of the fixed versions moved (a marker opened, a scroll): the container places its switch.
+    var lanesMoved: (() -> Void)?
+    private var drawnTakeHeader = CGRect.null
+    private var stereo: (pcm: PCM, peaks: ChannelPeaks)?
+    private var stereoBusy: PCM?
+    private var diff: (original: PCM, fixed: PCM, frames: Range<Int>, peaks: DiffPeaks)?
+    private var diffBusy: (PCM, PCM, Range<Int>)?
+    /// 쉽게 다듬기 (EasyStage.swift): what was last drawn, for the playhead overlay and for clicks.
+    var easyBars: [(rect: CGRect, plain: Bool)] = []
+    var easyHits: [EasyPlaceHit] = []
+    var easyLyricRow: [(line: LineSpan, x: CGFloat, width: CGFloat)] = []
+    var easyLyricWidths: [String: CGFloat] = [:]
+    /// The stretch being dragged over the easy side's waveform (it becomes a marker on mouse-up).
+    var easyDrag: ClosedRange<Double>?
+    /// The place the mouse went down on there: it opens on mouse-up, unless the mouse was dragged.
+    var easyDown: EasyPlaceHit?
+    var isEasy: Bool { model?.songEasy ?? false }
 
     init(model: AppModel) {
         self.model = model
@@ -263,35 +625,79 @@ final class TimelineContentView: NSView {
     override func viewDidMoveToWindow() { Self.keys = self; window?.makeFirstResponder(self) }
     override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
 
+    /// The open marker's fixed versions (not the ones put away), by number.
+    var allTakes: [Candidate] {
+        // 쉽게 다듬기 compares in the side panel (원본 against one fixed version): no lanes for them
+        guard let model, !model.songEasy, let m = model.selectedMark else { return [] }
+        return model.shownCandidates(for: m.id).sorted { (model.number(of: $0) ?? .max) < (model.number(of: $1) ?? .max) }
+    }
+
+    /// The ones that have a lane: each of them, or, folded, only the one the original is compared with (the
+    /// switch's 수정본 N, 차이 and the second spectrogram are all about that one).
+    var takeLanes: [Candidate] {
+        let all = allTakes
+        guard let model, model.takesFolded, all.count >= 2 else { return all }
+        return [model.compareFix.flatMap { c in all.first { $0.id == c.id } } ?? all[0]]
+    }
+
+    /// The instruments the song has (shown as rows, or folded to one).
+    private var stemsPresent: Int {
+        guard let model, !model.songEasy else { return 0 }
+        return min(Player.stemCount, model.stems?.present.count ?? 0)
+    }
+
     var layout: TimelineLayout {
-        TimelineLayout(bounds: bounds, showSpectrum: model?.showSpectrum ?? false,
-                       stemCount: min(Player.stemCount, model?.stems?.present.count ?? 0),
-                       gutter: gutter,
-                       noteRows: model?.noteTrack?.range.count ?? 0,
-                       scrollY: scrollY)
+        let takes = takeLanes.count
+        let spectrum = model?.spectrumShown ?? false
+        let easy = model?.songEasy ?? false
+        let stems = stemsPresent, stemsShown = model?.showStems ?? true
+        let noteRows = easy ? 0 : model?.noteTrack?.range.count ?? 0
+        return TimelineLayout(bounds: bounds, showSpectrum: spectrum,
+                              stemCount: stemsShown ? stems : 0,
+                              gutter: gutter,
+                              noteRows: noteRows,
+                              scrollY: scrollY,
+                              takeCount: takes,
+                              pairedSpectrum: spectrum && takes > 0 && model?.compareFix != nil,
+                              easy: easy,
+                              notesFolded: !easy && noteRows == 0 && (model?.hasNotes ?? false),
+                              stemsFolded: stems > 0 && !stemsShown,
+                              // the easy side draws its own stage: the pinned lanes are not its concern
+                              hasSections: easy || (model?.lineSpans.contains { $0.section != nil } ?? false),
+                              hasLyrics: easy || !(model?.words.isEmpty ?? true))
     }
 
     func clampVerticalScroll() {
         scrollY = min(layout.maxScrollY, max(0, scrollY))
     }
 
+    func scrollToTop() {
+        scrollY = 0
+    }
+
+    /// The spectrogram just turned on: bring it into view when it is the last lane (at an open marker it sits
+    /// right under the fixed versions, in view already).
     func revealSpectrum() {
         let L = layout
-        guard L.maxScrollY > 0 else { return }
+        guard L.maxScrollY > 0, takeLanes.isEmpty else { return }
         scrollY = L.maxScrollY
         redrawAll()
     }
 
     // MARK: coordinates
 
-    var gutter: CGFloat { (model?.stems?.present.isEmpty ?? true) ? TimelineLayout.gutterPlain : TimelineLayout.gutterStems }
+    /// The header column; on the easy side there is none, only a margin on each side of the waveform.
+    var gutter: CGFloat { isEasy ? EasyStage.margin : TimelineLayout.gutterPlain }
     var duration: Double { max(model?.duration ?? 1, 0.1) }
-    var contentWidth: CGFloat { max(100, bounds.width - gutter) }
+    var contentWidth: CGFloat { max(100, bounds.width - gutter - (isEasy ? EasyStage.margin : 0)) }
     var minPPS: Double { Double(contentWidth) / duration }
     let maxPPS: Double = 40_000   // 1 ms = 40 px
 
     func x(_ t: Double) -> CGFloat { gutter + CGFloat((t - viewStart) * pps) }
     func t(_ x: CGFloat) -> Double { viewStart + Double(x - gutter) / pps }
+    /// 곡 전체: the whole song across the time area, whatever the zoom.
+    func overviewX(_ t: Double) -> CGFloat { gutter + CGFloat(t / duration) * contentWidth }
+    private var visibleSeconds: Double { Double(contentWidth) / pps }
 
     /// Words are drawn one by one once a typical word has room; otherwise whole lines.
     var showsWords: Bool { pps >= 45 }
@@ -326,9 +732,32 @@ final class TimelineContentView: NSView {
         redrawAll()
     }
 
-    /// Bring `time` into view; zoom in to about 6 s around it when the whole song is shown.
+    /// Bring `time` into view. An opened marker gets the middle of the view, wide enough to work on (a 0.7 s
+    /// marker would be a sliver in a view of the whole song); anything else zooms in to about 6 s when the whole
+    /// song is shown.
     func reveal(_ time: Double) {
-        let visible = Double(contentWidth) / pps
+        let visible = visibleSeconds
+        // the easy side stays on the view it has (the whole song unless the person zoomed): a marker opened there is
+        // for hearing, and a view jumping to 3 seconds wide leaves nothing to find the place by
+        if model?.songEasy == true {
+            if time < viewStart || time > viewStart + visible {
+                viewStart = time - visible * 0.25
+                clampView()
+                redrawAll()
+            }
+            return
+        }
+        if let m = model?.selectedMark, abs(m.start - time) < 1e-6, !m.isPoint {
+            let length = m.end - m.start, width = CGFloat(length * pps)
+            if visible > 30 || width < 48 || width > contentWidth * 0.8 {
+                let span = min(max(length * 6, 3), max(length * 1.5, 20))
+                pps = Double(contentWidth) / span
+                viewStart = (m.start + m.end) / 2 - span / 2
+                clampView()
+                redrawAll()
+                return
+            }
+        }
         if visible > 30 {
             pps = Double(contentWidth) / 6
             viewStart = time - 2
@@ -366,127 +795,411 @@ final class TimelineContentView: NSView {
         redrawAll()
     }
 
+    /// A click or a drag in 곡 전체: the view's middle goes there, at the same zoom.
+    private func scrollOverview(to px: CGFloat) {
+        let time = Double((px - gutter) / contentWidth) * duration
+        viewStart = time - visibleSeconds / 2
+        clampView()
+        redrawAll()
+    }
+
     // MARK: drawing
+
+    /// The slot of the fixed version compared at the open marker, once its audio is in.
+    private func compareSlot(_ model: AppModel) -> Int? {
+        model.compareFix.flatMap { model.playSlot(of: $0) }.flatMap { model.loadedSlots.contains($0) ? $0 : nil }
+    }
+
+    /// Where a fixed version sits on its lane: its own stretch of the song, else its marker's.
+    private func span(of c: Candidate, at m: Mark?) -> ClosedRange<Double> {
+        if let r = c.region, r.count == 2, r[1] > r[0] { return r[0]...r[1] }
+        let changed = (c.changed ?? []).filter { $0.count == 2 }
+        if let a = changed.map({ $0[0] }).min(), let b = changed.map({ $0[1] }).max(), b > a { return a...b }
+        if let m { return m.isPoint ? max(0, m.start - 0.2)...(m.start + 0.2) : m.start...m.end }
+        return 0...duration
+    }
+
+    /// A lane's frame: the header cell, the body, and the line under both. `ends`: the last lane of its group,
+    /// which is parted from the next group by the stronger line (inside a group the quieter one).
+    private func laneFrame(_ ctx: CGContext, _ r: CGRect, body: NSColor = Theme.lane, header: NSColor = Theme.surface,
+                           ends: Bool = false) {
+        guard r.height > 0 else { return }
+        ctx.setFillColor(header.cgColor)
+        ctx.fill(CGRect(x: 0, y: r.minY, width: gutter, height: r.height))
+        ctx.setFillColor(body.cgColor)
+        ctx.fill(CGRect(x: gutter, y: r.minY, width: bounds.width - gutter, height: r.height))
+        ctx.setFillColor((ends ? Theme.hairline : Theme.line2).cgColor)
+        ctx.fill(CGRect(x: 0, y: r.maxY - 1, width: bounds.width, height: 1))
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let model, let ctx = NSGraphicsContext.current?.cgContext else { return }
-        if gutter != drawnGutter {
-            // stems came or went: the time area changed width; a whole-song view stays whole
-            let wasFit = abs(pps - Double(bounds.width - drawnGutter) / duration) < 1e-6
-            drawnGutter = gutter
-            if wasFit { pps = minPPS }
-            clampView()
+        if model.songEasy {
+            drawEasy(ctx, model)
+            if drawnTakeHeader != .null {
+                drawnTakeHeader = .null
+                DispatchQueue.main.async { [weak self] in self?.lanesMoved?() }
+            }
+            return
         }
         clampVerticalScroll()
         let L = layout
-        ctx.setFillColor(Theme.bg.cgColor)
-        ctx.fill(bounds)
+        let takes = takeLanes
+        let open = model.selectedMark
         let slot = model.loadedSlots.contains(model.activeSlot) ? model.activeSlot : 0
-        let scrollClip = CGRect(x: gutter, y: L.lyricsLane.maxY, width: contentWidth, height: max(0, bounds.height - L.lyricsLane.maxY))
+        let compare = compareSlot(model)
+        let pinned = L.lyricsLane.maxY
+        ctx.setFillColor(Theme.canvas.cgColor)
+        ctx.fill(bounds)
+
+        // the scrolling lanes
         ctx.saveGState()
-        ctx.clip(to: scrollClip)
-        if model.showSpectrum { drawSpectrogram(ctx, L.spectro, model.spectrograms[slot] ?? model.spectrograms[0]) }
-        drawMarkBands(ctx, L, model)
-        drawSelection(ctx, L, model, includeBandBox: true)
-        drawMarkBoxes(ctx, L, model)
-        drawBars(ctx, L.wave, model)
-        drawWave(ctx, L.wave, model: model, slot: slot)
-        drawStems(ctx, L, model)
-        drawNotes(ctx, L.notesLane, model)
-        ctx.restoreGState()
+        ctx.clip(to: CGRect(x: 0, y: pinned, width: bounds.width, height: max(0, bounds.height - pinned)))
+        // the groups: 원본, the fixed versions with 차이, the spectrogram, 음표, the instruments
+        laneFrame(ctx, L.wave, ends: true)
+        if L.takeCount > 0 {
+            laneFrame(ctx, L.takeHeaderRect, body: Theme.surface)
+            for i in takes.indices { laneFrame(ctx, L.takeRect(i)) }
+            laneFrame(ctx, L.diffRect, ends: true)
+        }
+        if L.showNotes { laneFrame(ctx, L.notesLane, ends: true) }
+        laneFrame(ctx, L.notesFoldLane, body: Theme.surface, ends: true)
+        if L.stemCount > 0 {
+            laneFrame(ctx, L.stemsHeaderRect, body: Theme.surface)
+            for i in 0..<L.stemCount { laneFrame(ctx, L.stemRect(i), ends: i == L.stemCount - 1) }
+        }
+        laneFrame(ctx, L.stemsFoldLane, body: Theme.surface, ends: true)
+        let spectroLanes = L.spectroLanes
+        for (i, r) in spectroLanes.enumerated() { laneFrame(ctx, r, ends: i == spectroLanes.count - 1) }
+        laneFrame(ctx, L.spectroFoldLane, body: Theme.surface, ends: true)
 
         ctx.saveGState()
-        ctx.clip(to: CGRect(x: gutter, y: 0, width: contentWidth, height: L.lyricsLane.maxY))
-        drawMarkBands(ctx, L, model)
-        drawSelection(ctx, L, model, includeBandBox: false)
-        drawLyrics(ctx, L.lyricsLane, model)
-        drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: slot)
-        drawRuler(ctx, L)
-        drawSuggestionPins(ctx, L, model)
-        drawMarkPins(ctx, L, model)
-        drawRangeTag(ctx, L, model)
+        ctx.clip(to: CGRect(x: gutter, y: pinned, width: contentWidth, height: max(0, bounds.height - pinned)))
+        if model.spectrumShown {
+            let lanes = L.spectroLanes
+            if lanes.count == 2 {
+                drawSpectrogram(ctx, lanes[0], model.spectrograms[0])
+                drawSpectrogram(ctx, lanes[1], compare.flatMap { model.spectrograms[$0] })
+            } else if let r = lanes.first {
+                drawSpectrogram(ctx, r, model.spectrograms[slot] ?? model.spectrograms[0])
+            }
+        }
+        drawBars(ctx, L.wave.insetBy(dx: 0, dy: 5), model)
+        drawWave(ctx, L.wave, model: model, slot: takes.isEmpty ? slot : 0)
+        if L.takeCount > 0 {
+            for (i, c) in takes.enumerated() {
+                drawTake(ctx, L.takeRect(i), c, model: model, open: open)
+            }
+            drawDiff(ctx, L.diffRect, model: model, slot: compare, open: open)
+        }
+        drawStems(ctx, L, model)
+        drawNotes(ctx, L.notesLane, model)
+        // over the sounds, so the open marker's stretch reads down every lane (the spectrogram is left clear)
+        drawMarkSpans(ctx, L, model, top: pinned)
+        drawSelection(ctx, L, model, top: pinned, includeBandBox: true)
+        drawMarkBoxes(ctx, L, model)
         ctx.restoreGState()
-        drawLaneNames(ctx, L)
+        drawScrollHeaders(ctx, L, model, takes: takes, compare: compare)
+        ctx.restoreGState()
+
+        // the pinned lanes
+        laneFrame(ctx, L.overviewLane, body: Theme.surface)
+        laneFrame(ctx, L.rulerLane, body: Theme.surface)
+        laneFrame(ctx, L.sectionsLane)
+        laneFrame(ctx, L.markersLane)
+        laneFrame(ctx, L.lyricsLane)
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: gutter, y: 0, width: contentWidth, height: pinned))
+        drawOverview(ctx, L.overviewLane, model)
+        drawRuler(ctx, L, model)
+        drawSections(ctx, L.sectionsLane, model)
+        drawMarkSpans(ctx, L, model, top: L.markersLane.minY, bottom: pinned)
+        drawSelection(ctx, L, model, top: L.sectionsLane.minY, bottom: pinned, includeBandBox: false)
+        drawLyrics(ctx, L.lyricsLane, model)
+        drawMelodyChanges(ctx, L.lyricsLane, model: model, slot: compare ?? slot)
+        drawSuggestionPins(ctx, L, model)
+        drawFlags(ctx, L, model)
+        ctx.restoreGState()
+        drawPinnedHeaders(ctx, L, model)
+
+        // the header column's edge, and the line under the pinned lanes
+        ctx.setFillColor(Theme.line.cgColor)
+        ctx.fill(CGRect(x: gutter - 1, y: 0, width: 1, height: bounds.height))
+        ctx.fill(CGRect(x: 0, y: pinned - 1, width: bounds.width, height: 1))
         if L.maxScrollY > 0 {
-            let trackY = L.lyricsLane.maxY + 4
+            let trackY = pinned + 4
             let trackH = max(20, bounds.height - trackY - 4)
-            let totalH = L.contentBottom - L.lyricsLane.maxY
+            let totalH = L.contentBottom - pinned
             let thumbH = max(24, trackH * trackH / max(trackH, totalH))
             let thumbY = trackY + (trackH - thumbH) * (L.clampedScrollY / L.maxScrollY)
             let thumb = CGRect(x: bounds.width - 6, y: thumbY, width: 3.5, height: thumbH)
-            ctx.setFillColor(Theme.sub.withAlphaComponent(0.38).cgColor)
+            ctx.setFillColor(Theme.sub.withAlphaComponent(0.45).cgColor)
             ctx.addPath(CGPath(roundedRect: thumb, cornerWidth: 1.75, cornerHeight: 1.75, transform: nil))
             ctx.fillPath()
         }
         if model.player?.source(0) == nil, model.root != nil {
-            drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: 64, y: max(L.lyricsLane.maxY + 12, L.wave.midY - 8)), color: Theme.sub, size: 13)
+            drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: gutter + 14, y: L.wave.midY - 8), color: Theme.sub, size: 13)
+        }
+        let header = L.takeCount > 0 ? L.takeHeaderRect : .null
+        if header != drawnTakeHeader {
+            drawnTakeHeader = header
+            DispatchQueue.main.async { [weak self] in self?.lanesMoved?() }
         }
     }
 
-    private func drawLaneNames(_ ctx: CGContext, _ L: TimelineLayout) {
-        guard let model else { return }
-        let wide = gutter > TimelineLayout.gutterPlain
-        let parts = Array((model.stems?.present ?? []).prefix(L.stemCount))
-        ctx.setFillColor(Theme.line.cgColor)
-        ctx.fill(CGRect(x: gutter - 1, y: L.rulerLane.maxY, width: 1, height: bounds.height - L.rulerLane.maxY))
+    // MARK: headers
 
-        func drawLabel(_ name: String, in r: CGRect, right: CGFloat, color: NSColor) {
-            guard r.height > 0 else { return }
-            let left: CGFloat = wide ? 10 : 2
-            var fontSize: CGFloat = 11.5
-            var attrs = textAttrs(color: color, size: fontSize, weight: .medium)
-            var size = (name as NSString).size(withAttributes: attrs)
-            let room = right - left - (wide ? 0 : 6)
-            if size.width > room {
-                fontSize = max(7.5, fontSize * room / size.width)
-                attrs = textAttrs(color: color, size: fontSize, weight: .medium)
-                size = (name as NSString).size(withAttributes: attrs)
+    /// The header column's three columns (2026-12-13): a fold chevron, then a picture (a key cap or a lane's icon;
+    /// a row under a group header that has no picture starts its text here), then the text.
+    enum Col {
+        /// The chevron's centre.
+        static let chevron: CGFloat = 8
+        /// A key cap's left edge (18 wide); an icon's box is 16...30.
+        static let glyph: CGFloat = 14
+        /// A stem's name, under its group header's icon.
+        static let child: CGFloat = 16
+        static let text: CGFloat = 40
+    }
+
+    /// What kind of lane a header is: a small grey picture before its name. Kinds only: the fixed versions' own
+    /// lanes have their key caps and the instruments' rows their buttons.
+    enum LaneIcon: CaseIterable {
+        case overview, tempo, sections, markers, lyrics, original, takes, diff, spectrum, notes, stems
+
+        /// The SF Symbol (nil: drawn here, no symbol says a spectrogram).
+        var symbol: String? {
+            switch self {
+            case .overview: return "map"
+            case .tempo: return "metronome"
+            case .sections: return "rectangle.split.3x1"
+            case .markers: return "flag"
+            case .lyrics: return "text.alignleft"
+            case .original: return "waveform"
+            case .takes: return "rectangle.stack"
+            case .diff: return "plusminus"
+            case .spectrum: return nil
+            case .notes: return "music.note"
+            case .stems: return "slider.vertical.3"
             }
-            let x0 = wide ? left : gutter - 8 - size.width
-            (name as NSString).draw(at: CGPoint(x: x0, y: r.midY - size.height / 2), withAttributes: attrs)
         }
+    }
 
-        drawLabel(String(localized: "가사"), in: L.lyricsLane, right: gutter, color: Theme.sub)
+    private func laneIcon(_ ctx: CGContext, _ icon: LaneIcon, midY: CGFloat) {
+        let box = CGRect(x: 16, y: midY - 7, width: 14, height: 14)
+        if let name = icon.symbol {
+            drawSymbol(name, in: box, size: 11, color: Theme.sub, weight: .medium)
+            return
+        }
+        // the spectrogram: three bands, faint at the top and full at the bottom, as the picture itself is
+        for (k, alpha) in [0.35, 0.65, 1.0].enumerated() {
+            let bar = CGRect(x: box.minX + 1, y: box.minY + 1.5 + CGFloat(k) * 4, width: 12, height: 3)
+            ctx.setFillColor(Theme.sub.withAlphaComponent(alpha).cgColor)
+            ctx.addPath(CGPath(roundedRect: bar, cornerWidth: 1, cornerHeight: 1, transform: nil))
+            ctx.fillPath()
+        }
+    }
 
-        ctx.saveGState()
-        ctx.clip(to: CGRect(x: 0, y: L.lyricsLane.maxY, width: gutter, height: max(0, bounds.height - L.lyricsLane.maxY)))
-        var names: [(String, CGRect, CGFloat, NSColor)] = [(String(localized: "소리"), L.wave, gutter, Theme.sub)]
-        if let t = model.noteTrack {
+    /// A lane's name in its header cell, with a quieter second line (beside the name when the lane is too low) and
+    /// its icon before it. `quiet`: a pinned lane's name, a step under the lanes one works on.
+    private func headerName(_ name: String, sub: String? = nil, in r: CGRect, left: CGFloat = Col.text, right: CGFloat? = nil,
+                            color: NSColor = Theme.ink, quiet: Bool = false, icon: LaneIcon? = nil) {
+        guard r.height > 4 else { return }
+        let right = right ?? gutter - 10
+        let attrs = textAttrs(color: color, size: quiet ? 12 : 12.5, weight: quiet ? .medium : .semibold)
+        let size = (name as NSString).size(withAttributes: attrs)
+        let subAttrs = textAttrs(color: Theme.sub, size: 11.5, weight: .medium)
+        let two = sub != nil && r.height >= 40
+        let y = two ? r.midY - size.height + 1 : r.midY - size.height / 2
+        if let icon, let ctx = NSGraphicsContext.current?.cgContext { laneIcon(ctx, icon, midY: y + size.height / 2) }
+        drawTruncated(name, in: CGRect(x: left, y: y, width: max(0, right - left), height: size.height + 1), attrs: attrs)
+        guard let sub else { return }
+        if two {
+            drawTruncated(sub, in: CGRect(x: left, y: y + size.height, width: max(0, right - left), height: 16), attrs: subAttrs)
+        } else {
+            let sx = left + min(size.width, right - left) + 7
+            if sx < right - 12 {
+                drawTruncated(sub, in: CGRect(x: sx, y: r.midY - 7, width: right - sx, height: 16), attrs: subAttrs)
+            }
+        }
+    }
+
+    /// The sound being heard: a speaker at a header's right end (the top bar says which in words, and the
+    /// header's tooltip). Returns where the header's text has to stop.
+    @discardableResult
+    private func heardMark(in r: CGRect, color: NSColor) -> CGFloat {
+        let box = CGRect(x: gutter - 24, y: r.midY - 7, width: 14, height: 14)
+        drawSymbol("speaker.wave.2.fill", in: box, size: 9.5, color: color)
+        return box.minX - 6
+    }
+
+    /// A key cap drawn by hand: the digit that plays a lane.
+    private func keyCap(_ ctx: CGContext, _ key: String, at p: CGPoint, color: NSColor) {
+        let box = CGRect(x: p.x, y: p.y - 9, width: 18, height: 18)
+        ctx.setStrokeColor(color.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(1)
+        ctx.addPath(CGPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4.5, cornerHeight: 4.5, transform: nil))
+        ctx.strokePath()
+        let attrs = textAttrs(color: color, size: 11, weight: .semibold, mono: true)
+        let size = (key as NSString).size(withAttributes: attrs)
+        (key as NSString).draw(at: CGPoint(x: box.midX - size.width / 2, y: box.midY - size.height / 2), withAttributes: attrs)
+    }
+
+    /// A small tag at a header's right end ("고를 것 2", "선택됨"). Returns where it starts.
+    private func endTag(_ text: String, midY: CGFloat, right: CGFloat? = nil, color: NSColor, weight: NSFont.Weight = .bold) -> CGFloat {
+        let attrs = textAttrs(color: color, size: 11.5, weight: weight)
+        let size = (text as NSString).size(withAttributes: attrs)
+        let x0 = (right ?? gutter - 10) - size.width
+        (text as NSString).draw(at: CGPoint(x: x0, y: midY - size.height / 2), withAttributes: attrs)
+        return x0
+    }
+
+    private func drawPinnedHeaders(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        headerName(String(localized: "곡 전체"), sub: model.duration > 0 ? Fmt.clock(model.duration) : nil, in: L.overviewLane,
+                   color: Theme.soft, quiet: true, icon: .overview)
+        if let bpm = model.tempo?.bpm, bpm.isFinite, bpm > 0 {
+            headerName(String(format: "%.0f BPM", bpm), in: L.rulerLane, color: Theme.sub, quiet: true, icon: .tempo)
+        }
+        headerName(String(localized: "구간"), in: L.sectionsLane, color: Theme.soft, quiet: true, icon: .sections)
+        // the count gives way to the tag: "Markers 12" would run into "To choose: 12"
+        let n = model.markCounts
+        var right: CGFloat?
+        if n.toChoose > 0 {
+            right = endTag(String(localized: "고를 것 \(n.toChoose)"), midY: L.markersLane.midY, color: Theme.markTone) - 8
+        }
+        headerName(String(localized: "마커"), sub: model.marks.isEmpty ? nil : "\(model.marks.count)", in: L.markersLane,
+                   right: right, color: Theme.soft, quiet: true, icon: .markers)
+        headerName(String(localized: "가사"), in: L.lyricsLane, color: Theme.soft, quiet: true, icon: .lyrics)
+    }
+
+    /// A group's header: its cell in the one grey (a step darker under the mouse), the chevron when it folds, then
+    /// its icon and name.
+    private func groupHeader(_ ctx: CGContext, _ g: TimelineLayout.Group, _ L: TimelineLayout, name: String, sub: String? = nil,
+                             right: CGFloat? = nil, open: Bool, folds: Bool = true, icon: LaneIcon) {
+        let r = L.headerRect(g)
+        guard r != .zero else { return }
+        let hot = folds && hoveredGroup == g
+        ctx.setFillColor((hot ? Theme.wellShade : Theme.well).cgColor)
+        ctx.fill(CGRect(x: 0, y: r.minY, width: gutter - 1, height: r.height - (L.headerIsRow(g) ? 1 : 0)))
+        if folds { drawFold(ctx, open: open, at: CGPoint(x: Col.chevron, y: r.midY), color: hot ? Theme.ink : Theme.sub) }
+        headerName(name, sub: sub, in: r, right: right, icon: icon)
+    }
+
+    /// A fixed version's name on its lane: "치익 소리 줄임 · 보통" is the recipe, and its strength on a second line.
+    /// Right under a lane of the same recipe (one group at several strengths) only the strength is written: the
+    /// recipe's name three times over told nothing apart.
+    static func takeLabel(at i: Int, in takes: [Candidate], title: (Candidate) -> String) -> (name: String, sub: String?) {
+        func split(_ t: String) -> (String, String)? {
+            t.range(of: " · ").map { (String(t[..<$0.lowerBound]), String(t[$0.upperBound...])) }
+        }
+        let full = title(takes[i])
+        guard let (name, strength) = split(full) else { return (full, nil) }
+        if i > 0, let g = takes[i].group, takes[i - 1].group == g, split(title(takes[i - 1]))?.0 == name {
+            return (strength, nil)
+        }
+        return (name, strength)
+    }
+
+    /// A group's name as its header says it (and as VoiceOver reads it).
+    func groupTitle(_ g: TimelineLayout.Group, _ model: AppModel) -> String {
+        switch g {
+        case .takes:
+            let n = model.selectedMark.map { model.number(of: $0) } ?? 0
+            return String(localized: "마커 \(n)의 수정본 \(allTakes.count)개")
+        case .spectrum: return String(localized: "스펙트로그램")
+        case .notes: return String(localized: "음표")
+        case .stems: return String(localized: "스템")
+        }
+    }
+
+    /// Whether a group is unfolded now.
+    func groupOpen(_ g: TimelineLayout.Group, _ model: AppModel) -> Bool {
+        switch g {
+        case .takes: return !model.takesFolded
+        case .spectrum: return model.spectrumShown
+        case .notes: return model.notesShown
+        case .stems: return model.showStems
+        }
+    }
+
+    private func drawScrollHeaders(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel, takes: [Candidate], compare: Int?) {
+        let parts = Array((model.stems?.present ?? []).prefix(L.stemCount))
+        let open = model.selectedMark
+        let hearingOriginal = model.activeSlot == 0
+        // 원본: at an open marker its key cap, and the speaker while it is the one heard
+        if !takes.isEmpty {
+            var right: CGFloat?
+            if hearingOriginal { right = heardMark(in: L.wave, color: Theme.waveNow) }
+            keyCap(ctx, "0", at: CGPoint(x: Col.glyph, y: L.wave.midY), color: hearingOriginal ? Theme.ink : Theme.sub)
+            headerName(String(localized: "원본"), in: L.wave, right: right)
+        } else {
+            headerName(String(localized: "원본"), sub: model.activeSlot != 0 ? model.activeLabel : nil, in: L.wave, icon: .original)
+        }
+        if let m = open, !takes.isEmpty {
+            // one fixed version has nothing to fold: no chevron
+            groupHeader(ctx, .takes, L, name: groupTitle(.takes, model), open: !model.takesFolded,
+                        folds: allTakes.count >= 2, icon: .takes)
+            // while the difference is heard the speaker is on 차이 alone
+            let removed = model.hearingRemoved && !hearingOriginal
+            for (i, c) in takes.enumerated() {
+                let r = L.takeRect(i)
+                let heard = model.playSlot(of: c).map { model.activeSlot == $0 } ?? false
+                var right = gutter - 10
+                if heard, !removed {
+                    right = heardMark(in: r, color: Theme.waveNow)
+                } else if m.chosen_candidate_id == c.id {
+                    right = endTag(String(localized: "선택됨"), midY: r.midY, color: Theme.ink, weight: .semibold) - 8
+                }
+                if let key = model.key(of: c) {
+                    keyCap(ctx, "\(key)", at: CGPoint(x: Col.glyph, y: r.midY), color: heard ? Theme.ink : Theme.sub)
+                }
+                let label = Self.takeLabel(at: i, in: takes, title: model.title(of:))
+                headerName(label.name, sub: label.sub, in: r, right: right, color: heard ? Theme.ink : Theme.soft)
+            }
+            let what = model.compareFix.flatMap { model.number(of: $0) }.map { String(localized: "원본과 수정본 \($0)의 차이") }
+            var right: CGFloat?
+            if removed { right = heardMark(in: L.diffRect, color: Theme.diff) }
+            headerName(String(localized: "차이"), sub: what, in: L.diffRect, right: right, icon: .diff)
+        }
+        // 음표: the part shown beside the name (a menu when there are several), or folded to the name alone
+        if L.showNotes, let t = model.noteTrack {
             let multi = (model.melody?.tracks.count ?? 0) > 1
-            let noteLabel = multi ? "\(t.shown) ▾\n\(String(localized: "음표"))" : String(localized: "\(t.shown)\n음표")
-            names.append((noteLabel, L.notesLane, gutter, Theme.sub))
+            groupHeader(ctx, .notes, L, name: groupTitle(.notes, model), sub: multi ? "\(t.shown) ▾" : t.shown, open: true, icon: .notes)
+        } else {
+            groupHeader(ctx, .notes, L, name: groupTitle(.notes, model), open: false, icon: .notes)
         }
         for (i, part) in parts.enumerated() {
             // the name stops short of its buttons; a part only for listening is a step fainter
-            let room = (trackButtons(i, part, L).map(\.1.minX).min() ?? gutter) - 4
-            let heard = model.stemHeard(part.part)
-            names.append((part.shown, L.stemRect(i), room, heard ? Theme.ink : Theme.sub))
-        }
-        if model.showSpectrum { names.append((String(localized: "스펙트로그램"), L.spectro, gutter, Theme.sub)) }
-        for (name, r, right, color) in names { drawLabel(name, in: r, right: right, color: color) }
-        if let bpm = model.tempo?.bpm, bpm.isFinite, bpm > 0, L.wave.height >= 44 {
-            // the song's tempo, small under the sound lane's name (tempo.json)
-            let tag = String(format: "%.0f BPM", bpm) as NSString
-            let attrs = textAttrs(color: Theme.sub.withAlphaComponent(0.85), size: 8.5, mono: true)
-            let size = tag.size(withAttributes: attrs)
-            let x0 = wide ? 10 : max(2, gutter - 8 - size.width)
-            tag.draw(at: CGPoint(x: x0, y: L.wave.midY + 8), withAttributes: attrs)
+            let room = (trackButtons(i, part, L).map(\.1.minX).min() ?? gutter) - 6
+            headerName(part.shown, in: L.stemRect(i), left: Col.child, right: room, color: model.stemHeard(part.part) ? Theme.ink : Theme.sub)
         }
         if !parts.isEmpty {
-            // column names over the buttons, so the icons read without hovering
+            // the header strip: the group's name, and the column names over the buttons, so the icons read
+            // without hovering
+            let strip = L.stemsHeaderRect
+            groupHeader(ctx, .stems, L, name: groupTitle(.stems, model), sub: "\(parts.count)",
+                        right: (trackColumns(L).map(\.1).min() ?? gutter) - 6, open: true, icon: .stems)
             for (b, x0, w) in trackColumns(L) {
                 let name = b.title as NSString
-                var size: CGFloat = 9.5
-                var attrs = textAttrs(color: Theme.sub, size: size, weight: .medium)
-                var sz = name.size(withAttributes: attrs)
-                let room = w + 4
-                if sz.width > room {
-                    size = max(7, size * room / sz.width)
-                    attrs = textAttrs(color: Theme.sub, size: size, weight: .medium)
-                    sz = name.size(withAttributes: attrs)
-                }
-                name.draw(at: CGPoint(x: x0 + w / 2 - sz.width / 2, y: L.stemsLane.minY - sz.height - 1), withAttributes: attrs)
+                let attrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)
+                let sz = name.size(withAttributes: attrs)
+                name.draw(at: CGPoint(x: x0 + w / 2 - sz.width / 2, y: strip.midY - sz.height / 2), withAttributes: attrs)
             }
+        } else if L.stemsFoldLane != .zero {
+            // folded, the parts still sound as their 솔로 and 뮤트 say: the row says how many are on, or the
+            // changed sound would have no reason on screen
+            let present = Array((model.stems?.present ?? []).prefix(Player.stemCount))
+            let solo = present.filter { model.soloStems.contains($0.part) }.count
+            let mute = present.filter { model.mutedStems.contains($0.part) }.count
+            var tags: [(String, NSColor)] = []
+            if mute > 0 { tags.append((String(localized: "뮤트 \(mute)"), Theme.caution)) }
+            if solo > 0 { tags.append((String(localized: "솔로 \(solo)"), Theme.loop)) }
+            let attrs = textAttrs(color: Theme.ink, size: 11.5, weight: .bold)
+            let widths = tags.map { ($0.0 as NSString).size(withAttributes: attrs).width }
+            let start = gutter - 10 - widths.reduce(0, +) - CGFloat(max(0, tags.count - 1)) * 8
+            groupHeader(ctx, .stems, L, name: groupTitle(.stems, model), sub: "\(present.count)",
+                        right: tags.isEmpty ? nil : start - 8, open: false, icon: .stems)
+            var x = gutter - 10
+            for (text, color) in tags { x = endTag(text, midY: L.stemsFoldLane.midY, right: x, color: color) - 8 }
         }
         for (i, part) in parts.enumerated() {
             for (b, rect) in trackButtons(i, part, L) {
@@ -497,20 +1210,47 @@ final class TimelineContentView: NSView {
                 case .mute: on = model.mutedStems.contains(part.part)
                 case .notes: on = model.notePart == part.part
                 }
-                let path = CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-                if on {
-                    ctx.setFillColor(Theme.ink.cgColor)
-                    ctx.addPath(path); ctx.fillPath()
-                } else {
-                    ctx.setStrokeColor(Theme.sub.withAlphaComponent(ready ? 0.55 : 0.25).cgColor)
-                    ctx.setLineWidth(1)
-                    ctx.addPath(CGPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil))
-                    ctx.strokePath()
-                }
+                // a flat lamp button: grey when off; filled when on (solo blue, mute amber, 음표 ink)
+                let path = CGPath(roundedRect: rect, cornerWidth: 4.5, cornerHeight: 4.5, transform: nil)
+                let lamp: NSColor = b == .solo ? Theme.loop : b == .mute ? Theme.caution : Theme.ink
+                ctx.setFillColor((on ? lamp : Theme.button.withAlphaComponent(ready ? 1 : 0.5)).cgColor)
+                ctx.addPath(path)
+                ctx.fillPath()
+                let onInk: NSColor = b == .solo ? .white : b == .mute ? NSColor(srgbRed: 0.11, green: 0.09, blue: 0.05, alpha: 1) : Theme.primaryInk
                 drawSymbol(b.symbol, in: rect, size: min(10.5, rect.height - 5),
-                           color: on ? Theme.bg : Theme.sub.withAlphaComponent(ready ? 1 : 0.4))
+                           color: on ? onInk : Theme.sub.withAlphaComponent(ready ? 1 : 0.4))
             }
         }
+        // the spectrogram's header: its name (a click folds it), and whose sound each lane shows
+        let lanes = L.spectroLanes
+        groupHeader(ctx, .spectrum, L, name: groupTitle(.spectrum, model), open: !lanes.isEmpty, icon: .spectrum)
+        if let first = lanes.first {
+            let top: String
+            if lanes.count == 2 { top = String(localized: "원본") }
+            else { top = model.activeSlot != 0 && model.loadedSlots.contains(model.activeSlot) ? model.activeLabel : String(localized: "원본") }
+            drawText(top, at: CGPoint(x: Col.text, y: first.minY + TimelineLayout.groupHeader + 3), color: Theme.sub, size: 11.5,
+                     weight: .medium, clip: CGRect(x: Col.text, y: first.minY, width: gutter - 10 - Col.text, height: first.height))
+            if lanes.count == 2 {
+                let name = model.compareFix.flatMap { model.number(of: $0) }.map { String(localized: "수정본 \($0)") } ?? String(localized: "수정본")
+                drawText(name, at: CGPoint(x: Col.text, y: lanes[1].minY + 8), color: Theme.ink, size: 11.5, weight: .semibold)
+            }
+        }
+    }
+
+    /// The small chevron of a group that folds: ▸ folded, ▾ open.
+    private func drawFold(_ ctx: CGContext, open: Bool, at c: CGPoint, color: NSColor = Theme.sub) {
+        ctx.saveGState()
+        ctx.setStrokeColor(color.cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.beginPath()
+        if open {
+            ctx.move(to: CGPoint(x: c.x - 4, y: c.y - 2)); ctx.addLine(to: CGPoint(x: c.x, y: c.y + 2.5)); ctx.addLine(to: CGPoint(x: c.x + 4, y: c.y - 2))
+        } else {
+            ctx.move(to: CGPoint(x: c.x - 2, y: c.y - 4)); ctx.addLine(to: CGPoint(x: c.x + 2.5, y: c.y)); ctx.addLine(to: CGPoint(x: c.x - 2, y: c.y + 4))
+        }
+        ctx.strokePath()
         ctx.restoreGState()
     }
 
@@ -536,9 +1276,9 @@ final class TimelineContentView: NSView {
 
     /// Each button column: its left edge and width.
     func trackColumns(_ L: TimelineLayout) -> [(TrackButton, CGFloat, CGFloat)] {
-        guard L.gutter > TimelineLayout.gutterPlain else { return [] }
-        let w: CGFloat = 24, gap: CGFloat = 4
-        return [TrackButton.mute, .solo, .notes].enumerated().map { k, b in (b, L.gutter - 7 - w - CGFloat(k) * (w + gap), w) }
+        guard L.stemCount > 0 else { return [] }
+        let w: CGFloat = 26, gap: CGFloat = 4
+        return [TrackButton.mute, .solo, .notes].enumerated().map { k, b in (b, L.gutter - 10 - w - CGFloat(k) * (w + gap), w) }
     }
 
     func trackButtons(_ i: Int, _ part: StemPart, _ L: TimelineLayout) -> [(TrackButton, CGRect)] {
@@ -550,8 +1290,8 @@ final class TimelineContentView: NSView {
         }
     }
 
-    private func drawSymbol(_ name: String, in rect: CGRect, size: CGFloat, color: NSColor) {
-        let config = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+    private func drawSymbol(_ name: String, in rect: CGRect, size: CGFloat, color: NSColor, weight: NSFont.Weight = .semibold) {
+        let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return }
         let s = img.size
@@ -569,20 +1309,581 @@ final class TimelineContentView: NSView {
         return nil
     }
 
-    private func drawRuler(_ ctx: CGContext, _ L: TimelineLayout) {
-        ctx.setFillColor(Theme.line.cgColor)
-        ctx.fill(CGRect(x: gutter, y: L.rulerLane.maxY - 1, width: contentWidth, height: 1))
-        let visible = Double(contentWidth) / pps
+    // MARK: pinned lanes
+
+    /// 곡 전체: the whole song's waveform with the section names over it, a dot per marker, and a frame around
+    /// the part the lanes below show. A click or a drag moves that frame.
+    private func drawOverview(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
+        let body = CGRect(x: gutter, y: r.minY + 14, width: contentWidth, height: r.height - 17)
+        if let pk = model.peaks[0], let sr = model.player?.source(0)?.sampleRate, !pk.mins.isEmpty {
+            let top = max(pk.top, 1e-4), half = body.height / 2 * 0.95 / CGFloat(top)
+            let per = duration * sr / Double(pk.blockSize) / Double(contentWidth)   // blocks per point
+            ctx.setFillColor(Theme.faint.cgColor)
+            for px in 0..<Int(contentWidth) {
+                let a = Int(Double(px) * per), b = Int(Double(px + 1) * per)
+                guard a < pk.mins.count else { break }
+                var lo: Float = 0, hi: Float = 0
+                for i in a...min(pk.mins.count - 1, max(a, b)) { lo = min(lo, pk.mins[i]); hi = max(hi, pk.maxs[i]) }
+                let y0 = body.midY - CGFloat(hi) * half, y1 = body.midY - CGFloat(lo) * half
+                ctx.fill(CGRect(x: gutter + CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
+            }
+        }
+        var free: CGFloat = -.infinity
+        let attrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)
+        for s in sectionSpans(model) {
+            let a = overviewX(s.start) + 2
+            guard a >= free else { continue }
+            (s.name as NSString).draw(at: CGPoint(x: a, y: r.minY + 1), withAttributes: attrs)
+            free = a + (s.name as NSString).size(withAttributes: attrs).width + 8
+        }
+        // the part in view
+        // (with the whole song in view the frame would only box the lane in)
+        if visibleSeconds < duration * 0.985 {
+            let a = overviewX(viewStart), b = overviewX(min(duration, viewStart + visibleSeconds))
+            let frame = CGRect(x: a + 0.75, y: r.minY + 12.75, width: max(6, b - a - 1.5), height: r.height - 14.5)
+            let path = CGPath(roundedRect: frame, cornerWidth: 5, cornerHeight: 5, transform: nil)
+            ctx.setFillColor(Theme.ink.withAlphaComponent(0.05).cgColor)
+            ctx.addPath(path); ctx.fillPath()
+            ctx.setStrokeColor(Theme.ink.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.addPath(path); ctx.strokePath()
+        }
+        for m in model.marks {
+            let done = model.isFinished(m)
+            let dot = CGRect(x: overviewX(m.start) - 3, y: r.maxY - 10, width: 6, height: 6)
+            ctx.setFillColor(Theme.surface.cgColor)
+            ctx.fillEllipse(in: dot.insetBy(dx: -1.2, dy: -1.2))
+            ctx.setFillColor((done ? Theme.faint : Theme.markTone).cgColor)
+            ctx.fillEllipse(in: dot)
+        }
+    }
+
+    /// The time ruler. While a stretch repeats (or is selected) a brace hangs from its top edge: amber for the
+    /// loop, grey for a plain selection.
+    private func drawRuler(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let r = L.rulerLane
+        let visible = visibleSeconds
         let steps: [Double] = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 15, 30, 60]
         let step = steps.first { $0 * pps >= 80 } ?? 60
         var tt = (viewStart / step).rounded(.down) * step
+        // minor ticks between the labelled ones: fifths of a 1 or a 5, quarters or thirds of the rest
+        let minors: Int = step == 2 || step == 60 ? 4 : step == 15 || step == 30 ? 3 : 5
         while tt <= viewStart + visible {
             let px = x(tt)
-            ctx.setFillColor(Theme.line.cgColor)
-            ctx.fill(CGRect(x: px, y: L.rulerLane.maxY - 5, width: 1, height: 5))
+            ctx.setFillColor(Theme.faint.cgColor)
+            for k in 1..<minors {
+                let mx = x(tt + step * Double(k) / Double(minors)).rounded()
+                ctx.fill(CGRect(x: mx, y: r.maxY - 6, width: 1, height: 5))
+            }
+            ctx.setFillColor(Theme.sub.cgColor)
+            ctx.fill(CGRect(x: px.rounded(), y: r.maxY - 11, width: 1, height: 10))
             let label = step < 1 ? Fmt.time(tt, ms: step < 0.1) : Fmt.clock(tt)
-            drawText(label, at: CGPoint(x: px + 3, y: 5), color: Theme.sub, size: 10, mono: true)
+            // a label that starts left of the lanes would be cut by the header column: leave it out
+            if px + 4 >= gutter + 2 {
+                drawText(label, at: CGPoint(x: px + 4, y: r.minY + 6), color: Theme.sub, size: 10.5, mono: true)
+            }
             tt += step
+        }
+        let looping = model.looping && model.loopRange != nil
+        guard let span = model.selection.flatMap({ $0.upperBound - $0.lowerBound > 0.005 ? $0 : nil })
+                ?? (looping ? model.loopRange : nil) else { return }
+        let a = x(span.lowerBound), b = max(x(span.upperBound), a + 2)
+        guard b >= gutter, a <= bounds.width else { return }
+        ctx.setFillColor((looping ? Theme.cycle : Theme.sub.withAlphaComponent(0.7)).cgColor)
+        let brace = CGMutablePath()
+        brace.move(to: CGPoint(x: a, y: r.minY))
+        brace.addLine(to: CGPoint(x: b, y: r.minY))
+        brace.addLine(to: CGPoint(x: b, y: r.minY + 4))
+        brace.addQuadCurve(to: CGPoint(x: b - min(3, (b - a) / 2), y: r.minY + 7), control: CGPoint(x: b, y: r.minY + 7))
+        brace.addLine(to: CGPoint(x: a + min(3, (b - a) / 2), y: r.minY + 7))
+        brace.addQuadCurve(to: CGPoint(x: a, y: r.minY + 4), control: CGPoint(x: a, y: r.minY + 7))
+        brace.closeSubpath()
+        ctx.addPath(brace)
+        ctx.fillPath()
+    }
+
+    /// 1절, 후렴, …: each from its first line to the next section's first line (the last to the song's end).
+    private func sectionSpans(_ model: AppModel) -> [(name: String, start: Double, end: Double)] {
+        var out: [(name: String, start: Double, end: Double)] = []
+        var last: String?
+        for line in model.lineSpans {
+            guard let sec = line.section, sec != last else { continue }
+            if !out.isEmpty { out[out.count - 1].end = line.s }
+            out.append((sec, line.s, duration))
+            last = sec
+        }
+        return out
+    }
+
+    /// 구간: a grey block per section; its name stays in view while any of it is.
+    private func drawSections(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
+        guard r.height > 8 else { return }   // no section names: the lane is not there
+        let attrs = textAttrs(color: Theme.sub, size: 11.5, weight: .medium)
+        for s in sectionSpans(model) {
+            let a = x(s.start), b = x(s.end) - 2
+            guard b >= gutter, a <= bounds.width, b - a > 2 else { continue }
+            let block = CGRect(x: a, y: r.minY + 3, width: b - a, height: r.height - 7)
+            ctx.setFillColor(Theme.well.cgColor)
+            ctx.addPath(CGPath(roundedRect: block, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            ctx.fillPath()
+            let tx = max(a + 8, gutter + 6)
+            let room = b - tx - 4
+            guard room > 14 else { continue }
+            let size = (s.name as NSString).size(withAttributes: attrs)
+            drawTruncated(s.name, in: CGRect(x: tx, y: block.midY - size.height / 2, width: room, height: size.height + 1), attrs: attrs)
+        }
+    }
+
+    /// Where a marker stands, as its chip says it: fixes to choose among (a wash of red), nothing to choose yet
+    /// (white), finished (grey).
+    private enum FlagLook { case choose, waiting, done }
+
+    private func flagLook(_ m: Mark, _ model: AppModel) -> FlagLook {
+        if model.isFinished(m) { return .done }
+        if case .fixes = model.state(of: m) { return .choose }
+        return .waiting
+    }
+
+    /// 마커: each marker's flag (its number; the open one also its name), left to right.
+    func flags(_ L: TimelineLayout, _ model: AppModel) -> [(index: Int, mark: Mark, rect: CGRect, name: String?)] {
+        let lane = L.markersLane
+        let numAttrs = textAttrs(color: .white, size: 12, weight: .bold, mono: true)
+        let nameAttrs = textAttrs(color: .white, size: 12, weight: .semibold)
+        let marks = model.marks
+        return marks.enumerated().map { i, m in
+            let a = x(m.start)
+            let nw = ("\(i + 1)" as NSString).size(withAttributes: numAttrs).width
+            var w = nw + 14
+            var name: String?
+            if m.id == model.selectedMarkID {
+                let text = model.markName(m)
+                let next = marks.indices.contains(i + 1) ? x(marks[i + 1].start) - 6 : bounds.width - 6
+                let room = min(240, next - a - w - 8)
+                if room > 30 {
+                    name = text
+                    w += min(room, (text as NSString).size(withAttributes: nameAttrs).width) + 8
+                }
+            }
+            return (i, m, CGRect(x: a, y: lane.minY + 4, width: w, height: 20), name)
+        }
+    }
+
+    private func drawFlags(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let lane = L.markersLane
+        for f in flags(L, model) {
+            let m = f.mark, a = x(m.start), b = x(m.end)
+            guard max(b, f.rect.maxX) >= gutter - 10, a <= bounds.width + 10 else { continue }
+            let look = flagLook(m, model)
+            let selected = m.id == model.selectedMarkID
+            let tone = look == .done ? Theme.dim : Theme.markTone
+            if !m.isPoint {
+                // the marker's own stretch, along the lane's bottom edge
+                ctx.setFillColor(tone.withAlphaComponent(selected ? 1 : 0.8).cgColor)
+                ctx.fill(CGRect(x: a, y: lane.maxY - 4, width: max(2, b - a), height: 3))
+            }
+            // a chip: white with the marker's red edge while it waits on the user (a wash of the red once there
+            // are fixed versions to choose among), grey once finished; the open one has the heavier edge
+            let r = f.rect
+            let shape = CGPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 5.5, cornerHeight: 5.5, transform: nil)
+            let ink: NSColor
+            ctx.setFillColor((look == .done ? Theme.well : Theme.lane).cgColor)
+            ctx.addPath(shape); ctx.fillPath()
+            switch look {
+            case .choose:
+                ctx.setFillColor(Theme.markTone.withAlphaComponent(0.12).cgColor); ctx.addPath(shape); ctx.fillPath()
+                ink = Theme.markTone
+            case .done:
+                ink = Theme.sub
+            case .waiting:
+                ink = Theme.markTone
+            }
+            if look != .done || selected {
+                ctx.setStrokeColor((look == .done ? Theme.dim : Theme.markTone).cgColor)
+                ctx.setLineWidth(selected ? 1.6 : 1)
+                ctx.addPath(shape); ctx.strokePath()
+            }
+            let num = "\(f.index + 1)" as NSString
+            let numAttrs = textAttrs(color: ink, size: 12, weight: .bold, mono: true)
+            let ns = num.size(withAttributes: numAttrs)
+            num.draw(at: CGPoint(x: r.minX + 7, y: r.midY - ns.height / 2), withAttributes: numAttrs)
+            if let name = f.name {
+                let attrs = textAttrs(color: ink, size: 12, weight: .semibold)
+                let x0 = r.minX + 7 + ns.width + 7
+                drawTruncated(name, in: CGRect(x: x0, y: r.midY - ns.height / 2, width: max(0, r.maxX - 6 - x0), height: ns.height + 1), attrs: attrs)
+            }
+        }
+    }
+
+    /// 비슷한 곳: a hollow grey diamond per suggestion still to look at, on the marker lane (a range also gets a
+    /// thin bar). The one being heard is filled. Red is only for what the user marked.
+    private func drawSuggestionPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        let col = Theme.sub
+        let lane = L.markersLane
+        for (_, s) in model.shownSuggestions {
+            let a = x(s.start), b = x(s.end)
+            guard b >= -10, a <= bounds.width + 10 else { continue }
+            let heard = model.isHearing(s.start, s.end)
+            if b - a > 2 {
+                ctx.setFillColor(col.withAlphaComponent(0.5).cgColor)
+                ctx.fill(CGRect(x: a, y: lane.maxY - 3.5, width: b - a, height: 1.5))
+            }
+            let d: CGFloat = 5.5, cy = lane.midY - 1
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: a, y: cy - d)); ctx.addLine(to: CGPoint(x: a + d, y: cy))
+            ctx.addLine(to: CGPoint(x: a, y: cy + d)); ctx.addLine(to: CGPoint(x: a - d, y: cy)); ctx.closePath()
+            ctx.setFillColor((heard ? Theme.ink : Theme.lane).cgColor)
+            ctx.setStrokeColor((heard ? Theme.ink : col).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.drawPath(using: .fillStroke)
+        }
+    }
+
+    /// Lyric text sits exactly where it is sung. Zoomed in, each word starts at its own time and runs at most to
+    /// the next word; a line under it shows how long it is sung. Zoomed out, each line is a box from its first
+    /// sung word to its last, with as much of its text as fits inside (then "…"); the line being sung is written
+    /// whole over its box by the playhead overlay.
+    static let boxTop: CGFloat = 8, boxHeight: CGFloat = 22
+    static let wordText: CGFloat = 7, wordBar: CGFloat = 30
+
+    private func drawLyrics(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
+        guard r.height > 8 else { return }   // no lyrics: the lane is not there
+        let v0 = viewStart, v1 = viewStart + visibleSeconds
+        if showsWords {
+            let ws = model.words
+            for (k, w) in ws.enumerated() where w.e >= v0 && w.s <= v1 + 1 {
+                let a = x(w.s)
+                let limit = k + 1 < ws.count ? x(ws[k + 1].s) - 3 : a + 400
+                ctx.setFillColor(Theme.lyricBar.cgColor)
+                ctx.fill(CGRect(x: a, y: r.minY + Self.wordBar, width: max(2, x(w.e) - a), height: 2))
+                if w.index == 0 {
+                    ctx.setFillColor(Theme.line.cgColor)
+                    ctx.fill(CGRect(x: a - 4, y: r.minY + 6, width: 1, height: r.height - 12))
+                }
+                drawText(w.text, at: CGPoint(x: a, y: r.minY + Self.wordText), color: w.est ? Theme.sub : Theme.lyricInk, size: 14,
+                         weight: .medium, clip: CGRect(x: a, y: r.minY, width: max(0, limit - a), height: r.height))
+            }
+        } else {
+            let attrs = textAttrs(color: Theme.lyricInk, size: 12, weight: .medium)
+            for line in model.lineSpans where line.e >= v0 && line.s <= v1 {
+                let a = x(line.s), b = max(x(line.e), a + 3)
+                let box = CGRect(x: a, y: r.minY + Self.boxTop, width: b - a, height: Self.boxHeight)
+                ctx.setFillColor(Theme.selected.cgColor)
+                ctx.addPath(CGPath(roundedRect: box, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                ctx.fillPath()
+                guard box.width >= 40 else { continue }   // under ~2 letters: the box alone says where it is
+                drawTruncated(line.text, in: CGRect(x: a + 5, y: box.minY + 3.5, width: box.width - 9, height: 16), attrs: attrs)
+            }
+        }
+    }
+
+    /// Where the compared fixed version changed the notes: a solid red line along the bottom of the lyrics, under
+    /// the words whose melody moved. Where it only took a sound out, a dashed line in grey.
+    private func drawMelodyChanges(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
+        guard r.height > 8, slot != 0, let c = model.candidate(slot: slot) else { return }
+        let differs = (c.melody?.differs ?? []).filter { $0.count == 2 }
+        for (spans, color, dashed) in [(c.soundRemoved, Theme.sub, true), (differs, Theme.accent, false)] where !spans.isEmpty {
+            ctx.saveGState()
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(2)
+            if dashed { ctx.setLineDash(phase: 0, lengths: [4, 3]) }
+            for d in spans {
+                ctx.move(to: CGPoint(x: x(d[0]), y: r.maxY - 3))
+                ctx.addLine(to: CGPoint(x: max(x(d[0]) + 2, x(d[1])), y: r.maxY - 3))
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+    }
+
+    // MARK: sound lanes
+
+    /// 원본: the song's waveform on the bare lane in the pale blue, its channels one over the other (왼쪽, 오른쪽).
+    private func drawWave(_ ctx: CGContext, _ lane: CGRect, model: AppModel, slot: Int) {
+        guard lane.height > 12 else { return }
+        let r = lane.insetBy(dx: 0, dy: 5)
+        let a = max(x(0), gutter - 12), b = min(x(duration), bounds.width + 12)
+        guard b > a else { return }
+        let clip = CGRect(x: a, y: r.minY, width: b - a, height: r.height)
+        let path = CGPath(rect: clip, transform: nil)
+        guard let pcm = model.player?.source(0) else { return }
+        let channels = min(2, pcm.channels)
+        let stereo = channels == 2 ? channelPeaks(pcm) : nil
+        ctx.saveGState()
+        ctx.addPath(path); ctx.clip()
+        for c in 0..<channels {
+            let h = clip.height / CGFloat(channels)
+            let row = CGRect(x: clip.minX, y: clip.minY + CGFloat(c) * h, width: clip.width, height: h)
+            if c > 0 {
+                ctx.setFillColor(Theme.line2.cgColor)
+                ctx.fill(CGRect(x: gutter, y: row.minY - 0.5, width: bounds.width - gutter, height: 1))
+            }
+            drawChannel(ctx, row, pcm: pcm, channel: channels == 2 ? c : nil, peaks: stereo, mono: model.peaks[0], color: Theme.wave)
+            // a fixed version heard with no marker open (the 완성본, a fix without a marker): the heard blue where it differs
+            if slot != 0, let other = model.player?.source(slot) {
+                let changed = model.changedRanges(slot: slot)   // nil: unknown, draw it all; []: nothing differs
+                let spans = (changed ?? []).filter { $0.count == 2 }
+                if changed == nil || !spans.isEmpty {
+                    ctx.saveGState()
+                    if !spans.isEmpty {
+                        ctx.clip(to: spans.map { CGRect(x: x($0[0]) - 1, y: row.minY, width: max(2, x($0[1]) - x($0[0]) + 2), height: row.height) })
+                    }
+                    drawChannel(ctx, row, pcm: other, channel: nil, peaks: nil, mono: model.peaks[slot], color: Theme.waveNow)
+                    ctx.restoreGState()
+                }
+            }
+        }
+        ctx.restoreGState()
+        guard channels == 2 else { return }
+        // which channel a row is, in words (L and R are a mixing desk's letters)
+        for (c, name) in [String(localized: "왼쪽"), String(localized: "오른쪽")].enumerated() {
+            let h = clip.height / 2
+            let attrs = textAttrs(color: Theme.sub, size: 11, weight: .medium)
+            let sz = (name as NSString).size(withAttributes: attrs)
+            let plate = CGRect(x: gutter + 6, y: clip.minY + CGFloat(c) * h + 3, width: sz.width + 8, height: sz.height + 2)
+            ctx.setFillColor(Theme.lane.withAlphaComponent(0.85).cgColor)
+            ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            ctx.fillPath()
+            (name as NSString).draw(at: CGPoint(x: plate.minX + 4, y: plate.minY + 1), withAttributes: attrs)
+        }
+    }
+
+    /// One channel of a sound (nil: its mono mix) in a row: peaks while zoomed out, the samples themselves once
+    /// a point holds only a few.
+    private func drawChannel(_ ctx: CGContext, _ r: CGRect, pcm: PCM, channel: Int?, peaks: ChannelPeaks?, mono: Peaks?, color: NSColor) {
+        let mid = r.midY, half = r.height / 2 * 0.9
+        let sr = pcm.sampleRate
+        let px0 = max(Int(gutter), Int(r.minX)), px1 = min(Int(bounds.width), Int(r.maxX))
+        guard px1 > px0 else { return }
+        ctx.setFillColor(color.cgColor)
+        let block = peaks?.blockSize ?? mono?.blockSize ?? 64
+        let count = channel.flatMap { c in peaks?.mins[c].count } ?? mono?.mins.count ?? 0
+        if sr / pps > 64, count > 0 {
+            for px in px0..<px1 {
+                let a = Int(t(CGFloat(px)) * sr) / block, b = Int(t(CGFloat(px + 1)) * sr) / block
+                guard a < count, b >= 0 else { continue }
+                var lo: Float = 0, hi: Float = 0
+                if let c = channel, let pk = peaks {
+                    for i in max(0, a)...min(count - 1, max(a, b)) { lo = min(lo, pk.mins[c][i]); hi = max(hi, pk.maxs[c][i]) }
+                } else if let pk = mono {
+                    for i in max(0, a)...min(count - 1, max(a, b)) { lo = min(lo, pk.mins[i]); hi = max(hi, pk.maxs[i]) }
+                }
+                let y0 = mid - CGFloat(hi) * half, y1 = mid - CGFloat(lo) * half
+                ctx.fill(CGRect(x: CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
+            }
+        } else if sr / pps <= 64 {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(1.2)
+            let f0 = max(0, Int(t(CGFloat(px0)) * sr) - 1), f1 = min(pcm.frames - 1, Int(t(CGFloat(px1)) * sr) + 1)
+            guard f1 > f0 else { return }
+            ctx.beginPath()
+            for f in f0...f1 {
+                var m: Float = 0
+                if let c = channel, c < pcm.channels { m = pcm.sample(f, c) } else {
+                    for c in 0..<pcm.channels { m += pcm.sample(f, c) }
+                    m /= Float(pcm.channels)
+                }
+                let p = CGPoint(x: x(Double(f) / sr), y: mid - CGFloat(m) * half)
+                if f == f0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
+            }
+            ctx.strokePath()
+        }
+    }
+
+    /// The original's per-channel peaks, worked out once off the main thread (the mono mix is drawn until then).
+    private func channelPeaks(_ pcm: PCM) -> ChannelPeaks? {
+        if let s = stereo, s.pcm === pcm { return s.peaks }
+        guard stereoBusy !== pcm else { return nil }
+        stereoBusy = pcm
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pk = ChannelPeaks(pcm)
+            DispatchQueue.main.async {
+                guard let self, self.stereoBusy === pcm else { return }
+                self.stereo = (pcm, pk)
+                self.stereoBusy = nil
+                self.needsDisplay = true
+            }
+        }
+        return nil
+    }
+
+    /// A fixed version's lane: a clip over its own stretch of the song with its waveform inside. The heard blue,
+    /// with an edge in it, while it is the one heard; grey otherwise.
+    private func drawTake(_ ctx: CGContext, _ lane: CGRect, _ c: Candidate, model: AppModel, open: Mark?) {
+        let slot = model.playSlot(of: c)
+        let loaded = slot.map { model.loadedSlots.contains($0) } ?? false
+        let heard = slot.map { model.activeSlot == $0 } ?? false
+        let s = span(of: c, at: open)
+        var a = x(s.lowerBound), b = x(s.upperBound)
+        if b - a < 8 { let m = (a + b) / 2; a = m - 4; b = m + 4 }
+        guard b >= gutter - 4, a <= bounds.width + 4 else { return }
+        let clip = CGRect(x: a, y: lane.minY + 4, width: b - a, height: lane.height - 9)
+        let path = CGPath(roundedRect: clip, cornerWidth: 5, cornerHeight: 5, transform: nil)
+        ctx.setFillColor((heard ? Theme.lane : Theme.dimFill).cgColor)
+        ctx.addPath(path); ctx.fillPath()
+        if loaded, let slot, let pcm = model.player?.source(slot) {
+            ctx.saveGState()
+            ctx.addPath(path); ctx.clip()
+            drawChannel(ctx, clip, pcm: pcm, channel: nil, peaks: nil, mono: model.peaks[slot], color: heard ? Theme.heardWave : Theme.dim)
+            ctx.restoreGState()
+        }
+        if heard {
+            ctx.setStrokeColor(Theme.waveNow.cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.addPath(CGPath(roundedRect: clip.insetBy(dx: 0.75, dy: 0.75), cornerWidth: 5, cornerHeight: 5, transform: nil))
+            ctx.strokePath()
+        }
+        if !loaded, slot.map({ model.isReading($0) }) ?? false {
+            drawText(String(localized: "읽는 중…"), at: CGPoint(x: max(b + 8, gutter + 10), y: lane.midY - 8), color: Theme.sub, size: 11.5)
+        }
+    }
+
+    /// 차이: what the compared fixed version took out of the original, at its own scale (a faint hiss would be a
+    /// flat line otherwise) with its loudest level written at the end. Voice or drums in here mean too much went.
+    private func drawDiff(_ ctx: CGContext, _ lane: CGRect, model: AppModel, slot: Int?, open: Mark?) {
+        guard let slot, let c = model.candidate(slot: slot), let original = model.player?.source(0),
+              let fixed = model.player?.source(slot), original.sampleRate == fixed.sampleRate else { return }
+        let s = span(of: c, at: open)
+        let sr = original.sampleRate
+        let frames = min(original.frames, fixed.frames)
+        let f0 = max(0, min(frames, Int(s.lowerBound * sr))), f1 = max(f0, min(frames, Int((s.upperBound * sr).rounded(.up))))
+        guard f1 > f0, let pk = diffPeaks(original, fixed, f0..<f1) else { return }
+        let r = lane.insetBy(dx: 0, dy: 5)
+        ctx.setFillColor(Theme.line2.cgColor)
+        ctx.fill(CGRect(x: gutter, y: r.midY - 0.5, width: contentWidth, height: 1))
+        let top = max(pk.top, 1e-6), half = r.height / 2 * 0.92 / CGFloat(top)
+        ctx.setFillColor(Theme.diff.cgColor)
+        let px0 = max(Int(gutter), Int(x(Double(f0) / sr))), px1 = min(Int(bounds.width), Int(x(Double(f1) / sr)) + 1)
+        if px1 > px0 {
+            for px in px0..<px1 {
+                let a = (Int(t(CGFloat(px)) * sr) - pk.start) / pk.blockSize, b = (Int(t(CGFloat(px + 1)) * sr) - pk.start) / pk.blockSize
+                guard a < pk.mins.count, b >= 0 else { continue }
+                var lo: Float = 0, hi: Float = 0
+                for i in max(0, a)...min(pk.mins.count - 1, max(a, b)) { lo = min(lo, pk.mins[i]); hi = max(hi, pk.maxs[i]) }
+                let y0 = r.midY - CGFloat(hi) * half, y1 = r.midY - CGFloat(lo) * half
+                ctx.fill(CGRect(x: CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
+            }
+        }
+        // the lane is drawn to its own peak, so a faint difference can be read: say how loud it really is, and
+        // that it is enlarged (next to the original's lane it would look as loud as the song otherwise)
+        let text: String
+        if pk.top > 1e-6 {
+            let db = Int((20 * log10(Double(pk.top))).rounded())
+            text = db < -1 ? String(localized: "최고 \(db) dB (확대)") : String(localized: "최고 \(db) dB")
+        } else {
+            text = String(localized: "차이 없음")
+        }
+        let attrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium, mono: true)
+        let size = (text as NSString).size(withAttributes: attrs)
+        // right of the stretch; where that runs off the view, left of it, so the label never sits on the waveform
+        var tx = max(gutter + 6, x(s.upperBound) + 8)
+        if tx + size.width > bounds.width - 10 {
+            let left = x(s.lowerBound) - 8 - size.width
+            tx = left >= gutter + 6 ? left : bounds.width - size.width - 10
+        }
+        (text as NSString).draw(at: CGPoint(x: tx, y: r.midY - size.height / 2), withAttributes: attrs)
+    }
+
+    /// The difference peaks for a stretch, kept until the sounds or the stretch change. A long stretch is worked
+    /// out off the main thread.
+    private func diffPeaks(_ original: PCM, _ fixed: PCM, _ frames: Range<Int>) -> DiffPeaks? {
+        if let d = diff, d.original === original, d.fixed === fixed, d.frames == frames { return d.peaks }
+        if frames.count <= 600_000 {
+            let pk = DiffPeaks(original: original, fixed: fixed, frames: frames)
+            diff = (original, fixed, frames, pk)
+            return pk
+        }
+        if let busy = diffBusy, busy.0 === original, busy.1 === fixed, busy.2 == frames { return nil }
+        diffBusy = (original, fixed, frames)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let pk = DiffPeaks(original: original, fixed: fixed, frames: frames)
+            DispatchQueue.main.async {
+                guard let self, let busy = self.diffBusy, busy.0 === original, busy.1 === fixed, busy.2 == frames else { return }
+                self.diff = (original, fixed, frames, pk)
+                self.diffBusy = nil
+                self.needsDisplay = true
+            }
+        }
+        return nil
+    }
+
+    /// One thin row per instrument, in grey so the original above stays the one blue sound (Codex: blue stems
+    /// competed with it). A part left out is faint; parts heard alone are full and the rest faint.
+    private func drawStems(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
+        guard L.stemCount > 0 else { return }
+        for (i, part) in (model.stems?.present ?? []).prefix(L.stemCount).enumerated() {
+            let r = L.stemRect(i).insetBy(dx: 0, dy: 2.5)
+            let heard = model.stemHeard(part.part)
+            guard let pk = model.stemPeaks[part.part] else { continue }
+            drawPeaks(ctx, r, pk, sampleRate: model.player?.stem(model.stemIndex(part.part) ?? 0)?.sampleRate ?? 48000,
+                      color: Theme.dim.withAlphaComponent(heard ? 0.95 : 0.3))
+        }
+    }
+
+    private func drawSpectrogram(_ ctx: CGContext, _ r: CGRect, _ sp: Spectrogram?) {
+        guard r.height > 10 else { return }
+        guard let sp, let image = sp.image(dark: Theme.isDark(self)) else {
+            drawText(String(localized: "읽는 중…"), at: CGPoint(x: gutter + 14, y: r.midY - 8), color: Theme.sub, size: 12.5)
+            return
+        }
+        let colDur = Double(sp.hop) / sp.sampleRate
+        let c0 = max(0, Int(((viewStart - sp.timeOffset) / colDur).rounded(.down)))
+        let c1 = min(sp.width, Int(((viewStart + visibleSeconds - sp.timeOffset) / colDur).rounded(.up)) + 1)
+        guard c1 > c0, let crop = image.cropping(to: CGRect(x: c0, y: 0, width: c1 - c0, height: sp.rows)) else { return }
+        let x0 = x(sp.timeOffset + Double(c0) * colDur), x1 = x(sp.timeOffset + Double(c1) * colDur)
+        let body = CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height - 1)
+        ctx.saveGState()
+        ctx.clip(to: body)
+        ctx.interpolationQuality = pps > 200 ? .none : .medium
+        ctx.translateBy(x: 0, y: body.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(crop, in: CGRect(x: x0, y: 0, width: x1 - x0, height: body.height))
+        ctx.restoreGState()
+        // frequencies on their own plates, so they read over any colour
+        for hz in [100.0, 1000, 5000] where hz < sp.fMax {
+            let y = body.minY + CGFloat(sp.row(for: hz) / Double(sp.rows)) * body.height
+            guard y > body.minY + 9, y < body.maxY - 9 else { continue }
+            let text = (hz >= 1000 ? "\(Int(hz / 1000)) kHz" : "\(Int(hz)) Hz") as NSString
+            let attrs = textAttrs(color: Theme.specLabel, size: 10.5, weight: .medium, mono: true)
+            let size = text.size(withAttributes: attrs)
+            let plate = CGRect(x: bounds.width - size.width - 18, y: y - 8.5, width: size.width + 10, height: 17)
+            ctx.setFillColor(Theme.canvas.cgColor)
+            ctx.addPath(CGPath(roundedRect: plate, cornerWidth: 4, cornerHeight: 4, transform: nil))
+            ctx.fillPath()
+            text.draw(at: CGPoint(x: plate.minX + 5, y: plate.midY - size.height / 2), withAttributes: attrs)
+        }
+    }
+
+    // MARK: markers over the lanes
+
+    /// A marker's stretch over the lanes between `top` and `bottom`: a coral wash for the open one (a line for a
+    /// point), a faint line for the rest. The spectrogram is left clear, with a thin line at each edge instead, so
+    /// the colours being compared are not tinted.
+    private func drawMarkSpans(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel, top: CGFloat, bottom: CGFloat? = nil) {
+        let spectro = L.spectro
+        let end = bottom ?? bounds.height
+        let end0 = bottom ?? bounds.height
+        for m in model.marks {
+            let a = x(m.start), b = x(m.end)
+            guard b >= -10, a <= bounds.width + 10 else { continue }
+            let selected = m.id == model.selectedMarkID
+            let tone = Theme.mark(m, done: model.isFinished(m))
+            if selected, !m.isPoint {
+                ctx.setFillColor(Theme.markSoft.cgColor)
+                if bottom == nil, spectro != .zero {
+                    ctx.fill(CGRect(x: a, y: top, width: max(2, b - a), height: max(0, spectro.minY - top)))
+                    ctx.fill(CGRect(x: a, y: spectro.maxY, width: max(2, b - a), height: max(0, end0 - spectro.maxY)))
+                } else {
+                    ctx.fill(CGRect(x: a, y: top, width: max(2, b - a), height: max(0, end0 - top)))
+                }
+                if bottom == nil, spectro != .zero {
+                    ctx.setFillColor(Theme.ink.withAlphaComponent(0.55).cgColor)
+                    ctx.fill(CGRect(x: a - 0.5, y: spectro.minY, width: 1, height: spectro.height))
+                    ctx.fill(CGRect(x: b - 0.5, y: spectro.minY, width: 1, height: spectro.height))
+                }
+            } else {
+                ctx.setFillColor(tone.withAlphaComponent(selected ? 0.9 : 0.35).cgColor)
+                ctx.fill(CGRect(x: a - (selected ? 0.75 : 0.5), y: top, width: selected ? 1.5 : 1, height: end - top))
+            }
         }
     }
 
@@ -605,8 +1906,8 @@ final class TimelineContentView: NSView {
         let stride = Self.barStride(barWidth: barWidth)
         // every bar's line while bars are wide enough to tell apart; zoomed far out only the numbered ones
         let everyLine = barWidth >= 6
-        let line = Theme.line
-        let attrs = textAttrs(color: Theme.sub.withAlphaComponent(0.8), size: 8.5, mono: true)
+        let line = Theme.waveEdge.withAlphaComponent(0.55)
+        let attrs = textAttrs(color: Theme.sub, size: 9.5, mono: true)
         for b in bars where b.start >= v0 - 1 && b.start <= v1 + 1 {
             let numbered = stride != Int.max && (b.bar - 1) % stride == 0
             guard everyLine || numbered else { continue }
@@ -614,159 +1915,17 @@ final class TimelineContentView: NSView {
             ctx.setFillColor(line.cgColor)
             ctx.fill(CGRect(x: px - 0.5, y: r.minY, width: 1, height: r.height))
             if numbered {
-                ("\(b.bar)" as NSString).draw(at: CGPoint(x: px + 2, y: r.minY + 1), withAttributes: attrs)
+                ("\(b.bar)" as NSString).draw(at: CGPoint(x: px + 3, y: r.maxY - 13), withAttributes: attrs)
             }
         }
     }
 
-    /// Lyric text sits exactly where it is sung. Zoomed in, each word starts at its own time and runs at most to
-    /// the next word; a thin bar under it shows how long it is sung. Zoomed out, each line is a box from its first
-    /// sung word to its last, with as much of its text as fits inside (then "…"); the line being sung is shown
-    /// whole on the row below by the playhead overlay, so it never covers another line.
-    static let boxTop: CGFloat = 19, boxHeight: CGFloat = 20, plateTop: CGFloat = 45
-    static let wordText: CGFloat = 21, wordBar: CGFloat = 46
-
-    private func drawLyrics(_ ctx: CGContext, _ r: CGRect, _ model: AppModel) {
-        let v0 = viewStart, v1 = viewStart + Double(contentWidth) / pps
-        if showsWords {
-            let ws = model.words
-            for (k, w) in ws.enumerated() where w.e >= v0 && w.s <= v1 + 1 {
-                let a = x(w.s)
-                let limit = k + 1 < ws.count ? x(ws[k + 1].s) - 3 : a + 400
-                ctx.setFillColor(Theme.lyricBar.cgColor)
-                ctx.fill(CGRect(x: a, y: r.minY + Self.wordBar, width: max(2, x(w.e) - a), height: 2))
-                if w.index == 0 {
-                    ctx.setFillColor(Theme.line.cgColor)
-                    ctx.fill(CGRect(x: a - 4, y: r.minY + 19, width: 1, height: 32))
-                }
-                drawText(w.text, at: CGPoint(x: a, y: r.minY + Self.wordText), color: w.est ? Theme.sub : Theme.lyricInk, size: 14,
-                         clip: CGRect(x: a, y: r.minY, width: max(0, limit - a), height: r.height))
-            }
-        } else {
-            let attrs = textAttrs(color: Theme.lyricInk, size: 12)
-            for line in model.lineSpans where line.e >= v0 && line.s <= v1 {
-                let a = x(line.s), b = max(x(line.e), a + 3)
-                let box = CGRect(x: a, y: r.minY + Self.boxTop, width: b - a, height: Self.boxHeight)
-                ctx.setFillColor(Theme.lyricBar.cgColor)
-                ctx.addPath(CGPath(roundedRect: box, cornerWidth: 3, cornerHeight: 3, transform: nil))
-                ctx.fillPath()
-                guard box.width >= 40 else { continue }   // under ~2 letters: the box alone says where it is
-                drawTruncated(line.text, in: CGRect(x: a + 4, y: box.minY + 3, width: box.width - 7, height: 16), attrs: attrs)
-            }
-        }
-        drawSections(ctx, model)
-    }
-
-    /// Where 1절, 후렴, … start: a small name on the lyrics lane's top row and a hairline down through the lanes.
-    private func drawSections(_ ctx: CGContext, _ model: AppModel) {
-        let L = layout
-        var last: String?
-        var free: CGFloat = -.infinity
-        // the section the view starts inside keeps its name at the left edge until the next one pushes it out
-        if let current = model.lineSpans.last(where: { $0.s <= viewStart && $0.section != nil })?.section {
-            let attrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)
-            let next = model.lineSpans.first(where: { $0.s > viewStart && $0.section != current && $0.section != nil })
-                .map { x($0.s) - 6 } ?? .infinity
-            let w = (current as NSString).size(withAttributes: attrs).width
-            let at = min(gutter + 4, next - w - 10)
-            if at + w > gutter {
-                drawText(current, at: CGPoint(x: at, y: L.lyricsLane.minY + 2), color: Theme.sub, size: 10.5, weight: .medium)
-                free = at + w + 6
-                last = current
-            }
-        }
-        for line in model.lineSpans {
-            defer { last = line.section ?? last }
-            guard let sec = line.section, sec != last else { continue }
-            let a = x(line.s) - 6
-            guard a >= gutter - 80, a <= bounds.width else { continue }
-            ctx.setFillColor(Theme.line.cgColor)
-            ctx.fill(CGRect(x: a, y: L.lyricsLane.minY + 2, width: 1, height: max(0, L.wave.maxY - L.lyricsLane.minY - 2)))
-            guard a + 4 >= free else { continue }
-            drawText(sec, at: CGPoint(x: a + 4, y: L.lyricsLane.minY + 2), color: Theme.sub, size: 10.5, weight: .medium)
-            free = a + 4 + (sec as NSString).size(withAttributes: textAttrs(color: Theme.sub, size: 10.5, weight: .medium)).width + 6
-        }
-    }
-
-    private func drawTruncated(_ s: String, in rect: CGRect, attrs: [NSAttributedString.Key: Any]) {
+    func drawTruncated(_ s: String, in rect: CGRect, attrs: [NSAttributedString.Key: Any]) {
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingTail
         var a = attrs
         a[.paragraphStyle] = para
         (s as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: a)
-    }
-
-    private func drawSpectrogram(_ ctx: CGContext, _ r: CGRect, _ sp: Spectrogram?) {
-        guard let sp, r.height > 10, let image = sp.image(dark: Theme.isDark(self)) else { return }
-        let colDur = Double(sp.hop) / sp.sampleRate
-        let c0 = max(0, Int(((viewStart - sp.timeOffset) / colDur).rounded(.down)))
-        let visible = Double(contentWidth) / pps
-        let c1 = min(sp.width, Int(((viewStart + visible - sp.timeOffset) / colDur).rounded(.up)) + 1)
-        guard c1 > c0, let crop = image.cropping(to: CGRect(x: c0, y: 0, width: c1 - c0, height: sp.rows)) else { return }
-        let x0 = x(sp.timeOffset + Double(c0) * colDur), x1 = x(sp.timeOffset + Double(c1) * colDur)
-        ctx.saveGState()
-        ctx.clip(to: r)
-        ctx.interpolationQuality = pps > 200 ? .none : .medium
-        ctx.translateBy(x: 0, y: r.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(crop, in: CGRect(x: x0, y: 0, width: x1 - x0, height: r.height))
-        ctx.restoreGState()
-        for hz in [100.0, 1000, 5000] where hz < sp.fMax {
-            let y = r.minY + CGFloat(sp.row(for: hz) / Double(sp.rows)) * r.height
-            drawText(hz >= 1000 ? "\(Int(hz / 1000))kHz" : "\(Int(hz))Hz", at: CGPoint(x: bounds.width - 44, y: y - 7),
-                     color: Theme.sub, size: 9)
-        }
-    }
-
-    private func drawWave(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
-        ctx.setFillColor(Theme.line.cgColor)
-        ctx.fill(CGRect(x: 0, y: r.midY, width: bounds.width, height: 0.5))
-        drawWaveShape(ctx, r, model: model, slot: 0, color: Theme.wave)
-        // a fixed version being heard: drawn in ink only where it differs, so the change is the dark part
-        guard slot != 0 else { return }
-        let changed = model.changedRanges(slot: slot)   // nil: unknown, draw it all; []: nothing differs
-        let spans = (changed ?? []).filter { $0.count == 2 }
-        if changed != nil, spans.isEmpty { return }
-        ctx.saveGState()
-        if !spans.isEmpty {
-            ctx.clip(to: spans.map { CGRect(x: x($0[0]) - 1, y: r.minY, width: max(2, x($0[1]) - x($0[0]) + 2), height: r.height) })
-        }
-        drawWaveShape(ctx, r, model: model, slot: slot, color: Theme.candidate.withAlphaComponent(0.9))
-        ctx.restoreGState()
-    }
-
-    /// Where the heard fixed version changed the notes: a solid accent line along the bottom of the lyrics,
-    /// under the words whose melody moved. Where it only took a sound out, a dashed line in gray.
-    private func drawMelodyChanges(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int) {
-        guard slot != 0, let c = model.candidate(slot: slot) else { return }
-        let differs = (c.melody?.differs ?? []).filter { $0.count == 2 }
-        for (spans, color, dashed) in [(c.soundRemoved, Theme.sub, true), (differs, Theme.accent, false)] where !spans.isEmpty {
-            ctx.saveGState()
-            ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(2)
-            if dashed { ctx.setLineDash(phase: 0, lengths: [4, 3]) }
-            for d in spans {
-                ctx.move(to: CGPoint(x: x(d[0]), y: r.maxY - 3))
-                ctx.addLine(to: CGPoint(x: max(x(d[0]) + 2, x(d[1])), y: r.maxY - 3))
-            }
-            ctx.strokePath()
-            ctx.restoreGState()
-        }
-    }
-
-    /// One thin row per instrument, in the same blue as the song. A part left out is faint; parts heard alone
-    /// are full and the rest faint.
-    private func drawStems(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        guard L.stemCount > 0 else { return }
-        for (i, part) in (model.stems?.present ?? []).prefix(L.stemCount).enumerated() {
-            let r = L.stemRect(i).insetBy(dx: 0, dy: 1.5)
-            let heard = model.stemHeard(part.part)
-            ctx.setFillColor(Theme.line.cgColor)
-            ctx.fill(CGRect(x: 0, y: r.midY, width: bounds.width, height: 0.5))
-            guard let pk = model.stemPeaks[part.part] else { continue }
-            drawPeaks(ctx, r, pk, sampleRate: model.player?.stem(model.stemIndex(part.part) ?? 0)?.sampleRate ?? 48000,
-                      color: Theme.wave.withAlphaComponent(heard ? 0.85 : 0.25))
-        }
     }
 
     /// 음표: the shown part's notes as a piano roll (low at the bottom). Black-key rows are shaded, each C has a
@@ -820,7 +1979,7 @@ final class TimelineContentView: NSView {
         let t0 = t(left), t1 = t(bounds.width)
         let heard = model.stemHeard(track.part)
         let fill = Theme.wave.withAlphaComponent(heard ? 0.8 : 0.35)
-        let attrs = textAttrs(color: Theme.bg, size: min(9, max(7, rowH)), weight: .semibold)
+        let attrs = textAttrs(color: Theme.lane, size: min(9, max(7, rowH)), weight: .semibold)
         let picked = model.activePickedNote.flatMap { $0.part == track.part ? $0 : nil }
         let noteMarks = model.marks.filter { $0.pitch_part == track.part && $0.pitch != nil }
         for n in track.notes where n.e >= t0 && n.s <= t1 {
@@ -887,160 +2046,6 @@ final class TimelineContentView: NSView {
         }
     }
 
-    private func drawWaveShape(_ ctx: CGContext, _ r: CGRect, model: AppModel, slot: Int, color: NSColor) {
-        guard let pcm = model.player?.source(slot) else { return }
-        let mid = r.midY, half = r.height / 2 * 0.92
-        let sr = pcm.sampleRate
-        let width = Int(bounds.width)
-        ctx.setFillColor(color.cgColor)
-        if sr / pps > 64, let pk = model.peaks[slot] {
-            for px in 0..<width {
-                let a = Int(t(CGFloat(px)) * sr) / pk.blockSize, b = Int(t(CGFloat(px + 1)) * sr) / pk.blockSize
-                guard a < pk.mins.count, b >= 0 else { continue }
-                var lo: Float = 0, hi: Float = 0
-                for i in max(0, a)...min(pk.mins.count - 1, max(a, b)) { lo = min(lo, pk.mins[i]); hi = max(hi, pk.maxs[i]) }
-                let y0 = mid - CGFloat(hi) * half, y1 = mid - CGFloat(lo) * half
-                ctx.fill(CGRect(x: CGFloat(px), y: y0, width: 1, height: max(1, y1 - y0)))
-            }
-        } else {
-            ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(1.2)
-            let f0 = max(0, Int(t(0) * sr) - 1), f1 = min(pcm.frames - 1, Int(t(bounds.width) * sr) + 1)
-            guard f1 > f0 else { return }
-            ctx.beginPath()
-            for f in f0...f1 {
-                var m: Float = 0
-                for c in 0..<pcm.channels { m += pcm.sample(f, c) }
-                m /= Float(pcm.channels)
-                let p = CGPoint(x: x(Double(f) / sr), y: mid - CGFloat(m) * half)
-                if f == f0 { ctx.move(to: p) } else { ctx.addLine(to: p) }
-            }
-            ctx.strokePath()
-        }
-    }
-
-    private func drawMarkBands(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        let top = L.lyricsLane.minY, bottom = bounds.height
-        for m in model.marks {
-            let a = x(m.start), b = x(m.end)
-            guard b >= -10, a <= bounds.width + 10 else { continue }
-            let col = Theme.mark(m, done: model.isFinished(m))
-            let selected = m.id == model.selectedMarkID
-            if m.isPoint {
-                ctx.setFillColor(col.withAlphaComponent(selected ? 0.9 : 0.5).cgColor)
-                ctx.fill(CGRect(x: a - (selected ? 1 : 0.5), y: top, width: selected ? 2 : 1, height: bottom - top))
-            } else {
-                ctx.setFillColor(col.withAlphaComponent(selected ? 0.14 : 0.07).cgColor)
-                ctx.fill(CGRect(x: a, y: top, width: max(2, b - a), height: bottom - top))
-                if selected {
-                    ctx.setFillColor(col.withAlphaComponent(0.7).cgColor)
-                    ctx.fill(CGRect(x: a, y: top, width: 1, height: bottom - top))
-                    ctx.fill(CGRect(x: b - 1, y: top, width: 1, height: bottom - top))
-                }
-            }
-        }
-    }
-
-    /// 비슷한 곳: a hollow pin per suggestion still to look at (a range also gets a thin bar). The one
-    /// being heard is filled.
-    /// The open mark's suggestions: small hollow grey diamonds (red is only for what the user marked).
-    private func drawSuggestionPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        let col = Theme.sub
-        for (_, s) in model.shownSuggestions {
-            let a = x(s.start), b = x(s.end)
-            guard b >= -10, a <= bounds.width + 10 else { continue }
-            let heard = model.isHearing(s.start, s.end)
-            if b - a > 2 {
-                ctx.setFillColor(col.withAlphaComponent(0.5).cgColor)
-                ctx.fill(CGRect(x: a, y: L.rulerLane.maxY - 5, width: b - a, height: 1.5))
-            }
-            let d: CGFloat = 5.5, cy = L.rulerLane.maxY - 13
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: a, y: cy - d)); ctx.addLine(to: CGPoint(x: a + d, y: cy))
-            ctx.addLine(to: CGPoint(x: a, y: cy + d)); ctx.addLine(to: CGPoint(x: a - d, y: cy)); ctx.closePath()
-            ctx.setFillColor((heard ? Theme.ink : Theme.bg).cgColor)
-            ctx.setStrokeColor((heard ? Theme.ink : col).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.drawPath(using: .fillStroke)
-        }
-    }
-
-    /// The selection (or, while repeating, the loop) spelled out on the ruler's top row: "0:30.00–0:32.00 · 2.00초",
-    /// with a bar under the ruler. Repeating turns both ink, so the loop reads apart from a plain selection.
-    private func drawRangeTag(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        let looping = model.looping && model.loopRange != nil
-        guard let r = model.selection.flatMap({ $0.upperBound - $0.lowerBound > 0.005 ? $0 : nil })
-                ?? (looping ? model.loopRange : nil) else { return }
-        let a = x(r.lowerBound), b = max(x(r.upperBound), a + 1)
-        guard b >= gutter, a <= bounds.width else { return }
-        let ink = looping ? Theme.loop : Theme.sub
-        ctx.setFillColor(ink.withAlphaComponent(looping ? 1 : 0.6).cgColor)
-        ctx.fill(CGRect(x: a, y: L.rulerLane.maxY - 3, width: b - a, height: 3))
-        var text = "\(Fmt.cs(r.lowerBound))–\(Fmt.cs(r.upperBound)) · \(Fmt.seconds(r.upperBound - r.lowerBound))"
-        if looping { text = "↻ " + text }
-        let attrs = textAttrs(color: looping ? .white : Theme.ink, size: 10.5, weight: .semibold, mono: true)
-        let sz = (text as NSString).size(withAttributes: attrs)
-        let w = sz.width + 12, h: CGFloat = 17
-        // centred over the range, kept on screen
-        let cx = min(max((max(a, gutter) + min(b, bounds.width)) / 2, gutter + w / 2 + 2), bounds.width - w / 2 - 2)
-        let tag = CGRect(x: cx - w / 2, y: 2, width: w, height: h)
-        ctx.setFillColor((looping ? Theme.loop : Theme.panel).cgColor)
-        ctx.addPath(CGPath(roundedRect: tag, cornerWidth: 5, cornerHeight: 5, transform: nil))
-        ctx.fillPath()
-        if !looping {
-            ctx.setStrokeColor(Theme.line.cgColor)
-            ctx.setLineWidth(1)
-            ctx.addPath(CGPath(roundedRect: tag.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 5, cornerHeight: 5, transform: nil))
-            ctx.strokePath()
-        }
-        (text as NSString).draw(at: CGPoint(x: tag.minX + 6, y: tag.midY - sz.height / 2), withAttributes: attrs)
-    }
-
-    /// A pin per mark in the ruler with its number and, when there is room, its kind; a range also gets a bar.
-    private func drawMarkPins(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        for (i, m) in model.marks.enumerated() {
-            let a = x(m.start), b = x(m.end)
-            guard b >= -10, a <= bounds.width + 10 else { continue }
-            let col = Theme.mark(m, done: model.isFinished(m))
-            let selected = m.id == model.selectedMarkID
-            let y = L.rulerLane.maxY - 4
-            if !m.isPoint {
-                ctx.setFillColor(col.withAlphaComponent(0.8).cgColor)
-                ctx.fill(CGRect(x: a, y: y - 2, width: max(2, b - a), height: 3))
-            }
-            let d: CGFloat = selected ? 16 : 14
-            let pin = CGRect(x: a - d / 2, y: L.rulerLane.maxY - 6 - d, width: d, height: d)
-            let done = model.isFinished(m)
-            ctx.setFillColor(Theme.bg.cgColor)
-            ctx.fillEllipse(in: pin.insetBy(dx: -1.5, dy: -1.5))
-            ctx.setFillColor(col.cgColor)
-            ctx.fillEllipse(in: pin)
-            let label = "\(i + 1)" as NSString
-            let attrs = textAttrs(color: .white, size: 9.5, weight: .bold, mono: true)
-            let sz = label.size(withAttributes: attrs)
-            label.draw(at: CGPoint(x: pin.midX - sz.width / 2, y: pin.midY - sz.height / 2), withAttributes: attrs)
-            if done {
-                let badge = CGRect(x: pin.maxX - 4, y: pin.minY - 2, width: 8, height: 8)
-                ctx.setFillColor(Theme.bg.cgColor)
-                ctx.fillEllipse(in: badge.insetBy(dx: -1, dy: -1))
-                ctx.setFillColor(Theme.fixed.cgColor)
-                ctx.fillEllipse(in: badge)
-                drawSymbol("checkmark", in: badge, size: 5.5, color: .white)
-            }
-            // the kind beside the pin, if it fits before the next pin
-            let kind = m.kind.label as NSString
-            let kattrs = textAttrs(color: col, size: 10, weight: selected ? .bold : .semibold)
-            let ksz = kind.size(withAttributes: kattrs)
-            let kindX = pin.maxX + (done ? 6 : 3)
-            let next = i + 1 < model.marks.count ? x(model.marks[i + 1].start) - d / 2 - 4 : bounds.width
-            if kindX + ksz.width <= next {
-                ctx.setFillColor(Theme.bg.withAlphaComponent(0.85).cgColor)
-                ctx.fill(CGRect(x: kindX - 2, y: pin.midY - ksz.height / 2, width: ksz.width + 4, height: ksz.height))
-                kind.draw(at: CGPoint(x: kindX, y: pin.midY - ksz.height / 2), withAttributes: kattrs)
-            }
-        }
-    }
-
     // MARK: frequency boxes
 
     private var specRange: (lo: Double, hi: Double) {
@@ -1068,46 +2073,55 @@ final class TimelineContentView: NSView {
         return CGRect(x: x0, y: top, width: x1 - x0, height: max(2, bottom - top))
     }
 
-    /// Marks with a band: a box on the frequency view. The selection's box is drawn by drawSelection.
+    /// The spectrogram lane under a point (a box can be drawn in either of the two).
+    private func spectroLane(at p: CGPoint, _ L: TimelineLayout) -> CGRect? {
+        L.spectroLanes.first { $0.contains(p) }
+    }
+
+    /// Marks with a band: a box on each spectrogram, an outline only (a fill would tint what is being compared).
+    /// The selection's box is drawn by drawSelection.
     private func drawMarkBoxes(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel) {
-        guard model.showSpectrum, L.spectro.height > 10 else { return }
-        for m in model.marks {
-            guard let band = m.band else { continue }
-            let r = bandRect(m.start, m.end, band, L.spectro)
-            guard r.maxX >= 0, r.minX <= bounds.width else { continue }
-            let col = Theme.mark(m, done: model.isFinished(m))
-            ctx.setStrokeColor(col.withAlphaComponent(m.id == model.selectedMarkID ? 1 : 0.7).cgColor)
-            ctx.setLineWidth(m.id == model.selectedMarkID ? 2 : 1.25)
-            ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+        guard model.spectrumShown else { return }
+        for lane in L.spectroLanes where lane.height > 10 {
+            for m in model.marks {
+                guard let band = m.band else { continue }
+                let r = bandRect(m.start, m.end, band, lane)
+                guard r.maxX >= 0, r.minX <= bounds.width else { continue }
+                let selected = m.id == model.selectedMarkID
+                ctx.setStrokeColor((selected ? Theme.ink : Theme.mark(m, done: model.isFinished(m)).withAlphaComponent(0.8)).cgColor)
+                ctx.setLineWidth(selected ? 1.5 : 1.25)
+                ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+            }
         }
     }
 
-    private func drawSelection(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel, includeBandBox: Bool = true) {
+    private func drawSelection(_ ctx: CGContext, _ L: TimelineLayout, _ model: AppModel, top: CGFloat, bottom: CGFloat? = nil,
+                               includeBandBox: Bool = true) {
         guard let s = model.selection else { return }
-        if let band = model.selectionBand, model.showSpectrum {
-            // a box: shade it on the frequency view, and only mark the time span above
+        let end = bottom ?? bounds.height
+        let a = x(s.lowerBound), b = x(s.upperBound)
+        if let band = model.selectionBand, model.spectrumShown {
+            // a box: shade it on the spectrogram, and only mark the time span above
             if includeBandBox {
-                let r = bandRect(s.lowerBound, s.upperBound, band, L.spectro)
-                ctx.setFillColor(Theme.selection.cgColor)
-                ctx.fill(r)
-                ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.7).cgColor)
-                ctx.setLineWidth(1)
-                ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+                for lane in L.spectroLanes {
+                    let r = bandRect(s.lowerBound, s.upperBound, band, lane)
+                    ctx.setFillColor(Theme.selection.cgColor)
+                    ctx.fill(r)
+                    ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.8).cgColor)
+                    ctx.setLineWidth(1)
+                    ctx.stroke(r.insetBy(dx: 0.5, dy: 0.5))
+                }
             }
-            let a = x(s.lowerBound), b = x(s.upperBound), top = L.lyricsLane.minY
-            let bottom = max(top, L.spectro.minY)
             ctx.setFillColor(Theme.ink.withAlphaComponent(0.3).cgColor)
-            ctx.fill(CGRect(x: a, y: top, width: 1, height: bottom - top))
-            ctx.fill(CGRect(x: b, y: top, width: 1, height: bottom - top))
+            ctx.fill(CGRect(x: a, y: top, width: 1, height: end - top))
+            ctx.fill(CGRect(x: b, y: top, width: 1, height: end - top))
             return
         }
-        let a = x(s.lowerBound), b = x(s.upperBound)
-        let top = L.lyricsLane.minY
         ctx.setFillColor(Theme.selection.cgColor)
-        ctx.fill(CGRect(x: a, y: top, width: max(1, b - a), height: bounds.height - top))
+        ctx.fill(CGRect(x: a, y: top, width: max(1, b - a), height: end - top))
         ctx.setFillColor(Theme.ink.withAlphaComponent(0.45).cgColor)
-        ctx.fill(CGRect(x: a, y: top, width: 1, height: bounds.height - top))
-        ctx.fill(CGRect(x: b, y: top, width: 1, height: bounds.height - top))
+        ctx.fill(CGRect(x: a, y: top, width: 1, height: end - top))
+        ctx.fill(CGRect(x: b, y: top, width: 1, height: end - top))
     }
 
     // MARK: text
@@ -1143,29 +2157,123 @@ final class TimelineContentView: NSView {
 
     override func mouseExited(with e: NSEvent) {
         if draggingMark == nil { NSCursor.arrow.set() }
+        hover(nil)
+    }
+
+    /// The group header under the mouse (its cell is a step darker and its chevron ink).
+    private(set) var hoveredGroup: TimelineLayout.Group?
+
+    /// Only the two header cells are drawn again, not the whole timeline on every move.
+    private func hover(_ g: TimelineLayout.Group?) {
+        guard g != hoveredGroup else { return }
+        let L = layout
+        for one in [hoveredGroup, g].compactMap({ $0 }) { setNeedsDisplay(L.headerRect(one)) }
+        hoveredGroup = g
+    }
+
+    /// The group a click at a point folds or unfolds: a point on its header, in the header column. Not the fixed
+    /// versions' when there is one (nothing to fold), not 음표's part name when the song has several parts (that
+    /// opens the menu of parts), not the stems' column names.
+    func foldHit(_ p: CGPoint, _ given: TimelineLayout? = nil) -> TimelineLayout.Group? {
+        guard let model, !model.songEasy else { return nil }
+        let L = given ?? layout
+        guard p.x < gutter, p.y >= L.lyricsLane.maxY else { return nil }
+        guard let g = TimelineLayout.Group.allCases.first(where: { L.headerRect($0).contains(p) }) else { return nil }
+        switch g {
+        case .takes: return model.canFoldTakes ? g : nil
+        case .spectrum: return g
+        case .notes: return L.showNotes && (model.melody?.tracks.count ?? 0) > 1 && p.x >= 36 ? nil : g
+        case .stems: return p.x < (trackColumns(L).map(\.1).min() ?? gutter) ? g : nil
+        }
+    }
+
+    func toggleFold(_ g: TimelineLayout.Group) {
+        guard let model else { return }
+        switch g {
+        case .takes: model.toggleTakesFold()
+        case .spectrum: model.showSpectrum.toggle()
+        case .notes: model.toggleNotesLane()
+        case .stems: model.showStems.toggle()
+        }
+    }
+
+    private func foldTip(_ g: TimelineLayout.Group, _ model: AppModel) -> String {
+        switch g {
+        case .takes:
+            return model.takesFolded ? String(localized: "수정본 \(allTakes.count)개 모두 펼치기") : String(localized: "비교하는 수정본만 남기고 접기")
+        case .spectrum: return model.spectrumShown ? String(localized: "스펙트로그램 접기") : String(localized: "스펙트로그램 펼치기")
+        case .notes: return model.notesShown ? String(localized: "음표 접기") : String(localized: "음표 펼치기")
+        case .stems: return model.showStems ? String(localized: "스템 접기") : String(localized: "스템 펼치기")
+        }
+    }
+
+    /// The fixed version whose lane (header or body) is under a point.
+    private func takeHit(_ p: CGPoint, _ L: TimelineLayout) -> Candidate? {
+        guard L.takeCount > 0, p.y >= L.lyricsLane.maxY else { return nil }
+        return takeLanes.enumerated().first { L.takeRect($0.offset).contains(p) }?.element
     }
 
     /// Zoomed out a line box is too short for its words: hovering shows the whole line.
     override func mouseMoved(with e: NSEvent) {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
+        if model.songEasy {
+            let hit = easyPlace(at: p)
+            if hit != nil { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+            let tip = hit?.place.title
+            if toolTip != tip { toolTip = tip }
+            return
+        }
+        let L = layout
+        let scrolling = p.y >= L.lyricsLane.maxY
+        let button = trackButtonHit(p)
+        let fold = button == nil ? foldHit(p, L) : nil
+        let take = fold == nil ? takeHit(p, L) : nil
+        let onDiff = fold == nil && L.takeCount > 0 && scrolling && L.diffRect.contains(p)
+        // the original's header at an open marker: a click hears the original
+        let onOriginal = L.takeCount > 0 && scrolling && p.x < gutter && L.wave.contains(p)
+        hover(fold)
         if p.x >= gutter, let (_, edge) = markHit(p) {
             if edge != 0 { NSCursor.resizeLeftRight.set() } else { NSCursor.openHand.set() }
+        } else if fold != nil || button != nil || (p.x < gutter && (take != nil || onDiff || onOriginal)) {
+            NSCursor.pointingHand.set()   // a header that does something when pressed
         } else {
             NSCursor.arrow.set()
         }
+        // the header column says "heard" with a speaker alone: the tooltip says it in words
+        let heardWord = String(localized: "듣는 중")
         var tip: String?
-        if let (b, part) = trackButtonHit(p) {
+        if let (b, part) = button {
             switch b {
             case .solo: tip = String(localized: "솔로: \(part.shown)만 들어요. 여러 개 켜면 켠 것끼리 들리고, ⌥-클릭하면 이것만")
             case .mute: tip = String(localized: "뮤트: \(part.shown) 소리를 꺼요")
             case .notes: tip = String(localized: "\(part.shown) 음표를 피아노 롤로 보기")
             }
-        } else if p.x < gutter, let part = stemPart(atY: p.y), !(part.fix ?? false) {
-            tip = String(localized: "듣기 전용: 원곡과 흐름이 달라 이 스템에서는 수정할 수 없어요. 곡 전체에서 수정해요")
-        } else if !showsWords, layout.lyricsLane.contains(p),
-           let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
+        } else if let fold {
+            tip = foldTip(fold, model)
+        } else if let c = take {
+            var parts: [String] = [model.title(of: c)]
+            if let n = c.shownNote, !n.isEmpty { parts.append(n) }
+            if model.playSlot(of: c) == model.activeSlot, !model.hearingRemoved { parts.append(heardWord) }
+            parts.append(model.key(of: c).map { String(localized: "\($0) 키로 재생") } ?? String(localized: "숫자 키 없음: 줄을 눌러 들어요"))
+            tip = parts.joined(separator: "\n")
+        } else if onDiff {
+            tip = String(localized: "원본과 이 수정본의 차이만 들어요. 목소리나 악기가 들리면 너무 강하게 수정한 거예요 (R)")
+            if model.hearingRemoved, model.activeSlot != 0 { tip = heardWord + "\n" + (tip ?? "") }
+        } else if onOriginal {
+            tip = model.activeSlot == 0 ? String(localized: "원본") + "\n" + heardWord : String(localized: "원본")
+        } else if L.overviewLane.contains(p), p.x >= gutter {
+            tip = String(localized: "누르거나 끌어서 보는 자리를 옮겨요")
+        } else if p.x < gutter, let part = stemPart(atY: p.y) {
+            // the row's name may be cut short beside its buttons: the whole name, and why a part cannot be fixed on
+            tip = part.fix ?? false ? part.shown
+                : part.shown + "\n" + String(localized: "듣기 전용: 원곡과 흐름이 달라 이 스템에서는 수정할 수 없어요. 곡 전체에서 수정해요")
+        } else if !showsWords, L.lyricsLane.contains(p),
+                  let line = model.lineSpans.first(where: { x($0.s) <= p.x && p.x <= max(x($0.e), x($0.s) + 3) }) {
             tip = line.text
+        } else if L.markersLane.contains(p), p.x >= gutter,
+                  let f = flags(L, model).last(where: { $0.rect.insetBy(dx: -3, dy: -2).contains(p) }) {
+            tip = String(localized: "마커 \(f.index + 1), \(model.markName(f.mark))")
         } else if let n = noteHit(p) {
             tip = String(localized: "\(MelodyTrack.name(n.pitch)) · 클릭: 선택, 더블클릭: 마커 추가")
         }
@@ -1179,18 +2287,25 @@ final class TimelineContentView: NSView {
             .first { L.stemRect($0.offset).minY <= y && y < L.stemRect($0.offset).maxY }?.element
     }
 
+    /// The marker under a point, and what a drag from there does: 0 moves it, -1 / 1 move its start / end. A flag
+    /// (and a range's bar) is grabbed on the marker lane; a point marker's line also on the lanes below.
     private func markHit(_ p: CGPoint) -> (Mark, Int)? {
         guard let model else { return nil }
-        let inRuler = p.y <= layout.rulerLane.maxY + 2
-        for m in model.marks.reversed() {
-            let a = x(m.start), b = x(m.end)
+        let L = layout
+        guard L.markersLane.insetBy(dx: 0, dy: -1).contains(p) else {
+            guard p.y > L.lyricsLane.maxY else { return nil }
+            return model.marks.reversed().first { $0.isPoint && abs(p.x - x($0.start)) <= 3 }.map { ($0, 0) }
+        }
+        for f in flags(L, model).reversed() {
+            let m = f.mark, a = x(m.start), b = x(m.end)
             if m.isPoint {
-                if abs(p.x - a) <= (inRuler ? 9 : 3) { return (m, 0) }
-            } else if inRuler, p.x >= a - 8, p.x <= b + 5 {
-                if abs(p.x - a) <= 8 { return (m, -1) }
-                if abs(p.x - b) <= 5 { return (m, 1) }
-                return (m, 0)
+                if p.x >= a - 4, p.x <= f.rect.maxX + 2 { return (m, 0) }
+                continue
             }
+            guard p.x >= a - 6, p.x <= max(b + 5, f.rect.maxX + 2) else { continue }
+            if abs(p.x - b) <= 5, p.x > f.rect.maxX || b - a > f.rect.width + 10 { return (m, 1) }
+            if abs(p.x - a) <= 5 { return (m, -1) }
+            return (m, 0)
         }
         return nil
     }
@@ -1200,8 +2315,18 @@ final class TimelineContentView: NSView {
         window?.makeFirstResponder(self)
         let p = convert(e.locationInWindow, from: nil)
         let L = layout
+        let scrolling = p.y >= L.lyricsLane.maxY
         dragging = false
         draggingMark = nil
+        overviewDrag = false
+        if model.songEasy {
+            // decided on mouse-up: dragged, the stretch becomes a marker; not dragged, the place under the mouse
+            // opens (a marker) or is heard (a found place), and anywhere else the song goes there
+            easyDown = easyPlace(at: p)
+            easyDrag = nil
+            if easyDown != nil || (p.x >= gutter - 8 && p.x <= gutter + contentWidth + 8) { dragStart = p.x }
+            return
+        }
         if let (b, part) = trackButtonHit(p) {
             // solo / mute need the stem's audio (a faint button says it is not there yet); notes only melody.json
             let ready = model.loadedStems.contains(part.part)
@@ -1213,7 +2338,23 @@ final class TimelineContentView: NSView {
             }
             return
         }
-        if p.x < gutter, p.y >= L.lyricsLane.maxY, L.notesLane.contains(p), let tracks = model.melody?.tracks, tracks.count > 1 {
+        // a fixed version's lane, anywhere on it: hear it at its marker. 차이 hears what the compared one took out,
+        // and the original's header hears the original.
+        if let c = takeHit(p, L), let id = model.selectedMarkID {
+            model.listen(to: c, at: id, removed: false)
+            return
+        }
+        if scrolling, L.takeCount > 0, L.diffRect.contains(p), let c = model.compareFix, let id = model.selectedMarkID {
+            model.listen(to: c, at: id, removed: true)
+            return
+        }
+        if scrolling, L.takeCount > 0, p.x < gutter, L.wave.contains(p), let id = model.selectedMarkID {
+            model.listen(to: nil, at: id)
+            return
+        }
+        // a group's header folds or unfolds it
+        if let g = foldHit(p, L) { toggleFold(g); return }
+        if p.x < gutter, scrolling, L.notesLane.contains(p), let tracks = model.melody?.tracks, tracks.count > 1 {
             let menu = NSMenu()
             for trk in tracks {
                 let item = NSMenuItem(title: trk.shown, action: #selector(pickNoteTrack(_:)), keyEquivalent: "")
@@ -1226,6 +2367,11 @@ final class TimelineContentView: NSView {
             return
         }
         if p.x < gutter { return }
+        if L.overviewLane.contains(p) {
+            overviewDrag = true
+            scrollOverview(to: p.x)
+            return
+        }
         if let (m, edge) = markHit(p) {
             model.selectMark(m.id, reveal: false)
             model.beginMarkDrag(m.id)
@@ -1233,7 +2379,7 @@ final class TimelineContentView: NSView {
             if edge != 0 { NSCursor.resizeLeftRight.set() } else { NSCursor.closedHand.set() }
             return
         }
-        if p.y <= L.rulerLane.maxY + 2,
+        if L.markersLane.contains(p),
            let hit = model.shownSuggestions.min(by: { abs(x($0.suggestion.start) - p.x) < abs(x($1.suggestion.start) - p.x) }),
            abs(x(hit.suggestion.start) - p.x) <= 7 {
             // a suggestion: open the mark it came from and hear the place
@@ -1262,12 +2408,14 @@ final class TimelineContentView: NSView {
             }
         }
         dragStart = max(p.x, gutter)
-        boxStartY = model.showSpectrum && p.y >= L.lyricsLane.maxY && L.spectro.contains(p) ? p.y : nil
+        boxLane = model.spectrumShown && scrolling ? spectroLane(at: p, L) : nil
+        boxStartY = boxLane != nil ? p.y : nil
     }
 
     override func mouseDragged(with e: NSEvent) {
         guard let model else { return }
         let p = convert(e.locationInWindow, from: nil)
+        if overviewDrag { scrollOverview(to: p.x); return }
         if let dm = draggingMark {
             if dm.edge != 0 { NSCursor.resizeLeftRight.set() } else { NSCursor.closedHand.set() }
             let tt = t(p.x)
@@ -1287,14 +2435,23 @@ final class TimelineContentView: NSView {
             return
         }
         guard let s = dragStart else { return }
+        if model.songEasy {
+            // a stretch of the song, time only: it is drawn while dragged and marked when the mouse goes up
+            if abs(p.x - s) > 4 { dragging = true }
+            if dragging {
+                let a = min(max(0, t(min(s, p.x))), duration), b = min(max(0, t(max(s, p.x))), duration)
+                easyDrag = b > a ? a...b : nil
+                needsDisplay = true
+            }
+            return
+        }
         if abs(p.x - s) > 3 { dragging = true }
         if dragging {
             let a = min(max(0, t(min(s, p.x))), duration), b = min(max(0, t(max(s, p.x))), duration)
             guard b > a else { return }
-            if let y0 = boxStartY {
-                // dragged on the frequency view: a box, time and frequency. The band is set before the open
+            if let y0 = boxStartY, let r = boxLane {
+                // dragged on a spectrogram: a box, time and frequency. The band is set before the open
                 // mark is let go, so a band being soloed hands over to the box instead of switching solo off.
-                let r = layout.spectro
                 let yy = min(max(p.y, r.minY), r.maxY)
                 var f0 = min(hz(atY: y0, in: r), hz(atY: yy, in: r)), f1 = max(hz(atY: y0, in: r), hz(atY: yy, in: r))
                 if f1 / f0 < 1.06 { let c = (f0 * f1).squareRoot(); f0 = c / 1.03; f1 = c * 1.03 }   // never empty
@@ -1311,13 +2468,27 @@ final class TimelineContentView: NSView {
 
     override func mouseUp(with e: NSEvent) {
         guard let model else { return }
-        defer { dragStart = nil; draggingMark = nil; boxStartY = nil }
+        defer { dragStart = nil; draggingMark = nil; boxStartY = nil; boxLane = nil; overviewDrag = false }
+        if overviewDrag { return }
         if let dm = draggingMark {
             model.endMarkDrag(dm.id)
             NSCursor.arrow.set()
             return
         }
         let p = convert(e.locationInWindow, from: nil)
+        if model.songEasy {
+            let dragged = dragging ? easyDrag : nil, down = easyDown
+            easyDrag = nil; easyDown = nil; dragging = false
+            needsDisplay = true
+            if let dragged {
+                model.markRange(dragged)
+            } else if let down {
+                easyOpen(down, model)
+            } else if dragStart != nil {
+                model.clickTo(t(p.x))
+            }
+            return
+        }
         if dragging {
             if let s = model.selection { model.seek(s.lowerBound) }
             model.selectionChanged()
@@ -1334,7 +2505,7 @@ final class TimelineContentView: NSView {
             return
         }
         let L = layout
-        if L.maxScrollY > 0, !e.modifierFlags.contains(.shift), abs(e.scrollingDeltaY) > abs(e.scrollingDeltaX) {
+        if !isEasy, L.maxScrollY > 0, !e.modifierFlags.contains(.shift), abs(e.scrollingDeltaY) > abs(e.scrollingDeltaX) {
             scrollY -= e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 1 : 12)
             clampVerticalScroll()
             redrawAll()
@@ -1350,22 +2521,56 @@ final class TimelineContentView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         guard let model else { return nil }
+        if model.songEasy {
+            return easyHits.compactMap { h -> NSAccessibilityElement? in
+                guard let id = h.place.markID else { return nil }   // found places are read in the side panel's list
+                let el = MarkAccessibilityElement(model: model, markID: id)
+                el.setAccessibilityParent(self)
+                el.setAccessibilityRole(.button)
+                el.setAccessibilityFrame(NSAccessibility.screenRect(fromView: self, rect: h.band.union(h.label)))
+                el.setAccessibilityLabel(h.place.title)
+                el.setAccessibilitySelected(id == model.selectedMarkID)
+                return el
+            }
+        }
         let L = layout
-        return model.marks.enumerated().map { i, m -> NSAccessibilityElement in
+        let flagElements = flags(L, model).map { f -> NSAccessibilityElement in
+            let m = f.mark
             let el = MarkAccessibilityElement(model: model, markID: m.id)
             el.setAccessibilityParent(self)
             el.setAccessibilityRole(.button)
-            let a = x(m.start), b = x(m.end)
-            let rect = CGRect(x: max(gutter, min(bounds.width - 14, a - 8)),
-                              y: L.rulerLane.maxY - 22,
-                              width: max(16, min(bounds.width - gutter, b - a + 16)),
-                              height: 22)
+            let b = x(m.end)
+            let rect = CGRect(x: max(gutter, min(bounds.width - 14, f.rect.minX - 2)), y: L.markersLane.minY,
+                              width: max(16, min(bounds.width - gutter, max(f.rect.width, b - f.rect.minX) + 4)),
+                              height: L.markersLane.height)
             el.setAccessibilityFrame(NSAccessibility.screenRect(fromView: self, rect: rect))
             let state = model.isFinished(m) ? String(localized: "완료됨") : String(localized: "열림")
-            el.setAccessibilityLabel(String(localized: "마커 \(i + 1), \(m.kind.label), \(Fmt.cs(m.start)), \(state)"))
+            el.setAccessibilityLabel(String(localized: "마커 \(f.index + 1), \(m.kind.label), \(Fmt.cs(m.start)), \(state)"))
             el.setAccessibilitySelected(m.id == model.selectedMarkID)
             return el
         }
+        return flagElements + foldElements(L, model)
+    }
+
+    /// The groups that fold, top to bottom: a button each, named as its header is, saying 펼쳐짐 or 접힘. A marker's
+    /// single fixed version has nothing to fold and gets none.
+    func foldElements(_ L: TimelineLayout, _ model: AppModel) -> [NSAccessibilityElement] {
+        TimelineLayout.Group.allCases
+            .filter { L.headerRect($0) != .zero && ($0 != .takes || model.canFoldTakes) }
+            .sorted { L.headerRect($0).minY < L.headerRect($1).minY }
+            .map { g in
+                let el = FoldAccessibilityElement()
+                el.press = { [weak self] in self?.toggleFold(g) }
+                el.setAccessibilityParent(self)
+                el.setAccessibilityRole(.button)
+                el.setAccessibilityFrame(NSAccessibility.screenRect(fromView: self, rect: L.headerRect(g)))
+                var name = groupTitle(g, model)
+                if g == .notes, let t = model.noteTrack { name += ", " + t.shown }
+                if g == .stems { name += " \(stemsPresent)" }
+                el.setAccessibilityLabel(name)
+                el.setAccessibilityValue(groupOpen(g, model) ? String(localized: "펼쳐짐") : String(localized: "접힘"))
+                return el
+            }
     }
 
     override func magnify(with e: NSEvent) {

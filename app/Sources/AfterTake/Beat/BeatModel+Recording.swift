@@ -8,6 +8,56 @@ struct BeatRecordingReading: Equatable {
     var seconds = 0.0
 }
 
+/// All copied files are published under unique names. The caller either commits every
+/// clip in a single edit, or removes just those copies (including on a navigation race).
+struct BeatAudioBatch {
+    struct Item {
+        var path: String
+        var duration: Double
+        var name: String
+        var muted = false
+    }
+
+    var items: [Item] = []
+    var tempo: Double?
+    var offset = 0.0
+    var warning: String?
+
+    func discard(in root: URL) {
+        for item in items { BeatAudioFiles.removeRecording(item.path, in: root) }
+    }
+
+    func inserting(into base: BeatDocument, track: String?, at bar: Double) throws -> BeatDocument {
+        guard !items.isEmpty, bar.isFinite, (0...BeatDocument.maxAudioStartBar).contains(bar),
+              offset.isFinite, offset >= 0, offset <= BeatDocument.maxAudioSeconds,
+              track == nil || track.flatMap(base.audioTrack) != nil else { throw BeatAudioError.unreadable }
+        var d = base
+        if let tempo { d.tempo = tempo }
+        var tracks = d.effectiveAudioTracks, clips = d.effectiveAudioClips
+        guard clips.count + items.count <= BeatDocument.maxAudioClips,
+              tracks.count + items.count - (track == nil ? 0 : 1) <= BeatDocument.maxAudioTracks else {
+            throw BeatSongBridge.Failure.capacity
+        }
+        for (index, item) in items.enumerated() {
+            let length = (item.duration - offset) * d.tempo / 240
+            guard BeatDocument.safeAudioPath(item.path) != nil, length.isFinite, length > 0,
+                  length <= BeatDocument.maxAudioBars else { throw BeatSongBridge.Failure.duration }
+            let id: String
+            if index == 0, let track {
+                id = track
+            } else {
+                id = "audio-" + UUID().uuidString
+                tracks.append(AudioTrack(id: id, name: item.name, color: "cyan", muted: item.muted ? true : nil))
+            }
+            clips.append(AudioClip(id: "clip-" + UUID().uuidString, track_id: id, name: item.name, start_bar: bar,
+                                   length_bars: length, offset_s: offset > 0 ? offset : nil, file: item.path))
+        }
+        d.audio_tracks = tracks
+        d.audio_clips = clips
+        return d
+    }
+}
+
 extension BeatModel {
     var canAddAudioTrack: Bool {
         !unreadable && !isPreviewingProposal && !recordingBusy && doc.effectiveAudioTracks.count < BeatDocument.maxAudioTracks
@@ -259,52 +309,72 @@ extension BeatModel {
         change(String(localized: "녹음 추가")) { $0.audio_clips = clips }
     }
 
-    func importAudioFile(_ url: URL, track: String?, at bar: Double? = nil) {
+    func importAudioFiles(_ urls: [URL], track: String?, at bar: Double? = nil) {
+        guard !urls.isEmpty else { return }
+        guard urls.count <= BeatDocument.maxAudioTracks - doc.effectiveAudioTracks.count + (track == nil ? 0 : 1),
+              urls.count <= BeatDocument.maxAudioClips - doc.effectiveAudioClips.count else {
+            showError(BeatSongBridge.message(for: BeatSongBridge.Failure.capacity))
+            return
+        }
         let root = root
-        let name = url.deletingPathExtension().lastPathComponent
-        importAudio(name: name, track: track, at: bar) { try BeatAudioClipLoader.importFile(url, into: root) }
+        importAudio(track: track, at: bar ?? (urls.count > 1 ? 0 : Double(clock.bar))) {
+            var batch = BeatAudioBatch()
+            do {
+                for url in urls {
+                    let file = try BeatAudioClipLoader.importFile(url, into: root)
+                    batch.items.append(.init(path: file.path, duration: file.duration,
+                                             name: url.deletingPathExtension().lastPathComponent))
+                }
+                return batch
+            } catch {
+                batch.discard(in: root)
+                throw error
+            }
+        }
     }
 
-    func importAudio(name: String, track: String?, at bar: Double? = nil,
-                     load: @escaping () throws -> (path: String, duration: Double)) {
-        guard !importingAudio, !unreadable, !recordingBusy, !isPreviewingProposal,
-              doc.effectiveAudioClips.count < BeatDocument.maxAudioClips,
-              track.flatMap(doc.audioTrack) != nil || canAddAudioTrack else { return }
+    func importAudio(track: String?, at bar: Double, load: @escaping () throws -> BeatAudioBatch) {
+        guard !importingAudio, !unreadable, !recordingBusy, !isPreviewingProposal, !isClosed else { return }
         importingAudio = true
-        let start = bar ?? Double(clock.bar)
-        let root = root
+        status = String(localized: "오디오 가져오는 중…")
+        let root = root, base = doc
         buildQueue.async { [weak self] in
             let result = Result { try load() }
             DispatchQueue.main.async {
                 self?.importingAudio = false
-                switch result {
-                case .success(let asset):
-                    guard let self, !self.isClosed,
-                          self.insertImportedAudio(path: asset.path, duration: asset.duration, name: name, track: track, at: start) else {
-                        BeatAudioFiles.removeRecording(asset.path, in: root)
-                        return
+                do {
+                    let batch = try result.get()
+                    var committed = false
+                    defer { if !committed { batch.discard(in: root) } }
+                    guard let self, !self.isClosed else { return }
+                    guard !self.recordingBusy, !self.isPreviewingProposal, self.doc == base else {
+                        throw BeatSongBridge.Failure.changed
                     }
-                case .failure:
-                    self?.showError(String(localized: "오디오 파일을 가져오지 못했어요"))
+                    let next = try batch.inserting(into: base, track: track, at: bar)
+                    guard self.applyAudioImport(next) else { return }
+                    committed = true
+                    self.status = batch.warning ?? String(localized: "오디오 가져오기")
+                } catch {
+                    self?.showError(BeatSongBridge.message(for: error))
                 }
             }
         }
     }
 
+    private func applyAudioImport(_ next: BeatDocument) -> Bool {
+        let first = next.effectiveAudioClips[doc.effectiveAudioClips.count]
+        change(String(localized: "오디오 가져오기")) { $0 = next }
+        guard doc.audioClip(first.id) != nil else { return false }
+        selectedAudioClipID = first.id
+        return true
+    }
+
     @discardableResult
     func insertImportedAudio(path: String, duration: Double, name: String, track: String?, at bar: Double) -> Bool {
-        guard !unreadable, !recordingBusy, !isPreviewingProposal, BeatDocument.safeAudioPath(path) != nil,
-              duration.isFinite, duration > 0, doc.effectiveAudioClips.count < BeatDocument.maxAudioClips else { return false }
-        let new = track == nil ? AudioTrack(id: "audio-" + UUID().uuidString, name: name, color: "cyan") : nil
-        guard let id = track ?? new?.id, new == nil ? doc.audioTrack(id) != nil : canAddAudioTrack else { return false }
-        let clip = AudioClip(id: "clip-" + UUID().uuidString, track_id: id, name: name, start_bar: bar,
-                             length_bars: min(BeatDocument.maxAudioBars, duration * doc.tempo / 240), file: path)
-        change(String(localized: "오디오 가져오기")) { d in
-            if let new { d.audio_tracks = d.effectiveAudioTracks + [new] }
-            d.audio_clips = d.effectiveAudioClips + [clip]
-        }
-        selectedAudioClipID = clip.id
-        return true
+        let batch = BeatAudioBatch(items: [.init(path: path, duration: duration, name: name)])
+        guard !unreadable, !recordingBusy, !isPreviewingProposal,
+              let next = try? batch.inserting(into: doc, track: track, at: bar) else { return false }
+        return applyAudioImport(next)
     }
 
     func editAudioClip(_ id: String, action: String, gesture: Int? = nil, _ edit: (inout AudioClip) -> Void) {
@@ -342,28 +412,8 @@ extension BeatModel {
     }
 
     func swipeComp(clip id: String, take: AudioTake, fileStart: Double, fileEnd: Double) {
-        let a = max(0, max(0, min(fileStart, fileEnd)) - take.latencySeconds)
-        let b = min(take.duration_s, max(fileStart, fileEnd)) - take.latencySeconds
-        guard b - a >= 0.005 else { return }
-        editAudioClip(id, action: String(localized: "컴프 구간 편집")) { clip in
-            var next: [CompSegment] = []
-            for var old in clip.comp ?? [] {
-                if old.end_s <= a || old.start_s >= b { next.append(old); continue }
-                if old.start_s < a {
-                    var left = old
-                    left.end_s = a
-                    next.append(left)
-                }
-                if old.end_s > b {
-                    old.id = "comp-" + UUID().uuidString
-                    old.start_s = b
-                    next.append(old)
-                }
-            }
-            guard next.count < BeatDocument.maxCompSegments else { return }
-            next.append(CompSegment(id: "comp-" + UUID().uuidString, take_id: take.id, start_s: a, end_s: b))
-            clip.comp = next.sorted { $0.start_s < $1.start_s }
-        }
+        guard let next = doc.audioClip(id)?.swiping(take, fileStart: fileStart, fileEnd: fileEnd) else { return }
+        editAudioClip(id, action: String(localized: "컴프 구간 편집")) { $0.comp = next }
     }
 
     func mergeComp(_ id: String) {
@@ -402,5 +452,31 @@ extension BeatModel {
                 }
             }
         }
+    }
+}
+
+extension AudioClip {
+    /// Swipe positions are in file time. Store ranges on the shared, latency-corrected timeline.
+    func swiping(_ take: AudioTake, fileStart: Double, fileEnd: Double) -> [CompSegment]? {
+        let a = max(0, max(0, min(fileStart, fileEnd)) - take.latencySeconds)
+        let b = min(take.duration_s, max(fileStart, fileEnd)) - take.latencySeconds
+        guard b - a >= 0.005 else { return nil }
+        var next: [CompSegment] = []
+        for var old in comp ?? [] {
+            if old.end_s <= a || old.start_s >= b { next.append(old); continue }
+            if old.start_s < a {
+                var left = old
+                left.end_s = a
+                next.append(left)
+            }
+            if old.end_s > b {
+                old.id = "comp-" + UUID().uuidString
+                old.start_s = b
+                next.append(old)
+            }
+        }
+        guard next.count < BeatDocument.maxCompSegments else { return nil }
+        next.append(CompSegment(id: "comp-" + UUID().uuidString, take_id: take.id, start_s: a, end_s: b))
+        return next.sorted { $0.start_s < $1.start_s }
     }
 }

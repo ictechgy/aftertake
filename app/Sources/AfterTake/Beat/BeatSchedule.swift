@@ -179,6 +179,7 @@ final class BeatSnapshot: @unchecked Sendable {
     let rowRoomSend: [Float]
     let clipPeaks: [String: Peaks]
     let renderPlan: BeatRenderPlan
+    let dryAudioOnly: Bool
     let effects: BeatAUEffectGraph?
     var activeRows: Set<Int> { Set(events.map { Int($0.row) }).union(renderPlan.audio.map(\.row)) }
     private let renderEvents: BeatRenderBuffer<BeatEvent>
@@ -265,6 +266,12 @@ final class BeatSnapshot: @unchecked Sendable {
         let useDSP = hasNativeStrip || nativeMaster?.isEmpty == false || effects?.hasActiveEffects == true
             || delay.frames > 0 || !points.isEmpty
             || doc?.keys.pan != nil || doc?.bass.pan != nil || !audio.isEmpty
+        // A fresh offline instance with no tails or automation can skip identity strips.
+        // One span per row in summation order keeps rounding identical to processRows.
+        dryAudioOnly = !audio.isEmpty && events.isEmpty && !hasNativeStrip && nativeMaster?.isEmpty != false
+            && effects?.hasActiveEffects != true && delay.frames == 0 && points.isEmpty
+            && (!roomActive || audio.allSatisfy { rows[$0.row].room == 0 })
+            && zip(audio, audio.dropFirst()).allSatisfy { $0.row < $1.row }
         // Where the dry voices and the configured returns have decayed.
         let lastAudioEnd = audio.map { $0.frame + $0.buffer.frames }.max() ?? 0
         let lastDryEnd = max(lastAudioEnd, events.map { $0.frame + voices[Int($0.voice)].frames }.max() ?? 0)
@@ -492,6 +499,11 @@ final class BeatScheduler: @unchecked Sendable {
             }
             return max(minFrame, Int(f.rounded()))
         }
+        func noteFrame(_ bar: Int, _ step: Double, _ salt: Int, minFrame: Int) -> Int {
+            // Fractional MIDI positions already contain the performance timing, even near an odd step.
+            guard step == step.rounded() else { return max(minFrame, Int(((Double(bar * 16) + step) * sf).rounded())) }
+            return atFrac(bar, step, salt, minFrame: minFrame)
+        }
         func jitter(_ bar: Int, _ step: Int, _ salt: Int, _ lo: Double) -> Float {
             guard doc.humanize else { return 1 }
             var r = SplitMix.hash(doc.seed &+ 7, bar, step, salt)
@@ -702,7 +714,7 @@ final class BeatScheduler: @unchecked Sendable {
                             guard step >= 0, step < clipEndStep else { continue }
                             let bar = Int(step / 16)
                             let localStep = step - Double(bar * 16)
-                            let start = atFrac(bar, localStep, salt, minFrame: barSectionStart[bar])
+                            let start = noteFrame(bar, localStep, salt, minFrame: barSectionStart[bar])
                             let duration = max(1, Int((min(nt.len, clipEndStep - step) * sf).rounded()))
                             let note = UInt8(max(0, min(127, min(127, max(0, nt.pitch)) + octaveShift)))
                             let velocity = max(1, min(127, (nt.vel * 127).rounded()))
@@ -776,8 +788,8 @@ final class BeatScheduler: @unchecked Sendable {
                             }
                         }
                         let minF = barSectionStart[noteBar]
-                        let frame = atFrac(noteBar, localStep, salt, minFrame: minF)
-                        let jit = jitter(noteBar, Int(localStep.rounded()), salt &+ midi, 0.93)
+                        let frame = noteFrame(noteBar, localStep, salt, minFrame: minF)
+                        let jit: Float = localStep == localStep.rounded() ? jitter(noteBar, Int(localStep), salt &+ midi, 0.93) : 1
                         let g = baseGain * Float(nt.vel) * jit
                         let stepInt = Int32(globalStep.rounded(.down))
                         let bucketKey = (Int64(targetRow) << 32) | Int64(stepInt)
@@ -809,10 +821,12 @@ final class BeatScheduler: @unchecked Sendable {
         var clipPeaks: [String: Peaks] = [:]
         var unavailableAudioClips: [String] = []
         var remainingBytes = BeatAudioClipLoader.maxResidentBytes
+        var mappedBytes = BeatAudioClipLoader.maxMappedBytes
         func audible(_ clip: AudioClip) -> Bool {
             clip.muted != true && doc.audioTrack(clip.track_id)?.muted != true && doc.mixer?[clip.track_id]?.mute != true
         }
         let clips = doc.effectiveAudioClips
+        if let projectRoot { BeatAudioClipLoader.shared.prune(in: projectRoot, keeping: Set(clips.map(\.id))) }
         // Fit audible tracks before clips used only for a waveform or a muted sidechain.
         for clip in clips.filter(audible) + clips.filter({ !audible($0) }) {
             do {
@@ -820,10 +834,12 @@ final class BeatScheduler: @unchecked Sendable {
                     throw BeatAudioError.unreadable
                 }
                 guard let asset = try BeatAudioClipLoader.shared.flattened(clip, secondsPerBar: 240 / doc.tempo,
-                                                                          in: root, byteLimit: remainingBytes) else { continue }
+                                                                          in: root, byteLimit: remainingBytes,
+                                                                          mappedLimit: mappedBytes) else { continue }
                 clipPeaks[clip.id] = asset.peaks
                 if clip.muted == true { continue }
-                remainingBytes -= asset.bytes
+                remainingBytes -= asset.residentBytes
+                mappedBytes -= asset.mappedBytes
                 audio.append((clip.id, Int((clip.start_bar * 16 * sf).rounded()), row, asset.voice))
             } catch {
                 let name = clip.name ?? clip.id

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -52,38 +53,246 @@ enum BeatSongBridge {
     }
 
     static func sources(in song: URL) -> [Source] {
-        guard let dir = try? BeatAudioFiles.directory(song) else { return [] }
+        choices(in: song).sources
+    }
+
+    static func choices(in song: URL) -> (sources: [Source], warning: String?) {
+        guard let dir = try? BeatAudioFiles.directory(song) else { return ([], nil) }
         defer { Darwin.close(dir) }
         guard let meta = try? readJSON(ProjectMeta.self, "project.json", directory: dir),
               (meta.kind ?? "song") == "song",
-              (try? songFile(meta.audio, directory: dir, stem: false)) != nil else { return [] }
+              let audio = try? songFile(meta.audio, directory: dir, stem: false) else { return ([], nil) }
         let original = Source(id: "", name: String(localized: "원본 오디오"), part: nil)
-        let stems = try? readJSON(StemsFile.self, "stems.json", directory: dir)
-        return [original] + (stems?.present.compactMap { part -> Source? in
-            guard BeatDocument.safeSlug(part.part) != nil, let file = part.file,
-                  (try? songFile(file, directory: dir, stem: true)) != nil else { return nil }
-            return Source(id: part.part, name: part.shown, part: part.part)
-        } ?? [])
+        do {
+            guard let stems = try optionalJSON(StemsFile.self, "stems.json", in: dir) else { return ([original], nil) }
+            guard let hash = stems.audio_sha256, try digest(audio) == hash else { throw Failure.stale }
+            var ids = Set<String>()
+            let parts = stems.present.compactMap { part -> Source? in
+                guard BeatDocument.safeSlug(part.part) != nil, let file = part.file,
+                      (try? songFile(file, directory: dir, stem: true)) != nil,
+                      ids.insert(part.part).inserted else { return nil }
+                return Source(id: part.part, name: part.shown, part: part.part)
+            }
+            let stale = parts.count < stems.present.count || stems.parts.contains { $0.stale == true }
+            return ([original] + parts, stale ? message(for: Failure.stale) : nil)
+        } catch {
+            return ([original], message(for: Failure.stale))
+        }
+    }
+
+    enum Failure: Error {
+        case stale, staleTempo, capacity, duration, changed, midi, noStems
+    }
+
+    static func message(for error: Error) -> String {
+        switch error as? Failure {
+        case .stale: String(localized: "현재 원본과 스템이 일치하지 않아요. 스템을 다시 가져오거나 나눠 주세요.")
+        case .staleTempo: String(localized: "현재 원본의 박자 분석이 아니에요. 박자를 다시 분석해 주세요.")
+        case .capacity: String(localized: "오디오 트랙은 16개까지 넣을 수 있어요. 파일을 더 적게 골라 주세요.")
+        case .duration: String(localized: "첫 마디 뒤에 오디오가 없거나 256마디를 넘어요.")
+        case .changed: String(localized: "가져오는 동안 작업이 바뀌었어요. 다시 시도해 주세요.")
+        case .midi: String(localized: "MIDI를 변환하지 못했어요. MIDI를 빼고 다시 시도해 주세요.")
+        case .noStems: String(localized: "보낼 스템이 없어요. 원본 오디오를 선택해 주세요.")
+        case nil: String(localized: "오디오 파일을 가져오지 못했어요")
+        }
+    }
+
+    static func digest(_ file: FileHandle) throws -> String {
+        var hash = SHA256()
+        var count = 0
+        while let data = try file.read(upToCount: 1 << 20), !data.isEmpty {
+            count += data.count
+            guard count <= BeatAudioFiles.maxBytes else { throw BeatAudioError.tooLarge }
+            hash.update(data: data)
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func optionalJSON<T: Decodable>(_ type: T.Type, _ name: String, in dir: Int32) throws -> T? {
+        var info = stat()
+        if fstatat(dir, name, &info, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT { return nil }
+        return try readJSON(type, name, directory: dir)
     }
 
     static func importSong(_ slug: String, part: String?, into beat: URL) throws -> (path: String, duration: Double) {
+        let batch = try importBatch(slug, parts: part.map { [$0] } ?? [], original: part == nil, into: beat)
+        return (batch.items[0].path, batch.items[0].duration)
+    }
+
+    static func variableTempo(_ tempo: TempoFile) -> Bool {
+        func spread(_ samples: [Double]) -> Bool {
+            guard let low = samples.min(), let high = samples.max() else { return false }
+            return low <= 0 || high > low * 1.05
+        }
+        func intervals(_ times: [Double]?) -> [Double] {
+            let values = times ?? []
+            return zip(values.dropFirst(), values).map(-)
+        }
+        // Analysis clips the final bar at EOF. A short final bar alone is not rubato.
+        return spread(intervals(tempo.beats)) || spread(intervals(tempo.downbeats))
+            || spread(tempo.bars?.compactMap(\.bpm) ?? [])
+            || spread(intervals(tempo.bars?.map(\.start)))
+    }
+
+    /// A nil selection means the complete manifest, never just the subset whose URLs happened
+    /// to resolve in the picker. Verify the actual audio and generation again after copying.
+    static func importBatch(_ slug: String, parts: [String]?, original: Bool, into beat: URL) throws -> BeatAudioBatch {
         guard let sibling = counterpart(slug, of: beat, kind: "song") else { throw BeatAudioError.unsafePath }
         let dir = try BeatAudioFiles.directory(sibling)
         defer { Darwin.close(dir) }
         let meta = try readJSON(ProjectMeta.self, "project.json", directory: dir)
         guard (meta.kind ?? "song") == "song" else { throw BeatAudioError.unsafePath }
-        let relative: String
-        if let part {
-            let stems = try readJSON(StemsFile.self, "stems.json", directory: dir)
-            guard BeatDocument.safeSlug(part) != nil, let path = stems.present.first(where: { $0.part == part })?.file else {
-                throw BeatAudioError.unsafePath
-            }
-            relative = path
-        } else {
-            relative = meta.audio
+        let hash = try digest(songFile(meta.audio, directory: dir, stem: false))
+        let stems = parts?.isEmpty == true ? nil : try optionalJSON(StemsFile.self, "stems.json", in: dir)
+        let selected = parts ?? stems?.present.map(\.part) ?? []
+        if let stems, parts == nil && stems.parts.contains(where: { $0.stale == true }) { throw Failure.stale }
+        if !selected.isEmpty {
+            guard let stems, stems.audio_sha256 == hash, Set(selected).count == selected.count else { throw Failure.stale }
         }
-        let file = try songFile(relative, directory: dir, stem: part != nil)
-        return try BeatAudioClipLoader.importFile(file, ext: (relative as NSString).pathExtension, into: beat)
+        guard !selected.isEmpty || original else { throw Failure.noStems }
+        guard selected.count + (original ? 1 : 0) <= BeatDocument.maxAudioTracks else { throw Failure.capacity }
+        var batch = BeatAudioBatch()
+        if let tempo = try optionalJSON(TempoFile.self, "tempo.json", in: dir) {
+            guard tempo.audio_sha256 == nil || tempo.audio_sha256 == hash else { throw Failure.staleTempo }
+            if let bpm = tempo.bpm, bpm.isFinite, bpm > 0 {
+                batch.tempo = min(BeatDocument.tempoRange.upperBound, max(BeatDocument.tempoRange.lowerBound, bpm))
+            }
+            batch.offset = tempo.downbeats?.first(where: { $0.isFinite && $0 >= 0 }) ?? 0
+            if variableTempo(tempo) {
+                batch.warning = String(localized: "박자 분석에서 곡 템포가 흔들려 고정 격자와 어긋날 수 있어요")
+            }
+        }
+        func copy(_ relative: String, name: String, stem: Bool) throws {
+            let file = try songFile(relative, directory: dir, stem: stem)
+            let asset = try BeatAudioClipLoader.importFile(file, ext: (relative as NSString).pathExtension, into: beat)
+            batch.items.append(.init(path: asset.path, duration: asset.duration, name: name, muted: !stem && !selected.isEmpty))
+        }
+        do {
+            for id in selected {
+                guard BeatDocument.safeSlug(id) != nil, let part = stems?.present.first(where: { $0.part == id }),
+                      let file = part.file else { throw Failure.stale }
+                try copy(file, name: part.shown, stem: true)
+            }
+            if original { try copy(meta.audio, name: meta.title, stem: false) }
+            guard try readJSON(ProjectMeta.self, "project.json", directory: dir) == meta,
+                  try digest(songFile(meta.audio, directory: dir, stem: false)) == hash else { throw Failure.stale }
+            if let stems, try readJSON(StemsFile.self, "stems.json", directory: dir) != stems { throw Failure.stale }
+            return batch
+        } catch {
+            batch.discard(in: beat)
+            throw error
+        }
+    }
+
+    private struct MIDIManifest: Decodable {
+        struct Entry: Decodable {
+            let clock: String?
+            let stem_at: String?
+            let pieces: [StemPart.Piece]?
+        }
+        let files: [String: Entry]
+    }
+
+    private struct SongClock: Encodable {
+        let bpm: Double
+        let offset: Double
+        let rate: Int
+        var pieces: [String: [StemPart.Piece]] = [:]
+    }
+
+    private static func midiPreview(song: URL, stage: URL, batch: BeatAudioBatch, engine: URL) throws -> BeatDocument {
+        guard let uv = Paths.uv else { throw Failure.midi }
+        let dir = try BeatAudioFiles.directory(song)
+        defer { Darwin.close(dir) }
+        let midi = try BeatAudioFiles.childDirectory("midi", in: dir)
+        defer { Darwin.close(midi) }
+        let meta = try readJSON(ProjectMeta.self, "project.json", directory: dir)
+        let stems = try optionalJSON(StemsFile.self, "stems.json", in: dir)
+        let manifest = try optionalJSON(MIDIManifest.self, "manifest.json", in: midi)
+        let input = stage.appendingPathComponent("midi-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: input, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: input) }
+        var clock = SongClock(bpm: batch.tempo ?? 120, offset: batch.offset, rate: meta.sample_rate)
+        let names = try FileManager.default.contentsOfDirectory(atPath: song.appendingPathComponent("midi").path)
+        for name in names where !name.hasPrefix(".") && ["mid", "midi"].contains((name as NSString).pathExtension.lowercased()) {
+            let file = try BeatAudioFiles.input(name, in: midi)
+            let entry = manifest?.files[name]
+            if entry?.clock != "song" {
+                if let at = entry?.stem_at, at != stems?.at { throw Failure.stale }
+                let part = stems?.present.first { $0.part == (name as NSString).deletingPathExtension }
+                clock.pieces[name] = entry?.pieces ?? part?.pieces
+            }
+            guard let data = try file.read(upToCount: 16 * 1024 * 1024 + 1),
+                  data.count <= 16 * 1024 * 1024 else { throw Failure.midi }
+            try data.write(to: input.appendingPathComponent(name), options: .withoutOverwriting)
+        }
+        let timing = input.appendingPathComponent("clock.json")
+        try JSONEncoder().encode(clock).write(to: timing)
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: uv)
+        process.arguments = ["run", "--project", engine.path, "aftertake-engine", "beat-import-midi", "--preview",
+                             "--song-clock", "--", input.path]
+        process.environment = Paths.engineEnvironment
+        process.standardInput = try FileHandle(forReadingFrom: timing)
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let preview = try? JSONDecoder().decode(BeatMIDIImport.self, from: data),
+              preview.report.start_bar == 0 else { throw Failure.midi }
+        return preview.beat
+    }
+
+    private struct BeatMeta: Encodable {
+        let kind = "beat", schema_version = 1, sample_rate = 48_000, channels = 2
+        let created = ISO.now()
+        let title: String
+        let slug: String
+    }
+
+    static func createBeat(from song: URL, title: String, original: Bool, midi: Bool,
+                           engine: URL) throws -> (url: URL, warning: String?) {
+        guard let slug = BeatDocument.safeSlug(song.lastPathComponent), !slug.hasPrefix(".") else {
+            throw BeatAudioError.unsafePath
+        }
+        let parentURL = song.deletingLastPathComponent().resolvingSymlinksInPath()
+        let parent = try BeatAudioFiles.directory(parentURL)
+        defer { Darwin.close(parent) }
+        let name = stagePrefix + UUID().uuidString
+        guard mkdirat(parent, name, 0o700) == 0 else { throw BeatAudioError.unsafePath }
+        var published = false
+        defer { if !published { removefileat(parent, name, nil, UInt32(REMOVEFILE_RECURSIVE)) } }
+        let fd = try BeatAudioFiles.childDirectory(name, in: parent)
+        defer { Darwin.close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw BeatAudioError.unsafePath }
+        let stage = parentURL.appendingPathComponent(name, isDirectory: true)
+        let batch = try importBatch(slug, parts: nil, original: original, into: stage)
+        var doc = BeatDocument.template(.empty)
+        if midi {
+            do { doc = try midiPreview(song: song, stage: stage, batch: batch, engine: engine) }
+            catch Failure.stale { throw Failure.stale }
+            catch { throw Failure.midi }
+        } else {
+            doc.sections[0].chords = ["N.C."]
+            doc.humanize = false
+            doc.room = nil
+        }
+        doc = try batch.inserting(into: doc, track: nil, at: 0)
+        doc.linked_song = slug
+        let files = ProjectFiles(root: stage)
+        guard files.write(doc, "beat.json") else { throw BeatAudioError.unreadable }
+        let base = String(slug.prefix(48)) + "-beat"
+        for retry in 0..<1000 {
+            let target = retry == 0 ? base : "\(base)-\(retry + 1)"
+            guard files.write(BeatMeta(title: title, slug: target), "project.json") else { throw BeatAudioError.unreadable }
+            if renameatx_np(parent, name, parent, target, UInt32(RENAME_EXCL)) == 0 {
+                published = true
+                return (parentURL.appendingPathComponent(target, isDirectory: true), batch.warning)
+            }
+            guard errno == EEXIST else { throw BeatAudioError.unsafePath }
+        }
+        throw BeatAudioError.unsafePath
     }
 
     private static func readJSON<T: Decodable>(_ type: T.Type, _ name: String, directory: Int32) throws -> T {
@@ -176,15 +385,18 @@ enum BeatSongBridge {
             parts.append(StemPart(part: group.id, name: group.name, file: "stems/" + name, fix: true, gain: 1, lag: 0,
                                   pieces: [.init(start: 0, end: duration, lag: 0)]))
         }
-        guard files.write(StemsFile(at: ISO.now(), parts: parts, source: .init(provider: "aftertake-beat", sample_locked: true),
-                                    schema_version: 1), "stems.json") else { throw BeatAudioError.unreadable }
+        let hash = try digest(BeatAudioFiles.input("audio.wav", in: stageFD))
+        var manifest = StemsFile(at: ISO.now(), parts: parts, source: .init(provider: "aftertake-beat", sample_locked: true),
+                                 schema_version: 1)
+        manifest.audio_sha256 = hash
+        guard files.write(manifest, "stems.json") else { throw BeatAudioError.unreadable }
 
         let base = String(beatSlug.prefix(80)) + "-song"
         let source = ProjectMeta.Source(beat: beatSlug, audio: "audio.wav", imported_at: ISO.now())
         for retry in 0..<1000 {
             let slug = retry == 0 ? base : "\(base)-\(retry + 1)"
             let meta = ProjectMeta(title: title, slug: slug, audio: "audio.wav", sample_rate: 48_000,
-                                   channels: 2, duration: duration, kind: "song", linked_beat: beatSlug,
+                                   channels: 2, duration: duration, audio_sha256: hash, kind: "song", linked_beat: beatSlug,
                                    schema_version: 1, source: source)
             guard files.write(meta, "project.json") else { throw BeatAudioError.unreadable }
             if renameatx_np(parent, stagedName, parent, slug, UInt32(RENAME_EXCL)) == 0 {
@@ -269,6 +481,7 @@ extension AppModel {
             if let linked = beat.linkedSongURL { open(linked); return }
         }
         guard let uv = Paths.uv else { beat.showError(String(localized: "uv를 찾지 못했어요")); return }
+        guard Paths.engineReady else { beat.showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
         guard beat.flush() else { return }
         beat.bridgingSong = true
         beat.status = String(localized: "곡 프로젝트 만드는 중…")
@@ -297,10 +510,11 @@ extension AppModel {
         }
     }
 
-    func importSongAudio(_ song: BeatSongBridge.Song, source: BeatSongBridge.Source, into beat: BeatModel, track: String?) {
-        guard self.beat === beat else { return }
-        let root = beat.root
-        let name = source.part == nil ? song.title : source.name
-        beat.importAudio(name: name, track: track) { try BeatSongBridge.importSong(song.id, part: source.part, into: root) }
+    func importSongAudio(_ song: BeatSongBridge.Song, sources: [BeatSongBridge.Source], into beat: BeatModel, track: String?) {
+        guard self.beat === beat, !sources.isEmpty else { return }
+        let root = beat.root, parts = sources.compactMap(\.part)
+        beat.importAudio(track: track, at: 0) {
+            try BeatSongBridge.importBatch(song.id, parts: parts, original: parts.count < sources.count, into: root)
+        }
     }
 }

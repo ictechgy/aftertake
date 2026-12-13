@@ -41,7 +41,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var words: [FlatWord] = []
     @Published private(set) var lineSpans: [LineSpan] = []
     @Published private(set) var marks: [Mark] = []
-    @Published private(set) var candidates: [Candidate] = []
+    @Published private(set) var candidates: [Candidate] = [] { didSet { syncSpectrumPreference(); syncTakeFold() } }
     @Published private(set) var lyricsOffset: Double = 0
     /// 비슷한 곳 찾기: the engine's searches (suggestions.json), what the user dismissed, and the mark being searched.
     @Published private(set) var searches: [SimilarSearch] = []
@@ -58,6 +58,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var stems: StemsFile?
     /// A local split (stems-local) running.
     @Published private(set) var splittingStems = false
+    @Published var vocalRetakeMark: Mark?
     /// A MIDI import running.
     @Published private(set) var importingMIDI = false
     /// 박자·마디 (tempo.json), and an analysis running.
@@ -65,7 +66,14 @@ final class AppModel: ObservableObject {
     @Published private(set) var analyzingBeats = false
     /// 음표 (melody.json) and the part shown in the piano-roll lane (nil: lane hidden).
     @Published private(set) var melody: MelodyFile?
-    @Published var notePart: String?
+    @Published var notePart: String? {
+        didSet {
+            guard notePart != oldValue else { return }
+            if let p = notePart { lastNotePart = p } else if pickedNote != nil { pickedNote = nil }
+        }
+    }
+    /// The part the 음표 lane showed last: unfolding the lane brings it back (this run only, this project only).
+    private(set) var lastNotePart: String?
     @Published private(set) var loadedStems: Set<String> = []
     /// Counts 이펙트로 열기 presses, so the open marker can switch to 직접 수정 each time.
     @Published private(set) var cardsOpened = 0
@@ -96,7 +104,7 @@ final class AppModel: ObservableObject {
     /// A switch waiting for audio (a render, a digit, ` or R on a fix still loading, a marker's chosen fix): to
     /// this slot once it is loaded, if the user is still at that mark (nil: any) and the slot still holds that
     /// fix; `removed` hears its difference. Any newer choice (setActive, a row) drops it.
-    private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool)?
+    private var autoListen: (slot: Int, markID: String?, candidateID: String, removed: Bool, autoplay: Bool)?
     @Published var status: String = "" {
         didSet {
             statusSerial &+= 1
@@ -110,6 +118,7 @@ final class AppModel: ObservableObject {
     @Published var activeError: AppError?
     @Published var showSetupGuide = false
     @Published var showSaveSheet = false
+    @Published var showReleaseChecklist = false
     @Published var showShortcuts = false
     @Published var showLinkSheet = false
     @Published var linkRunning = false
@@ -139,7 +148,7 @@ final class AppModel: ObservableObject {
 
     var engineReady: Bool { engineUVPath != nil && engineDirPresent }
     var hasSeenMCP: Bool { mcpStatus.hasBeenSeen }
-    var isImportingOrCreating: Bool { activeJobs.contains { $0.kind == .importing || $0.kind == .creatingBeat } }
+    var isImportingOrCreating: Bool { creatingBeatInApp || activeJobs.contains { $0.kind == .importing || $0.kind == .creatingBeat } }
     var toastText: String {
         if activeError != nil, status == suppressToastForStatus { return "" }
         return status
@@ -160,7 +169,7 @@ final class AppModel: ObservableObject {
 
     struct AppJob: Identifiable, Equatable {
         enum Kind: Equatable {
-            case importing, creatingBeat, stems, midi, beats, checkup, master, export, codec, similar, donors
+            case importing, creatingBeat, stems, midi, beats, checkup, master, export, codec, similar, donors, compare, retake
         }
         let id: UUID
         let kind: Kind
@@ -171,11 +180,11 @@ final class AppModel: ObservableObject {
 
     struct AppError: Identifiable, Equatable {
         enum ActionKind: Equatable {
-            case retryImport(URL, slug: String?)
+            case retryImport([URL], SongImportMode, slug: String?)
             case openExistingProject(URL)
             case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
             case retryLocalStems(mode: String, acceptResearch: Bool)
-            case retryMIDI(URL)
+            case retryMIDI([URL])
             case retryBeats(force: Bool)
             case retryCheckup
             case retryBuildMaster
@@ -229,7 +238,8 @@ final class AppModel: ObservableObject {
     private var incomingQueue: [IncomingProject] = []
     private var knownProjects: Set<String> = []
     private var seededKnownProjects = false
-    private var creatingBeatInApp = false
+    @Published private var creatingBeatInApp = false
+    private var sentBeat: String?
     private var projectListTimer: Timer?
     private var activeObserver: NSObjectProtocol?
 
@@ -251,6 +261,8 @@ final class AppModel: ObservableObject {
     @Published var selectedMarkID: String? {
         didSet {
             guard oldValue != selectedMarkID else { return }
+            syncSpectrumPreference()
+            syncTakeFold()
             applyBand()
             // a fix still loading for the marker that was open must not play, and reopen that marker, once it is in
             if let w = spareListen, w.markID != selectedMarkID { spareListen = nil }
@@ -330,7 +342,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastHeard: Heard?
     var lastCandidateID: String? { if case .fix(let id)? = lastHeard { return id }; return nil }
     /// Fixed versions the user put away (보관, app.json): folded under the list, still playable from their rows.
-    @Published private(set) var archived: Set<String> = []
+    @Published private(set) var archived: Set<String> = [] { didSet { syncSpectrumPreference(); syncTakeFold() } }
     /// The fixed version in the spare slot (one without a number key, played from its row), and the one being
     /// loaded there to play as soon as it is in.
     @Published private(set) var spareLoadingID: String?
@@ -360,6 +372,20 @@ final class AppModel: ObservableObject {
     @Published var speed: Float = 1 { didSet { player?.rate = speed } }
     static let speeds: [Float] = [0.25, 0.5, 0.75, 1]
 
+    /// 쉽게 다듬기 | 자세히 고치기 (2026-12-13): the song screen's easy side, for someone who has never used an audio
+    /// tool. The same song, markers and fixed versions as the detailed side; only what is shown and asked differs
+    /// (UI/EasyPanel.swift, AppModel+Easy.swift). On until turned off, like the beat screen's 쉽게 만들기.
+    @Published var songEasy: Bool = AppModel.easyAtStart {
+        didSet {
+            guard songEasy != oldValue else { return }
+            if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(songEasy, forKey: "songEasy") }
+            if songEasy, pickedNote != nil { pickedNote = nil }
+            if looping { applyLoop() }   // a short marker's loop is wider on the easy side
+        }
+    }
+    /// The spectrogram as the timeline draws it: the easy side has none.
+    var spectrumShown: Bool { showSpectrum && !songEasy }
+
     /// [ / ]: one step slower or faster.
     func stepSpeed(_ dir: Int) {
         let i = Self.speeds.firstIndex(of: speed) ?? Self.speeds.count - 1
@@ -371,13 +397,145 @@ final class AppModel: ObservableObject {
     /// The frequency picture is for hunting clicks; off unless asked for.
     /// A screenshot run (AFTERTAKE_SNAPSHOT) leaves the user's saved view settings alone.
     static let debugRun = ProcessInfo.processInfo.environment["AFTERTAKE_SNAPSHOT"] != nil
+    static let underTest = NSClassFromString("XCTestCase") != nil
+    /// Which side the song screen is on: what the person chose the first time the app opened, or later in 설정
+    /// (2026-12-13; until they choose, the easy side). AFTERTAKE_EASY=1 or 0 says it for a run; screenshot runs and
+    /// tests, written for the detailed side, stay on it unless they ask.
+    static let easyAtStart: Bool = {
+        if let v = ProcessInfo.processInfo.environment["AFTERTAKE_EASY"] { return v == "1" }
+        if debugRun || underTest { return false }
+        return UserDefaults.standard.object(forKey: "songEasy") as? Bool ?? true
+    }()
+    /// Nobody has chosen a side on this Mac yet: the app opens on the question (not in runs that state the side,
+    /// screenshot runs or tests).
+    static let sideNotChosen: Bool = {
+        if ProcessInfo.processInfo.environment["AFTERTAKE_EASY"] != nil || debugRun || underTest { return false }
+        return UserDefaults.standard.object(forKey: "songEasy") == nil
+    }()
+    /// The first-time question (쉽게 다듬기 or 자세히 고치기) fills the window until it is answered.
+    @Published var askSide = AppModel.sideNotChosen
+
+    /// The answer to the first-time question, and 설정's choice: kept even when it is the side already shown.
+    func chooseSide(easy: Bool) {
+        songEasy = easy
+        if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(easy, forKey: "songEasy") }
+        if askSide { askSide = false }
+    }
     /// One-time bubbles: not in screenshot runs unless AFTERTAKE_HINTS=1 asks to check them.
     static let showsHints = !debugRun || ProcessInfo.processInfo.environment["AFTERTAKE_HINTS"] == "1"
-    @Published var showSpectrum = UserDefaults.standard.bool(forKey: "showSpectrum") {
+    /// The spectrogram lanes. One switch over two preferences: with a marker's fixed versions open it is on unless
+    /// turned off there (the fixed versions are compared on it: 원본 over the one heard); otherwise it is folded
+    /// unless turned on, as before. The switch sets the preference of where it is used.
+    @Published var showSpectrum = AppModel.savedPref("showSpectrum", false) {
         didSet {
-            if !Self.debugRun { UserDefaults.standard.set(showSpectrum, forKey: "showSpectrum") }
+            if !syncingSpectrum {
+                if spectrumAtMarker { spectrumPreference.marker = showSpectrum } else { spectrumPreference.rest = showSpectrum }
+                if !Self.debugRun, !Self.underTest {
+                    UserDefaults.standard.set(showSpectrum, forKey: spectrumAtMarker ? "showSpectrumAtMarker" : "showSpectrum")
+                }
+            }
             if showSpectrum { ensureLoadedSpectrograms() }
         }
+    }
+    private var spectrumPreference = (rest: AppModel.savedPref("showSpectrum", false),
+                                      marker: AppModel.savedPref("showSpectrumAtMarker", true))
+    private var spectrumAtMarker = false
+    private var syncingSpectrum = false
+
+    /// A view setting kept between runs. Tests always start from `fallback` (a value an earlier test run saved
+    /// would decide what the next one sees); a screenshot run still shows the person's own setting.
+    static func savedPref(_ key: String, _ fallback: Bool) -> Bool {
+        underTest ? fallback : UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
+    }
+    /// The same for the settings added on 2026-12-13 (the folds): a screenshot run starts from `fallback` too,
+    /// so what it draws does not depend on the Mac it runs on.
+    static func viewPref(_ key: String, _ fallback: Bool) -> Bool {
+        debugRun || underTest ? fallback : UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
+    }
+
+    // MARK: folding the timeline's groups (2026-12-13)
+
+    /// 수정본 줄: folded, the open marker shows only the fixed version it is compared with (and 차이). A marker
+    /// with four or more opens folded; what the person sets by hand stays for that marker until the app quits.
+    @Published private(set) var takesFolded = false
+    static let takeFoldAt = 4
+    /// The markers folded or unfolded by hand (this run only: nothing is saved).
+    private(set) var takeFoldChoice: [String: Bool] = [:]
+    /// The marker the rule was last settled for, and how many fixed versions it showed then (0: none read yet).
+    private var takeFoldMark: String?
+    private var takeFoldCount = 0
+
+    /// A marker with one fixed version has nothing to fold; the easy side has no lanes for them.
+    var canFoldTakes: Bool {
+        guard !songEasy, let id = selectedMark?.id else { return false }
+        return shownCandidates(for: id).count >= 2
+    }
+
+    func toggleTakesFold() { setTakesFolded(!takesFolded) }
+
+    /// The menu's switch, the fold row and AFTERTAKE_TAKES say which state they want (a toggle called twice for
+    /// one press would undo itself).
+    func setTakesFolded(_ folded: Bool) {
+        guard canFoldTakes, let id = selectedMarkID else { return }
+        takeFoldChoice[id] = folded
+        if takesFolded != folded { takesFolded = folded }
+    }
+
+    /// Another marker opened, or this one's fixed versions were read for the first time: what the person chose
+    /// for it, else folded from four. A fixed version arriving while the marker is open never folds the lanes
+    /// (the new lane would vanish as it came).
+    private func syncTakeFold() {
+        let id = selectedMark?.id
+        let count = id.map { shownCandidates(for: $0).count } ?? 0
+        defer { takeFoldMark = id; takeFoldCount = count }
+        var want = takesFolded
+        if id != takeFoldMark || (takeFoldCount == 0 && count > 0) {
+            want = id.flatMap { takeFoldChoice[$0] } ?? (count >= Self.takeFoldAt)
+        }
+        if count < 2 { want = false }
+        if want != takesFolded { takesFolded = want }
+    }
+
+    /// 스템 줄: folded to its header row, the parts still sound as their 솔로 and 뮤트 say.
+    @Published var showStems = AppModel.viewPref("showStems", true) {
+        didSet {
+            guard showStems != oldValue, !Self.debugRun, !Self.underTest else { return }
+            UserDefaults.standard.set(showStems, forKey: "showStems")
+        }
+    }
+    var hasStems: Bool { !(stems?.present.isEmpty ?? true) }
+
+    /// 음표: the lane is there while melody.json has notes; with no part shown it is folded to its header row.
+    var hasNotes: Bool { !(melody?.tracks.isEmpty ?? true) }
+    var notesShown: Bool { noteTrack != nil }
+    func toggleNotesLane() { setNotesShown(!notesShown) }
+
+    /// Unfolding shows the part shown last, else the vocal, else the first part.
+    func setNotesShown(_ shown: Bool) {
+        guard shown != notesShown else { return }
+        guard shown else { notePart = nil; return }
+        guard let m = melody else { return }
+        notePart = [lastNotePart, "vocals"].compactMap { $0 }.first { m.track($0) != nil } ?? m.tracks.first?.part
+    }
+
+    /// Another project, or none: the folds chosen by hand and the part last shown belonged to the song left.
+    private func resetFolds() {
+        takeFoldChoice = [:]; takeFoldMark = nil; takeFoldCount = 0
+        if takesFolded { takesFolded = false }
+        lastNotePart = nil
+        syncSpectrumPreference()
+    }
+
+    /// Opening a marker with fixed versions, or leaving it: the spectrogram follows that place's preference.
+    private func syncSpectrumPreference() {
+        let atMarker = selectedMark.map { !shownCandidates(for: $0.id).isEmpty } ?? false
+        guard atMarker != spectrumAtMarker else { return }
+        spectrumAtMarker = atMarker
+        let want = atMarker ? spectrumPreference.marker : spectrumPreference.rest
+        guard want != showSpectrum else { return }
+        syncingSpectrum = true
+        showSpectrum = want
+        syncingSpectrum = false
     }
     private var pendingSpectrogramPaths: Set<String> = []
     @Published private(set) var appliedGains = [Float](repeating: 1, count: Player.slotCount)
@@ -412,7 +570,10 @@ final class AppModel: ObservableObject {
     var duration: Double { meta?.duration ?? 0 }
     var title: String { meta?.title ?? beat?.title ?? "AfterTake" }
 
-    init() {
+    private let engineDirectory: URL
+
+    init(engineDirectory: URL = Paths.engineDir) {
+        self.engineDirectory = engineDirectory
         refreshEnvironmentStatus(force: true)
     }
 
@@ -421,7 +582,7 @@ final class AppModel: ObservableObject {
     func refreshEnvironmentStatus(force: Bool = false, mcpURL: URL = Paths.mcpStateURL) {
         let uv = Paths.uv
         if engineUVPath != uv { engineUVPath = uv }
-        let dirOK = FileManager.default.fileExists(atPath: Paths.engineDir.appendingPathComponent("pyproject.toml").path)
+        let dirOK = FileManager.default.fileExists(atPath: engineDirectory.appendingPathComponent("pyproject.toml").path)
         if engineDirPresent != dirOK { engineDirPresent = dirOK }
 
         let stamp = ProjectFiles.stamp(at: mcpURL)
@@ -469,8 +630,9 @@ final class AppModel: ObservableObject {
         status = summary
     }
 
+    /// The engine could not be started at all (no uv, or no engine folder): its own error is already up.
     private static func isUVMissing(_ text: String) -> Bool {
-        text.contains(String(localized: "uv를 찾지 못했어요"))
+        text.contains(String(localized: "uv를 찾지 못했어요")) || text.contains(String(localized: "엔진 폴더를 찾지 못했어요"))
     }
 
     private func presentUVMissingError(detail: String? = nil) {
@@ -485,11 +647,25 @@ final class AppModel: ObservableObject {
         status = msg
     }
 
+    /// uv is there and the engine folder is not (the app was moved out of the folder it came in): said here, in
+    /// the app's words, before uv fails on the missing folder in its own.
+    private func presentEngineMissingError() {
+        let msg = String(localized: "엔진 폴더를 찾지 못했어요")
+        presentError(
+            title: msg,
+            summary: String(localized: "앱이 engine 폴더를 찾지 못했어요. AfterTake.app을 받은 폴더 밖으로 옮겼다면 원래 자리(build 폴더)에 두고 다시 열어 주세요."),
+            detail: engineDirectory.path,
+            actions: [AppError.Action(label: String(localized: "설치 및 연결 안내"), primary: true, kind: .openSetupGuide)]
+        )
+        suppressToastForStatus = msg
+        status = msg
+    }
+
     func performErrorAction(_ action: AppError.Action) {
         dismissError()
         switch action.kind {
-        case .retryImport(let url, let slug):
-            importSong(url, slug: slug)
+        case .retryImport(let urls, let mode, let slug):
+            importSong(urls, slug: slug, mode: mode)
         case .openExistingProject(let url):
             open(url)
         case .retryNewBeat(let title, let template, let showVibePicker):
@@ -531,6 +707,8 @@ final class AppModel: ObservableObject {
     }
 
     private func cancelProjectJobs() {
+        showReleaseChecklist = false
+        vocalRetakeMark = nil
         for id in projectJobIDs {
             cancelledJobIDs.insert(id)
             if let p = runningProcesses[id], p.isRunning {
@@ -562,12 +740,17 @@ final class AppModel: ObservableObject {
             done(false, false, "✗ " + String(localized: "uv를 찾지 못했어요"))
             return
         }
+        guard engineDirPresent else {
+            presentEngineMissingError()
+            done(false, false, "✗ " + String(localized: "엔진 폴더를 찾지 못했어요"))
+            return
+        }
         dismissError()
         let jobID = UUID()
         activeJobs.append(AppJob(id: jobID, kind: kind, title: title, detail: initialDetail, cancellable: cancellable))
         if projectFiles != nil { projectJobIDs.insert(jobID) }
 
-        let engine = Paths.engineDir.path
+        let engine = engineDirectory.path
         let p = Process()
         p.executableURL = URL(fileURLWithPath: uv)
         p.arguments = ["run", "--project", engine, "aftertake-engine"] + args
@@ -594,6 +777,7 @@ final class AppModel: ObservableObject {
                     let chunk = handle.availableData
                     if chunk.isEmpty { break }
                     acc.append(chunk)
+                    if args.contains("--json") || args.contains("--preview") { continue }
                     lineBuf.append(chunk)
                     while let idx = lineBuf.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
                         let lineData = lineBuf.prefix(upTo: idx)
@@ -622,7 +806,7 @@ final class AppModel: ObservableObject {
                 self.projectJobIDs.remove(jobID)
                 self.activeJobs.removeAll { $0.id == jobID }
                 let cancelled = self.cancelledJobIDs.remove(jobID) != nil
-                if let projectFiles, self.files !== projectFiles { return }
+                if let projectFiles, self.files !== projectFiles, self.beat?.files !== projectFiles { return }
                 done(ok && !cancelled, cancelled, text)
             }
         }
@@ -641,37 +825,42 @@ final class AppModel: ObservableObject {
 
     static let supportedAudioExtensions: Set<String> = ["wav", "flac", "mp3", "m4a", "aiff", "aif"]
 
-    func handleDroppedURL(_ url: URL) {
+    enum DropAction { case openProject, beatMIDI, beatAudio, songMIDI, attach, bundle, unsupported }
+
+    static func isMIDI(_ url: URL) -> Bool {
+        ["mid", "midi"].contains(url.pathExtension.lowercased())
+    }
+
+    func dropAction(for urls: [URL]) -> DropAction {
+        guard let first = urls.first else { return .unsupported }
         let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
-        if isDir.boolValue {
-            if fm.fileExists(atPath: url.appendingPathComponent("project.json").path) {
-                open(url)
-            } else {
-                importSong(url)
-            }
-            return
+        let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        if folders.contains(where: { fm.fileExists(atPath: $0.appendingPathComponent("project.json").path) }) {
+            return urls.count == 1 ? .openProject : .unsupported
         }
-        let ext = url.pathExtension.lowercased()
-        if ext == "mid" || ext == "midi" {
-            if files != nil {
-                importMIDI(url)
-            } else {
-                presentError(
-                    title: String(localized: "MIDI를 넣을 곡이 열려 있지 않아요"),
-                    summary: String(localized: "먼저 곡을 가져오거나 연 다음 .mid 파일을 놓아 주세요.")
-                )
-            }
-            return
+        if beat != nil, urls.allSatisfy({ Self.isMIDI($0) || folders.contains($0) }) { return .beatMIDI }
+        if beat != nil, folders.isEmpty, urls.allSatisfy({ Self.supportedAudioExtensions.contains($0.pathExtension.lowercased()) }) {
+            return .beatAudio
         }
-        if ext == "zip" || Self.supportedAudioExtensions.contains(ext) {
-            importSong(url)
-        } else {
-            presentError(
-                title: String(localized: "가져올 수 없는 파일이에요"),
-                summary: String(localized: "오디오 파일(.mp3·.wav·.m4a·.flac·.aiff), Suno ZIP, 또는 곡 폴더를 놓아 주세요.")
-            )
+        if files != nil, urls.allSatisfy(Self.isMIDI) { return .songMIDI }
+        if urls.count == 1, folders.isEmpty, !Self.isMIDI(first), first.pathExtension.lowercased() != "zip",
+           !Self.supportedAudioExtensions.contains(first.pathExtension.lowercased()) { return .unsupported }
+        // The engine knows Suno labels, including inside ZIPs. A plain mix still creates a new song.
+        return files == nil ? .bundle : .attach
+    }
+
+    func handleDroppedURL(_ url: URL) { handleDroppedURLs([url]) }
+
+    func handleDroppedURLs(_ urls: [URL]) {
+        switch dropAction(for: urls) {
+        case .openProject: open(urls[0])
+        case .songMIDI, .beatMIDI: importMIDI(urls)
+        case .beatAudio: beat?.importAudioFiles(urls, track: nil)
+        case .bundle: importSong(urls)
+        case .attach: importSong(urls, mode: .attach)
+        case .unsupported:
+            presentError(title: String(localized: "가져올 수 없는 파일이에요"),
+                         summary: String(localized: "오디오, 스템, MIDI 파일이나 Suno ZIP, 곡 폴더를 놓아 주세요."))
         }
     }
 
@@ -703,7 +892,7 @@ final class AppModel: ObservableObject {
         files = f
         root = url
         meta = m
-        refreshLinkedBeat()
+        sentBeat = nil
         UserDefaults.standard.set(url.path, forKey: "lastProject")
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]   // a read of the project left (or of this one before) is not waited for: it reads again here
@@ -711,7 +900,8 @@ final class AppModel: ObservableObject {
         spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         // a deleted marker belongs to the project it came from: never bring it back into another one
-        if url != shownRoot { deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:] }
+        let another = url != shownRoot
+        if another { deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:] }
         shownRoot = url
         staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
         syncCanUndo()
@@ -726,6 +916,7 @@ final class AppModel: ObservableObject {
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         splittingStems = false; importingMIDI = false
         melody = nil; notePart = nil; pickedNote = nil
+        if another { resetFolds() }
         tempo = nil; analyzingBeats = false
         master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
         codec = nil; codecPartner = nil
@@ -1027,7 +1218,7 @@ final class AppModel: ObservableObject {
     /// "6stems" use Demucs weights trained for research (#327), so they run only with `acceptResearchWeights`,
     /// which the UI passes after the user agreed to that notice.
     func separateLocalStems(mode: String = "vocals", acceptResearchWeights: Bool = false) {
-        guard !splittingStems, let f = files else { return }
+        guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
         guard mode == "vocals" || acceptResearchWeights else {
             status = String(localized: "연구용 가중치 안내(#327)에 동의해야 4·6스템으로 나눌 수 있어요")
             return
@@ -1077,34 +1268,40 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// MIDI 가져오기 (engine `midi`): a folder of `<part>.mid` (Suno's) or one multi-track .mid becomes the notes.
-    func importMIDI(_ url: URL) {
-        guard !importingMIDI, let f = files else { return }
+    var canImportMIDI: Bool {
+        !importingMIDI && !isImportingOrCreating && !splittingStems && (beat?.canImportMIDI ?? (files != nil))
+    }
+
+    func importMIDI(_ url: URL) { importMIDI([url]) }
+
+    func importMIDI(_ urls: [URL]) {
+        guard canImportMIDI, let first = urls.first else { return }
+        guard let beat else {
+            importSong(urls, mode: .midi)
+            return
+        }
+        // The engine reads a flushed snapshot and returns a candidate only. Keep edits made while it runs.
+        guard beat.flush() else { return }
+        let base = beat.doc
         importingMIDI = true
-        status = String(localized: "MIDI 가져오는 중: \(url.lastPathComponent)…")
-        launchEngineJob(
-            kind: .midi,
-            title: String(localized: "MIDI 가져오는 중…"),
-            initialDetail: url.lastPathComponent,
-            args: ["midi", f.root.path, url.path],
-            cancellable: true,
-            in: f
-        ) { [weak self] ok, cancelled, text in
-            guard let self else { return }
+        beat.status = String(localized: "MIDI 가져오는 중…")
+        launchEngineJob(kind: .midi, title: beat.status, initialDetail: first.lastPathComponent,
+                        args: ["beat-import-midi", "--preview", "--project", beat.root.path, "--"] + urls.map(\.path),
+                        in: beat.files) { [weak self, weak beat] ok, cancelled, text in
+            guard let self, let beat, self.beat === beat else { return }
             self.importingMIDI = false
-            self.reloadMelody()
             if cancelled {
-                self.status = String(localized: "MIDI 가져오기를 취소했어요")
-            } else if ok {
-                self.status = String(localized: "MIDI를 가져왔어요")
+                beat.status = String(localized: "MIDI 가져오기를 취소했어요")
+                return
+            }
+            beat.status = ""
+            if ok, let result = Self.engineResult(BeatMIDIImport.self, text) {
+                beat.applyMIDIImport(result, to: base)
             } else if !Self.isUVMissing(text) {
-                let summary = String(localized: "MIDI를 가져오지 못했어요: ") + Self.lastError(text)
-                self.presentError(
-                    title: String(localized: "MIDI를 가져오지 못했어요"),
-                    summary: summary,
-                    detail: text,
-                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryMIDI(url))]
-                )
+                self.presentError(title: String(localized: "MIDI를 가져오지 못했어요"),
+                                  summary: ok ? String(localized: "변환 결과를 읽지 못했어요.") : Self.lastError(text),
+                                  actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true,
+                                                            kind: .retryMIDI(urls))])
             }
         }
     }
@@ -1241,6 +1438,8 @@ final class AppModel: ObservableObject {
         guard let f = files else { return }
         _ = f.changed("app.json")
         let settings = f.read(AppSettingsFile.self, "app.json")
+        sentBeat = settings?.linked_beat
+        refreshLinkedBeat()
         lyricsOffset = settings?.lyrics_offset ?? 0
         dismissedSuggestions = Set(settings?.dismissed_suggestions ?? [])
         dismissedFindings = Set(settings?.dismissed_findings ?? [])
@@ -1355,6 +1554,49 @@ final class AppModel: ObservableObject {
         return out
     }
 
+    /// Only the engine assigns the ID, number and file. A simultaneous render or an iPhone
+    /// edit must never make us audition the last row by accident, or change the user's choice.
+    func registerVocalRetake(_ session: SongVocalRetake, wav: URL, autoplay: Bool = true,
+                             completion: @escaping (String?) -> Void) {
+        let mark = session.mark
+        let stagedMix = "recordings/" + wav.lastPathComponent
+        guard let f = files, f.root == session.project, meta == session.meta,
+              f.read(ProjectMeta.self, "project.json") == session.meta,
+              SongVocalRetake.Split(f.read(StemsFile.self, "stems.json"), audioHash: meta?.audio_sha256) == session.split,
+              marks.contains(where: { $0.id == mark.id && $0.start == mark.start && $0.end == mark.end }) else {
+            BeatAudioFiles.removeRecording(stagedMix, in: session.root)
+            completion(String(localized: "녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."))
+            return
+        }
+        guard marksWritten() else {
+            BeatAudioFiles.removeRecording(stagedMix, in: session.root)
+            completion(status)
+            return
+        }
+        let args = ["add-candidate", f.root.path, wav.path, "--label", String(localized: "직접 부른 목소리"),
+                    "--mark", mark.id, "--offset", String(session.window.offset), "--no-align", "--xfade-ms", "0",
+                    "--retake-range", String(mark.start), String(mark.end), "--json"]
+        launchEngineJob(kind: .retake, title: String(localized: "수정본 만드는 중…"),
+                        args: args, cancellable: false, in: f) { [weak self] ok, _, text in
+            // Hold the private staging directory until after the subprocess stopped reading.
+            defer { BeatAudioFiles.removeRecording(stagedMix, in: session.root) }
+            guard let self else { return }
+            self.reloadCandidates()   // refreshes player slots and broadcasts the Link change
+            guard ok, let item = Self.engineResult(Candidate.self, text),
+                  let added = self.candidates.first(where: { $0.id == item.id && $0.mark_id == mark.id }) else {
+                completion(ok ? String(localized: "수정본을 읽지 못했어요") : Self.lastError(text))
+                return
+            }
+            self.selectMark(mark.id, hearChoice: false)
+            if self.bandSolo { self.toggleBandSolo() }
+            self.hearAllStems()
+            self.hearingRemoved = false
+            self.looping = true
+            self.hearSoon(added, at: mark.id, autoplay: autoplay)
+            completion(nil)
+        }
+    }
+
     private func reloadCandidates() {
         guard let f = files else { return }
         _ = f.changed("candidates.json")
@@ -1411,7 +1653,7 @@ final class AppModel: ObservableObject {
         } else {
             let follow = activeSlot == Player.spareSlot ? keyed : nil, removed = hearingRemoved
             clearSlot(Player.spareSlot)
-            if let s = follow { autoListen = (s, nil, id, removed) }   // after clearSlot, whose switch drops a waiting one
+            if let s = follow { autoListen = (s, nil, id, removed, false) }   // after clearSlot, whose switch drops a waiting one
         }
     }
 
@@ -1608,6 +1850,7 @@ final class AppModel: ObservableObject {
             if a.markID == nil || selectedMarkID == a.markID, slotCandidate[a.slot] == a.candidateID {
                 hearingRemoved = a.removed
                 setActive(a.slot)
+                if a.autoplay { playIfStopped() }
             }
         }
     }
@@ -1883,7 +2126,7 @@ final class AppModel: ObservableObject {
             readAgain(c)
             spareListen = nil   // a newer choice: a keyless row still loading into the spare slot does not take over
             status = String(localized: "\(number(of: c) ?? s)번 수정본을 읽는 중이에요")
-            autoListen = (s, markID, c.id, removed)
+            autoListen = (s, markID, c.id, removed, false)
         } else {
             listen(to: c, at: markID, removed: removed, focus: false)
         }
@@ -1939,7 +2182,7 @@ final class AppModel: ObservableObject {
         guard let s = playSlot(of: c) else { return }
         spareListen = nil   // a newer choice
         status = String(localized: "\(d)번 수정본을 읽는 중이에요")
-        autoListen = (s, m.id, c.id, hearingRemoved && activeSlot != 0)
+        autoListen = (s, m.id, c.id, hearingRemoved && activeSlot != 0, false)
     }
 
     var activeLabel: String {
@@ -1970,7 +2213,17 @@ final class AppModel: ObservableObject {
     /// The range to repeat: the selection, else the selected mark (a point gets ±0.2 s).
     var loopRange: ClosedRange<Double>? {
         if let s = selection, s.upperBound - s.lowerBound > 0.02 { return s }
-        if let m = selectedMark { return m.isPoint ? max(0, m.start - 0.2)...(m.start + 0.2) : m.start...m.end }
+        if let m = selectedMark {
+            if m.isPoint { return max(0, m.start - 0.2)...(m.start + 0.2) }
+            // the easy side: a place shorter than a phrase repeats with what is sung around it, or it is a stutter
+            // nobody can judge (a 0.2 s ㅅ). Only what is heard widens: the marker and its fix keep their span
+            if songEasy, m.end - m.start < Self.easyLoop {
+                let pad = (Self.easyLoop - (m.end - m.start)) / 2
+                let lo = max(0, m.start - pad)
+                return lo...(duration > 0 ? min(duration, m.end + pad) : m.end + pad)
+            }
+            return m.start...m.end
+        }
         return nil
     }
 
@@ -2072,14 +2325,17 @@ final class AppModel: ObservableObject {
 
     func resetLyricsOffset() { nudgeLyrics(-lyricsOffset) }
 
-    private func writeSettings() {
-        files?.write(AppSettingsFile(lyrics_offset: lyricsOffset,
+    @discardableResult
+    private func writeSettings() -> Bool {
+        var settings = AppSettingsFile(lyrics_offset: lyricsOffset,
                                      dismissed_suggestions: dismissedSuggestions.isEmpty ? nil : dismissedSuggestions.sorted(),
                                      dismissed_findings: dismissedFindings.isEmpty ? nil : dismissedFindings.sorted(),
                                      archived_candidates: archived.isEmpty ? nil : archived.sorted(),
-                                     master: masterSettings.normalized() == MasterSettings() ? nil : masterSettings),
-                     "app.json")
+                                     master: masterSettings.normalized() == MasterSettings() ? nil : masterSettings)
+        settings.linked_beat = sentBeat
+        let saved = files?.write(settings, "app.json") == true
         linkServer?.broadcastChange(slug: files?.root.lastPathComponent)
+        return saved
     }
 
     // MARK: marks
@@ -2307,8 +2563,9 @@ final class AppModel: ObservableObject {
         if deletedMark?.token == token { deletedMark = nil }
     }
 
-    /// Open a marker (nil: none). `seek: false` keeps the playhead where it is.
-    func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true) {
+    /// Open a marker (nil: none). `seek: false` keeps the playhead where it is. `hearChoice: false` for a caller
+    /// that switches the sound itself next (listening to one of its fixes): one switch, not two.
+    func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true, hearChoice: Bool = true) {
         let changed = id != selectedMarkID
         selectedMarkID = id
         markFocused = id != nil
@@ -2318,14 +2575,16 @@ final class AppModel: ObservableObject {
             return
         }
         selection = nil
+        // the easy side: an open marker repeats (its page is for hearing it), from where its loop begins
+        if songEasy, !looping { looping = true }
         if seek {
-            let t = m.isPoint ? max(0, m.start - 0.2) : m.start
+            let t = songEasy ? (loopRange?.lowerBound ?? m.start) : m.isPoint ? max(0, m.start - 0.2) : m.start
             cursor = t
             // place, loop (an old loop must not wrap it) and the switch opening the marker may make (leaving another
             // marker's fix or its R) in one step
-            moving(.to(t, loop: looping ? loopRange : nil)) { if changed { followMark(m) } }
+            moving(.to(t, loop: looping ? loopRange : nil)) { if changed { followMark(m, hearChoice: hearChoice) } }
         } else if changed {
-            followMark(m)
+            followMark(m, hearChoice: hearChoice)
         }
         if shouldReveal { reveal(m.start) }
         if looping { applyLoop() }
@@ -2334,10 +2593,12 @@ final class AppModel: ObservableObject {
 
     /// Opening a marker: its fixes take the number keys (player slots 1-9). A fix made for another marker that is
     /// heard is left first, for this marker's chosen fix (now, or as soon as its audio is in) or the original. ` and R
-    /// then compare at this marker through abCandidate (its fix heard last, its choice, else its first). The fix heard
-    /// last stays the one really heard (opening a marker plays none of its fixes), so with no marker open again ` and R
-    /// still go back to it. The 완성본, the codec previews and fixes without a marker are left as they are.
-    private func followMark(_ m: Mark) {
+    /// then compare at this marker through abCandidate (its fix heard last, its choice, else its first).
+    /// A marker whose fix is chosen opens on that fix from the original too (2026-12-13, the user's call: it opened
+    /// on the original, with 원본 유지, which takes the choice back, as its one button). A marker with nothing
+    /// chosen still opens on what was playing. The 완성본, the codec previews, fixes without a marker and stems
+    /// that are soloed or muted are left as they are.
+    private func followMark(_ m: Mark, hearChoice: Bool = true) {
         let chosen = candidates.first { $0.id == m.chosen_candidate_id && $0.mark_id == m.id }
         var left = false
         if activeSlot != 0, let c = candidate(slot: activeSlot), let other = c.mark_id, other != m.id,
@@ -2347,7 +2608,8 @@ final class AppModel: ObservableObject {
             left = true
         }
         fillSlots(for: m.id)   // after leaving: the slot of the fix left is free to reuse
-        if left, let chosen { hearSoon(chosen, at: m.id) }
+        let fromOriginal = hearChoice && activeSlot == 0 && soloStems.isEmpty && mutedStems.isEmpty
+        if let chosen, left || (fromOriginal && !archived.contains(chosen.id)) { hearSoon(chosen, at: m.id) }
     }
 
     /// A marker's fix with the lowest number, not put away.
@@ -2357,11 +2619,15 @@ final class AppModel: ObservableObject {
 
     /// A marker's chosen fix after leaving another's: now when its audio is in, else once it has loaded (a fix
     /// without a number key loads into the spare slot), if the user is still here and chose nothing else.
-    private func hearSoon(_ c: Candidate, at markID: String) {
-        if let s = playSlot(of: c), loadedSlots.contains(s) { setActive(s); return }
+    private func hearSoon(_ c: Candidate, at markID: String, autoplay: Bool = false) {
+        if let s = playSlot(of: c), loadedSlots.contains(s) {
+            setActive(s)
+            if autoplay { playIfStopped() }
+            return
+        }
         if playSlot(of: c) == nil { loadSpare(c) }
         readAgain(c)
-        if let s = playSlot(of: c) { autoListen = (s, markID, c.id, false) }
+        if let s = playSlot(of: c) { autoListen = (s, markID, c.id, false, autoplay) }
     }
 
     /// What ` compares the original with at an open marker: the fix of it heard last, its choice, else its first
@@ -2369,6 +2635,45 @@ final class AppModel: ObservableObject {
     private func abCandidate(at m: Mark) -> Candidate? {
         if let c = lastFix, c.mark_id == m.id { return c }
         return shownCandidates(for: m.id).first { $0.id == m.chosen_candidate_id } ?? firstFix(of: m.id)
+    }
+
+    /// The level of what is heard at a time, per channel, as 0…1 over −48…0 dBFS: the peak of the next 40 ms of
+    /// the sound playing (the difference while 차이 is heard, the instruments heard while some are soloed or muted).
+    func levels(at t: Double) -> [Double] {
+        guard let p = player else { return [0, 0] }
+        let slot = loadedSlots.contains(activeSlot) ? activeSlot : 0
+        var sounds: [PCM] = []
+        var minus: PCM?
+        if slot == 0, !soloStems.isEmpty || !mutedStems.isEmpty {
+            sounds = (stems?.present ?? []).filter { stemHeard($0.part) && loadedStems.contains($0.part) }
+                .compactMap { stemIndex($0.part).flatMap { p.stem($0) } }
+        } else if let pcm = p.source(slot) {
+            sounds = [pcm]
+            if hearingRemoved, slot != 0 { minus = p.source(0) }
+        }
+        guard let first = sounds.first else { return [0, 0] }
+        let gain = Double(appliedGains.indices.contains(slot) ? appliedGains[slot] : 1)
+        let f0 = max(0, Int(t * first.sampleRate)), n = Int(first.sampleRate * 0.04)
+        return (0..<2).map { c in
+            var top: Float = 0
+            for k in 0..<n {
+                let f = f0 + k
+                var v: Float = 0
+                for pcm in sounds where f < pcm.frames { v += pcm.sample(f, min(c, pcm.channels - 1)) }
+                if let o = minus, f < o.frames { v = o.sample(f, min(c, o.channels - 1)) - v }
+                top = max(top, abs(v))
+            }
+            let db = 20 * log10(max(Double(top) * gain, 1e-6))
+            return min(1, max(0, (db + 48) / 48))
+        }
+    }
+
+    /// The open marker's fixed version that the 원본 | 수정본 switch, ` and R stand for, and that the timeline
+    /// compares with the original (차이, the second spectrogram): the one heard, else abCandidate's.
+    var compareFix: Candidate? {
+        guard let m = selectedMark else { return nil }
+        if activeSlot != 0, let c = candidate(slot: activeSlot), c.mark_id == m.id { return c }
+        return abCandidate(at: m)
     }
 
     /// The fix heard last, while it is still there: ` and R go back to it with no marker open.
@@ -2611,7 +2916,7 @@ final class AppModel: ObservableObject {
     /// focus: false for ` and R (listening, not working on the marker: ← → keep moving the playhead).
     func listen(to c: Candidate?, at markID: String?, removed: Bool? = false, focus: Bool = true) {
         // at its marker first: opening a marker gives its fixes the number keys
-        if let id = markID, selectedMarkID != id { selectMark(id) }
+        if let id = markID, selectedMarkID != id { selectMark(id, hearChoice: c == nil) }
         let toSpare = c.map { c in playSlot(of: c).map { $0 == Player.spareSlot && !loadedSlots.contains($0) } ?? true } ?? false
         if toSpare, files == nil { return }
         if let c, toSpare, activeSlot != Player.spareSlot {
@@ -2641,7 +2946,7 @@ final class AppModel: ObservableObject {
                 // its number key is still loading (the marker was just opened), or reads again: it plays once it is in
                 readAgain(c)
                 status = String(localized: "\(number(of: c) ?? s)번 수정본을 읽는 중이에요")
-                autoListen = (s, markID, c.id, removed ?? (hearingRemoved && activeSlot != 0))
+                autoListen = (s, markID, c.id, removed ?? (hearingRemoved && activeSlot != 0), false)
             } else {
                 if let removed { hearingRemoved = removed && c != nil }
                 setActive(c.flatMap { playSlot(of: $0) } ?? 0)
@@ -2937,7 +3242,10 @@ final class AppModel: ObservableObject {
     }
 
     func refreshLinkedBeat() {
-        let resolved = root.flatMap { BeatSongBridge.counterpart(meta?.linked_beat, of: $0, kind: "beat") }
+        let resolved = root.flatMap {
+            BeatSongBridge.counterpart(sentBeat, of: $0, kind: "beat")
+                ?? BeatSongBridge.counterpart(meta?.linked_beat, of: $0, kind: "beat")
+        }
         if linkedBeatURL != resolved { linkedBeatURL = resolved }
     }
 
@@ -3284,6 +3592,24 @@ final class AppModel: ObservableObject {
         if render { scheduleRender(markID) }
     }
 
+    /// 쉽게 다듬기 changing a marker's cards along with what goes with them (its kind, strength, name): saved and
+    /// rendered like any card change (AppModel+Easy.swift).
+    /// The easy side opening a marker from its list: its place repeats and plays (that page is for hearing).
+    func easyOpen(_ id: String) {
+        selectMark(id)
+        guard selectedMarkID == id else { return }
+        if !looping { looping = true }
+        playIfStopped()
+    }
+
+    func applyEasy(_ markID: String, _ body: (inout Mark) -> Void) {
+        guard let m = marks.first(where: { $0.id == markID }) else { return }
+        if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        updateMark(markID, body)
+        if markID == selectedMarkID { scheduleSession() }
+        scheduleRender(markID)
+    }
+
     /// 처음대로: back to the defaults for this spot.
     func resetCards(_ markID: String) {
         setMarkChain(markID, chain: nil, actionName: String(localized: "이펙트 초기화"))
@@ -3431,10 +3757,12 @@ final class AppModel: ObservableObject {
         // the engine reads the cards from marks.json: with saving stopped, made once it saves again (renderWaiting)
         guard marksWritten() else { renderAfterStop.insert(markID); return }
         guard let uv = Paths.uv else { presentUVMissingError(); return }
+        refreshEnvironmentStatus(force: false)
+        guard engineDirPresent else { presentEngineMissingError(); return }
         renderingMarkID = markID
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
-        let engine = Paths.engineDir.path, root = f.root.path
+        let engine = engineDirectory.path, root = f.root.path
         work.async { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: uv)
@@ -3479,7 +3807,7 @@ final class AppModel: ObservableObject {
                     status = String(localized: "이펙트 수정본 완성 (\(k)번)")
                     // hearing the original at this spot: switch to the new sound (not if another fix is playing)
                     if activeSlot == 0, let s = playSlot(of: c) {
-                        if loadedSlots.contains(s) { setActive(s) } else { autoListen = (s, markID, c.id, false) }
+                        if loadedSlots.contains(s) { setActive(s) } else { autoListen = (s, markID, c.id, false, false) }
                     }
                 } else if selectedMark?.id == markID, let n = number(of: c) {
                     // numbered past 9: no digit plays it, but its number is still the one the user and the AI go by
@@ -3661,6 +3989,32 @@ final class AppModel: ObservableObject {
         status = String(localized: "목록에서 제외함")
     }
 
+    // MARK: 유사 구간 후보 비교
+
+    var comparisonJob: AppJob? { activeJobs.first { $0.kind == .compare } }
+
+    func compareSimilarity(projects: [URL], audio: [URL], completion: @escaping (SimilarityResult?, String?) -> Void) {
+        guard let f = files, comparisonJob == nil, !projects.isEmpty || !audio.isEmpty else { return }
+        var args = ["compare-similar", f.root.path, "--json"]
+        for url in projects { args += ["--target-project", url.path] }
+        for url in audio { args += ["--ref-audio", url.path] }
+        launchEngineJob(kind: .compare, title: String(localized: "유사 구간 비교 중…"), args: args, in: f) {
+            ok, cancelled, text in
+            if cancelled { completion(nil, nil); return }
+            if ok, let result = Self.engineResult(SimilarityResult.self, text) {
+                completion(result, nil)
+            } else {
+                completion(nil, String(localized: "비교하지 못했어요. 같은 폴더의 다른 노래 프로젝트나 지원하는 오디오 파일을 골라 주세요."))
+            }
+        }
+    }
+
+    func listenToComparison(_ match: SimilarityResult.Match) {
+        if bandSolo { bandSolo = false; applyBand() }
+        if !soloStems.isEmpty || !mutedStems.isEmpty { hearAllStems() }
+        listenAt(match.self_start, match.self_end, padding: 0)
+    }
+
     // MARK: 곡 전체 점검
 
     /// Findings still to look at: not dismissed, and (for short places) not already marked.
@@ -3708,13 +4062,13 @@ final class AppModel: ObservableObject {
     /// rendered so it can be heard against the original right away. A finding that proposes no cards starts with
     /// all of them off (the usual defaults would put EQ on its band: a high cut on 8-16 kHz).
     @discardableResult
-    func acceptFinding(_ f: Finding) -> String? {
+    func acceptFinding(_ f: Finding, note: String? = nil) -> String? {
         guard f.isPlace, let s = f.start, let e = f.end else { return nil }
         let now = ISO.now()
         // what the finding says to keep (a pitch finding on a local stem: only the timing, its note may move)
         let keep = f.keep.flatMap { $0.isEmpty ? nil : $0 } ?? ["melody", "timing"]
         var m = Mark(id: "m" + String(UUID().uuidString.prefix(6)).lowercased(),
-                     start: s.rounded(toPlaces: 4), end: max(s, e).rounded(toPlaces: 4), kind: f.kind, note: f.shownTitle,
+                     start: s.rounded(toPlaces: 4), end: max(s, e).rounded(toPlaces: 4), kind: f.kind, note: note ?? f.shownTitle,
                      amount: .normal, keep: keep, anchor: anchor(for: s), status: "open",
                      chosen_candidate_id: nil, created: now, updated: now)
         if let lo = f.fmin, let hi = f.fmax, hi > lo { m.fmin = lo; m.fmax = hi }
@@ -3781,8 +4135,8 @@ final class AppModel: ObservableObject {
     }
 
     /// Repeat the original around a place (a suggestion, or the sound a search used); the open mark stays open.
-    func listenAt(_ start: Double, _ end: Double) {
-        let r = max(0, start - 0.2)...(end + 0.2)
+    func listenAt(_ start: Double, _ end: Double, padding: Double = 0.2) {
+        let r = max(0, start - padding)...(end + padding)
         selection = r
         selectionBand = nil
         markFocused = false   // the open mark is elsewhere: Delete and the arrow keys must not act on it
@@ -3952,6 +4306,54 @@ final class AppModel: ObservableObject {
         writeSession(open: false)
     }
 
+    /// 곡 목록 (2026-12-13): the song or beat on screen is saved and let go, and the start screen comes back with the
+    /// recent work on it. Nothing is lost: opening it again brings back every marker and fixed version. The last
+    /// project is still remembered, so the next launch opens it as before.
+    func closeProject() {
+        guard root != nil else { return }
+        navigationGeneration &+= 1
+        dismissError()
+        cancelProjectJobs()
+        if files != nil { flush() } else { beat?.flush() }
+        marksWork = nil
+        sessionWork = nil
+        stop()
+        pollTimer?.invalidate()
+        tickTimer?.invalidate()
+        player = nil
+        files = nil
+        meta = nil
+        linkedBeatURL = nil
+        marks = []; candidates = []; lines = []; words = []; lineSpans = []
+        selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
+        deletedMark = nil
+        peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
+        reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
+        spareLoadingID = nil; spareListen = nil; archived = []
+        renderWork.values.forEach { $0.cancel() }; renderWork = [:]
+        hearingRemoved = false; bandSolo = false; selectionBand = nil
+        searches = []; dismissedSuggestions = []; searchingMarkID = nil
+        donorSearches = []; searchingDonorsMarkID = nil
+        checkup = nil; dismissedFindings = []; checkingUp = false
+        stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
+        melody = nil; notePart = nil; pickedNote = nil
+        resetFolds()
+        master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
+        tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
+        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
+        undoManager?.removeAllActions(withTarget: self)
+        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        syncCanUndo()
+        beat?.close()
+        beat = nil
+        root = nil
+        shownRoot = nil
+        clock.time = 0
+        projectList = Paths.listProjects()
+        status = ""
+        linkServer?.broadcastChange(slug: nil)
+    }
+
     // MARK: beats
 
     private struct ProjectKind: Decodable {
@@ -3980,6 +4382,7 @@ final class AppModel: ObservableObject {
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
         spareLoadingID = nil; spareListen = nil; archived = []
+        resetFolds()
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
         tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
@@ -4006,6 +4409,44 @@ final class AppModel: ObservableObject {
         }
         status = String(localized: "\(title) 열림")
         linkServer?.broadcastChange(slug: nil)
+    }
+
+    func sendSongToBeat(original: Bool, midi: Bool) {
+        guard let song = files?.root, let meta, canImportMIDI, !analyzingBeats else { return }
+        let gen = navigationGeneration, title = meta.title, engine = engineDirectory
+        creatingBeatInApp = true
+        status = String(localized: "비트 만드는 중…")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result {
+                try BeatSongBridge.createBeat(from: song, title: title, original: original, midi: midi, engine: engine)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.creatingBeatInApp = false
+                switch result {
+                case .success(let output):
+                    self.knownProjects.insert(output.url.path)
+                    self.projectList = Paths.listProjects()
+                    guard self.navigationGeneration == gen else {
+                        self.enqueueIncomingProject(IncomingProject(url: output.url, title: title, isBeat: true))
+                        return
+                    }
+                    self.sentBeat = output.url.lastPathComponent
+                    let linked = self.writeSettings()
+                    self.openBeat(output.url, title: title)
+                    self.beat?.detailedMode = true
+                    if !linked {
+                        self.beat?.showError(String(localized: "비트를 만들었지만 곡에 연결을 저장하지 못했어요"))
+                    } else if let warning = output.warning {
+                        self.beat?.status = warning
+                    }
+                case .failure(let error):
+                    guard self.navigationGeneration == gen else { return }
+                    self.presentError(title: String(localized: "새 비트를 만들지 못했어요"),
+                                      summary: BeatSongBridge.message(for: error))
+                }
+            }
+        }
     }
 
     /// 새 비트: the engine makes the folder and project.json (`kind: "beat"`), the app writes the beat in it.
@@ -4054,40 +4495,71 @@ final class AppModel: ObservableObject {
 
     // MARK: import
 
-    /// 가져오기: an audio file (.mp3/.wav/...), a Suno .zip, or a song folder; the engine's `import` takes any of them.
-    func importSong(_ url: URL, slug: String? = nil) {
-        guard !isImportingOrCreating else { return }
-        let dir = url
+    enum SongImportMode { case new, attach, stems, midi }
+
+    private struct SongImportResult: Decodable {
+        let folder: String
+        let attached: Bool
+        let stems: [String]
+        let midi: [String]
+        let skipped: [String]
+    }
+
+    /// Engine JSON is one line. uv can write startup diagnostics on the shared pipe before it.
+    private static func engineResult<T: Decodable>(_ type: T.Type, _ output: String) -> T? {
+        guard let line = output.split(separator: "\n").last(where: { $0.first == "{" }) else { return nil }
+        return try? JSONDecoder().decode(type, from: Data(line.utf8))
+    }
+
+    func importSong(_ url: URL, slug: String? = nil) { importSong([url], slug: slug) }
+
+    func importSong(_ urls: [URL], slug: String? = nil, mode: SongImportMode = .new) {
+        guard !isImportingOrCreating, !importingMIDI, let first = urls.first else { return }
+        let target = mode == .new ? nil : files
+        guard mode == .new || (target != nil && !splittingStems) else { return }
         let gen = navigationGeneration
-        status = String(localized: "가져오는 중: \(dir.lastPathComponent)…")
-        var args = ["import"]
+        var args = ["import", "--json"]
+        if let target { args += ["--attach-to", target.root.path] }
+        if mode == .stems { args.append("--stems-only") }
+        if mode == .midi { args.append("--midi-only"); importingMIDI = true }
         if let slug { args += ["--slug", slug] }
-        args += ["--", dir.path]
-        launchEngineJob(
-            kind: .importing,
-            title: String(localized: "가져오는 중: \(dir.lastPathComponent)"),
-            initialDetail: String(localized: "오디오 파일을 확인하고 사본을 만드는 중이에요"),
-            args: args,
-            extraEnv: ["AFTERTAKE_PROJECTS": Paths.projectsRoot.path],
-            cancellable: true
-        ) { [weak self] ok, cancelled, text in
+        args += ["--"] + urls.map(\.path)
+        status = String(localized: "가져오는 중: \(first.lastPathComponent)…")
+        launchEngineJob(kind: mode == .midi ? .midi : .importing,
+                        title: String(localized: "가져오는 중: \(first.lastPathComponent)"),
+                        args: args, extraEnv: ["AFTERTAKE_PROJECTS": Paths.projectsRoot.path],
+                        in: target) { [weak self] ok, cancelled, text in
             guard let self else { return }
+            if mode == .midi { self.importingMIDI = false }
+            if target != nil { self.reloadStems(); self.reloadMelody() }
             if cancelled {
                 self.status = String(localized: "가져오기를 취소했어요")
                 return
             }
-            if ok,
-               let line = text.split(separator: "\n").last(where: { $0.hasPrefix("프로젝트: ") }) {
-                let destURL = URL(fileURLWithPath: String(line.dropFirst("프로젝트: ".count)))
-                self.projectList = Paths.listProjects()
-                if self.navigationGeneration == gen {
-                    self.open(destURL)
-                } else {
-                    let meta = ProjectFiles(root: destURL).read(ProjectMeta.self, "project.json")
-                    self.enqueueIncomingProject(IncomingProject(url: destURL, title: meta?.title ?? destURL.lastPathComponent, isBeat: false))
+            guard ok, let result = Self.engineResult(SongImportResult.self, text) else {
+                if !Self.isUVMissing(text) {
+                    self.presentImportError(sourceURLs: urls, mode: mode, attemptedSlug: slug,
+                                            output: ok ? String(localized: "변환 결과를 읽지 못했어요.") : text)
                 }
-            } else if !Self.isUVMissing(text) {
-                self.presentImportError(sourceURL: url, attemptedSlug: slug, output: text)
+                return
+            }
+            let dest = URL(fileURLWithPath: result.folder)
+            if !result.attached {
+                self.projectList = Paths.listProjects()
+                guard self.navigationGeneration == gen else {
+                    let meta = ProjectFiles(root: dest).read(ProjectMeta.self, "project.json")
+                    self.enqueueIncomingProject(IncomingProject(url: dest, title: meta?.title ?? dest.lastPathComponent, isBeat: false))
+                    return
+                }
+                self.open(dest)
+            }
+            if !result.stems.isEmpty || !result.midi.isEmpty {
+                self.status = String(localized: "스템 파일 \(result.stems.count)개 · MIDI 파일 \(result.midi.count)개를 가져왔어요")
+            }
+            if !result.skipped.isEmpty {
+                self.presentError(title: String(localized: "일부 파일을 건너뛰었어요"),
+                                  summary: result.skipped.prefix(3).joined(separator: ", "),
+                                  detail: result.skipped.joined(separator: "\n"))
             }
         }
     }
@@ -4101,7 +4573,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func presentImportError(sourceURL: URL, attemptedSlug: String?, output: String) {
+    private func presentImportError(sourceURLs: [URL], mode: SongImportMode, attemptedSlug: String?, output: String) {
         let errLine = Self.lastError(output)
         if let existingURL = Self.extractDuplicateProjectURL(from: output) {
             let newSlug = Self.uniqueProjectSlug(base: existingURL.lastPathComponent)
@@ -4111,7 +4583,7 @@ final class AppModel: ObservableObject {
                 detail: output,
                 actions: [
                     AppError.Action(label: String(localized: "기존 작업 열기"), primary: true, kind: .openExistingProject(existingURL)),
-                    AppError.Action(label: String(localized: "새 사본으로 가져오기"), primary: false, kind: .retryImport(sourceURL, slug: newSlug)),
+                    AppError.Action(label: String(localized: "새 사본으로 가져오기"), primary: false, kind: .retryImport(sourceURLs, mode, slug: newSlug)),
                 ]
             )
             return
@@ -4121,7 +4593,7 @@ final class AppModel: ObservableObject {
             title: String(localized: "곡을 가져오지 못했어요"),
             summary: summary,
             detail: output,
-            actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryImport(sourceURL, slug: attemptedSlug))]
+            actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryImport(sourceURLs, mode, slug: attemptedSlug))]
         )
     }
 

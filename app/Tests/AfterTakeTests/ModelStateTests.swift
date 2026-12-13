@@ -56,6 +56,52 @@ final class ModelStateTests: XCTestCase {
         while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
     }
 
+    func testDropLoadsEveryProviderBeforeAttachingStemsAndMIDI() throws {
+        let dir = try makeProject("drop-mixed")
+        let engine = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("engine")
+        let app = AppModel(engineDirectory: engine)
+        app.open(dir)
+        defer { app.closeProject() }
+        let stem = dir.appendingPathComponent("Title - Drums.wav")
+        try FileManager.default.copyItem(at: dir.appendingPathComponent("audio.wav"), to: stem)
+        let midi = dir.appendingPathComponent("keyboard.midi")
+        try Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224, 77, 84, 114, 107, 0, 0, 0, 13,
+                  0, 0x90, 64, 100, 0x83, 0x60, 0x80, 64, 0, 0, 0xff, 0x2f, 0]).write(to: midi)
+        let providers = [midi, stem].map { NSItemProvider(item: $0 as NSURL, typeIdentifier: "public.file-url") }
+        XCTAssertTrue(app.resolveDrop(providers))
+        wait(15) { app.activeError != nil || (app.melody != nil && !app.isImportingOrCreating) }
+        XCTAssertNil(app.activeError, app.activeError?.summary ?? "")
+        XCTAssertEqual(app.root, dir)
+        XCTAssertEqual(app.stems?.parts.map(\.part), ["drums"])
+        XCTAssertEqual(app.melody?.track("keyboard")?.notes.first?.pitch, 64)
+    }
+
+    func testMultipleFileDropRoutesByOpenProject() throws {
+        let song = try makeProject("drop-song")
+        let beat = try makeProject("drop-beat")
+        try #"{"kind":"beat","title":"Beat"}"#.write(to: beat.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        let folder = song.appendingPathComponent("MIDI")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let midi = [folder.appendingPathComponent("vocals.mid"), folder.appendingPathComponent("keys.MIDI")]
+        let stems = [song.appendingPathComponent("Title - Drums.wav"), song.appendingPathComponent("Title_Vocals.wav")]
+        let model = AppModel()
+        defer { model.closeProject() }
+        XCTAssertEqual(model.dropAction(for: stems + midi), .bundle)
+        XCTAssertEqual(model.dropAction(for: midi), .bundle)
+        XCTAssertEqual(model.dropAction(for: [song]), .openProject)
+        model.open(song)
+        XCTAssertEqual(model.dropAction(for: midi), .songMIDI)
+        XCTAssertEqual(model.dropAction(for: stems), .attach)
+        XCTAssertEqual(model.dropAction(for: midi + stems), .attach)
+        XCTAssertEqual(model.dropAction(for: [song.appendingPathComponent("stems.zip")]), .attach)
+        model.open(beat)
+        model.beat?.player.headless = true
+        XCTAssertEqual(model.dropAction(for: midi), .beatMIDI)
+        XCTAssertEqual(model.dropAction(for: [folder]), .beatMIDI)
+        XCTAssertEqual(model.dropAction(for: [midi[1]]), .beatMIDI)
+    }
+
     func testGoingToAFixedVersionTurnsSoloAndMuteOff() throws {
         let d = try makeProject("solofix")
         try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
@@ -963,6 +1009,20 @@ final class ModelStateTests: XCTestCase {
         wait { model.activeSlot != 0 }
         XCTAssertEqual(heard(), "b1")
         XCTAssertFalse(model.hearingRemoved)
+
+        // from the original too (2026-12-13): a marker whose fix is chosen opens on that fix; one with nothing
+        // chosen opens on what was playing
+        model.selectMark(nil)
+        model.setActive(0)
+        XCTAssertEqual(model.activeSlot, 0)
+        model.selectMark("mB")
+        wait { model.activeSlot != 0 }
+        XCTAssertEqual(heard(), "b1")
+        model.selectMark(nil)
+        model.setActive(0)
+        XCTAssertNil(model.marks.first { $0.id == "mA" }?.chosen_candidate_id)
+        model.selectMark("mA")
+        XCTAssertEqual(model.activeSlot, 0)
 
         // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing (it
         // moves out of key 1, which the other marker's fix takes)

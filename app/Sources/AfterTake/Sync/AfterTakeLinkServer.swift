@@ -265,7 +265,7 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                 serverID: String = UUID().uuidString.lowercased(),
                 serverName: String = "AfterTake Mac",
                 appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0",
-                enableBonjour: Bool = true,
+                enableBonjour: Bool = false,
                 deviceStore: LinkDeviceStore = UserDefaultsLinkDeviceStore(),
                 projectsProvider: @escaping ProjectsProvider,
                 stateProvider: @escaping StateProvider,
@@ -490,12 +490,22 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
     public func pairingPayload(host: String? = nil) -> LinkPairingPayload? {
         let port = actualPort
         guard port > 0 else { return nil }
-        let chosenHost = host ?? Self.localIPv4Addresses().first?.ip
+        let chosenHost = host ?? Self.tailscaleIPv4Addresses().first?.ip ?? Self.localIPv4Addresses().first?.ip
         guard let chosenHost, !chosenHost.isEmpty else { return nil }
         return LinkPairingPayload(host: chosenHost, port: port, pin: currentPIN, name: serverName)
     }
 
     // MARK: - Network Interfaces & QR Code
+
+    /// The Mac's Tailscale IPv4 addresses (100.64.0.0/10), `utun*` interfaces first. Empty when Tailscale is off.
+    public static func tailscaleIPv4Addresses() -> [(name: String, ip: String)] {
+        let found = localIPv4Addresses().filter { entry in
+            let octets = entry.ip.split(separator: ".").compactMap { UInt8($0) }
+            return octets.count == 4 && octets[0] == 100 && (64...127).contains(octets[1])
+        }
+        // a stable partition: localIPv4Addresses already sorts by name and address
+        return found.filter { $0.name.hasPrefix("utun") } + found.filter { !$0.name.hasPrefix("utun") }
+    }
 
     public static func localIPv4Addresses() -> [(name: String, ip: String)] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?

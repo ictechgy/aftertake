@@ -233,6 +233,120 @@ final class BeatRecordingCompTests: XCTestCase {
         }
     }
 
+    func testTwelveThreeMinuteStereoStemsMappedSeekWrapAndOfflineMix() throws {
+        let root = try fixture()
+        defer { BeatAudioClipLoader.shared.prune(in: root, keeping: []) }
+        let recordings = root.appendingPathComponent("recordings")
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: false)
+        let frames = 180 * Int(rate)
+        let header = WAV.headerFloat32(frames: frames, channels: 2, sampleRate: Int(rate))
+        let markers = [1024, frames / 2 + 1024, frames - 1024]
+        var doc = emptyBeat()
+        doc.audio_tracks = (0..<12).map { AudioTrack(id: "stem-\($0)", name: "Stereo \($0)") }
+        doc.audio_clips = try doc.effectiveAudioTracks.enumerated().map { i, track in
+            let name = track.id + ".wav"
+            let url = recordings.appendingPathComponent(name)
+            try header.write(to: url)
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            try file.truncate(atOffset: UInt64(header.count + frames * 8))
+            for marker in markers {
+                try file.seek(toOffset: UInt64(header.count + (marker + i) * 8))
+                try file.write(contentsOf: [Float(0.25), -0.125].withUnsafeBytes { Data($0) })
+            }
+            return AudioClip(id: track.id, track_id: track.id, start_bar: 0,
+                             length_bars: 180 * doc.tempo / 240, file: "recordings/" + name)
+        }
+        let snap = BeatScheduler(projectRoot: root).build(doc)
+        try snap.validateAudioForExport()
+        XCTAssertTrue(snap.warnings.isEmpty, "\(snap.warnings)")
+        XCTAssertEqual(snap.renderPlan.audio.count, 12)
+        XCTAssertEqual(snap.totalFrames, frames)
+        XCTAssertTrue(snap.renderPlan.audio.allSatisfy { $0.voice.frames == frames && $0.voice.channels == 2 })
+        let cached = try XCTUnwrap(BeatAudioClipLoader.shared.flattened(doc.effectiveAudioClips[0],
+                                                                         secondsPerBar: 240 / doc.tempo, in: root))
+        XCTAssertEqual(cached.residentBytes, 0)
+        XCTAssertTrue(cached.voice.isMapped)
+        let mixer = BeatMixer()
+        mixer.install(snap)
+        mixer.play()
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: 4096), r = UnsafeMutablePointer<Float>.allocate(capacity: 4096)
+        defer { l.deallocate(); r.deallocate() }
+        func checkAll(_ offset: Int) {
+            for i in 0..<12 {
+                XCTAssertEqual(l[offset + i], 0.25 * BeatScheduler.masterGain, accuracy: 1e-6)
+                XCTAssertEqual(r[offset + i], -0.125 * BeatScheduler.masterGain, accuracy: 1e-6)
+            }
+        }
+        mixer.render(2048, l, r)
+        checkAll(1024 + Limiter.lookahead)
+        mixer.seek(frames - 2048)
+        mixer.setLoop((frames - 2048)..<frames)
+        XCTAssertEqual(try mallocCalls { mixer.render(4096, l, r) }, 0)
+        XCTAssertTrue(mixer.playbackState().wrapped)
+        checkAll(1024 + Limiter.lookahead)
+        checkAll(3072 + Limiter.lookahead)
+
+        let mix = BeatMixer.renderAll(snap)
+        let stems = BeatMixer.renderStems(snap, rows: snap.renderPlan.audio.map(\.row))
+        XCTAssertEqual(stems.count, 12)
+        for (i, stem) in stems.enumerated() {
+            XCTAssertEqual(stem.count, frames * 2)
+            for marker in markers {
+                let j = (marker + i) * 2
+                XCTAssertEqual(stem[j], 0.25 * BeatScheduler.masterGain, accuracy: 1e-6)
+                XCTAssertEqual(stem[j + 1], -0.125 * BeatScheduler.masterGain, accuracy: 1e-6)
+                XCTAssertEqual(mix[j], stem[j])
+                XCTAssertEqual(mix[j + 1], stem[j + 1])
+                XCTAssertEqual(stem[2 * (marker + (i + 1) % 12)], 0)
+            }
+        }
+
+        // Fill the remaining lanes, past 1 GiB of stereo PCM. The first twelve stay mapped.
+        for i in 12..<16 {
+            let name = "stem-\(i)"
+            try FileManager.default.copyItem(at: recordings.appendingPathComponent("stem-0.wav"),
+                                             to: recordings.appendingPathComponent(name + ".wav"))
+            doc.audio_tracks?.append(AudioTrack(id: name, name: name))
+            doc.audio_clips?.append(AudioClip(id: name, track_id: name, start_bar: 0,
+                                              length_bars: 180 * doc.tempo / 240, file: "recordings/\(name).wav"))
+        }
+        let full = BeatScheduler(projectRoot: root).build(doc)
+        XCTAssertTrue(full.warnings.isEmpty)
+        XCTAssertEqual(full.renderPlan.audio.count, 16)
+        XCTAssertEqual(full.renderPlan.audio.first?.voice.data, snap.renderPlan.audio.first?.voice.data)
+        try full.validateAudioForExport()
+        mixer.install(full)
+        mixer.setLoop(nil)
+        mixer.seek(frames / 2)
+        XCTAssertEqual(try mallocCalls { mixer.render(2048, l, r) }, 0)
+        XCTAssertGreaterThan(l[1024 + Limiter.lookahead], 0.25 * BeatScheduler.masterGain)
+    }
+
+    func testClipMappingIsPrivateAndRejectsSymlinkedCache() throws {
+        let root = try fixture(), other = try fixture()
+        let cache = root.appendingPathComponent("cache")
+        let fm = FileManager.default
+        try fm.createSymbolicLink(at: cache, withDestinationURL: other)
+        XCTAssertThrowsError(try BeatAudioFiles.clipBacking(in: root))
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: other.path).isEmpty)
+        try fm.removeItem(at: cache)
+        try fm.createDirectory(at: cache, withIntermediateDirectories: false)
+        let clips = cache.appendingPathComponent("clips")
+        try fm.createSymbolicLink(at: clips, withDestinationURL: other)
+        XCTAssertThrowsError(try BeatAudioFiles.clipBacking(in: root))
+        try fm.removeItem(at: clips)
+        let backing = try BeatAudioFiles.clipBacking(in: root)
+        XCTAssertTrue(try fm.contentsOfDirectory(atPath: clips.path).isEmpty)
+        try backing.writer.write(contentsOf: [Float(0.1), -0.2].withUnsafeBytes { Data($0) })
+        try backing.writer.close()
+        XCTAssertThrowsError(try VoiceBuffer(mapping: backing.reader, frames: 2, channels: 2))
+        let mapped = try VoiceBuffer(mapping: backing.reader, frames: 1, channels: 2)
+        try fm.removeItem(at: cache)
+        XCTAssertEqual(mapped.data[0], 0.1)
+        XCTAssertEqual(mapped.data[1], -0.2)
+    }
+
     func testFourFullLengthTracksPlusFourTakeCompStayMonoAndFitTheAudioBudget() throws {
         let root = try fixture()
         let recordings = root.appendingPathComponent("recordings")

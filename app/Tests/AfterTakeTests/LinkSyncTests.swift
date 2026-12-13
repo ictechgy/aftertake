@@ -78,6 +78,49 @@ final class LinkSyncTests: XCTestCase {
         XCTAssertFalse(LinkValidation.isAllowedLocalHost("8.8.8.8"))
     }
 
+    func testTailscaleHostIsCGNATOrTailscaleULAOnly() {
+        // 100.64.0.0/10: 100.64.0.0 – 100.127.255.255
+        XCTAssertTrue(LinkValidation.isTailscaleHost("100.64.0.1"))
+        XCTAssertTrue(LinkValidation.isTailscaleHost("100.88.1.2"))
+        XCTAssertTrue(LinkValidation.isTailscaleHost(" 100.127.255.254 "))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("100.63.255.255"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("100.128.0.1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("192.168.0.15"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("10.1.2.3"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("127.0.0.1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("100.88.1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("100.88.1.2.3"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("100.88.1.999"))
+        // fd7a:115c:a1e0::/48
+        XCTAssertTrue(LinkValidation.isTailscaleHost("fd7a:115c:a1e0::1"))
+        XCTAssertTrue(LinkValidation.isTailscaleHost("[FD7A:115C:A1E0:ab12:4843:cd96:6258:b240]"))
+        XCTAssertTrue(LinkValidation.isTailscaleHost("fd7a:115c:a1e0::1%utun4"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("fd7a:115c:a1e1::1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("fe80::1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("::1"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("MacBook.local"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost("localhost"))
+        XCTAssertFalse(LinkValidation.isTailscaleHost(""))
+        // every Tailscale host is also an allowed link host
+        for host in ["100.64.0.1", "100.127.255.254", "fd7a:115c:a1e0::1"] {
+            XCTAssertTrue(LinkValidation.isAllowedLocalHost(host), host)
+        }
+    }
+
+    func testTailscaleAddressesAreASubsetOfLocalOnesInsideCGNAT() {
+        // what this Mac has depends on whether Tailscale is running: only the filter is checked
+        let local = AfterTakeLinkServer.localIPv4Addresses().map(\.ip)
+        let tailscale = AfterTakeLinkServer.tailscaleIPv4Addresses()
+        for entry in tailscale {
+            XCTAssertTrue(LinkValidation.isTailscaleHost(entry.ip), entry.ip)
+            XCTAssertTrue(local.contains(entry.ip), entry.ip)
+        }
+        XCTAssertEqual(tailscale.count, local.filter { LinkValidation.isTailscaleHost($0) }.count)
+        if let firstOther = tailscale.firstIndex(where: { !$0.name.hasPrefix("utun") }) {
+            XCTAssertFalse(tailscale[firstOther...].contains { $0.name.hasPrefix("utun") }, "utun interfaces come first")
+        }
+    }
+
     func testSSEFrameParserBlankLinesChunksAndComments() {
         var parser = SSEFrameParser()
         let raw = ": keepalive\n\nevent: hello\ndata: {\"event\":\"hello\"}\r\n\r\nevent: changed\ndata: {\"event\":\ndata: \"changed\"}\n\n"
@@ -172,6 +215,37 @@ final class LinkSyncTests: XCTestCase {
         XCTAssertEqual(resp2.receipts[0].reason, "candidate_not_found")
         XCTAssertEqual(resp2.receipts[1].status, "applied")
         XCTAssertEqual(resp2.receipts[2].status, "duplicate")
+
+        // 2b. 보관 from the phone on a project that is not open: kept in app.json (its other settings stay), the
+        // chosen fix and another marker's fix are refused, and the put-away fix leaves the state the phone gets
+        try Data("c3".utf8).write(to: dir.appendingPathComponent("cand3.wav"))
+        pf.write(CandidatesFile(candidates: [
+            Candidate(id: "c-for-m1", label: "Fix 1", file: "cand1.wav", mark_id: "m1valid"),
+            Candidate(id: "c-for-m2", label: "Fix 2", file: "cand2.wav", mark_id: "m2other"),
+            Candidate(id: "c-spare-m1", label: "Fix 3", file: "cand3.wav", mark_id: "m1valid"),
+        ]), "candidates.json")
+        pf.write(AppSettingsFile(lyrics_offset: 0.25), "app.json")
+        let marksBefore = try Data(contentsOf: dir.appendingPathComponent("marks.json"))
+        let resp2b = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-jphone", ops: [
+                LinkOp(op_id: "op-put-chosen", type: .archiveCandidate, mark_id: "m1valid", candidate_id: "c-for-m1"),
+                LinkOp(op_id: "op-put-other", type: .archiveCandidate, mark_id: "m1valid", candidate_id: "c-for-m2"),
+                LinkOp(op_id: "op-put-ok", type: .archiveCandidate, mark_id: "m1valid", candidate_id: "c-spare-m1"),
+            ]),
+            forSlug: "real-closed",
+            inDir: dir
+        ))
+        XCTAssertEqual(resp2b.receipts.map(\.status), ["rejected", "rejected", "applied"])
+        XCTAssertEqual(resp2b.receipts[0].reason, "candidate_chosen")
+        XCTAssertEqual(resp2b.receipts[1].reason, "candidate_not_found")
+        let settingsAfter = try XCTUnwrap(pf.read(AppSettingsFile.self, "app.json"))
+        XCTAssertEqual(settingsAfter.archived_candidates, ["c-spare-m1"])
+        XCTAssertEqual(settingsAfter.lyrics_offset, 0.25)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("marks.json")), marksBefore)
+        let stateAfter = try XCTUnwrap(model.linkProjectState(slug: "real-closed", inDir: dir))
+        XCTAssertEqual(stateAfter.candidates.map(\.id), ["c-for-m1", "c-for-m2"])
+        XCTAssertEqual(stateAfter.candidates.map(\.storedNumber), [1, 1])   // per marker, stored for the phone
+        XCTAssertFalse(stateAfter.assets.contains { $0.asset_id == "cand:c-spare-m1" })
 
         // 3. Corrupt marks.json MUST be rejected without overwriting disk!
         let corruptPayload = Data("{corrupt json!".utf8)

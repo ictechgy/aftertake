@@ -132,6 +132,13 @@ extension BeatModel {
         }
     }
 
+    /// The strip the mixer's side panel shows: the picked one while it exists, else the keys, else the first row.
+    var shownMixerRow: String? {
+        let ids = activeDoc.mixerRowIDs
+        if let row = mixerRow, row == "master" || ids.contains(row) { return row }
+        return ids.contains("keys") ? "keys" : ids.first
+    }
+
     func mixerEQ(_ row: String) -> ChannelEQ? {
         row == "master" ? activeDoc.master?.eq : activeDoc.mixer?[row]?.eq
     }

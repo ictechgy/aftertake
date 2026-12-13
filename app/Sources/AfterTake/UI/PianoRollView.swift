@@ -11,28 +11,20 @@ enum BeatColors {
 
     static func named(_ name: String) -> NSColor {
         switch name {
-        case "amber": return NSColor(name: nil) { ap in
-            ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.90, green: 0.65, blue: 0.28, alpha: 1)
-                : NSColor(srgbRed: 0.78, green: 0.48, blue: 0.12, alpha: 1)
-        }
+        case "amber": return Theme.caution
         case "emerald": return Theme.candidate
-        case "rose": return NSColor(name: nil) { ap in
-            ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.90, green: 0.44, blue: 0.50, alpha: 1)
-                : NSColor(srgbRed: 0.76, green: 0.25, blue: 0.34, alpha: 1)
-        }
-        case "cyan": return NSColor(name: nil) { ap in
-            ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.34, green: 0.76, blue: 0.85, alpha: 1)
-                : NSColor(srgbRed: 0.12, green: 0.52, blue: 0.65, alpha: 1)
-        }
-        case "violet": return NSColor(name: nil) { ap in
-            ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(srgbRed: 0.68, green: 0.56, blue: 0.92, alpha: 1)
-                : NSColor(srgbRed: 0.44, green: 0.32, blue: 0.72, alpha: 1)
-        }
+        case "rose": return Self.dyn(0xC2405A, 0xFF7A8E)
+        case "cyan": return Self.dyn(0x1B86A8, 0x55C3DA)
+        case "violet": return Theme.kind(.melody)
         default: return Theme.loop
+        }
+    }
+
+    private static func dyn(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { ap in
+            let hex = ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         }
     }
 }
@@ -145,8 +137,7 @@ struct PianoRollView: View {
                                     Spacer(minLength: 0)
                                 }
                                 .padding(9)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.panel)))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.edge), lineWidth: 1))
+                                .studioTile(on: false, radius: 8)
                             }
                             .buttonStyle(.plain)
                         }
@@ -156,7 +147,7 @@ struct PianoRollView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.panel).opacity(0.55)))
+        .studioCard()
     }
 
     // MARK: editor
@@ -265,8 +256,8 @@ struct PianoRollView: View {
                     }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.bg)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous).fill(Color(Theme.surface)))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
         }
         .focusable()
         .focusEffectDisabled()
@@ -312,8 +303,7 @@ struct PianoRollView: View {
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color(Theme.sub))
                 }
                 .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.panel)))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(Theme.edge), lineWidth: 1))
+                .studioTile(on: false, radius: 6)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -415,7 +405,7 @@ struct PianoRollView: View {
             for b in 0..<bars {
                 let absBar = clip.start_bar + b
                 let x = CGFloat(b * 16) * stepW
-                ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(Color(Theme.edge).opacity(0.6)))
+                ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(Color(Theme.faint)))
                 let chordSym = (absBar < chords.count && chords[absBar] != Chord.noChord) ? "  \(chords[absBar])" : ""
                 let label = Text(verbatim: "\(absBar + 1)\(chordSym)")
                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -445,20 +435,28 @@ struct PianoRollView: View {
                 let isBlack = [1, 3, 6, 8, 10].contains(pc)
                 let y = CGFloat(r) * rowH
                 let rect = CGRect(x: 0, y: y, width: size.width, height: rowH)
-                ctx.fill(Path(rect), with: .color(isBlack ? Color(Theme.ink).opacity(0.75) : Color(Theme.panel)))
-                ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: size.width, height: 0.5)), with: .color(Color(Theme.line)))
+                // ivory across the row; an ebony key lies on it, shorter, with a lit front edge
+                ctx.fill(Path(rect), with: .color(Color(Theme.keyWhite)))
+                if isBlack {
+                    let key = CGRect(x: 0, y: y, width: size.width * 0.64, height: rowH)
+                    ctx.fill(Path(roundedRect: key, cornerSize: CGSize(width: 2, height: 2)), with: .color(Color(Theme.keyBlack)))
+                    ctx.fill(Path(CGRect(x: key.maxX - 3, y: y + 1, width: 1, height: rowH - 2)), with: .color(Color.white.opacity(0.22)))
+                } else if pc == 4 || pc == 11 {
+                    // E–F and B–C: the gap between two ivories
+                    ctx.fill(Path(CGRect(x: 0, y: y - 0.5, width: size.width, height: 1)), with: .color(Color(Theme.keyInk).opacity(0.22)))
+                }
                 if pc == 0 {
                     let octave = (midi / 12) - 1
                     ctx.draw(
                         Text(verbatim: "C\(octave)")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(Color(Theme.ink)),
-                        at: CGPoint(x: 5, y: y + rowH / 2),
-                        anchor: .leading
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Color(Theme.keyInk).opacity(0.8)),
+                        at: CGPoint(x: size.width - 4, y: y + rowH / 2),
+                        anchor: .trailing
                     )
                 }
             }
-            ctx.fill(Path(CGRect(x: size.width - 1, y: 0, width: 1, height: size.height)), with: .color(Color(Theme.line)))
+            ctx.fill(Path(CGRect(x: size.width - 1, y: 0, width: 1, height: size.height)), with: .color(Color(Theme.keyInk).opacity(0.3)))
         }
         .contentShape(Rectangle())
         .onTapGesture { loc in
@@ -483,14 +481,13 @@ struct PianoRollView: View {
             let rect = CGRect(x: 0, y: y, width: width, height: rowH)
             let bg: Color
             if showScale {
-                bg = inScale
-                    ? (isBlack ? Color(Theme.panel).opacity(0.6) : Color(Theme.bg))
-                    : Color(Theme.ink).opacity(0.055)
+                // the key's notes are the lit lanes; the rest sink into the well
+                bg = inScale ? Color(isBlack ? Theme.canvas : Theme.surface) : Color(Theme.well)
             } else {
-                bg = isBlack ? Color(Theme.panel).opacity(0.8) : Color(Theme.bg)
+                bg = Color(isBlack ? Theme.canvas : Theme.surface)
             }
             ctx.fill(Path(rect), with: .color(bg))
-            let lineColor = pc == 0 ? Color(Theme.edge).opacity(0.45) : Color(Theme.line).opacity(0.65)
+            let lineColor = pc == 0 ? Color(Theme.faint) : Color(Theme.hairline)
             ctx.fill(Path(CGRect(x: 0, y: y + rowH - 0.5, width: width, height: pc == 0 ? 1 : 0.5)), with: .color(lineColor))
         }
         // Vertical bar/beat/step lines
@@ -503,7 +500,7 @@ struct PianoRollView: View {
             let isBar = nearInt && si % 16 == 0
             let isBeat = nearInt && si % 4 == 0
             let w: CGFloat = isBar ? 1.4 : (isBeat ? 0.9 : 0.5)
-            let color = isBar ? Color(Theme.edge).opacity(0.65) : (isBeat ? Color(Theme.edge).opacity(0.32) : Color(Theme.line).opacity(0.6))
+            let color = isBar ? Color(Theme.sub).opacity(0.6) : (isBeat ? Color(Theme.sub).opacity(0.28) : Color(Theme.hairline))
             ctx.fill(Path(CGRect(x: x, y: 0, width: w, height: height)), with: .color(color))
             s += sub
         }
@@ -517,12 +514,23 @@ struct PianoRollView: View {
             let h = max(4, rowH - 3)
             let rect = CGRect(x: x, y: y, width: w, height: h)
             let sel = selectedIDs.contains(nt.id)
+            // a bevelled block: its body as strong as its velocity, a lit top edge and a shaded foot
             let fillOpacity = 0.45 + 0.55 * nt.vel
-            ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Color(accent).opacity(fillOpacity)))
+            let body = Path(roundedRect: rect, cornerRadius: 3)
+            ctx.fill(body, with: .color(Color(Theme.surface)))   // so a soft note is pale, not see-through over the grid
+            ctx.fill(body, with: .color(Color(accent).opacity(fillOpacity)))
+            if h >= 6 {
+                ctx.fill(Path(roundedRect: CGRect(x: x + 1, y: y + 1, width: w - 2, height: 1.5), cornerRadius: 0.75),
+                         with: .color(Color.white.opacity(0.38)))
+                ctx.fill(Path(roundedRect: CGRect(x: x + 1, y: y + h - 2, width: w - 2, height: 1.5), cornerRadius: 0.75),
+                         with: .color(Color.black.opacity(0.16)))
+            }
             if sel {
-                ctx.stroke(Path(roundedRect: rect, cornerRadius: 3), with: .color(Color(Theme.ink)), lineWidth: 1.5)
+                ctx.fill(body, with: .color(Color.white.opacity(0.2)))
+                ctx.stroke(Path(roundedRect: rect.insetBy(dx: -1.5, dy: -1.5), cornerRadius: 4.5), with: .color(Color(accent).opacity(0.4)), lineWidth: 2)
+                ctx.stroke(body, with: .color(Color(Theme.ink)), lineWidth: 1.5)
             } else {
-                ctx.stroke(Path(roundedRect: rect, cornerRadius: 3), with: .color(Color(accent).opacity(0.95)), lineWidth: 0.75)
+                ctx.stroke(body, with: .color(Color(accent)), lineWidth: 0.75)
             }
             if w >= 26 {
                 let name = Self.noteLabel(nt.pitch, flats: doc.key.prefersFlats)
@@ -543,8 +551,11 @@ struct PianoRollView: View {
             let y = size.height - h - 2
             let sel = selectedIDs.contains(nt.id)
             let col = sel ? Color(Theme.ink) : Color(accent)
-            ctx.fill(Path(CGRect(x: x - 1.5, y: y, width: 3, height: h)), with: .color(col.opacity(0.75)))
-            ctx.fill(Path(ellipseIn: CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)), with: .color(col))
+            ctx.fill(Path(roundedRect: CGRect(x: x - 1.5, y: y, width: 3, height: h), cornerRadius: 1.5), with: .color(col.opacity(0.7)))
+            let cap = Path(ellipseIn: CGRect(x: x - 4, y: y - 4, width: 8, height: 8))
+            ctx.fill(cap, with: .color(Color(Theme.surface)))
+            ctx.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)), with: .color(col))
+            ctx.stroke(cap, with: .color(col), lineWidth: 1.5)
         }
     }
 
@@ -768,6 +779,7 @@ private struct PianoRollPlayhead: View {
                 Rectangle()
                     .fill(Color(Theme.loop))
                     .frame(width: 1.5, height: height)
+                    .shadow(color: Color(Theme.loop).opacity(0.6), radius: 3)
                     .offset(x: x)
                     .allowsHitTesting(false)
             }

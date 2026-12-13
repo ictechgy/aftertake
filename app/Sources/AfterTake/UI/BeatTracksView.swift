@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BeatTracksView: View {
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var beat: BeatModel
     @State private var soundFonts: [String] = []
     @State private var auInstruments: [AUPluginDescriptor] = []
@@ -36,6 +37,10 @@ struct BeatTracksView: View {
                 HStack(spacing: 8) {
                     Text("악기 트랙").font(.system(size: 13.5, weight: .semibold))
                     Text("\(doc.effectiveInstruments.count)개").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                    Spacer()
+                    Button("MIDI 가져오기…") { Panels.importMIDI(model) }
+                        .buttonStyle(TextButtonStyle(size: 12))
+                        .disabled(!model.canImportMIDI)
                 }
                 HStack(spacing: 12) {
                     ForEach(["keys", "bass"], id: \.self) { row in
@@ -70,7 +75,7 @@ struct BeatTracksView: View {
                         .disabled(beat.isPreviewingProposal)
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.panel)))
+                    .studioCard(radius: Theme.Radius.tile, shadow: false)
                 } else {
                     VStack(spacing: 8) {
                         ForEach(doc.effectiveInstruments) { inst in
@@ -85,7 +90,7 @@ struct BeatTracksView: View {
             // Drum Tracks + Custom WAV Sample Loader + Pitch/Gain/Pan
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Text("드럼 킷 · 커스텀 샘플").font(.system(size: 13.5, weight: .semibold))
+                    Text("드럼 킷과 커스텀 샘플").font(.system(size: 13.5, weight: .semibold))
                     Text("WAV/MP3/M4A 파일을 드럼 줄 위에 끌어다 놓으면 바로 교체돼요.")
                         .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                 }
@@ -150,7 +155,7 @@ struct BeatTracksView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).stroke(Color(Theme.edge), lineWidth: 1))
+            .studioTile(on: false, radius: 7)
             .disabled(beat.isPreviewingProposal)
 
             Menu {
@@ -163,7 +168,7 @@ struct BeatTracksView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).stroke(Color(Theme.edge), lineWidth: 1))
+            .studioTile(on: false, radius: 7)
             .disabled(beat.isPreviewingProposal)
 
             Spacer(minLength: 8)
@@ -188,22 +193,17 @@ struct BeatTracksView: View {
         let sounds = mergedSoundList(current: inst.sound)
 
         return HStack(spacing: 10) {
-            Circle().fill(Color(BeatColors.named(inst.color ?? "indigo"))).frame(width: 9, height: 9)
+            LED(color: BeatColors.named(inst.color ?? "indigo"), on: !muted, size: 9)
 
-            Button { beat.toggleSolo(inst.id) } label: {
-                Image(systemName: "headphones").font(.system(size: 11))
-                    .foregroundStyle(Color(soloed ? Theme.loop : Theme.sub))
-                    .frame(width: 22, height: 22)
+            BeatWordToggle(title: String(localized: "솔로"), on: soloed, tint: Theme.loop, onInk: .white) {
+                beat.toggleSolo(inst.id)
+                beat.giveKeysBack()
             }
-            .buttonStyle(.plain)
             .help(String(localized: "솔로 (이 트랙만 듣기)"))
-
-            Button { beat.toggleInstrumentMute(inst.id) } label: {
-                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2").font(.system(size: 11))
-                    .foregroundStyle(Color(muted ? Theme.accentText : Theme.sub))
-                    .frame(width: 22, height: 22)
+            BeatWordToggle(title: String(localized: "뮤트"), on: muted) {
+                beat.toggleInstrumentMute(inst.id)
+                beat.giveKeysBack()
             }
-            .buttonStyle(.plain)
             .disabled(beat.isPreviewingProposal)
             .help(muted ? String(localized: "뮤트 끄기") : String(localized: "이 트랙 뮤트"))
 
@@ -239,7 +239,7 @@ struct BeatTracksView: View {
                 Section("AU 악기") {
                     if auInstruments.isEmpty { Text("사용할 수 있는 AU 악기가 없어요.") }
                     ForEach(auInstruments, id: \.self) { plugin in
-                        Button("\(plugin.name) · \(plugin.manufacturer_name)") {
+                        Button("\(plugin.name), \(plugin.manufacturer_name)") {
                             if inst.au_instrument?.matches(plugin) != true {
                                 beat.auWindow.close()
                                 beat.selectedInstrumentID = inst.id
@@ -267,20 +267,22 @@ struct BeatTracksView: View {
             BeatMIDIArmButton(beat: beat, row: inst.id)
 
             Stepper(value: Binding(get: { inst.octave ?? 0 }, set: { beat.setInstrumentOctave(inst.id, $0) }), in: -2...2) {
-                Text(verbatim: "Oct \(inst.octave ?? 0 >= 0 ? "+" : "")\(inst.octave ?? 0)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Color(Theme.sub))
+                HStack(spacing: 5) {
+                    Text("옥타브").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                    Text(verbatim: (inst.octave ?? 0) < 0 ? "−\(-(inst.octave ?? 0))" : "+\(inst.octave ?? 0)")
+                        .font(Theme.digits(12, weight: .semibold)).foregroundStyle(Color(Theme.soft))
+                }
             }
             .fixedSize()
             .disabled(beat.isPreviewingProposal)
 
-            BeatRowSlider(beat: beat, value: inst.gain_db, range: -18...6, step: 0.5, width: 72, readoutW: 34,
-                          format: { String(format: "%+.0fdB", $0) }) { v, g in
+            BeatRowSlider(beat: beat, title: String(localized: "음량"), value: inst.gain_db, range: -18...6, step: 0.5,
+                          width: 72, readoutW: 50, format: { BeatFmt.db($0) + " dB" }) { v, g in
                 beat.setInstrumentGain(inst.id, v, gesture: g)
             }
             .disabled(beat.isPreviewingProposal)
-            BeatRowSlider(beat: beat, value: inst.pan, range: -1...1, step: 0.02, width: 58, readoutW: 28,
-                          format: { abs($0) < 0.05 ? "C" : ($0 < 0 ? "L\(Int(-$0 * 100))" : "R\(Int($0 * 100))") }) { v, g in
+            BeatRowSlider(beat: beat, title: String(localized: "팬"), value: inst.pan, range: -1...1, step: 0.02,
+                          width: 58, readoutW: 58, format: { BeatFmt.pan($0) }) { v, g in
                 beat.setInstrumentPan(inst.id, v, gesture: g)
             }
             .disabled(beat.isPreviewingProposal)
@@ -305,7 +307,7 @@ struct BeatTracksView: View {
             .help(String(localized: "악기 트랙 삭제"))
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.panel)))
+        .studioCard(radius: Theme.Radius.tile, shadow: false)
     }
 
     // MARK: drum row
@@ -314,12 +316,15 @@ struct BeatTracksView: View {
         let soloed = beat.solo.contains(track.id)
         let isDrop = dropTargetTrackID == track.id
         return HStack(spacing: 10) {
-            Button { beat.toggleSolo(track.id) } label: {
-                Image(systemName: "headphones").font(.system(size: 11))
-                    .foregroundStyle(Color(soloed ? Theme.loop : Theme.sub))
-                    .frame(width: 22, height: 22)
+            BeatWordToggle(title: String(localized: "솔로"), on: soloed, tint: Theme.loop, onInk: .white) {
+                beat.toggleSolo(track.id)
+                beat.giveKeysBack()
             }
-            .buttonStyle(.plain)
+            BeatWordToggle(title: String(localized: "뮤트"), on: beat.mixerMuted(track.id)) {
+                beat.toggleMixerMute(track.id)
+                beat.giveKeysBack()
+            }
+            .disabled(beat.isPreviewingProposal)
 
             Button { beat.audition(track) } label: {
                 Text(track.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
@@ -350,7 +355,7 @@ struct BeatTracksView: View {
                     .help(String(localized: "커스텀 샘플 빼고 기본 드럼 소리로 되돌려요"))
                 }
                 .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.groove)))
+                .studioWell(radius: 6)
             } else {
                 Button("샘플…") { pickSample(for: track.id) }
                     .buttonStyle(OutlineButtonStyle())
@@ -358,18 +363,20 @@ struct BeatTracksView: View {
                     .help(String(localized: "내 .wav/.mp3 원샷 샘플을 이 드럼 줄에 넣어요"))
             }
 
-            BeatRowSlider(beat: beat, value: track.pitch_semi ?? 0, range: -12...12, step: 0.5, width: 64, readoutW: 34,
-                          format: { abs($0) < 0.05 ? "0st" : String(format: "%+.0fst", $0) }) { v, g in
+            BeatRowSlider(beat: beat, title: String(localized: "음높이"), value: track.pitch_semi ?? 0, range: -12...12, step: 0.5,
+                          width: 64, readoutW: 34,
+                          format: Self.semitones) { v, g in
                 beat.setTrackPitch(track.id, v, gesture: g)
             }
+            .help(String(localized: "음높이를 반음 단위로 옮겨요"))
             .disabled(beat.isPreviewingProposal)
-            BeatRowSlider(beat: beat, value: track.gain_db, range: -18...6, step: 0.5, width: 72, readoutW: 34,
-                          format: { String(format: "%+.0fdB", $0) }) { v, g in
+            BeatRowSlider(beat: beat, title: String(localized: "음량"), value: track.gain_db, range: -18...6, step: 0.5,
+                          width: 72, readoutW: 50, format: { BeatFmt.db($0) + " dB" }) { v, g in
                 beat.setGain(track.id, v, gesture: g)
             }
             .disabled(beat.isPreviewingProposal)
-            BeatRowSlider(beat: beat, value: track.pan, range: -1...1, step: 0.02, width: 58, readoutW: 28,
-                          format: { abs($0) < 0.05 ? "C" : ($0 < 0 ? "L\(Int(-$0 * 100))" : "R\(Int($0 * 100))") }) { v, g in
+            BeatRowSlider(beat: beat, title: String(localized: "팬"), value: track.pan, range: -1...1, step: 0.02,
+                          width: 58, readoutW: 58, format: { BeatFmt.pan($0) }) { v, g in
                 beat.setTrackPan(track.id, v, gesture: g)
             }
             .disabled(beat.isPreviewingProposal)
@@ -385,23 +392,27 @@ struct BeatTracksView: View {
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(isDrop ? Theme.groove : Theme.panel)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(isDrop ? Color(Theme.loop) : Color.clear, lineWidth: 1.5))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous).fill(Color(Theme.loop).opacity(isDrop ? 0.1 : 0)))
+        .studioCard(radius: Theme.Radius.tile, shadow: false)
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+            .strokeBorder(isDrop ? Color(Theme.loop) : Color.clear, lineWidth: 1.5))
         .onDrop(of: [.fileURL], isTargeted: Binding(
             get: { dropTargetTrackID == track.id },
             set: { on in dropTargetTrackID = on ? track.id : (dropTargetTrackID == track.id ? nil : dropTargetTrackID) }
         )) { providers in
-            guard !beat.isPreviewingProposal,
-                  let p = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
-                return false
+            guard !beat.isPreviewingProposal, !beat.recordingBusy else { return false }
+            return model.resolveDrop(providers) { urls in
+                if urls.count == 1 { beat.importDrumSample(url: urls[0], forTrack: track.id) }
+                else { beat.importAudioFiles(urls, track: nil) }
             }
-            p.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let url = (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) } ?? (item as? URL)
-                guard let url else { return }
-                Task { @MainActor in beat.importDrumSample(url: url, forTrack: track.id) }
-            }
-            return true
         }
+    }
+
+    /// "+2", "−0.5", "0": a pitch shift in semitones.
+    private static func semitones(_ value: Double) -> String {
+        if abs(value) < 0.05 { return "0" }
+        let digits = value == value.rounded() ? 0 : 1
+        return (value < 0 ? "−" : "+") + String(format: "%.*f", digits, abs(value))
     }
 
     private func pickSample(for trackID: String) {
@@ -433,7 +444,8 @@ struct BeatMIDIArmButton: View {
         let armed = beat.midiArmedTrackID == row
         Button { beat.toggleMIDIArm(row) } label: {
             Image(systemName: armed ? "record.circle.fill" : "record.circle")
-                .foregroundStyle(Color(armed ? Theme.accentText : Theme.sub))
+                .foregroundStyle(Color(armed ? Theme.accent : Theme.sub))
+                .shadow(color: Color(Theme.accent).opacity(armed ? 0.6 : 0), radius: armed ? 3 : 0)
         }
         .buttonStyle(.plain)
         .disabled(beat.recordingBusy || beat.isPreviewingProposal || beat.unreadable)
@@ -453,7 +465,7 @@ private struct BeatAudioTrackRow: View {
     var body: some View {
         let locked = beat.isPreviewingProposal || beat.recordingBusy || beat.unreadable
         HStack(spacing: 10) {
-            Circle().fill(Color(BeatColors.named(track.color ?? "cyan"))).frame(width: 7, height: 7)
+            LED(color: BeatColors.named(track.color ?? "cyan"), on: true, size: 7)
             Text(track.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                 .frame(minWidth: 95, alignment: .leading)
             BeatAudioTrackControls(beat: beat, track: track)
@@ -477,7 +489,10 @@ private struct BeatAudioTrackRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(targeted ? Theme.groove : Theme.panel)))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous).fill(Color(Theme.loop).opacity(targeted ? 0.1 : 0)))
+        .studioCard(radius: Theme.Radius.tile, shadow: false)
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+            .strokeBorder(targeted ? Color(Theme.loop) : Color.clear, lineWidth: 1.5))
         .modifier(BeatAudioDrop(beat: beat, trackID: track.id, targeted: $targeted))
         .alert("이름 바꾸기", isPresented: $renaming) {
             TextField("", text: $title)
@@ -493,14 +508,16 @@ private struct BeatAudioTrackRow: View {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.wav, .mp3, .mpeg4Audio, .audio]
         panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url { beat.importAudioFile(url, track: track.id) }
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { beat.importAudioFiles(panel.urls, track: track.id) }
         beat.giveKeysBack()
     }
 }
 
+/// One setting of a track's row: its name, a flat slider and the value. One undo step per drag.
 private struct BeatRowSlider: View {
     @ObservedObject var beat: BeatModel
+    let title: String
     let value: Double
     let range: ClosedRange<Double>
     let step: Double
@@ -510,23 +527,28 @@ private struct BeatRowSlider: View {
     let onChange: (Double, Int?) -> Void
     @State private var gesture: Int?
 
+    private func finish() {
+        guard gesture != nil else { return }
+        gesture = nil
+        beat.endGesture()
+        beat.giveKeysBack()
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            Slider(value: Binding(get: { value }, set: { v in
-                if gesture == nil { gesture = beat.beginGesture() }
-                let snapped = (v / step).rounded() * step
-                onChange(snapped, gesture)
-            }), in: range) { editing in
-                if !editing {
-                    gesture = nil
-                    beat.endGesture()
-                }
-            }
-            .frame(width: width)
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1).fixedSize()
+            BeatFlatSlider(value: value, range: range, step: step, title: title, formatted: format(value),
+                           begin: { gesture = beat.beginGesture() },
+                           change: { onChange($0, gesture) },
+                           end: { finish() },
+                           nudge: { onChange($0, nil); beat.giveKeysBack() })
+                .frame(width: width)
             Text(verbatim: format(value))
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(Color(Theme.sub))
+                .font(Theme.digits(11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.soft))
+                .lineLimit(1)
                 .frame(width: readoutW, alignment: .leading)
         }
+        .onDisappear { finish() }
     }
 }

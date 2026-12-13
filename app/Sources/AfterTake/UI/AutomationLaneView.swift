@@ -86,8 +86,11 @@ struct AutomationLaneView: View {
         }
         .font(.system(size: 11.5))
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.panel)))
+        .studioCard()
         .disabled(beat.unreadable || beat.isPreviewingProposal)
+        // a new lane is for the strip the panel shows (마스터 with none picked), until another is picked here
+        .onAppear { if let row = beat.mixerRow { draftTarget = row } }
+        .onChange(of: beat.mixerRow) { _, row in if let row { draftTarget = row } }
     }
 
     private func parameter(_ lane: AutomationLane) -> AutomationParameter {
@@ -179,7 +182,7 @@ private struct AutomationGraph: View {
                     }
                 }
                 .coordinateSpace(name: lane.id)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.bg)))
+                .studioWell(radius: 7)
             }
         }
         .frame(height: 154)
@@ -200,7 +203,7 @@ private struct AutomationGraph: View {
             path.move(to: CGPoint(x: inset, y: y))
             path.addLine(to: CGPoint(x: size.width - inset, y: y))
         }
-        context.stroke(path, with: .color(Color(Theme.line)))
+        context.stroke(path, with: .color(Color(Theme.hairline)))
     }
 
     private func automationPath(_ size: CGSize) -> Path? {
@@ -230,10 +233,13 @@ private struct AutomationGraph: View {
 
     private func pointHandle(_ point: AutomationPoint, size: CGSize) -> some View {
         let selected = point.id == selectedPoint
+        // a node: a crisp ring on the surface colour; filled, with a halo, while it is the selected one
         return Circle()
-            .fill(Color(selected ? Theme.loop : Theme.bg))
-            .overlay(Circle().stroke(Color(Theme.loop), lineWidth: 1.5))
-            .frame(width: selected ? 10 : 8, height: selected ? 10 : 8)
+            .fill(Color(selected ? Theme.loop : Theme.surface))
+            .overlay(Circle().strokeBorder(Color(Theme.loop), lineWidth: 1.75))
+            .overlay(Circle().strokeBorder(Color.white.opacity(selected ? 0.7 : 0), lineWidth: 1).padding(1.75))
+            .shadow(color: Color(Theme.loop).opacity(selected ? 0.6 : 0), radius: selected ? 4 : 0)
+            .frame(width: selected ? 11 : 9, height: selected ? 11 : 9)
             .frame(width: 22, height: 22)
             .contentShape(Rectangle())
             .position(position(step: point.step, value: point.value, size: size))

@@ -1,6 +1,45 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Resolve every item before choosing the route. Finder may complete the callbacks out of order.
+@MainActor
+extension AppModel {
+    func resolveDrop(_ providers: [NSItemProvider], audio: (([URL]) -> Void)? = nil) -> Bool {
+        let type = UTType.fileURL.identifier
+        let items = providers.filter { $0.hasItemConformingToTypeIdentifier(type) }
+        guard !items.isEmpty else { return false }
+        let origin = root
+        let group = DispatchGroup()
+        var results = [URL?](repeating: nil, count: items.count)
+        for (index, provider) in items.enumerated() {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: type, options: nil) { item, _ in
+                let url = (item as? URL) ?? (item as? Data).flatMap { URL(dataRepresentation: $0, relativeTo: nil) }
+                    ?? (item as? String).flatMap { URL(string: $0) }
+                DispatchQueue.main.async {
+                    if let url, url.isFileURL { results[index] = url }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            guard let self, self.root == origin else { return }
+            let urls = results.compactMap { $0 }
+            guard urls.count == items.count else {
+                self.presentError(title: String(localized: "가져올 수 없는 파일이에요"),
+                                  summary: String(localized: "일부 파일의 경로를 읽지 못했어요. 다시 놓아 주세요."))
+                return
+            }
+            if let audio, urls.allSatisfy({ Self.supportedAudioExtensions.contains($0.pathExtension.lowercased()) }) {
+                audio(urls)
+            } else {
+                self.handleDroppedURLs(urls)
+            }
+        }
+        return true
+    }
+}
+
 /// One window: a top bar, the timeline, and on the right the marked spots.
 /// Flow: listen → 짚기 → ask Claude (in the app, or by pasting a sentence) → listen at the spot → 고르기.
 struct ContentView: View {
@@ -9,8 +48,19 @@ struct ContentView: View {
     @AppStorage("abHintSeen") private var abHintSeen = false
     @Environment(\.undoManager) private var undoManager
     @State private var isDropTargeted = false
+    /// false in a narrow window, where the top bar has dropped its 고친 곡 저장…: the panel then keeps its own in
+    /// sight under an open marker too
+    @State private var barHasSave = true
 
     var body: some View {
+        if model.askSide {
+            SideChooser(model: model)
+        } else {
+            workbench
+        }
+    }
+
+    private var workbench: some View {
         VStack(spacing: 0) {
             IncomingProjectBanner(model: model)
             GlobalActivityBanner(model: model)
@@ -29,12 +79,15 @@ struct ContentView: View {
         }
         .overlay {
             if isDropTargeted {
-                DropTargetOverlay()
+                DropTargetOverlay(beat: model.beat != nil)
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
         .sheet(isPresented: $model.showSetupGuide) {
             SetupGuideSheet(model: model)
+        }
+        .sheet(isPresented: $model.showReleaseChecklist) {
+            ReleaseChecklistSheet(model: model)
         }
         .sheet(isPresented: $model.showSaveSheet) {
             SaveSongSheet(model: model)
@@ -45,54 +98,47 @@ struct ContentView: View {
         .sheet(isPresented: $model.showLinkSheet) {
             LinkSheet(model: model)
         }
+        .sheet(item: $model.vocalRetakeMark) { mark in
+            VocalRetakeSheet(model: model, mark: mark)
+        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
-            return false
-        }
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            let url: URL?
-            if let data = item as? Data {
-                url = URL(dataRepresentation: data, relativeTo: nil)
-            } else if let direct = item as? URL {
-                url = direct
-            } else if let str = item as? String {
-                url = URL(string: str)
-            } else {
-                url = nil
-            }
-            guard let resolved = url else { return }
-            Task { @MainActor in
-                model.handleDroppedURL(resolved)
-            }
-        }
-        return true
+        model.resolveDrop(providers)
     }
 
     private var songBody: some View {
         VStack(spacing: 0) {
-            TopBar(model: model)
-            Rectangle().fill(Color(Theme.line)).frame(height: 1)
+            // 쉽게 다듬기 | 자세히 고치기: the same song and timeline; the bar and the side panel are the side's own
+            if model.songEasy {
+                EasyTopBar(model: model)
+            } else {
+                TopBar(model: model)
+                    .onPreferenceChange(BarHasSave.self) { barHasSave = $0 }
+            }
             HStack(spacing: 0) {
                 TimelineRepresentable(model: model)
-                    .frame(minWidth: 520, minHeight: 300)
+                    .frame(minWidth: 480, minHeight: 300)
                     .overlay(alignment: .topLeading) {
                         // over the solo / mute buttons: one click hears the whole song again
                         if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
                             Button("솔로·뮤트 해제") { model.hearAllStems() }
                                 .buttonStyle(TextButtonStyle(size: 11))
                                 .help(model.stemListening ?? "")
-                                .frame(width: TimelineLayout.gutterStems - 18, alignment: .leading)
-                                .padding(.leading, 10).padding(.top, 12)
+                                .padding(.leading, 122).padding(.top, 3)
                         }
                     }
                     .overlay(alignment: .topTrailing) {
-                        if !introSeen, model.root != nil, model.marks.isEmpty { Intro { introSeen = true } }
+                        if !introSeen, !model.songEasy, model.root != nil, model.marks.isEmpty { Intro { introSeen = true } }
                     }
                 Rectangle().fill(Color(Theme.line)).frame(width: 1)
-                MarksPanel(model: model)
-                    .frame(width: 340)
+                if model.songEasy {
+                    EasyPanel(model: model)
+                        .frame(width: Easy.paneWidth)
+                } else {
+                    MarksPanel(model: model, barHasSave: barHasSave)
+                        .frame(width: 344)
+                }
             }
         }
         .frame(minWidth: 960, minHeight: 540)
@@ -120,45 +166,94 @@ private struct SongTimeLabel: View {
     @ObservedObject var clock: PlayClock
     var body: some View {
         Text(Fmt.time(clock.time))
-            .font(.system(size: 14, design: .monospaced))
+            .font(Theme.digits(18, weight: .bold))
             .foregroundStyle(Color(Theme.ink))
-            .frame(width: 58, alignment: .leading)
+            .frame(width: 66, alignment: .leading)
     }
 }
 
+/// The control bar (2026-12-12): the song's name, the transport, one readout (the time, what is heard, the range
+/// worked on), 구간 반복 and the level, then the tools. The transport and the readout keep their place whether a
+/// marker is open or not; at an open marker the 원본 | 수정본 switch is on the timeline, over its fixed versions.
 private struct TopBar: View {
     @ObservedObject var model: AppModel
     @AppStorage("abHintSeen") private var abHintSeen = false
 
+    /// The bar at one level of detail. A narrower window drops, in turn: the speed's four buttons for a menu, the
+    /// shortcut letters and the zoom icons, the level and what-is-heard, then the song's name, 구간 반복's word and
+    /// the second 고친 곡 저장… (the panel has one, and ⌘S).
+    fileprivate struct Detail {
+        var speedMenu = false, keys = true, zoom = true, meter = true, heard = true, title = true, save = true
+        var loopWord = true, compactPill = false
+        static let levels: [Detail] = [
+            Detail(),
+            Detail(speedMenu: true, compactPill: true),
+            // the key hints go before the zoom buttons: with the 원본 | 완성본 switch in the bar a 1440-pt window
+            // has no room for both, and the hints are also in the buttons' help
+            Detail(speedMenu: true, keys: false, compactPill: true),
+            Detail(speedMenu: true, keys: false, zoom: false, compactPill: true),
+            Detail(speedMenu: true, keys: false, zoom: false, meter: false, heard: false, compactPill: true),
+            Detail(speedMenu: true, keys: false, zoom: false, meter: false, heard: false, title: false, save: false,
+                   loopWord: false, compactPill: true),
+        ]
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Text(model.title)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color(Theme.ink))
-                .lineLimit(1)
-                .frame(minWidth: 40, maxWidth: 200, alignment: .leading)
-                .layoutPriority(-1)
+        ViewThatFits(in: .horizontal) {
+            ForEach(Detail.levels.indices, id: \.self) { bar(Detail.levels[$0]) }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 54)
+        .studioBar()
+    }
 
-            IconButton(symbol: "backward.end.fill", help: String(localized: "처음으로 (Home)")) { model.goToStart() }
-                .padding(.trailing, -6)
-
-            Button { model.togglePlay() } label: {
-                PlayGlyph(playing: model.isPlaying)
-                    .fill(Color(Theme.bg))
-                    .frame(width: 13, height: 13)
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color(Theme.ink)))
+    private func bar(_ d: Detail) -> some View {
+        // the timeline's fold row holds the switch while a marker's fixed versions are open
+        let lanes = model.selectedMark != nil && model.compareFix != nil
+        return HStack(spacing: 10) {
+            // left: the way back to the song list, and what is open
+            SongListButton(model: model, size: 12.5)
+            if d.title {
+                Text(model.title)
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+                    .frame(maxWidth: 150, alignment: .leading)
             }
-            .buttonStyle(.plain)
-            .help(model.isPlaying ? String(localized: "일시정지 (Space)") : String(localized: "재생 (Space)"))
-            .accessibilityLabel(model.isPlaying ? String(localized: "일시정지") : String(localized: "재생"))
 
-            SongTimeLabel(clock: model.clock)
+            HStack(spacing: 4) {
+                IconButton(symbol: "backward.end.fill", help: String(localized: "처음으로 (Home)")) { model.goToStart() }
+                Button { model.togglePlay() } label: {
+                    PlayGlyph(playing: model.isPlaying)
+                        .fill(Color(Theme.primaryInk))
+                        .frame(width: 12, height: 12)
+                        .frame(width: 40, height: 30)
+                        .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.ink)))
+                }
+                .buttonStyle(.plain)
+                .help(model.isPlaying ? String(localized: "일시정지 (Space)") : String(localized: "재생 (Space)"))
+                .accessibilityLabel(model.isPlaying ? String(localized: "일시정지") : String(localized: "재생"))
+            }
 
-            RangeReadout(model: model)
+            Readout(model: model, heardCell: d.heard)
 
-            // what is heard right now: the original or a fixed version (` key flips, digits pick)
-            HStack(spacing: 8) {
+            Button { model.looping.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "repeat").font(.system(size: 12, weight: .bold))
+                    if d.loopWord { Text("구간 반복").lineLimit(1) }
+                    if d.keys { KeyHint(key: "L", ink: model.looping ? Theme.ink : Theme.sub) }
+                }
+            }
+            .buttonStyle(ToggleButtonStyle(on: model.looping))
+            .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "선택한 구간이나 마커를 반복 재생 (L)"))
+            .accessibilityLabel(model.looping ? String(localized: "구간 반복, 켜짐") : String(localized: "구간 반복, 꺼짐"))
+            .fixedSize()
+
+            if d.meter { LevelMeter(model: model, clock: model.clock) }
+
+            // the 완성본, a codec preview or a fixed version without a marker against the original (` flips them).
+            // At an open marker this switch is on the timeline, over that marker's fixed versions.
+            if !lanes {
                 if let c = model.codecPair, let v = model.codecVersion(slot: c) {
                     // 코덱 미리듣기: the 완성본 against one codec version (` flips them; 0 and 1–9 leave the pair)
                     Segmented(items: [(0, String(localized: "완성본")),
@@ -166,26 +261,24 @@ private struct TopBar: View {
                               selection: Binding(get: { model.activeSlot == Player.masterSlot ? 0 : 1 },
                                                  set: { s in if (s == 0) != (model.activeSlot == Player.masterSlot) { model.toggleAB() } }),
                               compact: true)
-                    .frame(minWidth: 110, maxWidth: 280, alignment: .leading)
-                    .layoutPriority(1)
+                    .frame(maxWidth: 220, alignment: .leading)
                     .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요")
-                } else if !model.candidates.isEmpty || model.master != nil {
+                } else if model.master != nil || model.activeSlot != 0 || model.candidates.contains(where: { $0.mark_id == nil }) {
                     Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
                               selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
                                                  set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
-                              compact: true, keys: model.fixedKey.map { [0: "0", 1: "\($0)"] } ?? [0: "0"])
-                    .frame(minWidth: 110, maxWidth: 280, alignment: .leading)
-                    .layoutPriority(1)
-                    .help("원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 열린 마커의 수정본 (마커의 비교 듣기에 번호가 있어요)")
+                              compact: true, keys: d.keys ? [0: "0"] : [:], tints: [1: Theme.candidate])
+                    .frame(maxWidth: 220, alignment: .leading)
+                    .help("원본과 수정본 전환 (` 키). 마커를 열면 그 마커의 수정본이 타임라인에 줄로 놓이고, 숫자 키로 골라 들어요")
                     .anchorPreference(key: ABSwitchAnchor.self, value: .bounds) { $0 }
                     .onChange(of: model.activeSlot) { _, _ in if !AppModel.debugRun { abHintSeen = true } }
                 }
-                if let band = model.bandSolo ? model.soloBand : nil {
-                    Text("\(Fmt.band(band))만").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                }
+            }
+            if d.heard, let band = model.bandSolo ? model.soloBand : nil {
+                Text("\(Fmt.band(band))만").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 4)
 
             if model.linkedBeatURL != nil {
                 Button {
@@ -193,28 +286,128 @@ private struct TopBar: View {
                 } label: {
                     Label("비트 편곡", systemImage: "arrow.left.arrow.right")
                 }
-                .buttonStyle(OutlineButtonStyle(on: true))
+                .buttonStyle(OutlineButtonStyle())
             }
 
-            // on a narrow window the shortcut letters and the 속도 label go first, then the zoom icons
-            ViewThatFits(in: .horizontal) {
-                controls(keys: true, zoom: true, compactPill: false)
-                controls(keys: false, zoom: true, compactPill: true)
-                controls(keys: false, zoom: false, compactPill: true)
-                controls(keys: false, zoom: false, speedMenu: true, compactPill: true)
+            controls(d)
+        }
+        .preference(key: BarHasSave.self, value: d.save)
+    }
+}
+
+/// Whether the top bar, at the width it has, still shows 고친 곡 저장… (ViewThatFits draws one level only).
+private struct BarHasSave: PreferenceKey {
+    static var defaultValue = true
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value && nextValue() }
+}
+
+/// The bar's one readout, as plain text on the bar: the time and the song's length, what is heard, and the
+/// range being worked on (the open marker's, a selection's, the loop's). Its width never changes, so the transport
+/// beside it stays put.
+private struct Readout: View {
+    @ObservedObject var model: AppModel
+    /// 듣는 중; a narrow window leaves it out (the timeline's lanes show it too).
+    var heardCell = true
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                SongTimeLabel(clock: model.clock)
+                Text(verbatim: "/ \(Fmt.clock(model.duration))").font(Theme.digits(12)).foregroundStyle(Color(Theme.sub))
+                    .lineLimit(1).frame(width: 50, alignment: .leading)
+            }
+            .padding(.leading, 6).padding(.trailing, 2)
+            if heardCell {
+                cell(String(localized: "듣는 중"), heard.0, color: heard.1).frame(width: 106, alignment: .leading)
+            }
+            cell(range.0, range.1, color: Theme.ink, loop: model.looping && model.loopRange != nil)
+                .frame(width: 136, alignment: .leading)
+        }
+        .frame(height: 34)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What is heard: the original, a marker's fixed version by its number, what that one took out, or the 완성본.
+    private var heard: (String, NSColor) {
+        guard model.activeSlot != 0 else { return (String(localized: "원본"), Theme.ink) }
+        let removed = model.hearingRemoved
+        if let c = model.candidate(slot: model.activeSlot), c.mark_id == model.selectedMarkID, let n = model.number(of: c) {
+            return (removed ? String(localized: "차이: 수정본 \(n)") : String(localized: "수정본 \(n)"), removed ? Theme.diff : Theme.heardText)
+        }
+        return (model.activeLabel, removed ? Theme.diff : Theme.heardText)
+    }
+
+    private var range: (String, String) {
+        guard let (n, r) = model.readoutRange else { return (String(localized: "구간"), "—") }
+        let name = n.map { String(localized: "마커 \($0)") } ?? String(localized: "구간")
+        let point = r.upperBound - r.lowerBound < 0.005
+        return (name, point ? Fmt.cs(r.lowerBound) : "\(Fmt.cs(r.lowerBound))–\(Fmt.cs(r.upperBound))")
+    }
+
+    private func cell(_ label: String, _ value: String, color: NSColor, loop: Bool = false) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
+                    if loop {
+                        Image(systemName: "repeat").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color(Theme.cycle))
+                    }
+                }
+                Text(value).font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(color)).lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 10)
+        }
+    }
+}
+
+/// The level of what is playing, left and right: read from the sound at the playhead (the next few hundredths of
+/// a second), so it stands still while paused.
+private struct LevelMeter: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var clock: PlayClock
+    private static let width: CGFloat = 58
+
+    var body: some View {
+        let levels = model.isPlaying ? model.levels(at: clock.time) : [0, 0]
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(0..<2, id: \.self) { c in
+                HStack(spacing: 5) {
+                    Text(verbatim: c == 0 ? "L" : "R").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                        .frame(width: 8)
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 2).fill(Color(Theme.hairline)).frame(width: Self.width, height: 5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(levels[c] > 0.97 ? Theme.accent : levels[c] > 0.85 ? Theme.caution : Theme.candidate))
+                            .frame(width: Self.width * levels[c], height: 5)
+                    }
+                }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color(Theme.bg))
+        .fixedSize()
+        .help("재생 중인 소리의 좌우 레벨")
+        .accessibilityHidden(true)
+    }
+}
+
+/// The round play key: ink, lit from above, sitting in the transport's well.
+struct TransportKnob: View {
+    var color: NSColor = Theme.ink
+    var body: some View {
+        Circle().fill(Color(color))
+            .overlay(Circle().fill(LinearGradient(colors: [.white.opacity(0.22), .white.opacity(0)], startPoint: .top,
+                                                  endPoint: .center)))
+            .shadow(color: Color(Theme.shadow), radius: 2, y: 1)
     }
 }
 
 extension TopBar {
-    @ViewBuilder func controls(keys: Bool, zoom: Bool, speedMenu: Bool = false, compactPill: Bool = false) -> some View {
-        HStack(spacing: 10) {
+    @ViewBuilder fileprivate func controls(_ d: Detail) -> some View {
+        let keys = d.keys, zoom = d.zoom
+        HStack(spacing: 8) {
             Group {
-                if speedMenu {
+                if d.speedMenu {
                     Menu {
                         ForEach(AppModel.speeds, id: \.self) { r in
                             Button(Fmt.speed(r)) { model.speed = r }
@@ -243,39 +436,31 @@ extension TopBar {
             IconButton(symbol: "arrow.uturn.backward", help: String(localized: "방금 작업 되돌리기 (⌘Z)")) { model.performUndo() }
                 .disabled(!model.canUndo)
                 .opacity(model.canUndo ? 1 : 0.35)
-            Button { model.looping.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "repeat").font(.system(size: 12, weight: .semibold))
-                    Text("구간 반복").lineLimit(1)
-                    if keys { KeyHint(key: "L", light: model.looping) }
-                }
-            }
-            .buttonStyle(ToggleButtonStyle(on: model.looping))
-            .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "선택한 구간이나 마커를 반복 재생 (L)"))
-            .accessibilityLabel(model.looping ? String(localized: "구간 반복, 켜짐") : String(localized: "구간 반복, 꺼짐"))
             Button { model.addMark() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "mappin.and.ellipse").font(.system(size: 12, weight: .semibold))
                     Text("마커 추가").lineLimit(1)
-                    if keys { KeyHint(key: "M", inverted: true) }
+                    if keys { KeyHint(key: "M") }
                 }
             }
-            .buttonStyle(PrimaryButtonStyle())
+            .buttonStyle(OutlineButtonStyle(tall: true))
             .help("재생 위치나 선택한 구간에 마커 추가 (M)")
+            // the same sheet as the panel's 고친 곡 저장… (⌘S), within reach of the transport
+            if d.save {
+                Button { model.showSaveSheet = true } label: { Text("고친 곡 저장…").lineLimit(1) }
+                    .buttonStyle(OutlineButtonStyle(tall: true))
+                    .help("지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)")
+                    .disabled(model.masterWork != nil)
+            }
             IconButton(symbol: "questionmark.circle", help: String(localized: "단축키 보기 (⌘/)")) { model.showShortcuts = true }
+            SettingsButton()
             Button { model.showLinkSheet = true } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "iphone")
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(Color(Theme.ink))
-                        .frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.clear))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(Theme.line), lineWidth: 1))
+                        .frame(width: 28, height: 26)
                     if model.linkRunning {
-                        Circle()
-                            .fill(Color(Theme.candidate))
-                            .frame(width: 7, height: 7)
-                            .offset(x: 2, y: -2)
+                        LED(color: Theme.candidate, on: true).offset(x: 2, y: -2)
                     }
                 }
             }
@@ -284,47 +469,21 @@ extension TopBar {
                   ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
                   : String(localized: "iPhone 연결 (AfterTake Link)"))
             .accessibilityLabel(String(localized: "iPhone 연결"))
-            ConnectionStatusPill(model: model, compact: compactPill)
+            ConnectionStatusPill(model: model, compact: d.compactPill)
         }
         .fixedSize()
     }
 }
 
-/// The range being worked on, spelled out: "구간 0:30.00–0:32.00 · 2.00초" (or "마커 3 …").
-private struct RangeReadout: View {
-    @ObservedObject var model: AppModel
-    var body: some View {
-        if let (n, r) = model.readoutRange {
-            HStack(spacing: 6) {
-                Text(n.map { String(localized: "마커 \($0)") } ?? String(localized: "구간"))
-                    .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(Theme.sub))
-                Text(verbatim: r.upperBound - r.lowerBound < 0.005 ? Fmt.cs(r.lowerBound) : "\(Fmt.cs(r.lowerBound))–\(Fmt.cs(r.upperBound))")
-                    .font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Color(Theme.ink))
-                if r.upperBound - r.lowerBound >= 0.005 {
-                    Text(Fmt.seconds(r.upperBound - r.lowerBound))
-                        .font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-                }
-                if model.looping {
-                    Image(systemName: "repeat").font(.system(size: 10, weight: .bold)).foregroundStyle(Color(Theme.loop))
-                }
-            }
-            .padding(.horizontal, 9).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color(Theme.panel)))
-            .fixedSize()
-        }
-    }
-}
-
-/// A shortcut letter inside a button.
+/// A shortcut letter inside a button, in the colour of what is written on it.
 private struct KeyHint: View {
     let key: String
-    var inverted = false   // on the black primary button
-    var light = false      // on a coloured (on) button
+    var ink: NSColor = Theme.sub
     var body: some View {
-        let c = light ? Color.white : Color(inverted ? Theme.bg : Theme.sub)
+        let c = Color(ink)
         Text(verbatim: key)
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .foregroundStyle(c.opacity(0.85))
+            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+            .foregroundStyle(c.opacity(0.9))
             .padding(.horizontal, 4).padding(.vertical, 1)
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(c.opacity(0.55), lineWidth: 1))
     }
@@ -333,15 +492,22 @@ private struct KeyHint: View {
 struct IconButton: View {
     let symbol: String
     let help: String
+    /// On a grey button face (the transport's 처음으로) instead of bare.
+    var filled = false
     let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(Color(Theme.ink))
-                .frame(width: 28, height: 26)
+                .frame(width: filled ? 30 : 28, height: filled ? 30 : 26)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(filled ? Color(Theme.button) : Color(Theme.ink).opacity(hover && enabled ? 0.08 : 0)))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hover = $0 }
         .help(help)
         .accessibilityLabel(help)
     }
@@ -356,9 +522,8 @@ private struct Intro: View {
             Text("드래그한 범위로 구간 마커가 바로 만들어져요.")
         }
         .font(.system(size: 12.5))
-        .foregroundStyle(Color(Theme.bg))
         .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink)))
+        .studioHUD()
         .padding(12)
         .onTapGesture(perform: dismiss)
     }
@@ -376,9 +541,8 @@ private struct Bubble: View {
     var body: some View {
         Text(text)
             .font(.system(size: 12.5))
-            .foregroundStyle(Color(Theme.bg))
             .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink)))
+            .studioHUD()
             .onTapGesture(perform: dismiss)
             .zIndex(10)
     }
@@ -399,10 +563,9 @@ struct Toast: View {
         Group {
             if !shown.isEmpty {
                 Text(shown)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(Theme.bg))
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.ink).opacity(0.88)))
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .studioHUD(radius: 9)
                     .padding(12)
                     .transition(.opacity)
             }
@@ -418,21 +581,27 @@ struct Toast: View {
 }
 
 private struct DropTargetOverlay: View {
+    let beat: Bool
+
     var body: some View {
         ZStack {
-            Color(Theme.bg).opacity(0.82)
-            RoundedRectangle(cornerRadius: 14)
+            Color(Theme.canvas).opacity(0.86)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(Theme.loop).opacity(0.06))
+                .padding(18)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
-                .foregroundStyle(Color(Theme.ink).opacity(0.65))
+                .foregroundStyle(Color(Theme.loop).opacity(0.8))
                 .padding(18)
             VStack(spacing: 8) {
                 Image(systemName: "arrow.down.doc.fill")
                     .font(.system(size: 28, weight: .medium))
-                    .foregroundStyle(Color(Theme.ink))
+                    .foregroundStyle(Color(Theme.loop))
                 Text("여기에 놓으면 사본으로 가져와요")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
-                Text("오디오 파일(.mp3·.wav·.m4a·.flac·.aiff), Suno ZIP, 또는 곡 폴더")
+                Text(beat ? String(localized: "MIDI 파일이나 폴더를 놓으면 클립과 드럼을 추가해요.")
+                     : String(localized: "오디오, 스템, MIDI 파일이나 Suno ZIP, 곡 폴더를 놓아 주세요."))
                     .font(.system(size: 12.5))
                     .foregroundStyle(Color(Theme.sub))
             }
@@ -450,19 +619,16 @@ struct ConnectionStatusPill: View {
             model.refreshEnvironmentStatus(force: true)
             model.showSetupGuide = true
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(Color(dotColor))
-                    .frame(width: 7, height: 7)
+            HStack(spacing: 6) {
+                LED(color: dotColor, on: !model.engineReady || model.mcpStatus.isConnected)
                 Text(label)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Color(textColor))
                     .lineLimit(1)
             }
-            .padding(.horizontal, compact ? 8 : 10)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Color(Theme.panel)))
-            .overlay(Capsule().stroke(Color(Theme.edge).opacity(0.6), lineWidth: 1))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .fixedSize()
@@ -535,8 +701,8 @@ private struct GlobalActivityBanner: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(Color(Theme.panel))
-            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line)).frame(height: 1) }
+            .background(alignment: .leading) { Rectangle().fill(Color(Theme.loop)).frame(width: 3) }
+            .studioBar()
         }
     }
 }
@@ -548,8 +714,8 @@ private struct GlobalErrorBanner: View {
     var body: some View {
         ErrorCardView(model: model, error: error)
             .padding(.horizontal, 16).padding(.vertical, 10)
-            .background(Color(Theme.bg))
-            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.line)).frame(height: 1) }
+            .background(Color(Theme.canvas))
+            .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.hairline)).frame(height: 1) }
     }
 }
 
@@ -569,10 +735,13 @@ private struct ErrorCardView: View {
                     Text(error.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color(Theme.ink))
+                    // a line limit, not fixedSize: this banner sits above the window's minimum-size frame, so a
+                    // text that must show whole is measured at no width (one letter a line) and the window's
+                    // minimum height grew past the screen (1440 × 2227 for a one-line error)
                     Text(error.summary)
                         .font(.system(size: 12))
                         .foregroundStyle(Color(Theme.sub))
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(4)
                 }
                 Spacer(minLength: 8)
                 Button("닫기") { model.dismissError() }
@@ -609,8 +778,7 @@ private struct ErrorCardView: View {
                     }
                     .frame(maxHeight: 96)
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.bg)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(Theme.line), lineWidth: 1))
+                    .studioWell(radius: 7)
                     Button("로그 복사") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(detail, forType: .string)
@@ -621,8 +789,10 @@ private struct ErrorCardView: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.panel)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(Theme.accentText).opacity(0.45), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous).fill(Color(Theme.accent).opacity(0.06)))
+        .studioCard(radius: Theme.Radius.tile)
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+            .strokeBorder(Color(Theme.accent).opacity(0.5), lineWidth: 1))
     }
 }
 
@@ -680,10 +850,8 @@ private struct SetupGuideSheet: View {
             // 1. Engine check
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color(model.engineReady ? Theme.fixed : Theme.accentText))
-                        .frame(width: 8, height: 8)
-                    Text("오디오 처리 엔진 (uv)")
+                    LED(color: model.engineReady ? Theme.fixed : Theme.accent, on: true, size: 8)
+                    Text(model.engineUVPath != nil && !model.engineReady ? String(localized: "오디오 처리 엔진 (engine 폴더)") : String(localized: "오디오 처리 엔진 (uv)"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color(Theme.ink))
                     Spacer()
@@ -699,6 +867,18 @@ private struct SetupGuideSheet: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
+                } else if model.engineUVPath != nil {
+                    // uv is there and the engine folder is not: installing uv again would change nothing
+                    Text("앱이 engine 폴더를 찾지 못했어요. AfterTake.app을 받은 폴더 밖으로 옮겼다면 원래 자리(build 폴더)에 두고 다시 열어 주세요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: enginePath)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
                 } else {
                     Text("터미널에서 아래 명령으로 uv를 설치한 뒤 '상태 다시 확인'을 눌러 주세요.")
                         .font(.system(size: 12))
@@ -712,18 +892,17 @@ private struct SetupGuideSheet: View {
                             .buttonStyle(OutlineButtonStyle())
                     }
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.bg)))
+                    .studioWell(radius: 7)
                 }
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.panel)))
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioCard()
 
             // 2. AI MCP setup
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color(model.mcpStatus.isConnected ? Theme.fixed : Theme.sub))
-                        .frame(width: 8, height: 8)
+                    LED(color: Theme.fixed, on: model.mcpStatus.isConnected, size: 8)
                     Text("AI 도구 연결 (선택 사항)")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(Color(Theme.ink))
@@ -757,8 +936,7 @@ private struct SetupGuideSheet: View {
                         .buttonStyle(OutlineButtonStyle())
                 }
                 .padding(9)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color(Theme.bg)))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color(Theme.line), lineWidth: 1))
+                .studioWell(radius: 7)
 
                 if tool == .codex {
                     Text("Codex를 쓸 때는 ~/.codex/config.toml의 [mcp_servers.aftertake] 아래에 tool_timeout_sec = 600을 넣어 두면 큰 곡 가져오기가 시간 초과로 끊기지 않아요.")
@@ -775,8 +953,9 @@ private struct SetupGuideSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Color(Theme.sub))
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.panel)))
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioCard()
 
             HStack {
                 Spacer()
@@ -820,26 +999,33 @@ private struct EmptyProject: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 9) {
+                AppGlyph(size: 22)
                 Text("AfterTake")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                 Spacer()
+                SettingsButton()
                 ConnectionStatusPill(model: model)
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            Rectangle().fill(Color(Theme.line)).frame(height: 1)
+            .padding(.horizontal, 20).padding(.vertical, 11)
+            .studioBar()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("무엇을 시작할까요?")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(Color(Theme.ink))
-                        Text("노래 파일을 불러와 거슬리는 부분을 다듬거나, 새 반주를 만들어 Suno로 곡을 뽑을 수 있어요.")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(Color(Theme.sub))
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack(alignment: .center, spacing: 16) {
+                        AppGlyph(size: 58)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("무엇을 시작할까요?")
+                                .font(.system(size: 24, weight: .bold))
+                                .foregroundStyle(Color(Theme.ink))
+                            Text("노래 파일을 불러와 거슬리는 부분을 다듬거나, 새 반주를 만들어 Suno로 곡을 뽑을 수 있어요.")
+                                .font(.system(size: 13.5))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
+                    .padding(.top, 6)
 
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 14) {
@@ -862,13 +1048,14 @@ private struct EmptyProject: View {
                                 Button("다른 프로젝트 열기…") { Panels.openProject(model) }
                                     .buttonStyle(TextButtonStyle(size: 12))
                             }
-                            HStack(spacing: 8) {
-                                ForEach(Array(model.projectList.prefix(4)), id: \.path) { url in
-                                    Button(url.lastPathComponent) { model.open(url) }
-                                        .buttonStyle(OutlineButtonStyle())
-                                        .lineLimit(1)
+                            VStack(spacing: 0) {
+                                ForEach(Array(model.projectList.prefix(4).enumerated()), id: \.element.path) { i, url in
+                                    if i > 0 { RowDivider() }
+                                    RecentRow(name: url.lastPathComponent) { model.open(url) }
                                 }
                             }
+                            .studioCard()
+                            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
                         }
                     } else {
                         Button("기존 프로젝트 열기…") { Panels.openProject(model) }
@@ -885,83 +1072,236 @@ private struct EmptyProject: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(Theme.bg))
+        .background(Color(Theme.canvas))
     }
 
     private var songCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("노래 다듬기")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color(Theme.ink))
-            Text("Suno에서 받은 .mp3·.wav·ZIP이나 곡 폴더를 창에 끌어다 놓거나 고르세요. 원본은 그대로 두고 사본으로 작업해요.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(Color(Theme.sub))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+        StartCard(symbol: "waveform", tint: Theme.wave,
+                  title: String(localized: "노래 다듬기"),
+                  text: String(localized: "Suno에서 받은 .mp3·.wav·ZIP이나 곡 폴더를 창에 끌어다 놓거나 고르세요. 원본은 그대로 두고 사본으로 작업해요.")) {
             Button("노래 파일 가져오기…") { Panels.importSong(model) }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(model.isImportingOrCreating)
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 148, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(Theme.panel)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(Theme.line), lineWidth: 1))
     }
 
     private var beatCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("새 반주(비트) 만들기")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color(Theme.ink))
-            Text("스타일을 들어 보고 골라 반주를 만든 뒤 AI(Suno)로 노래를 뽑을 수 있어요.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(Color(Theme.sub))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
+        StartCard(symbol: "square.grid.3x3.fill", tint: Theme.candidate,
+                  title: String(localized: "새 반주(비트) 만들기"),
+                  text: String(localized: "스타일을 들어 보고 골라 반주를 만든 뒤 AI(Suno)로 노래를 뽑을 수 있어요.")) {
             Button("새 비트 만들기…") { Panels.newBeat(model) }
                 .buttonStyle(OutlineButtonStyle())
                 .disabled(model.isImportingOrCreating)
         }
+    }
+}
+
+/// The app's mark, drawn: a layered rounded tile in the song's blue with a waveform on it.
+private struct AppGlyph: View {
+    let size: CGFloat
+    var body: some View {
+        let r = size * 0.27
+        ZStack {
+            RoundedRectangle(cornerRadius: r, style: .continuous)
+                .fill(Color(Theme.wave).opacity(0.16))
+                .frame(width: size, height: size)
+                .rotationEffect(.degrees(-8))
+            RoundedRectangle(cornerRadius: r, style: .continuous)
+                .fill(LinearGradient(colors: [Color(Theme.wave), Color(Theme.loop)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .overlay(RoundedRectangle(cornerRadius: r, style: .continuous)
+                    .fill(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0)], startPoint: .top, endPoint: .center)))
+                .frame(width: size * 0.9, height: size * 0.9)
+                .shadow(color: Color(Theme.wave).opacity(size > 30 ? 0.35 : 0), radius: size * 0.14, y: size * 0.05)
+            Image(systemName: "waveform")
+                .font(.system(size: size * 0.42, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One of the two ways in on the empty window: a tinted icon badge, what it is for, and its one button.
+private struct StartCard<Action: View>: View {
+    let symbol: String
+    let tint: NSColor
+    let title: String
+    let text: String
+    @ViewBuilder var action: Action
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color(tint))
+                .frame(width: 34, height: 34)
+                .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color(tint).opacity(0.13)))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color(tint).opacity(0.3), lineWidth: 1))
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color(Theme.ink))
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            action
+        }
         .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 148, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(Theme.panel)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(Theme.line), lineWidth: 1))
+        .frame(maxWidth: .infinity, minHeight: 186, alignment: .leading)
+        .studioCard(radius: 14)
+    }
+}
+
+/// A recent project: its name in a row that lights under the pointer.
+private struct RecentRow: View {
+    let name: String
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                Image(systemName: "music.note")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(Theme.sub))
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.well)))
+                    .accessibilityHidden(true)
+                Text(verbatim: name)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Chevron().stroke(Color(Theme.sub).opacity(0.8), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 6, height: 9)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .rowState(heard: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
 // MARK: right panel
 
-/// The right panel shows the list (song-level rows, then the markers) or one marker's page over it. A marker
-/// never opens inside the list any more: with 20+ markers the open one lost its name and pushed the rest away
-/// (2026-11-22, "마커 많아지고 수정본 많아지면 뭐가 버튼이고 뭐가 뭔지 하나도 모르겠음").
+/// The right panel, one job at a time (2026-12-13, after the owner's "뭐가 많아서 뭐가 뭔지 모르겠다"): at rest the
+/// marker list, grouped by where each marker stands, with the song's three tools (곡 점검, 스템, 완성본) as one
+/// line each at the bottom; a tool's line opens it as a page; an open marker is a page too, with the list folded
+/// into the heading (‹ back, "1 / 6" that opens the whole list, ∧ ∨). On 12-12 the list stayed in view over an
+/// open marker and the three tools were folds under it: the panel then showed three jobs at once.
 private struct MarksPanel: View {
     @ObservedObject var model: AppModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var barHasSave = true
+    @State private var page: PanePage? = MasterSection.debugOpen ? .master : nil
+    /// With a marker open: the whole list let down over its page from the heading's "1 / 6".
+    @State private var listShown = false
 
     var body: some View {
         let open = model.selectedMark
-        ZStack(alignment: .top) {
-            // the list stays under an open marker, so its scroll and folds are where they were on the way back
-            MarkList(model: model)
+        VStack(spacing: 0) {
+            MarksHeading(model: model, page: $page, listShown: $listShown)
+            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            ZStack(alignment: .top) {
+                // the resting panel stays under an open marker, so its scroll and folds are where they were
+                GeometryReader { g in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if model.markCounts.toChoose > 0 {
+                                Button { model.openNextToChoose() } label: {
+                                    HStack(spacing: 8) {
+                                        Text("다음 고를 곳").lineLimit(1).fixedSize()
+                                        // where it goes: the marker's number and name
+                                        if let next = model.nextToChoose(after: nil) {
+                                            Text(verbatim: "\(model.number(of: next)) \(model.markName(next))")
+                                                .fontWeight(.medium).opacity(0.72).lineLimit(1).truncationMode(.tail)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(PrimaryButtonStyle())
+                                .help("수정본을 골라야 하는 마커를 차례로 열어요")
+                                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+                            }
+                            MarkList(model: model)
+                            LooseFixes(model: model).padding(.horizontal, 14).padding(.top, 16)
+                            Spacer(minLength: 20)
+                        }
+                        .frame(minHeight: g.size.height, alignment: .top)
+                        .opacity(page == nil ? 1 : 0)
+                        .allowsHitTesting(page == nil)
+                        .accessibilityHidden(page != nil)
+                        .disabled(page != nil)
+                    }
+                    // a tool's page over the list: the three stay alive under it (a checkup or a split that runs
+                    // keeps its state), only the one asked for shows
+                    .overlay {
+                        ScrollView {
+                            ZStack(alignment: .top) {
+                                ForEach(PanePage.allCases, id: \.self) { p in
+                                    Group {
+                                        switch p {
+                                        case .checkup: CheckupSection(model: model)
+                                        case .stems: StemsSection(model: model)
+                                        case .master: MasterSection(model: model)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .opacity(page == p ? 1 : 0)
+                                    .allowsHitTesting(page == p)
+                                    .accessibilityHidden(page != p)
+                                    .disabled(page != p)
+                                }
+                            }
+                            .padding(14)
+                        }
+                        .background(Color(Theme.panel))
+                        .opacity(page == nil ? 0 : 1)
+                        .allowsHitTesting(page != nil)
+                    }
+                }
                 .id(model.root)   // another song: its own folds, scroll and checkup state
+                .opacity(open == nil ? 1 : 0)
                 .allowsHitTesting(open == nil)
                 .accessibilityHidden(open != nil)
-                .disabled(open != nil)   // out of the Tab loop too (the opaque page hides the dimming)
-            if let m = open {
-                MarkPage(model: model, mark: m)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
-                    .zIndex(1)
+                .disabled(open != nil)   // out of the Tab loop too
+                if let m = open {
+                    ScrollView {
+                        MarkDetail(model: model, mark: m).padding(.horizontal, 14).padding(.vertical, 12)
+                    }
+                    .id(m.id)   // the next marker starts at the top
+                    .background(Color(Theme.panel))
+                    if listShown {
+                        // straight to any marker without going back first; the page under it waits, dimmed
+                        VStack(spacing: 0) {
+                            ScrollView { MarkList(model: model) { listShown = false } }
+                                .frame(height: min(MarkList.height(model), 336))
+                                .background(Color(Theme.panel))
+                            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+                            Color.black.opacity(0.38)
+                                .contentShape(Rectangle())
+                                .onTapGesture { listShown = false }
+                                .accessibilityHidden(true)
+                        }
+                        .transition(.opacity)
+                    }
+                }
             }
         }
-        .animation(.easeOut(duration: 0.18), value: open == nil)
-        .clipped()
-        // under the list and the page, not over them: their last rows (and the page's footer) scroll out above the
-        // notices instead of staying covered for as long as saving is stopped
+        // under the list and the page, not over them: their last rows scroll out above the notices instead of
+        // staying covered for as long as saving is stopped
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 SavingStoppedBar(model: model)
                 DeletedBar(model: model)
-                if model.selectedMark == nil {
+                if let m = model.selectedMark {
+                    // the choice stays in reach however long the page under it is (Codex 18차)
+                    if MarkDetail.opensToCompare(model, m) { DecisionBar(model: model, mark: m) }
+                    // the bar's own save is gone in a narrow window: without this one only ⌘S would save
+                    if !barHasSave { SaveFooterBar(model: model) }
+                } else {
+                    if page == nil { PaneTools(model: model, page: $page) }
                     SaveFooterBar(model: model)
                 }
             }
@@ -971,99 +1311,249 @@ private struct MarksPanel: View {
         .onChange(of: model.selectedMarkID) { _, _ in
             DispatchQueue.main.async {
                 guard let t = TimelineContentView.keys, let w = t.window else { return }
-                // the old page's memo may still be sliding out: any text field here is that one
                 if w.firstResponder === w || w.firstResponder is NSTextView { w.makeFirstResponder(t) }
             }
         }
         .background(Color(Theme.panel))
+        .onChange(of: model.root) { _, _ in page = nil; listShown = false }
+        .onChange(of: model.selectedMarkID) { _, id in if id == nil { listShown = false } }
     }
 }
 
-private struct MarkList: View {
-    @ObservedObject var model: AppModel
-    /// The marker last opened by tapping its row here: coming back to it leaves the list where it was. One opened
-    /// another way (a pin, ↑/↓, M, 고를 것) is scrolled into view. Either way its row lights up for a moment.
-    @State private var tapped: String?
-    @State private var lastOpen: String?
-    @State private var flash: String?
-    @AccessibilityFocusState private var rowFocus: String?
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        CheckupSection(model: model)
-                        StemsSection(model: model)
-                        MasterSection(model: model)
-                    }
-                    MarksHeading(model: model).padding(.top, 24).padding(.bottom, 8)
-                    if model.marks.isEmpty {
-                        Text("거슬리는 구간을 타임라인에서 드래그하거나 멈춘 뒤 마커 추가(M)를 누르면 여기에 쌓여요.")
-                            .font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Card {
-                            ForEach(Array(model.marks.enumerated()), id: \.element.id) { i, m in
-                                if i > 0 { RowDivider() }
-                                MarkRow(model: model, mark: m, number: i + 1, flash: flash == m.id) {
-                                    tapped = m.id
-                                    model.selectMark(m.id)
-                                }
-                                .id("row-" + m.id)   // the 완성본 rows are keyed by the marker's id too
-                                .accessibilityFocused($rowFocus, equals: m.id)
-                            }
-                        }
-                    }
-                    LooseFixes(model: model).padding(.top, 20)
-                }
-                .padding(16)
-            }
-            .onChange(of: model.selectedMarkID) { old, new in
-                if let new { lastOpen = new; return }
-                let id = lastOpen ?? old
-                lastOpen = nil
-                guard let id, model.marks.contains(where: { $0.id == id }) else { tapped = nil; return }
-                if id != tapped { DispatchQueue.main.async { proxy.scrollTo("row-" + id, anchor: .center) } }
-                tapped = nil
-                flash = id
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { rowFocus = id }   // after the page has gone
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    withAnimation(.easeOut(duration: 0.5)) { if flash == id { flash = nil } }
-                }
-            }
+/// The song's three tools, each a page of the right panel.
+private enum PanePage: CaseIterable {
+    case checkup, stems, master
+    var title: String {
+        switch self {
+        case .checkup: return String(localized: "곡 점검")
+        case .stems: return String(localized: "스템")
+        case .master: return String(localized: "완성본")
         }
     }
 }
 
-/// "마커 21" and how many wait on the user. 고를 것 (fixes made, none chosen yet) is a link to the next one.
+/// 곡 점검, 스템, 완성본 as one line each under the marker list: the name, where it stands, and the way in. Only a
+/// line with something to look at is in ink; the rest stay quiet.
+private struct PaneTools: View {
+    @ObservedObject var model: AppModel
+    @Binding var page: PanePage?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            ForEach(Array(PanePage.allCases.enumerated()), id: \.element) { i, p in
+                if i > 0 { Rectangle().fill(Color(Theme.line)).frame(height: 1).padding(.leading, 14) }
+                let s = Self.state(p, model)
+                Button { page = p } label: {
+                    HStack(spacing: 8) {
+                        Text(p.title).font(.system(size: 12.5, weight: s.calls ? .semibold : .regular))
+                            .foregroundStyle(Color(Theme.ink)).lineLimit(1).fixedSize()
+                        Spacer(minLength: 8)
+                        if s.busy { ProgressView().controlSize(.mini) }
+                        Text(s.text).font(Theme.digits(11.5, weight: s.calls ? .semibold : .regular))
+                            .foregroundStyle(Color(s.calls ? Theme.accentText : Theme.sub)).lineLimit(1)
+                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 6, height: 8)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(p.title), \(s.text)")
+                .accessibilityHint(String(localized: "열기"))
+            }
+        }
+        .background(Color(Theme.panel))
+    }
+
+    /// Where a tool stands, in a few words. `calls`: something there waits for the user.
+    static func state(_ p: PanePage, _ model: AppModel) -> (text: String, calls: Bool, busy: Bool) {
+        switch p {
+        case .checkup:
+            if model.checkingUp { return (String(localized: "점검 중…"), false, true) }
+            guard let c = model.checkup else { return (String(localized: "아직 안 함"), false, false) }
+            let n = model.shownFindings.count
+            if n > 0 { return (String(localized: "원곡에서 확인할 것 \(n)개"), true, false) }
+            return (c.findings.isEmpty ? String(localized: "문제 없음") : String(localized: "모두 확인함"), false, false)
+        case .stems:
+            if model.splittingStems { return (String(localized: "나누는 중…"), false, true) }
+            let n = model.stems?.present.count ?? 0
+            return (n == 0 ? String(localized: "없음") : String(localized: "\(n)개"), false, false)
+        case .master:
+            if model.masterWork != nil { return (String(localized: "만드는 중…"), false, true) }
+            if let m = model.master {
+                if model.masterOutOfDate { return (String(localized: "선택이나 설정이 바뀌었어요"), true, false) }
+                return ("\(Fmt.clock(m.duration)), \(MasterSection.lufs(m.loudness.after.i))", false, false)
+            }
+            let n = model.chosenFixes.count
+            return (n == 0 ? String(localized: "선택한 수정본 없음") : String(localized: "선택한 수정본 \(n)개"), false, false)
+        }
+    }
+}
+
+/// At rest: "마커 목록 6" and how far along the song is ("6곳 중 2곳 끝남"). Over a tool's page or an open marker:
+/// the way back to the list; with a marker open also 다음 고를 곳, "1 / 6" (the whole list in a popover, for going
+/// straight to another marker) and ∧ ∨.
 private struct MarksHeading: View {
     @ObservedObject var model: AppModel
+    @Binding var page: PanePage?
+    @Binding var listShown: Bool
 
     var body: some View {
         let n = model.markCounts
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("마커").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(Theme.ink))
-            if !model.marks.isEmpty {
-                Text(verbatim: "\(model.marks.count)").font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
+        let open = model.selectedMark
+        let i = open.flatMap { m in model.marks.firstIndex { $0.id == m.id } }
+        HStack(spacing: 6) {
+            if open != nil || page != nil {
+                // back to what is under this page: the list, or the tool the marker was opened from
+                let under = open != nil ? (page?.title ?? String(localized: "마커 목록")) : String(localized: "마커 목록")
+                Button { if open != nil { model.closeMark() } else { page = nil } } label: {
+                    HStack(spacing: 6) {
+                        Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                            .frame(width: 6, height: 9).rotationEffect(.degrees(180))
+                        Text(under).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(Theme.ink)).lineLimit(1)
+                    }
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open != nil ? String(localized: "목록으로 (Esc)") : String(localized: "마커 목록으로"))
+                .accessibilityLabel(String(localized: "돌아가기: \(under)"))
+            } else {
+                Text("마커 목록").font(.system(size: 13, weight: .bold)).foregroundStyle(Color(Theme.ink))
+                if !model.marks.isEmpty {
+                    Text(verbatim: "\(model.marks.count)").font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                }
             }
             Spacer(minLength: 8)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if n.toChoose > 0 {
-                    Button(String(localized: "고를 것 \(n.toChoose)")) { model.openNextToChoose() }
+            if let open, let i {
+                if model.nextToChoose(after: open.id) != nil {
+                    Button("다음 고를 곳") { model.openNextToChoose() }
                         .buttonStyle(TextButtonStyle(size: 11.5))
-                        .help("수정본을 골라야 하는 마커를 차례로 열어요")
+                        .help("수정본을 골라야 하는 다음 마커를 열어요")
+                        .padding(.trailing, 4)
                 }
-                if n.waiting > 0 {
-                    Text("요청 대기 \(n.waiting)").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                Button { withAnimation(.easeOut(duration: 0.12)) { listShown.toggle() } } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: "\(i + 1) / \(model.marks.count)").font(Theme.digits(11.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 5, height: 7).rotationEffect(.degrees(listShown ? -90 : 90))
+                    }
+                    .padding(.horizontal, 7).frame(height: 22)
+                    .studioWell(radius: 6)
+                    .contentShape(Rectangle())
                 }
-                if n.done > 0 {
-                    Text("끝남 \(n.done)").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                .buttonStyle(.plain)
+                .help("마커 목록을 펼쳐 바로 골라요")
+                .accessibilityLabel(String(localized: "마커 \(i + 1) / \(model.marks.count), 목록 펼치기"))
+                .accessibilityValue(listShown ? String(localized: "펼쳐짐") : String(localized: "접힘"))
+                StepButton(up: true, enabled: i > 0) { model.openAdjacentMark(-1) }
+                    .help("이전 마커 (↑)")
+                StepButton(up: false, enabled: i < model.marks.count - 1) { model.openAdjacentMark(1) }
+                    .help("다음 마커 (↓)")
+            } else if page != nil {
+                EmptyView()
+            } else if !model.marks.isEmpty {
+                Text("\(model.marks.count)곳 중 \(n.done)곳 끝남")
+                    .font(Theme.digits(11.5, weight: .medium)).foregroundStyle(Color(Theme.sub))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 38)
+    }
+}
+
+/// The markers, grouped by where each stands: 고를 것 (fixed versions wait for a choice), 요청 대기 (asked, not
+/// answered yet), 새 마커, 끝남. A row is a marker's flag, as on the timeline's marker lane, its name and its time.
+private struct MarkList: View {
+    @ObservedObject var model: AppModel
+    /// After a row was picked (the heading's popover closes itself).
+    var picked: (() -> Void)?
+    @AccessibilityFocusState private var rowFocus: String?
+
+    init(model: AppModel, picked: (() -> Void)? = nil) {
+        _model = ObservedObject(wrappedValue: model)
+        self.picked = picked
+    }
+
+    private static let rowHeight: CGFloat = 28, headHeight: CGFloat = 27
+
+    private struct Row: Identifiable {
+        let number: Int
+        let mark: Mark
+        var id: String { mark.id }
+    }
+    private struct Group: Identifiable {
+        let id: Int
+        let title: String
+        let rows: [Row]
+    }
+
+    private var groups: [Group] {
+        var choose: [Row] = [], waiting: [Row] = [], fresh: [Row] = [], done: [Row] = []
+        for (i, m) in model.marks.enumerated() {
+            let row = Row(number: i + 1, mark: m)
+            switch model.state(of: m) {
+            case .fixes, .chosenMissing: choose.append(row)
+            case .requested: waiting.append(row)
+            case .fresh: fresh.append(row)
+            case .chosen, .keptOriginal: done.append(row)
+            }
+        }
+        return [Group(id: 0, title: String(localized: "고를 것 \(choose.count)"), rows: choose),
+                Group(id: 1, title: String(localized: "요청 대기 \(waiting.count)"), rows: waiting),
+                Group(id: 2, title: String(localized: "새 마커 \(fresh.count)"), rows: fresh),
+                Group(id: 3, title: String(localized: "끝남 \(done.count)"), rows: done)].filter { !$0.rows.isEmpty }
+    }
+
+    /// How tall the whole list is (the let-down list over an open marker takes this, up to a limit).
+    static func height(_ model: AppModel) -> CGFloat {
+        var kinds = Set<Int>()
+        for m in model.marks {
+            switch model.state(of: m) {
+            case .fixes, .chosenMissing: kinds.insert(0)
+            case .requested: kinds.insert(1)
+            case .fresh: kinds.insert(2)
+            case .chosen, .keptOriginal: kinds.insert(3)
+            }
+        }
+        return 8 + CGFloat(kinds.count) * headHeight + CGFloat(model.marks.count) * rowHeight
+    }
+
+    var body: some View {
+        let groups = groups
+        if model.marks.isEmpty {
+            Text("거슬리는 구간을 타임라인에서 드래그하거나 멈춘 뒤 마커 추가(M)를 누르면 여기에 쌓여요.")
+                .font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(14)
+        } else {
+            rows(groups)
+        }
+    }
+
+    private func rows(_ groups: [Group]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(groups) { g in
+                Text(g.title).font(Theme.digits(11.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                    .padding(.horizontal, 14).padding(.top, 8)
+                    .frame(height: Self.headHeight, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(g.rows) { r in
+                    MarkRow(model: model, mark: r.mark, number: r.number, selected: r.mark.id == model.selectedMarkID) {
+                        model.selectMark(r.mark.id)
+                        picked?()
+                    }
+                    .frame(height: Self.rowHeight)
+                    .id("row-" + r.mark.id)   // the 완성본 rows are keyed by the marker's id too
+                    .accessibilityFocused($rowFocus, equals: r.mark.id)
                 }
             }
-            .lineLimit(1)
-            .fixedSize()
         }
+        .padding(.bottom, 8)
     }
 }
 
@@ -1103,10 +1593,9 @@ private struct SavingStoppedBar: View {
                     Text("파일을 고치거나 다른 곳으로 옮기면 다시 저장해요").font(.system(size: 11)).opacity(0.75)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .foregroundStyle(Color(Theme.bg))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink).opacity(0.92)))
+                .studioHUD()
                 .padding(.horizontal, 12).padding(.top, 12)
                 .padding(.bottom, model.deletedMark == nil ? 12 : 0)   // the delete bar below brings its own
                 .accessibilityElement(children: .combine)
@@ -1131,12 +1620,13 @@ private struct DeletedBar: View {
                         Text("마커 \(d.number) 삭제됨").font(.system(size: 12, weight: .semibold))
                         Text(d.title).font(.system(size: 11)).opacity(0.75).lineLimit(1)
                     }
-                    .foregroundStyle(Color(Theme.bg))
                     Spacer(minLength: 8)
                     Button { model.undoDelete() } label: {
                         Text("되돌리기").font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Color(Theme.bg))
-                            .underline(true, color: Color(Theme.bg).opacity(0.5))
+                            .foregroundStyle(Color(Theme.hudInk))
+                            // a button face, not an underline (no underlined text buttons, 2026-12-12)
+                            .padding(.horizontal, 9).frame(height: 24)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.hudInk).opacity(0.14)))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1144,7 +1634,7 @@ private struct DeletedBar: View {
                     .help(d.commandZ ? String(localized: "⌘Z로도 되돌려요") : "")
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.ink).opacity(0.92)))
+                .studioHUD()
                 .padding(12)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task(id: d.token) {
@@ -1155,84 +1645,6 @@ private struct DeletedBar: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.deletedMark?.token)
-    }
-}
-
-/// One marker: a fixed header (back, ∧ ∨, its name and status) and its blocks below.
-private struct MarkPage: View {
-    @ObservedObject var model: AppModel
-    let mark: Mark
-    @AccessibilityFocusState private var titleFocused: Bool
-
-    var body: some View {
-        let i = model.marks.firstIndex { $0.id == mark.id } ?? 0
-        VStack(spacing: 0) {
-            header(i)
-            Rectangle().fill(Color(Theme.line)).frame(height: 1)
-            ScrollView {
-                MarkDetail(model: model, mark: mark).padding(16)
-            }
-            .id(mark.id)   // the next marker starts at the top
-        }
-        .background(Color(Theme.panel))
-        .onAppear { titleFocused = true }
-        .onChange(of: mark.id) { _, _ in titleFocused = true }
-    }
-
-    private func header(_ i: Int) -> some View {
-        let memo = AppModel.memoTitle(mark)
-        let state = model.state(of: mark)
-        let done = model.isFinished(mark)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 2) {
-                Button { model.closeMark() } label: {
-                    HStack(spacing: 5) {
-                        Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 6, height: 9)
-                            .rotationEffect(.degrees(180))
-                        Text("마커 목록").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("목록으로 (Esc)")
-                Spacer(minLength: 8)
-                if model.nextToChoose(after: mark.id) != nil {
-                    Button("다음 고를 곳") { model.openNextToChoose() }
-                        .buttonStyle(TextButtonStyle(size: 11.5))
-                        .help("수정본을 골라야 하는 다음 마커를 열어요")
-                        .padding(.trailing, 8)
-                }
-                StepButton(up: true, enabled: i > 0) { model.openAdjacentMark(-1) }
-                    .help("이전 마커 (↑)")
-                StepButton(up: false, enabled: i < model.marks.count - 1) { model.openAdjacentMark(1) }
-                    .help("다음 마커 (↓)")
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                NumberPin(number: i + 1, done: done, color: Theme.kind(mark.kind))
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-                Text(model.markName(mark)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(Theme.ink))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityFocused($titleFocused)
-                    .accessibilityLabel(String(localized: "마커 \(i + 1), \(model.markName(mark))"))
-                Spacer(minLength: 6)
-                if let st = MarkRow.status(state, inList: false) { StatusText(st.0, st.1) }
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(mark.kind.label).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(Theme.kind(mark.kind)))
-                    .fixedSize()
-                if mark.source == "ai" { AITag(size: 11.5) }
-                if memo != nil {
-                    Text(model.describe(mark)).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
-                }
-                Text(verbatim: MarkRow.range(mark)).font(.system(size: 11.5).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-                    .lineLimit(1).fixedSize()
-                    .help("눈금자의 마커 핀 가장자리를 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요")
-            }
-            .padding(.leading, 30)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10)
     }
 }
 
@@ -1261,8 +1673,8 @@ private struct Card<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(spacing: 0) { content }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(Theme.bg)))
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .studioCard()
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 }
 
@@ -1270,16 +1682,22 @@ private struct RowDivider: View {
     var body: some View { Rectangle().fill(Color(Theme.line)).frame(height: 1).padding(.leading, 14) }
 }
 
+/// A marker's chip as on the timeline's marker lane: the red edge while it waits on the user (a wash of the red
+/// with fixed versions to choose among), grey once finished.
 private struct NumberPin: View {
     let number: Int
     let done: Bool
-    var color: NSColor = Theme.accent
+    /// Nothing to choose among yet (a new marker, a request not answered).
+    var hollow = false
+    var color: NSColor = Theme.markTone
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         Text("\(number)")
-            .font(.system(size: 10.5, weight: .bold, design: .rounded))
-            .foregroundStyle(.white)
-            .frame(width: 20, height: 20)
-            .background(Circle().fill(Color(done ? Theme.sub : color)))
+            .font(Theme.digits(11.5, weight: .bold))
+            .foregroundStyle(Color(done ? Theme.sub : Theme.markTone))
+            .frame(minWidth: 19, minHeight: 19)
+            .background(shape.fill(done ? Color(Theme.well) : Color(Theme.markTone).opacity(hollow ? 0 : 0.12)))
+            .overlay(shape.strokeBorder(Color(Theme.markTone), lineWidth: 1).opacity(done ? 0 : 1))
     }
 }
 
@@ -1293,76 +1711,68 @@ private struct AITag: View {
     }
 }
 
+/// One line of the marker list: the flag, the marker's name, and where it is.
 private struct MarkRow: View {
     @ObservedObject var model: AppModel
     let mark: Mark
     let number: Int
-    var flash = false
+    var selected = false
     let open: () -> Void
     @State private var hover = false
 
     var body: some View {
         let state = model.state(of: mark)
-        let done = model.isFinished(mark)   // a choice whose fix was removed waits again
+        let done = model.isFinished(mark)
         let memo = AppModel.memoTitle(mark)
+        let hollow: Bool = { if case .fixes = state { return false }; return true }()
         Button(action: open) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                NumberPin(number: number, done: done, color: Theme.kind(mark.kind))
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                VStack(alignment: .leading, spacing: 3) {
-                    // line 1 ends with the status and ›; line 2 runs under them, to the row's edge
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        // the user's own words tell markers apart better than the nearest lyric (8 of 9 said 「방은」 중간)
-                        Text(memo ?? model.describe(mark)).font(.system(size: 13))
-                            .foregroundStyle(Color(done ? Theme.sub : Theme.ink))
-                            .lineLimit(1).truncationMode(.tail)
-                        if done {   // one line once finished, but with its time: two markers can share a name
-                            Text(verbatim: Fmt.cs(mark.start)).font(.system(size: 11).monospacedDigit())
-                                .foregroundStyle(Color(Theme.sub)).lineLimit(1).fixedSize()
-                        }
-                        Spacer(minLength: 6)
-                        if let st = Self.status(state, inList: true) { StatusText(st.0, st.1) }
-                        Chevron().stroke(Color(Theme.sub).opacity(0.8), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 6, height: 9)
+            HStack(spacing: 9) {
+                NumberPin(number: number, done: done, hollow: hollow)
+                // the user's own words tell markers apart better than the nearest lyric (8 of 9 said 「방은」 중간)
+                Text(memo ?? model.describe(mark)).font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(done && !selected ? Theme.sub : Theme.ink))
+                    .lineLimit(1).truncationMode(.tail)
+                if mark.source == "ai" { AITag(size: 11) }
+                Spacer(minLength: 6)
+                Text(verbatim: Fmt.cs(mark.start)).font(Theme.digits(11.5)).foregroundStyle(Color(Theme.sub))
+                    .lineLimit(1).fixedSize()
+                // what it waits for or how it ended, in its own column so the times line up
+                Group {
+                    if case .fixes = state {
+                        Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(11.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                    } else if case .chosenMissing = state {
+                        Text("지워짐").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(Theme.accentText))
+                    } else if case .chosen = state {
+                        Text("선택됨").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(Theme.heardText))
+                    } else if case .keptOriginal = state {
+                        Text("원본 유지").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                     }
-                    if !done { details(memo: memo) }
                 }
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .frame(width: 74, alignment: .trailing)   // "Original kept" in English needs 74
             }
-            .padding(.horizontal, 12).padding(.vertical, done ? 7 : 8)
-            .background(Color(Theme.ink).opacity(flash ? 0.09 : hover ? 0.04 : 0))
+            .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
+            .background(Color(selected ? Theme.selected : Theme.ink).opacity(selected ? 1 : hover ? 0.05 : 0))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .help(memo != nil ? "\(mark.kind.label), \(model.describe(mark))" : mark.kind.label)
         .accessibilityLabel(String(localized: "마커 \(number), \(mark.kind.label), \(memo ?? model.describe(mark)), \(Fmt.cs(mark.start))")
                             + (mark.source == "ai" ? ", AI" : ""))
         .accessibilityValue(Self.label(state))
         .accessibilityHint(String(localized: "열기"))
-    }
-
-    /// Line 2: the start time (a column to scan), the kind word, then the place when the memo is the name, or the
-    /// band when there is no memo (it tells apart markers on the same word).
-    private func details(memo: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: Fmt.cs(mark.start)).font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-                .lineLimit(1).fixedSize()
-            Text(mark.kind.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(Theme.kind(mark.kind)))
-                .lineLimit(1).fixedSize()
-            if mark.source == "ai" { AITag(size: 11) }
-            if memo != nil {
-                Text(model.describe(mark)).font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
-            } else if let b = mark.band {
-                Text(Fmt.band(b)).font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
-            }
-        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     static func range(_ m: Mark) -> String {
-        m.isPoint ? Fmt.cs(m.start) : "\(Fmt.cs(m.start))–\(Fmt.cs(m.end)) · \(Fmt.seconds(m.end - m.start))"
+        m.isPoint ? Fmt.cs(m.start) : "\(Fmt.cs(m.start))–\(Fmt.cs(m.end))"
     }
 
     /// What a marker waits for, plainly (no box). Nothing for a new one, so the markers whose fixes wait on the
-    /// user (수정본 N개) stand out. In the list a finished one is a grey check; green is for the page.
+    /// user (수정본 N개) stand out.
     static func status(_ s: AppModel.MarkState, inList: Bool) -> (String, StatusText.Tone)? {
         switch s {
         case .fresh: return nil
@@ -1382,15 +1792,60 @@ private struct MarkRow: View {
     }
 }
 
-/// The marker page's blocks. A marker opened with fixes to compare starts with 비교 듣기 and folds 수정본 더
-/// 만들기; a new one starts with 정보 (the memo becomes its name) and 새 수정본. The order is set when the page
-/// opens, so a fix made here (직접 수정) appears in place instead of moving the block being worked on.
+/// 이걸로 선택 | 원본 유지 | 보관 for the open marker, pinned under its page: in reach however many fixed versions
+/// or however long a memo it has, and always in the same places (a number key changes what plays, never what a
+/// button under the pointer does. Codex 18차). The same order as on the iPhone. 이걸로 선택 takes the fixed version
+/// being heard, 원본 유지 leaves the spot as it is, 보관 puts the heard one away. The filled one is the one that
+/// takes what plays now.
+private struct DecisionBar: View {
+    @ObservedObject var model: AppModel
+    let mark: Mark
+
+    var body: some View {
+        let heard: Candidate? = model.activeSlot == 0 ? nil
+            : model.candidate(slot: model.activeSlot).flatMap { $0.mark_id == mark.id ? $0 : nil }
+        let chosenID = mark.chosen_candidate_id
+        let isChoice = heard != nil && heard?.id == chosenID
+        let shelved = model.archivedCandidates(for: mark.id)
+        VStack(spacing: 0) {
+            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            HStack(spacing: 7) {
+                if heard != nil, !isChoice {
+                    Button { model.choose(heard, for: mark.id) } label: { Text("이걸로 선택").lineLimit(1).frame(maxWidth: .infinity) }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .help(String(localized: "이 수정본으로 선택"))
+                } else {
+                    Button {} label: { Text("이걸로 선택").lineLimit(1).frame(maxWidth: .infinity) }
+                        .buttonStyle(OutlineButtonStyle(tall: true))
+                        .disabled(true)
+                        .help(isChoice ? String(localized: "지금 듣는 수정본이 선택돼 있어요") : String(localized: "수정본을 듣는 동안 그 수정본을 골라요"))
+                }
+                if heard == nil, chosenID == nil {
+                    Button { model.choose(nil, for: mark.id) } label: { Text("원본 유지").lineLimit(1) }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .help(String(localized: "수정하지 않고 원본 유지"))
+                } else {
+                    Button { model.choose(nil, for: mark.id) } label: { Text("원본 유지").lineLimit(1) }
+                        .buttonStyle(OutlineButtonStyle(tall: true))
+                        .disabled(chosenID == "original")
+                        .help(String(localized: "수정하지 않고 원본 유지"))
+                }
+                Button { if let c = heard { model.archive([c]) } } label: { Text("보관").lineLimit(1) }
+                    .buttonStyle(OutlineButtonStyle(tall: true))
+                    .disabled(heard == nil || isChoice || shelved.contains { $0.id == heard?.id })
+                    .help("안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요")
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        .background(Color(Theme.panel))
+    }
+}
+
 private struct SaveFooterBar: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
-            Hairline()
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(subtitle)
@@ -1411,35 +1866,51 @@ private struct SaveFooterBar: View {
                         Text("처리 중…").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
                     }
                 } else {
+                    // the next thing to do is the one black button: choosing while markers wait, saving after
+                    let choosing = model.markCounts.toChoose > 0
                     Button { model.showSaveSheet = true } label: {
                         HStack(spacing: 5) {
-                            Text("고친 곡 저장…")
-                            KeyHint(key: "⌘S", inverted: true)
+                            Text("고친 곡 저장…").lineLimit(1)
+                            KeyHint(key: "⌘S", ink: choosing ? Theme.sub : Theme.primaryInk)
                         }
+                        .fixedSize()   // the line beside it gives way, not the button (English is wider)
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(SaveButtonStyle(primary: !choosing))
                     .help("지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)")
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Color(Theme.panel))
+            .studioBar(edge: .top)
         }
     }
 
     private var subtitle: String {
         if !model.staleChosenMarkNumbers.isEmpty {
-            return String(localized: "마커 \(MasterSection.list(model.staleChosenMarkNumbers)) 위치 변경됨 · 다시 만들기 필요")
+            return String(localized: "마커 \(MasterSection.list(model.staleChosenMarkNumbers)) 위치 변경됨, 다시 만들기 필요")
         }
         let n = model.chosenFixes.count
         if n > 0 { return String(localized: "고른 수정 \(n)곳 적용해 저장") }
-        return String(localized: "원곡 다듬기 · 파일로 저장")
+        return String(localized: "원곡 다듬기, 파일로 저장")
+    }
+}
+
+/// 고친 곡 저장… in the panel's footer: black once nothing waits for a choice, a grey button until then.
+private struct SaveButtonStyle: ButtonStyle {
+    let primary: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        if primary {
+            PrimaryButtonStyle().makeBody(configuration: configuration)
+        } else {
+            OutlineButtonStyle(tall: true).makeBody(configuration: configuration)
+        }
     }
 }
 
 private struct SaveSongSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showChecklist = false
     @State private var saveFolder: URL = Panels.defaultExportParent()
     @State private var exportFormat: String? = nil
     @State private var includeReaper = false
@@ -1461,6 +1932,9 @@ private struct SaveSongSheet: View {
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                 Spacer()
+                Button("발매 전 점검표…") { showChecklist = true }
+                    .buttonStyle(TextButtonStyle())
+                    .sheet(isPresented: $showChecklist) { ReleaseChecklistSheet(model: model) }
                 Button("닫기") { dismiss() }
                     .buttonStyle(TextButtonStyle())
                     .keyboardShortcut(.cancelAction)
@@ -1484,13 +1958,15 @@ private struct SaveSongSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.accentText).opacity(0.08)))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.accent).opacity(0.09)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.accent).opacity(0.3), lineWidth: 1))
             }
 
             if !unchosen.isEmpty {
+                // left out of the file: in the colour of 고를 것, not of a footnote
                 Text("수정본을 아직 고르지 않은 마커(\(MasterSection.list(unchosen)))는 원본 그대로 저장돼요.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color(Theme.accentText))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -1651,7 +2127,10 @@ private struct ShortcutsSheet: View {
                 Item(key: "0 / 1–9", title: String(localized: "바로 골라 듣기"), detail: String(localized: "0은 원본, 1–9는 열린 마커의 수정본 번호를 바로 재생해요")),
                 Item(key: "R", title: String(localized: "바뀐 소리만 듣기"), detail: String(localized: "수정본에서 빠지거나 바뀐 부분의 차이만 들어요")),
                 Item(key: "B", title: String(localized: "선택한 주파수 대역만 듣기"), detail: String(localized: "스펙트로그램에서 고른 주파수 대역만 남기고 들어요")),
+                Item(key: "⌘1", title: String(localized: "수정본 줄 접기/펼치기"), detail: String(localized: "열린 마커의 수정본을 모두 보거나, 비교하는 것 하나만 남겨요")),
                 Item(key: "⌘2", title: String(localized: "스펙트로그램 켜기/끄기"), detail: String(localized: "주파수 그림을 열어 대역을 드래그할 수 있어요")),
+                Item(key: "⌘3", title: String(localized: "음표 줄 접기/펼치기"), detail: String(localized: "악기의 음표를 피아노 롤로 보거나 한 줄로 접어요")),
+                Item(key: "⌘4", title: String(localized: "스템 줄 접기/펼치기"), detail: String(localized: "악기별 줄을 보거나 한 줄로 접어요. 접어도 솔로와 뮤트는 그대로예요")),
             ]),
             (String(localized: "정리와 저장"), [
                 Item(key: "↑ / ↓", title: String(localized: "이전·다음 마커"), detail: String(localized: "마커 목록을 순서대로 옮겨 다녀요")),
@@ -1691,7 +2170,7 @@ private struct ShortcutsSheet: View {
                                             .foregroundStyle(Color(Theme.ink))
                                             .padding(.horizontal, 7).padding(.vertical, 3)
                                             .frame(minWidth: 74)
-                                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(Theme.groove)))
+                                            .studioTile(on: false, radius: 6)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(item.title)
                                                 .font(.system(size: 12.5, weight: .medium))
@@ -1717,14 +2196,20 @@ private struct ShortcutsSheet: View {
     }
 }
 
+/// The open marker, under the list: its name, what it is (유형, 위치, 구간, the memo), then what is being heard and
+/// the choice (이걸로 선택 / 원본 유지 / 보관), then making more fixed versions. Comparing is on the timeline (a lane
+/// per fixed version, the one 원본 | 수정본 switch over them), so the panel no longer lists the sounds again.
 private struct MarkDetail: View {
     @ObservedObject var model: AppModel
     let mark: Mark
     @State private var note = ""
     @State private var editingID = ""
-    @State private var listenFirst = false
     @State private var moreOpen = false
+    @State private var decisionFirst: Bool
+    /// 비슷한 곳 찾기 was asked for from the ••• menu (a search made before shows without asking).
+    @State private var similarShown = false
     @FocusState private var memoFocused: Bool
+    @AccessibilityFocusState private var titleFocused: Bool
 
     enum FixWay: Hashable { case ai, cards }
     @State private var way: FixWay = .ai
@@ -1732,17 +2217,17 @@ private struct MarkDetail: View {
     init(model: AppModel, mark: Mark) {
         _model = ObservedObject(wrappedValue: model)
         self.mark = mark
-        // the first frame already in its order, with the memo (on appear it drew the new-marker order first)
+        // the first frame already with the memo
         _note = State(initialValue: mark.note)
         _editingID = State(initialValue: mark.id)
+        _decisionFirst = State(initialValue: Self.opensToCompare(model, mark))
         let preferCards = mark.chain != nil
             || model.cardCandidate(for: mark.id) != nil
             || (!model.hasSeenMCP && mark.requested == nil)
         _way = State(initialValue: preferCards ? .cards : .ai)
-        _listenFirst = State(initialValue: Self.opensToCompare(model, mark))
     }
 
-    /// A marker with fixes (or put-away ones) or a choice opens on 비교 듣기.
+    /// A marker with fixes (or put-away ones) or a choice has something to compare.
     static func opensToCompare(_ model: AppModel, _ mark: Mark) -> Bool {
         !model.shownCandidates(for: mark.id).isEmpty || mark.status == "resolved" || !model.archivedCandidates(for: mark.id).isEmpty
     }
@@ -1752,64 +2237,150 @@ private struct MarkDetail: View {
         let shelved = model.archivedCandidates(for: mark.id)
         let resolved = mark.status == "resolved"
         let compare = !fixes.isEmpty || resolved || !shelved.isEmpty
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 12) {
+            titleBlock
+            VocalRetakeButton(model: model, mark: mark)
             if model.staleChosenMarks.contains(mark.id) {
                 staleFixBanner
             }
-            if listenFirst {
-                if compare { compareBlock(fixes, shelved, resolved: resolved) }
-                makeBlock(foldable: true, hasFixes: !fixes.isEmpty, resolved: resolved)
-                infoBlock
+            // a marker with something to compare: what it is in a line and its memo, the sounds to hear and choose
+            // among, then making more. A new marker starts with its facts in full (the kind and the memo are the next
+            // things to set). The order is set when the marker opens, so a fixed version made here appears in place
+            // instead of moving the block being worked on.
+            if decisionFirst {
+                factsBlock
+                Hairline()
+                decisionBlock(fixes, shelved, resolved: resolved)
+                Hairline()
+                makeBlock(foldable: compare, hasFixes: !fixes.isEmpty, resolved: resolved)
             } else {
                 infoBlock
-                if compare { compareBlock(fixes, shelved, resolved: resolved) }
-                makeBlock(foldable: false, hasFixes: !fixes.isEmpty, resolved: resolved)
+                Hairline()
+                decisionBlock(fixes, shelved, resolved: resolved)
+                Hairline()
+                makeBlock(foldable: compare, hasFixes: !fixes.isEmpty, resolved: resolved)
             }
-            SimilarSection(model: model, mark: mark).id(mark.id)
-            footer(keepOriginal: !compare)
+            // asked for from the ••• menu, or found before: not a standing row of every marker
+            if similarShown || model.search(for: mark.id) != nil || model.searchingMarkID == mark.id {
+                Hairline()
+                SimilarSection(model: model, mark: mark, startOpen: similarShown).id("\(mark.id)-\(similarShown)")
+            }
         }
-        .onChange(of: mark.id) { _, _ in sync() }
-        .onChange(of: Self.opensToCompare(model, mark)) { _, c in if !c { listenFirst = false } }
+        .onAppear { titleFocused = true }
+        .onChange(of: mark.id) { _, _ in sync(); similarShown = false; titleFocused = true }
         .onChange(of: mark.chain) { _, chain in if chain != nil { way = .cards } }
         .onChange(of: model.cardsOpened) { _, _ in way = .cards; moreOpen = true }
     }
 
-    /// 비교 듣기: the original and each fix. A row plays; the row being heard offers 이걸로 선택 (원본 유지 on the
-    /// original), so one button at a time says what choosing is.
-    private func compareBlock(_ fixes: [Candidate], _ shelved: [Candidate], resolved: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SectionTitle("비교 듣기")
-                Spacer(minLength: 6)
-                if resolved {
-                    // here too, so a choice whose sound was removed can still be undone
-                    Button("선택 취소") { model.reopen(mark.id) }
-                        .buttonStyle(TextButtonStyle(size: 11.5))
-                        .help("선택을 지우고 다시 골라요")
-                }
+    /// The marker's flag and name, where it stands, and the way back to the list alone.
+    private var titleBlock: some View {
+        let number = model.number(of: mark)
+        let state = model.state(of: mark)
+        let hollow: Bool = { if case .fixes = state { return false }; return true }()
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            NumberPin(number: number, done: model.isFinished(mark), hollow: hollow)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+            Text(model.markName(mark)).font(.system(size: 16, weight: .bold)).foregroundStyle(Color(Theme.ink))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityFocused($titleFocused)
+                .accessibilityLabel(String(localized: "마커 \(number), \(model.markName(mark))"))
+            if mark.source == "ai" { AITag(size: 11.5) }
+            Spacer(minLength: 6)
+            // 선택됨 and 원본 유지 are on the rows under the title: here only what they do not say
+            if case .fixes = state {
+                StatusText(String(localized: "수정본 \(model.shownCandidates(for: mark.id).count)개"), .needsYou)
+            } else if case .requested = state, let st = MarkRow.status(state, inList: false) {
+                StatusText(st.0, st.1)
+            } else if case .chosenMissing = state, let st = MarkRow.status(state, inList: false) {
+                StatusText(st.0, st.1)
             }
-            Card {
-                ListenRow(model: model, members: [], markID: mark.id, chosenID: mark.chosen_candidate_id,
-                          choose: { model.choose($0, for: mark.id) })
-                ForEach(AppModel.listenItems(fixes)) { item in
-                    RowDivider()
-                    ListenRow(model: model, members: item.members, markID: mark.id, chosenID: mark.chosen_candidate_id,
-                              choose: { model.choose($0, for: mark.id) })
+            // used now and then: out of the page, one click away (the way back to the list is the heading's ‹, Esc)
+            Menu {
+                Picker("유형", selection: Binding(get: { mark.kind }, set: { model.setKind(mark.id, $0) })) {
+                    ForEach(MarkKind.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Button("비슷한 곳 찾기") { withAnimation(.easeOut(duration: 0.15)) { similarShown = true } }
+                Divider()
+                Button("마커 삭제", role: .destructive) {
+                    memoFocused = false
+                    model.deleteMark(mark.id)
+                }
+            } label: {
+                Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                    .frame(width: 26, height: 22).contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("유형 바꾸기, 비슷한 곳 찾기, 마커 삭제 (Delete)")
+            .accessibilityLabel(String(localized: "마커 메뉴"))
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+        }
+    }
+
+    /// 들어 보고 고르기: every sound of this marker as a row (원본, then its fixed versions with their number keys).
+    /// A click on a row plays it; the chosen one carries ✓. The buttons that settle it (이걸로 선택, 원본 유지, 보관)
+    /// are in the bar pinned under the page (`DecisionBar`), always in the same places. A marker with nothing to
+    /// compare yet has 원본 유지 alone.
+    @ViewBuilder
+    private func decisionBlock(_ fixes: [Candidate], _ shelved: [Candidate], resolved: Bool) -> some View {
+        let chosenID = mark.chosen_candidate_id
+        VStack(alignment: .leading, spacing: 9) {
+            if fixes.isEmpty && shelved.isEmpty && !resolved {
+                HStack {
+                    Button("원본 유지") { model.choose(nil, for: mark.id) }
+                        .buttonStyle(OutlineButtonStyle())
+                        .help("수정하지 않고 이대로 둬요. 마커는 끝난 것으로 표시돼요")
+                    Spacer()
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("들어 보고 고르기").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                    Spacer(minLength: 6)
+                    if resolved {
+                        // here, not on a row: a choice whose sound was removed has no row and can still be undone
+                        Button("선택 취소") { model.reopen(mark.id) }
+                            .buttonStyle(TextButtonStyle(size: 11.5))
+                            .padding(.trailing, 5)   // the face hangs 5 pt out: keep it inside the card's edge
+                            .help("선택을 지우고 다시 골라요")
+                    }
+                }
+                Card {
+                    let pick: (Candidate?) -> Void = { model.choose($0, for: mark.id) }
+                    ListenRow(model: model, members: [], markID: mark.id, chosenID: chosenID, choose: pick, bar: true)
+                    ForEach(AppModel.listenItems(fixes)) { item in
+                        RowDivider()
+                        ListenRow(model: model, members: item.members, markID: mark.id, chosenID: chosenID, choose: pick, bar: true)
+                    }
                 }
                 if !shelved.isEmpty {
-                    RowDivider()
-                    ShelfRows(model: model, shelved: shelved, markID: mark.id)
+                    Card { ShelfRows(model: model, shelved: shelved, markID: mark.id) }
                 }
             }
         }
     }
 
-    /// 새 수정본: ask an AI, or make one with the effect cards. Folded as 수정본 더 만들기 on a page opened to compare.
+    /// 새 수정본: ask an AI, or make one with the effect cards. Folded as 수정본 더 만들기 once there is something to compare.
     private func makeBlock(foldable: Bool, hasFixes: Bool, resolved: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if foldable {
-                DisclosureHeader(title: String(localized: "수정본 더 만들기"), open: moreOpen) {
-                    withAnimation(.easeOut(duration: 0.15)) { moreOpen.toggle() }
+            if foldable, !moreOpen {
+                Text("수정본 더 만들기").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                HStack(spacing: 7) {
+                    Button { way = .ai; withAnimation(.easeOut(duration: 0.15)) { moreOpen = true } } label: {
+                        Text("AI에게 맡기기").lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .help("메모와 함께 AI에게 이 마커의 수정본을 요청해요")
+                    Button { way = .cards; withAnimation(.easeOut(duration: 0.15)) { moreOpen = true } } label: {
+                        Text("직접 수정").lineLimit(1).frame(maxWidth: .infinity)
+                    }
+                    .help("이펙트를 골라 이 마커의 수정본을 직접 만들어요")
+                }
+                .buttonStyle(OutlineButtonStyle(tall: true))
+            }
+            if foldable, moreOpen {
+                DisclosureHeader(title: String(localized: "수정본 더 만들기"), open: true) {
+                    withAnimation(.easeOut(duration: 0.15)) { moreOpen = false }
                 }
             }
             if !foldable || moreOpen {
@@ -1827,53 +2398,83 @@ private struct MarkDetail: View {
         }
     }
 
-    /// 정보: the kind, the note and band, and the memo (the marker's name in the list, and part of the request).
+    /// What the marker is: the kind, where and how long, the note and band, and the memo (the marker's name in the
+    /// list, and part of the request).
     private var infoBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle("정보")
-            Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    LabeledRow("유형") {
-                        Segmented(items: MarkKind.allCases.map { ($0, $0.label) },
-                                  selection: Binding(get: { mark.kind }, set: { model.setKind(mark.id, $0) }), compact: true)
-                    }
-                    if let p = mark.pitch, let part = mark.pitch_part {
-                        LabeledRow("음") {
-                            HStack(spacing: 10) {
-                                Text(verbatim: "\(model.melody?.track(part)?.shown ?? Names.part(part, fallback: part)) \(MelodyTrack.name(p))")
-                                    .font(.system(size: 13)).foregroundStyle(Color(Theme.ink))
-                                if model.notePart != part, model.melody?.track(part) != nil {
-                                    Button("음표 보기") { model.toggleNotes(part) }
-                                        .buttonStyle(TextButtonStyle(size: 11.5))
-                                }
-                            }
-                        }
-                    }
-                    if let band = mark.band {
-                        LabeledRow("대역") {
-                            HStack(spacing: 10) {
-                                Text(Fmt.band(band)).font(.system(size: 13)).foregroundStyle(Color(Theme.ink))
-                                let solo = model.bandSolo && model.soloBand == band
-                                Button(solo ? String(localized: "전체 듣기") : String(localized: "이 대역만 듣기")) { model.toggleBandSolo() }
-                                    .buttonStyle(TextButtonStyle(size: 11.5))
-                                    .help(solo ? String(localized: "전체 대역으로 돌아가기 (B)") : String(localized: "이 주파수 대역만 남겨서 듣기. 수정본에도 똑같이 적용돼요 (B)"))
-                                Button("대역 지우기", role: .destructive) { model.clearBand(mark.id) }
-                                    .buttonStyle(TextButtonStyle(size: 11.5))
-                                    .help("대역 없이 이 구간 전체를 대상으로 해요. ⌘Z로 다시 되돌릴 수 있어요")
-                            }
-                        }
-                    }
-                    memoField
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            LabeledRow("유형") {
+                Segmented(items: MarkKind.allCases.map { ($0, $0.label) },
+                          selection: Binding(get: { mark.kind }, set: { model.setKind(mark.id, $0) }), compact: true)
             }
+            LabeledRow("위치") {
+                Text(model.describe(mark)).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+            }
+            LabeledRow("구간") {
+                HStack(spacing: 8) {
+                    Text(verbatim: MarkRow.range(mark)).font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                    if !mark.isPoint {
+                        Text(Fmt.seconds(mark.end - mark.start)).font(Theme.digits(11.5)).foregroundStyle(Color(Theme.sub))
+                    }
+                }
+                .help("마커 줄의 깃발이나 구간 끝을 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요")
+            }
+            noteAndBand
+            memoField(label: true)
         }
     }
 
-    private var memoField: some View {
+    /// A marker with something to compare: where it is and its kind in one quiet line (유형 changes from the •••
+    /// menu), the note and band it points at, and the memo.
+    private var factsBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                if model.describe(mark) != Fmt.clock(mark.start) {   // a lyric or a note, not the time again
+                    Text(model.describe(mark)).lineLimit(1).truncationMode(.tail)
+                }
+                Text(verbatim: MarkRow.range(mark)).font(Theme.digits(11.5)).lineLimit(1).fixedSize()
+                Text(mark.kind.label).lineLimit(1).fixedSize()
+            }
+            .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            .help("마커 줄의 깃발이나 구간 끝을 드래그하거나 ← →(0.01초), ⇧← →(0.001초)로 옮겨요")
+            .accessibilityElement(children: .combine)
+            noteAndBand
+            memoField(label: false)
+        }
+    }
+
+    @ViewBuilder private var noteAndBand: some View {
+            if let p = mark.pitch, let part = mark.pitch_part {
+                LabeledRow("음") {
+                    HStack(spacing: 10) {
+                        Text(verbatim: "\(model.melody?.track(part)?.shown ?? Names.part(part, fallback: part)) \(MelodyTrack.name(p))")
+                            .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                        if model.notePart != part, model.melody?.track(part) != nil {
+                            Button("음표 보기") { model.toggleNotes(part) }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                        }
+                    }
+                }
+            }
+            if let band = mark.band {
+                LabeledRow("대역") {
+                    HStack(spacing: 12) {
+                        Text(Fmt.band(band)).font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                        let solo = model.bandSolo && model.soloBand == band
+                        Button(solo ? String(localized: "전체 듣기") : String(localized: "이 대역만 듣기")) { model.toggleBandSolo() }
+                            .buttonStyle(TextButtonStyle(size: 11.5))
+                            .help(solo ? String(localized: "전체 대역으로 돌아가기 (B)") : String(localized: "이 주파수 대역만 남겨서 듣기. 수정본에도 똑같이 적용돼요 (B)"))
+                        Button("대역 지우기", role: .destructive) { model.clearBand(mark.id) }
+                            .buttonStyle(TextButtonStyle(size: 11.5))
+                            .help("대역 없이 이 구간 전체를 대상으로 해요. ⌘Z로 다시 되돌릴 수 있어요")
+                    }
+                }
+            }
+    }
+
+    private func memoField(label: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("메모").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+            if label { Text("메모").font(.system(size: 12)).foregroundStyle(Color(Theme.sub)) }
             TextField("무엇이 거슬리는지 (마커 이름이 되고, AI 요청에도 들어가요)", text: $note, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
@@ -1881,30 +2482,8 @@ private struct MarkDetail: View {
                 .lineLimit(1...5)
                 .focused($memoFocused)
                 .padding(.horizontal, 8).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(Theme.panel)))
-                .overlay(RoundedRectangle(cornerRadius: 6)
-                    .stroke(memoFocused ? Color(Theme.ink).opacity(0.5) : Color(Theme.line), lineWidth: 1))
+                .studioField(focused: memoFocused)
                 .onChange(of: note) { _, _ in commitNote() }   // Esc ends typing: AppDelegate.escapeLeavesText
-        }
-    }
-
-    private func footer(keepOriginal: Bool) -> some View {
-        VStack(spacing: 12) {
-            Hairline()
-            HStack {
-                if keepOriginal {
-                    Button("원본 유지") { model.choose(nil, for: mark.id) }
-                        .buttonStyle(OutlineButtonStyle())
-                        .help("수정하지 않고 이대로 둬요. 마커는 끝난 것으로 표시돼요")
-                }
-                Spacer()
-                Button("마커 삭제", role: .destructive) {
-                    memoFocused = false
-                    model.deleteMark(mark.id)
-                }
-                .buttonStyle(TextButtonStyle(size: 11.5))
-                .help("이 마커 삭제 (Delete). ⌘Z로 되돌려요")
-            }
         }
     }
 
@@ -1925,8 +2504,8 @@ private struct MarkDetail: View {
             .disabled(model.renderingMarkID == mark.id)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Theme.accentText).opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.accentText).opacity(0.25), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.accent).opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.accent).opacity(0.3), lineWidth: 1))
     }
 
     private func sync() {
@@ -1935,8 +2514,8 @@ private struct MarkDetail: View {
             || model.cardCandidate(for: mark.id) != nil
             || (!model.hasSeenMCP && mark.requested == nil)
         way = preferCards ? .cards : .ai
-        listenFirst = Self.opensToCompare(model, mark)
         moreOpen = false
+        decisionFirst = Self.opensToCompare(model, mark)
     }
 
     private func commitNote() {
@@ -2021,8 +2600,8 @@ private struct CardsSection: View {
                     if let kind = CardKind(rawValue: c.kind) { row(kind, c) }
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .studioCard(radius: Theme.Radius.tile, shadow: false)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
             if let c = model.cardCandidate(for: mark.id), let k = model.key(of: c) {
                 Text("이펙트 수정본은 위의 비교 듣기에 있어요 (\(k) 키). 설정을 바꾸면 바로 다시 만들어요.")
                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
@@ -2263,8 +2842,8 @@ private struct AttenuateReference: View {
                                      current: current.map { abs($0 - d.offset) < 0.06 } ?? false)
                         }
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(Theme.line), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .studioCard(radius: 8, fill: Theme.elevated, shadow: false)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     if card.offset == nil {
                         // the engine picks only an unflagged repetition that lines up well (donors.pick); the list
                         // is sorted that way, so it holds the pick if there is one (an older candidate's auto pick may
@@ -2334,24 +2913,71 @@ private struct DonorRow: View {
     }
 }
 
+private struct SendSongToBeatView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var original = false
+    @State private var midi = false
+
+    var body: some View {
+        let count = model.stems?.present.count ?? 0
+        VStack(alignment: .leading, spacing: 16) {
+            Text("비트로 전부 보내기").font(.headline)
+            Text("스템 \(count)개를 새 비트의 첫 마디에 맞춰요. 박자 분석이 있으면 그 빠르기를 써요.")
+                .foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(count == 0 ? String(localized: "원본 오디오") : String(localized: "원본 오디오도 넣기 (처음에는 음소거)"),
+                       isOn: $original)
+                Toggle("MIDI도 편집할 수 있게 넣기", isOn: $midi)
+            }
+            .toggleStyle(.checkbox)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).studioCard()
+            HStack {
+                Spacer()
+                Button("취소", role: .cancel) { dismiss() }.buttonStyle(TextButtonStyle())
+                Button("비트로 보내기") {
+                    model.sendSongToBeat(original: original, midi: midi)
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
+                .disabled(!model.canImportMIDI || model.analyzingBeats || count == 0 && !original)
+            }
+        }
+        .padding(22).frame(width: 420)
+        .background(Color(Theme.canvas))
+        .onAppear { original = count == 0 }
+    }
+}
+
 /// 스템: the song split into instruments (a free local split here, or Suno's stems brought in by an AI). Solo /
 /// mute / notes live in the timeline's gutter (notes / solo / mute icons); this section explains them, or offers
 /// the split when there are none.
 private struct StemsSection: View {
     @ObservedObject var model: AppModel
-    @State private var opened: Bool?
+    @State private var sending = false
+    @State private var helpShown = false
     @State private var askingResearch = false
     @State private var confirmingLocalVocals = false
 
     var body: some View {
         let parts = model.stems?.present ?? []
-        let open = opened ?? false
+        let open = true   // a page of the right panel (2026-12-13): nothing to fold
         VStack(alignment: .leading, spacing: 8) {
-            DisclosureHeader(title: String(localized: "스템"), open: open) { opened = !open } summary: {
+            DisclosureHeader(title: String(localized: "스템"), open: open, folds: false) {} summary: {
                 Text(parts.isEmpty ? String(localized: "없음") : String(localized: "\(parts.count)개"))
                     .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                Spacer()
+                Button("스템 가져오기…") { Panels.importStems(model) }
+                    .buttonStyle(TextButtonStyle(size: 11.5))
+                    .disabled(!model.canImportMIDI)
             }
             if open {
+                Button("비트로 전부 보내기…") { sending = true }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(!model.canImportMIDI || model.analyzingBeats)
+                    .sheet(isPresented: $sending) { SendSongToBeatView(model: model) }
                 if model.splittingStems {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
@@ -2386,13 +3012,20 @@ private struct StemsSection: View {
                         HStack(spacing: 8) {
                             Text(provenance).font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.ink))
                                 .padding(.horizontal, 6).padding(.vertical, 2)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(Theme.line), lineWidth: 1))
+                                .studioWell(radius: 5)
                                 .help(model.stems?.source?.weights_license.map { String(localized: "모델 가중치 라이선스: \($0)") } ?? "")
                             Spacer(minLength: 4)
                             midiButton
+                            // what the stem buttons do and what these stems are good for: read once, so behind ?
+                            IconButton(symbol: helpShown ? "questionmark.circle.fill" : "questionmark.circle",
+                                       help: String(localized: "스템 버튼 설명")) {
+                                withAnimation(.easeOut(duration: 0.15)) { helpShown.toggle() }
+                            }
                         }
-                        Text("타임라인 왼쪽, 스템마다 있는 버튼")
-                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(Theme.ink))
+                        Text("타임라인 왼쪽의 스템 줄에서 솔로, 뮤트, 음표 버튼으로 다뤄요.")
+                            .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if helpShown {
                         Legend(symbol: "headphones", text: String(localized: "솔로: 이 스템만 듣기 (여러 개 켜면 켠 것끼리)"))
                         Legend(symbol: "speaker.slash.fill", text: String(localized: "뮤트: 이 스템 소리 끄기"))
                         Legend(symbol: "music.note", text: String(localized: "음표: 이 스템의 음을 피아노 롤로 보기"))
@@ -2407,6 +3040,7 @@ private struct StemsSection: View {
                                  : String(localized: "\(t.shown) 음표: 소리에서 잰 음높이예요. 가는 선은 실제로 부른 음높이. 클릭하면 선택, 더블클릭하면 마커 추가."))
                                 .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                                 .fixedSize(horizontal: false, vertical: true)
+                        }
                         }
                         if !isLocal || isResearch {
                             VStack(alignment: .leading, spacing: 4) {
@@ -2476,7 +3110,7 @@ private struct StemsSection: View {
     private var midiButton: some View {
         Button("MIDI 가져오기…") { Panels.importMIDI(model) }
             .buttonStyle(TextButtonStyle(size: 11.5))
-            .disabled(model.importingMIDI)
+            .disabled(!model.canImportMIDI)
             .help("악기별 .mid 폴더(Suno MIDI)나 다트랙 .mid로 음표를 만들어요. NeuralNote v2는 가중치가 CC-BY-NC-4.0(비상업용)이라 앱 밖에서 만든 MIDI를 가져와요")
     }
 }
@@ -2485,16 +3119,15 @@ private struct StemsSection: View {
 /// song-wide pass and loudness. Listen to it like a fixed version, then export a folder for release.
 private struct MasterSection: View {
     @ObservedObject var model: AppModel
-    @State private var opened: Bool?
 
     var body: some View {
         let chosen = model.chosenFixes
         let stale = model.masterOutOfDate
-        // folded until opened (a screenshot run can open it with AFTERTAKE_MASTER=1)
-        let open = opened ?? Self.debugOpen
+        // a page of the right panel (a screenshot run opens the panel on it with AFTERTAKE_MASTER=1)
+        let open = true
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                DisclosureHeader(title: String(localized: "완성본"), open: open) { opened = !open } summary: {
+                DisclosureHeader(title: String(localized: "완성본"), open: open, folds: false) {} summary: {
                     // out of date is a next step, not a problem: ink with a dot, not red
                     if stale {
                         StatusText(self.summary(chosen.count, stale), .needsYou, fixed: false)
@@ -2511,7 +3144,11 @@ private struct MasterSection: View {
                     }
                 }
             }
-            if open { details(chosen, stale) }
+            if open {
+                Button("발매 전 점검표…") { model.showReleaseChecklist = true }
+                    .buttonStyle(TextButtonStyle())
+                details(chosen, stale)
+            }
         }
     }
 
@@ -2998,7 +3635,7 @@ private struct Legend: View {
         HStack(spacing: 7) {
             Image(systemName: symbol).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
                 .frame(width: 22, height: 16)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(Theme.sub).opacity(0.55), lineWidth: 1))
+                .studioWell(radius: 4)
             Text(text).font(.system(size: 11.5)).foregroundStyle(Color(Theme.ink))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -3009,19 +3646,15 @@ private struct Legend: View {
 /// row), 짚기 (becomes a mark with the proposed band and cards, rendered right away) or 아니에요.
 private struct CheckupSection: View {
     @ObservedObject var model: AppModel
-    @State private var opened: Bool?
     @State private var all = false
-    @State private var justFinished = false
 
     var body: some View {
         let list = model.shownFindings
         let places = list.filter(\.isPlace), notes = list.filter { !$0.isPlace }
-        // open before there are markers, while a checkup runs and right after it; folded otherwise (the user's
-        // own choice wins)
-        let open = opened ?? (model.marks.isEmpty || model.checkingUp || justFinished)
+        let open = true   // a page of the right panel (2026-12-13): nothing to fold
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                DisclosureHeader(title: String(localized: "원곡 기준 점검"), open: open) { opened = !open } summary: {
+                DisclosureHeader(title: String(localized: "원곡 기준 점검"), open: open, folds: false) {} summary: {
                     if model.checkingUp {
                         EmptyView()
                     } else if model.checkup == nil {
@@ -3108,7 +3741,6 @@ private struct CheckupSection: View {
                 }
             }
         }
-        .onChange(of: model.checkingUp) { was, now in if was && !now { justFinished = true } }
     }
 }
 
@@ -3157,10 +3789,12 @@ private struct SimilarSection: View {
     @ObservedObject var model: AppModel
     let mark: Mark
 
+    /// Asked for from the marker's ••• menu: open, with 곡 전체에서 찾기 in reach.
+    var startOpen = false
     @State private var opened = false
 
     var body: some View {
-        content.onAppear { opened = model.search(for: mark.id) != nil }
+        content.onAppear { opened = startOpen || model.search(for: mark.id) != nil }
     }
 
     @ViewBuilder private var content: some View {
@@ -3234,8 +3868,8 @@ private struct SimilarSection: View {
                             SuggestionRow(model: model, markID: mark.id, s: s)
                         }
                     }
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(Theme.line), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .studioCard(radius: Theme.Radius.tile, shadow: false)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
                     HStack(alignment: .firstTextBaseline) {
                         Text("ㅅ·ㅊ 발음이나 심벌처럼 비슷하게 튀는 다른 소리도 섞여 있을 수 있어요.")
                             .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
@@ -3316,7 +3950,7 @@ private struct AskClaude: View {
             } else if mark.requested == nil {
                 if !model.hasSeenMCP {
                     HStack(spacing: 6) {
-                        Circle().fill(Color(Theme.sub)).frame(width: 6, height: 6)
+                        LED(color: Theme.sub, on: false, size: 6)
                         Text("아직 AI가 연결되지 않았어요. 바로 고치려면 위의 '직접 수정'을 쓰세요.")
                             .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
@@ -3325,7 +3959,7 @@ private struct AskClaude: View {
                             .buttonStyle(TextButtonStyle(size: 11))
                     }
                     .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color(Theme.panel)))
+                    .studioWell(radius: 7)
                 }
                 // the explanation comes before the button, so it is read first
                 Text("여기서 AI에 바로 보내지는 않아요. 목록에 추가한 뒤 연결한 AI에 \"요청한 곳 고쳐 줘\"라고 말하면 수정본을 만들어 줘요.")
@@ -3430,6 +4064,9 @@ private struct ListenRow: View {
     let choose: ((Candidate?) -> Void)?
     /// A row in the folded 보관 list: 꺼내기 instead of choosing.
     var shelved = false
+    /// A row of an open marker's 들어 보고 고르기: 이걸로 선택, 원본 유지 and 보관 are in the bar under the page
+    /// (`DecisionBar`), so the heard row offers 차이 듣기 and its notes only.
+    var bar = false
 
     /// The member shown: the one playing, else the chosen one, else 보통, else the first.
     private var current: Candidate? {
@@ -3479,6 +4116,11 @@ private struct ListenRow: View {
                     Text(removed ? String(localized: "차이 듣는 중") : String(localized: "재생 중"))
                         .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                 }
+                // what the fix did, under its name: one line until it is the one heard
+                if bar, let n = c?.shownNote, !n.isEmpty {
+                    Text(n).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        .lineLimit(heard ? 4 : 1).fixedSize(horizontal: false, vertical: true)
+                }
                 if group, let c { strengths(c, heard: heard, chosenMember: chosenMember) }
                 if heard { actions(c, removed: removed, chosen: isChoice) }
                 if let c, c.melodyChanged {
@@ -3510,7 +4152,7 @@ private struct ListenRow: View {
             .frame(minHeight: 17)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(chosen && choose != nil ? Color(c == nil ? Theme.sub : Theme.fixed).opacity(0.08) : Color.clear)
+        .background(chosen && choose != nil && !bar ? Color(c == nil ? Theme.sub : Theme.fixed).opacity(0.08) : Color.clear)
         .rowState(heard: heard)
         .contentShape(Rectangle())
         .onTapGesture { if ready { model.listen(to: c, at: markID) } }
@@ -3551,8 +4193,8 @@ private struct ListenRow: View {
 
     /// What the heard row offers: choosing it, 차이 듣기, 보관, and opening its effects.
     @ViewBuilder private func actions(_ c: Candidate?, removed: Bool, chosen: Bool) -> some View {
-        let canShelve = !shelved && c != nil && !members.contains { $0.id == chosenID }
-        let pick: ((Candidate?) -> Void)? = chosen ? nil : choose
+        let canShelve = !bar && !shelved && c != nil && !members.contains { $0.id == chosenID }
+        let pick: ((Candidate?) -> Void)? = chosen || bar ? nil : choose
         if pick != nil || c != nil {
             // one line when it fits; else the choice, then the links; else one under another
             ViewThatFits(in: .horizontal) {

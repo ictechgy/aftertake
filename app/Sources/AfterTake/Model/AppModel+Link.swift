@@ -20,7 +20,7 @@ extension AppModel {
     // MARK: - Link Server Lifecycle
 
     func startLinkServerIfEnabled() {
-        linkAddresses = AfterTakeLinkServer.localIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
         guard !Self.debugRun, NSClassFromString("XCTestCase") == nil else { return }
         if linkEnabled {
@@ -28,8 +28,11 @@ extension AppModel {
         }
     }
 
+    /// Tailscale is up on this Mac (it has an address inside 100.64.0.0/10): the Link sheet's status pill.
+    var linkTailscaleConnected: Bool { !linkAddresses.isEmpty }
+
     func refreshLinkNetworkInfo() {
-        linkAddresses = AfterTakeLinkServer.localIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
         if let s = linkServer {
             linkPIN = s.currentPIN
@@ -135,7 +138,7 @@ extension AppModel {
                 self.finishServerStart(server, boundPort: bound)
             } catch {
                 guard self.linkServer === server else { return }
-                // Retry on an ephemeral port via Bonjour if fixed port 48120 is already in use
+                // Retry on an ephemeral port if fixed port 48120 is already in use (the QR and the link carry the port)
                 if port != 0 {
                     server.stop()
                     let fallback = makeServer(0)
@@ -160,7 +163,7 @@ extension AppModel {
     private func finishServerStart(_ server: AfterTakeLinkServer, boundPort: Int) {
         linkPort = boundPort
         linkRunning = true
-        linkAddresses = AfterTakeLinkServer.localIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
         if showLinkSheet {
             server.openPairingWindow(seconds: 300)
             linkPairingOpen = true
@@ -304,6 +307,17 @@ extension AppModel {
         return out
     }
 
+    /// The fixed versions the phone gets: the ones put away (보관) are left out, and each carries its fix number,
+    /// so the phone's count per marker stays the Mac's even with some missing from the list.
+    static func linkCandidates(_ all: [Candidate], numbers: [String: Int], archived: Set<String>) -> [Candidate] {
+        all.compactMap { c in
+            guard !archived.contains(c.id) else { return nil }
+            var c = c
+            if c.storedNumber == nil, let n = numbers[c.id] { c.number = n }
+            return c
+        }
+    }
+
     func linkProjectState(slug: String, inDir overrideDir: URL? = nil) -> LinkProjectState? {
         guard let dir = overrideDir ?? linkProjectURL(for: slug) else { return nil }
         let f = ProjectFiles(root: dir)
@@ -323,7 +337,9 @@ extension AppModel {
             lyricsFile = lines.isEmpty ? nil : LyricsFile(source: nil, lines: lines)
             lyrOffset = lyricsOffset
             currentMarks = marks
-            currentCandidates = candidates
+            let fixNumbers = Dictionary(candidates.compactMap { c in number(of: c).map { (c.id, $0) } },
+                                        uniquingKeysWith: { a, _ in a })
+            currentCandidates = Self.linkCandidates(candidates, numbers: fixNumbers, archived: archived)
             currentMaster = master
             currentCodec = codec
             if let p0 = peaks[0] {
@@ -341,7 +357,9 @@ extension AppModel {
             let settings = f.read(AppSettingsFile.self, "app.json")
             lyrOffset = settings?.lyrics_offset ?? 0
             currentMarks = f.read(MarksFile.self, "marks.json")?.marks ?? []
-            currentCandidates = (f.read(CandidatesFile.self, "candidates.json")?.candidates ?? []).filter {
+            let cf = f.read(CandidatesFile.self, "candidates.json")
+            currentCandidates = Self.linkCandidates(cf?.candidates ?? [], numbers: cf?.numbers ?? [:],
+                                                    archived: Set(settings?.archived_candidates ?? [])).filter {
                 FileManager.default.fileExists(atPath: f.url($0.file).path)
             }
             currentMaster = f.read(MasterFile.self, "master.json").flatMap { mf in
@@ -577,6 +595,20 @@ extension AppModel {
             let maxDur = projMeta.duration > 0 ? projMeta.duration : Double.greatestFiniteMagnitude
             let maxNyquist = Double(projMeta.sample_rate) / 2.0
             var marksModified = false
+            // 보관 on a project that is not open goes into its app.json (the app's own file), not marks.json
+            var settings = f.read(AppSettingsFile.self, "app.json")
+            var settingsModified = false
+            if settings == nil, f.exists("app.json") {
+                // unreadable settings are never replaced by defaults: refuse the ops that would rewrite them
+                let refused = request.ops.contains { $0.type == .archiveCandidate }
+                if refused {
+                    let receiptsOut = request.ops.map {
+                        LinkOpReceipt(op_id: $0.op_id, status: "rejected", mark_id: $0.mark_id, reason: "settings_unreadable")
+                    }
+                    let state = linkProjectState(slug: slug, inDir: overrideDir)
+                    return LinkOpBatchResponse(receipts: receiptsOut, revision: state?.revision ?? "")
+                }
+            }
 
             for op in request.ops {
                 if let prior = receiptLookup(op.op_id) {
@@ -591,11 +623,25 @@ extension AppModel {
                 if receipt.status == "applied" {
                     recordReceipt(op.op_id, markID: receipt.mark_id)
                     anyApplied = true
-                    marksModified = true
+                    if op.type == .archiveCandidate, let cid = op.candidate_id {
+                        var s = settings ?? AppSettingsFile()
+                        var put = s.archived_candidates ?? []
+                        if !put.contains(cid) { put.append(cid) }
+                        s.archived_candidates = put
+                        settings = s
+                        settingsModified = true
+                    } else {
+                        marksModified = true
+                    }
                 }
             }
             if marksModified {
                 guard f.write(marksFile, "marks.json") else {
+                    throw LinkStorageError.writeFailed
+                }
+            }
+            if settingsModified, let settings {
+                guard f.write(settings, "app.json") else {
                     throw LinkStorageError.writeFailed
                 }
             }
@@ -727,6 +773,19 @@ extension AppModel {
                 return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "mark_not_found")
             }
             reopen(id)
+            return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
+
+        case .archiveCandidate:
+            guard let id = op.mark_id, let m = marks.first(where: { $0.id == id }) else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "mark_not_found")
+            }
+            guard let cid = op.candidate_id, let c = candidates.first(where: { $0.id == cid && $0.mark_id == id }) else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_not_found")
+            }
+            guard m.chosen_candidate_id != cid else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_chosen")
+            }
+            archive([c])
             return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
 
         case .requestAI:
@@ -891,6 +950,18 @@ extension AppModel {
             marks[idx].requested = (op.requested == false) ? nil : ISO.now()
             marks[idx].updated = ISO.now()
             return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
+
+        case .archiveCandidate:
+            guard let id = op.mark_id, let m = marks.first(where: { $0.id == id }) else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "mark_not_found")
+            }
+            guard let cid = op.candidate_id, candidates.contains(where: { $0.id == cid && $0.mark_id == id }) else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_not_found")
+            }
+            guard m.chosen_candidate_id != cid else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_chosen")
+            }
+            return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)   // the caller keeps it in app.json
 
         case .triggerRender, .triggerMaster:
             return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "project_not_open")

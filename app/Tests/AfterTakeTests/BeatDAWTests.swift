@@ -32,6 +32,222 @@ final class BeatDAWTests: XCTestCase {
         try file.write(from: buf)
     }
 
+    @MainActor
+    func testSendSongToBeatAlignsStemMIDIAndTempoWithoutTruncatingTails() throws {
+        let parent = try makeTempDir(), song = parent.appendingPathComponent("song", isDirectory: true)
+        let files = ProjectFiles(root: song)
+        for folder in ["midi", "stems"] {
+            try FileManager.default.createDirectory(at: files.url(folder), withIntermediateDirectories: true)
+        }
+        try writeWav(to: files.url("audio.wav"), seconds: 3)
+        let hash = try BeatSongBridge.digest(FileHandle(forReadingFrom: files.url("audio.wav")))
+        let meta = ProjectMeta(title: "Demo", slug: "song", audio: "audio.wav", sample_rate: 48_000,
+                               channels: 1, duration: 3, audio_sha256: hash)
+        XCTAssertTrue(files.write(meta, "project.json"))
+        let metadata = try Data(contentsOf: files.url("project.json"))
+        var stems = StemsFile(parts: [StemPart(part: "guitar", name: "Guitar", file: "stems/guitar.wav"),
+                                     StemPart(part: "bass", name: "Bass", file: "stems/bass.wav"),
+                                     StemPart(part: "silent", name: "Silent", silent: true)])
+        stems.audio_sha256 = hash
+        for part in stems.present {
+            var samples = [Float](repeating: 0, count: 144_000)
+            samples[12_300] = 0.25
+            samples[samples.count - 300] = -0.375
+            try WAV.write24(files.url(try XCTUnwrap(part.file)), interleaved: samples, channels: 1, sampleRate: 48_000)
+        }
+        XCTAssertTrue(files.write(stems, "stems.json"))
+        let tempo = TempoFile(audio_sha256: hash, bpm: 124, beats: [0.25, 0.73, 1.37], downbeats: [0.25, 2.1])
+        XCTAssertTrue(files.write(tempo, "tempo.json"))
+        XCTAssertTrue(BeatSongBridge.variableTempo(tempo))
+        XCTAssertFalse(BeatSongBridge.variableTempo(TempoFile(beats: [0.25, 0.75, 1.25])))
+        // At 120 BPM / 480 PPQ, 240 ticks of lead-in and another 120 ticks to the built-in lead note.
+        let events: [UInt8] = [0x81, 0x70, 0x99, 36, 100, 60, 0x89, 36, 0,
+                               60, 0x90, 64, 100, 120, 0x80, 64, 0, 0, 0xff, 0x2f, 0]
+        var smf = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224, 77, 84, 114, 107, 0, 0, 0, UInt8(events.count)])
+        smf.append(contentsOf: events)
+        try smf.write(to: files.url("midi/lead.mid"))
+        let engine = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("engine")
+        let app = AppModel(engineDirectory: engine)
+        app.open(song)
+        defer { app.closeProject() }
+        app.sendSongToBeat(original: true, midi: true)
+        let deadline = Date().addingTimeInterval(15)
+        while app.isImportingOrCreating, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        let beat = try XCTUnwrap(app.beat, app.activeError?.summary ?? "")
+        beat.player.headless = true
+        XCTAssertEqual(beat.doc.tempo, 124)
+        XCTAssertEqual(beat.linkedSongURL?.path, song.path)
+        XCTAssertEqual(files.read(AppSettingsFile.self, "app.json")?.linked_beat, beat.root.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: files.url("project.json")), metadata)
+        XCTAssertEqual(beat.status, String(localized: "박자 분석에서 곡 템포가 흔들려 고정 격자와 어긋날 수 있어요"))
+        XCTAssertEqual(beat.doc.effectiveAudioTracks.count, 3)
+        XCTAssertEqual(beat.doc.effectiveAudioTracks.last?.muted, true)
+        XCTAssertEqual(beat.doc.effectiveAudioClips.count, 3)
+        XCTAssertTrue(beat.doc.effectiveAudioClips.allSatisfy { $0.start_bar == 0 && $0.offset_s == 0.25 })
+        XCTAssertEqual(beat.doc.sections[0].pattern.hits["kick"]?.first?.step, 0)
+        let note = try XCTUnwrap(beat.doc.effectiveClips.first?.notes.first)
+        XCTAssertEqual(note.step, 0.125 * 124 / 15, accuracy: 0.001)
+        var swung = beat.doc
+        swung.swing = 0.75
+        swung.humanize = true
+        swung.clips?[0].notes[0].step = 1.01
+        let scheduler = BeatScheduler(projectRoot: beat.root)
+        let plan = scheduler.build(swung)
+        let target = try XCTUnwrap(beat.doc.effectiveClips.first?.track_id)
+        let row = try XCTUnwrap(plan.rowIDs.firstIndex(of: target))
+        XCTAssertEqual(plan.events.first { Int($0.row) == row }?.frame, Int((1.01 * plan.stepFrames).rounded()))
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        beat.attachUndo(undo)
+        undo.beginUndoGrouping()
+        beat.setTempo(140)
+        undo.endUndoGrouping()
+        let faster = scheduler.build(beat.doc)
+        XCTAssertTrue(faster.warnings.isEmpty)
+        XCTAssertEqual(faster.renderPlan.audio.count, 3)
+        for span in faster.renderPlan.audio.prefix(2) {
+            XCTAssertEqual(span.start, 0)
+            XCTAssertEqual(span.voice.frames, 132_000)
+            XCTAssertEqual(span.voice.data[300], 0.25, accuracy: 1e-6)
+            XCTAssertEqual(span.voice.data[131_700], -0.375, accuracy: 1e-6)
+        }
+        XCTAssertEqual(faster.renderPlan.audio.first?.voice.data, plan.renderPlan.audio.first?.voice.data)
+        undo.undo()
+        XCTAssertEqual(beat.doc.tempo, 124)
+        XCTAssertEqual(beat.doc.effectiveAudioClips[0].length_bars, 2.75 * 124 / 240, accuracy: 1e-9)
+        // Adding a selected subset to an existing arrangement retimes its old audio in the same edit.
+        let options = BeatSongBridge.choices(in: song)
+        XCTAssertNil(options.warning)
+        let parts = options.sources.filter { $0.part != nil }
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertTrue(files.write(TempoFile(bpm: 237, downbeats: [0.25]), "tempo.json"))
+        undo.beginUndoGrouping()
+        app.importSongAudio(.init(url: song, title: "Demo"), sources: parts, into: beat, track: nil)
+        let limit = Date().addingTimeInterval(5)
+        while beat.importingAudio, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        undo.endUndoGrouping()
+        XCTAssertEqual(beat.doc.tempo, 200)
+        XCTAssertEqual(beat.doc.effectiveAudioTracks.count, 5)
+        XCTAssertTrue(beat.doc.effectiveAudioClips.allSatisfy { abs($0.length_bars * 240 / 200 - 2.75) < 1e-8 })
+        undo.undo()
+        XCTAssertEqual(beat.doc.tempo, 124)
+        XCTAssertEqual(beat.doc.effectiveAudioTracks.count, 3)
+        XCTAssertTrue(files.write(tempo, "tempo.json"))
+        stems.parts[0].stale = true
+        XCTAssertTrue(files.write(stems, "stems.json"))
+        XCTAssertThrowsError(try BeatSongBridge.importSong("song", part: "guitar", into: beat.root))
+        stems.parts[0].stale = nil
+        XCTAssertTrue(files.write(stems, "stems.json"))
+        let dest = beat.root
+        app.openLinkedSong(for: beat)
+        XCTAssertEqual(app.linkedBeatURL?.path, dest.path)
+        // The metadata still has the old digest. Even an in-place audio swap must fail.
+        try writeWav(to: files.url("audio.wav"), freq: 220, seconds: 3)
+        let stale = BeatSongBridge.choices(in: song)
+        XCTAssertNotNil(stale.warning)
+        XCTAssertEqual(stale.sources.count, 1)
+        XCTAssertThrowsError(try BeatSongBridge.importSong("song", part: "guitar", into: dest)) { error in
+            XCTAssertEqual(error as? BeatSongBridge.Failure, .stale)
+        }
+        XCTAssertThrowsError(try BeatSongBridge.createBeat(from: song, title: "Bad", original: true, midi: false, engine: engine))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted(), ["song", "song-beat"])
+    }
+
+    @MainActor
+    func testMultiAudioDropIsOneAlignedEditAndRollsBackBadBatch() throws {
+        let parent = try makeTempDir(), dir = parent.appendingPathComponent("beat")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        let files = ProjectFiles(root: dir)
+        XCTAssertTrue(files.write(["kind": "beat", "title": "Test"], "project.json"))
+        var doc = BeatDocument.template(.empty)
+        doc.audio_tracks = [AudioTrack(id: "lane", name: "Lane")]
+        XCTAssertTrue(files.write(doc, "beat.json"))
+        let urls = ["one.wav", "two.wav", "three.wav"].map { parent.appendingPathComponent($0) }
+        for url in urls { try writeWav(to: url) }
+        let app = AppModel()
+        app.open(dir)
+        defer { app.closeProject() }
+        let beat = try XCTUnwrap(app.beat)
+        beat.player.headless = true
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        beat.attachUndo(undo)
+        XCTAssertEqual(app.dropAction(for: urls), .beatAudio)
+        undo.beginUndoGrouping()
+        let providers = urls.map { NSItemProvider(item: $0 as NSURL, typeIdentifier: "public.file-url") }
+        XCTAssertTrue(app.resolveDrop(providers) { beat.importAudioFiles($0, track: "lane") })
+        let deadline = Date().addingTimeInterval(10)
+        while beat.doc.effectiveAudioClips.count < 3, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        undo.endUndoGrouping()
+        let clips = beat.doc.effectiveAudioClips
+        XCTAssertEqual(clips.map(\.name), ["one", "two", "three"])
+        XCTAssertEqual(clips.first?.track_id, "lane")
+        XCTAssertEqual(Set(clips.map(\.track_id)).count, 3)
+        XCTAssertTrue(clips.allSatisfy { $0.start_bar == 0 })
+        undo.undo()
+        XCTAssertEqual(beat.doc.effectiveAudioTracks.count, 1)
+        XCTAssertTrue(beat.doc.effectiveAudioClips.isEmpty)
+        XCTAssertFalse(undo.canUndo)
+        let copies = try FileManager.default.contentsOfDirectory(atPath: files.url("recordings").path).sorted()
+        beat.importAudioFiles([urls[0], parent.appendingPathComponent("missing.wav")], track: nil)
+        while beat.importingAudio, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        XCTAssertFalse(beat.importingAudio)
+        XCTAssertTrue(beat.doc.effectiveAudioClips.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: files.url("recordings").path).sorted(), copies)
+    }
+
+    @MainActor
+    func testOpenBeatImportsSMFInOneUndoAndRestoresLegacyHash() throws {
+        let dir = try makeTempDir()
+        let legacy = """
+        {"schema_version":1,"tempo":120,"swing":0.5,"key":{"root":0,"mode":"major"},
+        "tracks":[{"id":"kick","name":"Kick","sound":"kick","gain_db":0,"pan":0}],
+        "sections":[{"id":"a","name":"One","bars":1,"pattern":{"bars":1,"hits":{}},"chords":[null],"mute":[]}],
+        "keys":{"sound":"ep","rhythm":"comp","gain_db":0},"bass":{"sound":"808","rhythm":"kick","gain_db":0},
+        "humanize":false,"seed":7,"updated":"old"}
+        """
+        try legacy.write(to: dir.appendingPathComponent("beat.json"), atomically: true, encoding: .utf8)
+        try #"{"kind":"beat","title":"Test"}"#.write(to: dir.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        let midi = dir.appendingPathComponent("test.mid")
+        // Format 0 at 480 PPQ, electric guitar and a drum on channel 9.
+        let events: [UInt8] = [
+            0, 0xc0, 27, 0, 0x90, 64, 100, 30, 0x99, 36, 110,
+            90, 0x89, 36, 0, 0x82, 0x68, 0x80, 64, 0, 0, 0xff, 0x2f, 0,
+        ]
+        var smf = Data([77, 84, 104, 100, 0, 0, 0, 6, 0, 0, 0, 1, 1, 224, 77, 84, 114, 107, 0, 0, 0, UInt8(events.count)])
+        smf.append(contentsOf: events)
+        try smf.write(to: midi)
+        let engine = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("engine")
+        let app = AppModel(engineDirectory: engine)
+        app.open(dir)
+        defer { app.closeProject() }
+        let beat = try XCTUnwrap(app.beat)
+        beat.player.headless = true
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        beat.attachUndo(undo)
+        XCTAssertEqual(BeatModel.hash(beat.doc), "159074523662")
+        undo.beginUndoGrouping()
+        app.handleDroppedURL(midi)
+        let deadline = Date().addingTimeInterval(15)
+        while app.importingMIDI && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        undo.endUndoGrouping()
+        XCTAssertFalse(app.importingMIDI)
+        XCTAssertTrue(app.beat === beat)
+        XCTAssertNil(app.activeError, app.activeError?.summary ?? "")
+        XCTAssertEqual(beat.doc.effectiveInstruments.first?.sound, "electric-guitar")
+        XCTAssertEqual(beat.doc.effectiveClips.first?.notes.first?.pitch, 64)
+        XCTAssertEqual(beat.doc.sections.first?.pattern.hits["kick"]?.first?.offset, 0.25)
+        XCTAssertEqual(beat.editorTab, .pianoRoll)
+        XCTAssertFalse(beat.files.exists("beat_proposals.json"))
+        XCTAssertTrue(undo.canUndo)
+        undo.undo()
+        XCTAssertFalse(undo.canUndo)
+        XCTAssertEqual(BeatModel.hash(beat.doc), "159074523662")
+    }
+
     func testLegacyBeatDecodeAndHashStayIdentical() throws {
         let doc = BeatDocument.template(.boomBap, seed: 42)
         let enc = JSONEncoder()

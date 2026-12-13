@@ -193,6 +193,8 @@ public struct LinkOp: Codable, Equatable, Sendable {
         case deleteMark = "delete_mark"
         case chooseCandidate = "choose_candidate"
         case reopenMark = "reopen_mark"
+        /// 보관: put a fixed version (`candidate_id` of `mark_id`) away. The chosen one is refused.
+        case archiveCandidate = "archive_candidate"
         case requestAI = "request_ai"
         case triggerRender = "trigger_render"
         case triggerMaster = "trigger_master"
@@ -466,6 +468,29 @@ public enum LinkValidation {
         return scalars.dropFirst().allSatisfy {
             isLowerAlphaNum($0) || $0 == "_" || $0 == "-"
         }
+    }
+
+    /// A Tailscale address: IPv4 inside 100.64.0.0/10 (CGNAT, what a tailnet hands out) or IPv6 inside Tailscale's
+    /// ULA prefix fd7a:115c:a1e0::/48. Brackets and a zone suffix are accepted, as in `isAllowedLocalHost`.
+    public static func isTailscaleHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if let pct = host.firstIndex(of: "%") {
+            host = String(host[..<pct])
+        }
+        guard !host.isEmpty else { return false }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4 {
+            let octets = parts.compactMap { UInt8($0) }
+            return octets.count == 4 && octets[0] == 100 && (64...127).contains(octets[1])
+        }
+        // fd7a:115c:a1e0::/48, with or without leading zeros in a group
+        let groups = host.split(separator: ":", omittingEmptySubsequences: false)
+        guard groups.count >= 4, groups.count <= 8 else { return false }
+        let head = groups.prefix(3).map { UInt16($0, radix: 16) }
+        return head == [0xfd7a, 0x115c, 0xa1e0]
     }
 
     public static func isAllowedLocalHost(_ rawHost: String) -> Bool {

@@ -265,9 +265,13 @@ private struct BeatAUInspector: View {
     @ObservedObject var editor: BeatAUWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 0) {
+            // the plug-in's own header: a lamp that is lit while it processes, bypass and its factory presets
+            HStack(spacing: 8) {
+                LED(color: Theme.candidate, on: !editor.bypass)
                 Toggle("바이패스", isOn: Binding(get: { editor.bypass }, set: editor.setBypass))
+                    .toggleStyle(.switch).controlSize(.small).tint(Color(Theme.caution))
+                    .font(.system(size: 12, weight: .medium))
                 Spacer()
                 if !editor.presets.isEmpty {
                     Picker("팩토리 프리셋", selection: Binding(get: { editor.preset }, set: editor.choosePreset)) {
@@ -277,35 +281,43 @@ private struct BeatAUInspector: View {
                     .fixedSize()
                 }
             }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .studioBar()
             if let controller = editor.customView {
                 BeatAUCustomView(controller: controller)
                     .id(ObjectIdentifier(controller))
                     .frame(minHeight: 250)
             } else if editor.parameters.isEmpty {
-                Text("조절할 파라미터가 없어요.").foregroundStyle(.secondary)
+                Text("조절할 파라미터가 없어요.").font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
+                    .padding(14)
                 Spacer()
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(editor.parameters, id: \.address) { parameter in
                             HStack {
-                                Text(parameter.displayName).lineLimit(1)
+                                Text(parameter.displayName).font(.system(size: 12)).foregroundStyle(Color(Theme.ink)).lineLimit(1)
                                 Slider(value: Binding(get: { Double(parameter.value.isFinite ? parameter.value : parameter.minValue) }, set: {
                                     parameter.value = AUValue($0)
                                     editor.scheduleCapture()
                                 }), in: Double(parameter.minValue)...Double(parameter.maxValue))
+                                .controlSize(.small)
+                                .tint(Color(Theme.loop))
                                 .accessibilityLabel(Text(parameter.displayName))
                                 Text(parameter.string(fromValue: nil))
-                                    .monospacedDigit().foregroundStyle(.secondary)
+                                    .font(Theme.readout(10.5, weight: .regular)).foregroundStyle(Color(Theme.sub))
                                     .frame(minWidth: 46, alignment: .trailing)
                             }
                         }
                     }
+                    .padding(12)
+                    .studioCard(shadow: false)
+                    .padding(14)
                 }
             }
         }
-        .padding(14)
         .frame(minWidth: 350, minHeight: 180)
+        .background(Color(Theme.canvas))
     }
 }
 

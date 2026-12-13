@@ -40,6 +40,42 @@ final class TransportTests: ProjectTestCase {
         XCTAssertEqual(c.pps, zoom, accuracy: 1e-9, "the zoom stays")
     }
 
+    /// An open marker: its fixed versions sit under the original, 차이 under them, then the two spectrograms
+    /// (원본 over the compared one); 음표 and the instruments follow and are reached by scrolling.
+    func testTimelineLayoutStacksAnOpenMarkersLanes() {
+        for size in [CGSize(width: 960, height: 540), CGSize(width: 1440, height: 850)] {
+            var layout = TimelineLayout(bounds: CGRect(origin: .zero, size: size), showSpectrum: true, stemCount: 4,
+                                        gutter: TimelineLayout.gutterStems, noteRows: 16, takeCount: 4, pairedSpectrum: true)
+            XCTAssertEqual(layout.wave.minY, TimelineLayout.pinned)
+            XCTAssertGreaterThanOrEqual(layout.wave.height, TimelineLayout.waveMin)
+            XCTAssertEqual(layout.takeHeaderRect.minY, layout.wave.maxY)
+            for i in 0..<4 {
+                XCTAssertEqual(layout.takeRect(i).height, TimelineLayout.takeRow)
+                XCTAssertEqual(layout.takeRect(i).minY, layout.takeHeaderRect.maxY + CGFloat(i) * TimelineLayout.takeRow)
+            }
+            XCTAssertEqual(layout.diffRect.minY, layout.takeRect(3).maxY)
+            let lanes = layout.spectroLanes
+            XCTAssertEqual(lanes.count, 2)
+            XCTAssertEqual(lanes[0].minY, layout.diffRect.maxY)
+            XCTAssertEqual(lanes[1].minY, lanes[0].maxY)
+            XCTAssertGreaterThanOrEqual(lanes[0].height, 100)
+            XCTAssertEqual(layout.notesLane.minY, lanes[1].maxY)
+            XCTAssertGreaterThan(layout.stemRect(0).minY, layout.notesLane.maxY - 0.5)
+            // the instruments are below the fold, and scrolling to the bottom brings the last one in
+            XCTAssertGreaterThan(layout.maxScrollY, 0)
+            layout.scrollY = layout.maxScrollY
+            XCTAssertLessThanOrEqual(layout.stemRect(3).maxY, size.height + 0.5)
+        }
+        // one spectrogram while nothing is compared, folded to a strip when it is off
+        let single = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1440, height: 850), showSpectrum: true, stemCount: 0,
+                                    gutter: TimelineLayout.gutterStems, noteRows: 0, takeCount: 0, pairedSpectrum: false)
+        XCTAssertEqual(single.spectroLanes.count, 1)
+        let folded = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 1440, height: 850), showSpectrum: false, stemCount: 0,
+                                    gutter: TimelineLayout.gutterStems, noteRows: 0)
+        XCTAssertTrue(folded.spectroLanes.isEmpty)
+        XCTAssertEqual(folded.spectroFoldLane.height, TimelineLayout.spectroFold)
+    }
+
     func testTimelineLayoutKeepsSpectrogramAnd12StemsAccessibleOnSmallWindows() {
         let sizes = [
             CGSize(width: 960, height: 540),
@@ -59,8 +95,10 @@ final class TransportTests: ProjectTestCase {
                 if size.height == 540 || noteRows > 0 {
                     XCTAssertGreaterThan(layout.maxScrollY, 0)
                 }
-                XCTAssertEqual(layout.rulerLane.minY, 0)
-                XCTAssertEqual(layout.lyricsLane.minY, TimelineLayout.ruler)
+                // the pinned lanes: 곡 전체, the ruler, 구간, 마커, 가사
+                XCTAssertEqual(layout.overviewLane.minY, 0)
+                XCTAssertEqual(layout.rulerLane.minY, TimelineLayout.overview)
+                XCTAssertEqual(layout.lyricsLane.maxY, TimelineLayout.pinned)
 
                 // Every stem has easy-to-hit height and is reachable between pinned lyrics and window bottom
                 for i in 0..<12 {
@@ -75,8 +113,8 @@ final class TransportTests: ProjectTestCase {
 
                 // Scrolling to bottom reveals the entire spectrogram below pinned lanes
                 layout.scrollY = layout.maxScrollY
-                XCTAssertEqual(layout.rulerLane.minY, 0)
-                XCTAssertEqual(layout.lyricsLane.minY, TimelineLayout.ruler)
+                XCTAssertEqual(layout.overviewLane.minY, 0)
+                XCTAssertEqual(layout.lyricsLane.maxY, TimelineLayout.pinned)
                 XCTAssertGreaterThanOrEqual(layout.spectro.minY, layout.lyricsLane.maxY)
                 XCTAssertLessThanOrEqual(layout.spectro.maxY, size.height + 0.5)
             }

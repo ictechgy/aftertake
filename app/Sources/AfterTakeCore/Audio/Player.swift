@@ -79,6 +79,10 @@ public final class Player {
         e.connect(node, to: timePitch, format: format)
         e.connect(timePitch, to: eq, format: format)
         e.connect(eq, to: e.mainMixerNode, format: format)
+        // debug builds: a scripted run plays, meters and moves the playhead with nothing coming out of the speakers
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        if ProcessInfo.processInfo.environment["AFTERTAKE_SILENT"] == "1" { e.mainMixerNode.outputVolume = 0 }
+        #endif
         e.prepare()
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e,
                                                           queue: .main) { [weak self] _ in

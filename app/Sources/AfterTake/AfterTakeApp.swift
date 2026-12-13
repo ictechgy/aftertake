@@ -32,6 +32,8 @@ struct AfterTakeApp: App {
                 }
         }
         .defaultSize(width: 1180, height: 780)
+        // 설정… (⌘,): which side the song screen is on
+        Settings { SettingsView(model: model) }
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("노래 파일·ZIP·폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
@@ -43,8 +45,11 @@ struct AfterTakeApp: App {
                     }
                 }
                 Divider()
+                Button("스템 가져오기…") { Panels.importStems(model) }
+                    .disabled(model.meta == nil || !model.canImportMIDI)
                 Button("MIDI 가져오기…") { Panels.importMIDI(model) }
-                    .disabled(model.meta == nil || model.importingMIDI)
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .disabled(model.beat == nil ? !model.canImportMIDI : model.importingMIDI)
                 Button("박자·마디 분석") { model.analyzeBeats() }
                     .disabled(model.meta == nil || model.analyzingBeats)
                 Divider()
@@ -54,13 +59,25 @@ struct AfterTakeApp: App {
                 .disabled(model.root == nil)
             }
             CommandGroup(replacing: .saveItem) {
+                Button("발매 전 점검표…") { model.showReleaseChecklist = true }
+                    .disabled(model.meta == nil || model.beat != nil || model.showSaveSheet)
                 Button("고친 곡 저장…") { model.showSaveSheet = true }.keyboardShortcut("s")
                     .disabled(model.meta == nil || model.beat != nil)
             }
             CommandGroup(after: .toolbar) {
+                // the timeline's groups, in the order they stand at an open marker (the easy side has none of them)
+                Toggle("수정본 줄 모두 보기", isOn: Binding(get: { !model.takesFolded }, set: { model.setTakesFolded(!$0) }))
+                    .keyboardShortcut("1", modifiers: [.command])
+                    .disabled(model.meta == nil || !model.canFoldTakes)
                 Toggle("스펙트로그램 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
                     .keyboardShortcut("2", modifiers: [.command])
-                    .disabled(model.meta == nil)
+                    .disabled(model.meta == nil || model.songEasy)
+                Toggle("음표 보기", isOn: Binding(get: { model.notesShown }, set: { model.setNotesShown($0) }))
+                    .keyboardShortcut("3", modifiers: [.command])
+                    .disabled(model.meta == nil || model.songEasy || !model.hasNotes)
+                Toggle("스템 줄 보기", isOn: Binding(get: { model.showStems }, set: { model.showStems = $0 }))
+                    .keyboardShortcut("4", modifiers: [.command])
+                    .disabled(model.meta == nil || model.songEasy || !model.hasStems)
                 Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
                     .disabled(model.meta == nil)
                 Divider()
@@ -94,7 +111,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // a bare `swift run` binary has no bundle: make it a regular app with a Dock icon and menu bar
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        // a scripted run (AFTERTAKE_SCRIPT) stays behind whatever the person is doing
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        let behind = ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT_BACKGROUND"] == "1"
+        #else
+        let behind = false
+        #endif
+        if !behind { NSApp.activate(ignoringOtherApps: true) }
         // After typing a memo, SwiftUI keeps the text field focused when a row or button is clicked, so 1-9,
         // Space and M would go into the memo. A click anywhere but on text hands the keys back to the timeline.
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
@@ -110,9 +133,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
             NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
         }
+        // Debug builds: AFTERTAKE_SCRIPT=<file> plays clicks, drags and keys into the app's own windows (DebugScript)
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        if let script = env["AFTERTAKE_SCRIPT"], let model { DebugScript.start(path: script, model: model) }
+        #endif
         if let path = env["AFTERTAKE_SNAPSHOT"] {
             let delay = Double(env["AFTERTAKE_SNAPSHOT_DELAY"] ?? "6") ?? 6
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay - 1.5) { [weak self] in
+            // AFTERTAKE_SNAPSHOT_SETTLE: how long before the image the settings below are applied (a marker's
+            // fixed versions need a moment to load before their lanes can be drawn)
+            let settle = min(delay, Double(env["AFTERTAKE_SNAPSHOT_SETTLE"] ?? "1.5") ?? 1.5)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay - settle) { [weak self] in
                 guard let model = self?.model else { return }
                 // AFTERTAKE_VIEW=a,b  AFTERTAKE_ACTIVE=n  AFTERTAKE_SELECT=a,b  AFTERTAKE_CURSOR=t
                 let pair = { (k: String) -> (Double, Double)? in
@@ -126,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let s = pair("AFTERTAKE_SELECT") { model.selection = s.0...s.1 }
                 if let b = pair("AFTERTAKE_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with AFTERTAKE_SELECT
                 if env["AFTERTAKE_SPECTRUM"] == "1" { model.showSpectrum = true }
+                if let v = env["AFTERTAKE_STEMS"] { model.showStems = v != "0" }                        // 0: the stem rows folded
                 if let c = env["AFTERTAKE_CURSOR"].flatMap(Double.init) { model.seek(c) }
                 if let part = env["AFTERTAKE_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표
                 if let t = env["AFTERTAKE_PICK"].flatMap(Double.init), let track = model.noteTrack,
@@ -133,7 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     model.pickNote(n, part: track.part)                                                  // 음 고르기
                 }
                 if let k = env["AFTERTAKE_MARK"] { if k == "1" { model.addMark() } }
-                if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: false) }
+                if let id = env["AFTERTAKE_SELECT_MARK"] { model.selectMark(id, reveal: env["AFTERTAKE_REVEAL"] == "1") }   // REVEAL: zoomed onto it
+                // the opened marker's fixed versions: every lane, or folded to the one compared (unsaid: folded from four)
+                if let t = env["AFTERTAKE_TAKES"], t == "all" || t == "one" { model.setTakesFolded(t == "one") }
                 // 1-9: the open marker's fix with that number, as its key does (it waits for one still loading);
                 // 0, 11 and 12-14 are the original, the 완성본 and the codec versions
                 if let a = env["AFTERTAKE_ACTIVE"].flatMap(Int.init) { (1...9).contains(a) ? model.pressDigit(a) : model.setActive(a) }
@@ -151,6 +184,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if env["AFTERTAKE_BEAT_PICKER"] == "initial" { b.showVibePicker = true }
                     else if env["AFTERTAKE_BEAT_PICKER"] == "1" { b.openVibePicker() }
                     if env["AFTERTAKE_BEAT_OPEN"] == "1" { b.detailedMode = true; b.showGrid = true; b.showMore = true }   // the folded parts
+                    // 자세히 고치기's tab (section, piano, tracks, mixer), and the strip the mixer's panel shows
+                    switch env["AFTERTAKE_BEAT_TAB"] {
+                    case "section": b.detailedMode = true; b.editorTab = .section
+                    case "piano": b.detailedMode = true; b.editorTab = .pianoRoll
+                    case "tracks": b.detailedMode = true; b.editorTab = .tracks
+                    case "mixer": b.detailedMode = true; b.editorTab = .mixer
+                    default: break
+                    }
+                    if let row = env["AFTERTAKE_BEAT_MIXER_ROW"] { b.mixerRow = row }
+                    if env["AFTERTAKE_BEAT_AUTOMATION"] == "1" { b.showAutomation = true }
                     if env["AFTERTAKE_BEAT_PREVIEW_PROPOSAL"] == "1", let p = b.proposals.first {
                         b.previewOnPick = false
                         b.previewProposal(p.id)
@@ -240,28 +283,43 @@ enum Panels {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = true
-        p.allowedContentTypes = [.audio, .zip, .folder]
+        p.allowsMultipleSelection = true
+        p.allowedContentTypes = [.audio, .midi, .zip, .folder]
         p.prompt = String(localized: "가져오기")
-        p.message = String(localized: "노래 파일(.mp3·.wav·.m4a·.flac·.aiff), Suno ZIP, 또는 곡 폴더를 선택하세요. 사본으로 가져오며 원래 파일은 바뀌지 않아요.")
+        p.message = String(localized: "전체 곡과 스템, MIDI를 함께 선택하거나 Suno ZIP 또는 곡 폴더를 선택하세요. 원본은 그대로 남아요.")
         if let last = UserDefaults.standard.string(forKey: "lastImportParent") {
             p.directoryURL = URL(fileURLWithPath: last)
         }
         if p.runModal() == .OK, let url = p.url {
             UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastImportParent")
-            model.importSong(url)
+            model.importSong(p.urls)
         }
     }
 
-    /// MIDI 가져오기: a folder of `<part>.mid` (Suno's stems MIDI) or one multi-track .mid / .midi, e.g. from
-    /// NeuralNote (its v2 weights are CC-BY-NC-4.0, so it stays an outside app and its MIDI comes in here).
-    static func importMIDI(_ model: AppModel) {
+    static func importStems(_ model: AppModel) {
+        guard model.meta != nil, model.canImportMIDI else { return }
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = true
+        p.allowsMultipleSelection = true
+        p.allowedContentTypes = [.audio, .midi, .zip, .folder]
+        p.prompt = String(localized: "가져오기")
+        p.message = String(localized: "스템 파일이나 폴더, Suno ZIP을 선택하세요. 지금 곡의 스템을 교체하고 함께 있는 MIDI도 가져와요.")
+        if p.runModal() == .OK { model.importSong(p.urls, mode: .stems) }
+    }
+
+    static func importMIDI(_ model: AppModel) {
+        guard model.canImportMIDI else { return }
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = true
         p.allowedContentTypes = [.midi, .folder]
         p.prompt = String(localized: "가져오기")
-        p.message = String(localized: "악기별 .mid가 든 폴더(Suno MIDI)나 다트랙 .mid 파일 하나를 선택하세요. NeuralNote 같은 외부 앱에서 만든 MIDI도 돼요 (NeuralNote v2 가중치는 CC-BY-NC-4.0 비상업용이라 앱 밖에서 써요).")
-        if p.runModal() == .OK, let url = p.url { model.importMIDI(url) }
+        p.message = model.beat == nil
+            ? String(localized: "MIDI 파일이나 악기별 MIDI가 든 폴더를 선택하세요.")
+            : String(localized: "MIDI 파일이나 폴더를 선택하세요. 편집할 수 있는 클립과 드럼을 비트 끝에 추가해요.")
+        if p.runModal() == .OK { model.importMIDI(p.urls) }
     }
 
     static func defaultExportParent() -> URL {

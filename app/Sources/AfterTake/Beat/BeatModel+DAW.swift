@@ -1,7 +1,50 @@
 import AppKit
 import Foundation
 
+struct BeatMIDIImport: Decodable {
+    struct Report: Decodable {
+        let start_bar: Int
+        let track_count: Int
+        let clips: Int
+        let drum_hits: Int
+        let warnings: [String: Int]
+    }
+    let beat: BeatDocument
+    let report: Report
+    let base_updated: String
+}
+
 extension BeatModel {
+    var canImportMIDI: Bool {
+        !unreadable && !isPreviewingProposal && !recordingBusy && !importingAudio && !showVibePicker
+    }
+
+    func applyMIDIImport(_ result: BeatMIDIImport, to base: BeatDocument) {
+        guard canImportMIDI, doc == base, result.base_updated == base.updated else {
+            showError(String(localized: "변환 중 비트가 바뀌었어요. MIDI를 다시 가져와 주세요."))
+            return
+        }
+        let next = result.beat
+        let report = result.report
+        guard let section = next.locate(bar: report.start_bar), next.sections.count <= BeatDocument.maxSections,
+              next.tracks.count <= BeatDocument.maxTracks, next.effectiveClips.count <= BeatDocument.maxClips,
+              next.effectiveInstruments.count <= BeatDocument.maxInstruments else {
+            showError(String(localized: "변환 결과를 읽지 못했어요."))
+            return
+        }
+        change(String(localized: "MIDI 가져오기")) { $0 = next }
+        select(next.sections[section.section].id)
+        let first = next.effectiveClips.dropFirst(base.effectiveClips.count).first
+        selectedClipID = first?.id
+        selectedInstrumentID = first?.track_id
+        detailedMode = true
+        editorTab = first == nil ? .section : .pianoRoll
+        if first == nil { showGrid = true }
+        let count = report.warnings.values.reduce(0, +)
+        status = String(localized: "MIDI 트랙 \(report.track_count)개 · 클립 \(report.clips)개 · 드럼 \(report.drum_hits)타")
+            + (count == 0 ? "" : String(localized: " · 조정 또는 생략 \(count)건"))
+    }
+
     // MARK: DAW helpers
 
     var selectedClip: MidiClip? { selectedClipID.flatMap { activeDoc.clip($0) } }
