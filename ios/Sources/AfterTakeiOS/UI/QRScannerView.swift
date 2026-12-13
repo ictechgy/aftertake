@@ -1,113 +1,176 @@
 import AVFoundation
 import SwiftUI
 
+/// The camera, masked down to a viewfinder. Dark in both themes: it is a camera.
 struct QRScannerView: View {
     let onScanned: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var permissionStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var cameraError: String?
 
+    private static let finderSize: CGFloat = 248
+    private static let matte = Color(red: 0.05, green: 0.055, blue: 0.07)
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                #if targetEnvironment(simulator)
-                VStack(spacing: 14) {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(.system(size: 54))
-                        .foregroundStyle(.white.opacity(0.75))
-                    Text("시뮬레이터에서는 카메라 스캔을 쓸 수 없어요")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text("Mac의 ‘연결 링크 복사’ 또는 PIN 입력으로 연결해 주세요.")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.center)
+        ZStack {
+            Self.matte.ignoresSafeArea()
+            content
+        }
+        .overlay(alignment: .topLeading) {
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark").font(.system(size: 12, weight: .bold))
+                    Text("닫기").font(.system(size: 15, weight: .semibold))
                 }
-                .padding(28)
-                #else
-                if let err = cameraError {
-                    VStack(spacing: 14) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 42))
-                            .foregroundStyle(.yellow)
-                        Text(err)
-                            .font(.subheadline)
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                        Button("PIN으로 직접 입력하기") {
-                            dismiss()
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    .padding(28)
-                } else {
-                    switch permissionStatus {
-                    case .authorized:
-                        QRScannerRepresentable(
-                            onScanned: { code in
-                                onScanned(code)
-                                dismiss()
-                            },
-                            onError: { msg in
-                                cameraError = msg
-                            }
-                        )
-                        .ignoresSafeArea()
-                        VStack {
-                            Spacer()
-                            RoundedRectangle(cornerRadius: 18)
-                                .stroke(Color.white.opacity(0.85), lineWidth: 3)
-                                .frame(width: 240, height: 240)
-                            Spacer()
-                            Text("Mac AfterTake 화면의 QR 코드를 비춰 주세요")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .padding(.bottom, 32)
-                        }
-                    case .denied, .restricted:
-                        VStack(spacing: 14) {
-                            Image(systemName: "camera.fill")
-                                .font(.system(size: 44))
-                                .foregroundStyle(.white.opacity(0.8))
-                            Text("카메라 접근 권한이 필요해요")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                            Text("설정 > AfterTake에서 카메라 접근을 허용하거나 PIN을 직접 입력해 주세요.")
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.75))
-                                .multilineTextAlignment(.center)
-                            Button("PIN으로 직접 입력하기") {
-                                dismiss()
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .padding(28)
-                    case .notDetermined:
-                        ProgressView()
-                            .tint(.white)
-                            .task {
-                                let granted = await AVCaptureDevice.requestAccess(for: .video)
-                                permissionStatus = granted ? .authorized : .denied
-                            }
-                    @unknown default:
-                        EmptyView()
-                    }
-                }
-                #endif
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .studioHUD(radius: 18)
             }
-            .navigationTitle("QR 스캔")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("닫기") { dismiss() }
-                        .foregroundStyle(.white)
-                }
+            .buttonStyle(.plain)
+            .padding(.leading, 16)
+            .padding(.top, 10)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        #if targetEnvironment(simulator)
+        messagePlate(symbol: "qrcode.viewfinder",
+                     title: "시뮬레이터에서는 카메라를 쓸 수 없어요",
+                     detail: "Mac의 ‘연결 링크 복사’를 붙여넣거나 Tailscale IP와 PIN을 입력해 주세요.")
+        #else
+        if let err = cameraError {
+            messagePlate(symbol: "exclamationmark.triangle", title: "카메라를 열지 못했어요", detail: err)
+        } else {
+            switch permissionStatus {
+            case .authorized:
+                QRScannerRepresentable(
+                    onScanned: { code in
+                        onScanned(code)
+                        dismiss()
+                    },
+                    onError: { msg in
+                        cameraError = msg
+                    }
+                )
+                .ignoresSafeArea()
+                viewfinder
+            case .denied, .restricted:
+                messagePlate(symbol: "camera",
+                             title: "카메라 접근 권한이 필요해요",
+                             detail: "설정 > AfterTake에서 카메라를 허용하거나, Tailscale IP와 PIN을 직접 입력해 주세요.",
+                             settings: true)
+            case .notDetermined:
+                ProgressView()
+                    .tint(.white)
+                    .task {
+                        let granted = await AVCaptureDevice.requestAccess(for: .video)
+                        permissionStatus = granted ? .authorized : .denied
+                    }
+            @unknown default:
+                EmptyView()
             }
         }
+        #endif
+    }
+
+    /// The matte with a window cut into it, the lit corner brackets, and the hint under them.
+    private var viewfinder: some View {
+        let side = Self.finderSize
+        let window = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return ZStack {
+            Self.matte.opacity(0.78)
+                .overlay(window.frame(width: side, height: side).blendMode(.destinationOut))
+                .compositingGroup()
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            window
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                .frame(width: side, height: side)
+
+            ViewfinderBrackets(radius: 22, arm: 34)
+                // plain white corners: no gradient and no glow (the workbench look has neither)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                .frame(width: side, height: side)
+
+            HStack(spacing: 8) {
+                StudioLED(color: StudioTheme.loop, on: true, size: 7)
+                Text("Mac ‘iPhone 연결’ 창의 Tailscale QR 코드를 비추세요")
+                    .font(.system(size: 14, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .studioHUD(radius: 20)
+            .padding(.horizontal, 24)
+            .offset(y: side / 2 + 52)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func messagePlate(symbol: String, title: String, detail: String, settings: Bool = false) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 40, weight: .regular))
+                .foregroundStyle(StudioTheme.sub)
+            Text(title)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(StudioTheme.ink)
+                .multilineTextAlignment(.center)
+            Text(detail)
+                .font(.system(size: 14.5))
+                .foregroundStyle(StudioTheme.sub)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if settings, let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("설정 열기") {
+                    UIApplication.shared.open(url)
+                }
+                .buttonStyle(StudioRaisedButtonStyle(fullWidth: true))
+            }
+            Button("직접 입력하기") {
+                dismiss()
+            }
+            .buttonStyle(StudioPrimaryButtonStyle(fullWidth: true))
+        }
+        .padding(22)
+        .studioCard()
+        .padding(.horizontal, 28)
+    }
+}
+
+/// The four corners of the viewfinder: each an arc with two short arms.
+private struct ViewfinderBrackets: Shape {
+    var radius: CGFloat
+    var arm: CGFloat
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let k = radius
+        // top left
+        p.move(to: CGPoint(x: r.minX, y: r.minY + arm))
+        p.addLine(to: CGPoint(x: r.minX, y: r.minY + k))
+        p.addQuadCurve(to: CGPoint(x: r.minX + k, y: r.minY), control: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX + arm, y: r.minY))
+        // top right
+        p.move(to: CGPoint(x: r.maxX - arm, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX - k, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.minY + k), control: CGPoint(x: r.maxX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + arm))
+        // bottom right
+        p.move(to: CGPoint(x: r.maxX, y: r.maxY - arm))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.maxY - k))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - k, y: r.maxY), control: CGPoint(x: r.maxX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - arm, y: r.maxY))
+        // bottom left
+        p.move(to: CGPoint(x: r.minX + arm, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX + k, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.maxY - k), control: CGPoint(x: r.minX, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - arm))
+        return p
     }
 }
 

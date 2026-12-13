@@ -10,14 +10,101 @@ final class MobilePlayClock: ObservableObject {
     @Published var time: Double = 0
 }
 
+/// Min/max columns of one sound over a span of the song.
+struct WaveBins: Equatable, Sendable {
+    var mins: [Float]
+    var maxs: [Float]
+    var count: Int { min(mins.count, maxs.count) }
+    static let empty = WaveBins(mins: [], maxs: [])
+}
+
+/// The original at drawing resolution, made once from the decoded audio: one column per `blockSize` frames, per
+/// channel (left, right) and mixed. Until the audio is decoded the phone has only the Mac's 1600 mixed columns.
+struct SongWave: Sendable {
+    let blockSize: Int
+    let sampleRate: Double
+    let frames: Int
+    let channels: [WaveBins]
+    let mono: WaveBins
+    let top: Float
+
+    var secondsPerBin: Double { Double(blockSize) / sampleRate }
+}
+
+/// A fixed version around its marker, from its decoded audio: its own sound, and what it took away from the
+/// original, both over `span`.
+struct FixWave: Equatable, Sendable {
+    let cacheKey: String
+    let span: ClosedRange<Double>
+    let sound: WaveBins
+    let removed: WaveBins
+    let removedTop: Float
+}
+
+/// Where a marker stands. Its flag's look follows from this, never from its kind.
+enum MarkPhase: Equatable {
+    /// Fixed versions are waiting to be chosen among.
+    case choose(Int)
+    /// Asked of the AI, nothing back yet.
+    case waiting
+    /// Just marked.
+    case fresh
+    /// A fixed version was chosen.
+    case chosen
+    /// The original was kept.
+    case keptOriginal
+
+    var isDone: Bool { self == .chosen || self == .keptOriginal }
+    var look: StudioFlag.Look {
+        switch self {
+        case .choose: return .choose
+        case .waiting, .fresh: return .hollow
+        case .chosen, .keptOriginal: return .done
+        }
+    }
+
+    static func of(_ mark: Mark, candidates: [Candidate]) -> MarkPhase {
+        if mark.status == "resolved" { return mark.chosen_candidate_id == "original" ? .keptOriginal : .chosen }
+        let n = candidates.filter { $0.mark_id == mark.id }.count
+        if n > 0 { return .choose(n) }
+        return mark.requested != nil ? .waiting : .fresh
+    }
+}
+
+/// What a row of the song list draws: only what this phone has kept of the song (its last opened state).
+struct LibraryStrip: Equatable {
+    struct Dot: Equatable {
+        var position: Double   // 0...1 along the song
+        var look: StudioFlag.Look
+    }
+    var envelope: [Float]      // 0...1, left to right; empty when the phone has no peaks yet
+    var dots: [Dot]
+    var toChoose: Int
+    var total: Int
+    var done: Int
+}
+
 @MainActor
 final class MobileAppStore: ObservableObject {
     private final class PCMTransferBox: @unchecked Sendable {
         let pcm: PCM
         let peaks: LinkPeaks?
-        init(pcm: PCM, peaks: LinkPeaks?) {
+        let wave: SongWave?
+        init(pcm: PCM, peaks: LinkPeaks?, wave: SongWave? = nil) {
             self.pcm = pcm
             self.peaks = peaks
+            self.wave = wave
+        }
+    }
+
+    private final class FixWaveJob: @unchecked Sendable {
+        let original: PCM
+        let fixed: PCM?
+        let file: URL?
+        init(original: PCM, fixed: PCM?, file: URL?) {
+            self.original = original
+            self.fixed = fixed
+            self.file = file
         }
     }
 
@@ -30,9 +117,8 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
-    // MARK: - Discovery & Connection State
+    // MARK: - Connection State (Tailscale: the saved address is used as it is, with no discovery)
 
-    let browser = BonjourBrowser()
     let clock = MobilePlayClock()
 
     @Published private(set) var isPaired = false
@@ -84,6 +170,15 @@ final class MobileAppStore: ObservableObject {
     }
     @Published var loudnessMatch = true { didSet { applyLoudnessGains() } }
 
+    /// The original drawn from its decoded audio (nil until it is decoded).
+    @Published private(set) var songWave: SongWave?
+    /// Fixed versions drawn around their markers, by asset id: only the ones whose audio this phone has.
+    @Published private(set) var fixWaves: [String: FixWave] = [:]
+    /// What the song list draws per song, by slug.
+    @Published private(set) var strips: [String: LibraryStrip] = [:]
+    /// The kind a new marker gets from 마커 추가.
+    @Published var quickKind: MarkKind = .noise
+
     var referenceLabel: String {
         if let cmp = comparisonAssetID, cmp.hasPrefix("codec:"),
            projectState?.assets.contains(where: { $0.asset_id == "master" }) == true {
@@ -110,7 +205,6 @@ final class MobileAppStore: ObservableObject {
     private var stateSlug: String?
     private var isFlushingAll = false
     private var pendingFlushRescan = false
-    private var isRecoveringBonjour = false
     private var lastSceneActive = true
     private var wasPlayingBeforeInterruption = false
 
@@ -127,6 +221,20 @@ final class MobileAppStore: ObservableObject {
     private var slotLoadTasks: [Int: Task<Void, Never>] = [:]
     private var interruptionObserver: NSObjectProtocol?
     private var routeChangeObserver: NSObjectProtocol?
+    private var fixWaveTask: Task<Void, Never>?
+    private var stripTask: Task<Void, Never>?
+
+    #if DEBUG
+    /// A sample song from a folder on the simulator's host (`AFTERTAKE_DEMO`), for looking at the screens without a Mac.
+    private(set) var isDemo = false
+    private var demoStates: [String: LinkProjectState] = [:]
+    private var demoFiles: [String: [String: URL]] = [:]
+    private(set) var demoScreen: String?
+    private(set) var demoMarkID: String?
+    private var demoTime: Double?
+    private var demoHear: Int?
+    private var demoPosed = false
+    #endif
 
     private static let serverIDKey = "afterTakeLink.serverID"
     private static let hostKey = "afterTakeLink.host"
@@ -166,11 +274,16 @@ final class MobileAppStore: ObservableObject {
                 await flushAllPendingOps()
             }
         }
+        #if DEBUG
+        loadDemoIfAsked()
+        #endif
     }
 
     deinit {
         sseTask?.cancel()
         cursorTimer?.invalidate()
+        fixWaveTask?.cancel()
+        stripTask?.cancel()
         for (_, t) in slotLoadTasks { t.cancel() }
         if let obs = interruptionObserver { NotificationCenter.default.removeObserver(obs) }
         if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
@@ -201,10 +314,14 @@ final class MobileAppStore: ObservableObject {
     // MARK: - Pairing & SSE Lifecycle
 
     func handleIncomingURL(_ url: URL) {
-        guard let payload = LinkPairingPayload(url: url),
-              LinkValidation.isAllowedLocalHost(payload.host) else {
+        guard let payload = LinkPairingPayload(url: url) else { return }
+        guard LinkValidation.isTailscaleHost(payload.host) else {
+            // A link that points somewhere else is never prefilled: say why and let the user type the address.
+            pairingError = Self.notTailscaleLinkMessage
+            showPairingSheet = true
             return
         }
+        pairingError = nil
         pendingPairingPayload = payload
         showPairingSheet = true
     }
@@ -214,6 +331,10 @@ final class MobileAppStore: ObservableObject {
         let cleanPIN = pin.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty, port > 0, port <= 65535 else {
             pairingError = "Mac 주소 또는 포트를 확인해 주세요."
+            return false
+        }
+        guard LinkValidation.isAllowedLocalHost(cleanHost) else {
+            pairingError = Self.badHostMessage
             return false
         }
         guard !cleanPIN.isEmpty else {
@@ -270,9 +391,20 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
-    func updateConnectionEndpoint(host: String, port: Int) {
+    /// Keeps the token and points it at a new address (the Mac's Tailscale IP changed). false: the address is not
+    /// one this app connects to, and `pairingError` says so.
+    @discardableResult
+    func updateConnectionEndpoint(host: String, port: Int) -> Bool {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanHost.isEmpty, port > 0, port <= 65535 else { return }
+        guard !cleanHost.isEmpty, port > 0, port <= 65535 else {
+            pairingError = "Mac 주소 또는 포트를 확인해 주세요."
+            return false
+        }
+        guard LinkValidation.isAllowedLocalHost(cleanHost) else {
+            pairingError = Self.badHostMessage
+            return false
+        }
+        pairingError = nil
         pairedHost = cleanHost
         pairedPort = port
         defaults.set(cleanHost, forKey: Self.hostKey)
@@ -285,7 +417,13 @@ final class MobileAppStore: ObservableObject {
                 await loadProject(slug: slug)
             }
         }
+        return true
     }
+
+    static let notTailscaleLinkMessage =
+        "이 연결 링크는 Tailscale 주소가 아니에요. Mac에서 Tailscale을 켠 뒤 ‘iPhone 연결’ 창을 다시 열어 QR을 스캔해 주세요."
+    static let badHostMessage =
+        "Mac의 Tailscale IP(100.x.y.z)를 입력해 주세요. 인터넷 주소로는 연결하지 않아요."
 
     func unpair() {
         let oldID = pairedServerID
@@ -328,6 +466,9 @@ final class MobileAppStore: ObservableObject {
                 currentTime = player?.currentTime ?? currentTime
                 startCursorTimer()
             }
+            #if DEBUG
+            if isDemo { return }
+            #endif
             guard isPaired else { return }
             if sseTask == nil {
                 startSSE()
@@ -375,12 +516,8 @@ final class MobileAppStore: ObservableObject {
                     self.handleUnauthorizedError()
                 }
             },
-            onConnectionFailure: { [weak self] failures in
-                await MainActor.run {
-                    guard let self, self.sessionGeneration == sGen, failures >= 2 else { return }
-                    self.attemptBonjourRecovery()
-                }
-            },
+            // A Tailscale address does not move, so a failed stream only waits for its own retry (1, 2, 5, 10 s).
+            onConnectionFailure: { _ in },
             onEvent: { [weak self] event in
                 await MainActor.run {
                     guard let self, self.sessionGeneration == sGen else { return }
@@ -388,23 +525,6 @@ final class MobileAppStore: ObservableObject {
                 }
             }
         )
-    }
-
-    private func attemptBonjourRecovery() {
-        guard !isRecoveringBonjour, !pairedServerName.isEmpty else { return }
-        isRecoveringBonjour = true
-        let targetName = pairedServerName
-        let sGen = sessionGeneration
-        Task {
-            let resolved = await BonjourBrowser.resolveHost(named: targetName, timeout: 4.0)
-            await MainActor.run {
-                self.isRecoveringBonjour = false
-                guard self.sessionGeneration == sGen, let resolved else { return }
-                if resolved.host != self.pairedHost || resolved.port != self.pairedPort {
-                    self.updateConnectionEndpoint(host: resolved.host, port: resolved.port)
-                }
-            }
-        }
     }
 
     private func handleSSEEvent(_ evt: LinkEvent) {
@@ -446,6 +566,7 @@ final class MobileAppStore: ObservableObject {
             projects = list
             isOnline = true
             writeCachedProjects(list)
+            loadStrips()
         } catch LinkClientError.unauthorized {
             if sessionGeneration == sGen { handleUnauthorizedError() }
         } catch {
@@ -472,6 +593,13 @@ final class MobileAppStore: ObservableObject {
             currentTime = 0
             looping = false
         }
+
+        #if DEBUG
+        if isDemo {
+            if let demo = demoStates[slug] { applyProjectState(demo, slug: slug) }
+            return
+        }
+        #endif
 
         if let cached = readCachedState(slug: slug), sessionGeneration == sGen, loadGeneration == lGen {
             let rebased = rebasedState(cached, slug: slug)
@@ -588,6 +716,7 @@ final class MobileAppStore: ObservableObject {
            let cmpAsset = state.assets.first(where: { $0.asset_id == cmpID }) {
             ensureAssetLoaded(cmpAsset, intoSlot: 1, state: state, slug: slug, switchToWhenReady: selectedAssetID == cmpID)
         }
+        updateStrip(slug: slug, state: state)
         updateNowPlayingInfo()
     }
 
@@ -607,6 +736,10 @@ final class MobileAppStore: ObservableObject {
         slot0CacheKey = nil
         slot1AssetID = nil
         slot1CacheKey = nil
+        fixWaveTask?.cancel()
+        fixWaveTask = nil
+        songWave = nil
+        fixWaves = [:]
         loadedAssetIDs.removeAll()
         loadingAssetIDs.removeAll()
         isPlaying = false
@@ -710,7 +843,7 @@ final class MobileAppStore: ObservableObject {
         let sGen = sessionGeneration
         let lGen = loadGeneration
         let dir = slugCacheDir(slug)
-        let localFileURL = existingCachedAssetURL(for: asset, in: dir)
+        let localFileURL = localAssetURL(for: asset, slug: slug)
         let preferALAC = asset.format != "f32" && asset.format != "m4a"
         let host = pairedHost
         let port = pairedPort
@@ -726,6 +859,9 @@ final class MobileAppStore: ObservableObject {
             defer {
                 if self.inFlightLoads[slot]?.token == loadToken {
                     self.inFlightLoads.removeValue(forKey: slot)
+                }
+                // a load that another sound replaced in this slot clears its own flag too: its row would spin for ever
+                if self.inFlightLoads[slot]?.cacheKey != asset.cache_key {
                     self.loadingAssetIDs.remove(asset.asset_id)
                 }
             }
@@ -751,6 +887,7 @@ final class MobileAppStore: ObservableObject {
                 if Task.isCancelled || self.sessionGeneration != sGen || self.loadGeneration != lGen { return }
 
                 let needPeaks = (asset.asset_id == "original" && state.peaks == nil)
+                let needWave = asset.asset_id == "original"
                 let isRawFloat = (asset.format == "f32" || fileToLoad.pathExtension.lowercased() == "f32")
                 let box: PCMTransferBox = try await Task.detached(priority: .userInitiated) {
                     try Task.checkCancellation()
@@ -762,7 +899,9 @@ final class MobileAppStore: ObservableObject {
                     }
                     try Task.checkCancellation()
                     let peaks = needPeaks ? LinkPeaks.downsample(Peaks(pcm), sampleRate: pcm.sampleRate) : nil
-                    return PCMTransferBox(pcm: pcm, peaks: peaks)
+                    try Task.checkCancellation()
+                    let wave = needWave ? MobileAppStore.makeSongWave(pcm) : nil
+                    return PCMTransferBox(pcm: pcm, peaks: peaks, wave: wave)
                 }.value
 
                 guard !Task.isCancelled,
@@ -788,7 +927,12 @@ final class MobileAppStore: ObservableObject {
                 self.loadedAssetIDs.insert(asset.asset_id)
                 if let peaks = box.peaks {
                     self.localPeaks = peaks
+                    if let now = self.projectState, self.stateSlug == slug { self.updateStrip(slug: slug, state: now) }
                 }
+                if let wave = box.wave {
+                    self.songWave = wave
+                }
+                self.prepareFixWaves()
                 self.applyLoudnessGains()
                 if switchToWhenReady || (slot == 1 && self.selectedAssetID == asset.asset_id) {
                     self.applyActiveTap()
@@ -1029,6 +1173,30 @@ final class MobileAppStore: ObservableObject {
         enqueueAndApply(op, slug: slug)
     }
 
+    /// 보관: put a fixed version away. It leaves this phone's list (the Mac keeps it, folded under its list, and
+    /// can take it out again). The chosen one cannot be put away. If it was the one being heard, the marker's
+    /// next fixed version is heard instead, or the original when none is left.
+    func archiveCandidate(markID: String, candidateID: String) {
+        guard let slug = activeSlug, stateSlug == slug,
+              let mark = projectState?.marks.first(where: { $0.id == markID }),
+              mark.chosen_candidate_id != candidateID else { return }
+        let own = fixes(for: markID)
+        let next = own.first { $0.number > (own.first { $0.fix.id == candidateID }?.number ?? 0) && $0.fix.id != candidateID }
+            ?? own.first { $0.fix.id != candidateID }
+        let wasHeard = selectedAssetID == "cand:\(candidateID)"
+        let wasCompared = comparisonAssetID == "cand:\(candidateID)"
+        if wasHeard || wasCompared {
+            if wasHeard, let next {
+                selectSource(assetID: "cand:\(next.fix.id)")
+            } else {
+                selectSource(assetID: "original")
+                comparisonAssetID = next.map { "cand:\($0.fix.id)" }
+            }
+        }
+        enqueueAndApply(LinkOp(type: .archiveCandidate, mark_id: markID, candidate_id: candidateID), slug: slug)
+        showToast("보관했어요. Mac에서 다시 꺼낼 수 있어요")
+    }
+
     func reopenMark(_ id: String) {
         guard let slug = activeSlug, stateSlug == slug else { return }
         enqueueAndApply(LinkOp(type: .reopenMark, mark_id: id), slug: slug)
@@ -1052,6 +1220,17 @@ final class MobileAppStore: ObservableObject {
     }
 
     private func enqueueAndApply(_ op: LinkOp, slug: String) {
+        #if DEBUG
+        if isDemo {
+            guard stateSlug == slug, var state = projectState else { return }
+            applyOp(op, to: &state)
+            projectState = state
+            demoStates[slug] = state
+            updateStrip(slug: slug, state: state)
+            if looping && selectedMarkID == op.mark_id { applyLoop() }
+            return
+        }
+        #endif
         var nextMap = pendingOpsBySlug
         nextMap[slug, default: []].append(op)
         guard savePendingOpsToDisk(nextMap) else {
@@ -1063,6 +1242,7 @@ final class MobileAppStore: ObservableObject {
             applyOp(op, to: &state)
             projectState = state
             writeCachedState(state, slug: slug)
+            updateStrip(slug: slug, state: state)
             if looping && selectedMarkID == op.mark_id {
                 applyLoop()
             }
@@ -1126,6 +1306,16 @@ final class MobileAppStore: ObservableObject {
             if let id = op.mark_id, let idx = state.marks.firstIndex(where: { $0.id == id }) {
                 state.marks[idx].requested = (op.requested == false) ? nil : ISO.now()
             }
+        case .archiveCandidate:
+            // numbers are kept: every listed fix gets its number stored before one is taken out
+            guard let id = op.mark_id, let cid = op.candidate_id,
+                  state.marks.first(where: { $0.id == id })?.chosen_candidate_id != cid else { break }
+            let numbers = CandidatesFile(candidates: state.candidates).numbers
+            for i in state.candidates.indices where state.candidates[i].storedNumber == nil {
+                if let n = numbers[state.candidates[i].id] { state.candidates[i].number = n }
+            }
+            state.candidates.removeAll { $0.id == cid && $0.mark_id == id }
+            state.assets.removeAll { $0.asset_id == "cand:\(cid)" }
         case .triggerRender, .triggerMaster:
             break
         }
@@ -1246,6 +1436,381 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
+    // MARK: - What the screens ask (markers, fixed versions, lyrics)
+
+    /// A marker's number: its place in time order, from 1.
+    func number(of mark: Mark) -> Int {
+        (projectState?.marks.firstIndex { $0.id == mark.id } ?? 0) + 1
+    }
+
+    func phase(of mark: Mark) -> MarkPhase {
+        MarkPhase.of(mark, candidates: projectState?.candidates ?? [])
+    }
+
+    /// A marker's fixed versions with their numbers (counted per marker, as the Mac counts them), in that order.
+    func fixes(for markID: String) -> [(number: Int, fix: Candidate)] {
+        guard let state = projectState else { return [] }
+        let numbers = CandidatesFile(candidates: state.candidates).numbers
+        let own = state.candidates.filter { $0.mark_id == markID }
+        return own.enumerated()
+            .map { (number: numbers[$0.element.id] ?? ($0.offset + 1), fix: $0.element) }
+            .sorted { $0.number < $1.number }
+    }
+
+    /// The next marker with fixed versions to choose among, after `markID` in time order (going round once);
+    /// with no `markID`, the first one.
+    func nextToChoose(after markID: String? = nil) -> Mark? {
+        guard let state = projectState else { return nil }
+        let marks = state.marks
+        let waiting = marks.filter {
+            if case .choose = MarkPhase.of($0, candidates: state.candidates) { return true }
+            return false
+        }
+        guard !waiting.isEmpty else { return nil }
+        guard let markID, let at = marks.firstIndex(where: { $0.id == markID }) else { return waiting.first }
+        let later = marks[(at + 1)...].first { m in waiting.contains { $0.id == m.id } }
+        let next = later ?? waiting.first
+        return next?.id == markID ? nil : next
+    }
+
+    /// Where a marker is, in the words of the lyrics (the Mac's wording): "「어느새」 시작", "「어느새」 중간".
+    func place(of mark: Mark) -> String {
+        guard let a = mark.anchor else { return Fmt.clock(mark.start) }
+        let off = a.offset
+        if !mark.isPoint, mark.end >= a.word_start, mark.start <= a.word_start + 0.05 { return "「\(a.text)」에서" }
+        if abs(off) < 0.15 { return off < 0 ? "「\(a.text)」 바로 앞" : "「\(a.text)」 시작" }
+        if off > 0, let lines = projectState?.lyrics?.lines, a.line >= 1, a.line <= lines.count,
+           a.word >= 0, a.word < lines[a.line - 1].words.count,
+           mark.start < lines[a.line - 1].words[a.word].e + (projectState?.lyrics_offset ?? 0) {
+            return "「\(a.text)」 중간"
+        }
+        return String(format: "「%@」 %.1f초 %@", a.text, abs(off), off < 0 ? "앞" : "뒤")
+    }
+
+    /// The stretch of the song a marker's screen shows: the marker in the middle with room on both sides.
+    func markWindow(_ mark: Mark) -> ClosedRange<Double> {
+        let duration = projectState?.project.duration ?? 0
+        let span = max(2.9, (mark.end - mark.start) * 2.4)
+        let mid = (mark.start + mark.end) / 2
+        var lo = mid - span / 2
+        var hi = mid + span / 2
+        if lo < 0 { hi -= lo; lo = 0 }
+        if duration > 0, hi > duration { lo = max(0, lo - (hi - duration)); hi = duration }
+        return lo...max(hi, lo + 0.1)
+    }
+
+    /// The lyric line being sung at `time` (the last one that has started), with its index.
+    func lyricLine(at time: Double) -> (index: Int, line: LyricLine)? {
+        guard let state = projectState, let lines = state.lyrics?.lines, !lines.isEmpty else { return nil }
+        let t = time - state.lyrics_offset
+        guard let idx = lines.lastIndex(where: { $0.start <= t }) else { return nil }
+        return (idx, lines[idx])
+    }
+
+    /// Opens a marker for listening: goes to it, loops it when it is a range, and lines up a fixed version to compare.
+    func openMark(_ mark: Mark) {
+        selectMark(mark, seekToStart: true, loop: true)
+        prepareFixWaves()
+    }
+
+    /// Leaves a marker: the song plays on from where it is, as the original, without the loop.
+    func closeMark() {
+        if looping { looping = false }
+        if hearDifference { hearDifference = false }
+        if selectedAssetID != "original" { selectSource(assetID: "original") }
+    }
+
+    // MARK: - Drawn sound
+
+    nonisolated static func makeSongWave(_ pcm: PCM, blockSize: Int = 256) -> SongWave {
+        let frames = pcm.frames, ch = max(1, pcm.channels)
+        let n = (frames + blockSize - 1) / blockSize
+        var mins = [[Float]](repeating: [Float](repeating: 0, count: n), count: ch)
+        var maxs = mins
+        var monoMin = [Float](repeating: 0, count: n)
+        var monoMax = monoMin
+        var top: Float = 0
+        let base = pcm.base
+        let inv = 1 / Float(ch)
+        for b in 0..<n {
+            let a = b * blockSize, e = min(frames, a + blockSize)
+            var mLo: Float = .greatestFiniteMagnitude, mHi: Float = -.greatestFiniteMagnitude
+            var lo = [Float](repeating: .greatestFiniteMagnitude, count: ch)
+            var hi = [Float](repeating: -.greatestFiniteMagnitude, count: ch)
+            var f = a
+            while f < e {
+                var m: Float = 0
+                for c in 0..<ch {
+                    let v = base[f * ch + c]
+                    m += v
+                    if v < lo[c] { lo[c] = v }
+                    if v > hi[c] { hi[c] = v }
+                }
+                m *= inv
+                if m < mLo { mLo = m }
+                if m > mHi { mHi = m }
+                f += 1
+            }
+            for c in 0..<ch {
+                mins[c][b] = lo[c]; maxs[c][b] = hi[c]
+                top = max(top, abs(lo[c]), abs(hi[c]))
+            }
+            monoMin[b] = mLo; monoMax[b] = mHi
+        }
+        return SongWave(blockSize: blockSize, sampleRate: pcm.sampleRate, frames: frames,
+                        channels: (0..<ch).map { WaveBins(mins: mins[$0], maxs: maxs[$0]) },
+                        mono: WaveBins(mins: monoMin, maxs: monoMax), top: max(top, 1e-6))
+    }
+
+    nonisolated static func makeFixWave(original: PCM, fixed: PCM, span: ClosedRange<Double>, bins: Int,
+                                        cacheKey: String) -> FixWave {
+        let sr = original.sampleRate
+        let frames = min(original.frames, fixed.frames)
+        let a0 = max(0, min(frames, Int(span.lowerBound * sr)))
+        let a1 = max(a0, min(frames, Int(span.upperBound * sr)))
+        var sMin = [Float](repeating: 0, count: bins), sMax = sMin
+        var dMin = sMin, dMax = sMin
+        var dTop: Float = 0
+        let oc = max(1, original.channels), fc = max(1, fixed.channels)
+        let ob = original.base, fb = fixed.base
+        let total = Double(Int(span.upperBound * sr) - Int(span.lowerBound * sr))
+        let origin = Int(span.lowerBound * sr)
+        for b in 0..<bins where total > 0 {
+            let fa = max(a0, origin + Int(Double(b) / Double(bins) * total))
+            let fe = min(a1, origin + Int(Double(b + 1) / Double(bins) * total))
+            guard fe > fa else { continue }
+            var lo: Float = .greatestFiniteMagnitude, hi: Float = -.greatestFiniteMagnitude
+            var dlo: Float = .greatestFiniteMagnitude, dhi: Float = -.greatestFiniteMagnitude
+            var f = fa
+            while f < fe {
+                var o: Float = 0, x: Float = 0
+                for c in 0..<oc { o += ob[f * oc + c] }
+                for c in 0..<fc { x += fb[f * fc + c] }
+                o /= Float(oc); x /= Float(fc)
+                let d = o - x
+                if x < lo { lo = x }
+                if x > hi { hi = x }
+                if d < dlo { dlo = d }
+                if d > dhi { dhi = d }
+                f += 1
+            }
+            sMin[b] = lo; sMax[b] = hi; dMin[b] = dlo; dMax[b] = dhi
+            dTop = max(dTop, abs(dlo), abs(dhi))
+        }
+        return FixWave(cacheKey: cacheKey, span: span, sound: WaveBins(mins: sMin, maxs: sMax),
+                       removed: WaveBins(mins: dMin, maxs: dMax), removedTop: dTop)
+    }
+
+    /// Draws the open marker's fixed versions from the audio this phone already has: the one loaded for listening,
+    /// and any whose file was downloaded before. A fixed version never listened to here has no file, so it stays
+    /// undrawn until it is listened to. Nothing is downloaded for a drawing.
+    func prepareFixWaves() {
+        guard let state = projectState, let slug = stateSlug, let player,
+              let markID = selectedMarkID, let mark = state.marks.first(where: { $0.id == markID }),
+              slot0AssetID == "original", let original = player.source(0) else { return }
+        let span = markWindow(mark)
+        var jobs: [(asset: LinkAsset, job: FixWaveJob)] = []
+        for asset in state.assets where asset.kind == "candidate" && asset.mark_id == markID {
+            if let have = fixWaves[asset.asset_id], have.cacheKey == asset.cache_key, have.span == span { continue }
+            if slot1AssetID == asset.asset_id, slot1CacheKey == asset.cache_key, let pcm = player.source(1) {
+                jobs.append((asset, FixWaveJob(original: original, fixed: pcm, file: nil)))
+            } else if asset.format != "f32", let file = localAssetURL(for: asset, slug: slug) {
+                jobs.append((asset, FixWaveJob(original: original, fixed: nil, file: file)))
+            }
+        }
+        guard !jobs.isEmpty else { return }
+        let decodeDir = slugCacheDir(slug).appendingPathComponent("pcm_cache", isDirectory: true)
+        let sGen = sessionGeneration, lGen = loadGeneration
+        fixWaveTask?.cancel()
+        fixWaveTask = Task { [weak self] in
+            for (asset, job) in jobs {
+                let key = asset.cache_key
+                let wave: FixWave? = await Task.detached(priority: .utility) {
+                    guard let fixed = job.fixed ?? job.file.flatMap({ try? PCM.load($0, cacheDir: decodeDir) }),
+                          abs(fixed.sampleRate - job.original.sampleRate) <= 1 else { return nil }
+                    return MobileAppStore.makeFixWave(original: job.original, fixed: fixed, span: span, bins: 360,
+                                                      cacheKey: key)
+                }.value
+                guard !Task.isCancelled, let self, self.sessionGeneration == sGen, self.loadGeneration == lGen,
+                      self.stateSlug == slug else { return }
+                if let wave { self.fixWaves[asset.asset_id] = wave }
+            }
+        }
+    }
+
+    /// Where this phone keeps an asset's audio, if it has it.
+    private func localAssetURL(for asset: LinkAsset, slug: String) -> URL? {
+        #if DEBUG
+        if isDemo { return demoFiles[slug]?[asset.asset_id] }
+        #endif
+        return existingCachedAssetURL(for: asset, in: slugCacheDir(slug))
+    }
+
+    // MARK: - Song list strips
+
+    nonisolated static func makeStrip(state: LinkProjectState, peaks: LinkPeaks?) -> LibraryStrip {
+        var envelope: [Float] = []
+        if let p = peaks, p.mins.count == p.maxs.count, !p.mins.isEmpty {
+            let columns = min(180, p.mins.count)
+            let top = max(p.top, 1e-6)
+            envelope.reserveCapacity(columns)
+            for c in 0..<columns {
+                let a = c * p.mins.count / columns, e = max(a + 1, (c + 1) * p.mins.count / columns)
+                var v: Float = 0
+                for i in a..<min(e, p.mins.count) { v = max(v, abs(p.mins[i]), abs(p.maxs[i])) }
+                envelope.append(min(1, v / top))
+            }
+        }
+        let duration = max(state.project.duration, 0.001)
+        var dots: [LibraryStrip.Dot] = []
+        var toChoose = 0, done = 0
+        for m in state.marks {
+            let phase = MarkPhase.of(m, candidates: state.candidates)
+            if case .choose = phase { toChoose += 1 }
+            if phase.isDone { done += 1 }
+            dots.append(.init(position: min(1, max(0, m.start / duration)), look: phase.look))
+        }
+        return LibraryStrip(envelope: envelope, dots: dots, toChoose: toChoose, total: state.marks.count, done: done)
+    }
+
+    private func updateStrip(slug: String, state: LinkProjectState) {
+        let peaks = state.peaks ?? (stateSlug == slug ? localPeaks : nil)
+        var strip = Self.makeStrip(state: state, peaks: peaks)
+        if strip.envelope.isEmpty, let old = strips[slug] { strip.envelope = old.envelope }
+        if strips[slug] != strip { strips[slug] = strip }
+    }
+
+    /// Reads the songs this phone has opened before (their kept state) for the song list's strips.
+    func loadStrips() {
+        #if DEBUG
+        if isDemo { return }
+        #endif
+        let missing = projects.map(\.slug).filter { strips[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let files = missing.map { ($0, slugSupportDir($0).appendingPathComponent("state.json")) }
+        let pending = pendingOpsBySlug
+        let sGen = sessionGeneration
+        stripTask?.cancel()
+        stripTask = Task { [weak self] in
+            for (slug, url) in files {
+                let strip: LibraryStrip? = await Task.detached(priority: .utility) {
+                    guard let data = try? Data(contentsOf: url),
+                          let state = try? JSONDecoder().decode(LinkProjectState.self, from: data) else { return nil }
+                    return MobileAppStore.makeStrip(state: state, peaks: state.peaks)
+                }.value
+                guard !Task.isCancelled, let self, self.sessionGeneration == sGen else { return }
+                // a song with changes still waiting to sync is drawn when it is opened (its kept state is behind)
+                if let strip, self.strips[slug] == nil, pending[slug]?.isEmpty ?? true { self.strips[slug] = strip }
+            }
+        }
+    }
+
+    // MARK: - Demo (debug builds only)
+
+    #if DEBUG
+    /// `AFTERTAKE_DEMO=<projects folder>` fills the store from sample projects on disk, with no Mac:
+    /// `AFTERTAKE_DEMO_SCREEN` = library | player | list | marker | info | pairing, `AFTERTAKE_DEMO_MARK` = a marker id,
+    /// `AFTERTAKE_DEMO_TIME` = where the playhead stands, `AFTERTAKE_DEMO_HEAR` = the fixed version's number to hear.
+    private func loadDemoIfAsked() {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["AFTERTAKE_DEMO"], !path.isEmpty else { return }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let fm = FileManager.default
+        guard let folders = try? fm.contentsOfDirectory(atPath: root.path) else { return }
+        sseTask?.cancel()
+        sseTask = nil
+        isDemo = true
+        demoScreen = env["AFTERTAKE_DEMO_SCREEN"]
+        demoMarkID = env["AFTERTAKE_DEMO_MARK"]
+        demoTime = env["AFTERTAKE_DEMO_TIME"].flatMap(Double.init)
+        demoHear = env["AFTERTAKE_DEMO_HEAR"].flatMap(Int.init)
+        pendingOpsBySlug = [:]
+        var list: [LinkProjectSummary] = []
+        let dec = JSONDecoder()
+        for name in folders.sorted() {
+            let dir = root.appendingPathComponent(name, isDirectory: true)
+            guard let metaData = try? Data(contentsOf: dir.appendingPathComponent("project.json")),
+                  let raw = (try? JSONSerialization.jsonObject(with: metaData)) as? [String: Any] else { continue }
+            let title = raw["title"] as? String ?? name
+            if raw["kind"] as? String == "beat" {
+                var seconds = 0.0
+                if let beatData = try? Data(contentsOf: dir.appendingPathComponent("beat.json")),
+                   let beat = (try? JSONSerialization.jsonObject(with: beatData)) as? [String: Any],
+                   let tempo = beat["tempo"] as? Double, tempo > 0,
+                   let sections = beat["sections"] as? [[String: Any]] {
+                    let bars = sections.reduce(0.0) { $0 + (($1["bars"] as? Double) ?? 0) }
+                    seconds = bars * 4 * 60 / tempo
+                }
+                list.append(LinkProjectSummary(slug: name, title: title, kind: "beat", duration: seconds, marks_count: 0,
+                                               resolved_count: 0, has_master: false, updated: nil, open_on_mac: false))
+                continue
+            }
+            guard let meta = try? dec.decode(ProjectMeta.self, from: metaData) else { continue }
+            func read<T: Decodable>(_ file: String, _ type: T.Type) -> T? {
+                (try? Data(contentsOf: dir.appendingPathComponent(file))).flatMap { try? dec.decode(type, from: $0) }
+            }
+            let marks = (read("marks.json", MarksFile.self)?.marks ?? []).sorted { $0.start < $1.start }
+            let candidates = read("candidates.json", CandidatesFile.self)?.candidates ?? []
+            var files: [String: URL] = ["original": dir.appendingPathComponent(meta.audio)]
+            var assets = [LinkAsset(asset_id: "original", label: "원본", kind: "original", format: "wav",
+                                    sample_rate: meta.sample_rate, channels: meta.channels, cache_key: "demo-\(name)-original")]
+            for c in candidates {
+                let file = dir.appendingPathComponent(c.file)
+                guard fm.fileExists(atPath: file.path) else { continue }
+                files["cand:\(c.id)"] = file
+                assets.append(LinkAsset(asset_id: "cand:\(c.id)", label: c.shownLabel, mark_id: c.mark_id, kind: "candidate",
+                                        format: "wav", sample_rate: meta.sample_rate, channels: meta.channels,
+                                        cache_key: "demo-\(name)-\(c.id)"))
+            }
+            demoFiles[name] = files
+            demoStates[name] = LinkProjectState(revision: "demo", project: meta, lyrics: read("lyrics.json", LyricsFile.self),
+                                                lyrics_offset: 0, marks: marks, candidates: candidates, master: nil,
+                                                codec: nil, assets: assets, peaks: nil)
+            list.append(LinkProjectSummary(slug: name, title: title, kind: "song", duration: meta.duration,
+                                           marks_count: marks.count, resolved_count: marks.filter { $0.status == "resolved" }.count,
+                                           has_master: false, updated: nil, open_on_mac: true))
+        }
+        projects = list
+        pairedServerName = "작업실 Mac"
+        isPaired = true
+        isOnline = true
+        strips = [:]
+        for (slug, state) in demoStates { strips[slug] = Self.makeStrip(state: state, peaks: nil) }
+        // the list's waveforms: decoded once in the background, as a real phone would have kept them from the Mac
+        let cache = cacheRoot.appendingPathComponent("demo", isDirectory: true)
+        let audio = demoFiles.compactMapValues { $0["original"] }
+        Task { [weak self] in
+            for (slug, file) in audio {
+                let peaks: LinkPeaks? = await Task.detached(priority: .utility) {
+                    (try? PCM.load(file, cacheDir: cache)).map { LinkPeaks.downsample(Peaks($0), sampleRate: $0.sampleRate) }
+                }.value
+                guard let self, let peaks, var state = self.demoStates[slug] else { continue }
+                state.peaks = peaks
+                self.demoStates[slug] = state
+                self.updateStrip(slug: slug, state: self.stateSlug == slug ? (self.projectState ?? state) : state)
+                if self.stateSlug == slug, self.localPeaks == nil { self.localPeaks = peaks }
+            }
+        }
+    }
+
+    /// Puts the open song where the screenshot wants it (once): the fixed version to hear and the playhead.
+    func applyDemoPose() {
+        guard isDemo, !demoPosed, let state = projectState else { return }
+        demoPosed = true
+        if let n = demoHear, let markID = selectedMarkID,
+           let fix = fixes(for: markID).first(where: { $0.number == n })?.fix,
+           state.assets.contains(where: { $0.asset_id == "cand:\(fix.id)" }) {
+            selectSource(assetID: "cand:\(fix.id)")
+        }
+        // AFTERTAKE_DEMO_ARCHIVE=<fix number>: put that fixed version of the open marker away, as its 보관 key does
+        if let n = ProcessInfo.processInfo.environment["AFTERTAKE_DEMO_ARCHIVE"].flatMap(Int.init), let markID = selectedMarkID,
+           let fix = fixes(for: markID).first(where: { $0.number == n }) {
+            archiveCandidate(markID: markID, candidateID: fix.fix.id)
+        }
+        if let t = demoTime { seek(to: t) }
+    }
+    #endif
+
     // MARK: - Helpers (Storage, Pruning, Remote Commands, Now Playing)
 
     private func handleUnauthorizedError() {
@@ -1317,6 +1882,8 @@ final class MobileAppStore: ObservableObject {
            let list = try? JSONDecoder().decode([LinkProjectSummary].self, from: projData) {
             projects = list
         }
+        strips = [:]
+        loadStrips()
     }
 
     private func writeCachedProjects(_ list: [LinkProjectSummary]) {
@@ -1491,7 +2058,7 @@ final class MobileAppStore: ObservableObject {
         }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: state.project.title,
-            MPMediaItemPropertyArtist: pairedServerName.isEmpty ? "AfterTake" : "AfterTake · \(pairedServerName)",
+            MPMediaItemPropertyArtist: pairedServerName.isEmpty ? "AfterTake" : "AfterTake, \(pairedServerName)",
             MPMediaItemPropertyPlaybackDuration: state.project.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(speed) : 0.0,

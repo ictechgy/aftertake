@@ -38,14 +38,10 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_aftertake._tcp</string>
-	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Mac AfterTake의 QR 코드를 스캔해 바로 연결하기 위해 카메라 접근이 필요해요.</string>
+	<string>Mac AfterTake ‘iPhone 연결’ 창의 QR 코드를 스캔해 바로 연결하기 위해 카메라 접근이 필요해요.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>같은 Wi-Fi의 Mac AfterTake와 곡·수정본·마커를 실시간으로 동기화하기 위해 로컬 네트워크 접근이 필요해요.</string>
+	<string>Tailscale로 연결된 Mac AfterTake와 곡·수정본·마커를 주고받기 위해 로컬 네트워크 접근이 필요해요.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

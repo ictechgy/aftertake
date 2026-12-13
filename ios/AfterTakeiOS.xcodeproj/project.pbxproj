@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		AT0001010001000100010001 /* AfterTakeCore in Frameworks */ = {isa = PBXBuildFile; productRef = AT0007010001000100010001 /* AfterTakeCore */; };
 		AT0001020001000100010001 /* AfterTakeiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002010001000100010001 /* AfterTakeiOSApp.swift */; };
-		AT0001030001000100010001 /* BonjourBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002020001000100010001 /* BonjourBrowser.swift */; };
+		AT0001110001000100010001 /* StudioTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002110001000100010001 /* StudioTheme.swift */; };
 		AT0001040001000100010001 /* LinkClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002030001000100010001 /* LinkClient.swift */; };
 		AT0001050001000100010001 /* MobileAppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002040001000100010001 /* MobileAppStore.swift */; };
 		AT0001060001000100010001 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AT0002050001000100010001 /* LibraryView.swift */; };
@@ -22,7 +22,7 @@
 /* Begin PBXFileReference section */
 		AT0002000001000100010001 /* AfterTakeiOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AfterTakeiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AT0002010001000100010001 /* AfterTakeiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfterTakeiOSApp.swift; sourceTree = "<group>"; };
-		AT0002020001000100010001 /* BonjourBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BonjourBrowser.swift; sourceTree = "<group>"; };
+		AT0002110001000100010001 /* StudioTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioTheme.swift; sourceTree = "<group>"; };
 		AT0002030001000100010001 /* LinkClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkClient.swift; sourceTree = "<group>"; };
 		AT0002040001000100010001 /* MobileAppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAppStore.swift; sourceTree = "<group>"; };
 		AT0002050001000100010001 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -85,7 +85,6 @@
 		AT0004050001000100010001 /* Sync */ = {
 			isa = PBXGroup;
 			children = (
-				AT0002020001000100010001 /* BonjourBrowser.swift */,
 				AT0002030001000100010001 /* LinkClient.swift */,
 			);
 			path = Sync;
@@ -106,6 +105,7 @@
 				AT0002060001000100010001 /* PairingSheet.swift */,
 				AT0002070001000100010001 /* PlayerView.swift */,
 				AT0002080001000100010001 /* QRScannerView.swift */,
+				AT0002110001000100010001 /* StudioTheme.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -187,13 +187,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				AT0001020001000100010001 /* AfterTakeiOSApp.swift in Sources */,
-				AT0001030001000100010001 /* BonjourBrowser.swift in Sources */,
 				AT0001040001000100010001 /* LinkClient.swift in Sources */,
 				AT0001050001000100010001 /* MobileAppStore.swift in Sources */,
 				AT0001060001000100010001 /* LibraryView.swift in Sources */,
 				AT0001070001000100010001 /* PairingSheet.swift in Sources */,
 				AT0001080001000100010001 /* PlayerView.swift in Sources */,
 				AT0001090001000100010001 /* QRScannerView.swift in Sources */,
+				AT0001110001000100010001 /* StudioTheme.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
