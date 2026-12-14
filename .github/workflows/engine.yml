@@ -1,0 +1,101 @@
+# The Python engine on macOS and Windows. Only `engine/` is built here: the Mac app (`app/`) and the iPhone
+# app (`ios/`) are not touched by this workflow.
+name: engine
+
+on:
+  push:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+  pull_request:
+    paths: ["engine/**", ".github/workflows/engine.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+        python: ["3.12", "3.14"]
+    defaults:
+      run:
+        working-directory: engine
+    env:
+      # Not UTF-8 mode: Python then reads and writes in the system's code page wherever the engine forgot to
+      # say UTF-8, which is what a Korean Windows (cp949) does. A missed spot fails here, not at a user's desk.
+      PYTHONUTF8: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # cl.exe on PATH, so the tests build the native stretch library with MSVC as a developer would
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Install the engine
+        run: uv sync --extra ml-onnx --python ${{ matrix.python }}
+      - name: Log the bundled ffmpeg and its audio encoders
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import subprocess
+          import sys
+
+          from aftertake_engine.codec import encoders
+          from aftertake_engine.project import ffmpeg
+
+          exe = ffmpeg()
+          out = sys.stdout.buffer
+          out.write(f"{exe}\n".encode("utf-8"))
+          for flag in ("-version", "-encoders"):
+              out.write(subprocess.run([exe, "-hide_banner", flag], capture_output=True).stdout)
+          out.write(f"\nthe engine sees: {sorted(encoders())}\n".encode("utf-8"))
+          PY
+      - name: Test
+        run: uv run pytest -q
+
+  stretch-dll:
+    name: native stretch library (Windows x64, MSVC)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install the engine
+        run: uv sync --python 3.12
+      # Writes _native/prebuilt/win32-amd64/aftertake_stretch-<abi>-<source digest>.dll and its .sha256:
+      # the name the engine looks for, so a library made from other sources is never loaded.
+      - name: Build
+        run: uv run python -m aftertake_engine._stretch_native
+      - name: Load it and stretch with formant preservation
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import numpy as np
+
+          from aftertake_engine import _os, _stretch_native as s
+
+          _os.find_cxx = lambda: None          # as on a user's machine: no compiler, only what was shipped
+          assert s._prebuilt() is not None, "the prebuilt library did not load"
+          info = {}
+          x = np.sin(2 * np.pi * 220 * np.arange(24000) / 48000).astype(np.float32)[:, None].repeat(2, axis=1)
+          y = s.stretch(x, 48000, 2.0, 1.0, keep_formant=True, info=info)
+          assert info == {"backend": "native", "formant": "ok"} and y.shape == x.shape, info
+          print(s.prebuilt_path().name, info)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stretch-win32-amd64
+          path: engine/src/aftertake_engine/_native/prebuilt/
+          if-no-files-found: error
