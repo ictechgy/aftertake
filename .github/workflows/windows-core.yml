@@ -15,8 +15,12 @@ on:
       - "scripts/export-winui-strings.py"
       - "scripts/export-winui-theme.py"
       - "scripts/check-core-exports.py"
+      - "scripts/export-winui-icons.py"
+      - "scripts/bundle-win-engine.py"
+      - "scripts/build-win.ps1"
       # what the generators and the core's tests read
       - "app/Localizable.xcstrings"
+      - "app/Resources/AppIcon.icns"
       - "app/Sources/AfterTake/UI/Theme.swift"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
@@ -28,7 +32,11 @@ on:
       - "scripts/export-winui-strings.py"
       - "scripts/export-winui-theme.py"
       - "scripts/check-core-exports.py"
+      - "scripts/export-winui-icons.py"
+      - "scripts/bundle-win-engine.py"
+      - "scripts/build-win.ps1"
       - "app/Localizable.xcstrings"
+      - "app/Resources/AppIcon.icns"
       - "app/Sources/AfterTake/UI/Theme.swift"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
@@ -101,6 +109,8 @@ jobs:
         run: python scripts/export-winui-strings.py --check
       - name: WinUI theme (XAML) from the Mac app's colours
         run: python scripts/export-winui-theme.py --check
+      - name: WinUI icon (.ico) and tile images from the Mac app's icon
+        run: python scripts/export-winui-icons.py --check
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -145,3 +155,61 @@ jobs:
         run: ls -l windows/target/release/aftertake_core.dll windows/WinUI/Strings/strings.manifest.json windows/WinUI/Strings/*/Resources.resw
       - name: Run the binding against the library
         run: dotnet run --project windows/WinUI/Core.Tests -c Release
+
+  # the whole Windows bundle as a user gets it (without AfterTake.exe until windows/WinUI/AfterTake.csproj is in
+  # git): scripts/build-win.ps1 makes the WinUI resources, the core, the native stretch library with MSVC and the
+  # engine with its own Python and one ffmpeg, then zips it. The bundle is then checked and run: its own
+  # python.exe, with nothing of this checkout on its path, imports the engine installed into it, finds the
+  # projects folder under %USERPROFILE%, ffmpeg at engine\ffmpeg.exe with aac/alac/libopus/libvorbis, the
+  # launchers start the CLI, and the prebuilt stretch library loads and shifts a stereo sine with formants kept.
+  windows-bundle:
+    name: Windows bundle (win-x64, ml-onnx)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # cl.exe on PATH: the native stretch library and the core's C++ part are built with MSVC
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version && cargo --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      # the script is written for Windows PowerShell 5.1 and PowerShell 7: both must read it, and 5.1 walks
+      # it end to end without building anything
+      - name: build-win.ps1 parses in PowerShell 7 and Windows PowerShell 5.1
+        shell: pwsh
+        run: |
+          $file = Join-Path $PWD 'scripts\build-win.ps1'
+          $parse = {
+            param($Path)
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Host $_.ToString() }; exit 1 }
+            Write-Host ('build-win.ps1 parses in PowerShell ' + $PSVersionTable.PSVersion)
+          }
+          & $parse $file
+          powershell -NoProfile -ExecutionPolicy Bypass -Command $parse -args $file
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Build the bundle
+        shell: pwsh
+        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipWinUI -SkipTests -Zip
+      # -SkipTests left the bundle's smoke test out of the build (and the core's tests, which the core job runs)
+      - name: Check the bundle and run it
+        run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aftertake-bundle-win-x64
+          path: |
+            windows/dist/AfterTake-win-x64.zip
+            windows/dist/AfterTake-win-x64.zip.sha256
+            windows/dist/AfterTake-win-x64/bundle-manifest.json
+          if-no-files-found: error

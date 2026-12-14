@@ -4,9 +4,22 @@ name: engine
 
 on:
   push:
-    paths: ["engine/**", "contract/**", ".github/workflows/engine.yml"]
+    paths:
+      - "engine/**"
+      - "contract/**"
+      - ".github/workflows/engine.yml"
+      # tests/test_win_packaging.py runs these two scripts on the Mac app's icon
+      - "scripts/export-winui-icons.py"
+      - "scripts/bundle-win-engine.py"
+      - "app/Resources/AppIcon.icns"
   pull_request:
-    paths: ["engine/**", "contract/**", ".github/workflows/engine.yml"]
+    paths:
+      - "engine/**"
+      - "contract/**"
+      - ".github/workflows/engine.yml"
+      - "scripts/export-winui-icons.py"
+      - "scripts/bundle-win-engine.py"
+      - "app/Resources/AppIcon.icns"
   workflow_dispatch:
 
 permissions:
