@@ -1,0 +1,112 @@
+# The Windows app's core (Rust, `windows/`) and the generators that make its WinUI resources, on macOS and
+# Windows. The core has no UI in it, so it builds and tests on a Mac too; Windows is where its Windows-only
+# half (Job Objects, the rename retries, WASAPI, `aftertake_core.dll` and its C++ part built with MSVC) really
+# runs. No audio device is needed: the player's tests drive a headless output.
+#
+# The Mac app (`app/`) and the engine (`engine/`) are only read and run here: the core's tests compare against
+# their sources and against `contract/`, which all three sides test, and start the engine as the app would.
+name: windows-core
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - "contract/**"
+      - "scripts/export-winui-strings.py"
+      - "scripts/export-winui-theme.py"
+      - "scripts/check-core-exports.py"
+      # what the generators and the core's tests read
+      - "app/Localizable.xcstrings"
+      - "app/Sources/AfterTake/UI/Theme.swift"
+      - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
+      - "engine/**"
+      - ".github/workflows/windows-core.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "contract/**"
+      - "scripts/export-winui-strings.py"
+      - "scripts/export-winui-theme.py"
+      - "scripts/check-core-exports.py"
+      - "app/Localizable.xcstrings"
+      - "app/Sources/AfterTake/UI/Theme.swift"
+      - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
+      - "engine/**"
+      - ".github/workflows/windows-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      # the runners come with rustup; stable is enough (no nightly feature is used)
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version && cargo --version
+      # the engine bridge's tests run a few lines of Python; the two generators are Python too
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # the real engine, so the bridge is tested against it and not only against a stand-in
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the engine
+        run: uv sync --project engine --python 3.12
+
+      - name: Test
+        run: cargo test --manifest-path windows/Cargo.toml --locked
+        env:
+          AFTERTAKE_REQUIRE_ENGINE: "1"      # tests/real_engine.rs fails, not skips, if the engine is not found
+
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --manifest-path windows/Cargo.toml --locked --all-targets -- -D warnings
+
+      # every crate's licence, as cargo reports it (the test above fails on one that is not permissive)
+      - name: Crates and licences
+        run: cargo test --manifest-path windows/Cargo.toml --locked --test licenses -- --nocapture
+
+      # the library the WinUI 3 app loads: aftertake_core.dll, built with MSVC (libaftertake_core.dylib on the Mac)
+      - name: Build the library
+        run: cargo build --manifest-path windows/Cargo.toml --locked --release
+      # the C ABI: every function aftertake_core.h declares is in the library's export table
+      # (aftertake_core_abi_version, aftertake_core_command, aftertake_core_transport_snapshot, ...), and no
+      # aftertake_core_* symbol is exported that the header does not declare
+      - name: The library exports the C ABI
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then lib=windows/target/release/aftertake_core.dll
+          else lib=windows/target/release/libaftertake_core.dylib; fi
+          ls -l "$lib"
+          python scripts/check-core-exports.py "$lib"
+
+      - name: WinUI strings (.resw) from the Mac app's catalogue
+        run: python scripts/export-winui-strings.py --check
+      - name: WinUI theme (XAML) from the Mac app's colours
+        run: python scripts/export-winui-theme.py --check
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: aftertake-core-win-x64
+          path: |
+            windows/target/release/aftertake_core.dll
+            windows/core/include/aftertake_core.h
+          if-no-files-found: error
