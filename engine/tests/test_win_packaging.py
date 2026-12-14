@@ -1,0 +1,513 @@
+"""The Windows app's packaging, on any system: the icon and tile images made from the Mac app's icon
+(scripts/export-winui-icons.py) and the engine bundle (scripts/bundle-win-engine.py), assembled here from a
+made-up Python folder. What only Windows can show (the bundle's own python.exe running, the native stretch
+library loading) runs in CI: `.github/workflows/windows-core.yml`, job `windows-bundle`, `--verify --run-smoke`."""
+import hashlib
+import importlib.util
+import json
+import os
+import shutil
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+import pytest
+
+from aftertake_engine import _os, _stretch_native
+
+ROOT = Path(__file__).resolve().parents[2]
+ICNS = ROOT / "app" / "Resources" / "AppIcon.icns"
+PKG = ROOT / "engine" / "src" / "aftertake_engine"
+
+
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+icons = _script("export-winui-icons")
+bundler = _script("bundle-win-engine")
+
+
+@pytest.fixture(scope="module")
+def icon():
+    return icons.Icon(ICNS.read_bytes())
+
+
+@pytest.fixture(scope="module")
+def assets(tmp_path_factory, icon):
+    out = tmp_path_factory.mktemp("Assets 한글")
+    assert icons.main(["--out", str(out)]) == 0
+    return out
+
+
+# -- the icon -------------------------------------------------------------------------------------------
+def test_the_icon_check_passes_and_writes_nothing(capsys):
+    before = {p.name for p in (ROOT / "windows" / "WinUI").iterdir()}
+    assert icons.main(["--check"]) == 0
+    out = capsys.readouterr().out
+    assert "0 problems; checked in a temp folder, nothing written" in out
+    assert {p.name for p in (ROOT / "windows" / "WinUI").iterdir()} == before
+
+
+def test_apples_run_length_planes():
+    # 0x80 and up: the next byte (n - 125) times; below 0x80: n + 1 bytes as they are
+    assert icons.unpack_icns_rle(bytes([0x80, 7, 0x02, 1, 2, 3]), 6) == bytearray([7, 7, 7, 1, 2, 3])
+    assert icons.unpack_icns_rle(bytes([0xFF, 9]), 130) == bytearray([9] * 130)
+    with pytest.raises(icons.Problem):
+        icons.unpack_icns_rle(bytes([0x80, 7]), 4)                  # ends early
+    with pytest.raises(icons.Problem):
+        icons.unpack_icns_rle(bytes([0x81, 7]), 3)                  # runs past the size
+
+
+def test_ic04_decodes_to_the_16_px_drawing(icon):
+    img = icons.decode_argb(icon.chunks["ic04"], 16)
+    assert (img.width, img.height) == (16, 16) and len(img.rgba) == 16 * 16 * 4
+    assert 100 < img.visible() < 256                               # the plate, clear corners
+    assert img.pixel(0, 0)[3] == 0 and img.pixel(8, 8)[3] == 255
+    r, g, b, a = img.pixel(2, 8)                                    # the white plate left of the bars
+    assert a == 255 and min(r, g, b) > 200
+    # the same decoder on the 32 px ARGB chunk gives exactly the 32 px PNG's pixels
+    assert icons.decode_argb(icon.chunks["ic05"], 32).rgba == icons.png_decode(icon.chunks["ic11"]).rgba
+
+
+def test_the_ico_holds_seven_png_sizes(assets, icon):
+    data = (assets / "AppIcon.ico").read_bytes()
+    reserved, kind, count = struct.unpack("<HHH", data[:6])
+    assert (reserved, kind, count) == (0, 1, 7)
+    entries = icons.ico_entries(data)
+    assert [(w, h) for w, h, _ in entries] == [(s, s) for s in (16, 24, 32, 48, 64, 128, 256)]
+    assert data[6 + 16 * 6] == 0                                  # 256 is written as 0 in the directory
+    images = {}
+    for w, h, png in entries:
+        assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR"
+        assert struct.unpack(">II", png[16:24]) == (w, h)
+        images[w] = icons.png_decode(png)
+    # exact where the .icns has the size
+    assert images[16].rgba == icons.decode_argb(icon.chunks["ic04"], 16).rgba
+    assert images[32].rgba == icons.png_decode(icon.chunks["ic11"]).rgba
+    assert images[64].rgba == icons.png_decode(icon.chunks["ic12"]).rgba
+    assert images[128].rgba == icons.png_decode(icon.chunks["ic07"]).rgba
+    assert images[256].rgba == icons.png_decode(icon.chunks["ic08"]).rgba
+    # made smaller from the drawing of their own layout: 24 from the five-bar 32, 48 from the seven-bar 128
+    assert icon.source_for(24) == 32 and icon.source_for(48) == 128
+    assert images[24].rgba == icons.resize(icons.png_decode(icon.chunks["ic11"]), 24, 24).rgba
+    for side, img in images.items():
+        r, g, b, a = img.pixel(int(side * 0.15), side // 2)       # the plate: opaque and light
+        assert a >= 250 and min(r, g, b) >= 200, (side, (r, g, b, a))
+        assert img.pixel(0, 0)[3] == 0                            # a clear corner
+
+
+def _mean_difference(a, b) -> float:
+    return sum(abs(x - y) for x, y in zip(a.rgba, b.rgba)) / len(a.rgba)
+
+
+def test_small_sizes_come_from_the_five_bar_drawing(assets, icon):
+    """make-icon.swift draws five bars and a wider marker at 16 and 32 px, seven bars above. The 24 px icon is
+    the five-bar drawing made smaller, and that differs from what the seven-bar one would give."""
+    entries = {w: icons.png_decode(png) for w, _, png in icons.ico_entries((assets / "AppIcon.ico").read_bytes())}
+    five = icons.resize(icons.png_decode(icon.chunks["ic11"]), 24, 24)
+    seven = icons.resize(icons.png_decode(icon.chunks["ic07"]), 24, 24)
+    assert entries[24].rgba == five.rgba
+    assert _mean_difference(entries[24], seven) > 4 * _mean_difference(entries[24], five) + 3
+    assert entries[48].rgba == icons.resize(icons.png_decode(icon.chunks["ic07"]), 48, 48).rgba
+
+
+def test_every_winui_png_has_its_size_and_the_icon_centred(assets, icon):
+    assert set(icons.PNGS) == {
+        "StoreLogo.png", "Square44x44Logo.png", "Square44x44Logo.scale-200.png",
+        "Square44x44Logo.targetsize-24_altform-unplated.png", "Square44x44Logo.targetsize-48_altform-unplated.png",
+        "Square150x150Logo.png", "Square150x150Logo.scale-200.png", "LockScreenLogo.scale-200.png",
+        "Wide310x150Logo.scale-200.png", "SplashScreen.scale-200.png"}
+    sizes = {"StoreLogo.png": (50, 50), "Square44x44Logo.png": (44, 44), "Square44x44Logo.scale-200.png": (88, 88),
+             "Square44x44Logo.targetsize-24_altform-unplated.png": (24, 24),
+             "Square44x44Logo.targetsize-48_altform-unplated.png": (48, 48), "Square150x150Logo.png": (150, 150),
+             "Square150x150Logo.scale-200.png": (300, 300), "LockScreenLogo.scale-200.png": (48, 48),
+             "Wide310x150Logo.scale-200.png": (620, 300), "SplashScreen.scale-200.png": (1240, 600)}
+    for name, (w, h) in sizes.items():
+        data = (assets / name).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n" and icons.png_size(data) == (w, h), name
+        img = icons.png_decode(data)
+        assert img.visible() > icons.PNGS[name][2] ** 2 // 2, name
+        side = icons.PNGS[name][2]
+        left, top = (w - side) // 2, (h - side) // 2
+        # the square icon of that side, pixel for pixel, in the middle of a clear canvas
+        square = icon.at(side)
+        for y in range(side):
+            o = ((top + y) * w + left) * 4
+            assert img.rgba[o:o + side * 4] == square.rgba[y * side * 4:(y + 1) * side * 4], (name, y)
+        if (w, h) != (side, side):
+            assert img.visible() == square.visible(), name                     # nothing outside the square
+            box = img.bbox()
+            assert abs(box[0] - (w - box[2])) <= 1, (name, box)                # centred left to right
+            assert box[0] > 0 and box[1] > 0 and box[2] < w and box[3] < h
+    assert icon.source_for(300) == 512 and icon.source_for(150) == 512 and icon.source_for(88) == 256
+
+
+def test_resizing_never_darkens_an_edge():
+    """A white square on clear pixels that are black underneath (as a PNG stores them): every visible pixel
+    of a smaller copy stays white, at whole and at fractional scales."""
+    img = icons.Image(32, 32)
+    for y in range(6, 26):
+        for x in range(5, 27):
+            o = (y * 32 + x) * 4
+            img.rgba[o:o + 4] = b"\xff\xff\xff\xff"
+    for size in (24, 17, 16, 11, 5):
+        small = icons.resize(img, size, size)
+        edge = 0
+        for i in range(0, len(small.rgba), 4):
+            r, g, b, a = small.rgba[i:i + 4]
+            if a:
+                assert (r, g, b) == (255, 255, 255), (size, i // 4, (r, g, b, a))
+                edge += a < 255
+        assert edge > 0                                              # there were partly covered pixels
+        # the coverage is kept: total alpha scales with the area
+        total = sum(small.rgba[3::4]) / 255
+        assert abs(total - 20 * 22 * (size / 32) ** 2) < size * 0.6
+
+
+def _png_with_filters(img, kinds) -> bytes:
+    """A PNG whose rows use the given filter types (0-4), filtered the reference way, one byte at a time."""
+    stride, bpp, raw, prev = img.width * 4, 4, b"", bytes(img.width * 4)
+    for y in range(img.height):
+        row = img.rgba[y * stride:(y + 1) * stride]
+        kind = kinds[y % len(kinds)]
+        out = bytearray()
+        for i, x in enumerate(row):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if kind == 0:
+                pred = 0
+            elif kind == 1:
+                pred = a
+            elif kind == 2:
+                pred = b
+            elif kind == 3:
+                pred = (a + b) // 2
+            else:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else b if pb <= pc else c
+            out.append((x - pred) & 255)
+        raw += bytes([kind]) + bytes(out)
+        prev = bytes(row)
+
+    def chunk(t, body):
+        return struct.pack(">I", len(body)) + t + body + struct.pack(">I", zlib.crc32(t + body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", img.width, img.height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+
+def test_png_filters_and_round_trip():
+    img = icons.Image(19, 13)
+    for i in range(len(img.rgba)):
+        img.rgba[i] = (i * 37 + (i // 76) * 11) & 255
+    for kinds in ([0], [1], [2], [3], [4], [4, 3, 2, 1, 0]):
+        assert icons.png_decode(_png_with_filters(img, kinds)).rgba == img.rgba, kinds
+    data = icons.png_encode(img)
+    assert icons.png_decode(data).rgba == img.rgba and icons.png_encode(img) == data   # same bytes every time
+    with pytest.raises(icons.Problem):
+        icons.png_decode(data[:40] + bytes([data[40] ^ 1]) + data[41:])                # a CRC that does not match
+
+
+# -- the engine bundle ------------------------------------------------------------------------------------
+def _uv():
+    return os.environ.get("UV") or shutil.which("uv")
+
+
+@pytest.mark.skipif(_uv() is None, reason="uv is not on PATH")
+def test_the_lock_exports_for_every_extra_without_writing(capsys):
+    lock = ROOT / "engine" / "uv.lock"
+    before = hashlib.sha256(lock.read_bytes()).hexdigest(), lock.stat().st_mtime_ns
+    assert bundler.main(["--check-exports"]) == 0
+    out = capsys.readouterr().out
+    assert "--frozen --no-dev --no-editable --no-emit-project" in out and "0 problems" in out
+    uv = _uv()
+    found = {}
+    for extra in ("ml-onnx", "ml-win", "none"):
+        text = bundler.export_requirements(uv, extra)
+        assert bundler.check_requirements(text, extra) == [], extra
+        found[extra] = bundler.pins(text)
+        assert "aftertake-engine" not in found[extra] and "-e " not in text
+    assert "onnxruntime" in found["ml-onnx"] and "onnxruntime-directml" not in found["ml-onnx"]
+    assert "onnxruntime-directml" in found["ml-win"] and "onnxruntime" not in found["ml-win"]
+    assert not {"onnxruntime", "onnxruntime-directml"} & set(found["none"])
+    assert (hashlib.sha256(lock.read_bytes()).hexdigest(), lock.stat().st_mtime_ns) == before
+
+
+MARKERS = [
+    "sys_platform != 'emscripten'", "sys_platform == 'win32'", "sys_platform == 'darwin'",
+    "platform_machine == 'AMD64' and sys_platform == 'win32'",
+    "platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "platform_python_implementation != 'PyPy'",
+    "implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'",
+    "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' "
+    "or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'",
+    "python_full_version >= '3.13'", "python_full_version < '3.13'", "python_version < '3.11'",
+    "(sys_platform == 'win32' or sys_platform == 'linux') and python_version >= '3.12'",
+    "os_name == 'nt' and platform_system == 'Windows'", "'win' in sys_platform", "python_version ~= '3.10'",
+    "python_full_version == '3.12.*'",
+]
+
+
+@pytest.mark.parametrize("marker", MARKERS)
+def test_markers_are_read_as_a_windows_x64_cpython_reads_them(marker):
+    """uv's --python-platform x86_64-pc-windows-msvc calls the machine "x86_64"; CPython on Windows says
+    "AMD64", which is what the lock writes (onnxruntime-directml). The bundle decides the markers itself."""
+    markers = pytest.importorskip("packaging.markers")
+    env = bundler.marker_env("3.12.13")
+    full = {**env, "platform_release": "10", "platform_version": "10.0.26100", "extra": ""}
+    assert bundler.marker_holds(marker, env) == markers.Marker(marker).evaluate(full)
+
+
+def test_an_unknown_marker_is_refused_not_guessed():
+    for bad in ("platform_release >= '10'", "extra == 'ml'", "sys_platform == ", "(sys_platform == 'win32'"):
+        with pytest.raises(bundler.Problem):
+            bundler.marker_holds(bad, bundler.marker_env("3.12"))
+
+
+@pytest.mark.skipif(_uv() is None, reason="uv is not on PATH")
+def test_the_windows_pins_keep_directml_and_drop_what_is_for_other_systems():
+    text = bundler.export_requirements(_uv(), "ml-win")
+    windows, kept, dropped = bundler.windows_requirements(text, "3.12.13")
+    for name in ("onnxruntime-directml", "protobuf", "sympy", "flatbuffers", "numpy", "pywin32"):
+        assert name in kept, name
+    assert dropped and all(name not in kept for name in dropped)
+    assert ";" not in windows                                       # no marker left for uv to misread
+    blocks = bundler.requirement_blocks(windows)
+    assert [b[0] for b in blocks] == kept and all(b[3] and b[2] is None for b in blocks)   # every pin hashed
+
+
+def test_the_requirement_check_refuses_what_should_not_ship():
+    good = "numpy==2.0 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+    good += "".join(f"{n}==1.0 \\\n    --hash=sha256:{'b' * 64}\n" for n in bundler.BASE_PINS if n != "numpy")
+    assert bundler.check_requirements(good, "none") == []
+    assert bundler.check_requirements(good + "-e ./engine\n", "none")
+    assert bundler.check_requirements(good + "onnxruntime==1.0 \\\n    --hash=sha256:" + "c" * 64 + "\n", "none")
+    assert bundler.check_requirements(good, "ml-onnx") == ["ml-onnx: onnxruntime is missing"]
+    assert bundler.check_requirements(good + "pyyaml==6.0\n", "none")                    # a pin without a hash
+
+
+MZ = b"MZ\x90\x00"
+
+
+def _fake_python(root: Path) -> Path:
+    """A python-build-standalone folder for Windows as uv installs it, with the engine already in its
+    site-packages (so nothing is installed: --skip-install) and imageio-ffmpeg's binary, plus a pyvenv.cfg
+    that must not travel."""
+    py = root / "cpython-3.12.13-windows-x86_64-none"
+    site = py / "Lib" / "site-packages"
+    (py / "include").mkdir(parents=True)
+    (py / "python.exe").write_bytes(MZ + b"python")
+    (py / "python312.dll").write_bytes(MZ + b"dll")
+    (py / "include" / "patchlevel.h").write_text('#define PY_VERSION "3.12.13"\n', encoding="utf-8")
+    (py / "pyvenv.cfg").write_text("home = C:\\build\\python\n", encoding="utf-8")
+    (py / "Lib" / "test").mkdir(parents=True)
+    (py / "Lib" / "test" / "pyvenv.cfg").write_text("home = elsewhere\n", encoding="utf-8")
+    shutil.copytree(PKG, site / "aftertake_engine",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "prebuilt", ".omc", ".omx", "*.dylib", "*.so"))
+    bins = site / "imageio_ffmpeg" / "binaries"
+    bins.mkdir(parents=True)
+    (site / "imageio_ffmpeg" / "__init__.py").write_text("", encoding="utf-8")
+    (bins / "ffmpeg-win64-v7.exe").write_bytes(MZ + b"imageio ffmpeg")
+    (bins / "README.md").write_text("binaries\n", encoding="utf-8")
+    return py
+
+
+@pytest.fixture
+def python_dir(tmp_path):
+    return _fake_python(tmp_path / "src")
+
+
+def _build(out: Path, python_dir: Path, *more: str) -> int:
+    return bundler.main(["--out", str(out), "--python-dir", str(python_dir), "--skip-install", "--ml-extra", "none",
+                         *more])
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir):
+    out = tmp_path / "AfterTake 한글 win-x64"
+    assert _build(out, python_dir) == 0
+    py, site = out / "engine" / "python", out / "engine" / "python" / "Lib" / "site-packages"
+    assert (py / "python.exe").read_bytes() == MZ + b"python"
+    assert not list(out.rglob("pyvenv.cfg"))                                   # neither at the top nor below
+    bins = site / "imageio_ffmpeg" / "binaries"
+    assert sorted(p.name for p in bins.iterdir()) == ["README.md"]             # one ffmpeg, moved
+    assert (out / "engine" / "ffmpeg.exe").read_bytes() == MZ + b"imageio ffmpeg"
+    assert sum(1 for p in out.rglob("ffmpeg*") if p.is_file()) == 1
+    # the Python folder it came from is as it was
+    assert (python_dir / "pyvenv.cfg").is_file()
+    assert (python_dir / "Lib" / "site-packages" / "imageio_ffmpeg" / "binaries" / "ffmpeg-win64-v7.exe").is_file()
+    for name, call in (("aftertake-engine.cmd", "-m aftertake_engine.cli %*"),
+                       ("aftertake-mcp.cmd", "-m aftertake_engine.cli mcp %*")):
+        data = (out / name).read_bytes()
+        assert data.count(b"\r\n") == data.count(b"\n") > 5 and data.endswith(b"\r\n")
+        lines = data.decode("ascii").split("\r\n")
+        assert lines[0] == "@echo off" and "setlocal" in lines
+        for env in ("set PYTHONUTF8=1", "set PYTHONIOENCODING=utf-8", "set PYTHONUNBUFFERED=1"):
+            assert env in lines
+        assert f'"%~dp0engine\\python\\python.exe" {call}' in lines              # quoted: spaces and Hangul
+    for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        assert (out / name).read_bytes() == (ROOT / name).read_bytes()
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert (manifest["target"], manifest["ml_extra"], manifest["python_version"]) == ("win-x64", "none", "3.12.13")
+    assert manifest["version"] == bundler.engine_version() == "0.1.0" and manifest["created_at_utc"].endswith("Z")
+    assert set(manifest["files"]) == {"engine/python/python.exe", "engine/ffmpeg.exe", "aftertake-engine.cmd",
+                                      "aftertake-mcp.cmd", "LICENSE", "THIRD_PARTY_NOTICES.md"}
+    for rel, entry in manifest["files"].items():
+        assert entry == {"sha256": _sha(out / rel), "size": (out / rel).stat().st_size}, rel
+    assert manifest["stretch"] is None and manifest["winui_resources"]["assets"]["present"] is False
+    assert bundler.verify(out) == []
+    assert bundler.main(["--verify", str(out)]) == 0
+    # built again over itself: the earlier bundle is replaced, not mixed in
+    (out / "stale.txt").write_text("old\n", encoding="utf-8")
+    assert _build(out, python_dir) == 0 and not (out / "stale.txt").exists()
+
+
+def test_a_given_ffmpeg_replaces_imageio_ffmpegs(tmp_path, python_dir):
+    custom = tmp_path / "ffmpeg-lgpl.exe"
+    custom.write_bytes(MZ + b"lgpl build")
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--ffmpeg", str(custom)) == 0
+    assert (out / "engine" / "ffmpeg.exe").read_bytes() == MZ + b"lgpl build"
+    bins = out / "engine" / "python" / "Lib" / "site-packages" / "imageio_ffmpeg" / "binaries"
+    assert not list(bins.glob("ffmpeg*"))
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ffmpeg_source"] == "--ffmpeg ffmpeg-lgpl.exe"
+    assert manifest["files"]["engine/ffmpeg.exe"]["sha256"] == _sha(custom)
+    mac = tmp_path / "ffmpeg"
+    mac.write_bytes(b"\xcf\xfa\xed\xfe a Mac binary")
+    assert _build(tmp_path / "out2", python_dir, "--ffmpeg", str(mac)) == 1     # would never run on Windows
+
+
+def _prebuilt(folder: Path, name: str | None = None, sha: str | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    dll = folder / (name or bundler.stretch_name())
+    dll.write_bytes(MZ + b"stretch")
+    (folder / (dll.name + ".sha256")).write_text((sha or _sha(dll)) + "\n", encoding="utf-8")
+    return dll
+
+
+def test_the_stretch_library_name_is_the_engines(monkeypatch):
+    monkeypatch.setattr(_os, "shared_lib_suffix", lambda *a: ".dll")
+    assert _stretch_native.prebuilt_path().name == bundler.stretch_name()
+    assert bundler.stretch_digest() == _stretch_native._source_digest()
+
+
+def test_a_prebuilt_stretch_library_goes_in_with_its_checksum(tmp_path, python_dir):
+    dll = _prebuilt(tmp_path / "prebuilt")
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--stretch-prebuilt", str(tmp_path / "prebuilt")) == 0
+    rel = f"{bundler.STRETCH_DIR}/{dll.name}"
+    assert (out / rel).read_bytes() == dll.read_bytes() and (out / (rel + ".sha256")).is_file()
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert rel in manifest["files"] and rel + ".sha256" in manifest["files"]
+    assert manifest["stretch"]["library"] == dll.name
+    assert bundler.verify(out) == []
+    (out / rel).write_bytes(MZ + b"stretch, changed")                          # its checksum no longer agrees
+    problems = bundler.verify(out)
+    assert any("do not match" in p for p in problems) and any("changed since" in p for p in problems)
+
+
+def test_a_stretch_library_from_other_sources_or_with_a_bad_checksum_is_refused(tmp_path, python_dir):
+    stale = _prebuilt(tmp_path / "stale", name="aftertake_stretch-abi1-000000000000.dll")
+    assert _build(tmp_path / "out1", python_dir, "--stretch-prebuilt", str(stale)) == 1
+    assert _build(tmp_path / "out1", python_dir, "--stretch-prebuilt", str(tmp_path / "stale")) == 1
+    _prebuilt(tmp_path / "bad", sha="0" * 64)
+    assert _build(tmp_path / "out2", python_dir, "--stretch-prebuilt", str(tmp_path / "bad")) == 1
+    # refused before anything was made
+    assert not (tmp_path / "out1").exists() and not (tmp_path / "out2").exists()
+
+
+def test_verify_finds_what_was_changed_or_added(tmp_path, python_dir):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    py = out / "engine" / "python"
+    bins = py / "Lib" / "site-packages" / "imageio_ffmpeg" / "binaries"
+    cases = [
+        (lambda: (out / "engine" / "ffmpeg.exe").write_bytes(MZ + b"tampered"), "changed since"),
+        (lambda: (py / "pyvenv.cfg").write_text("home = C:\\x\n", encoding="utf-8"), "pyvenv.cfg"),
+        (lambda: (bins / "ffmpeg-win64-v7.exe").write_bytes(MZ), "a second ffmpeg"),
+        (lambda: (out / "aftertake-engine.cmd").write_bytes(
+            (out / "aftertake-engine.cmd").read_bytes().replace(b"\r\n", b"\n")), "CRLF"),
+        (lambda: (out / "LICENSE").unlink(), "missing: LICENSE"),
+        (lambda: (out / "aftertake_core.dll").write_bytes(MZ + b"core"), "not in the manifest"),
+    ]
+    for change, expect in cases:
+        shutil.rmtree(out)
+        assert _build(out, python_dir) == 0 and bundler.verify(out) == []
+        change()
+        problems = bundler.verify(out)
+        assert any(expect in p for p in problems), (expect, problems)
+        assert bundler.main(["--verify", str(out)]) == 1
+
+
+def test_the_manifest_is_refreshed_after_the_core_and_winui_files_go_in(tmp_path, python_dir, assets):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    created = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))["created_at_utc"]
+    core = tmp_path / "target" / "aftertake_core.dll"
+    core.parent.mkdir()
+    core.write_bytes(MZ + b"core")
+    (out / "Strings" / "ko-KR").mkdir(parents=True)
+    (out / "Strings" / "ko-KR" / "Resources.resw").write_text("<root/>\n", encoding="utf-8")
+    (out / "Strings" / "strings.manifest.json").write_text("{}\n", encoding="utf-8")
+    (out / "Themes").mkdir()
+    (out / "Themes" / "ThemeResources.xaml").write_text("<ResourceDictionary/>\n", encoding="utf-8")
+    shutil.copytree(assets, out / "Assets")
+    assert bundler.main(["--refresh-manifest", str(out), "--stage-core", str(core)]) == 0
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["created_at_utc"] == created and "refreshed_at_utc" in manifest
+    assert manifest["files"]["aftertake_core.dll"]["sha256"] == _sha(core)
+    res = manifest["winui_resources"]
+    assert res["strings"]["locales"] == ["ko-KR"] and res["strings"]["manifest"] is True
+    assert res["theme"]["present"] and res["theme"]["sha256"] == _sha(out / "Themes" / "ThemeResources.xaml")
+    assert len(res["assets"]["files"]) == 11 and "AppIcon.ico" in res["assets"]["files"]
+    assert bundler.verify(out) == []
+
+
+def test_a_folder_that_is_not_a_bundle_is_left_alone(tmp_path, python_dir):
+    out = tmp_path / "Documents"
+    out.mkdir()
+    (out / "mine.txt").write_text("keep\n", encoding="utf-8")
+    assert _build(out, python_dir) == 1
+    assert (out / "mine.txt").read_text(encoding="utf-8") == "keep\n" and len(list(out.iterdir())) == 1
+    assert bundler.main(["--out", str(ROOT), "--python-dir", str(python_dir), "--skip-install"]) == 1
+
+
+def test_a_dry_run_writes_nothing(tmp_path, python_dir, capsys):
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--dry-run") == 0
+    assert not out.exists()
+    printed = capsys.readouterr().out
+    assert "imageio_ffmpeg/binaries/ffmpeg-*.exe -> engine/ffmpeg.exe" in printed and "--verify" in printed
+    assert bundler.main(["--out", str(out), "--dry-run", "--ml-extra", "ml-win", "--python-dir", str(python_dir)]) == 0
+    assert "--extra ml-win" in capsys.readouterr().out and not out.exists()
+
+
+@pytest.mark.skipif(_os.IS_WINDOWS, reason="on Windows the smoke test runs the bundle (CI: windows-bundle)")
+def test_the_smoke_test_needs_windows(tmp_path, python_dir):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    assert bundler.run_smoke(out) == ["--run-smoke runs the bundle's python.exe: only on Windows"]
+    assert bundler.main(["--verify", str(out), "--run-smoke"]) == 1
+
+
+def test_a_bundled_python_finds_the_bundles_ffmpeg(tmp_path):
+    """`project.bundled_ffmpeg` and the bundle agree on where ffmpeg is: <app>/engine/python/python.exe ->
+    <app>/engine/ffmpeg.exe (the Rust core's find_ffmpeg_from looks at <exe dir>/engine/ffmpeg.exe)."""
+    from aftertake_engine import project
+
+    python = tmp_path / "AfterTake" / bundler.PY / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(MZ)
+    (tmp_path / "AfterTake" / bundler.FFMPEG).write_bytes(MZ)
+    assert project.bundled_ffmpeg(str(python), windows=True) == (tmp_path / "AfterTake" / bundler.FFMPEG).resolve()

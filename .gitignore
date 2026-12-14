@@ -27,10 +27,11 @@ engine/src/aftertake_engine/_native/prebuilt/
 # the Windows core (Rust): build output and packaged installers
 windows/target/
 windows/dist/
-# WinUI resources made from the Mac app's catalogue and theme (scripts/export-winui-strings.py,
-# scripts/export-winui-theme.py): made again at build time, never edited
+# WinUI resources made from the Mac app's catalogue, theme and icon (scripts/export-winui-strings.py,
+# scripts/export-winui-theme.py, scripts/export-winui-icons.py): made again at build time, never edited
 windows/WinUI/Strings/
 windows/WinUI/Themes/ThemeResources.xaml
+windows/WinUI/Assets/
 # the WinUI 3 project's build output
 windows/WinUI/bin/
 windows/WinUI/obj/
