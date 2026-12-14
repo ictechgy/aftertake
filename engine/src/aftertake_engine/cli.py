@@ -100,9 +100,10 @@ def main(argv: list[str] | None = None) -> int:
     me.add_argument("--basic-pitch", action="store_true", help="화음 악기 스템을 Basic Pitch로 채보하기")
     me.add_argument("--allow-download", action="store_true")
 
-    sl = sub.add_parser("stems-local", help="로컬 MLX 모델로 스템 분리 (0 크레딧)")
+    sl = sub.add_parser("stems-local", help="이 컴퓨터의 로컬 모델(MLX 또는 ONNX)로 스템 분리 (0 크레딧)")
     sl.add_argument("project")
-    sl.add_argument("--mode", choices=["vocals", "4stems", "6stems"], default="vocals")
+    sl.add_argument("--mode", choices=["vocals", "4stems", "6stems"], default="vocals",
+                    help="4stems·6stems는 Apple Silicon Mac의 MLX에서만 (AFTERTAKE_STEM_BACKEND=mlx|onnx로 고정)")
     sl.add_argument("--accept-research-weights", action="store_true", help="Demucs 연구용 가중치 안내(#327) 동의")
     sl.add_argument("--replace-midi", action="store_true")
     sl.add_argument("--no-download", action="store_false", dest="allow_download", default=True)

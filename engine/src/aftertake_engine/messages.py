@@ -430,10 +430,30 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "ステム処理中に原曲ファイルが変わりました。やり直してください。",
         "zh-Hans": "处理分轨期间原曲文件发生了变化，请重试。",
     },
-    "로컬 스템 분리를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx": {
-        "en": "Local stem separation requires the [ml-mlx] optional extra: uv sync --extra ml-mlx",
-        "ja": "ローカルのステム分離には [ml-mlx] オプションが必要です: uv sync --extra ml-mlx",
-        "zh-Hans": "本地分轨需要安装 [ml-mlx] 可选依赖包：uv sync --extra ml-mlx",
+    "로컬 스템 분리(MLX)를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx": {
+        "en": "Local stem separation (MLX) requires the [ml-mlx] optional extra: uv sync --extra ml-mlx",
+        "ja": "ローカルのステム分離（MLX）には [ml-mlx] オプションが必要です: uv sync --extra ml-mlx",
+        "zh-Hans": "本地分轨（MLX）需要安装 [ml-mlx] 可选依赖包：uv sync --extra ml-mlx",
+    },
+    "로컬 스템 분리(ONNX)를 쓰려면 [ml-onnx] 선택 패키지가 필요합니다: uv sync --extra ml-onnx (Windows GPU: uv sync --extra ml-win)": {
+        "en": "Local stem separation (ONNX) requires the [ml-onnx] optional extra: uv sync --extra ml-onnx (Windows GPU: uv sync --extra ml-win)",
+        "ja": "ローカルのステム分離（ONNX）には [ml-onnx] オプションが必要です: uv sync --extra ml-onnx（Windows の GPU: uv sync --extra ml-win）",
+        "zh-Hans": "本地分轨（ONNX）需要安装 [ml-onnx] 可选依赖包：uv sync --extra ml-onnx（Windows GPU：uv sync --extra ml-win）",
+    },
+    "이 컴퓨터의 로컬 스템 분리(ONNX)는 보컬 분리(vocals)만 지원해요. 4stems·6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요.": {
+        "en": "Local stem separation on this computer (ONNX) supports the vocal split (vocals) only. 4stems and 6stems need MLX on a Mac with Apple silicon.",
+        "ja": "このコンピューターのローカルステム分離（ONNX）はボーカル分離（vocals）のみ対応です。4stems・6stems は Apple シリコン搭載 Mac の MLX でのみ使えます。",
+        "zh-Hans": "此电脑上的本地分轨（ONNX）仅支持人声分离（vocals）。4stems、6stems 只能在 Apple 芯片 Mac 上通过 MLX 使用。",
+    },
+    "AFTERTAKE_STEM_BACKEND는 mlx 또는 onnx여야 해요: {value}": {
+        "en": "AFTERTAKE_STEM_BACKEND must be mlx or onnx: {value}",
+        "ja": "AFTERTAKE_STEM_BACKEND は mlx または onnx にしてください: {value}",
+        "zh-Hans": "AFTERTAKE_STEM_BACKEND 必须是 mlx 或 onnx：{value}",
+    },
+    "ONNX 보컬 분리 모델의 입출력이 설정과 맞지 않아요: {detail}": {
+        "en": "The ONNX vocal separation model's inputs and outputs do not match its config: {detail}",
+        "ja": "ONNX ボーカル分離モデルの入出力が設定と一致しません: {detail}",
+        "zh-Hans": "ONNX 人声分离模型的输入输出与配置不符：{detail}",
     },
     "Kim MelBand RoFormer 모델 설정 파일(config.json)이 필요해요.": {
         "en": "Kim MelBand RoFormer requires config.json alongside its weights.",

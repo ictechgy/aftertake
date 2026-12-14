@@ -323,6 +323,17 @@ def utf8_stdio() -> None:
 
 
 # -- native code ------------------------------------------------------------------------------------
+def apple_silicon(platform: str | None = None, machine: str | None = None) -> bool:
+    """Whether this is a Mac with Apple silicon, the one place MLX runs. An Intel Mac, a Python under Rosetta
+    (it reports x86_64) and Windows have no MLX."""
+    platform = sys.platform if platform is None else platform
+    if machine is None:
+        import platform as _platform
+
+        machine = _platform.machine()
+    return platform == "darwin" and machine.lower() in ("arm64", "aarch64")
+
+
 def shared_lib_suffix(platform: str | None = None) -> str:
     platform = sys.platform if platform is None else platform
     return ".dll" if platform == "win32" else ".dylib" if platform == "darwin" else ".so"

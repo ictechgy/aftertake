@@ -1130,14 +1130,17 @@ def stretch_note(x: np.ndarray, sr: int, span: tuple[float, float], cents: float
 def _pitchable(data: dict, entry: dict) -> bool:
     """A stem that is sample-locked to the mix (mix = this stem + the others, to the sample), so a note moved on
     it can go back in by waveform: the part's own `pitch_ok` when stems.json says it, else a `fix_mode` of
-    "sample_locked", else a local split (source provider "local-mlx", or `sample_locked`). Suno's stems are
-    generative and out of phase with the mix: taking one out leaves the voice in, and the moved one doubles it."""
+    "sample_locked", else a local split (source provider "local-mlx" or "local-onnx", or `sample_locked`). Suno's
+    stems are generative and out of phase with the mix: taking one out leaves the voice in, and the moved one
+    doubles it."""
+    from .stems import local_split
+
     if entry.get("pitch_ok") is not None:
         return bool(entry["pitch_ok"])
     if entry.get("fix_mode") == "sample_locked":
         return True
     src = data.get("source") or {}
-    return src.get("provider") == "local-mlx" or src.get("sample_locked") is True
+    return local_split(src) or src.get("sample_locked") is True
 
 
 def stem_pitchable(project: Project, part: str) -> bool:

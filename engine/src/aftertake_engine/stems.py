@@ -35,6 +35,16 @@ VOCAL_SPLIT = frozenset({"vocals", "instrumental"})
 FOUR_STEM_SPLIT = frozenset({"vocals", "drums", "bass", "other"})
 SIX_STEM_SPLIT = frozenset({"vocals", "drums", "bass", "guitar", "keyboard", "other"})
 COMPLETE_SETS = (VOCAL_SPLIT, FOUR_STEM_SPLIT, SIX_STEM_SPLIT)
+# source.provider of a split made on this computer (stems_local: MLX on Apple silicon, else ONNX Runtime). Its
+# remainder is the mix less the other parts, so the parts sum back to the mix.
+LOCAL_PROVIDERS = frozenset({"local-mlx", "local-onnx"})
+
+
+def local_split(source: dict | None) -> bool:
+    """Whether stems.json's `source` is a local split (stems_local), whichever runtime made it."""
+    return isinstance(source, dict) and source.get("provider") in LOCAL_PROVIDERS
+
+
 _GENERATION_NAME = re.compile(r"(.+)-([0-9a-f]{6})")
 # the band each part is lined up in (broadband correlation locks onto the snare)
 BANDS = {"vocals": (300, 4000), "backing_vocals": (300, 4000), "bass": (40, 200)}
@@ -566,7 +576,7 @@ def others_of(project: Project, part: str, sr: int, ch: int, length: int) -> np.
     part = _canonical_part(part)
     src = data.get("source") or {}
     complete_residual = src.get("sample_locked") is True or (
-        src.get("provider") == "local-mlx"
+        local_split(src)
         and isinstance(src.get("residual_rms_db"), (int, float))
         and src["residual_rms_db"] < -100
     )

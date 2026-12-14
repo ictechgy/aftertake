@@ -375,20 +375,33 @@ def onnxruntime_importable() -> bool:
 
 
 def ort_session(model_id: str, *, allow_download: bool = False, what: str = "이 기능"):
-    """An onnxruntime session for a registered model (models.resolve_model): the machine's accelerator first
-    (Core ML on a Mac, DirectML on Windows when that runtime is the one installed), then the CPU."""
+    """An onnxruntime session for a registered model (models.resolve_model), on the providers of
+    open_ort_session."""
     try:
-        import onnxruntime as ort
+        import onnxruntime  # noqa: F401 - the runtime probe before any download
     except ImportError as e:
         raise ProjectError(f"{what}에는 [ml-onnx] 선택 패키지가 필요합니다: {ML_ONNX}") from e
     from . import models
-    path = models.resolve_model(model_id, allow_download=allow_download)
+    return open_ort_session(models.resolve_model(model_id, allow_download=allow_download))
+
+
+# The accelerators onnxruntime may offer, best first. One build carries at most one of them: the
+# onnxruntime-directml wheel (Windows, `[ml-win]`) has DirectML and the plain wheel on a Mac has Core ML.
+ORT_PROVIDERS = ("DmlExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
+
+
+def open_ort_session(path, *, exclude=()):
+    """An onnxruntime session for a model file: the machine's accelerator first (DirectML on Windows when that
+    runtime is the one installed, Core ML on a Mac), then the CPU, which runs every ONNX op. Melody, Basic
+    Pitch and the ONNX stem split (stems_local) all open their models here. `exclude` names accelerators a
+    model's graph is known to fail on, so no time goes into compiling it for them."""
+    import onnxruntime as ort
+
     try:
         avail = set(ort.get_available_providers())
     except Exception:  # noqa: BLE001 - an old or stub runtime
         avail = {"CPUExecutionProvider"}
-    providers = [p for p in ("CoreMLExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider")
-                 if p in avail] or ["CPUExecutionProvider"]
+    providers = [p for p in ORT_PROVIDERS if p in avail and p not in exclude] or ["CPUExecutionProvider"]
     extra = {}
     if "DmlExecutionProvider" in providers:
         try:               # DirectML runs one node at a time and without the memory-pattern plan

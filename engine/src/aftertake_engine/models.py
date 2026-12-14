@@ -94,7 +94,44 @@ MODELS: dict[str, dict] = {
         "commercial_safe": True,
         "runtime": "ml-mlx",
         "size_mb": 435,
-        "notice": "KimberleyJSN/melbandroformer (MIT)",
+        "notice": "KimberleyJSN/melbandroformer @ac9b061 (MIT, relicensed by the author 2026-04-22)",
+    },
+    # The same checkpoint (MelBandRoformer.ckpt, SHA-256 87201f4d…, KimberleyJSN/melbandroformer at ac9b061) as
+    # audiojs exported it to ONNX: the network between the STFT and the iSTFT, float16 weights computed in
+    # float32. The STFT pair and the overlap-add run in stems_local, as `onnx` says. LICENSE is the export's
+    # MIT notice (Copyright (c) Kimberley Jensen), kept beside the weights.
+    "kim-melband-roformer-onnx": {
+        "name": "Kim MelBand RoFormer Vocal (ONNX)",
+        "repo_id": "audiojs/mel-roformer",
+        "filename": "mel-roformer.fp16.onnx",
+        "extra_files": ["LICENSE"],
+        "extra_sha256": {
+            "LICENSE": "cf8a86f9160cb60c80306403757806d09127d0cfa67cfec5f99fbcc4f7e3ec85",
+        },
+        "revision": "c1aba02c00a0bee852d6754fe6ede8164f90a4b3",
+        "sha256": "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef",
+        "code_license": "MIT",
+        "weights_license": "MIT (KimberleyJSN)",
+        "commercial_safe": True,
+        "runtime": "ml-onnx",
+        "size_mb": 464,
+        "notice": "KimberleyJSN/melbandroformer @ac9b061 (MIT, relicensed by the author 2026-04-22) / "
+                  "audiojs/mel-roformer ONNX export (MIT)",
+        "onnx": {
+            "stft": "outside",
+            "input": "mix_spec",
+            "output": "stems_spec",
+            "sample_rate": 44100,
+            "channels": 2,
+            "chunk_size": 352800,
+            "num_overlap": 2,
+            "n_fft": 2048,
+            "hop_length": 441,
+            "win_length": 2048,
+            # Core ML (onnxruntime 1.32, macOS) spends ~36 s compiling this graph and then refuses it ("Invalid
+            # blob shape": a broadcast in the band split); the CPU runs an 8 s chunk in ~2.4 s on Apple silicon.
+            "ort_exclude": ["CoreMLExecutionProvider"],
+        },
     },
     "htdemucs": {
         "name": "HTDemucs 4-Stem (MLX)",

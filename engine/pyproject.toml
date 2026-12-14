@@ -19,10 +19,20 @@ ml-onnx = [
     "swift-f0>=0.3",
     "huggingface-hub>=0.25",
 ]
+# MLX runs only on a Mac with Apple silicon: elsewhere these three are skipped, so `all-ml` installs on Windows
+# too and the stem split runs on ONNX Runtime there (stems_local._backend).
 ml-mlx = [
-    "mlx-audio-separator>=0.1.20",
-    "mlx-audio-io",
-    "demucs-mlx>=1.6.1",
+    "mlx-audio-separator>=0.1.20; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-audio-io; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "demucs-mlx>=1.6.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "huggingface-hub>=0.25",
+]
+# DirectML (any DirectX 12 GPU) on Windows x64. onnxruntime-directml installs the same `onnxruntime` module as
+# onnxruntime, so it replaces [ml-onnx] (and [all-ml]) there rather than joining it: two wheels writing one
+# module leave a broken runtime, and [tool.uv] conflicts below makes uv refuse the pair. It brings no swift-f0
+# (which pulls the plain onnxruntime): melody's `auto` backend falls back to YIN.
+ml-win = [
+    "onnxruntime-directml>=1.19; sys_platform == 'win32' and platform_machine == 'AMD64'",
     "huggingface-hub>=0.25",
 ]
 all-ml = [
@@ -34,6 +44,12 @@ aftertake-engine = "aftertake_engine.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
+
+[tool.uv]
+conflicts = [
+    [{ extra = "ml-onnx" }, { extra = "ml-win" }],
+    [{ extra = "all-ml" }, { extra = "ml-win" }],
+]
 
 [build-system]
 requires = ["uv_build>=0.12.1,<0.13.0"]

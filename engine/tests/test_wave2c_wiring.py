@@ -14,7 +14,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from aftertake_engine import beat as B
-from aftertake_engine import cli, melody, messages, models
+from aftertake_engine import cli, melody, messages, models, stems_local
 from aftertake_engine import mcp_server as M
 from aftertake_engine.project import Project, ProjectError, encode, read_json, write_json
 from oshelp import symlink
@@ -131,7 +131,8 @@ def test_messages_table_covers_all_tr_calls_and_placeholders():
         "음정 이동(cents)은 -200~200 사이의 숫자여야 합니다: {value}",
         "박자 이동(shift_ms)은 -120~120 사이의 숫자여야 합니다: {value}",
         "시맨틱 검색을 쓰려면 [ml-onnx] 선택 패키지가 필요합니다: uv sync --extra ml-onnx",
-        "로컬 스템 분리를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx",
+        stems_local.EXTRA,
+        stems_local.ONNX_EXTRA,
     })
     missing = sorted(k for k in keys if k not in messages.TABLE)
     assert missing == []
@@ -244,6 +245,8 @@ def test_mcp_wave4_security_consent_and_extra_files(tmp_path, monkeypatch):
     assert Path(good["file"]).resolve() == (beat_dir / "bases" / "custom.mid").resolve()
 
     # 3. #327 Demucs in MCP requires persisted user consent even when agent passes accept_research_weights=True
+    # (Demucs runs on MLX only: ONNX refuses 4stems before any consent is asked)
+    monkeypatch.setenv("AFTERTAKE_STEM_BACKEND", "mlx")
     with pytest.raises(ToolError, match="동의해야 MCP"):
         M.separate_local_stems("sec", mode="4stems", accept_research_weights=True)
     assert not models.has_consent("htdemucs")

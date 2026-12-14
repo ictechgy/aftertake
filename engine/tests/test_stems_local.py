@@ -1,12 +1,24 @@
 import re
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from aftertake_engine import chain, models, stems, stems_local
+from aftertake_engine import _os, chain, melody, models, stems, stems_local
 from aftertake_engine.project import ProjectError, decode, encode, read_json, write_json
 from test_engine import SR, _smf, _stem_project
 from test_pitch_fix import NOTES, _band, _mark, _pitch, _sung
+
+ONNX_ID = "kim-melband-roformer-onnx"
+ONNX_ONLY_VOCALS = "보컬 분리\\(vocals\\)만"
+
+
+@pytest.fixture(autouse=True)
+def mlx_backend(monkeypatch):
+    """The injected runners below stand in for MLX, whichever runtime this machine has (CI runs without
+    `[ml-mlx]`, and Windows has no MLX): the ONNX tests switch the backend themselves."""
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "mlx")
 
 
 @pytest.fixture
@@ -243,3 +255,292 @@ def test_local_stems_unverifiable_and_flipped_stems_block_pitch_ok(tmp_path, mod
     assert res_flip["source"]["sample_locked"] is False
     with pytest.raises(ProjectError, match="Suno 스템"):
         chain.render(project, mark["id"])
+
+
+# -- the ONNX Runtime backend (Windows, and a Mac without MLX) -------------------------------------------------
+def _cfg(**over):
+    return {**models.get_spec(ONNX_ID)["onnx"], **over}
+
+
+class _Node:
+    def __init__(self, name, shape):
+        self.name, self.shape = name, shape
+
+
+class _FakeOrt:
+    """A stand-in for the registry's graph: a mask of `gain` on the spectrogram (or on the waveform when the
+    STFT is inside). `fail` makes it an accelerator that breaks when it runs: "raise" or "nan"."""
+
+    def __init__(self, cfg, *, gain=0.5, providers=("CPUExecutionProvider",), fail=None, names=None, shape=None):
+        self.cfg, self.gain, self.providers, self.fail, self.calls = cfg, gain, list(providers), fail, 0
+        chunk = cfg["chunk_size"]
+        if cfg.get("stft") == "outside":
+            want = [1, 2 * cfg["channels"], cfg["n_fft"] // 2 + 1, chunk // cfg["hop_length"] + 1]
+        else:
+            want = [1, cfg["channels"], chunk]
+        self.shape = shape or want
+        self.names = names or (cfg["input"], cfg["output"])
+
+    def get_inputs(self):
+        return [_Node(self.names[0], self.shape)]
+
+    def get_outputs(self):
+        return [_Node(self.names[1], self.shape)]
+
+    def get_providers(self):
+        return self.providers
+
+    def run(self, names, feed):
+        assert names == [self.cfg["output"]] and list(feed) == [self.cfg["input"]]
+        x = feed[self.cfg["input"]]
+        assert x.dtype == np.float32 and list(x.shape) == self.shape
+        self.calls += 1
+        if self.fail == "raise":
+            raise RuntimeError("synthetic accelerator failure")
+        return [np.full_like(x, np.nan) if self.fail == "nan" else x * np.float32(self.gain)]
+
+
+@pytest.fixture
+def onnx_backend(monkeypatch, model_file):
+    """The ONNX backend on the fake graph: no onnxruntime needed, the registry's real config and STFT pair."""
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
+    monkeypatch.setattr(stems_local, "_require", lambda *a, **k: None)
+    opened = []
+
+    def open_session(path, cfg, *, cpu=False):
+        assert path == model_file and cfg == _cfg()
+        opened.append(_FakeOrt(cfg))
+        return opened[-1]
+
+    monkeypatch.setattr(stems_local, "_open_session", open_session)
+    return opened
+
+
+def test_backend_env_wins_then_mlx_where_it_imports(monkeypatch):
+    monkeypatch.setattr(stems_local, "_mlx_importable", lambda: True)
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
+    assert stems_local._backend() == "onnx"
+    monkeypatch.setattr(stems_local, "_mlx_importable", lambda: False)
+    monkeypatch.setenv(stems_local.BACKEND_ENV, " MLX ")
+    assert stems_local._backend() == "mlx"            # asked for by name, even where it cannot load
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "cuda")
+    with pytest.raises(ProjectError, match="mlx 또는 onnx여야"):
+        stems_local._backend()
+    monkeypatch.delenv(stems_local.BACKEND_ENV)
+    assert stems_local._backend() == "onnx"
+    monkeypatch.setattr(stems_local, "_mlx_importable", lambda: True)
+    assert stems_local._backend() == "mlx"            # an Apple silicon Mac with [ml-mlx]: as before
+
+
+def test_mlx_is_only_tried_on_apple_silicon(monkeypatch):
+    monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace())
+    monkeypatch.setattr(_os, "apple_silicon", lambda: False)
+    assert stems_local._mlx_importable() is False     # Windows, an Intel Mac: ONNX
+    monkeypatch.setattr(_os, "apple_silicon", lambda: True)
+    assert stems_local._mlx_importable() is True
+    monkeypatch.setitem(sys.modules, "mlx.core", None)   # Apple silicon without [ml-mlx]
+    assert stems_local._mlx_importable() is False
+
+
+@pytest.mark.parametrize(("platform", "machine", "want"), [
+    ("darwin", "arm64", True), ("darwin", "x86_64", False), ("win32", "AMD64", False),
+    ("win32", "ARM64", False), ("linux", "aarch64", False),
+])
+def test_apple_silicon_per_system(platform, machine, want):
+    assert _os.apple_silicon(platform, machine) is want
+
+
+def test_resample_ffmpeg_keeps_shape_length_and_time_zero():
+    rng = np.random.default_rng(7)
+    n = SR * 2
+    t = np.arange(n) / SR
+    tones = lambda: sum(rng.uniform(0.005, 0.02) * np.sin(2 * np.pi * rng.uniform(100, 15000) * t
+                                                          + rng.uniform(0, 6.3)) for _ in range(40))
+    x = np.stack([tones(), tones()], axis=1).astype(np.float32)
+    y = stems_local._resample_ffmpeg(x, SR, 44100)
+    assert y.dtype == np.float32 and y.shape == (n * 44100 // SR, 2) and np.isfinite(y).all()
+    back = stems_local._resample_ffmpeg(y, 44100, SR)
+    assert back.shape == x.shape and np.isfinite(back).all()
+    inner = slice(SR // 10, -SR // 10)
+    assert stems.db(back[inner] - x[inner]) - stems.db(x[inner]) < -60      # no delay, no level change
+    lag = stems.global_lag(x, back, SR, band=(300, 4000), max_lag=0.02)
+    assert lag["locked"] and lag["lag"] == 0 and not lag["flip"]
+    assert stems_local._resample_ffmpeg(x[:, 0], SR, 44100).shape == (len(y), 1)
+    np.testing.assert_array_equal(stems_local._resample_ffmpeg(x, SR, SR), x)
+    assert stems_local._resample_ffmpeg(np.zeros((0, 2), np.float32), SR, 44100).shape == (0, 2)
+
+
+def test_stft_pair_is_torchs_centred_reflect_stft_and_inverts():
+    n_fft, hop = 2048, 441
+    window = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(n_fft) / n_fft)      # torch.hann_window(2048): periodic
+    x = np.random.default_rng(3).normal(0, 0.1, (2, 8820))
+    spec = stems_local._stft(x, n_fft, hop, window)
+    assert spec.shape == (2, n_fft // 2 + 1, 8820 // hop + 1)
+    np.testing.assert_allclose(spec[:, :, 5], np.fft.rfft(x[:, 5 * hop - n_fft // 2:5 * hop + n_fft // 2] * window))
+    reflected = np.concatenate([x[:, n_fft // 2:0:-1], x[:, :n_fft // 2]], axis=1)
+    np.testing.assert_allclose(spec[:, :, 0], np.fft.rfft(reflected * window))
+    np.testing.assert_allclose(stems_local._istft(spec, n_fft, hop, window, 8820), x, atol=1e-12)
+
+
+@pytest.mark.parametrize("seconds", [0.03, 0.08, 0.15, 0.5])
+def test_overlap_add_rebuilds_the_signal_through_the_chunks(seconds):
+    cfg = {"chunk_size": 4410, "num_overlap": 2}         # an 8 s chunk scaled to 0.1 s: a 4.5 ms fade
+    n = int(seconds * 44100)
+    x = np.random.default_rng(1).normal(0, 0.1, (2, n)).astype(np.float32)
+    seen = []
+
+    def model(part):
+        assert part.shape == (2, 4410) and part.dtype == np.float32
+        seen.append(part)
+        return part * 0.5
+
+    y = stems_local._demix(x, cfg, model)
+    assert y.shape == x.shape
+    np.testing.assert_allclose(y, 0.5 * x, atol=1e-6)
+    border = 4410 - 2205
+    padded = n > 2 * border                             # a short take runs without the reflected border
+    assert len(seen) == len(range(0, n + 2 * border * padded, 2205))
+
+
+def test_both_graph_kinds_give_the_masked_waveform():
+    part = np.random.default_rng(4).normal(0, 0.1, (2, 4410)).astype(np.float32)
+    spectral = _cfg(chunk_size=4410)                     # spectrogram in and out ([1, 4, 1025, 11])
+    np.testing.assert_allclose(stems_local._chunk_model(_FakeOrt(spectral), spectral)(part), 0.5 * part, atol=1e-6)
+    wave = _cfg(chunk_size=4410, stft="inside", input="mix", output="vocals")
+    session = _FakeOrt(wave)
+    stems_local._check_graph(session, wave)
+    np.testing.assert_allclose(stems_local._chunk_model(session, wave)(part), 0.5 * part, atol=1e-7)
+
+
+@pytest.mark.parametrize("bad", [{"names": ("audio", "stems_spec")}, {"names": ("mix_spec", "vocals")},
+                                 {"shape": [1, 4, 1025, 401]}, {"shape": [1, 2, 352800]}])
+def test_onnx_graph_must_match_the_registry_config(bad):
+    cfg = _cfg()
+    stems_local._check_graph(_FakeOrt(cfg), cfg)
+    with pytest.raises(ProjectError, match="입출력이 설정과 맞지 않아요"):
+        stems_local._check_graph(_FakeOrt(cfg, **bad), cfg)
+
+
+def test_onnx_split_is_local_onnx_sample_locked_and_nulls(tmp_path, model_file, onnx_backend):
+    vocals, band = _sung(NOTES), _band()
+    mix = vocals + band
+    project, _ = _stem_project(tmp_path, mix, {})
+    logs = []
+    result = stems_local.separate_local_stems(project, allow_download=False, log=logs.append)
+    src = result["source"]
+    assert result == read_json(project.root / "stems.json")
+    assert src["provider"] == "local-onnx" and src["model"] == stems_local.KIM and src["mode"] == "vocals"
+    assert src["model_sha"] == models.sha256_file(model_file)
+    assert src["weights_license"].startswith("MIT") and src["sample_locked"] is True
+    assert result["leftover_db"] == src["residual_rms_db"] < -100
+    assert all(p["pitch_ok"] and p["alignment"] == "aligned" and p["drift_ms"] == 0.0 for p in result["parts"])
+    tracks = _tracks(project, result)
+    np.testing.assert_allclose(tracks["vocals"] + tracks["instrumental"], mix, atol=3e-8)
+    # the fake graph halves the spectrum: the vocal stem is half the mix, on the mix's own clock
+    inner = slice(SR // 10, -SR // 10)
+    assert stems.db(tracks["vocals"][inner] - 0.5 * mix[inner]) - stems.db(mix[inner]) < -40
+    assert len(onnx_backend) == 1 and onnx_backend[0].calls == 2     # 6 s at 44.1 kHz: two 8 s chunks
+    assert any(line.startswith("보컬 분리 중") for line in logs)
+    assert stems.others_of(project, "vocals", SR, 2, len(mix)) is not None
+
+
+def test_chain_moves_a_note_on_local_onnx_stems(tmp_path, model_file, onnx_backend):
+    vocals, band = _sung(NOTES), _band()
+    project, _ = _stem_project(tmp_path, vocals + band, {})
+    mark = _mark(project, [_pitch(-50)])
+    stems_local.separate_local_stems(project, allow_download=False, log=lambda _: None)
+    assert chain.stem_pitchable(project, "vocals")
+    result = chain.render(project, mark["id"])
+    assert result["stem"]["pitch_ok"] and result["intended"][0]["cents"] == -50
+    assert (project.root / result["file"]).is_file()
+
+
+def test_local_onnx_counts_as_a_local_split_where_local_mlx_does():
+    for provider in ("local-mlx", "local-onnx"):
+        assert stems.local_split({"provider": provider})
+        assert chain._pitchable({"source": {"provider": provider}}, {"part": "vocals"})
+    assert not stems.local_split({"provider": "suno"}) and not stems.local_split(None)
+    assert not chain._pitchable({"source": {"provider": "suno"}}, {"part": "vocals"})
+    assert stems_local.PROVIDERS == {"mlx": "local-mlx", "onnx": "local-onnx"}
+
+
+@pytest.mark.parametrize("mode", ["4stems", "6stems"])
+def test_onnx_refuses_demucs_modes_before_the_license_notice(tmp_path, model_file, monkeypatch, mode):
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
+    monkeypatch.setattr(stems_local, "_require", lambda *a, **k: pytest.fail("a runtime was loaded"))
+    project, _ = _stem_project(tmp_path, np.zeros((SR // 4, 2), np.float32), {})
+    for accept in (False, True):
+        with pytest.raises(ProjectError, match=ONNX_ONLY_VOCALS):
+            stems_local.separate_local_stems(project, mode, accept_research_weights=accept, allow_download=False,
+                                             _runner=lambda *_: pytest.fail("ran"), log=lambda _: None)
+    assert not models.has_consent(stems_local.MODES[mode][0])   # no #327 consent taken for weights it can't run
+    assert not (project.root / "stems.json").exists()
+    monkeypatch.setenv("AFTERTAKE_LANG", "en")
+    with pytest.raises(ProjectError, match=r"vocal split \(vocals\) only.*MLX on a Mac with Apple silicon"):
+        stems_local.separate_local_stems(project, mode, allow_download=False, log=lambda _: None)
+
+
+def test_onnx_without_the_runtime_names_the_extra(tmp_path, model_file, monkeypatch):
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
+    monkeypatch.setitem(sys.modules, "onnxruntime", None)
+    project, _ = _stem_project(tmp_path, np.zeros((SR // 4, 2), np.float32), {})
+    with pytest.raises(ProjectError, match=r"\[ml-onnx\].*ml-win"):
+        stems_local.separate_local_stems(project, allow_download=False, log=lambda _: None)
+
+
+@pytest.mark.parametrize("fail", ["raise", "nan"])
+def test_onnx_accelerator_failure_goes_on_on_the_cpu(tmp_path, monkeypatch, fail):
+    gpu = _FakeOrt(_cfg(), providers=["DmlExecutionProvider", "CPUExecutionProvider"], fail=fail)
+    on_cpu = _FakeOrt(_cfg())
+    opened = []
+
+    def open_session(path, cfg, *, cpu=False):
+        opened.append(cpu)
+        return on_cpu if cpu else gpu
+
+    monkeypatch.setattr(stems_local, "_open_session", open_session)
+    t = np.arange(SR) / SR
+    mix = (0.2 * np.sin(2 * np.pi * 330 * t))[:, None].astype(np.float32)     # one mono second
+    logs = []
+    out = stems_local._run_onnx(mix, SR, tmp_path / "m.onnx", ONNX_ID, log=logs.append)["vocals"]
+    assert out.shape == mix.shape and np.isfinite(out).all()
+    assert opened == [False, True] and gpu.calls == 1 and on_cpu.calls == 1
+    assert any("CPU로 이어서" in line for line in logs)
+    inner = slice(SR // 10, -SR // 10)
+    assert stems.db(out[inner] - 0.5 * mix[inner]) - stems.db(mix[inner]) < -60
+
+
+def test_the_shared_onnx_session_skips_what_this_graph_fails_on(tmp_path, monkeypatch):
+    made = []
+
+    class Session:
+        def __init__(self, path, providers, sess_options=None):
+            made.append(providers)
+
+    fake = SimpleNamespace(InferenceSession=Session,
+                           get_available_providers=lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    cfg, path = _cfg(), tmp_path / "m.onnx"
+    stems_local._open_session(path, cfg)
+    assert made[-1] == ["CPUExecutionProvider"]          # Core ML compiles this graph for ~36 s, then refuses it
+    melody.open_ort_session(path)
+    assert made[-1] == ["CoreMLExecutionProvider", "CPUExecutionProvider"]    # other models: as before
+    fake.get_available_providers = lambda: ["DmlExecutionProvider", "CPUExecutionProvider"]
+    stems_local._open_session(path, cfg)
+    assert made[-1] == ["DmlExecutionProvider", "CPUExecutionProvider"]       # Windows [ml-win]: DirectML first
+    stems_local._open_session(path, cfg, cpu=True)
+    assert made[-1] == ["CPUExecutionProvider"]
+
+
+def test_the_onnx_export_is_pinned_and_described(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "model-cache"))
+    spec = models.get_spec(ONNX_ID)
+    assert re.fullmatch(r"[0-9a-f]{40}", spec["revision"]) and re.fullmatch(r"[0-9a-f]{64}", spec["sha256"])
+    assert set(spec["extra_files"]) == set(spec["extra_sha256"]) == {"LICENSE"}
+    assert spec["weights_license"] == models.get_spec(stems_local.KIM)["weights_license"]   # one checkpoint
+    assert spec["runtime"] == "ml-onnx" and stems_local.ONNX_MODELS == {stems_local.KIM: ONNX_ID}
+    cfg = spec["onnx"]
+    assert cfg["stft"] == "outside" and cfg["chunk_size"] // cfg["hop_length"] + 1 == 801
+    assert cfg["n_fft"] // 2 + 1 == 1025 and cfg["sample_rate"] == 44100 and cfg["num_overlap"] == 2
+    status = models.model_status(ONNX_ID)
+    assert status["commercial_safe"] is True and status["consented"] is True

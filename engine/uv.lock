@@ -9,6 +9,13 @@ resolution-markers = [
     "python_full_version < '3.14' and sys_platform == 'linux'",
     "python_full_version < '3.14' and sys_platform != 'darwin' and sys_platform != 'linux'",
 ]
+conflicts = [[
+    { package = "aftertake-engine", extra = "ml-onnx" },
+    { package = "aftertake-engine", extra = "ml-win" },
+], [
+    { package = "aftertake-engine", extra = "all-ml" },
+    { package = "aftertake-engine", extra = "ml-win" },
+]]
 
 [[package]]
 name = "aftertake-engine"
@@ -25,23 +32,27 @@ dependencies = [
 
 [package.optional-dependencies]
 all-ml = [
-    { name = "demucs-mlx" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "huggingface-hub" },
-    { name = "mlx-audio-io" },
-    { name = "mlx-audio-separator" },
+    { name = "mlx-audio-io", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "mlx-audio-separator", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "onnxruntime" },
     { name = "swift-f0" },
 ]
 ml-mlx = [
-    { name = "demucs-mlx" },
+    { name = "demucs-mlx", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
     { name = "huggingface-hub" },
-    { name = "mlx-audio-io" },
-    { name = "mlx-audio-separator" },
+    { name = "mlx-audio-io", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
+    { name = "mlx-audio-separator", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (platform_machine != 'arm64' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (sys_platform != 'darwin' and extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 ml-onnx = [
     { name = "huggingface-hub" },
     { name = "onnxruntime" },
     { name = "swift-f0" },
+]
+ml-win = [
+    { name = "huggingface-hub" },
+    { name = "onnxruntime-directml", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
 ]
 
 [package.dev-dependencies]
@@ -52,21 +63,23 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aftertake-engine", extras = ["ml-onnx", "ml-mlx"], marker = "extra == 'all-ml'" },
-    { name = "demucs-mlx", marker = "extra == 'ml-mlx'", specifier = ">=1.6.1" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ml-mlx'", specifier = ">=1.6.1" },
     { name = "huggingface-hub", marker = "extra == 'ml-mlx'", specifier = ">=0.25" },
     { name = "huggingface-hub", marker = "extra == 'ml-onnx'", specifier = ">=0.25" },
+    { name = "huggingface-hub", marker = "extra == 'ml-win'", specifier = ">=0.25" },
     { name = "imageio-ffmpeg", specifier = ">=0.8" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "mido", specifier = ">=1.3" },
-    { name = "mlx-audio-io", marker = "extra == 'ml-mlx'" },
-    { name = "mlx-audio-separator", marker = "extra == 'ml-mlx'", specifier = ">=0.1.20" },
+    { name = "mlx-audio-io", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ml-mlx'" },
+    { name = "mlx-audio-separator", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ml-mlx'", specifier = ">=0.1.20" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "onnxruntime", marker = "extra == 'ml-onnx'", specifier = ">=1.19" },
+    { name = "onnxruntime-directml", marker = "platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'ml-win'", specifier = ">=1.19" },
     { name = "python-stretch", specifier = ">=0.3" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "swift-f0", marker = "extra == 'ml-onnx'", specifier = ">=0.3" },
 ]
-provides-extras = ["ml-onnx", "ml-mlx", "all-ml"]
+provides-extras = ["ml-onnx", "ml-mlx", "ml-win", "all-ml"]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
@@ -86,7 +99,7 @@ version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
-    { name = "typing-extensions", marker = "python_full_version < '3.15'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
@@ -116,7 +129,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy'" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -350,7 +363,7 @@ name = "cryptography"
 version = "50.0.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cffi", marker = "platform_python_implementation != 'PyPy'" },
+    { name = "cffi", marker = "platform_python_implementation != 'PyPy' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9d/af/182eb91b0df3fe75c4d9f26fe70684569566745f6ba7e5c9c73a862c5252/cryptography-50.0.2.tar.gz", hash = "sha256:7b46165bb56eb4704e2eaaf86f3c940d19154535d9b0ca7d6d590b04060e00d5", size = 880623, upload-time = "2026-09-30T15:30:04.884Z" }
 wheels = [
@@ -502,12 +515,12 @@ name = "httpx2"
 version = "2.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "anyio", marker = "sys_platform != 'emscripten'" },
-    { name = "httpcore2", marker = "sys_platform != 'emscripten'" },
-    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten'" },
+    { name = "anyio", marker = "sys_platform != 'emscripten' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
+    { name = "httpcore2", marker = "sys_platform != 'emscripten' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
+    { name = "httpx2-jsfetch", marker = "sys_platform == 'emscripten' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
     { name = "idna" },
-    { name = "truststore", marker = "sys_platform != 'emscripten'" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "truststore", marker = "sys_platform != 'emscripten' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/43/73/5ca2cedf5e4e50423d1c258877865a6b62793633b561c58499f8aeb33b7e/httpx2-2.16.0.tar.gz", hash = "sha256:0d54c98128e8f2ff7fbbde0fca8c359e5f032edeaaaac443cdb7f31f685bcd7f", size = 103116, upload-time = "2026-10-21T07:09:46.348Z" }
 wheels = [
@@ -531,7 +544,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
     { name = "httpx2" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -616,12 +629,12 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "python-multipart" },
-    { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "pywin32", marker = "sys_platform == 'win32' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
     { name = "sse-starlette" },
     { name = "starlette" },
     { name = "typing-extensions" },
     { name = "typing-inspection" },
-    { name = "uvicorn", marker = "sys_platform != 'emscripten'" },
+    { name = "uvicorn", marker = "sys_platform != 'emscripten' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9d/8d/e0d339616f4810e9051d4aba6887afab289ab1f81875fe908b606cdfd0e3/mcp-2.3.0.tar.gz", hash = "sha256:8b147a50441cf059dc88c684e0aeed3687f0aa0f39c6cde7b90330effd2b34d8", size = 4171955, upload-time = "2026-10-02T22:06:56.091Z" }
 wheels = [
@@ -658,7 +671,7 @@ name = "mlx"
 version = "0.32.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mlx-metal", marker = "sys_platform == 'darwin'" },
+    { name = "mlx-metal", marker = "sys_platform == 'darwin' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e1/54/f82a1fe2a82f105ab97233963a2070b40210cc6e7ffad840fcb70befa1b5/mlx-0.32.5-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:d3564cd8286642ce93d74f7a303899c15a45705278766a09c34fa155da4489c4", size = 675709, upload-time = "2026-11-25T05:33:10.041Z" },
@@ -721,7 +734,7 @@ wheels = [
 
 [package.optional-dependencies]
 cpu = [
-    { name = "mlx-cpu" },
+    { name = "mlx-cpu", marker = "sys_platform == 'linux' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 
 [[package]]
@@ -729,8 +742,8 @@ name = "mlx-audio-io"
 version = "1.3.24"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mlx", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
-    { name = "mlx", extra = ["cpu"], marker = "sys_platform == 'linux'" },
+    { name = "mlx", marker = "sys_platform == 'darwin' or sys_platform == 'linux' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
+    { name = "mlx", extra = ["cpu"], marker = "sys_platform == 'linux' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/36/12/c338f0e83d3827650a746a211d2e7e0012789164419e0010affcf02cc128/mlx_audio_io-1.3.24.tar.gz", hash = "sha256:e7404707d090be8ea218b0b7de6ec90ea382e05be86f56e742c3cfd005a38ee1", size = 362829, upload-time = "2026-10-05T16:59:16.237Z" }
 wheels = [
@@ -765,6 +778,8 @@ source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/90/ed/044a3203f09e490ec782722da0054cc0bca97b22bdd398a615551ebb3b7a/mlx_cpu-0.32.5-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:60477f5f7228010d39e01185cd45f7e8a461f44d5073ed6bb4fadc79f3da176a", size = 9077978, upload-time = "2026-11-25T05:32:24.726Z" },
     { url = "https://files.pythonhosted.org/packages/a2/74/2b6badd2a3651f38eacbcac14807c5733827e4f7ab345e5bd4108a8c5734/mlx_cpu-0.32.5-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:4fb802611c867df9f2b5a6b4d7bf233c7732c550ec40e93838da256f111e41e3", size = 10540648, upload-time = "2026-11-25T05:32:26.576Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/6c/a174aff1481381763c277befa3fa88139b5ae58b1c07895ac787c16f6729/mlx_cpu-0.32.5-py3-none-win_amd64.whl", hash = "sha256:d64732989128abf28cddfcb948292a99f0328fbc914520cd3e965a115c661ac5", size = 15738589, upload-time = "2026-11-25T05:32:29.156Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/07/1c5c2595d4969f6b0678fc3a0c660ad2a4237c5aa77cc45347af09074dea/mlx_cpu-0.32.5-py3-none-win_arm64.whl", hash = "sha256:c92022a1600865845044a2ef805a61f5bfb110acad59d14acad83d215adcdd9b", size = 7811678, upload-time = "2026-11-25T05:32:31.131Z" },
 ]
 
 [[package]]
@@ -789,6 +804,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/0e/5c/443084810fd7e381e305f9f5d032e56733c6b835c70c2a6851280be16575/mlx_spectro-0.9.10.tar.gz", hash = "sha256:19bdacfab732d6eefcf06fc87849a6a0425b32133cdf52a1d7f5a2ddf713a8e7", size = 286739, upload-time = "2026-10-02T14:48:55.058Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/06/ae/a0b79deb09b39d8726989b5293dabf7d43c3d65468dbec7f5636ed4b6612/mlx_spectro-0.9.10-py3-none-any.whl", hash = "sha256:4c15f0a652a6dbd8012c619245bcccd4995ecfca1e8f8fbcc2b03f2ba68f507c", size = 85196, upload-time = "2026-10-02T14:48:53.741Z" },
+]
+
+[[package]]
+name = "mpmath"
+version = "1.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/47/dd32fa426cc72114383ac549964eecb20ecfd886d1e5ccf5340b55b02f57/mpmath-1.3.0.tar.gz", hash = "sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f", size = 508106, upload-time = "2023-03-07T16:47:11.061Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl", hash = "sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c", size = 536198, upload-time = "2023-03-07T16:47:09.197Z" },
 ]
 
 [[package]]
@@ -894,6 +918,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/67/12/c7a4ddc0e13e34ca16306b952ccc65be3fba1ef67eee96461c55bb3d155d/onnxruntime-1.32.0-cp314-cp314-win_arm64.whl", hash = "sha256:b33d822c19d036944bd969491d20095fc8def8ad0f32a969f6376df7568c0344", size = 16480674, upload-time = "2026-11-13T11:07:09.399Z" },
     { url = "https://files.pythonhosted.org/packages/f4/36/3a7a2333b88b7cb30b7b63185467f0476fd78e72ec33a51592edd3c3ead3/onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_aarch64.whl", hash = "sha256:2c4338c899144fd055a86c1d89424001db60e48a474e198c0fd0d1d577e4b663", size = 23204967, upload-time = "2026-11-13T11:07:12.639Z" },
     { url = "https://files.pythonhosted.org/packages/c2/db/80ef2ff511eb24c21eebea2649a4d2db611107fb35171bf4fd2515ae1070/onnxruntime-1.32.0-cp314-cp314t-manylinux_2_28_x86_64.whl", hash = "sha256:b224d11cfaecc95b85bdbd69f1673a984c7879af5823bb3ff377b9cb90b176fc", size = 27798510, upload-time = "2026-11-13T11:07:15.734Z" },
+]
+
+[[package]]
+name = "onnxruntime-directml"
+version = "1.24.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "flatbuffers" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "sympy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl", hash = "sha256:f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614", size = 25111930, upload-time = "2026-03-17T21:47:18.419Z" },
+    { url = "https://files.pythonhosted.org/packages/60/53/2bd2696fac19cf8ca55496a0bcfe431f3aff9579eabbb0e231dc238acf6f/onnxruntime_directml-1.24.4-cp313-cp313-win_amd64.whl", hash = "sha256:2f1031cb2281e5b27cca9efe0b9399317c7286e4d226f7a79d4ab79bbd94d19e", size = 25112253, upload-time = "2026-03-17T21:47:22.043Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/04/816932a3ade867a687e406716ca76e0774c6b921545b45818e3ebfcc54ce/onnxruntime_directml-1.24.4-cp314-cp314-win_amd64.whl", hash = "sha256:51d86bb949488e572b00422f344990a4a81d982416d73b6c0e4ced2bcd423d19", size = 25571098, upload-time = "2026-03-17T21:47:25.461Z" },
 ]
 
 [[package]]
@@ -1102,7 +1143,7 @@ name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -1210,7 +1251,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
     { name = "rpds-py" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/22/f5/df4e9027acead3ecc63e50fe1e36aca1523e1719559c499951bb4b53188f/referencing-0.37.0.tar.gz", hash = "sha256:44aefc3142c5b842538163acb373e24cce6632bd54bdb01b21ad5863489f50d8", size = 78036, upload-time = "2025-10-13T15:30:48.871Z" }
 wheels = [
@@ -1359,7 +1400,7 @@ version = "1.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13'" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
@@ -1380,11 +1421,23 @@ wheels = [
 ]
 
 [[package]]
+name = "sympy"
+version = "1.14.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mpmath" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
+]
+
+[[package]]
 name = "tqdm"
 version = "4.70.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32'" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-16-aftertake-engine-all-ml' and extra == 'extra-16-aftertake-engine-ml-win') or (extra == 'extra-16-aftertake-engine-ml-onnx' and extra == 'extra-16-aftertake-engine-ml-win')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [

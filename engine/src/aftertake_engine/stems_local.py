@@ -1,14 +1,20 @@
-"""Separate the project mix with verified MLX weights and keep its sample clock."""
+"""Separate the project mix with verified local weights and keep its sample clock.
+
+Two runtimes run the same Kim MelBand RoFormer checkpoint: MLX on a Mac with Apple silicon (`[ml-mlx]`, also
+HTDemucs 4/6 stems) and ONNX Runtime everywhere else (`[ml-onnx]`, or `[ml-win]` for DirectML on Windows;
+vocals only). `AFTERTAKE_STEM_BACKEND` (`mlx` | `onnx`) picks one by hand.
+"""
 from __future__ import annotations
 
 import importlib
+import os
 from pathlib import Path
 
 import numpy as np
 
-from . import models, stems
+from . import _os, models, stems
 from .messages import t as tr
-from .project import Project, ProjectError, decode, read_json
+from .project import Project, ProjectError, decode, ffmpeg, read_json
 
 KIM = "kim-melband-roformer"
 MODES = {
@@ -16,16 +22,246 @@ MODES = {
     "4stems": ("htdemucs", stems.FOUR_STEM_SPLIT),
     "6stems": ("htdemucs_6s", stems.SIX_STEM_SPLIT),
 }
-EXTRA = "로컬 스템 분리를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx"
+EXTRA = "로컬 스템 분리(MLX)를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx"
+ONNX_EXTRA = ("로컬 스템 분리(ONNX)를 쓰려면 [ml-onnx] 선택 패키지가 필요합니다: uv sync --extra ml-onnx "
+              "(Windows GPU: uv sync --extra ml-win)")
+
+BACKEND_ENV = "AFTERTAKE_STEM_BACKEND"
+BACKENDS = ("mlx", "onnx")
+# stems.json source.provider per runtime. source.model stays the checkpoint (KIM) for both: the app's direct
+# re-sing split checks it, and model_sha names the exact file that ran.
+PROVIDERS = {"mlx": "local-mlx", "onnx": "local-onnx"}
+assert frozenset(PROVIDERS.values()) == stems.LOCAL_PROVIDERS
+# The registry entry that holds each checkpoint's ONNX export. HTDemucs has none: ONNX runs vocals only.
+ONNX_MODELS = {KIM: "kim-melband-roformer-onnx"}
 
 
-def _require(package: str) -> None:
+def _mlx_importable() -> bool:
+    if not _os.apple_silicon():
+        return False
+    try:
+        importlib.import_module("mlx.core")
+    except Exception:  # noqa: BLE001 - not installed, or a build that cannot load here
+        return False
+    return True
+
+
+def _backend() -> str:
+    """`AFTERTAKE_STEM_BACKEND` when set, else MLX where it imports (a Mac with Apple silicon and `[ml-mlx]`),
+    else ONNX Runtime."""
+    want = os.environ.get(BACKEND_ENV, "").strip().lower()
+    if want:
+        if want not in BACKENDS:
+            raise ProjectError(tr("AFTERTAKE_STEM_BACKEND는 mlx 또는 onnx여야 해요: {value}", value=want))
+        return want
+    return "mlx" if _mlx_importable() else "onnx"
+
+
+def _require(package: str, message: str = EXTRA) -> None:
     try:
         importlib.import_module(package)
     except ImportError as exc:
-        raise ProjectError(tr(EXTRA)) from exc
+        raise ProjectError(tr(message)) from exc
 
 
+def _resample_ffmpeg(audio, sr: int, target: int) -> np.ndarray:
+    """Time-major float32 samples (n, channels) at `target`, through the bundled ffmpeg's windowed-sinc
+    resampler (no `mlx_audio_io` needed). swr keeps time zero where it was, so a round trip does not move the
+    signal; the length is set to round(n · target / sr)."""
+    x = np.asarray(audio, dtype=np.float32)
+    if x.ndim == 1:
+        x = x[:, None]
+    n_out = int(round(len(x) * target / sr))
+    if sr == target or not len(x):
+        return np.array(x, dtype=np.float32)
+    ch = x.shape[1]
+    raw = _os.run(
+        [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-",
+         "-af", f"aresample={target}:resampler=swr:filter_size=128:phase_shift=10:cutoff=0.97",
+         "-f", "f32le", "-ac", str(ch), "-ar", str(target), "-"],
+        input=np.ascontiguousarray(x).tobytes(), capture_output=True, check=True,
+    ).stdout
+    y = np.frombuffer(raw, np.float32).reshape(-1, ch)
+    if len(y) >= n_out:
+        return y[:n_out].copy()
+    return np.concatenate([y, np.zeros((n_out - len(y), ch), np.float32)])
+
+
+# -- ONNX Runtime ------------------------------------------------------------------------------------------
+def _stft(x: np.ndarray, n_fft: int, hop: int, window: np.ndarray) -> np.ndarray:
+    """torch.stft(center=True, pad_mode="reflect", normalized=False, onesided) of (channels, n): (channels,
+    n_fft // 2 + 1, 1 + n // hop) complex."""
+    pad = n_fft // 2
+    xp = np.pad(x, ((0, 0), (pad, pad)), mode="reflect")
+    frames = 1 + (xp.shape[1] - n_fft) // hop
+    idx = np.arange(n_fft)[None, :] + hop * np.arange(frames)[:, None]
+    return np.fft.rfft(xp[:, idx] * window, axis=-1).transpose(0, 2, 1)
+
+
+def _istft(spec: np.ndarray, n_fft: int, hop: int, window: np.ndarray, length: int) -> np.ndarray:
+    """torch.istft(center=True, length=length) of (channels, bins, frames): (channels, length)."""
+    frames = np.fft.irfft(spec.transpose(0, 2, 1), n=n_fft, axis=-1) * window
+    count = frames.shape[1]
+    total = n_fft + hop * (count - 1)
+    y = np.zeros((frames.shape[0], total))
+    env = np.zeros(total)
+    square = window.astype(np.float64) ** 2
+    for t in range(count):
+        y[:, t * hop:t * hop + n_fft] += frames[:, t]
+        env[t * hop:t * hop + n_fft] += square
+    start = n_fft // 2
+    y, env = y[:, start:start + length], env[start:start + length]
+    if y.shape[1] < length:
+        y = np.pad(y, ((0, 0), (0, length - y.shape[1])))
+        env = np.pad(env, (0, length - len(env)))
+    return y / np.where(env > 1e-11, env, 1.0)
+
+
+def _demix(audio: np.ndarray, cfg: dict, model) -> np.ndarray:
+    """Overlap-add the model over (channels, n) at the model's rate, as Music-Source-Separation-Training's
+    demix() runs this checkpoint: chunks of `chunk_size` every chunk_size / num_overlap, a linear fade of a
+    tenth of a chunk at each side (none at the song's two ends), the song reflected out by the overlap so its
+    ends get a full context. `model` maps one (channels, chunk_size) chunk to the same shape."""
+    chunk = int(cfg["chunk_size"])
+    step = chunk // int(cfg["num_overlap"])
+    fade = chunk // 10
+    border = chunk - step
+    n0 = audio.shape[1]
+    padded = border > 0 and n0 > 2 * border
+    x = np.pad(audio, ((0, 0), (border, border)), mode="reflect") if padded else audio
+    n = x.shape[1]
+    window = np.ones(chunk)
+    window[:fade] = np.linspace(0, 1, fade)
+    window[-fade:] = np.linspace(1, 0, fade)
+    result = np.zeros(x.shape)
+    counter = np.zeros(n)
+    for start in range(0, n, step):
+        part = x[:, start:start + chunk]
+        seg = part.shape[1]
+        if seg < chunk:
+            part = np.pad(part, ((0, 0), (0, chunk - seg)), mode="reflect" if seg > chunk // 2 else "constant")
+        y = np.asarray(model(np.ascontiguousarray(part, dtype=np.float32)), dtype=np.float64)
+        w = window.copy()
+        if start == 0:
+            w[:fade] = 1.0
+        if start + step >= n:
+            w[-fade:] = 1.0
+        result[:, start:start + seg] += y[:, :seg] * w[:seg]
+        counter[start:start + seg] += w[:seg]
+    out = np.nan_to_num(result / np.where(counter > 0, counter, np.nan), nan=0.0)
+    return out[:, border:border + n0] if padded else out
+
+
+def _open_session(path: Path, cfg: dict, *, cpu: bool = False):
+    """The shared onnxruntime session (melody.open_ort_session: DirectML, then Core ML, then the CPU), less the
+    accelerators the registry's config says this graph fails on; `cpu` for the CPU alone."""
+    from .melody import ORT_PROVIDERS, open_ort_session
+
+    exclude = ORT_PROVIDERS[:-1] if cpu else tuple(cfg.get("ort_exclude", ()))
+    return open_ort_session(path, exclude=exclude)
+
+
+def _on_cpu(session) -> bool:
+    providers = getattr(session, "get_providers", None)
+    return not callable(providers) or providers()[:1] in ([], ["CPUExecutionProvider"])
+
+
+def _check_graph(session, cfg: dict) -> None:
+    """The graph must take and give what the registry's config says, or its output is no stem."""
+    chunk, hop, n_fft = int(cfg["chunk_size"]), int(cfg["hop_length"]), int(cfg["n_fft"])
+    if cfg.get("stft") == "outside":
+        want = [1, 2 * int(cfg["channels"]), n_fft // 2 + 1, chunk // hop + 1]
+    else:
+        want = [1, int(cfg["channels"]), chunk]
+    ins, outs = session.get_inputs(), session.get_outputs()
+    problems = []
+    if [i.name for i in ins] != [cfg["input"]]:
+        problems.append(f"inputs {[i.name for i in ins]}")
+    if not outs or outs[0].name != cfg["output"]:
+        problems.append(f"outputs {[o.name for o in outs]}")
+    if ins:
+        shape = list(getattr(ins[0], "shape", None) or [])
+        if len(shape) != len(want) or any(isinstance(d, int) and d != w for d, w in zip(shape, want)):
+            problems.append(f"{ins[0].name} {shape} != {want}")
+    if outs:
+        # The stem may carry a stems axis of 1 ([1, 1, 2, n]); a known shape must still hold one chunk.
+        shape = list(getattr(outs[0], "shape", None) or [])
+        if shape and all(isinstance(d, int) for d in shape) and int(np.prod(shape)) != int(np.prod(want)):
+            problems.append(f"{outs[0].name} {shape} != {want}")
+    if problems:
+        raise ProjectError(tr("ONNX 보컬 분리 모델의 입출력이 설정과 맞지 않아요: {detail}", detail="; ".join(problems)))
+
+
+def _chunk_model(session, cfg: dict):
+    """One chunk (channels, chunk_size) through the graph. With `stft: outside` the graph maps a complex
+    spectrogram to the stem's (channels interleaved as re, im: L re, L im, R re, R im) and the STFT pair runs
+    here; otherwise it maps the waveform to the stem's waveform."""
+    chunk, ch = int(cfg["chunk_size"]), int(cfg["channels"])
+    if cfg.get("stft") != "outside":
+        def run_wave(part):
+            out = session.run([cfg["output"]], {cfg["input"]: part[None].astype(np.float32)})[0]
+            return np.asarray(out, dtype=np.float32).reshape(-1, ch, chunk)[0]
+        return run_wave
+    n_fft, hop = int(cfg["n_fft"]), int(cfg["hop_length"])
+    win = int(cfg.get("win_length", n_fft))
+    # torch.hann_window(win) is periodic; a shorter window sits centred in the n_fft frame, as torch pads it.
+    window = np.zeros(n_fft)
+    left = (n_fft - win) // 2
+    window[left:left + win] = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(win) / win)
+
+    def run_spec(part):
+        spec = _stft(part.astype(np.float64), n_fft, hop, window)
+        bins, frames = spec.shape[1:]
+        feed = np.stack([spec.real, spec.imag], axis=1).reshape(1, 2 * ch, bins, frames).astype(np.float32)
+        out = np.asarray(session.run([cfg["output"]], {cfg["input"]: feed})[0], dtype=np.float64)
+        out = out.reshape(ch, 2, bins, frames)
+        return _istft(out[:, 0] + 1j * out[:, 1], n_fft, hop, window, chunk)
+    return run_spec
+
+
+def _run_onnx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=None) -> dict[str, np.ndarray]:
+    """The registry's ONNX export of a vocal model over the whole mix, back on the mix's sample clock. Each
+    channel pair runs as stereo (a lone channel is duplicated in and averaged out), at the model's rate."""
+    cfg = models.get_spec(model_id)["onnx"]
+    session = _open_session(model_path, cfg)
+    _check_graph(session, cfg)
+    state = {"run": _chunk_model(session, cfg), "cpu": _on_cpu(session)}
+
+    def model(part):
+        # An accelerator can accept the graph and still fail an op (or give NaN) when it runs: the CPU goes on
+        # from that chunk, and the chunks already summed stay.
+        if not state["cpu"]:
+            try:
+                out = state["run"](part)
+                if np.isfinite(out).all():
+                    return out
+                why = "NaN/Inf"
+            except Exception as exc:  # noqa: BLE001 - any runtime failure of the accelerator
+                why = exc
+            if log is not None:
+                log(f"GPU 실행이 실패해 CPU로 이어서 분리합니다: {why}")
+            state["run"], state["cpu"] = _chunk_model(_open_session(model_path, cfg, cpu=True), cfg), True
+        return state["run"](part)
+
+    rate, ch = int(cfg["sample_rate"]), int(cfg["channels"])
+    pairs = range(0, mix.shape[1], ch)
+    tracks = []
+    for k, start in enumerate(pairs):
+        pair = mix[:, start:start + ch]
+        mono = pair.shape[1] == 1
+        stereo = np.repeat(pair, ch, axis=1) if mono else pair
+        audio = _resample_ffmpeg(stereo, sr, rate)
+        if log is not None:
+            log(f"보컬 분리 중 ({k + 1}/{len(pairs)}, {len(audio) / rate:.0f}초)")
+        vocals = _demix(np.ascontiguousarray(audio.T), cfg, model).T
+        back = _resample_ffmpeg(vocals.astype(np.float32), rate, sr)
+        if len(back) != len(mix):
+            back = stems.shift(back, 0, len(mix))
+        tracks.append(back.mean(axis=1, keepdims=True) if mono else back)
+    return {"vocals": np.concatenate(tracks, axis=1)}
+
+
+# -- MLX ---------------------------------------------------------------------------------------------------
 def _resample(audio, sr: int, target: int):
     if sr == target:
         return audio
@@ -164,25 +400,36 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
                          require_stored_consent: bool = False, _runner=None, log=print) -> dict:
     """Publish float WAVs whose sum reconstructs the decoded mix on its original sample clock.
 
-    An injected runner receives (mix, sample_rate, model_path) and returns time-major stems at that rate.
+    The runtime is `_backend()`'s: MLX (`source.provider` "local-mlx") or ONNX Runtime ("local-onnx", vocals
+    only). An injected runner receives (mix, sample_rate, model_path) and returns time-major stems at that rate.
     """
     if mode not in MODES:
         raise ProjectError(tr("로컬 스템 모드는 vocals, 4stems, 6stems 중 하나여야 해요."))
+    backend = _backend()
+    if backend == "onnx" and mode != "vocals":
+        # Before the #327 notice: no consent is asked for weights this runtime cannot run.
+        raise ProjectError(tr(
+            "이 컴퓨터의 로컬 스템 분리(ONNX)는 보컬 분리(vocals)만 지원해요. 4stems·6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요."
+        ))
     model_id, expected = MODES[mode]
+    weights_id = ONNX_MODELS[model_id] if backend == "onnx" else model_id
     models.check_commercial_gate(
-        model_id,
+        weights_id,
         accept_non_commercial_notice=accept_research_weights,
         require_stored_consent=require_stored_consent,
     )
     if _runner is None:
-        _require("mlx_audio_separator" if mode == "vocals" else "demucs_mlx")
-    spec = models.get_spec(model_id)
+        if backend == "onnx":
+            _require("onnxruntime", ONNX_EXTRA)
+        else:
+            _require("mlx_audio_separator" if mode == "vocals" else "demucs_mlx")
+    spec = models.get_spec(weights_id)
     log(f"모델 확인 중: {spec['name']} (최초 실행 시 약 {spec['size_mb']} MB)")
     path = (
-        models.resolve_model(model_id, allow_download=allow_download)
+        models.resolve_model(weights_id, allow_download=allow_download)
         if mode == "vocals"
         else models.resolve_model(
-            model_id, allow_download=allow_download, accept_non_commercial_notice=accept_research_weights,
+            weights_id, allow_download=allow_download, accept_non_commercial_notice=accept_research_weights,
         )
     )
     model_sha = models.sha256_file(path)
@@ -194,9 +441,13 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
         raise ProjectError(tr("분리할 수 있는 원곡 샘플이 없어요."))
     if _runner is None:
         log("이 컴퓨터에서 오디오 분리 중…")
+        # onnxruntime's own errors (Fail, InvalidArgument, ...) and ffmpeg's CalledProcessError derive from
+        # Exception only, so the ONNX side catches that.
+        failures = Exception if backend == "onnx" else (
+            OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError)
         try:
-            raw = _run_mlx(mix, sr, path, model_id)
-        except (OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError) as exc:
+            raw = _run_onnx(mix, sr, path, weights_id, log=log) if backend == "onnx" else _run_mlx(mix, sr, path, model_id)
+        except failures as exc:
             if isinstance(exc, ProjectError):
                 raise
             raise ProjectError(tr("로컬 스템 분리에 실패했어요: {error}", error=exc)) from exc
@@ -321,8 +572,8 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
                       "alignment": p_align, "mag_r": None if shape is None else round(shape, 3),
                       "drift_ms": p_drift, "level_db": round(level, 1), "silent": silent})
     data = {"schema_version": 1, "parts": parts, "leftover_db": residual_db, "source": {
-        "provider": "local-mlx", "mode": mode, "model": model_id, "model_sha": model_sha,
-        "weights_license": models.get_spec(model_id)["weights_license"], "sample_locked": sample_locked,
+        "provider": PROVIDERS[backend], "mode": mode, "model": model_id, "model_sha": model_sha,
+        "weights_license": spec["weights_license"], "sample_locked": sample_locked,
         "raw_residual_rms_db": raw_db, "residual_rms_db": residual_db,
     }}
     log("스템 저장 및 음표 분석 중…")

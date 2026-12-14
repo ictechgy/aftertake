@@ -41,7 +41,7 @@ mcp = MCPServer(
         "warmth (vocal harmonic warmth & HF slew control), and pitch (note cents/shift_ms/formant on local stems "
         "with pitch_ok true; refused on Suno stems or harmonics). find_similar finds matching spots, tones, or "
         "CLAP semantic descriptions; search_audio searches text queries across the mix. extract_region cuts a "
-        "region (and band_path when banded; pass band_only=true). Stems: prefer free local MLX separation via "
+        "region (and band_path when banded; pass band_only=true). Stems: prefer free local separation via "
         "separate_local_stems (MIT vocal split, or ask before Demucs research weights) or import Suno stems "
         "(two/twelve; confirm credits first) via import_stems. Notes: import_midi (Suno or multi-track .mid), "
         "transcribe_local (free local Basic Pitch), analyze_beats / verify_beat_alignment. make_master "
@@ -843,11 +843,13 @@ def import_midi(project: str, folder: str) -> dict:
 @mcp.tool()
 def separate_local_stems(project: str, mode: str = "vocals", accept_research_weights: bool = False,
                          replace_midi: bool = False, allow_download: bool = False) -> dict:
-    """Separate the project mix locally with MLX weights (`[ml-mlx]`), sample-locked (`pitch_ok: true`, residual
-    < -100 dB) so the `pitch` card works cleanly without doubling. Free (0 Suno credits).
-    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release) or "4stems" /
-      "6stems" (HTDemucs / HTDemucs-6s MLX: requires prior user consent recorded via the app's #327 dialog or
-      `aftertake-engine models --download <id> --accept-non-commercial-notice`, plus `accept_research_weights=True`).
+    """Separate the project mix on this computer (MLX on a Mac with Apple silicon, `[ml-mlx]`; elsewhere ONNX
+    Runtime, `[ml-onnx]` / `[ml-win]`), sample-locked (`pitch_ok: true`, residual < -100 dB) so the `pitch` card
+    works cleanly without doubling. Free (0 Suno credits).
+    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release; both runtimes) or
+      "4stems" / "6stems" (HTDemucs / HTDemucs-6s, MLX only: requires prior user consent recorded via the app's
+      #327 dialog or `aftertake-engine models --download <id> --accept-non-commercial-notice`, plus
+      `accept_research_weights=True`).
     - replace_midi: set True to remove stale stem MIDI files from earlier splits.
     - allow_download: False by default; ask before downloading large weights."""
     from .stems_local import separate_local_stems as _sep
