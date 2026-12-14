@@ -5,6 +5,7 @@ import pytest
 from aftertake_engine import codec as C
 from aftertake_engine import master as M
 from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
+from oshelp import needs_immutable_flag
 
 SR = 48000
 
@@ -242,6 +243,7 @@ def test_a_mono_song_is_streamed_as_stereo(tmp_path, monkeypatch):
 
 
 def test_afconvert_recipes_cover_mono_and_bats_resampling(monkeypatch):
+    monkeypatch.setattr(C, "AFCONVERT", "/usr/bin/afconvert")   # the recipe itself, whatever system builds it
     monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", "aac_at", "aac"}))
     mono = C.recipes(C.PRESETS[0], 48000, 1)[0]
     assert mono[0] == "afconvert" and "-q" in mono[2] and "--src-complexity" not in mono[2]
@@ -540,7 +542,7 @@ def test_a_decode_that_cant_be_lined_up_is_left_out_not_shifted(tmp_path, monkey
 def test_the_failure_message_groups_services_by_why():
     assert C._reasons([{"preset": "apple", "why": "failed"}, {"preset": "youtube", "why": "encoder"},
                        {"preset": "spotify", "why": "encoder"}]) == \
-        "압축 실패 (Apple Music), 이 Mac에 인코더가 없음 (YouTube, Spotify)"
+        "압축 실패 (Apple Music), 이 컴퓨터에 인코더가 없음 (YouTube, Spotify)"
 
 
 def test_a_short_clip_is_still_checked():
@@ -558,6 +560,7 @@ def test_an_encoder_that_will_not_start_hands_over_to_the_next(song, monkeypatch
     assert apple["encoder"] == "aac_at" and apple["tried"][0]["encoder"] == "afconvert"
 
 
+@needs_immutable_flag
 def test_a_stale_file_that_will_not_go_does_not_fail_a_finished_build(song):
     import os
     import stat
@@ -599,6 +602,7 @@ def test_the_app_knows_the_engines_recipe():
     assert int(re.search(r"static let currentRecipe = (\d+)", swift).group(1)) == C.RECIPE
 
 
+@needs_immutable_flag
 def test_cleanup_after_a_new_master_is_published_does_not_fail_it(song):
     import os
     import stat

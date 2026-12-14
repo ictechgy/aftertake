@@ -10,6 +10,7 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from . import _os
 from . import ai_marks as AM
 from . import candidates as C
 from .melody import name as name_of_pitch
@@ -23,7 +24,7 @@ from .project import Project, ProjectError, list_projects as _list, now_iso, rea
 mcp = MCPServer(
     "aftertake",
     instructions=(
-        "AfterTake is the user's macOS app for refining Suno songs. Rules first: work only on the files these "
+        "AfterTake is the user's desktop app for refining Suno songs. Rules first: work only on the files these "
         "tools return; never edit the original song folder or open the user's local media folders; ask the user "
         "before anything that spends Suno credits; never write marks.json or app.json (the app owns them). "
         "The user marks spots (마커) on a lyric-aligned timeline: kind (noise, beat, melody, ending, other), a "
@@ -60,10 +61,12 @@ _SERVER_RUNNING = False
 
 
 def _mcp_state_path() -> Path:
+    """`AFTERTAKE_MCP_STATE`, else `mcp_seen.json` in this user's cache folder. The app reads the same path
+    (it cannot hand this server an environment: the AI tool starts it), so both compute it alike."""
     env = os.environ.get("AFTERTAKE_MCP_STATE")
     if env:
         return Path(env).expanduser()
-    return Path.home() / "Library" / "Caches" / "AfterTake" / "mcp_seen.json"
+    return _os.user_cache_dir() / "mcp_seen.json"
 
 
 def _record_mcp_seen(
@@ -86,11 +89,14 @@ def _record_mcp_seen(
         if not isinstance(reqs, dict):
             reqs = {}
         else:
-            reqs = {str(k): str(v) for k, v in reqs.items() if isinstance(k, str) and isinstance(v, str)}
+            # keys are project folder names, composed (NFC): a Mac may hand one out decomposed, and the two
+            # forms are different strings to everything but macOS's file system
+            reqs = {_os.nfc(k): str(v) for k, v in sorted(reqs.items(), key=lambda kv: str(kv[1]))
+                    if isinstance(k, str) and isinstance(v, str)}
         if seen_request_slugs:
             for slug in seen_request_slugs:
                 if slug:
-                    reqs[slug] = now
+                    reqs[_os.nfc(slug)] = now
         if len(reqs) > 64:
             reqs = dict(sorted(reqs.items(), key=lambda kv: kv[1])[-64:])
         state["schema_version"] = 1

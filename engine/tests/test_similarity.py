@@ -9,6 +9,7 @@ import pytest
 from aftertake_engine import cli, mcp_server
 from aftertake_engine.project import ProjectError, write_json
 from aftertake_engine.similarity import NOTE, compare_similarity
+from oshelp import symlink
 
 SR = 8000
 NOTES = [60, 64, 67, 69, 62, 65, 70, 67, 72, 69, 65, 64, 62, 67, 64, 60]
@@ -92,10 +93,13 @@ def test_scope_cli_and_mcp(tmp_path, monkeypatch, capsys):
     assert data == mcp_server.compare_similarity(src, [ref], top_k=1)
     assert data["candidates"][0]["target_kind"] == "project"
     assert data["candidates"][0]["transpose_semitones"] == 3
-    (tmp_path / "link.wav").symlink_to(tmp_path / "other/mix.wav")
-    (tmp_path / "alias").symlink_to(tmp_path / "other")
-    os.mkfifo(tmp_path / "fifo.wav")
-    for name in ("link.wav", "missing.wav", "alias/mix.wav", "fifo.wav"):
+    symlink(tmp_path / "link.wav", tmp_path / "other/mix.wav")
+    symlink(tmp_path / "alias", tmp_path / "other")
+    names = ["link.wav", "missing.wav", "alias/mix.wav"]
+    if hasattr(os, "mkfifo"):                    # Windows has no named pipes in the file system
+        os.mkfifo(tmp_path / "fifo.wav")
+        names.append("fifo.wav")
+    for name in names:
         path = str(tmp_path / name)
         assert cli.main(["compare-similar", src, "--ref-audio", path, "--json"]) == 1
         assert json.loads(capsys.readouterr().out)["error"]
@@ -107,7 +111,7 @@ def test_scope_cli_and_mcp(tmp_path, monkeypatch, capsys):
             compare_similarity(src, targets)
     with pytest.raises(ProjectError):
         compare_similarity(src, ["other"], top_k=0)
-    (tmp_path / "other/tempo.json").symlink_to(tmp_path / "unreadable")
+    symlink(tmp_path / "other/tempo.json", tmp_path / "unreadable")
     with pytest.raises(ProjectError):
         compare_similarity(src, ["other"])
 

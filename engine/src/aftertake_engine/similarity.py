@@ -5,13 +5,12 @@ import json
 import os
 import stat
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from . import beats_map, melody
+from . import _os, beats_map, melody
 from .project import Project, ProjectError, ffmpeg, projects_root
 
 NOTE = "후보 구간을 귀로 확인하는 도구예요. 표절·권리 판정을 대신하지 않아요."
@@ -29,12 +28,50 @@ def _path(raw: str | Path) -> Path:
     except RuntimeError as e:
         raise ProjectError(f"잘못된 경로예요: {raw}") from e
     # macOS' standard temporary directory aliases. Never resolve a user-controlled path.
-    if sys.platform == "darwin" and p.parts[1:2] in (("tmp",), ("var",)):
+    if _os.IS_MAC and p.parts[1:2] in (("tmp",), ("var",)):
         p = Path("/private", *p.parts[1:])
     return p
 
 
+# POSIX walks the path with no-follow directory descriptors. Windows has neither `dir_fd` nor O_NOFOLLOW:
+# there each part is checked by name and the open file itself pins what was checked
+_BY_FD = os.open in os.supports_dir_fd and all(hasattr(os, f) for f in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+
+
 def _regular(path: Path, *, optional=False):
+    """A plain file opened for reading with no link anywhere on its path, or None when `optional` and it is
+    not there."""
+    return _regular_by_fd(path, optional=optional) if _BY_FD else _regular_by_name(path, optional=optional)
+
+
+def _regular_by_name(path: Path, *, optional=False):
+    """Windows: refuse a link (symlink or junction) at every part, then open the leaf and check the open
+    file is the one that was looked at. An open file cannot be renamed or replaced there, nor a folder above
+    it, so what ffmpeg later opens by this path is this file."""
+    try:
+        cur = Path(path.anchor)
+        for name in path.parts[1:-1]:
+            cur = cur / name
+            if _os.is_link(cur) or not cur.is_dir():
+                raise ProjectError(f"일반 파일을 열 수 없어요: {path}")
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            if optional:
+                return None
+            raise
+        if not stat.S_ISREG(info.st_mode) or _os.is_link(path):
+            raise ProjectError(f"심볼릭 링크가 아닌 일반 파일을 골라 주세요: {path}")
+        f = open(path, "rb")
+        if not os.path.samestat(info, os.fstat(f.fileno())):
+            f.close()
+            raise ProjectError(f"파일이 바뀌었어요: {path}")
+        return f
+    except OSError as e:
+        raise ProjectError(f"일반 파일을 열 수 없어요: {path}") from e
+
+
+def _regular_by_fd(path: Path, *, optional=False):
     """Walk from / with no-follow directory descriptors. Reject FIFOs/devices before opening the leaf."""
     directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -95,12 +132,14 @@ def _decode(source: Source) -> np.ndarray:
     fmt = "aiff" if source.kind == "project" and ext == ".aif" else FORMATS.get(ext)
     if not fmt:
         raise ProjectError("WAV, MP3, M4A, FLAC, AIFF 파일을 골라 주세요.")
-    # Give ffmpeg a seekable, already verified descriptor (M4A can keep its index at the end).
+    # Give ffmpeg a seekable, already verified descriptor (M4A can keep its index at the end). Windows has
+    # no /dev/fd: there the verified file stays open (so it cannot be swapped) while ffmpeg opens its path.
     # Pin the demuxer so an audio extension cannot disguise a playlist.
     with _regular(source.audio) as f:
-        result = subprocess.run([ffmpeg(), "-v", "error", "-protocol_whitelist", "file", "-f", fmt,
-                                 "-i", "/dev/fd/0", "-map", "0:a:0", "-ac", "1", "-ar", str(SR),
-                                 "-f", "f32le", "-"], stdin=f, capture_output=True)
+        result = _os.run([ffmpeg(), "-v", "error", "-protocol_whitelist", "file", "-f", fmt,
+                          "-i", "/dev/fd/0" if _BY_FD else str(source.audio), "-map", "0:a:0", "-ac", "1",
+                          "-ar", str(SR), "-f", "f32le", "-"],
+                         stdin=f if _BY_FD else subprocess.DEVNULL, capture_output=True)
     x = np.frombuffer(result.stdout, np.float32)
     if result.returncode or not len(x) or not np.isfinite(x).all():
         raise ProjectError(f"오디오를 읽을 수 없어요: {source.label}")

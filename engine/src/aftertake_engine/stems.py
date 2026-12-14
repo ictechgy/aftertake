@@ -473,7 +473,7 @@ def import_stems(project: Project, folder: str | Path | list[Path], source: dict
     if isinstance(folder, list):
         return _import_stem_files(project, folder, source, log)
     from . import importer, melody
-    with tempfile.TemporaryDirectory(prefix="aftertake-stems-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="aftertake-stems-", ignore_cleanup_errors=True) as tmp:
         files = importer._bundle_files([Path(folder).expanduser().absolute()], Path(tmp))
         midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
         result = _import_stem_files(project, [p for p in files if p not in midis], source, log)

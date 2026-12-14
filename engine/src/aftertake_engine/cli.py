@@ -6,9 +6,15 @@ import json
 import subprocess
 import sys
 
-from . import beat
+from . import _os, beat
 from .lyrics import LyricsError
 from .project import Project, ProjectError, list_projects, projects_root
+
+
+def _stdin_json():
+    """JSON from stdin, read as bytes (UTF-8 by JSON's own rule): text mode would decode it in the system's
+    code page on Windows."""
+    return json.load(getattr(sys.stdin, "buffer", sys.stdin))
 
 
 def _song(ref: str) -> Project:
@@ -19,6 +25,7 @@ def _song(ref: str) -> Project:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _os.utf8_stdio()           # before argparse prints its Korean help: a Windows pipe is cp949 otherwise
     ap = argparse.ArgumentParser(prog="aftertake-engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -169,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(report, ensure_ascii=False))
         elif args.cmd == "beat-import-midi":
             result = beat.import_midi_to_beat(args.path, title=args.title, preview=args.preview,
-                                              song_clock=json.load(sys.stdin) if args.song_clock else None,
+                                              song_clock=_stdin_json() if args.song_clock else None,
                                               project=Project.open(args.project) if args.project else None)
             print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         elif args.cmd == "new-beat":

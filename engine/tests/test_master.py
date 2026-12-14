@@ -10,6 +10,7 @@ import pytest
 from aftertake_engine import candidates as C
 from aftertake_engine import master as M
 from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
+from oshelp import symlink
 
 SR = 48000
 
@@ -317,7 +318,7 @@ def test_export_reaper_uses_the_wav_clock_and_copies_only_manifest_stems(song, t
     write_json(tempo, {"bpm": 104.5, "audio_sha256": hashlib.sha256(song.audio_path.read_bytes()).hexdigest()})
     stem = song.root / "stems" / "vocals-generation.wav"
     encode(x * 0.5, stem, SR, float32=True)
-    (song.root / "stems" / "drums.wav").symlink_to(song.audio_path)
+    symlink(song.root / "stems" / "drums.wav", song.audio_path)
     (song.root / "stems" / "bass.wav").write_bytes(b"unlisted")
     write_json(song.root / "stems.json", {"parts": [
         {"part": "vocals", "file": "stems/vocals-generation.wav"},
@@ -579,7 +580,7 @@ def test_song_pass_polish_zero_lag_tames_glare_fizz_and_skips_marked_spans():
     assert np.mean(side_out ** 2) < np.mean(side_in ** 2) * 0.85
 
 
-def test_checkup_palatal_korean_syllables_widen_sibilance_band():
+def test_checkup_palatal_korean_syllables_widen_sibilance_band(tmp_path):
     from aftertake_engine.checkup import check_sibilance
 
     ht = 512 / SR
@@ -600,7 +601,7 @@ def test_checkup_palatal_korean_syllables_widen_sibilance_band():
     P[:, body_bin] = 0.01
 
     class _P:
-        root = Path("/tmp")
+        root = tmp_path
         meta = {"duration": n_frames * ht}
         lyrics_offset = 0.0
 

@@ -7,6 +7,7 @@ import pytest
 from aftertake_engine import candidates as C
 from aftertake_engine.importer import word_timings
 from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
+from oshelp import symlink
 
 SR = 48000
 
@@ -1288,7 +1289,7 @@ def test_lock_files_reject_symlinks_without_truncating_target(project, tmp_path)
 
     eng_lock = project.root / ".engine.lock"
     eng_lock.unlink(missing_ok=True)
-    eng_lock.symlink_to(victim)
+    symlink(eng_lock, victim)
     with pytest.raises(ProjectError):
         with project.lock():
             pass
@@ -1296,7 +1297,7 @@ def test_lock_files_reject_symlinks_without_truncating_target(project, tmp_path)
 
     mas_lock = project.root / ".master.lock"
     mas_lock.unlink(missing_ok=True)
-    mas_lock.symlink_to(victim)
+    symlink(mas_lock, victim)
     with pytest.raises(ProjectError):
         M.build(project)
     assert victim.read_text(encoding="utf-8") == "keep-me"

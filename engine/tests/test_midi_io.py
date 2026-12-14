@@ -8,6 +8,7 @@ import pytest
 from aftertake_engine import beat as B
 from aftertake_engine import melody, midi, models
 from aftertake_engine.project import Project, ProjectError, encode, read_json, write_json
+from oshelp import symlink
 
 
 def _make_multitrack_mid(path: Path) -> Path:
@@ -192,7 +193,7 @@ def test_legacy_suno_midi_without_manifest_and_overlap_multitrack_and_symlink_gu
     bad_dir.mkdir()
     outside_mid = tmp_path / "outside.mid"
     mid.save(str(outside_mid))
-    (bad_dir / "vocals.mid").symlink_to(outside_mid)
+    symlink(bad_dir / "vocals.mid", outside_mid)
     with pytest.raises(ProjectError, match="심볼릭 링크"):
         melody.import_midi(p, bad_dir, log=lambda *_: None)
 

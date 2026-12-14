@@ -12,6 +12,7 @@ from pathlib import Path
 from aftertake_engine.importer import import_song
 from aftertake_engine.project import ProjectError, decode, encode, ffmpeg, read_json
 from aftertake_engine.songfile import SongFormatError, parse_song
+from oshelp import symlink
 
 SR = 48000
 
@@ -229,7 +230,7 @@ def test_single_audio_with_stem_word_is_mix_and_symlink_dest_and_force_stems_inv
     # Symlink project directory inside AFTERTAKE_PROJECTS must be rejected before reading/writing project.json
     outside = tmp_path / "outside"
     outside.mkdir()
-    (projects / "link-proj").symlink_to(outside)
+    symlink(projects / "link-proj", outside)
     with pytest.raises(ProjectError, match="심볼릭 링크"):
         import_song(archive, slug="link-proj", log=lambda *_: None)
     assert not (outside / "project.json").exists()

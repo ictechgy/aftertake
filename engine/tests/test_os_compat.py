@@ -1,0 +1,958 @@
+"""The engine on macOS and Windows: `_os.py` is the only place that knows the difference. The Windows side is
+tested here on any system by handing the functions a platform, a fake `msvcrt` or a fake `kernel32`; what only a
+real Windows shows (the lock itself, a held file, cp949 pipes) runs in CI (.github/workflows/engine.yml)."""
+import ast
+import errno
+import io
+import os
+import re
+import stat
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from aftertake_engine import _os, _stretch_native, cli, mcp_server, models
+from aftertake_engine import codec as C
+from aftertake_engine import importer as I
+from aftertake_engine import master as M
+from aftertake_engine import project as P
+from aftertake_engine import similarity as S
+from aftertake_engine.project import Project, ProjectError, encode, ffmpeg, read_json, safe_project_path, write_json
+from oshelp import symlink
+
+SRC = Path(_os.__file__).resolve().parent
+SR = 48000
+NFC_NAME = "한글-노래"
+NFD_NAME = unicodedata.normalize("NFD", NFC_NAME)
+
+
+def _tone(sec=2.0, ch=2, sr=SR):
+    t = np.arange(int(sec * sr)) / sr
+    y = sum(np.sin(2 * np.pi * f * t) / (k + 1) for k, f in enumerate((220.0, 277.2, 329.6, 440.0))) * 0.2
+    return np.stack([y, np.roll(y, 5)], axis=1)[:, :ch].astype(np.float32)
+
+
+def _project(root: Path, audio=None, title="곡") -> Project:
+    audio = _tone() if audio is None else audio
+    encode(audio, root / "audio.wav", SR)
+    write_json(root / "project.json", {"schema_version": 1, "title": title, "slug": root.name, "audio": "audio.wav",
+                                       "sample_rate": SR, "channels": audio.shape[1], "duration": len(audio) / SR,
+                                       "source": {"song_dir": "/x", "audio": "audio.wav", "imported_at": ""}})
+    write_json(root / "marks.json", {"schema_version": 1, "marks": []})
+    write_json(root / "lyrics.json", {"lines": []})
+    return Project(root)
+
+
+@pytest.fixture
+def song(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    return _project(tmp_path / "p")
+
+
+# -- folders ----------------------------------------------------------------------------------------
+def test_cache_folder_per_system():
+    home = Path("/Users/a")
+    assert _os.user_cache_dir("darwin", {}, home) == home / "Library" / "Caches" / "AfterTake"
+    win = _os.user_cache_dir("win32", {"LOCALAPPDATA": r"C:\Users\a\AppData\Local"}, r"C:\Users\a")
+    assert PureWindowsPath(win) == PureWindowsPath(r"C:\Users\a\AppData\Local\AfterTake")
+    bare = _os.user_cache_dir("win32", {}, r"C:\Users\a")          # the variable missing: the usual place
+    assert PureWindowsPath(bare) == PureWindowsPath(r"C:\Users\a\AppData\Local\AfterTake")
+    assert _os.user_cache_dir("linux", {"XDG_CACHE_HOME": "/x/cache"}, "/home/a") == Path("/x/cache/aftertake")
+    assert _os.user_cache_dir("linux", {}, "/home/a") == Path("/home/a/.cache/aftertake")
+
+
+def test_default_projects_folder_per_system():
+    win = _os.default_projects_dir("win32", {"USERPROFILE": r"C:\Users\a"}, r"C:\other")
+    assert PureWindowsPath(win) == PureWindowsPath(r"C:\Users\a\AfterTake\Projects")
+    assert PureWindowsPath(_os.default_projects_dir("win32", {}, r"C:\Users\b")) == \
+        PureWindowsPath(r"C:\Users\b\AfterTake\Projects")
+    assert _os.default_projects_dir("darwin", {}, "/Users/a") == Path("/Users/a/AfterTake/Projects")
+
+
+def test_every_cache_path_comes_from_the_one_helper(monkeypatch, tmp_path):
+    for name in ("AFTERTAKE_MODEL_CACHE", "AFTERTAKE_MCP_STATE", "AFTERTAKE_NATIVE_CACHE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(_os, "user_cache_dir", lambda *a, **k: tmp_path / "cache")
+    assert models.cache_root() == tmp_path / "cache" / "models"
+    assert mcp_server._mcp_state_path() == tmp_path / "cache" / "mcp_seen.json"
+    assert _stretch_native._cache_dir() == tmp_path / "cache" / "native"
+    monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "m"))
+    monkeypatch.setenv("AFTERTAKE_MCP_STATE", str(tmp_path / "s.json"))
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tmp_path / "n"))
+    assert (models.cache_root(), mcp_server._mcp_state_path(), _stretch_native._cache_dir()) == \
+        (tmp_path / "m", tmp_path / "s.json", tmp_path / "n")
+
+
+def test_projects_root_env_then_repo_then_installed_default(monkeypatch, tmp_path):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "mine"))
+    assert P.projects_root() == tmp_path / "mine"
+    monkeypatch.delenv("AFTERTAKE_PROJECTS")
+    repo = Path(P.__file__).resolve().parents[3]
+    assert P.projects_root() == repo / "projects"                  # run from the repo: as before
+    # installed as a package (site-packages, no pyproject.toml beside it): this user's projects folder
+    monkeypatch.setattr(P, "__file__", str(tmp_path / "lib" / "site-packages" / "aftertake_engine" / "project.py"))
+    monkeypatch.setattr(_os, "default_projects_dir", lambda *a, **k: tmp_path / "AfterTake" / "Projects")
+    assert P.projects_root() == tmp_path / "AfterTake" / "Projects"
+
+
+# -- names and links --------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", ["CON", "con", "nul.wav", "NUL.tar.gz", "COM1", "lpt9.txt", "aux ", "a.", "a ",
+                                  "a:b", "a?b", "a*b", 'a"b', "a<b", "a|b", "a\\b", "a/b", "a\x01b", "", ".", ".."])
+def test_names_windows_would_misread_are_not_portable(name):
+    assert _os.portable_name(name) is False
+
+
+@pytest.mark.parametrize("name", ["audio.wav", "한글-노래", NFD_NAME, ".cache", "vocals-ab12.wav", "console", "com10",
+                                  "nulls.wav", "a b.wav", "a.b.c"])
+def test_ordinary_names_are_portable(name):
+    assert _os.portable_name(name) is True
+
+
+def test_a_junction_is_a_link_and_a_cloud_placeholder_is_not():
+    plain = SimpleNamespace(st_mode=stat.S_IFREG | 0o644)
+    assert _os._stat_is_link(plain) is False
+    assert _os._stat_is_link(SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)) is True
+    junction = SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=0x410, st_reparse_tag=0xA0000003)
+    assert _os._stat_is_link(junction) is True
+    onedrive = SimpleNamespace(st_mode=stat.S_IFREG | 0o644, st_file_attributes=0x400, st_reparse_tag=0x9000001A)
+    assert _os._stat_is_link(onedrive) is False                    # the file itself, not yet downloaded
+    assert _os.is_link(Path("no") / "such" / "thing") is False
+
+
+@pytest.mark.parametrize("rel", [
+    "C:foo", "C:/x/a.wav", "C:\\x\\a.wav", "//server/share/a.wav", "\\\\server\\share\\a.wav", "/etc/passwd",
+    "stems/a.wav:stream", "CON", "stems/nul.wav", "stems/COM1", "stems/a.wav.", "stems /a.wav", "stems./a.wav",
+    "../x", "stems/../../x", "a\\b", "", ".", "a\x00b"])
+def test_project_paths_that_leave_or_misname_are_refused(tmp_path, rel):
+    with pytest.raises(ProjectError):
+        safe_project_path(tmp_path, rel)
+
+
+def test_project_paths_split_on_slash_everywhere(tmp_path):
+    (tmp_path / "stems").mkdir()
+    got = safe_project_path(tmp_path, "stems/vocals-ab12.wav", allowed_subdirs=("stems",))
+    assert got == tmp_path.resolve() / "stems" / "vocals-ab12.wav"
+    assert safe_project_path(tmp_path, Path("stems") / "x.wav") == tmp_path.resolve() / "stems" / "x.wav"
+    assert safe_project_path(tmp_path, "./stems/한글.wav").name == "한글.wav"
+    with pytest.raises(ProjectError):
+        safe_project_path(tmp_path, "work/x.npz", allowed_subdirs=("stems",))
+
+
+def test_a_junction_inside_a_project_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "stems").mkdir()                                   # as a junction reads on Windows
+    monkeypatch.setattr(_os, "is_link", lambda p: Path(p).name == "stems")
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        safe_project_path(tmp_path, "stems/a.wav")
+
+
+def test_a_symlink_inside_a_project_is_refused(tmp_path):
+    (tmp_path / "outside").mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    symlink(root / "stems", tmp_path / "outside")
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        safe_project_path(root, "stems/a.wav")
+
+
+# -- locks ------------------------------------------------------------------------------------------
+class FakeMsvcrt:
+    LK_NBLCK, LK_UNLCK, LK_LOCK = 2, 0, 1
+
+    def __init__(self, busy=0, error=errno.EACCES):
+        self.busy, self.error, self.calls = busy, error, []
+
+    def locking(self, fd, mode, nbytes):
+        assert os.lseek(fd, 0, os.SEEK_CUR) == 0 and nbytes == 1   # the first byte, wherever the file was read to
+        self.calls.append(mode)
+        if mode == self.LK_NBLCK and self.busy > 0:
+            self.busy -= 1
+            raise OSError(self.error, "locked")
+
+
+def test_the_windows_lock_waits_and_always_unlocks(tmp_path, monkeypatch):
+    fake = FakeMsvcrt(busy=3)
+    monkeypatch.setattr(_os, "_msvcrt", fake)
+    lock = tmp_path / ".engine.lock"
+    lock.write_bytes(b"kept")
+    with pytest.raises(RuntimeError):
+        with _os.file_lock(lock):
+            assert fake.calls == [fake.LK_NBLCK] * 4               # never LK_LOCK, which gives up after 10 s
+            raise RuntimeError("the job failed")
+    assert fake.calls[-1] == fake.LK_UNLCK
+    assert lock.read_bytes() == b"kept"                            # opened without truncating
+
+
+def test_the_windows_lock_passes_on_a_real_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(_os, "_msvcrt", FakeMsvcrt(busy=1, error=errno.EBADF))
+    with pytest.raises(OSError) as e:
+        with _os.file_lock(tmp_path / "x.lock"):
+            pass
+    assert e.value.errno == errno.EBADF
+
+
+def test_the_lock_holds_between_threads(tmp_path):
+    lock, order = tmp_path / ".engine.lock", []
+    inside = threading.Event()
+
+    def second():
+        inside.wait(5)
+        with P.file_lock(lock):
+            order.append("second")
+
+    t = threading.Thread(target=second)
+    t.start()
+    with P.file_lock(lock):
+        inside.set()
+        time.sleep(0.3)
+        order.append("first")
+    t.join(10)
+    assert order == ["first", "second"]
+
+
+def test_a_lock_file_that_is_a_link_is_refused_and_left_alone(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep-me", encoding="utf-8")
+    symlink(tmp_path / ".engine.lock", victim)
+    with pytest.raises(_os.LinkRefused):
+        with _os.file_lock(tmp_path / ".engine.lock"):
+            pass
+    with pytest.raises(ProjectError, match="심볼릭 링크"):
+        with P.file_lock(tmp_path / ".engine.lock"):
+            pass
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+
+# -- publishing a file ------------------------------------------------------------------------------
+def _held(winerror):
+    e = PermissionError(errno.EACCES, "held")
+    e.winerror = winerror
+    return e
+
+
+def _failing(real, errors):
+    calls = []
+
+    def call(*a, **k):
+        calls.append(a)
+        if len(calls) <= len(errors):
+            raise errors[len(calls) - 1]
+        return real(*a, **k)
+    return call, calls
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 1224])
+def test_replace_waits_out_a_file_windows_holds(tmp_path, monkeypatch, winerror):
+    src, dst = tmp_path / "a.tmp", tmp_path / "a.json"
+    src.write_text("new", encoding="utf-8")
+    dst.write_text("old", encoding="utf-8")
+    call, calls = _failing(os.replace, [_held(winerror)] * 2)
+    monkeypatch.setattr(_os.os, "replace", call)
+    _os.replace(src, dst, wait=0)
+    assert len(calls) == 3 and dst.read_text(encoding="utf-8") == "new" and not src.exists()
+
+
+def test_replace_raises_other_errors_at_once_and_gives_up_in_the_end(tmp_path, monkeypatch):
+    call, calls = _failing(os.replace, [PermissionError(errno.EACCES, "read-only folder")])
+    monkeypatch.setattr(_os.os, "replace", call)
+    with pytest.raises(PermissionError):                           # macOS, or Windows for another reason
+        _os.replace(tmp_path / "a", tmp_path / "b", wait=0)
+    assert len(calls) == 1
+    call, calls = _failing(os.replace, [_held(32)] * 99)
+    monkeypatch.setattr(_os.os, "replace", call)
+    with pytest.raises(PermissionError):
+        _os.replace(tmp_path / "a", tmp_path / "b", tries=5, wait=0)
+    assert len(calls) == 5
+
+
+def test_write_json_goes_through_the_waiting_replace(tmp_path, monkeypatch):
+    call, calls = _failing(os.replace, [_held(32)])
+    monkeypatch.setattr(_os.os, "replace", call)
+    monkeypatch.setattr(_os.time, "sleep", lambda s: None)
+    write_json(tmp_path / "x.json", {"가": 1})
+    assert len(calls) == 2 and read_json(tmp_path / "x.json") == {"가": 1}
+    assert not list(tmp_path.glob(".x.json.*"))                    # no temp file left
+
+
+def test_rename_waits_unless_the_name_was_taken(tmp_path, monkeypatch):
+    src, dst = tmp_path / "tmp-folder", tmp_path / "song-2026"
+    src.mkdir()
+    call, calls = _failing(os.rename, [_held(5)])
+    monkeypatch.setattr(_os.os, "rename", call)
+    _os.rename(src, dst, wait=0)
+    assert len(calls) == 2 and dst.is_dir()
+    src.mkdir()                                                    # taken meanwhile: the caller picks the next name
+    call, calls = _failing(os.rename, [_held(5)] * 9)
+    monkeypatch.setattr(_os.os, "rename", call)
+    with pytest.raises(PermissionError):
+        _os.rename(src, dst, wait=0)
+    assert len(calls) == 1
+
+
+def test_unlink_says_whether_the_file_went(tmp_path, monkeypatch):
+    f = tmp_path / "x"
+    f.write_bytes(b"1")
+    assert _os.unlink(f) is True and not f.exists()
+    assert _os.unlink(f) is True                                   # not there: nothing to do
+    f.write_bytes(b"1")
+    call, calls = _failing(os.unlink, [_held(32)] * 99)
+    monkeypatch.setattr(_os.os, "unlink", call)
+    assert _os.unlink(f, tries=3, wait=0) is False and len(calls) == 3 and f.exists()
+    call, calls = _failing(os.unlink, [IsADirectoryError(errno.EISDIR, "dir")])
+    monkeypatch.setattr(_os.os, "unlink", call)
+    with pytest.raises(IsADirectoryError):
+        _os.unlink(f, wait=0)
+
+
+def test_publish_mode_is_skipped_on_windows(tmp_path, monkeypatch):
+    f = tmp_path / "x"
+    f.write_bytes(b"1")
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    monkeypatch.setattr(_os.os, "chmod", lambda *a: pytest.fail("chmod on Windows"))
+    _os.publish_mode(f)
+
+
+# -- processes --------------------------------------------------------------------------------------
+class FakeKernel32:
+    def __init__(self, handle, exit_code=259, error=0):
+        self.handle, self.exit_code, self.error, self.closed, self.access = handle, exit_code, error, [], None
+
+    def OpenProcess(self, access, inherit, pid):
+        self.access = access
+        return self.handle
+
+    def GetExitCodeProcess(self, handle, code):
+        code.contents.value = self.exit_code
+        return 1
+
+    def CloseHandle(self, handle):
+        self.closed.append(handle)
+        return 1
+
+
+def test_a_windows_process_is_opened_and_asked_not_signalled():
+    running = FakeKernel32(handle=77)
+    assert _os._pid_alive_windows(1234, running, lambda: 0) is True
+    assert running.access == 0x1000 and running.closed == [77]     # PROCESS_QUERY_LIMITED_INFORMATION
+    ended = FakeKernel32(handle=78, exit_code=0)
+    assert _os._pid_alive_windows(1234, ended, lambda: 0) is False and ended.closed == [78]
+    assert _os._pid_alive_windows(1234, FakeKernel32(handle=0), lambda: 87) is False     # no such process
+    assert _os._pid_alive_windows(4, FakeKernel32(handle=0), lambda: 5) is True          # there, not ours to open
+
+
+def test_pid_alive_on_windows_never_calls_os_kill(monkeypatch, tmp_path):
+    # there, signal 0 is CTRL_C_EVENT: os.kill(pid, 0) would send Ctrl+C to the app's process group
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    p = _project(tmp_path / "p")
+    write_json(p.root / "session.json", {"pid": 4321, "playhead": 1.0})
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    monkeypatch.setattr(_os, "_kernel32", lambda: FakeKernel32(handle=9))
+    monkeypatch.setattr(_os.os, "kill", lambda *a: pytest.fail("os.kill on Windows"))
+    assert _os.pid_alive(4321) is True
+    assert p.session["app_running"] is True
+    monkeypatch.setattr(_os, "_kernel32", lambda: FakeKernel32(handle=9, exit_code=1))
+    assert p.session["app_running"] is False
+
+
+@pytest.mark.parametrize("pid", [0, -1, True, "12", None, 1.0, 2 ** 70])
+def test_what_is_not_a_process_id_is_not_alive(pid):
+    assert _os.pid_alive(pid) is False
+
+
+def test_pid_alive_here():
+    assert _os.pid_alive(os.getpid()) is True
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    assert _os.pid_alive(child.pid) is False
+
+
+def test_helper_programs_start_without_a_window_and_are_read_as_utf8(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(_os.subprocess, "run", lambda cmd, **kw: seen.update(kw) or "done")
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    assert _os.run(["ffmpeg"], capture_output=True, text=True) == "done"
+    assert seen == {"capture_output": True, "creationflags": 0x08000000, "encoding": "utf-8", "errors": "replace"}
+    seen.clear()
+    _os.run(["ffmpeg"], check=True)                                # bytes: no decoding at all
+    assert seen == {"check": True, "creationflags": 0x08000000}
+    seen.clear()
+    monkeypatch.setattr(_os, "IS_WINDOWS", False)
+    _os.run(["ffmpeg"], text=True)
+    assert seen == {"encoding": "utf-8", "errors": "replace"}
+
+
+def test_output_is_utf8_whatever_the_code_page(monkeypatch):
+    # what ffmpeg does with a Korean path, and a byte that is no UTF-8 at all
+    code = "import sys; sys.stdout.buffer.write('한글 노래.wav'.encode('utf-8') + b' \\xff')"
+    monkeypatch.setenv("PYTHONIOENCODING", "cp949")
+    r = _os.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.stdout == "한글 노래.wav \ufffd"
+
+
+def test_probe_reads_a_file_with_a_korean_path(tmp_path):
+    wav = tmp_path / "한글 폴더" / "노래 한 곡.wav"
+    encode(_tone(0.2, ch=1), wav, 44100)
+    assert P.probe(wav) == (44100, 1)
+    assert C.probe(wav) == {"rate": 44100, "channels": 1}
+
+
+def test_the_cli_writes_utf8_to_a_cp949_pipe(monkeypatch):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp949"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(io.BytesIO(), encoding="cp949"))
+    _os.utf8_stdio()
+    print("✗ 한글 日本語 中文")                                      # ✗ and 日本語 are not in cp949
+    sys.stdout.flush()
+    assert raw.getvalue().decode("utf-8").strip() == "✗ 한글 日本語 中文"
+    monkeypatch.setattr(sys, "stdout", io.StringIO())              # a host that is no TextIOWrapper: left alone
+    _os.utf8_stdio()
+
+
+def test_the_cli_reads_stdin_json_as_bytes(monkeypatch):
+    data = '{"rate": 48000, "title": "한글"}'.encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data), encoding="cp949"))
+    assert cli._stdin_json() == {"rate": 48000, "title": "한글"}
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"a": 1}'))
+    assert cli._stdin_json() == {"a": 1}
+
+
+# -- same bytes on both systems ---------------------------------------------------------------------
+def test_engine_text_files_have_lf_line_ends(song, tmp_path):
+    write_json(tmp_path / "x.json", {"a": [1, 2], "가": "나"})
+    assert b"\r" not in (tmp_path / "x.json").read_bytes() and (tmp_path / "x.json").read_bytes().endswith(b"}\n")
+    I._write_text_atomic(tmp_path / "suno-alignment.json", '{\n  "a": 1\n}\n')
+    assert (tmp_path / "suno-alignment.json").read_bytes() == b'{\n  "a": 1\n}\n'
+    write_json(song.root / "lyrics.json", {"lines": [
+        {"s": 0.2, "e": 1.0, "text": "첫 줄", "section": "절", "words": [{"s": 0.2, "e": 1.0, "text": "첫 줄"}]}]})
+    write_json(song.root / "marks.json", {"schema_version": 1, "marks": [
+        {"id": "m1", "start": 0.5, "end": 0.7, "kind": "noise", "note": "틱"}]})
+    folder = Path(M.export(song, tmp_path, export_daw="reaper")["folder"])
+    texts = [f for f in folder.iterdir() if f.suffix in (".json", ".md", ".txt", ".lrc", ".ttml", ".rpp")]
+    assert {f.suffix for f in texts} == {".json", ".md", ".txt", ".lrc", ".ttml", ".rpp"}
+    for f in texts:
+        assert b"\r" not in f.read_bytes(), f.name
+
+
+def _calls(tree, *names):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in names:
+                yield node
+
+
+def test_every_text_writer_and_temp_folder_is_written_for_windows_too():
+    """Text mode on Windows turns "\\n" into "\\r\\n" unless told not to, and a temp folder there fails to
+    clean up while a scanner still holds a file in it."""
+    for path in sorted(SRC.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for call in _calls(tree, "write_text", "fdopen", "open"):
+            name = call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id
+            mode = next((a.value for a in call.args[1:2] if isinstance(a, ast.Constant)), None)
+            mode = next((k.value.value for k in call.keywords if k.arg == "mode" and isinstance(k.value, ast.Constant)),
+                        mode)
+            writes_text = name == "write_text" or (isinstance(mode, str) and set(mode) & set("wax") and "b" not in mode)
+            if writes_text:
+                assert any(k.arg == "newline" for k in call.keywords), f"{path.name}:{call.lineno} needs newline="
+        for call in _calls(tree, "TemporaryDirectory"):
+            assert any(k.arg == "ignore_cleanup_errors" for k in call.keywords), f"{path.name}:{call.lineno}"
+
+
+# -- no platform code outside _os.py ----------------------------------------------------------------
+_OS_ONLY_ATTRS = {
+    "os": {"kill", "getuid", "geteuid", "O_CLOEXEC", "chmod", "replace", "rename", "startfile"},
+    "subprocess": {"run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
+}
+_OS_ONLY_MODULES = {"fcntl", "msvcrt", "winreg", "_winapi"}
+
+
+def _docstrings(tree) -> set[int]:
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                out.add(id(first.value))
+    return out
+
+
+def _platform_code(source: str) -> list[str]:
+    tree = ast.parse(source)
+    docs = _docstrings(tree)
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [f"{node.lineno}: import {a.name}" for a in node.names if a.name.split(".")[0] in _OS_ONLY_MODULES]
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] in _OS_ONLY_MODULES:
+                found.append(f"{node.lineno}: from {node.module} import ...")
+            for a in node.names:
+                if a.name in _OS_ONLY_ATTRS.get(node.module or "", ()):
+                    found.append(f"{node.lineno}: from {node.module} import {a.name}")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.attr in _OS_ONLY_ATTRS.get(node.value.id, ()):
+                found.append(f"{node.lineno}: {node.value.id}.{node.attr}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            if node.value == "Library" or "Library/" in node.value or "/usr/bin" in node.value:
+                found.append(f"{node.lineno}: {node.value[:40]!r}")
+    return found
+
+
+def test_the_checker_sees_what_it_is_for():
+    bad = '''
+import fcntl
+from subprocess import run
+import os, subprocess
+def f(pid, p):
+    """A docstring may say ~/Library/Caches or /usr/bin/afconvert."""
+    os.kill(pid, 0); os.getuid(); os.O_CLOEXEC; os.replace(p, p); os.chmod(p, 0o644)
+    subprocess.run(["x"])
+    return p / "Library" / "Caches", "/usr/bin/afconvert", "~/Library/Caches/AfterTake"
+'''
+    assert len(_platform_code(bad)) == 11
+    good = "import os, subprocess\ntry:\n    os.close(3)\nexcept subprocess.CalledProcessError:\n    pass\n"
+    assert _platform_code(good) == []
+
+
+def test_platform_code_lives_only_in_os_py():
+    """A lock, a process probe, a helper program, a rename onto a live file, a cache path, a system tool's
+    path: each has a Windows side, written once in `_os.py`. Anything here is a line that works on a Mac and
+    breaks (or does something else) on Windows; call the `_os` function instead."""
+    found = {}
+    for path in sorted(SRC.glob("*.py")):
+        if path.name != "_os.py" and (hits := _platform_code(path.read_text(encoding="utf-8"))):
+            found[path.name] = hits
+    assert found == {}
+
+
+def test_project_reexports_the_lock_for_its_importers():
+    assert models.file_lock is P.file_lock and _stretch_native.file_lock is P.file_lock
+
+
+# -- Korean names: composed and decomposed ----------------------------------------------------------
+def test_a_project_is_found_by_its_composed_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    _project(tmp_path / NFD_NAME)                                  # as Finder names a folder
+    assert NFD_NAME != NFC_NAME and len(NFD_NAME) > len(NFC_NAME)
+    assert _os.nfc(Project.open(NFC_NAME).root.name) == NFC_NAME
+    assert _os.nfc(Project.open("노래").root.name) == NFC_NAME      # part of the name, composed
+    assert _os.nfc(Project.open(NFD_NAME).root.name) == NFC_NAME
+    with pytest.raises(ProjectError):
+        Project.open("없는곡")
+
+
+def test_a_composed_name_wins_over_names_that_contain_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
+    monkeypatch.setattr(P, "list_projects", lambda: [tmp_path / NFD_NAME, tmp_path / (NFD_NAME + "-2")])
+    _project(tmp_path / (NFD_NAME + "-2"))
+    _project(tmp_path / NFD_NAME)
+    monkeypatch.setattr(Path, "exists", lambda self: False if self.parent.name == NFC_NAME else os.path.exists(self))
+    assert Project.open(NFC_NAME).root == tmp_path / NFD_NAME      # where the file system tells the forms apart
+    with pytest.raises(ProjectError, match="여러 프로젝트"):
+        Project.open("한글")
+
+
+def test_the_ai_seen_file_keys_projects_by_composed_name(tmp_path, monkeypatch):
+    state = tmp_path / "mcp_seen.json"
+    monkeypatch.setenv("AFTERTAKE_MCP_STATE", str(state))
+    write_json(state, {"project_requests_seen": {NFD_NAME: "2026-12-01T00:00:00.000+09:00", "other": "x"}})
+    mcp_server._record_mcp_seen("get_requests", seen_request_slugs=[NFD_NAME])
+    seen = read_json(state)["project_requests_seen"]
+    assert set(seen) == {NFC_NAME, "other"} and seen[NFC_NAME] > "2026-12-01"
+
+
+def test_slugs_are_composed_short_and_never_a_device_name():
+    assert I._slug(Path(NFD_NAME)) == NFC_NAME
+    assert I._slug(Path("con")) == "con-song" and I._slug(Path("NUL")) == "NUL-song"
+    assert I._slug(Path("My Song (final)?")) == "My-Song-final"
+    long = I._slug(Path("가" * 200 + "-끝"))
+    assert len(long) == I.MAX_SLUG and not long.endswith("-")
+    assert I._slug(Path("---")) == "song"
+
+
+@pytest.mark.parametrize("slug", ["a:b", "what?", "nul", "COM1", "name.", "a/b", "a\\b", "..", " "])
+def test_a_given_project_name_must_be_portable(tmp_path, monkeypatch, slug):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    wav = tmp_path / "song.wav"
+    encode(_tone(0.5), wav, SR)
+    with pytest.raises(ProjectError, match="프로젝트 이름"):
+        I.import_song(wav, slug=slug, log=lambda *_: None)
+    assert not (tmp_path / "projects").exists() or not any((tmp_path / "projects").iterdir())
+
+
+def test_a_given_project_name_is_stored_composed(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    wav = tmp_path / (NFD_NAME + ".wav")
+    encode(_tone(0.5), wav, SR)
+    dst = I.import_song(wav, slug=NFD_NAME, log=lambda *_: None)
+    assert dst.name == NFC_NAME
+    meta = read_json(dst / "project.json")
+    assert meta["title"] == NFC_NAME                               # the title from a Mac file name, composed too
+
+
+def test_the_mix_is_found_when_a_zip_and_its_file_differ_in_form(tmp_path):
+    folder = tmp_path / NFC_NAME
+    folder.mkdir()
+    mix, stem = folder / (NFD_NAME + ".wav"), folder / "something else.wav"
+    for f in (mix, stem):
+        f.write_bytes(b"")
+    assert I._select_mix([mix, stem], {}, [folder]) == mix
+
+
+def test_export_names_are_composed_and_never_a_device_name():
+    assert M._safe(NFD_NAME) == NFC_NAME
+    assert M._safe("con") == "con-song" and M._safe("NUL") == "NUL-song"
+    assert M._safe('a/b:c*d?"e<f>g|h') == "abcdefgh"
+    assert M._safe("  My  Song.  ") == "My-Song"
+    assert M._safe("...") == "song" and M._safe("x" * 79 + ".y") == "x" * 79
+
+
+# -- encoders where there is no afconvert (Windows) -------------------------------------------------
+def test_without_afconvert_nothing_asks_for_it(monkeypatch):
+    monkeypatch.setattr(C, "AFCONVERT", None)
+    C.encoders.cache_clear()
+    try:
+        assert "afconvert" not in C.encoders() and "aac" in C.encoders()
+    finally:
+        C.encoders.cache_clear()
+    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", "aac"}))      # even if something says so
+    made = C.recipes(C.PRESETS[0], 48000, 2)
+    assert [name for name, _, _ in made] == ["aac"] and all(None not in cmd for _, _, cmd in made)
+
+
+def test_codec_preview_with_only_ffmpegs_encoders(song, monkeypatch):
+    monkeypatch.setattr(C, "AFCONVERT", None)
+    monkeypatch.setattr(C, "encoders", lambda: frozenset({"aac", "libopus", "libvorbis"}))
+    M.build(song)
+    c = C.build(song)
+    assert {v["preset"]: v["encoder"] for v in c["versions"]} == \
+        {"apple": "aac", "youtube": "libopus", "spotify": "libvorbis"}
+    apple = c["versions"][0]
+    assert apple["stream"] == {"rate": SR, "channels": 2} and c["skipped"] == []
+    assert C._reasons([{"preset": "youtube", "why": "encoder"}]) == "이 컴퓨터에 인코더가 없음 (YouTube)"
+
+
+def _stream(path: Path) -> str:
+    err = _os.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    return re.search(r"Audio: .*", err).group(0)
+
+
+def _rms_db(x):
+    return 20 * np.log10(np.sqrt(np.mean(np.square(x.astype(np.float64)))))
+
+
+def test_export_without_afconvert_is_24_bit_alac_and_equal_power_aac(tmp_path, monkeypatch):
+    monkeypatch.setattr(_os, "AFCONVERT", None)
+    stereo, mono = tmp_path / "st.wav", tmp_path / "mono.wav"
+    encode(_tone(3.0), stereo, SR)
+    encode(_tone(3.0, ch=1), mono, 96000)
+    alac = tmp_path / M._encode_export_audio(stereo, tmp_path, "st", SR, 2, "alac")
+    assert re.search(r"alac.*48000 Hz, stereo, s32p \(24 bit\)", _stream(alac))
+    assert np.array_equal(P.decode(alac, SR), P.decode(stereo, SR))               # lossless
+    aac = tmp_path / M._encode_export_audio(stereo, tmp_path, "st", SR, 2, "aac")
+    assert re.search(r"aac.*48000 Hz, stereo", _stream(aac))
+    # mono at 96 kHz: stereo at 48 kHz, each side 3.01 dB under the mono (the same as the afconvert path)
+    out = tmp_path / M._encode_export_audio(mono, tmp_path, "mono", 96000, 1, "aac")
+    assert re.search(r"aac.*48000 Hz, stereo", _stream(out))
+    y, x = P.decode(out, 48000), P.decode(mono, 48000, 1)
+    n = min(len(x), len(y))
+    mid = slice(n // 4, 3 * n // 4)
+    for side in (0, 1):
+        assert _rms_db(y[mid, side]) - _rms_db(x[mid, 0]) == pytest.approx(-3.01, abs=0.25)
+    assert not list(tmp_path.glob(".*-mono-st.wav"))                               # the stereo copy is gone
+
+
+def test_export_folder_with_only_ffmpegs_encoders(song, tmp_path, monkeypatch):
+    monkeypatch.setattr(_os, "AFCONVERT", None)
+    for fmt in ("alac", "aac"):
+        r = M.export(song, tmp_path, export_format=fmt)
+        assert f"곡-{fmt}.m4a" in r["files"] and (Path(r["folder"]) / f"곡-{fmt}.m4a").stat().st_size > 1000
+
+
+# -- the native stretch library ---------------------------------------------------------------------
+def test_library_names_per_system(monkeypatch):
+    assert [_os.shared_lib_suffix(p) for p in ("darwin", "win32", "linux")] == [".dylib", ".dll", ".so"]
+    path = _stretch_native.prebuilt_path()
+    assert path.parent.parent == _stretch_native._NATIVE_DIR / "prebuilt"
+    assert path.parent.name == f"{sys.platform}-{_stretch_native._arch()}"
+    assert re.fullmatch(rf"aftertake_stretch-abi1-[0-9a-f]{{12}}\{_os.shared_lib_suffix()}", path.name)
+
+
+def test_the_shim_exports_its_function_for_msvc():
+    shim = (_stretch_native._NATIVE_DIR / "stretch_shim.cpp").read_text(encoding="utf-8")
+    assert "__declspec(dllexport)" in shim and "AT_EXPORT int aftertake_stretch_process(" in shim
+
+
+def test_build_commands(monkeypatch, tmp_path):
+    out, work = tmp_path / "x.dll", tmp_path / "work"
+    msvc = _stretch_native.build_command("msvc", "cl", out, work)
+    assert {"/LD", "/MT", "/std:c++17", "/EHsc"} <= set(msvc) and f"/Fe{out}" in msvc
+    assert any(a.startswith("/Fo") and a.endswith(os.sep) for a in msvc)
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    monkeypatch.setattr(_os, "IS_MAC", False)
+    clang = _stretch_native.build_command("clang", "clang++", out, work)
+    assert "-shared" in clang and "-fPIC" not in clang and "-framework" not in clang and clang[-2:] == ["-o", str(out)]
+
+
+@pytest.fixture
+def built(tmp_path, monkeypatch):
+    """The library built into a private cache (needs a compiler: a Mac has one, a Windows user does not)."""
+    if _os.find_cxx() is None:
+        pytest.skip("no C++ compiler here")
+    monkeypatch.delenv("AFTERTAKE_STRETCH_LIB", raising=False)
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tmp_path / "native"))
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: tmp_path / "no-prebuilt" / "none")
+    _stretch_native._LOADED.clear()
+    assert _stretch_native._load_lib() is not None
+    libs = [f for f in (tmp_path / "native").iterdir() if f.suffix == _os.shared_lib_suffix()]
+    assert len(libs) == 1 and not list((tmp_path / "native").glob(".build-*"))
+    yield libs[0]
+    _stretch_native._LOADED.clear()
+
+
+def test_a_prebuilt_library_is_used_only_with_its_checksum(built, tmp_path, monkeypatch):
+    shipped = tmp_path / "prebuilt" / "here" / ("aftertake_stretch-abi1-000000000000" + built.suffix)
+    shipped.parent.mkdir(parents=True)
+    shipped.write_bytes(built.read_bytes())
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: shipped)
+    assert _stretch_native._prebuilt() is None                     # no .sha256 beside it
+    sha = shipped.with_name(shipped.name + ".sha256")
+    sha.write_text("0" * 64 + "\n", encoding="utf-8", newline="\n")
+    assert _stretch_native._prebuilt() is None                     # not the bytes it names
+    sha.write_text(_stretch_native._file_sha256(shipped) + "\n", encoding="utf-8", newline="\n")
+    assert _stretch_native._prebuilt() is not None
+    # and it is used before anything is compiled: no compiler, an empty cache
+    monkeypatch.setattr(_os, "find_cxx", lambda: pytest.fail("compiled although a prebuilt library was there"))
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tmp_path / "empty-cache"))
+    _stretch_native._LOADED.clear()
+    info = {}
+    y = _stretch_native.stretch(_tone(0.25), SR, 1.0, 1.0, keep_formant=True, info=info)
+    assert info == {"backend": "native", "formant": "ok"} and y.shape == (int(0.25 * SR), 2)
+    assert not (tmp_path / "empty-cache").exists()
+
+
+def test_the_prebuilt_library_is_made_where_the_engine_looks_for_it(tmp_path, monkeypatch):
+    if _os.find_cxx() is None:
+        pytest.skip("no C++ compiler here")
+    name = _stretch_native.prebuilt_path().name
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: tmp_path / "prebuilt" / "here" / name)
+    made = _stretch_native.build_prebuilt()                        # what CI runs for the Windows DLL
+    assert made == tmp_path / "prebuilt" / "here" / name and [f.name for f in sorted(made.parent.iterdir())] == \
+        [name, name + ".sha256"]
+    assert b"\r" not in (made.parent / (name + ".sha256")).read_bytes()
+    assert _stretch_native._prebuilt() is not None
+
+
+def test_a_library_named_by_the_environment_comes_first(built, tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_STRETCH_LIB", str(built))
+    monkeypatch.setattr(_stretch_native, "_prebuilt", lambda: pytest.fail("looked further"))
+    _stretch_native._LOADED.clear()
+    assert _stretch_native._load_lib() is not None
+    monkeypatch.setenv("AFTERTAKE_STRETCH_LIB", str(tmp_path / "missing.dll"))
+    assert _stretch_native._explicit() is None                     # not there: the next place is tried
+
+
+def test_without_a_compiler_or_a_prebuilt_library_the_fallback_is_reported(tmp_path, monkeypatch):
+    monkeypatch.delenv("AFTERTAKE_STRETCH_LIB", raising=False)
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tmp_path / "native"))
+    monkeypatch.setattr(_os, "find_cxx", lambda: None)             # a Windows user's machine
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: tmp_path / "none" / "x.dll")
+    _stretch_native._LOADED.clear()
+    assert _stretch_native._load_lib() is None
+    info = {}
+    with pytest.warns(RuntimeWarning, match="formant"):
+        _stretch_native.stretch(_tone(0.25), SR, 1.0, 1.0, keep_formant=True, info=info)
+    assert info == {"backend": "python-stretch", "formant": "unavailable"}
+    _stretch_native._LOADED.clear()
+
+
+def test_loaded_code_must_be_a_plain_file_nobody_else_could_write(tmp_path, monkeypatch):
+    lib = tmp_path / "x.dll"
+    lib.write_bytes(b"MZ")
+    assert _os.trusted_file(lib) is True
+    assert _os.trusted_file(tmp_path) is False and _os.trusted_file(tmp_path / "none") is False
+    if not _os.IS_WINDOWS:
+        lib.chmod(0o666)
+        assert _os.trusted_file(lib) is False
+        lib.chmod(0o644)
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)                   # no owner or mode bits to ask: the checksum decides
+    monkeypatch.setattr(_os.os, "getuid", lambda: pytest.fail("os.getuid on Windows"), raising=False)
+    assert _os.trusted_file(lib) is True
+    monkeypatch.undo()
+    symlink(tmp_path / "link.dll", lib)
+    assert _os.trusted_file(tmp_path / "link.dll") is False
+
+
+# -- comparing songs: the file check without directory descriptors (Windows) -------------------------
+def test_a_plain_file_is_opened_by_name_and_links_are_refused(tmp_path):
+    root = S._path(tmp_path)
+    (root / "real").mkdir()
+    (root / "real" / "a.json").write_text('{"a": 1}', encoding="utf-8", newline="\n")
+    with S._regular_by_name(root / "real" / "a.json") as f:
+        assert f.read() == b'{"a": 1}'
+    assert S._regular_by_name(root / "real" / "none.json", optional=True) is None
+    for bad in (root / "real" / "none.json", root / "real", root / "none" / "a.json"):
+        with pytest.raises(ProjectError, match="일반 파일"):
+            S._regular_by_name(bad)
+    symlink(root / "alias", root / "real")
+    symlink(root / "real" / "link.json", root / "real" / "a.json")
+    for bad in (root / "alias" / "a.json", root / "real" / "link.json"):
+        with pytest.raises(ProjectError, match="일반 파일"):
+            S._regular_by_name(bad)
+
+
+def test_comparing_songs_works_without_dev_fd(tmp_path, monkeypatch):
+    import wave
+
+    def wav(path, shift):
+        t = np.arange(SR // 12) / 8000
+        notes = [60, 64, 67, 69, 62, 65, 70, 67, 72, 69, 65, 64, 62, 67, 64, 60]
+        x = np.concatenate([np.sin(2 * np.pi * 440 * 2 ** ((p + shift - 69) / 12) * t) for p in notes])
+        with wave.open(str(path), "wb") as f:
+            f.setparams((1, 2, 8000, 0, "NONE", ""))
+            f.writeframes((x * 16000).astype("<i2").tobytes())
+
+    monkeypatch.setattr(S, "_BY_FD", False)                        # as on Windows: ffmpeg is given the path
+    (tmp_path / "한글 곡").mkdir()
+    wav(tmp_path / "한글 곡" / "mix.wav", 0)
+    write_json(tmp_path / "한글 곡" / "project.json", {"audio": "mix.wav", "title": "곡"})
+    wav(tmp_path / "다른 노래.wav", 3)
+    hit = S.compare_similarity(tmp_path / "한글 곡", ref_audio_paths=[str(tmp_path / "다른 노래.wav")])["candidates"][0]
+    assert hit["transpose_semitones"] == 3 and hit["harmony_score"] > .85
+
+
+# -- model downloads --------------------------------------------------------------------------------
+def test_the_hub_copy_of_a_model_is_dropped_once_ours_is_in_place(tmp_path, monkeypatch):
+    monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path))
+    hub = tmp_path / "_hf"
+    for folder in (hub / "models--org--name" / "blobs", hub / ".locks" / "models--org--name",
+                   hub / "models--org--other" / "blobs"):
+        folder.mkdir(parents=True)
+        (folder / "x").write_bytes(b"1")
+    models._drop_hub_copy("org/name")
+    assert not (hub / "models--org--name").exists() and not (hub / ".locks" / "models--org--name").exists()
+    assert (hub / "models--org--other" / "blobs" / "x").exists()
+    models._drop_hub_copy("org/never-fetched")                     # nothing there: no error
+
+
+def test_onnx_sessions_try_directml_before_the_cpu(tmp_path, monkeypatch):
+    from aftertake_engine import melody
+
+    made = []
+
+    class Session:
+        def __init__(self, path, providers, sess_options=None):
+            made.append((providers, sess_options))
+            if providers[0] != "CPUExecutionProvider" and getattr(Session, "refuse", False):
+                raise RuntimeError("graph not supported")
+
+    class Options:
+        enable_mem_pattern, execution_mode = True, None
+
+    fake = SimpleNamespace(InferenceSession=Session, SessionOptions=Options,
+                           ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL="sequential"),
+                           get_available_providers=lambda: ["DmlExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    monkeypatch.setattr(models, "resolve_model", lambda *a, **k: tmp_path / "m.onnx")
+    melody.ort_session("rmvpe-onnx")
+    providers, opts = made[-1]
+    assert providers == ["DmlExecutionProvider", "CPUExecutionProvider"]
+    assert opts.enable_mem_pattern is False and opts.execution_mode == "sequential"
+    Session.refuse = True
+    melody.ort_session("rmvpe-onnx")
+    assert made[-1] == (["CPUExecutionProvider"], None)            # DirectML refused the graph: the CPU
+    fake.get_available_providers = lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    Session.refuse = False
+    melody.ort_session("rmvpe-onnx")
+    assert made[-1] == (["CoreMLExecutionProvider", "CPUExecutionProvider"], None)    # a Mac: as before
+
+
+# -- the whole engine as Windows sees it --------------------------------------------------------------
+_AS_WINDOWS = r'''
+import os, subprocess, sys, types
+from pathlib import Path
+
+import aftertake_engine.cli, aftertake_engine.mcp_server, aftertake_engine.codec       # every import warmed up,
+import aftertake_engine.similarity, aftertake_engine._stretch_native                   # then the engine dropped
+import aftertake_engine.semantic, aftertake_engine.transcribe, aftertake_engine.stems_local
+import imageio_ffmpeg
+exe = aftertake_engine.project.ffmpeg()                  # the real ffmpeg of this machine, found before the disguise
+imageio_ffmpeg.get_ffmpeg_exe = lambda: exe
+for name in [m for m in sys.modules if m.split(".")[0] == "aftertake_engine"]:
+    del sys.modules[name]
+
+# what Windows does not have, and what it has instead
+sys.platform = "win32"
+sys.modules["fcntl"] = None                              # import fcntl -> ImportError
+for gone in ("O_CLOEXEC", "O_NOFOLLOW", "getuid"):
+    delattr(os, gone)
+os.kill = lambda *a: sys.exit("os.kill was called")
+os.chmod = lambda *a, **k: sys.exit("os.chmod was called")
+locked = []
+msvcrt = types.ModuleType("msvcrt")
+msvcrt.LK_NBLCK, msvcrt.LK_UNLCK = 2, 0
+msvcrt.locking = lambda fd, mode, n: locked.append(mode)
+sys.modules["msvcrt"] = msvcrt
+real_run, flags = subprocess.run, []
+def run(cmd, **kw):
+    flags.append(kw.pop("creationflags", None))          # the real flag only exists on Windows
+    return real_run(cmd, **kw)
+subprocess.run = run
+
+import numpy as np
+from aftertake_engine import _os, cli, codec, importer, master, mcp_server, models, similarity, _stretch_native
+from aftertake_engine.project import Project, ProjectError, decode, encode, probe, read_json, safe_project_path, write_json
+
+assert _os.IS_WINDOWS and not _os.IS_MAC and _os.AFCONVERT is None and codec.AFCONVERT is None
+assert similarity._BY_FD is False
+env = {"LOCALAPPDATA": r"C:\Users\a\AppData\Local"}
+assert str(_os.user_cache_dir(env=env, home="C:/Users/a")).replace("/", "\\") == r"C:\Users\a\AppData\Local\AfterTake"
+assert _os.shared_lib_suffix() == ".dll" and _stretch_native.prebuilt_path().suffix == ".dll"
+assert _stretch_native.prebuilt_path().parent.name.startswith("win32-")
+
+root = Path(sys.argv[1]) / "한글 곡"
+x = (np.sin(2 * np.pi * 220 * np.arange(24000) / 48000) * 0.2).astype(np.float32)[:, None].repeat(2, axis=1)
+encode(x, root / "audio.wav", 48000)
+write_json(root / "project.json", {"schema_version": 1, "title": "곡", "slug": root.name, "audio": "audio.wav"})
+assert b"\r" not in (root / "project.json").read_bytes()
+p = Project(root)
+assert probe(p.audio_path) == (48000, 2) and decode(p.audio_path, 48000).shape == x.shape
+assert flags and set(flags) == {0x08000000}, flags       # every helper program: no console window
+with p.lock():
+    assert locked == [msvcrt.LK_NBLCK]
+assert locked == [msvcrt.LK_NBLCK, msvcrt.LK_UNLCK]
+for bad in ("C:x", "stems/nul.wav", "a\\b"):
+    try:
+        safe_project_path(root, bad)
+    except ProjectError:
+        continue
+    sys.exit(f"accepted {bad}")
+
+class K32:
+    def OpenProcess(self, *a): return 5
+    def GetExitCodeProcess(self, h, code): code.contents.value = 259; return 1
+    def CloseHandle(self, h): return 1
+_os._kernel32 = K32
+write_json(root / "session.json", {"pid": 4321})
+assert p.session["app_running"] is True                  # asked through kernel32, never os.kill
+assert _os.trusted_file(root / "audio.wav")              # no os.getuid there
+assert "afconvert" not in codec.encoders() and "aac" in codec.encoders()
+print("ok")
+'''
+
+
+@pytest.mark.skipif(_os.IS_WINDOWS, reason="the real thing runs here")
+def test_the_engine_imports_and_runs_with_what_windows_has(tmp_path):
+    """A second Python with the engine re-imported as on Windows: no fcntl, no os.O_CLOEXEC, os.O_NOFOLLOW or
+    os.getuid, a fake msvcrt and kernel32, sys.platform "win32". Before the port the first import failed
+    (`import fcntl`)."""
+    r = subprocess.run([sys.executable, "-c", _AS_WINDOWS, str(tmp_path)], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    assert r.returncode == 0 and r.stdout.strip() == "ok", r.stdout + r.stderr

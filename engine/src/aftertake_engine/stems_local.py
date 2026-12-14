@@ -193,7 +193,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
     if not len(mix) or not np.isfinite(mix).all():
         raise ProjectError(tr("분리할 수 있는 원곡 샘플이 없어요."))
     if _runner is None:
-        log("이 Mac에서 오디오 분리 중…")
+        log("이 컴퓨터에서 오디오 분리 중…")
         try:
             raw = _run_mlx(mix, sr, path, model_id)
         except (OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError) as exc:

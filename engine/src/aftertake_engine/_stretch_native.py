@@ -1,12 +1,21 @@
-"""Native MIT C++ wrapper for Signalsmith Stretch (exposes setFormantFactor & setFormantBase)."""
+"""Native MIT C++ wrapper for Signalsmith Stretch (exposes setFormantFactor & setFormantBase).
+
+The library is looked for in four places, first hit wins:
+1. `AFTERTAKE_STRETCH_LIB`, a path (for tests and for trying a build by hand);
+2. one built ahead of time and shipped in the package (how Windows users get it: they have no compiler),
+   `_native/prebuilt/<platform>-<arch>/aftertake_stretch-<abi>-<source digest><ext>` with its `.sha256`;
+3. one built here on first use into the cache (`AFTERTAKE_NATIVE_CACHE`), when a C++ compiler is around;
+4. none: `python-stretch`, which has no formant preservation (the caller is told, see `stretch`).
+The digest is of the C++ sources, so a library made from other sources is never picked up.
+"""
 from __future__ import annotations
 
 import ctypes
 import hashlib
 import os
 import platform
-import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import warnings
@@ -14,12 +23,13 @@ from pathlib import Path
 
 import numpy as np
 
+from . import _os
 from .project import ProjectError, file_lock
 
 _NATIVE_DIR = Path(__file__).resolve().parent / "_native"
 _ABI_VERSION = "abi1"
 _LOAD_LOCK = threading.Lock()
-_LOADED: dict[tuple[str, str], ctypes.CDLL] = {}
+_LOADED: dict[tuple, ctypes.CDLL] = {}
 
 
 def _source_digest() -> str:
@@ -39,16 +49,14 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _is_trusted_regular_file(path: Path) -> bool:
-    try:
-        st = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o022) == 0
+def _is_trusted_regular_file(path: Path, *, allow_root: bool = False) -> bool:
+    return _os.trusted_file(path, allow_root=allow_root)
 
 
-def _verify_cached_lib(path: Path, sha_path: Path) -> bool:
-    if not (_is_trusted_regular_file(path) and _is_trusted_regular_file(sha_path)):
+def _verify_cached_lib(path: Path, sha_path: Path, *, allow_root: bool = False) -> bool:
+    """A regular file nobody else could have written, whose bytes are the ones its `.sha256` names."""
+    if not (_is_trusted_regular_file(path, allow_root=allow_root)
+            and _is_trusted_regular_file(sha_path, allow_root=allow_root)):
         return False
     try:
         expected = sha_path.read_text(encoding="utf-8").strip().lower()
@@ -57,82 +65,141 @@ def _verify_cached_lib(path: Path, sha_path: Path) -> bool:
     return len(expected) == 64 and _file_sha256(path) == expected
 
 
-def _find_clang() -> str | None:
-    if os.access("/usr/bin/clang++", os.X_OK):
-        return "/usr/bin/clang++"
-    if os.access("/usr/bin/xcrun", os.X_OK):
-        try:
-            r = subprocess.run(["/usr/bin/xcrun", "--find", "clang++"], capture_output=True, text=True, check=True)
-            cand = r.stdout.strip()
-            if cand and os.access(cand, os.X_OK):
-                return cand
-        except (OSError, subprocess.CalledProcessError):
-            return None
-    return None
-
-
 def _cache_dir() -> Path:
-    return Path(os.environ.get("AFTERTAKE_NATIVE_CACHE", Path.home() / "Library/Caches/AfterTake/native")).expanduser()
+    return Path(os.environ.get("AFTERTAKE_NATIVE_CACHE") or _os.user_cache_dir() / "native").expanduser()
+
+
+def _arch() -> str:
+    arch = (platform.machine() or "unknown").lower()
+    return {"x86_64": "amd64", "aarch64": "arm64"}.get(arch, arch)
+
+
+def prebuilt_path() -> Path:
+    """Where a library built ahead of time for this platform and these sources is looked for (CI builds the
+    Windows one and names it with this)."""
+    name = f"aftertake_stretch-{_ABI_VERSION}-{_source_digest()}{_os.shared_lib_suffix()}"
+    return _NATIVE_DIR / "prebuilt" / f"{sys.platform}-{_arch()}" / name
+
+
+def build_command(kind: str, compiler: str, out: Path, work: Path) -> list[str]:
+    """The compiler call that makes the library at `out` (`work`: a folder for MSVC's side files)."""
+    src = str(_NATIVE_DIR / "stretch_shim.cpp")
+    if kind == "msvc":         # static runtime (/MT): no Visual C++ redistributable needed where it runs
+        return [compiler, "/nologo", "/O2", "/std:c++17", "/EHsc", "/MT", "/LD", f"/I{_NATIVE_DIR}", src,
+                f"/Fo{work}{os.sep}", f"/Fe{out}"]
+    cmd = [compiler, "-O3", "-std=c++17", "-shared", f"-I{_NATIVE_DIR}"]
+    if not _os.IS_WINDOWS:
+        cmd.append("-fPIC")
+    if _os.IS_MAC:             # linked as before; the shim's FFT is the portable one on every system
+        cmd += ["-framework", "Accelerate"]
+    return [*cmd, src, "-o", str(out)]
+
+
+def build_prebuilt() -> Path:
+    """Build the library for this platform into the package, at `prebuilt_path()`, with its checksum beside
+    it: what CI runs for Windows (`python -m aftertake_engine._stretch_native`). The file is not kept in git;
+    the installer build puts it in place."""
+    found = _os.find_cxx()
+    if found is None:
+        raise ProjectError("no C++ compiler on PATH (macOS: Xcode command line tools; Windows: a developer prompt)")
+    kind, compiler = found
+    target = prebuilt_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".build-", dir=target.parent, ignore_cleanup_errors=True) as work:
+        out = Path(work) / target.name
+        _os.run(build_command(kind, compiler, out, Path(work)), check=True, cwd=work)
+        _os.replace(out, target)
+    sha_path = target.with_name(target.name + ".sha256")
+    sha_path.write_text(f"{_file_sha256(target)}\n", encoding="utf-8", newline="\n")
+    return target
+
+
+def _open(path: Path) -> ctypes.CDLL | None:
+    try:
+        return _bind(ctypes.CDLL(str(path)))
+    except (OSError, AttributeError):      # not loadable here (other architecture), or without our function
+        return None
+
+
+def _explicit() -> ctypes.CDLL | None:
+    raw = os.environ.get("AFTERTAKE_STRETCH_LIB")
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return _open(path) if _is_trusted_regular_file(path, allow_root=True) else None
+
+
+def _prebuilt() -> ctypes.CDLL | None:
+    path = prebuilt_path()
+    sha_path = path.with_name(path.name + ".sha256")
+    return _open(path) if _verify_cached_lib(path, sha_path, allow_root=True) else None
+
+
+def _cached_or_built(cache_dir: Path, key: str) -> ctypes.CDLL | None:
+    suffix = _os.shared_lib_suffix()
+    target = cache_dir / f"{'' if _os.IS_WINDOWS else 'lib'}aftertake_stretch-{key}{suffix}"
+    sha_path = target.with_name(target.name + ".sha256")
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            _os.publish_mode(cache_dir, 0o700)
+        except OSError:
+            pass
+        with file_lock(cache_dir / ".build.lock"):
+            if _verify_cached_lib(target, sha_path):
+                if (lib := _open(target)) is not None:
+                    return lib
+                target.unlink(missing_ok=True)
+                sha_path.unlink(missing_ok=True)
+            found = _os.find_cxx()
+            if found is None:
+                return None
+            kind, compiler = found
+            fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=cache_dir)
+            os.close(fd)
+            tmp = Path(tmp_name)
+            sha_tmp: Path | None = None
+            try:
+                with tempfile.TemporaryDirectory(prefix=".build-", dir=cache_dir, ignore_cleanup_errors=True) as work:
+                    # MSVC writes an import library and an export file beside its output: keep them in `work`
+                    out = Path(work) / f"stretch{suffix}" if kind == "msvc" else tmp
+                    _os.run(build_command(kind, compiler, out, Path(work)), check=True, capture_output=True,
+                            cwd=work)
+                    if out != tmp:
+                        _os.replace(out, tmp)
+                _os.publish_mode(tmp, 0o600)
+                digest_bin = _file_sha256(tmp)
+                sfd, sha_tmp_name = tempfile.mkstemp(prefix=f".{sha_path.name}.", suffix=".tmp", dir=cache_dir)
+                sha_tmp = Path(sha_tmp_name)
+                with os.fdopen(sfd, "w", encoding="utf-8", newline="\n") as sf:
+                    sf.write(f"{digest_bin}\n")
+                _os.publish_mode(sha_tmp, 0o600)
+                _os.replace(tmp, target)
+                _os.replace(sha_tmp, sha_path)
+                lib = _bind(ctypes.CDLL(str(target)))
+                return lib
+            except (OSError, subprocess.CalledProcessError, AttributeError):
+                tmp.unlink(missing_ok=True)
+                if sha_tmp is not None:
+                    sha_tmp.unlink(missing_ok=True)
+                target.unlink(missing_ok=True)
+                sha_path.unlink(missing_ok=True)
+                return None
+    except (OSError, ProjectError):
+        return None
 
 
 def _load_lib() -> ctypes.CDLL | None:
-    arch = (platform.machine() or "unknown").lower()
-    key = f"{_ABI_VERSION}-{arch}-{_source_digest()}"
+    key = f"{_ABI_VERSION}-{(platform.machine() or 'unknown').lower()}-{_source_digest()}"
     cache_dir = _cache_dir()
-    cache_key = (str(cache_dir), key)
+    cache_key = (str(cache_dir), key, os.environ.get("AFTERTAKE_STRETCH_LIB") or "")
     with _LOAD_LOCK:
         if cache_key in _LOADED:
             return _LOADED[cache_key]
-        target = cache_dir / f"libaftertake_stretch-{key}.dylib"
-        sha_path = target.with_suffix(".dylib.sha256")
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(cache_dir, 0o700)
-            except OSError:
-                pass
-            with file_lock(cache_dir / ".build.lock"):
-                if _verify_cached_lib(target, sha_path):
-                    try:
-                        lib = _bind(ctypes.CDLL(str(target)))
-                        _LOADED[cache_key] = lib
-                        return lib
-                    except (OSError, AttributeError):
-                        target.unlink(missing_ok=True)
-                        sha_path.unlink(missing_ok=True)
-                clang = _find_clang()
-                if clang is None:
-                    return None
-                src = _NATIVE_DIR / "stretch_shim.cpp"
-                fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=cache_dir)
-                os.close(fd)
-                tmp = Path(tmp_name)
-                sha_tmp: Path | None = None
-                try:
-                    cmd = [clang, "-O3", "-std=c++17", "-shared", "-fPIC", f"-I{_NATIVE_DIR}",
-                           "-framework", "Accelerate", str(src), "-o", str(tmp)]
-                    subprocess.run(cmd, check=True, capture_output=True)
-                    os.chmod(tmp, 0o600)
-                    digest_bin = _file_sha256(tmp)
-                    sfd, sha_tmp_name = tempfile.mkstemp(prefix=f".{sha_path.name}.", suffix=".tmp", dir=cache_dir)
-                    sha_tmp = Path(sha_tmp_name)
-                    with os.fdopen(sfd, "w", encoding="utf-8") as sf:
-                        sf.write(f"{digest_bin}\n")
-                    os.chmod(sha_tmp, 0o600)
-                    os.replace(tmp, target)
-                    os.replace(sha_tmp, sha_path)
-                    lib = _bind(ctypes.CDLL(str(target)))
-                    _LOADED[cache_key] = lib
-                    return lib
-                except (OSError, subprocess.CalledProcessError, AttributeError):
-                    tmp.unlink(missing_ok=True)
-                    if sha_tmp is not None:
-                        sha_tmp.unlink(missing_ok=True)
-                    target.unlink(missing_ok=True)
-                    sha_path.unlink(missing_ok=True)
-                    return None
-        except (OSError, ProjectError):
-            return None
+        lib = _explicit() or _prebuilt() or _cached_or_built(cache_dir, key)
+        if lib is not None:
+            _LOADED[cache_key] = lib
+        return lib
 
 
 def _bind(lib: ctypes.CDLL) -> ctypes.CDLL:
@@ -209,3 +276,7 @@ def stretch(
     if info is not None:
         info.update(backend="native", formant="ok" if keep_formant else "off")
     return out
+
+
+if __name__ == "__main__":
+    print(build_prebuilt())

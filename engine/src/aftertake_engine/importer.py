@@ -11,6 +11,7 @@ import unicodedata
 import zipfile
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from . import _os
 from . import lyrics as L
 from . import stems
 from .messages import t as tr
@@ -203,19 +204,25 @@ def _lrc_spans(lrc_text: str, lines: list[str], duration: float) -> list[tuple[f
     return spans
 
 
+MAX_SLUG = 80          # a project folder name: Windows paths stop at 260 characters, and files go inside it
+
+
 def _slug(song_dir: Path) -> str:
+    """A project folder name from a song folder or file name: composed Unicode (NFC), letters, digits, `_`
+    and `-` only, at most MAX_SLUG long, and never a Windows device name (`con` becomes `con-song`)."""
     name = unicodedata.normalize("NFC", song_dir.name)
-    return re.sub(r"[^\w\-]+", "-", name).strip("-") or "song"
+    slug = re.sub(r"[^\w\-]+", "-", name).strip("-")[:MAX_SLUG].strip("-") or "song"
+    return f"{slug}-song" if _os.reserved_name(slug) else slug
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:      # LF on Windows too
             f.write(text)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        _os.publish_mode(tmp)
+        _os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -287,16 +294,19 @@ def _bundle_files(inputs: list[Path], scratch: Path) -> list[Path]:
 
 def _select_mix(audio: list[Path], parts: dict[Path, tuple[str, str, int]], inputs: list[Path]) -> Path | None:
     """Prefer positive mix evidence. Never promote an unidentified part because of its duration."""
-    titles = {v[0].casefold() for v in parts.values() if v[0]}
-    names = titles | {p.stem.casefold() for p in inputs if p.is_dir() or p.suffix.casefold() == ".zip"}
+    def key(s: str) -> str:          # a Mac ZIP or folder often carries names decomposed (NFD): compare composed
+        return _os.nfc(s).casefold()
+
+    titles = {key(v[0]) for v in parts.values() if v[0]}
+    names = titles | {key(p.stem) for p in inputs if p.is_dir() or p.suffix.casefold() == ".zip"}
     candidates = [p for p in audio if p not in parts]
     if not parts and len(candidates) == 1 and candidates[0] in inputs:
         return candidates[0]
     for p in candidates:
-        if p.stem.casefold() == "audio":
+        if key(p.stem) == "audio":
             return p
     for p in candidates:
-        if p.stem.casefold() in names or re.search(
+        if key(p.stem) in names or re.search(
             r"(?:^|[\s_-]|\()(?:full[\s_-]*(?:mix|song)|mix(?:down)?|master|original|song|title)\)?$", p.stem, re.I
         ):
             return p
@@ -329,7 +339,7 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
     if not inputs:
         raise ProjectError(tr("오디오가 아직 없어요: {path}", path=""))
     first = inputs[0]
-    with tempfile.TemporaryDirectory(prefix="aftertake-import-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="aftertake-import-", ignore_cleanup_errors=True) as tmp:
         files = _bundle_files(inputs, Path(tmp))
         if midi_only:
             files = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
@@ -368,7 +378,7 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
             else:
                 tag = re.search(r"^\s*\[ti:([^\]]+)\]", lrc, re.IGNORECASE | re.MULTILINE)
                 name = first.stem if len(inputs) == 1 and mix.stem.casefold() == "audio" else mix.stem
-                song = Song((tag.group(1).strip() if tag else "") or name, "")
+                song = Song((tag.group(1).strip() if tag else "") or _os.nfc(name), "")
             if not song.lyrics and not song.instrumental:
                 lyrics = _bundle_text(files, mix, ".txt")
                 if lyrics:
@@ -404,8 +414,11 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
                     stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False) -> Path:
     if slug is not None:
-        slug_s = slug.strip() if isinstance(slug, str) else ""
-        if not slug_s or slug_s in (".", "..") or Path(slug_s).name != slug_s or "/" in slug_s or "\\" in slug_s or "\x00" in slug_s:
+        slug_s = _os.nfc(slug.strip()) if isinstance(slug, str) else ""
+        # one folder name, and one Windows can hold too (no `:` or `?`, no trailing dot, not a device name):
+        # a project made on a Mac has to open there
+        if (not slug_s or slug_s in (".", "..") or Path(slug_s).name != slug_s or "/" in slug_s or "\\" in slug_s
+                or "\x00" in slug_s or not _os.portable_name(slug_s)):
             raise ProjectError(tr("올바른 프로젝트 이름이 아니에요: {slug}", slug=slug))
         dir_name = slug_s
     else:
@@ -469,9 +482,9 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         os.close(fd)
         try:
             shutil.copy2(audio, tmp_audio)
-            os.chmod(tmp_audio, 0o644)
+            _os.publish_mode(tmp_audio)
             duration = len(decode(Path(tmp_audio), sr, ch)) / sr
-            os.replace(tmp_audio, target)
+            _os.replace(tmp_audio, target)
         except BaseException:
             Path(tmp_audio).unlink(missing_ok=True)
             raise

@@ -21,3 +21,5 @@ CLAUDE.local.md
 # compiled native stretch cache artifacts (must live outside source tree)
 engine/src/aftertake_engine/_native/*.dylib
 engine/src/aftertake_engine/_native/*.so
+# the native library built ahead of time for an installer (CI makes it; see _stretch_native.build_prebuilt)
+engine/src/aftertake_engine/_native/prebuilt/

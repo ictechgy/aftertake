@@ -1,0 +1,352 @@
+"""What differs between macOS, Windows and other systems, in one place: where caches live, file locks, the
+rename that publishes a file, whether a process is alive, how a helper program is started, links, and names
+both systems accept. The rest of the engine calls these and holds no platform code of its own
+(tests/test_os_compat.py checks that). Standard library only.
+
+Functions that pick by platform take it as an argument, so the Windows side is tested on a Mac.
+"""
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+IS_WINDOWS = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+# macOS's own audio converter (Apple's AAC and ALAC encoders). None where there is no such tool.
+AFCONVERT: str | None = "/usr/bin/afconvert" if IS_MAC else None
+CREATE_NO_WINDOW = 0x08000000
+
+if IS_WINDOWS:
+    import msvcrt as _msvcrt
+    _fcntl = None
+else:
+    import fcntl as _fcntl
+    _msvcrt = None
+
+
+class LinkRefused(OSError):
+    """A path that is a link (symlink, junction) or not a regular file, where only a plain file is accepted."""
+
+
+# -- folders ----------------------------------------------------------------------------------------
+def _where(platform, env, home) -> tuple[str, dict, Path]:
+    return (sys.platform if platform is None else platform, os.environ if env is None else env,
+            Path.home() if home is None else Path(home))
+
+
+def user_cache_dir(platform: str | None = None, env=None, home=None) -> Path:
+    """This user's AfterTake cache folder (models, the native library, what the AI has seen):
+    macOS `~/Library/Caches/AfterTake`, Windows `%LOCALAPPDATA%\\AfterTake` (not Roaming: models are large),
+    elsewhere `$XDG_CACHE_HOME/aftertake` or `~/.cache/aftertake`. The Windows app computes the same path."""
+    platform, env, home = _where(platform, env, home)
+    if platform == "darwin":
+        return home / "Library" / "Caches" / "AfterTake"
+    if platform == "win32":
+        local = env.get("LOCALAPPDATA")
+        return (Path(local) if local else home / "AppData" / "Local") / "AfterTake"
+    xdg = env.get("XDG_CACHE_HOME")
+    return (Path(xdg) if xdg else home / ".cache") / "aftertake"
+
+
+def default_projects_dir(platform: str | None = None, env=None, home=None) -> Path:
+    """Where projects go when the engine is installed (no repo around it) and `AFTERTAKE_PROJECTS` is unset:
+    `<home>/AfterTake/Projects`, on Windows under `%USERPROFILE%` (not Documents, which OneDrive often
+    takes over: a sync client holding files breaks the rename that publishes them)."""
+    platform, env, home = _where(platform, env, home)
+    if platform == "win32" and env.get("USERPROFILE"):
+        home = Path(env["USERPROFILE"])
+    return home / "AfterTake" / "Projects"
+
+
+# -- names ------------------------------------------------------------------------------------------
+def nfc(s: str) -> str:
+    """Composed Unicode. A Mac hands out file names decomposed (NFD: 한 as ㅎㅏㄴ) and finds either form;
+    Windows keeps them apart, so names are compared and stored composed."""
+    return unicodedata.normalize("NFC", s)
+
+
+_RESERVED = frozenset(["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+                      + [f"{dev}{n}" for dev in ("COM", "LPT") for n in "123456789"])
+_FORBIDDEN = frozenset('<>:"/\\|?*')
+
+
+def reserved_name(name: str) -> bool:
+    """A Windows device name (CON, NUL, COM1...), with or without an extension: `nul.wav` opens the device."""
+    return name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED
+
+
+def portable_name(name: str) -> bool:
+    """Whether one path component names the same file on macOS and Windows: no character Windows forbids,
+    no control character, no trailing dot or space (Windows drops them), not a device name."""
+    if not name or name[-1] in ". " or any(c in _FORBIDDEN or ord(c) < 32 for c in name):
+        return False
+    return not reserved_name(name)
+
+
+# -- links ------------------------------------------------------------------------------------------
+_REPARSE_POINT = 0x400            # FILE_ATTRIBUTE_REPARSE_POINT
+_NAME_SURROGATE = 0x20000000      # reparse tags that stand for another path: symlinks and junctions
+
+
+def _stat_is_link(st) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    # a junction is not a symlink to Python, but it leads elsewhere just the same. Other reparse points
+    # (a OneDrive file not yet downloaded) are the file itself and are let through
+    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT
+                and getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
+def is_link(path) -> bool:
+    """A symlink, or on Windows a junction. False for a plain file or folder and for nothing there."""
+    try:
+        return _stat_is_link(os.lstat(path))
+    except (OSError, ValueError):
+        return False
+
+
+def trusted_file(path, *, allow_root: bool = False) -> bool:
+    """A regular file, not a link, that others cannot have written: for code the engine is about to load.
+    POSIX: owned by this user (or root with `allow_root`) and not group- or world-writable. Windows has no
+    such mode bits; there the caller's checksum is the check."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or _stat_is_link(st):
+        return False
+    if IS_WINDOWS:
+        return True
+    owners = (os.getuid(), 0) if allow_root else (os.getuid(),)
+    return st.st_uid in owners and (st.st_mode & 0o022) == 0
+
+
+# -- locks ------------------------------------------------------------------------------------------
+def _lock_windows(fd: int, msvcrt, wait: float = 0.05, sleep=time.sleep) -> None:
+    """Wait for the lock without `LK_LOCK`, which gives up after ten seconds: a 완성본 lock is held longer.
+    Each try is short, so Ctrl+C gets in between."""
+    while True:
+        os.lseek(fd, 0, os.SEEK_SET)          # locking() locks from the file position
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)      # one byte, which may lie past the end of an empty file
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                raise
+        sleep(wait)
+
+
+def _unlock_windows(fd: int, msvcrt) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
+@contextlib.contextmanager
+def file_lock(path):
+    """Exclusive lock on a regular file, without following a link or truncating what is there. It holds
+    between processes and between threads of one process (each call opens its own handle), and goes when
+    its process dies. Raises LinkRefused for a link or anything that is not a regular file."""
+    flags = (os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NOINHERIT", 0) | getattr(os, "O_BINARY", 0))
+    if not hasattr(os, "O_NOFOLLOW") and is_link(path):     # Windows: nothing to ask the open for
+        raise LinkRefused(errno.ELOOP, "link", str(path))
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise LinkRefused(errno.ELOOP, "link", str(path)) from exc
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise LinkRefused(errno.EINVAL, "not a regular file", str(path))
+        if _msvcrt is not None:
+            _lock_windows(fd, _msvcrt)
+        else:
+            _fcntl.flock(fd, _fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if _msvcrt is not None:
+                _unlock_windows(fd, _msvcrt)
+            else:
+                _fcntl.flock(fd, _fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+# -- publishing a file ------------------------------------------------------------------------------
+# Windows refuses to replace or remove a file someone has open (the app reading it, a virus scanner or the
+# search index looking at a file just closed, a sync client): access denied, sharing violation, mapped section
+_HELD = (5, 32, 1224)
+
+
+def _held(exc: OSError) -> bool:
+    return isinstance(exc, PermissionError) and getattr(exc, "winerror", None) in _HELD
+
+
+def replace(src, dst, *, tries: int = 40, wait: float = 0.05) -> None:
+    """`os.replace`, tried again for a while (2 s) when Windows says the target is held. Any other error,
+    and every error on macOS, is raised at once."""
+    for left in range(max(1, tries) - 1, -1, -1):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if left == 0 or not _held(exc):
+                raise
+        time.sleep(wait)
+
+
+def rename(src, dst, *, tries: int = 40, wait: float = 0.05) -> None:
+    """`os.rename` (which, unlike replace, never lands on an existing folder with files in it), tried again
+    while Windows holds a file inside the folder being moved."""
+    for left in range(max(1, tries) - 1, -1, -1):
+        try:
+            os.rename(src, dst)
+            return
+        except OSError as exc:
+            if left == 0 or not _held(exc) or os.path.lexists(dst):
+                raise
+        time.sleep(wait)
+
+
+def unlink(path, *, tries: int = 8, wait: float = 0.05) -> bool:
+    """Remove a file. True when it is gone (or was not there), False when Windows still holds it after
+    the tries (the caller decides whether that matters). Other errors are raised."""
+    for left in range(max(1, tries) - 1, -1, -1):
+        try:
+            os.unlink(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            if not _held(exc):
+                raise
+            if left == 0:
+                return False
+        time.sleep(wait)
+    return False
+
+
+def publish_mode(path, mode: int = 0o644) -> None:
+    """Give a file made with mkstemp (0600) the mode of a published one. Windows has no such bits."""
+    if not IS_WINDOWS:
+        os.chmod(path, mode)
+
+
+# -- processes --------------------------------------------------------------------------------------
+_QUERY_LIMITED = 0x1000           # PROCESS_QUERY_LIMITED_INFORMATION
+_STILL_ACTIVE = 259
+_ACCESS_DENIED = 5
+
+
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.restype = wintypes.BOOL
+    return k32
+
+
+def _last_error() -> int:
+    import ctypes
+
+    return ctypes.get_last_error()
+
+
+def _pid_alive_windows(pid: int, k32, last_error) -> bool:
+    import ctypes
+
+    handle = k32.OpenProcess(_QUERY_LIMITED, False, pid)
+    if not handle:
+        return last_error() == _ACCESS_DENIED       # there, but not ours to open
+    try:
+        code = ctypes.c_ulong(0)
+        return bool(k32.GetExitCodeProcess(handle, ctypes.pointer(code))) and code.value == _STILL_ACTIVE
+    finally:
+        k32.CloseHandle(handle)
+
+
+def pid_alive(pid: int) -> bool:
+    """Whether a process with this id is running. On Windows `os.kill(pid, 0)` is no probe: signal 0 there
+    is CTRL_C_EVENT, sent to the process group, so the process is opened and asked instead."""
+    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+        return False
+    if IS_WINDOWS:
+        return _pid_alive_windows(pid, _kernel32(), _last_error)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:           # there, and another user's
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
+def run(cmd, *, text: bool = False, **kw) -> subprocess.CompletedProcess:
+    """`subprocess.run` for the engine's helper programs (ffmpeg, afconvert, a compiler). On Windows no
+    console window flashes up when a windowed app is the parent. `text=True` reads the output as UTF-8
+    (what ffmpeg writes, paths included) with bad bytes replaced, never in the system's code page: a Korean
+    Windows reads cp949 otherwise and fails on a Korean file name."""
+    if IS_WINDOWS:
+        kw.setdefault("creationflags", CREATE_NO_WINDOW)
+    if text:
+        kw.setdefault("encoding", "utf-8")
+        kw.setdefault("errors", "replace")
+    return subprocess.run(cmd, **kw)
+
+
+def utf8_stdio() -> None:
+    """Make this process write UTF-8 to stdout and stderr whatever the system's code page (the app reads the
+    engine's lines as UTF-8, and ✗ or a Japanese title cannot be written in cp949 at all)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):      # replaced by a test or a host that is not a TextIOWrapper
+            pass
+
+
+# -- native code ------------------------------------------------------------------------------------
+def shared_lib_suffix(platform: str | None = None) -> str:
+    platform = sys.platform if platform is None else platform
+    return ".dll" if platform == "win32" else ".dylib" if platform == "darwin" else ".so"
+
+
+def find_cxx() -> tuple[str, str] | None:
+    """A C++ compiler for the native library: ("clang", path) or ("msvc", path), else None. macOS: Apple's
+    clang++; Windows: cl when it is on PATH (a developer prompt, so it was asked for), else clang++. Windows
+    users have neither and get the prebuilt library instead."""
+    if IS_MAC:
+        if os.access("/usr/bin/clang++", os.X_OK):
+            return "clang", "/usr/bin/clang++"
+        if os.access("/usr/bin/xcrun", os.X_OK):
+            try:
+                found = run(["/usr/bin/xcrun", "--find", "clang++"], capture_output=True, text=True,
+                            check=True).stdout.strip()
+            except (OSError, subprocess.CalledProcessError):
+                return None
+            if found and os.access(found, os.X_OK):
+                return "clang", found
+        return None
+    wanted = (("msvc", "cl"), ("clang", "clang++")) if IS_WINDOWS else (("clang", "clang++"), ("clang", "g++"),
+                                                                       ("clang", "c++"))
+    for kind, name in wanted:
+        if exe := shutil.which(name):
+            return kind, exe
+    return None

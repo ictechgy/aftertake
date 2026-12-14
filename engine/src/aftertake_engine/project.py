@@ -2,20 +2,17 @@
 from __future__ import annotations
 
 import contextlib
-import errno
-import fcntl
 import json
 import math
 import os
 import re
-import stat
-import subprocess
 import tempfile
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
+from . import _os
 from .messages import t as tr
 
 SCHEMA_VERSION = 1
@@ -27,11 +24,15 @@ class ProjectError(RuntimeError):
 
 
 def projects_root() -> Path:
-    """`AFTERTAKE_PROJECTS`, else `<repo>/projects` next to `engine/`."""
+    """`AFTERTAKE_PROJECTS`; else, run from the repo (`engine/src/aftertake_engine`), `<repo>/projects` next
+    to `engine/`; else, installed as a package with no repo around it, `_os.default_projects_dir()`."""
     env = os.environ.get("AFTERTAKE_PROJECTS")
     if env:
         return Path(env).expanduser()
-    return Path(__file__).resolve().parents[3] / "projects"
+    here = Path(__file__).resolve()
+    if here.parents[1].name == "src" and (here.parents[2] / "pyproject.toml").is_file():
+        return here.parents[3] / "projects"
+    return _os.default_projects_dir()
 
 
 def ffmpeg() -> str:
@@ -61,11 +62,11 @@ def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:      # LF on Windows too: same bytes
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.write("\n")
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        _os.publish_mode(tmp)
+        _os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -98,7 +99,7 @@ def clean_numbering(raw) -> dict[str, int]:
 # -- audio ------------------------------------------------------------------------------------------
 def decode(path: Path, sr: int, channels: int = 2) -> np.ndarray:
     """Float32 samples, shape (n, channels), resampled to `sr`."""
-    raw = subprocess.run(
+    raw = _os.run(
         [ffmpeg(), "-v", "error", "-i", str(path), "-f", "f32le", "-ac", str(channels), "-ar", str(sr), "-"],
         capture_output=True, check=True,
     ).stdout
@@ -114,13 +115,13 @@ def encode(samples: np.ndarray, path: Path, sr: int, float32: bool = False) -> N
     tmp = Path(name)
     ch = samples.shape[1]
     try:
-        subprocess.run(
+        _os.run(
             [ffmpeg(), "-v", "error", "-y", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-",
              "-c:a", "pcm_f32le" if float32 else "pcm_s24le", str(tmp)],
             input=np.ascontiguousarray(samples, dtype=np.float32).tobytes(), check=True,
         )
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
+        _os.publish_mode(tmp)
+        _os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -128,7 +129,7 @@ def encode(samples: np.ndarray, path: Path, sr: int, float32: bool = False) -> N
 
 def probe(path: Path) -> tuple[int, int]:
     """(sample_rate, channels) from ffmpeg's stream line."""
-    err = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    err = _os.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
     m = re.search(r"Audio:.*?(\d+) Hz, (mono|stereo|(\d+) channels)", err)
     if not m:
         raise ProjectError(tr("오디오 정보를 읽지 못했어요: {path}", path=path))
@@ -138,24 +139,13 @@ def probe(path: Path) -> tuple[int, int]:
 
 @contextlib.contextmanager
 def file_lock(path: Path):
-    """Exclusive advisory lock on a regular file without following symlinks or truncating existing data."""
-    flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+    """Exclusive lock on a regular file without following links or truncating existing data: `_os.file_lock`
+    (flock on macOS, a byte-range lock on Windows), with a link refused in the app's language."""
     try:
-        fd = os.open(path, flags, 0o600)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path)) from exc
-        raise
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path))
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
+        with _os.file_lock(path):
             yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    except _os.LinkRefused as exc:
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=path)) from exc
 
 
 # -- project ----------------------------------------------------------------------------------------
@@ -163,21 +153,26 @@ def safe_project_path(root: Path, rel: str | Path, *, allowed_subdirs: tuple[str
     """Resolve a relative project-owned path inside `root`, rejecting escapes and symlinks."""
     if not isinstance(rel, (str, Path)):
         raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
-    raw = str(rel).strip()
-    if not raw or "\x00" in raw or "\\" in raw:
+    raw = rel.as_posix() if isinstance(rel, Path) else rel
+    raw = raw.strip()
+    # a project path is written with "/" on every system. A backslash or a colon (a drive `C:x`, which is not
+    # absolute to Windows yet leaves the root, or an NTFS stream `a.wav:x`) is never part of one
+    if not raw or "\x00" in raw or "\\" in raw or ":" in raw:
         raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
-    rel_p = Path(raw)
+    rel_p = PurePosixPath(raw)          # the same split on macOS and Windows
     if rel_p.is_absolute() or ".." in rel_p.parts or not rel_p.parts:
+        raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+    # names Windows reads as something else (a device `nul.wav`, a trailing dot or space it drops) are not
+    # project files on a Mac either: the folder has to open the same on both
+    if not all(_os.portable_name(part) for part in rel_p.parts):
         raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
     cur = root
     for part in rel_p.parts:
-        if part in ("", "."):
-            continue
         cur = cur / part
-        if cur.is_symlink():
+        if _os.is_link(cur):            # a symlink, or a junction on Windows
             raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=rel))
     root_res = root.resolve()
-    cand_res = (root / rel_p).resolve()
+    cand_res = root.joinpath(*rel_p.parts).resolve()
     if not cand_res.is_relative_to(root_res) or cand_res == root_res:
         raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
     rel_parts = cand_res.relative_to(root_res).parts
@@ -203,7 +198,14 @@ class Project:
         base = projects_root()
         if "/" not in raw and "\\" not in raw and raw not in (".", "..") and (base / raw / "project.json").exists():
             return cls(base / raw)
-        hits = [d for d in list_projects() if raw in d.name]
+        # a folder a Mac named in decomposed Unicode (NFD) is the same name to macOS and another one to
+        # Windows and to Python: compare composed
+        want = _os.nfc(raw)
+        projects = list_projects()
+        same = [d for d in projects if _os.nfc(d.name) == want]
+        if len(same) == 1:
+            return cls(same[0])
+        hits = [d for d in projects if want in _os.nfc(d.name)]
         if len(hits) == 1:
             return cls(hits[0])
         if not hits:
@@ -243,15 +245,7 @@ class Project:
         if s is None:
             return None
         pid = s.get("pid")
-        alive = False
-        if isinstance(pid, int) and pid > 0:
-            try:
-                os.kill(pid, 0)
-                alive = True
-            except ProcessLookupError:
-                alive = False
-            except PermissionError:
-                alive = True
+        alive = isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and _os.pid_alive(pid)
         return {**s, "app_running": alive}
 
     @property

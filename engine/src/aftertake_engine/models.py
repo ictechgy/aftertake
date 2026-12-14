@@ -9,6 +9,7 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
+from . import _os
 from .messages import t as tr
 from .project import ProjectError, file_lock, now_iso, read_json, write_json
 
@@ -139,11 +140,12 @@ MODELS: dict[str, dict] = {
 
 
 def cache_root() -> Path:
-    """Global on-demand AI model cache (kept strictly outside song projects/)."""
+    """Global on-demand AI model cache (kept strictly outside song projects/): `AFTERTAKE_MODEL_CACHE`, else
+    `models/` in this user's cache folder (`_os.user_cache_dir`)."""
     env = os.environ.get("AFTERTAKE_MODEL_CACHE")
     if env:
         return Path(env).expanduser()
-    return Path.home() / "Library" / "Caches" / "AfterTake" / "models"
+    return _os.user_cache_dir() / "models"
 
 
 def manifest_path() -> Path:
@@ -236,11 +238,21 @@ def _copy_atomic(src: Path, dst: Path) -> None:
     tmp_p = Path(tmp)
     try:
         shutil.copy2(src, tmp_p)
-        os.chmod(tmp_p, 0o644)
-        os.replace(tmp_p, dst)
+        _os.publish_mode(tmp_p)
+        _os.replace(tmp_p, dst)
     except BaseException:
         tmp_p.unlink(missing_ok=True)
         raise
+
+
+def _drop_hub_copy(repo: str) -> None:
+    """Remove Hugging Face's own copy of a repo once its files are in our cache. Where links need a
+    privilege (Windows without developer mode) the hub cache copies instead, so a 590 MB model would sit on
+    the disk two or three times over."""
+    hub = cache_root() / "_hf"
+    folder = "models--" + repo.replace("/", "--")
+    for path in (hub / folder, hub / ".locks" / folder):
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def get_spec(model_id: str) -> dict:
@@ -265,8 +277,8 @@ def _download_url(url: str, dst: Path, expected_sha: str | None = None, name: st
             raise ProjectError(
                 tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=name or dst.name)
             )
-        os.chmod(tmp_p, 0o644)
-        os.replace(tmp_p, dst)
+        _os.publish_mode(tmp_p)
+        _os.replace(tmp_p, dst)
         return actual
     except BaseException:
         tmp_p.unlink(missing_ok=True)
@@ -358,6 +370,8 @@ def resolve_model(
                     spec,
                     allow_download=allow_download,
                 )
+                if allow_download:
+                    _drop_hub_copy(repo_for_extra or spec["repo_id"])
             if not entry:
                 man["models"][model_id] = {
                     "repo_id": spec["repo_id"],
@@ -433,6 +447,7 @@ def resolve_model(
         if downloaded is None or not downloaded.exists():
             raise ProjectError(tr("{name} 모델을 내려받지 못했어요: {err}", name=spec["name"], err=last_err))
         _copy_atomic(downloaded, target)
+        _drop_hub_copy(used_repo)
 
     with _manifest_lock():
         man = _load_manifest()

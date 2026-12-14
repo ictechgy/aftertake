@@ -12,6 +12,7 @@ from pathlib import Path
 
 import mido
 
+from . import _os
 from .messages import t as tr
 
 
@@ -205,8 +206,8 @@ def _save_mid_atomic(mid: mido.MidiFile, path: Path) -> Path:
     tmp_p = Path(tmp)
     try:
         mid.save(str(tmp_p))
-        os.chmod(tmp_p, 0o644)
-        os.replace(tmp_p, path)
+        _os.publish_mode(tmp_p)
+        _os.replace(tmp_p, path)
     except BaseException:
         tmp_p.unlink(missing_ok=True)
         raise

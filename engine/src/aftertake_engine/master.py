@@ -31,6 +31,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
+from . import _os
 from .candidates import MAX_LAG, measure_lag
 from .checks import master_diagnostics, melody_check, seam_check
 from .limiter import true_peak_limit
@@ -464,7 +465,7 @@ def song_pass(y: np.ndarray, sr: int, s: dict, skip_spans: list[tuple[float, flo
     if af:
         ch = y.shape[1]
         pad = np.zeros((int(0.2 * sr), ch), np.float32)   # silence after the end, so the delay keeps the real tail
-        r = subprocess.run(
+        r = _os.run(
             [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-", "-af", af,
              "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-"],
             input=np.ascontiguousarray(np.concatenate([y, pad]), dtype=np.float32).tobytes(),
@@ -486,7 +487,7 @@ def measure(y: np.ndarray | Path, sr: int) -> dict:
     else:
         src = ["-f", "f32le", "-ac", str(y.shape[1]), "-ar", str(sr), "-i", "-"]
         data = np.ascontiguousarray(y, dtype=np.float32).tobytes()
-    r = subprocess.run(
+    r = _os.run(
         [ffmpeg(), "-hide_banner", "-nostats", *src, "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"],
         input=data, capture_output=True)
     text = r.stderr.decode("utf-8", "replace")
@@ -523,7 +524,7 @@ def _loudnorm_dynamic(y: np.ndarray, sr: int, s: dict) -> tuple[np.ndarray, str]
     command = [ffmpeg(), "-hide_banner", "-nostats", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-"]
     data = np.ascontiguousarray(y, dtype="<f4").tobytes()
     af = f"loudnorm=I={s['target']}:TP={s['ceiling']}:LRA={s['lra']}"
-    first = _loudnorm_report(subprocess.run(
+    first = _loudnorm_report(_os.run(
         [*command, "-af", af + ":print_format=json", "-f", "null", "-"], input=data, capture_output=True))
     if any(str(v).lower().lstrip("+-") in ("inf", "infinity", "nan") for v in first.values()):
         return None
@@ -533,7 +534,7 @@ def _loudnorm_dynamic(y: np.ndarray, sr: int, s: dict) -> tuple[np.ndarray, str]
         measured = ":".join(f"{option}={float(first[key]):g}" for option, key in fields)
     except (KeyError, TypeError, ValueError) as e:
         raise ProjectError(tr("음량을 재지 못했어요.")) from e
-    second = subprocess.run(
+    second = _os.run(
         [*command, "-af", f"{af}:{measured}:linear=true:print_format=json", "-ar", str(sr), "-ac", str(ch),
          "-f", "f32le", "-"], input=data, capture_output=True)
     mode = _loudnorm_report(second).get("normalization_type")
@@ -732,8 +733,11 @@ def _build(live: Project) -> dict:
 
 # -- export ---------------------------------------------------------------------------------------
 def _safe(name: str) -> str:
-    s = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "", name).strip().strip(".")
-    return re.sub(r"\s+", "-", s)[:80] or "song"
+    """A title as a file and folder name every system takes: composed Unicode, none of the characters
+    Windows forbids, no dot or space at either end, and not a Windows device name (CON, NUL, COM1...)."""
+    s = re.sub(r"[\\/:*?\"<>|\x00-\x1f]+", "", _os.nfc(name)).strip().strip(".")
+    s = re.sub(r"\s+", "-", s)[:80].rstrip(".") or "song"
+    return f"{s}-song" if _os.reserved_name(s) else s
 
 
 def stanzas(project: Project, end: float | None = None) -> list[list[dict]]:
@@ -840,13 +844,13 @@ def versions() -> dict:
     except Exception:  # noqa: BLE001 - not installed as a package
         out["engine"] = None
     try:
-        r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short", "HEAD"],
+        r = _os.run(["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "--short", "HEAD"],
                            capture_output=True, text=True, timeout=5)
         out["commit"] = r.stdout.strip() or None
     except Exception:  # noqa: BLE001 - no git
         out["commit"] = None
     try:
-        r = subprocess.run([ffmpeg(), "-hide_banner", "-version"], capture_output=True, text=True, timeout=10)
+        r = _os.run([ffmpeg(), "-hide_banner", "-version"], capture_output=True, text=True, timeout=10)
         out["ffmpeg"] = r.stdout.split("\n", 1)[0].removeprefix("ffmpeg version ").split(" ")[0] or None
     except Exception:  # noqa: BLE001
         out["ffmpeg"] = None
@@ -940,7 +944,7 @@ def _write_reaper(project: Project, folder: Path, wav: str, duration: float, st_
         rows += _rpp_track(stem.get("name") or part, rel, duration, muted=True)
         written.append(rel)
     rpp = Path(wav).with_suffix(".rpp").name
-    (folder / rpp).write_text("\n".join(rows + [">", ""]), encoding="utf-8")
+    (folder / rpp).write_text("\n".join(rows + [">", ""]), encoding="utf-8", newline="\n")
     return [rpp, *written]
 
 
@@ -948,42 +952,46 @@ EXPORT_FORMATS = (None, "wav", "alac", "aac")
 
 
 def _encode_export_audio(wav_src: Path, folder: Path, name: str, sr: int, ch: int, export_format: str) -> str:
-    """Encode an additional Apple delivery file (24-bit ALAC or ADM AAC-256) alongside the release WAV."""
+    """Encode an additional Apple delivery file (24-bit ALAC or ADM AAC-256) alongside the release WAV.
+    macOS uses Apple's afconvert. Where there is none (Windows), ffmpeg's own encoders stand in: its ALAC is
+    lossless all the same (24-bit from the 24-bit WAV), its AAC is not Apple's encoder and writes no Sound
+    Check tag."""
     import os
 
-    afconvert = "/usr/bin/afconvert"
-    has_af = os.access(afconvert, os.X_OK)
+    afconvert = _os.AFCONVERT
+    has_af = bool(afconvert) and os.access(afconvert, os.X_OK)
     if export_format == "alac":
         out_name = f"{name}-alac.m4a"
         out_path = folder / out_name
         cmd = ([afconvert, str(wav_src), "-d", "alac", "-f", "m4af", str(out_path)]
                if has_af else [ffmpeg(), "-v", "error", "-y", "-i", str(wav_src), "-c:a", "alac", str(out_path)])
-        subprocess.run(cmd, check=True, capture_output=True)
+        _os.run(cmd, check=True, capture_output=True)
         return out_name
     out_name = f"{name}-aac.m4a"
     out_path = folder / out_name
     rate = min(sr, 48000)
+    src_arg = wav_src
+    mono_tmp: Path | None = None
+    if ch == 1:
+        # mono goes in as equal-power stereo (-3.01 dB on each side) made here, on either path: the same
+        # level from both encoders, not whatever an encoder's own upmix does
+        mono_tmp = folder / f".{name}-mono-st.wav"
+        encode(np.repeat(decode(wav_src, sr, 1) * np.float32(2 ** -0.5), 2, axis=1), mono_tmp, sr, float32=True)
+        src_arg = mono_tmp
     if has_af:
         fmt = "aac" if rate == sr else f"aac@{rate}"
-        src_arg = wav_src
-        mono_tmp: Path | None = None
-        if ch == 1:
-            mono_tmp = folder / f".{name}-mono-st.wav"
-            encode(np.repeat(decode(wav_src, sr, 1) * np.float32(2 ** -0.5), 2, axis=1), mono_tmp, sr, float32=True)
-            src_arg = mono_tmp
         cmd = [afconvert, str(src_arg), "-d", fmt, "-f", "m4af", "-b", "256000", "-q", "127", "-s", "2"]
         if rate != sr:
             cmd += ["-r", "127", "--src-complexity", "bats"]
         cmd += ["--soundcheck-generate", "--media-kind", "Music", str(out_path)]
-        try:
-            subprocess.run(cmd, check=True, capture_output=True)
-        finally:
-            if mono_tmp is not None:
-                mono_tmp.unlink(missing_ok=True)
-        return out_name
-    cmd = [ffmpeg(), "-v", "error", "-y", "-i", str(wav_src), "-ac", "2", "-ar", str(rate),
-           "-c:a", "aac", "-b:a", "256k", str(out_path)]
-    subprocess.run(cmd, check=True, capture_output=True)
+    else:
+        cmd = [ffmpeg(), "-v", "error", "-y", "-i", str(src_arg), "-ac", "2", "-ar", str(rate),
+               "-c:a", "aac", "-b:a", "256k", str(out_path)]
+    try:
+        _os.run(cmd, check=True, capture_output=True)
+    finally:
+        if mono_tmp is not None:
+            _os.unlink(mono_tmp)
     return out_name
 
 
@@ -1028,7 +1036,7 @@ def _export(project: Project, base: Path, m: dict, export_daw: str | None,
         if st_lines:
             for fname, text in (("lyrics.txt", lyrics_txt(st_lines)), ("lyrics.lrc", lyrics_lrc(st_lines, title)),
                                 ("lyrics.ttml", lyrics_ttml(st_lines, duration))):
-                (tmp / fname).write_text(text, encoding="utf-8")
+                (tmp / fname).write_text(text, encoding="utf-8", newline="\n")
                 written.append(fname)
         if export_daw == "reaper":
             written.extend(_write_reaper(project, tmp, wav, duration, st_lines))
@@ -1037,7 +1045,7 @@ def _export(project: Project, base: Path, m: dict, export_daw: str | None,
         if cp := _codec_record(project, m["file"]):
             record["codec_preview"] = cp
         write_json(tmp / "aftertake.json", record)
-        (tmp / "README.md").write_text(readme(record), encoding="utf-8")
+        (tmp / "README.md").write_text(readme(record), encoding="utf-8", newline="\n")
         # the first free <name>-<date>(-k): an export from elsewhere (an AI) can take a name at the same time,
         # and a rename onto a folder that has files fails, so the next number is tried
         k = 1
@@ -1045,7 +1053,7 @@ def _export(project: Project, base: Path, m: dict, export_daw: str | None,
             folder = base / (f"{name}-{day}" if k == 1 else f"{name}-{day}-{k}")
             if not folder.exists():
                 try:
-                    tmp.rename(folder)
+                    _os.rename(tmp, folder)      # waits out a scanner holding a file just written (Windows)
                     break
                 except OSError:
                     if not folder.exists():

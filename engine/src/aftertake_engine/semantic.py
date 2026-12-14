@@ -10,6 +10,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from . import _os
 from . import models, similar
 from .messages import t as tr
 from .project import Project, ProjectError, decode, now_iso, read_json, safe_project_path
@@ -212,7 +213,7 @@ def _audio_embeddings(project: Project, source: Path, embedder, audio_sha: str, 
             np.savez_compressed(tmp, audio_sha256=audio_sha, model_sha=model_sha, win_s=WIN_S, hop_s=HOP_S,
                                 dim=dim, sample_rate=sr, preprocess_version=PREPROCESS_VERSION,
                                 audio_frames=len(audio), starts=starts, ends=ends, embeddings=embeddings)
-            os.replace(tmp, path)
+            _os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
     return starts, ends, embeddings

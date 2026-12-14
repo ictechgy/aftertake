@@ -24,9 +24,17 @@ public:
 
 }  // namespace
 
+// The one function the engine calls. MSVC exports nothing from a DLL unless told to; elsewhere it is
+// visible by default, and stays so if the library is ever built with hidden visibility.
+#if defined(_WIN32)
+#define AT_EXPORT __declspec(dllexport)
+#else
+#define AT_EXPORT __attribute__((visibility("default")))
+#endif
+
 extern "C" {
 
-int aftertake_stretch_process(
+AT_EXPORT int aftertake_stretch_process(
     const float* in_interleaved,
     int in_frames,
     int channels,

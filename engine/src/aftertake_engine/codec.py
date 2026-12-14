@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import _os
 from .candidates import MAX_LAG
 from .master import _building, measure
 from .messages import t as tr
@@ -47,16 +48,16 @@ WINDOWS = 3            # loudest stretches the alignment check sums (different n
 TIES = 64              # more tied peaks than this is a flat match (no evidence at all): not scored one by one
 DEAD = 0.0002          # s: a peak this near 0 is the container's timing (a codec's phase moves a low tone's peak
 #                        a sample or two: not a delay, and chasing it would only blur 차이 듣기, Grok)
-AFCONVERT = "/usr/bin/afconvert"
+AFCONVERT = _os.AFCONVERT        # macOS only; None elsewhere, where ffmpeg's own AAC stands in for Apple's
 
 
 @lru_cache(maxsize=1)
 def encoders() -> frozenset[str]:
     """The audio encoders the engine's ffmpeg has, and "afconvert" when macOS's own encoder tool is there."""
-    r = subprocess.run([ffmpeg(), "-hide_banner", "-encoders"], capture_output=True, text=True)
+    r = _os.run([ffmpeg(), "-hide_banner", "-encoders"], capture_output=True, text=True)
     out = {parts[1] for line in r.stdout.splitlines()
            if len(parts := line.split()) >= 2 and len(parts[0]) == 6 and parts[0].startswith("A")}
-    if os.access(AFCONVERT, os.X_OK):
+    if AFCONVERT and os.access(AFCONVERT, os.X_OK):
         out.add("afconvert")
     return frozenset(out)
 
@@ -74,7 +75,7 @@ def recipes(preset: dict, sr: int, ch: int) -> list[tuple[str, int, list[str]]]:
     ff = [ffmpeg(), "-v", "error", "-y", "-i", "IN", "-ac", "2", "-ar", str(rate)]
     out: list[tuple[str, int, list[str]]] = []
     if preset["codec"] == "AAC":
-        if "afconvert" in have and ch in (1, 2):
+        if "afconvert" in have and AFCONVERT and ch in (1, 2):
             fmt = "aac" if rate == sr else f"aac@{rate}"
             cmd = [AFCONVERT, "IN", "-d", fmt, "-f", "m4af", "-b", str(kbps * 1000), "-q", "127", "-s", "2"]
             if rate != sr:
@@ -95,7 +96,7 @@ def recipes(preset: dict, sr: int, ch: int) -> list[tuple[str, int, list[str]]]:
 
 def probe(path: Path) -> dict:
     """The encoded stream's own rate and channel count, as ffmpeg reads them (what was really encoded)."""
-    r = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+    r = _os.run([ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
     m = re.search(r"Audio: [^,]+, (\d+) Hz, ([^,\n]+)", r.stderr)
     if not m:
         return {"rate": None, "channels": None}
@@ -300,7 +301,7 @@ def _write_f32(y: np.ndarray, path: Path) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     try:
         np.ascontiguousarray(y, dtype="<f4").tofile(tmp)
-        os.replace(tmp, path)
+        _os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)        # a full disk or an interrupt leaves no partial file
         raise
@@ -327,7 +328,7 @@ def _make(p: dict, src: Path, tmp: Path, sr: int, ch: int, x: np.ndarray) -> tup
         in_path = af_src if name == "afconvert" else src
         enc = tmp / f"{p['id']}-{name}.{p['ext']}"
         try:
-            r = subprocess.run([str(in_path) if a == "IN" else str(enc) if a == "OUT" else a for a in cmd],
+            r = _os.run([str(in_path) if a == "IN" else str(enc) if a == "OUT" else a for a in cmd],
                                capture_output=True)
         except OSError as e:                         # the program would not start: the next one
             tried.append({"encoder": name, "why": "failed", "detail": str(e)[-300:]})
@@ -403,7 +404,7 @@ def _build(project: Project) -> dict:
 
 def _reasons(skipped: list[dict]) -> str:
     """The services left out, grouped by why, in the app's language."""
-    words = {"encoder": "이 Mac에 인코더가 없음 ({names})", "short": "소리가 짧게 돌아옴 ({names})",
+    words = {"encoder": "이 컴퓨터에 인코더가 없음 ({names})", "short": "소리가 짧게 돌아옴 ({names})",
              "misaligned": "시간을 맞출 수 없음 ({names})"}
     service = {p["id"]: p["service"] for p in PRESETS}
     groups: dict[str, list[str]] = {}
@@ -418,7 +419,7 @@ def _encode_all(project: Project, src: Path, sr: int, ch: int, x: np.ndarray, ta
     """Every preset into versions (audio written) or skipped. `versions` grows as files are written, so a
     failure partway still names what to remove."""
     n = len(x)
-    with tempfile.TemporaryDirectory(prefix="aftertake-codec-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="aftertake-codec-", ignore_cleanup_errors=True) as tmp:
         for p in PRESETS:
             made, tried = _make(p, src, Path(tmp), sr, ch, x)
             if made is None:

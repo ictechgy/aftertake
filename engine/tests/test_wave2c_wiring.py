@@ -17,6 +17,7 @@ from aftertake_engine import beat as B
 from aftertake_engine import cli, melody, messages, models
 from aftertake_engine import mcp_server as M
 from aftertake_engine.project import Project, ProjectError, encode, read_json, write_json
+from oshelp import symlink
 
 SR = 48000
 
@@ -236,7 +237,7 @@ def test_mcp_wave4_security_consent_and_extra_files(tmp_path, monkeypatch):
             M.export_beat_midi(b["slug"], out_path=bad)
     (beat_dir / "bases").mkdir(parents=True, exist_ok=True)
     link = beat_dir / "bases" / "link.mid"
-    link.symlink_to(outside)
+    symlink(link, outside)
     with pytest.raises(ToolError):
         M.export_beat_midi(b["slug"], out_path="link.mid")
     good = M.export_beat_midi(b["slug"], out_path="custom.mid")

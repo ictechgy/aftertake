@@ -23,11 +23,11 @@ every card).
 """
 from __future__ import annotations
 
-import subprocess
 import uuid
 
 import numpy as np
 
+from . import _os
 from .ai_marks import find_mark
 from .bands import check_band, mark_band, split_band
 from .candidates import add_candidate, measure_lag, remove_candidate
@@ -151,7 +151,7 @@ def describe(chain: list[dict]) -> str:
 # -- steps --------------------------------------------------------------------------------------------
 def _ffmpeg(x: np.ndarray, sr: int, af: str) -> np.ndarray:
     ch = x.shape[1]
-    r = subprocess.run(
+    r = _os.run(
         [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-", "-af", af,
          "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-"],
         input=np.ascontiguousarray(x, dtype=np.float32).tobytes(), capture_output=True, check=True)

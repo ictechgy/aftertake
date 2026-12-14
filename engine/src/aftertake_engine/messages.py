@@ -240,10 +240,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "コーデック試聴を作れませんでした: {why}",
         "zh-Hans": "没能生成编码试听：{why}",
     },
-    "이 Mac에 인코더가 없음 ({names})": {
-        "en": "no encoder on this Mac ({names})",
-        "ja": "この Mac にエンコーダがない（{names}）",
-        "zh-Hans": "这台 Mac 没有编码器（{names}）",
+    "이 컴퓨터에 인코더가 없음 ({names})": {
+        "en": "no encoder on this computer ({names})",
+        "ja": "このコンピュータにエンコーダがない（{names}）",
+        "zh-Hans": "这台电脑没有编码器（{names}）",
     },
     "소리가 짧게 돌아옴 ({names})": {
         "en": "came back short ({names})",

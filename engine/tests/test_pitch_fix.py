@@ -464,13 +464,19 @@ def test_native_stretch_uses_verified_cache_only_and_reports_fallback(tmp_path, 
 
     native_cache = tmp_path / "native-cache"
     monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(native_cache))
+    # this test is about the build cache: no library named by hand, none shipped in the package
+    monkeypatch.delenv("AFTERTAKE_STRETCH_LIB", raising=False)
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: tmp_path / "no-prebuilt" / "none")
     _stretch_native._LOADED.clear()
 
     lib = _stretch_native._load_lib()
     assert lib is not None
-    assert not list(_stretch_native._NATIVE_DIR.glob("*.dylib"))
-    dylibs = list(native_cache.glob("*.dylib"))
-    shas = list(native_cache.glob("*.dylib.sha256"))
+    from aftertake_engine._os import shared_lib_suffix
+
+    ext = shared_lib_suffix()                    # .dylib on a Mac, .dll on Windows
+    assert not list(_stretch_native._NATIVE_DIR.glob(f"*{ext}"))
+    dylibs = list(native_cache.glob(f"*{ext}"))
+    shas = list(native_cache.glob(f"*{ext}.sha256"))
     assert len(dylibs) == 1 and len(shas) == 1
     assert _stretch_native._verify_cached_lib(dylibs[0], shas[0]) is True
 

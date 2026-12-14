@@ -24,6 +24,7 @@ import math
 
 import numpy as np
 
+from . import _os
 from .messages import t as tr
 from .project import Project, ProjectError, decode, now_iso, read_json, safe_project_path, write_json
 
@@ -374,7 +375,8 @@ def onnxruntime_importable() -> bool:
 
 
 def ort_session(model_id: str, *, allow_download: bool = False, what: str = "이 기능"):
-    """An onnxruntime session for a registered model (models.resolve_model): Core ML first, then the CPU."""
+    """An onnxruntime session for a registered model (models.resolve_model): the machine's accelerator first
+    (Core ML on a Mac, DirectML on Windows when that runtime is the one installed), then the CPU."""
     try:
         import onnxruntime as ort
     except ImportError as e:
@@ -385,11 +387,20 @@ def ort_session(model_id: str, *, allow_download: bool = False, what: str = "이
         avail = set(ort.get_available_providers())
     except Exception:  # noqa: BLE001 - an old or stub runtime
         avail = {"CPUExecutionProvider"}
-    providers = [p for p in ("CoreMLExecutionProvider", "CPUExecutionProvider") if p in avail] \
-        or ["CPUExecutionProvider"]
+    providers = [p for p in ("CoreMLExecutionProvider", "DmlExecutionProvider", "CPUExecutionProvider")
+                 if p in avail] or ["CPUExecutionProvider"]
+    extra = {}
+    if "DmlExecutionProvider" in providers:
+        try:               # DirectML runs one node at a time and without the memory-pattern plan
+            opts = ort.SessionOptions()
+            opts.enable_mem_pattern = False
+            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            extra = {"sess_options": opts}
+        except Exception:  # noqa: BLE001 - a runtime without these options: let the session decide
+            extra = {}
     try:
-        return ort.InferenceSession(str(path), providers=providers)
-    except Exception:  # noqa: BLE001 - Core ML refused the graph: the CPU runs every ONNX op
+        return ort.InferenceSession(str(path), providers=providers, **extra)
+    except Exception:  # noqa: BLE001 - the accelerator refused the graph: the CPU runs every ONNX op
         if providers == ["CPUExecutionProvider"]:
             raise
         return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
@@ -664,7 +675,6 @@ def build(project: Project, log=print, *, backend: str = "yin", use_basic_pitch:
 def import_midi(project: Project, path_or_folder, log=print, *, skipped: list[str] | None = None) -> dict | None:
     """Stage a whole batch before publishing one file per part. A Suno folder is strict about
     matching stems. A bundle can also include independent song-clock SMFs and unmatched MIDI parts."""
-    import os
     import shutil
     import tempfile
     from pathlib import Path
@@ -683,7 +693,7 @@ def import_midi(project: Project, path_or_folder, log=print, *, skipped: list[st
         raise ProjectError(tr("MIDI 파일이 없습니다: {path}", path=src))
     dest = safe_project_path(project.root, MIDI_DIR)
     dest.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".midi-stage-", dir=dest) as stage_dir:
+    with tempfile.TemporaryDirectory(prefix=".midi-stage-", dir=dest, ignore_cleanup_errors=True) as stage_dir:
         # Separate staging directories even for two exports whose GM split produces the same part.
         candidates: dict[str, list[tuple[int | None, Path, Path]]] = {}
         for index, f in enumerate(files):
@@ -738,7 +748,7 @@ def import_midi(project: Project, path_or_folder, log=print, *, skipped: list[st
                     "pieces": (entry.get("pieces") or []) if stem_clock else [],
                 }
             for target, staged in targets.items():
-                os.replace(staged, target)
+                _os.replace(staged, target)
             _write_midi_manifest(project, manifest)
             out = build(project, log)
     log(f"MIDI {len(candidates)}개: {', '.join(candidates)}")
