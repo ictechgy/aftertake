@@ -13,7 +13,7 @@ final class SongVocalRetake: Sendable {
         let vocals: String
 
         init?(_ stems: StemsFile?, audioHash: String?) {
-            guard let stems, let source = stems.source, source.provider == "local-mlx",
+            guard let stems, let source = stems.source, source.provider == "local-mlx" || source.provider == "local-onnx",
                   source.model == "kim-melband-roformer", source.mode == nil || source.mode == "vocals",
                   source.weights_license == nil || source.weights_license?.hasPrefix("MIT") == true,
                   source.sample_locked == true, (source.residual_rms_db ?? -120) < -100,

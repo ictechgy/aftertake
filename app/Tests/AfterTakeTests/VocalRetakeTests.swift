@@ -68,6 +68,41 @@ final class VocalRetakeTests: XCTestCase {
         XCTAssertNil(Split(file, audioHash: nil))
     }
 
+    /// The engine's ONNX Runtime backend (Windows, a Mac without MLX) writes `local-onnx` for the same Kim
+    /// MelBand RoFormer checkpoint: a project split there opens here with the same direct re-sing gate.
+    func testGateAcceptsTheOnnxSplitOfTheSameCheckpointOnTheSameTerms() {
+        typealias Split = SongVocalRetake.Split
+        var onnx = split
+        onnx.source?.provider = "local-onnx"
+        onnx.source?.weights_license = "MIT (KimberleyJSN)"
+        XCTAssertEqual(Split(onnx, audioHash: nil)?.instrumental, "instrumental-demo.wav")
+        XCTAssertEqual(Split(onnx, audioHash: nil)?.vocals, "vocals-demo.wav")
+        var file = onnx
+        file.source?.weights_license = "CC-BY-NC-SA-4.0"
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.weights_license = "Research / MUSDB18 (#327)"
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.sample_locked = false
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.sample_locked = nil
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.residual_rms_db = -60
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.model = "kim-melband-roformer-onnx"
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.source?.provider = "local-cuda"
+        XCTAssertNil(Split(file, audioHash: nil))
+        file = onnx
+        file.audio_sha256 = "old"
+        XCTAssertNil(Split(file, audioHash: "current"))
+    }
+
     func testCountInAndWindowEdges() throws {
         var edge = mark
         edge.start = 0.25; edge.end = 3.75
