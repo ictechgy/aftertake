@@ -31,6 +31,16 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 파일마다 쓰는 쪽을 하나로 정해 충돌을 피한다. `marks.json`과 `session.json`은 앱이 쓰고, `candidates.json`과 `candidates/`는 엔진이 쓴다. AI가 MCP로 만든 마커도 marks.json에 직접 쓰지 않는다: 엔진이 `ai_marks.json`에 두고, 앱이 받아 marks.json에 넣는다(2026-11-23, 아래 "AI가 만든 마커"). 쓰기는 임시 파일에 쓴 뒤 rename한다(원자적 교체).
 - 엔진은 macOS와 Windows에서 같이 돈다(2026-12-14, Windows 포팅 1단계). 플랫폼마다 다른 것은 `engine/src/aftertake_engine/_os.py` 한 파일에만 둔다: 캐시 폴더(`user_cache_dir`: macOS `~/Library/Caches/AfterTake`, Windows `%LOCALAPPDATA%\AfterTake`), 저장소 밖에 설치됐을 때의 프로젝트 폴더(`default_projects_dir`: `<홈>/AfterTake/Projects`, Windows는 `%USERPROFILE%` 아래), 파일 잠금(`file_lock`: macOS `flock`, Windows 바이트 범위 잠금), 게시하는 교체(`replace`: Windows에서 대상을 누가 열고 있으면 2초까지 다시 시도), 앱이 살아 있는지(`pid_alive`: Windows에서는 `os.kill(pid, 0)`을 쓰지 않는다), 보조 프로그램 실행(`run`: 콘솔 창 없이, 출력은 UTF-8로), 링크 판별(`is_link`: 심볼릭 링크와 junction), 이름 규칙(`nfc`, `portable_name`). 다른 모듈은 `fcntl`, `os.kill`, `os.replace`, `os.chmod`, `subprocess.run`, `~/Library`나 `/usr/bin` 경로를 직접 쓰지 않는다(`tests/test_os_compat.py`가 소스를 읽어 검사한다).
 - 두 시스템에서 같은 폴더가 되도록: 엔진이 쓰는 글 파일은 줄바꿈이 LF다. 프로젝트 안의 경로는 `/`로만 적고 `\`와 `:`은 받지 않는다. 프로젝트 폴더 이름과 프로젝트 안의 파일 이름은 Windows도 받는 이름이어야 한다(금지 문자, 끝의 점·공백, `CON`·`NUL` 같은 장치 이름 제외). 폴더 이름은 NFC로 만들고, 이름 비교는 NFC로 한다(Finder가 만든 NFD 이름의 폴더도 찾는다).
+- Windows 앱의 iPhone 연결(AfterTake Link, 2026-12-14, Windows 포팅 2B-2단계)은 Mac과 같은 규약이다. Windows 코어(`windows/core/src/link/`, Rust, 표준 라이브러리 밖 crate 없음)가 Mac의 `AfterTakeLinkServer.swift`와 `AppModel+Link.swift`를 그대로 옮겼다. iPhone 앱은 어느 쪽에 붙는지 모른다.
+  - 주소: Tailscale(100.64.0.0/10) 주소를 `GetAdaptersAddresses`로 찾는다(Mac은 `getifaddrs`, `utun*` 먼저). 포트 48120. 쓰이고 있으면 빈 포트. Bonjour는 없다. 짝짓기 QR은 `aftertake-link://pair?host=…&port=…&pin=…&name=…`이고 host는 Tailscale 주소여야 한다.
+  - 보안: 토큰 없이 받는 것은 `GET /api/v1/info`와 `POST /api/v1/pair` 둘뿐이다.
+    - PIN은 6자리다. 한 주소에서 5번, 모두 합쳐 10번(60초 안) 틀리면 429로 막고, 5번 잇달아 틀리면 PIN을 바꾼다.
+    - 토큰은 32바이트 난수(`BCryptGenRandom`)다. `%APPDATA%\AfterTake\link.json`에는 SHA-256만 두고, 비교는 일정 시간으로 한다.
+    - 연결은 모두 32개, 한 주소 8개까지 받는다. 요청 머리는 10초 안에 다 와야 한다. `Host` 머리는 이 컴퓨터, LAN, tailnet만 받는다.
+    - 연결을 끄거나 기기를 해제하면 세션 세대가 바뀌어 열린 이벤트 스트림이 바로 끊긴다.
+  - 경로: Mac과 같은 `/state`, `/assets/<id>`에 `/manifest`, `/audio/<id>`를 같은 뜻으로 더 받는다. revision은 파일의 실제 경로·크기·수정 시각으로 만든다. `?format=alac|aac`의 m4a는 Windows에서 FFmpeg로 한 번만 만들어 사용자 캐시 폴더에 둔다.
+  - 폰이 보낸 변경: 열린 프로젝트면 노래 화면을 거쳐 같은 되돌리기와 저장을 쓴다. 닫힌 프로젝트면 그 파일에 쓴다. 다시 온 작업은 `.mobile_receipts.json`으로 `duplicate`라고 답한다. 읽을 수 없는 `marks.json`은 덮어쓰지 않고 거절한다.
+  - 셸(WinUI)은 JSON 명령 `StartLink`, `StopLink`, `GetLinkStatus`, `RotateLinkPin`, `RevokeLinkDevices`와 이벤트 `link_changed`, `mobile_ops_applied`로 다룬다. C ABI는 그대로다(함수 11개, ABI 1, 스냅숏 96바이트). 자세한 것은 `windows/README.md`의 "AfterTake Link"에 있다.
 
 ## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 
