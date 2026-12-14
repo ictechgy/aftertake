@@ -110,3 +110,38 @@ jobs:
             windows/target/release/aftertake_core.dll
             windows/core/include/aftertake_core.h
           if-no-files-found: error
+
+  # the WinUI app's binding (windows/WinUI/Core: NativeCore, AfterTakeCoreClient, Strings) against the library
+  # built here, with .NET 8 and no WinUI: the layout check, the strings in four languages, and a made-up song
+  # through the core with a headless output (open, peaks, a BGRA spectrogram tile, play, the song screen's
+  # commands, events). The project copies aftertake_core.dll and windows/WinUI/Strings beside the program.
+  winui-binding:
+    name: WinUI binding (.NET 8, windows-latest)
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version && cargo --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build the library
+        run: cargo build --manifest-path windows/Cargo.toml --locked --release
+      # writes windows/WinUI/Strings/<locale>/Resources.resw and strings.manifest.json
+      - name: WinUI strings
+        run: python scripts/export-winui-strings.py
+      - name: What the test reads
+        shell: bash
+        run: ls -l windows/target/release/aftertake_core.dll windows/WinUI/Strings/strings.manifest.json windows/WinUI/Strings/*/Resources.resw
+      - name: Run the binding against the library
+        run: dotnet run --project windows/WinUI/Core.Tests -c Release

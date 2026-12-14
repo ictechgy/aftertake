@@ -1,0 +1,42 @@
+<!--
+  The WinUI app's core binding (../Core/*.cs) run against the built aftertake_core library, without WinUI:
+  a plain .NET 8 console program, no NuGet package. CI (.github/workflows/windows-core.yml) runs it on
+  windows-latest after a release `cargo build` and scripts/export-winui-strings.py, with
+  `dotnet run` on this project in the Release configuration (windows/README.md has the command line).
+
+  It copies, when they are there, the library from windows/target/release (aftertake_core.dll, or
+  libaftertake_core.dylib / .so for a run on a Mac or Linux) and the string resources from windows/WinUI/Strings
+  beside the program. Exit code 0: every check passed.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>AfterTake.Core.Tests</RootNamespace>
+    <AssemblyName>AfterTake.Core.Tests</AssemblyName>
+    <!-- a newer runtime on the machine is fine when 8 is not there -->
+    <RollForward>Major</RollForward>
+    <CoreLibraryDir>$(MSBuildThisFileDirectory)../../target/release/</CoreLibraryDir>
+    <StringsDir>$(MSBuildThisFileDirectory)../Strings/</StringsDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../Core/NativeCore.cs" Link="Core/NativeCore.cs" />
+    <Compile Include="../Core/AfterTakeCoreClient.cs" Link="Core/AfterTakeCoreClient.cs" />
+    <Compile Include="../Core/Strings.cs" Link="Core/Strings.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="$(CoreLibraryDir)aftertake_core.dll" Condition="Exists('$(CoreLibraryDir)aftertake_core.dll')" Link="aftertake_core.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(CoreLibraryDir)libaftertake_core.dylib" Condition="Exists('$(CoreLibraryDir)libaftertake_core.dylib')" Link="libaftertake_core.dylib" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(CoreLibraryDir)libaftertake_core.so" Condition="Exists('$(CoreLibraryDir)libaftertake_core.so')" Link="libaftertake_core.so" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(StringsDir)strings.manifest.json" Condition="Exists('$(StringsDir)strings.manifest.json')" Link="Strings/strings.manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(StringsDir)**/Resources.resw" LinkBase="Strings" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

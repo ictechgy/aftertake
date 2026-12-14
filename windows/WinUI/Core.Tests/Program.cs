@@ -1,0 +1,320 @@
+// Program.cs: the WinUI app's core binding (NativeCore, AfterTakeCoreClient, Strings) against the real
+// aftertake_core library, with no WinUI and no audio device: the layout check, the strings in all four
+// languages, then one walk through a made-up song with a headless output, as the app's song screen walks it.
+//
+//   dotnet run --project windows/WinUI/Core.Tests -c Release
+//
+// Needs, beside the program (the project file copies them when they are there): aftertake_core.dll from
+// `cargo build --release` in windows/, and Strings/ from scripts/export-winui-strings.py. Exit code 0: every
+// check passed; 1: a check failed (each failure is printed); 2: the test could not run.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using AfterTake.Core;
+
+namespace AfterTake.Core.Tests;
+
+internal static class Program
+{
+    private static int _failures;
+    private static int _checks;
+
+    private static int Main()
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        try
+        {
+            Layout();
+            StringsInEveryLanguage();
+            ASongThroughTheCore();
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"could not run: {e}");
+            return 2;
+        }
+        Console.WriteLine($"{_checks - _failures} of {_checks} checks passed");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    private static void Check(bool ok, string what)
+    {
+        _checks++;
+        if (ok)
+        {
+            Console.WriteLine($"  ok   {what}");
+        }
+        else
+        {
+            _failures++;
+            Console.WriteLine($"  FAIL {what}");
+        }
+    }
+
+    private static bool HasHangul(string text) => text.Any(c => c is >= '가' and <= '힣' or >= 'ㄱ' and <= 'ㆎ');
+
+    // MARK: the layout
+
+    private static void Layout()
+    {
+        Console.WriteLine("layout");
+        NativeCore.CheckLayout(); // throws on a mismatch
+        Check(NativeCore.aftertake_core_abi_version() == NativeCore.AbiVersion, "ABI version " + NativeCore.AbiVersion);
+        Check(NativeCore.aftertake_core_transport_snapshot_size() == NativeCore.TransportSnapshotSize, "the snapshot is 96 bytes on both sides");
+    }
+
+    // MARK: the strings
+
+    private static string StringsDir()
+    {
+        string beside = Path.Combine(AppContext.BaseDirectory, "Strings");
+        if (File.Exists(Path.Combine(beside, "strings.manifest.json")))
+        {
+            return beside;
+        }
+        // run from a checkout without the copy: windows/WinUI/Strings, found upwards
+        for (DirectoryInfo? d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+        {
+            string there = Path.Combine(d.FullName, "windows", "WinUI", "Strings");
+            if (File.Exists(Path.Combine(there, "strings.manifest.json")))
+            {
+                return there;
+            }
+        }
+        throw new FileNotFoundException("strings.manifest.json: run scripts/export-winui-strings.py first");
+    }
+
+    /// <summary>A Resources.resw as WinUI's ResourceLoader reads it: resource name to text.</summary>
+    private static Dictionary<string, string> ReadResw(string path)
+    {
+        var table = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (XElement data in XDocument.Load(path).Root!.Elements("data"))
+        {
+            string? name = data.Attribute("name")?.Value;
+            string? value = data.Element("value")?.Value;
+            if (name is not null && value is not null)
+            {
+                table[name] = value;
+            }
+        }
+        return table;
+    }
+
+    private static void StringsInEveryLanguage()
+    {
+        Console.WriteLine("strings");
+        string dir = StringsDir();
+        Strings.LoadManifest(Path.Combine(dir, "strings.manifest.json"));
+        const string Reading = "%lld번 수정본을 읽는 중이에요";
+        const string Offset = "가사 오프셋 %+.2f초";
+        const string Saved = "marks.json을 저장하지 못했어요";
+        const string WindowsAac = "Apple Music처럼 AAC 256kbps로 압축했어요. Windows에는 Apple 인코더가 없어 FFmpeg 인코더로 비슷하게 만들었어요. Apple Music에서 들리는 소리와 조금 다를 수 있어요";
+        Check(Strings.Name(Reading).StartsWith("S_", StringComparison.Ordinal) && Strings.Name(Reading).Length == 14, "a resource name is S_ and 12 hex digits");
+        foreach (string locale in new[] { "ko-KR", "en-US", "ja-JP", "zh-Hans" })
+        {
+            Dictionary<string, string> table = ReadResw(Path.Combine(dir, locale, "Resources.resw"));
+            Strings.Use(name => table.TryGetValue(name, out string? text) ? text : null, CultureInfo.GetCultureInfo(locale));
+            Check(table.Count > 1000, $"{locale}: {table.Count} texts");
+            string reading = Strings.T(Reading, 3L);
+            string offset = Strings.T(Offset, 0.25);
+            Check(reading.Contains('3') && !reading.Contains("{0", StringComparison.Ordinal), $"{locale}: {reading}");
+            Check(offset.Contains("+0", StringComparison.Ordinal) && offset.Contains("25", StringComparison.Ordinal), $"{locale}: {offset}");
+            Check(Strings.Has(Saved) && Strings.Has(WindowsAac), $"{locale}: the catalogue's and the Windows-only text are there");
+            // a text object as the core gives it (GetAppState), argument within argument
+            JsonNode said = JsonNode.Parse("{\"key\":\"%lld번 수정본을 읽는 중이에요\",\"args\":[3],\"ko\":\"3번 수정본을 읽는 중이에요\"}")!;
+            Check(Strings.Render(said) == reading, $"{locale}: Render gives what T gives");
+            Check(Strings.Render(JsonNode.Parse("{\"text\":\"칙 소리\",\"ko\":\"칙 소리\"}")) == "칙 소리", $"{locale}: a memo stays as it is");
+            JsonNode joined = JsonNode.Parse("{\"parts\":[{\"text\":\"A \"},{\"key\":\"%lld번 수정본을 읽는 중이에요\",\"args\":[3]}],\"ko\":\"\"}")!;
+            Check(Strings.Render(joined) == "A " + reading, $"{locale}: parts one after another");
+            if (locale == "ko-KR")
+            {
+                Check(reading == "3번 수정본을 읽는 중이에요", "ko-KR: the Korean as the Mac says it");
+                Check(offset == "가사 오프셋 +0.25초", "ko-KR: %+.2f keeps its sign");
+            }
+            else
+            {
+                Check(!HasHangul(reading) && !HasHangul(Strings.T(WindowsAac)), $"{locale}: no Korean left in the translation");
+            }
+        }
+        Strings.Use(_ => null, CultureInfo.InvariantCulture);
+        Check(Strings.T(Reading, 3L) == Reading, "a key without a resource shows as itself");
+        Check(Strings.Render(JsonNode.Parse("{\"key\":\"mark.kind.other\",\"args\":[],\"default\":\"그 외\"}")) == "그 외", "a symbolic key falls back to its default");
+    }
+
+    // MARK: a song through the core
+
+    /// <summary>Two seconds of a 440 Hz tone at 0.5, 16-bit stereo 48 kHz, as a WAV file.</summary>
+    private static void WriteTone(string path)
+    {
+        const int rate = 48000, channels = 2, frames = 96000;
+        using var w = new BinaryWriter(File.Create(path));
+        int dataBytes = frames * channels * 2;
+        w.Write(Encoding.ASCII.GetBytes("RIFF"));
+        w.Write(36 + dataBytes);
+        w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+        w.Write(16);
+        w.Write((short)1);
+        w.Write((short)channels);
+        w.Write(rate);
+        w.Write(rate * channels * 2);
+        w.Write((short)(channels * 2));
+        w.Write((short)16);
+        w.Write(Encoding.ASCII.GetBytes("data"));
+        w.Write(dataBytes);
+        for (int i = 0; i < frames; i++)
+        {
+            short v = (short)(0.5 * Math.Sin(2 * Math.PI * 440 * i / rate) * short.MaxValue);
+            w.Write(v);
+            w.Write(v);
+        }
+    }
+
+    private static string MakeProject()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"aftertake-core-tests-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}", "가상의-노래");
+        Directory.CreateDirectory(root);
+        WriteTone(Path.Combine(root, "audio.wav"));
+        File.WriteAllText(Path.Combine(root, "project.json"),
+            "{\"schema_version\":1,\"title\":\"가상의 노래\",\"slug\":\"가상의-노래\",\"audio\":\"audio.wav\",\"sample_rate\":48000,\"channels\":2,\"duration\":2.0}",
+            new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(root, "marks.json"), "{\"schema_version\":1,\"marks\":[]}", new UTF8Encoding(false));
+        return root;
+    }
+
+    private static void ASongThroughTheCore()
+    {
+        Console.WriteLine("a song through the core");
+        string root = MakeProject();
+        try
+        {
+            var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "ko" });
+            using (core)
+            {
+                try
+                {
+                    core.Command(new { type = "Play" });
+                    Check(false, "Play before a project is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "no_project", "Play before a project is refused: " + e.Code);
+                }
+
+                JsonObject opened = core.Command(new { type = "OpenProject", dir = root });
+                Check(opened["project"]?["title"]?.GetValue<string>() == "가상의 노래", "OpenProject reads project.json (a path that is not ASCII)");
+                JsonObject slot = core.Command(new { type = "LoadAudioSlot", slot = 0, path = "audio.wav" });
+                Check(slot["frames"]?.GetValue<long>() == 96000, "LoadAudioSlot(0): 96000 frames");
+
+                // the waveform
+                JsonObject peaks = core.Command(new { type = "ComputePeaks", slot = 0 });
+                int blocks = peaks["blocks"]!.GetValue<int>();
+                var min = new float[blocks];
+                var max = new float[blocks];
+                int copied = core.CopyPeaks(0, 0, min, max);
+                Check(blocks > 0 && copied == blocks, $"CopyPeaks: {copied} of {blocks} blocks");
+                Check(max.Max() is > 0.45f and < 0.55f && min.Min() is < -0.45f and > -0.55f, $"the peaks are the tone's: {min.Min():F3} to {max.Max():F3}");
+
+                // the spectrogram, as BGRA for a Win2D bitmap
+                JsonObject sp = core.Command(new { type = "ComputeSpectrogram", slot = 0 });
+                int tiles = sp["tiles"]!.GetValue<int>();
+                Check(tiles > 0, $"ComputeSpectrogram: {tiles} tiles, {sp["rows"]} rows");
+                using (SpectrogramTilePixels tile = core.CopySpectrogramTile(0, 0, dark: false))
+                {
+                    ReadOnlySpan<byte> px = tile.Pixels;
+                    bool opaque = true;
+                    var colours = new HashSet<int>();
+                    for (int i = 0; i + 3 < px.Length; i += 4)
+                    {
+                        opaque &= px[i + 3] == 255;
+                        colours.Add(px[i] | px[i + 1] << 8 | px[i + 2] << 16);
+                    }
+                    Check(tile.Width > 0 && tile.Height > 0 && px.Length == tile.Width * tile.Height * 4, $"a tile of {tile.Width}x{tile.Height} BGRA pixels");
+                    Check(opaque, "every pixel is opaque");
+                    Check(colours.Count > 1, $"the tone shows: {colours.Count} colours");
+                }
+                using (SpectrogramTilePixels rgba = core.CopySpectrogramTileRgba(0, 0, dark: false))
+                using (SpectrogramTilePixels bgra = core.CopySpectrogramTile(0, 0, dark: false))
+                {
+                    bool swapped = rgba.ByteCount == bgra.ByteCount;
+                    for (int i = 0; swapped && i + 3 < rgba.ByteCount; i += 4)
+                    {
+                        swapped = rgba.Pixels[i] == bgra.Pixels[i + 2] && rgba.Pixels[i + 2] == bgra.Pixels[i];
+                    }
+                    Check(swapped, "BGRA is RGBA with red and blue swapped");
+                }
+
+                // the transport, pulled a buffer at a time as a device would
+                core.Command(new { type = "Play" });
+                core.Command(new { type = "Pump", frames = 4800 });
+                Check(core.TrySnapshot(out TransportSnapshot now), "TrySnapshot");
+                Check(now.IsPlaying && now.IsProjectOpen && now.SampleRate == 48000, $"playing at {now.SampleRate} Hz");
+                Check(now.Time > 0.05 && now.Time < 0.2, $"the cursor moved: {now.Time:F3} s");
+                Check(now.HasSlot(0) && now.Duration == 2.0, "slot 0 holds the 2 s song");
+                core.Command(new { type = "Pause" });
+
+                // the song screen
+                JsonObject state = core.GetAppState();
+                Check(state["open"]?.GetValue<bool>() == true, "GetAppState: the song is open");
+                Check(Strings.Render(state["status"]) is { Length: > 0 }, "the status is a text: " + Strings.Render(state["status"]));
+                string? id = core.MarkRange(0.5, 0.9);
+                Check(id is not null, "MarkRange makes a marker: " + id);
+                state = core.GetAppState();
+                JsonArray marks = state["marks"]!.AsArray();
+                Check(marks.Count == 1 && marks[0]!["id"]!.GetValue<string>() == id, "GetAppState shows it");
+                Check(marks[0]!["start"]!.GetValue<double>() == 0.5 && marks[0]!["end"]!.GetValue<double>() == 0.9, "from 0.5 to 0.9 s");
+                Check(state["selected_mark"]?.GetValue<string>() == id, "and opens it");
+                bool foldable = state["folds"]!["can_fold_takes"]!.GetValue<bool>();
+                core.ToggleTakesFold();
+                state = core.GetAppState();
+                Check(!foldable && state["folds"]!["takes_folded"]!.GetValue<bool>() == false, "no fixes: nothing to fold");
+                core.SetKind(id!, "beat");
+                Check(core.GetAppState()["marks"]![0]!["kind"]!.GetValue<string>() == "beat", "SetKind");
+                Check(core.Undo(), "Undo");
+                state = core.GetAppState();
+                Check(state["marks"]![0]!["kind"]!.GetValue<string>() == "noise", "Undo puts the kind back");
+                Check(state["undo"]!["can_redo"]!.GetValue<bool>(), "and Redo can bring it again");
+                JsonObject sheet = core.ReleaseChecklist();
+                JsonArray rows = sheet["rows"]!.AsArray();
+                Check(rows.Count == 6, $"ReleaseChecklist: {rows.Count} rows");
+                Check(rows.All(r => r!["title"]!["key"] is not null && r!["state"] is not null), "each row has a catalogue key and a state");
+                try
+                {
+                    core.PressDigit(12);
+                    Check(false, "PressDigit(12) is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "PressDigit(12) is refused: " + e.Code);
+                }
+
+                // events: the screen's own writes are no news
+                System.Threading.Thread.Sleep(20);
+                IReadOnlyList<JsonObject> events = core.PollEvents();
+                Check(events.All(e => e["type"]?.GetValue<string>() != "files_changed"), $"PollEvents: {events.Count} events, no files_changed for the screen's own marks.json");
+                string saved = File.ReadAllText(Path.Combine(root, "marks.json"), Encoding.UTF8);
+                Check(saved.Contains(id!, StringComparison.Ordinal), "marks.json holds the marker");
+
+                core.Command(new { type = "CloseProject" });
+                Check(core.TrySnapshot(out TransportSnapshot closed) && !closed.IsProjectOpen, "CloseProject");
+            }
+            Check(!core.TrySnapshot(out _), "after Dispose the handle is gone");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(Path.GetDirectoryName(root)!, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // a temp folder left behind is no failure of the core
+            }
+        }
+    }
+}

@@ -35,3 +35,6 @@ windows/WinUI/Themes/ThemeResources.xaml
 windows/WinUI/bin/
 windows/WinUI/obj/
 windows/WinUI/.vs/
+# the binding's test program (windows/WinUI/Core.Tests)
+windows/WinUI/Core.Tests/bin/
+windows/WinUI/Core.Tests/obj/
