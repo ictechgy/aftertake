@@ -41,6 +41,11 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - 경로: Mac과 같은 `/state`, `/assets/<id>`에 `/manifest`, `/audio/<id>`를 같은 뜻으로 더 받는다. revision은 파일의 실제 경로·크기·수정 시각으로 만든다. `?format=alac|aac`의 m4a는 Windows에서 FFmpeg로 한 번만 만들어 사용자 캐시 폴더에 둔다.
   - 폰이 보낸 변경: 열린 프로젝트면 노래 화면을 거쳐 같은 되돌리기와 저장을 쓴다. 닫힌 프로젝트면 그 파일에 쓴다. 다시 온 작업은 `.mobile_receipts.json`으로 `duplicate`라고 답한다. 읽을 수 없는 `marks.json`은 덮어쓰지 않고 거절한다.
   - 셸(WinUI)은 JSON 명령 `StartLink`, `StopLink`, `GetLinkStatus`, `RotateLinkPin`, `RevokeLinkDevices`와 이벤트 `link_changed`, `mobile_ops_applied`로 다룬다. C ABI는 그대로다(함수 11개, ABI 1, 스냅숏 96바이트). 자세한 것은 `windows/README.md`의 "AfterTake Link"에 있다.
+- Windows 묶음(2026-12-14, Windows 포팅 2B-3단계): `scripts/build-win.ps1`(Windows PowerShell 5.1과 7)이 아무것도 깔리지 않은 PC에서 도는 폴더 하나 `windows/dist/AfterTake-win-x64/`를 만든다. 자세한 것은 `windows/README.md`의 "Packaging"에 있다.
+  - 아이콘: `scripts/export-winui-icons.py`가 Mac 앱의 `AppIcon.icns`를 표준 라이브러리만으로 읽어 `windows/WinUI/Assets/`(git 제외)에 `AppIcon.ico`(16·24·32·48·64·128·256)와 WinUI 타일 PNG 10개를 쓴다. .icns에 있는 크기는 그대로 쓰고, 24는 막대 다섯 개 그림(32)에서, 48 이상은 막대 일곱 개 그림에서 줄인다. 줄일 때는 미리 곱한 알파로 면적 평균을 내서 판 가장자리가 어두워지지 않는다.
+  - 엔진: `scripts/bundle-win-engine.py`가 python-build-standalone CPython(`pyvenv.cfg` 없음)에 `engine/uv.lock`의 고정 버전을 Windows 휠과 해시로만 깔고(`uv pip install --target … --python-platform x86_64-pc-windows-msvc --only-binary :all: --require-hashes`), 엔진은 편집 가능 설치가 아니다. 그래서 프로젝트 폴더는 `%USERPROFILE%\AfterTake\Projects`다. uv의 Windows 대상은 `platform_machine`을 `x86_64`로 보지만 Windows의 CPython은 `AMD64`라서(잠금 파일의 onnxruntime-directml 조건), 조건은 스크립트가 Windows x64 CPython 기준으로 직접 판단하고 uv에는 조건을 뗀 고정 버전만 넘긴다. 실행은 `aftertake-engine.cmd`·`aftertake-mcp.cmd`(CRLF, UTF-8 Python, `"%~dp0…"`)다.
+  - ffmpeg는 묶음에 하나만 둔다: `engine/ffmpeg.exe`. imageio-ffmpeg의 것을 옮기거나 `--ffmpeg`로 준 것(LGPL 빌드)을 쓴다. 코어는 앱 옆 `engine\ffmpeg.exe`에서, 엔진은 `project.ffmpeg()`에서 찾는다. 찾는 순서는 `IMAGEIO_FFMPEG_EXE`, `AFTERTAKE_FFMPEG`, `python.exe` 두 단계 위의 `ffmpeg.exe`, imageio-ffmpeg, PATH다. 개발용 `.venv`에는 그 자리에 파일이 없어서 예전과 같다.
+  - `bundle-manifest.json`이 버전, 대상(`win-x64`), AI extra, Python 버전과 핵심 파일의 SHA-256을 적는다. `--verify`는 변조, `pyvenv.cfg`, ffmpeg 두 개, 줄바꿈이 다른 실행기, 이름이나 체크섬이 맞지 않는 stretch DLL을 거절한다. CI `windows-bundle` 작업이 묶음을 만들어 `--verify --run-smoke`로 실제로 돌려 본다.
 
 ## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 

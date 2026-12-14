@@ -26,7 +26,8 @@ windows/
   WinUI/              the WinUI 3 project
     Core/             NativeCore.cs, AfterTakeCoreClient.cs, Strings.cs (in git; no WinUI type in them)
     Core.Tests/       a .NET 8 console program that runs Core/*.cs against the built library (no NuGet)
-    Strings/, Themes/ThemeResources.xaml     generated, not in git
+    Strings/, Themes/ThemeResources.xaml, Assets/     generated, not in git
+  dist/AfterTake-win-x64/   what scripts/build-win.ps1 makes (not in git): see "Packaging"
 ```
 
 ## Build and test
@@ -41,6 +42,8 @@ cargo build  --manifest-path windows/Cargo.toml --locked --release  # target/rel
 python3 scripts/check-core-exports.py windows/target/release/libaftertake_core.dylib   # or ...\aftertake_core.dll
 python3 scripts/export-winui-strings.py --check          # the .resw files from app/Localizable.xcstrings
 python3 scripts/export-winui-theme.py --check            # ThemeResources.xaml from Theme.swift
+python3 scripts/export-winui-icons.py --check            # AppIcon.ico and the tile PNGs from AppIcon.icns
+python3 scripts/bundle-win-engine.py --check-exports     # engine/uv.lock exports for ml-onnx, ml-win, none
 ```
 
 What `cargo test` runs: the unit tests (the Mac app's player tests among them, name for name:
@@ -55,9 +58,9 @@ AfterTake Link: the Mac app's eight `LinkSyncTests` test for test (`tests/link_s
 HTTP/event-stream client against the server started through the handle (`tests/link_server.rs`: pairing,
 the PIN lockout, tokens, revoking, projects, the revision, byte ranges, the `.m4a` copy, the phone's ops).
 
-Without `--check` the two scripts write `windows/WinUI/Strings/<locale>/Resources.resw`,
-`windows/WinUI/Strings/strings.manifest.json` and `windows/WinUI/Themes/ThemeResources.xaml`. Those are not
-in git: they are made from the Mac app's sources at build time.
+Without `--check` the three scripts write `windows/WinUI/Strings/<locale>/Resources.resw`,
+`windows/WinUI/Strings/strings.manifest.json`, `windows/WinUI/Themes/ThemeResources.xaml` and
+`windows/WinUI/Assets/`. Those are not in git: they are made from the Mac app's sources at build time.
 
 To type-check the Windows-only code on a Mac: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo check --manifest-path windows/Cargo.toml --locked --target x86_64-pc-windows-msvc --tests`. The C++
@@ -65,10 +68,11 @@ part is not compiled for that target on a Mac (no MSVC headers): the build scrip
 is enough for `cargo check` and not for a build. The DLL itself is built on Windows.
 
 CI: `.github/workflows/windows-core.yml` (macOS and Windows): test, clippy, the release library, its
-export table against the header, the two generators. The Windows run uploads `aftertake_core.dll` and
+export table against the header, the three generators. The Windows run uploads `aftertake_core.dll` and
 `aftertake_core.h` as the artifact `aftertake-core-win-x64`. A second job (`winui-binding`, windows-latest,
 .NET 8) builds the library, writes the strings, and runs `WinUI/Core.Tests` against them (see "Checking
-the binding without the UI").
+the binding without the UI"). A third (`windows-bundle`) builds the whole bundle and runs it (see
+"Packaging").
 
 ## The C ABI
 
@@ -159,6 +163,86 @@ What the server keeps, as on the Mac:
 The iPhone app asks for `/state` and `/assets/<id>?format=alac`; `/manifest` and `/audio/<id>` are the same
 routes under the names the Windows plan used.
 
+## Packaging
+
+`scripts/build-win.ps1` (Windows PowerShell 5.1 or PowerShell 7, in a "Developer PowerShell for VS 2022")
+makes one folder that runs on a PC with nothing installed, `windows\dist\AfterTake-win-x64\`:
+
+```
+AfterTake-win-x64\
+  AfterTake.exe ...           dotnet publish of WinUI\AfterTake.csproj, once that project is in git
+  aftertake_core.dll          the core
+  Strings\  Themes\ThemeResources.xaml  Assets\        the generated WinUI resources
+  engine\python\python.exe    a relocatable CPython 3.12 (python-build-standalone), no pyvenv.cfg
+  engine\python\Lib\site-packages\       engine/uv.lock's pins and aftertake-engine, not editable,
+      aftertake_engine\_native\prebuilt\win32-amd64\aftertake_stretch-<abi>-<digest>.dll (+ .sha256)
+  engine\ffmpeg.exe           the only ffmpeg in the bundle
+  engine\uv.exe               with -IncludeUv
+  aftertake-engine.cmd        the engine's CLI:  "%~dp0engine\python\python.exe" -m aftertake_engine.cli %*
+  aftertake-mcp.cmd           the stdio MCP server: ... -m aftertake_engine.cli mcp %*
+  LICENSE  THIRD_PARTY_NOTICES.md
+  bundle-manifest.json        version, target, ML extra, Python, and SHA-256 + size of the files that matter
+```
+
+```powershell
+scripts\build-win.ps1 -Zip                    # + AfterTake-win-x64.zip and .zip.sha256 beside the folder
+scripts\build-win.ps1 -MlExtra ml-win         # DirectML instead of the CPU ONNX Runtime; none: no AI extra
+scripts\build-win.ps1 -FfmpegPath C:\ffmpeg-lgpl\bin\ffmpeg.exe -IncludeUv
+scripts\build-win.ps1 -DryRun                 # the commands, nothing run
+```
+
+Its steps: the three generators; `cargo test` and `cargo build` with `check-core-exports.py`; the native
+stretch library (`python -m aftertake_engine._stretch_native`, MSVC; or `-StretchPrebuilt`, or `-SkipStretch`
+to ship without formant preservation); `scripts/bundle-win-engine.py --out`; the core and the resources
+copied in, and `dotnet publish` when `WinUI\AfterTake.csproj` exists (`-SkipWinUI` leaves it out); the
+manifest refreshed, `--verify` and `--run-smoke`; with `-Zip` the zip (written to a temp name, then moved)
+and its `.sha256` (`<hex>  AfterTake-win-x64.zip`). `-SkipCore`, `-SkipEngine` and `-SkipTests` (no cargo
+test, no smoke test) leave a step out.
+
+**The icon.** `scripts/export-winui-icons.py` reads `app/Resources/AppIcon.icns` with the standard library
+only (no Pillow, no Xcode) and writes `WinUI\Assets\`: `AppIcon.ico` (16, 24, 32, 48, 64, 128 and 256 px,
+each a PNG) and the WinUI template's tiles (`StoreLogo`, `Square44x44Logo` with its scale-200 and
+targetsize-24/48 unplated forms, `Square150x150Logo`, `LockScreenLogo`, `Wide310x150Logo` and
+`SplashScreen` at scale-200). A size the .icns has is taken as it is; 24 px is made from the 32 px drawing
+(five bars, as make-icon.swift draws 16 and 32) and 48 px and up from a seven-bar one at least twice the size,
+averaged with premultiplied alpha so the plate's edge never darkens.
+
+**The engine.** `scripts/bundle-win-engine.py --out DIR` installs `uv export --frozen --no-dev --no-editable
+--no-emit-project [--extra …]` with `uv pip install --target …\site-packages --python-platform
+x86_64-pc-windows-msvc --only-binary :all: --require-hashes`, then the engine itself (`--no-editable`, from
+its git-tracked sources), so it works on a Mac too: only `--run-smoke` needs Windows. Installed, not
+editable, the engine keeps projects in `%USERPROFILE%\AfterTake\Projects`. uv's `x86_64-pc-windows-msvc`
+target calls the machine `x86_64` where CPython on Windows says `AMD64`, the value the lock's markers use
+(onnxruntime-directml and its protobuf, sympy, flatbuffers): so the script decides the markers for Windows
+x64 CPython itself, hands uv the pins without markers, and fails when a pin it kept was not installed.
+
+**One ffmpeg.** imageio-ffmpeg's binary is moved (not copied) to `engine\ffmpeg.exe`, or `--ffmpeg` (a
+pinned LGPL build) is copied there and imageio-ffmpeg's deleted. The core finds it beside the app
+(`find_ffmpeg_from`: `<exe dir>\engine\ffmpeg.exe`), the engine beside its Python (`project.ffmpeg()`:
+`IMAGEIO_FFMPEG_EXE`, `AFTERTAKE_FFMPEG`, then `<python.exe>\..\..\ffmpeg.exe`, then imageio-ffmpeg's, then
+PATH; a development `.venv` has nothing there, so it is unchanged).
+
+**Checks.** `bundle-win-engine.py --verify DIR` fails on: a missing file, a `pyvenv.cfg` anywhere, a second
+ffmpeg, a file whose SHA-256 or size is not the manifest's (or a key file the manifest does not name), a
+launcher that is not CRLF or does not set `PYTHONUTF8`, `PYTHONIOENCODING`, `PYTHONUNBUFFERED` and quote
+`"%~dp0…"`, the notices missing, a stretch library whose name is not the bundled engine's
+`aftertake_stretch-<abi>-<digest>.dll` or whose `.sha256` does not match. `--run-smoke` then runs the bundle's
+`python.exe` with `PYTHONPATH` cleared and `USERPROFILE` a fresh folder with Hangul in its name: the engine
+comes from the bundle, `projects_root()` is `%USERPROFILE%\AfterTake\Projects`, `ffmpeg()` is
+`engine\ffmpeg.exe` with aac, alac, libopus and libvorbis, the MCP server imports, `cli --help` and both
+launchers exit 0, and with no compiler the prebuilt stretch library shifts a stereo sine with
+`{"backend": "native", "formant": "ok"}`. `--refresh-manifest DIR` hashes again after the core and the
+resources went in; `--check-exports` exports the lock for the three extras and writes nothing.
+
+CI: the `windows-bundle` job in `windows-core.yml` parses `build-win.ps1` in PowerShell 7 and Windows
+PowerShell 5.1 (and dry-runs it in 5.1), runs `build-win.ps1 -Configuration Release -MlExtra ml-onnx
+-SkipWinUI -SkipTests -Zip`, then `bundle-win-engine.py --verify windows/dist/AfterTake-win-x64
+--run-smoke`, and uploads the zip, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
+`engine/tests/test_win_packaging.py` tests both scripts on any system (a made-up Python folder for the bundle).
+
+Not yet: an installer (MSIX or setup.exe) and signing; `AfterTake.exe` itself until the WinUI project is in
+git.
+
 ## Starting the WinUI 3 app (on the Windows PC, "God Desktop")
 
 Nothing below has been run yet: the C# files were written on a Mac without a .NET SDK. The first build on
@@ -185,6 +269,7 @@ cargo build --manifest-path windows\Cargo.toml --locked --release
 python scripts\check-core-exports.py windows\target\release\aftertake_core.dll
 python scripts\export-winui-strings.py      # windows\WinUI\Strings\<locale>\Resources.resw + strings.manifest.json
 python scripts\export-winui-theme.py        # windows\WinUI\Themes\ThemeResources.xaml
+python scripts\export-winui-icons.py        # windows\WinUI\Assets\ (AppIcon.ico and the tile PNGs)
 uv sync --project engine                    # the engine, for a development run
 ```
 
@@ -193,7 +278,9 @@ uv sync --project engine                    # the engine, for a development run
 In Visual Studio: **Create a new project → C# → WinUI → Blank App, Packaged (WinUI 3 in Desktop)**, named
 `AfterTake`, with **Location** `windows\` and **Place solution and project in the same directory** checked,
 then move the created files into `windows\WinUI\` (or create it elsewhere and copy `AfterTake.csproj`,
-`App.xaml*`, `MainWindow.xaml*`, `Package.appxmanifest`, `app.manifest`, `Assets\`, `Properties\` there).
+`App.xaml*`, `MainWindow.xaml*`, `Package.appxmanifest`, `app.manifest`, `Properties\` there). Leave the
+template's `Assets\` behind: `export-winui-icons.py` writes `windows\WinUI\Assets\` with the same file
+names, made from the Mac app's icon.
 What matters is that `AfterTake.csproj` ends up beside `Core\`: an SDK-style project compiles every `.cs`
 under its folder, so `Core\*.cs` is in without being listed, and `Strings\<locale>\Resources.resw` is
 picked up as the app's resources the same way.
@@ -209,6 +296,8 @@ Then in `AfterTake.csproj`:
   <!-- NativeCore.cs and AfterTakeCoreClient.cs use pointers (LibraryImport, fixed) -->
   <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   <DefaultLanguage>ko-KR</DefaultLanguage>
+  <!-- made by scripts/export-winui-icons.py -->
+  <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
 </PropertyGroup>
 
 <ItemGroup>
@@ -315,7 +404,8 @@ var bitmap = CanvasBitmap.CreateFromBytes(device, tile.Buffer.AsSpan(0, tile.Byt
 A tile is at most 16 384 columns wide (the texture limit), so a long song is several bitmaps side by side.
 
 For a development run the engine is found beside the repository (`uv run --project engine …`); a packaged
-app looks for a bundled Python beside `AfterTake.exe` (`EngineCommand::locate`). To point at another
+app looks for a bundled Python beside `AfterTake.exe` (`EngineCommand::locate`: `engine\python\python.exe`,
+which `scripts/build-win.ps1` puts there; see "Packaging"). To point at another
 engine, pass `engine_program` and `engine_args` in the configuration.
 
 ### 5. Checking the binding without the UI
