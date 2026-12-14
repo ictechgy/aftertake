@@ -14,13 +14,16 @@ windows/
     src/engine/       starting, following and stopping the Python engine
     src/audio/        the player: pcm, render (sample-locked slots), dsp (speed, band, rate), output, transport
     src/layout.rs     where the timeline's lanes are and what stretch of the song is in view
-    src/ffi/          the C ABI
+    src/app/          the song screen without its drawing (AppModel, AppModel+Easy, ReleaseChecklist):
+                      markers, the 15 slots, folds, 쉽게 다듬기, the release checklist, the AI, undo
+    src/ffi/          the C ABI (core.rs: the handle and the transport; song.rs: the song screen's commands)
     include/          aftertake_core.h
     native/           player_stretch.cpp (Signalsmith Stretch, compiled into the library)
     tests/            the contract fixtures, a real engine process, the C ABI, 0 allocations, the licences
   i18n/extra.py       text only the Windows app shows
   WinUI/              the WinUI 3 project
     Core/             NativeCore.cs, AfterTakeCoreClient.cs, Strings.cs (in git; no WinUI type in them)
+    Core.Tests/       a .NET 8 console program that runs Core/*.cs against the built library (no NuGet)
     Strings/, Themes/ThemeResources.xaml     generated, not in git
 ```
 
@@ -39,7 +42,11 @@ python3 scripts/export-winui-theme.py --check            # ThemeResources.xaml f
 ```
 
 What `cargo test` runs: the unit tests (the Mac app's player tests among them, name for name:
-`audio/render_tests.rs`, `audio/player_tests.rs`, `transport_tests.rs`), the contract fixtures, a real
+`audio/render_tests.rs`, `audio/player_tests.rs`, `transport_tests.rs`; and the song screen's:
+`app/easy_tests.rs` from EasyTests, `app/fold_tests.rs` from TimelineFoldTests, `app/checklist_tests.rs`
+from ReleaseChecklistTests, `app/model_state_tests.rs` from ModelStateTests' state, slot, marker and undo
+tests, and `app/catalogue_tests.rs`: every text the song screen gives is a key of
+`app/Localizable.xcstrings`, the one Windows-only text is in `i18n/extra.py`), the contract fixtures, a real
 engine process, the C ABI walked through its `extern "C"` functions (`tests/ffi_smoke.rs`), the audio
 callback path counted for heap allocations (`tests/render_no_alloc.rs`: 0), and every crate's licence.
 
@@ -54,7 +61,9 @@ is enough for `cargo check` and not for a build. The DLL itself is built on Wind
 
 CI: `.github/workflows/windows-core.yml` (macOS and Windows): test, clippy, the release library, its
 export table against the header, the two generators. The Windows run uploads `aftertake_core.dll` and
-`aftertake_core.h` as the artifact `aftertake-core-win-x64`.
+`aftertake_core.h` as the artifact `aftertake-core-win-x64`. A second job (`winui-binding`, windows-latest,
+.NET 8) builds the library, writes the strings, and runs `WinUI/Core.Tests` against them (see "Checking
+the binding without the UI").
 
 ## The C ABI
 
@@ -76,6 +85,19 @@ export table against the header, the two generators. The Windows run uploads `af
 The rules: no callbacks (the caller asks and polls), no panic crosses the boundary (it becomes the error
 `internal`), strings are UTF-8 and freed by the library, a handle may be used from several threads at once.
 The commands are listed in the header; error codes are `CoreError::code()` (`core/src/error.rs`).
+
+The song screen's commands (`AddMark`, `SelectMark`, `Choose`, `PressDigit`, `ToggleTakesFold`,
+`EasyAccept`, `Undo`, `ReleaseChecklist`, …, and `GetAppState`) go through the same
+`aftertake_core_command`: they are new JSON commands, not new functions, so the ABI is still 1 and the
+snapshot still 96 bytes. `GetAppState` is the whole screen as JSON; every text in it is a catalogue key
+with its arguments (`{"key":"%lld번 수정본을 읽는 중이에요","args":[3],"ko":"…"}`), which `Strings.Render`
+turns into the app's language. The audio a command asks for (a marker's fixes, the 완성본) is read before
+it answers; the card renders and 곡 점검 it asks for run in the engine, and their `engine_done` events
+carry `"app": "render"` or `"app": "checkup"`. The screen takes in what another process wrote (new fixes,
+AI markers) before `files_changed` is returned, and its own writes (marks.json, app.json, session.json)
+are no event. A shell showing the song screen sends these commands, not the transport's `Seek` /
+`SetSelection` / `SetActive`, which leave the screen's state behind (`SongSeek`, `SongSetSelection`,
+`SetActiveSlot` are the screen's).
 
 A change to a signature or to the snapshot's layout raises `ABI_VERSION` (`core/src/ffi/mod.rs`), the
 header's `AFTERTAKE_CORE_ABI_VERSION` and `NativeCore.AbiVersion` together. A test in `ffi/mod.rs` reads
@@ -207,6 +229,21 @@ foreach (var e in Core.PollEvents())           // files_changed, engine_progress
 }
 ```
 
+The song screen (AfterTakeCoreClient has a method per command):
+
+```csharp
+JsonObject state = await Core.GetAppStateAsync();               // draw from this
+string? id = Core.MarkRange(12.0, 12.4);                         // 쉽게 다듬기: a stretch dragged
+await Core.SelectMarkAsync(id);                                  // reads its fixes: off the UI thread
+Core.PressDigit(1);                                              // its fix 1
+Core.ToggleAB();                                                 // ` : the original
+Core.Choose(candidate: "c1", mark: id);
+Core.Undo();
+status.Text = Strings.Render(state["status"]);                  // "3번 수정본을 읽는 중이에요" in the app's language
+```
+
+After `files_changed` or `engine_done`, read `GetAppState` again.
+
 The waveform and the spectrogram:
 
 ```csharp
@@ -228,9 +265,23 @@ engine, pass `engine_program` and `engine_args` in the configuration.
 ### 5. Checking the binding without the UI
 
 `AfterTakeCoreClient` with `new { output = "headless" }` needs no audio device: `Pump` pulls audio through
-the player as a device would, so a console or test project that includes `Core\*.cs` can open a project,
-play, seek and read snapshots on a CI machine. `windows/core/tests/ffi_smoke.rs` does the same walk from
-Rust and is the reference for what each call answers.
+the player as a device would. `WinUI\Core.Tests` is that program: a .NET 8 console project (no NuGet) that
+compiles `Core\NativeCore.cs`, `AfterTakeCoreClient.cs` and `Strings.cs` and checks, against the built
+library: `NativeCore.CheckLayout()`; the strings in ko-KR, en-US, ja-JP and zh-Hans (`Strings.LoadManifest`,
+`Strings.T` formatting, `Strings.Render`); and a made-up song in a temp folder: `OpenProject`,
+`LoadAudioSlot(0)`, `ComputePeaks` + `CopyPeaks`, `ComputeSpectrogram` + `CopySpectrogramTile` (BGRA pixels),
+`Play` / `Pump` / `TrySnapshot`, `MarkRange` / `GetAppState` / `ToggleTakesFold` / `ReleaseChecklist` /
+`Undo`, `PollEvents`, `Dispose`. Its project file copies `target\release\aftertake_core.dll` and
+`WinUI\Strings\` beside the program when they are there:
+
+```powershell
+cargo build --manifest-path windows\Cargo.toml --locked --release
+python scripts\export-winui-strings.py
+dotnet run --project windows\WinUI\Core.Tests -c Release      # exit code 0: every check passed
+```
+
+CI runs it on windows-latest (the `winui-binding` job). `windows/core/tests/ffi_smoke.rs` does the same
+walk from Rust and is the reference for what each call answers.
 
 ## Rules the core keeps
 
@@ -251,6 +302,7 @@ Rust and is the reference for what each call answers.
   up in its `.resw` (`Strings.T`).
 - **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
 
-Not here yet: the WinUI project's own files (windows, pages, drawing), the beat editor's mixer
+Not here yet: the WinUI project's own files (windows, pages, drawing), the song screen's similar-place
+suggestions and donor search (`suggestions.json`), the beat editor's mixer
 (`BeatMixer`) and the typed `beat.json` (`BeatDocument`; today a beat's document is carried through
 untouched).

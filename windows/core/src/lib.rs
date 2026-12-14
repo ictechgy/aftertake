@@ -12,6 +12,7 @@
 //! | [`engine`] | running the Python engine: find it, start it, follow it, stop it | `AppModel.swift` (`launchEngineJob`) |
 //! | [`audio`] | the player: sample-locked slots, difference taps, loops, stems, speed, the output device | `Player.swift`, `PCM.swift`, `AppModel.swift` (transport) |
 //! | [`layout`] | where the timeline's lanes are and what stretch of the song is in view | `TimelineView.swift` (`TimelineLayout`, the time axis) |
+//! | [`app`] | the song screen without its drawing: markers, slots, folds, 쉽게 다듬기, the release checklist, undo | `AppModel.swift`, `AppModel+Easy.swift`, `ReleaseChecklist.swift` |
 //! | [`ffi`] | the C ABI of `aftertake_core.dll` (`include/aftertake_core.h`) | (the WinUI 3 app calls it through `windows/WinUI/Core/`) |
 //!
 //! Nothing in this crate calls back into a UI: the UI asks, reads numbers every frame and drains events
@@ -24,6 +25,7 @@
 #![allow(clippy::manual_is_multiple_of)]
 
 pub mod analysis;
+pub mod app;
 pub mod audio;
 pub mod engine;
 pub mod error;

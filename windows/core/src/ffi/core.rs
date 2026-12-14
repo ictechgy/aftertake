@@ -25,8 +25,11 @@ use crate::audio::{OutputFormat, OutputKind, Pcm, Player, SLOT_COUNT, STEM_COUNT
 use crate::engine::{CancelHandle, Engine, EngineCommand, EngineJob};
 use crate::error::{CoreError, Result};
 use crate::files::names::refuse_relative;
+use crate::app::{EngineRequest, SongApp};
 use crate::files::{cache, Host, ProjectFiles};
 use crate::model::ProjectMeta;
+
+use super::song::{self, SongCommand};
 
 /// The project files a UI shows something of: a change to one of them is an event.
 pub const WATCHED_FILES: [&str; 16] = [
@@ -211,7 +214,23 @@ pub enum Command {
     Pump { frames: usize },
     /// The output device went away and one with this format took its place.
     SimulateDeviceChange { sample_rate: f64, channels: usize },
+    /// The song screen's commands ([`super::song::SongCommand`]: `AddMark`, `Choose`, `GetAppState`, …).
+    #[serde(untagged)]
+    Song(SongCommand),
 }
+
+/// An engine command the song screen asked for, waiting for its `engine_done`.
+#[derive(Debug, Clone)]
+enum AppJob {
+    Render { mark_id: String },
+    Checkup,
+}
+
+/// The files the song screen writes itself: its own writes are not `files_changed` events.
+const APP_WRITES: [&str; 3] = ["marks.json", "app.json", "session.json"];
+
+/// The most rounds of reading audio one command makes (a slot read can ask for another).
+const LOAD_ROUNDS: usize = 16;
 
 struct Session {
     root: PathBuf,
@@ -222,9 +241,23 @@ struct Session {
     looked: Instant,
     peaks: HashMap<usize, (Pcm, Arc<Peaks>)>,
     spectrograms: HashMap<usize, (Pcm, Arc<Spectrogram>)>,
+    /// the song screen: markers, fixes, folds, undo (`AppModel` on the Mac)
+    app: SongApp,
+    app_jobs: HashMap<u64, AppJob>,
 }
 
 impl Session {
+    /// The song screen's own writes, taken as seen: a file it holds as it is on disk was written (or read)
+    /// by it, so it is not news to the caller.
+    fn absorb_own_writes(&mut self) {
+        let Some(app_files) = self.app.files() else { return };
+        for name in APP_WRITES {
+            if app_files.seen(name).is_some() && app_files.seen(name) == self.files.stamp(name) {
+                self.files.changed(name);
+            }
+        }
+    }
+
     fn player(&self) -> &Arc<Player> {
         self.transport.player()
     }
@@ -554,6 +587,109 @@ impl Core {
                 }
                 Ok(json!({"device_changes": s.player().device_changes()}))
             }),
+            C::Song(command) => self.song(command),
+        }
+    }
+
+    // MARK: the song screen
+
+    fn song(&self, command: SongCommand) -> Result<Value> {
+        let reply = self.with_session(|s| {
+            let reply = song::run(&mut s.app, &mut s.transport, command);
+            s.app.write_session_if_needed(&s.transport);
+            s.absorb_own_writes();
+            reply
+        })?;
+        self.drain_app();
+        Ok(reply)
+    }
+
+    /// What the song screen asked for meanwhile: audio read into slots (with the lock let go while it is
+    /// read), then the engine commands started.
+    fn drain_app(&self) {
+        for _ in 0..LOAD_ROUNDS {
+            let loads = match self.lock().session.as_mut() {
+                Some(s) => s.app.take_loads(),
+                None => return,
+            };
+            if loads.is_empty() {
+                break;
+            }
+            for load in loads {
+                let wanted = self.lock().session.as_ref().is_some_and(|s| s.app.wants_load(load.slot, &load.file));
+                if !wanted {
+                    continue;
+                }
+                let read = self.read_audio(&load.file, load.raw.map(|r| r.0), load.raw.map(|r| r.1));
+                let mut inner = self.lock();
+                let Some(s) = inner.session.as_mut() else { return };
+                match read {
+                    // a newer ask for the slot meanwhile: this audio is not what it wants now
+                    Ok(pcm) if s.app.wants_load(load.slot, &load.file) => {
+                        s.player().set_source(load.slot, Some(pcm));
+                        s.peaks.remove(&load.slot);
+                        s.spectrograms.remove(&load.slot);
+                        s.transport.selection_changed();
+                        s.app.slot_loaded(load.slot, &load.file, &mut s.transport);
+                    }
+                    Ok(_) => {}
+                    Err(_) => s.app.slot_failed(load.slot, &load.file, &mut s.transport),
+                }
+                s.absorb_own_writes();
+            }
+        }
+        let requests = match self.lock().session.as_mut() {
+            Some(s) => s.app.take_engine_requests(),
+            None => return,
+        };
+        for request in requests {
+            let (args, job) = match request {
+                EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
+                EngineRequest::Checkup { args } => (args, AppJob::Checkup),
+            };
+            let started = self.run_engine(args, None, None);
+            let mut inner = self.lock();
+            let Some(s) = inner.session.as_mut() else { return };
+            match started {
+                Ok(reply) => {
+                    if let Some(id) = reply["job"].as_u64() {
+                        s.app_jobs.insert(id, job);
+                    }
+                }
+                Err(e) => Self::app_job_done(s, &job, false, false, &e.to_string()),
+            }
+            s.absorb_own_writes();
+        }
+    }
+
+    fn app_job_done(s: &mut Session, job: &AppJob, ok: bool, cancelled: bool, output: &str) {
+        match job {
+            AppJob::Render { mark_id } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
+            AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
+        }
+    }
+
+    /// An `engine_done` of a command the song screen asked for: the screen takes its result, and the event
+    /// says which it was.
+    fn take_app_job(s: &mut Session, event: &mut Value) {
+        if event["type"] != "engine_done" {
+            return;
+        }
+        let Some(job) = event["job"].as_u64().and_then(|id| s.app_jobs.remove(&id)) else { return };
+        let ok = event["ok"].as_bool().unwrap_or(false);
+        let cancelled = event["error"]["code"] == "engine_cancelled";
+        let output = if ok { event["stdout"].as_str().unwrap_or("").to_string() } else { event["error"]["message"].as_str().unwrap_or("").to_string() };
+        Self::app_job_done(s, &job, ok, cancelled, &output);
+        if let Some(map) = event.as_object_mut() {
+            match &job {
+                AppJob::Render { mark_id } => {
+                    map.insert("app".into(), json!("render"));
+                    map.insert("mark_id".into(), json!(mark_id));
+                }
+                AppJob::Checkup => {
+                    map.insert("app".into(), json!("checkup"));
+                }
+            }
         }
     }
 
@@ -580,23 +716,57 @@ impl Core {
         let duration = if meta.duration > 0.0 { meta.duration } else { audio.duration() };
         let frames = audio.frames();
         player.set_source(0, Some(audio));
-        let transport = Transport::new(player, duration);
+        let mut transport = Transport::new(player, duration);
+        // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
+        // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
+        let mut app = match self.lock().session.as_mut() {
+            Some(old) => {
+                old.app.release(&old.transport);
+                std::mem::take(&mut old.app)
+            }
+            None => SongApp::new(),
+        };
+        if let Err(e) = app.open(dir, &mut transport) {
+            // the song on screen stays: its screen goes back to it
+            if let Some(old) = self.lock().session.as_mut() {
+                let root = old.root.clone();
+                let _ = app.open(&root, &mut old.transport);
+                old.app = app;
+            }
+            self.drain_app();
+            return Err(e);
+        }
 
         // the files as they are now: only what changes after this is an event
         let mut files = files;
         for name in WATCHED_FILES {
             files.changed(name);
         }
-        let session = Session { root: dir.to_path_buf(), files, meta, transport, looked: Instant::now(), peaks: HashMap::new(), spectrograms: HashMap::new() };
+        let session = Session {
+            root: dir.to_path_buf(),
+            files,
+            meta,
+            transport,
+            looked: Instant::now(),
+            peaks: HashMap::new(),
+            spectrograms: HashMap::new(),
+            app,
+            app_jobs: HashMap::new(),
+        };
         let reply = json!({"project": session.state()["project"], "frames": frames});
         let old = self.lock().session.replace(session);
-        drop(old); // the old player and its stream end here, outside the lock
+        if let Some(mut old) = old {
+            // the song left is saved (its markers, its session) before its player ends, outside the lock
+            old.app.close_project(&mut old.transport);
+        }
+        self.drain_app();
         Ok(reply)
     }
 
     fn close_project(&self) {
         let old = self.lock().session.take();
         if let Some(mut s) = old {
+            s.app.close_project(&mut s.transport);
             s.transport.stop();
         }
     }
@@ -756,14 +926,19 @@ impl Core {
     /// The events since the last call, oldest first.
     ///
     /// The project's files are looked at here (no more often than `poll_ms`), not on a thread of the core's:
-    /// which of them another process wrote since the last look. A file this handle wrote itself (`WriteJson`)
-    /// is not reported: the one who wrote it knows.
+    /// which of them another process wrote since the last look. A file this handle wrote itself (`WriteJson`,
+    /// or the song screen's own marks.json, app.json and session.json) is not reported: the one who wrote it
+    /// knows. The song screen takes in what changed before the event is read (new fixes, AI markers, the
+    /// engine's 완성본) and the `engine_done` of a command it asked for; the caller then reads `GetAppState`.
     pub fn poll_events(&self) -> Vec<Value> {
         let interval = self.config.poll_ms.unwrap_or(500);
         if interval > 0 {
             let mut inner = self.lock();
             if let Some(s) = inner.session.as_mut().filter(|s| s.looked.elapsed() >= Duration::from_millis(interval)) {
                 s.looked = Instant::now();
+                s.app.poll_files(&mut s.transport);
+                s.app.write_session_if_needed(&s.transport);
+                s.absorb_own_writes();
                 let files = &mut s.files;
                 let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| files.changed(name)).collect();
                 if !changed.is_empty() {
@@ -771,7 +946,18 @@ impl Core {
                 }
             }
         }
-        self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+        let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        if events.iter().any(|e| e["type"] == "engine_done") {
+            let mut inner = self.lock();
+            if let Some(s) = inner.session.as_mut() {
+                for event in &mut events {
+                    Self::take_app_job(s, event);
+                }
+                s.absorb_own_writes();
+            }
+        }
+        self.drain_app();
+        events
     }
 
     /// The transport as it is now. Follows the player first (the cursor while it plays; the moment it stops

@@ -7,6 +7,7 @@ way the real one does, and nothing else. Standard library only; runs on Python 3
     fake_engine.py stdin --json        what it read from standard input, as JSON
     fake_engine.py flood               a megabyte on each of stdout and stderr
     fake_engine.py sleep <file>        starts a helper of its own that keeps writing to <file>, then waits
+    fake_engine.py checkup <project>   곡 점검: writes the project's checkup.json with one place found
 """
 import json
 import os
@@ -52,6 +53,19 @@ def main(argv):
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "heartbeat", argv[1]])
         print("시작", flush=True)
         time.sleep(600)
+        return 0
+    if mode == "checkup":
+        found = {"schema_version": 1, "algorithm": "checkup-v1", "at": "",
+                 "checks": [{"check": "sibilance", "name": "ㅅ·ㅈ·ㅊ 소리", "found": 1, "ran": True}],
+                 "findings": [{"id": "sibilance-0.5", "check": "sibilance", "scope": "place", "start": 0.5, "end": 0.7,
+                               "fmin": 5000, "fmax": 10000, "score": 9, "kind": "noise",
+                               "title": "'스' 소리가 날카로운 것 같아요", "detail": "9dB",
+                               "chain": [{"kind": "deess", "on": True, "amount": 0.5}]}]}
+        path = os.path.join(argv[1], "checkup.json")
+        with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+            json.dump(found, f, ensure_ascii=False)
+        os.replace(path + ".tmp", path)
+        print("점검 끝: 1곳", flush=True)
         return 0
     if mode == "heartbeat":
         n = 0

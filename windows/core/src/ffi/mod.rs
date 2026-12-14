@@ -16,6 +16,7 @@
 //!   commands). It must not be used after `aftertake_core_destroy`.
 
 pub mod core;
+pub mod song;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};

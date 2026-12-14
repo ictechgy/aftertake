@@ -107,6 +107,11 @@ impl ProjectFiles {
         FileStamp::at(&self.path(name))
     }
 
+    /// The stamp the file had when it was last read or written through this value (none: never, or not there).
+    pub fn seen(&self, name: &str) -> Option<FileStamp> {
+        self.last_seen.get(name).copied().flatten()
+    }
+
     /// True when the file changed since we last read or wrote it (and records the new stamp). A file never
     /// asked about counts as changed once it exists.
     pub fn changed(&mut self, name: &str) -> bool {

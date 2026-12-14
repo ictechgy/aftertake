@@ -5,6 +5,9 @@
 //   core.Command(new { type = "Play" });
 //   core.TrySnapshot(out var now);                                 // every frame: no JSON, no allocation
 //   foreach (var e in core.PollEvents()) { ... }                   // files_changed, engine_progress, engine_done, playing_changed
+//   var screen = core.GetAppState();                               // the song screen (markers, fixes, folds, undo)
+//   core.MarkRange(12.0, 12.4); core.PressDigit(1); core.Undo();   // its commands, one method each
+//   label.Text = Strings.Render(screen["status"]);                 // its texts: catalogue keys with arguments
 //
 // The core never calls back: a DispatcherQueueTimer (or CompositionTarget.Rendering) on the UI thread takes
 // the snapshot and drains the events. Commands that decode audio or compute a spectrogram take as long as
@@ -271,6 +274,227 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     }
 
     public void Dispose() => _handle.Dispose();
+
+    // MARK: the song screen
+    //
+    // AppModel's work, done in the core (aftertake_core.h lists the commands). The screen draws GetAppState;
+    // a command changes it, then the screen reads GetAppState again (and after files_changed or engine_done
+    // events). Texts in the state are {"key","args","ko"} objects: Strings.Render turns one into the app's
+    // language. A command that opens a marker or a fix reads its audio before it answers: from the UI
+    // thread, send those with CommandAsync (or the Async wrappers).
+
+    /// <summary>The whole song screen: markers, the open marker's fixes, folds, counts, the checkup, the easy
+    /// side's places, undo, the finished song and its codec previews.</summary>
+    public JsonObject GetAppState() => Command(new { type = "GetAppState" });
+
+    public Task<JsonObject> GetAppStateAsync(CancellationToken cancel = default) => CommandAsync(new { type = "GetAppState" }, cancel);
+
+    private static string? MarkId(JsonObject reply) => reply["mark_id"]?.GetValue<string>();
+
+    private static double[]? Range(double? start, double? end) => start is double a && end is double b ? new[] { a, b } : null;
+
+    // markers
+
+    /// <summary>M: a marker at the selection or the playhead. Returns the open marker's id.</summary>
+    public string? AddMark() => MarkId(Command(new { type = "AddMark" }));
+
+    /// <summary>The easy side: a stretch dragged on the waveform becomes a marker.</summary>
+    public string? MarkRange(double start, double end) => MarkId(Command(new { type = "MarkRange", start, end }));
+
+    /// <summary>Opens a marker (null: back to the list); its fixes are read before the reply.</summary>
+    public string? SelectMark(string? id, bool seek = true) => MarkId(Command(new { type = "SelectMark", id, seek }));
+
+    public async Task<string?> SelectMarkAsync(string? id, bool seek = true, CancellationToken cancel = default) => MarkId(await CommandAsync(new { type = "SelectMark", id, seek }, cancel).ConfigureAwait(false));
+
+    public void CloseMark() => Command(new { type = "CloseMark" });
+
+    /// <summary>← (-1) or → (1).</summary>
+    public string? OpenAdjacentMark(int direction) => MarkId(Command(new { type = "OpenAdjacentMark", direction }));
+
+    public string? OpenNextToChoose() => MarkId(Command(new { type = "OpenNextToChoose" }));
+
+    /// <summary>Deletes a marker; the reply's <c>deleted</c> has its id, number and the panel's token.</summary>
+    public JsonObject DeleteMark(string id) => Command(new { type = "DeleteMark", id });
+
+    public void UndoDelete() => Command(new { type = "UndoDelete" });
+
+    public void DismissDeleted(ulong token) => Command(new { type = "DismissDeleted", token });
+
+    public void MoveMark(string id, double start) => Command(new { type = "MoveMark", id, start });
+
+    public void BeginMarkDrag(string id) => Command(new { type = "BeginMarkDrag", id });
+
+    public void EndMarkDrag(string id) => Command(new { type = "EndMarkDrag", id });
+
+    public void SetMarkTiming(string id, double start, double end) => Command(new { type = "SetMarkTiming", id, start, end });
+
+    /// <summary>The open marker by <paramref name="delta"/> seconds; <paramref name="edge"/> "start" or "end"
+    /// moves only that edge.</summary>
+    public void NudgeMark(double delta, string? edge = null) => Command(new { type = "NudgeMark", delta, edge });
+
+    /// <summary><paramref name="kind"/>: noise, beat, melody, ending, other.</summary>
+    public void SetKind(string id, string kind) => Command(new { type = "SetKind", id, kind });
+
+    public void SetNote(string id, string note) => Command(new { type = "SetNote", id, note });
+
+    /// <summary><paramref name="amount"/>: soft, normal, hard.</summary>
+    public void SetAmount(string id, string amount) => Command(new { type = "SetAmount", id, amount });
+
+    public void SetKeep(string id, IEnumerable<string> keep) => Command(new { type = "SetKeep", id, keep = new List<string>(keep) });
+
+    public void ClearBand(string id) => Command(new { type = "ClearBand", id });
+
+    /// <summary>AI에게 요청: returns the text to copy (a text object for <see cref="Strings.Render"/>).</summary>
+    public JsonNode? Request(string id) => Command(new { type = "Request", id })["text"]?.DeepClone();
+
+    public void CancelRequest(string id) => Command(new { type = "CancelRequest", id });
+
+    public JsonNode? RequestText(string id) => Command(new { type = "RequestText", id })["text"]?.DeepClone();
+
+    public void RequestCopied() => Command(new { type = "RequestCopied" });
+
+    public void RemoveAiMarks(IEnumerable<string> ids) => Command(new { type = "RemoveAiMarks", ids = new List<string>(ids) });
+
+    // choosing
+
+    /// <summary>A fix for a marker; a null <paramref name="candidate"/> keeps the original.</summary>
+    public void Choose(string? candidate, string? mark) => Command(new { type = "Choose", candidate, mark });
+
+    public void KeepOriginal(string? mark) => Command(new { type = "KeepOriginal", mark });
+
+    public void ClearChoice(string mark) => Command(new { type = "ClearChoice", mark });
+
+    public void Archive(IEnumerable<string> ids) => Command(new { type = "Archive", ids = new List<string>(ids) });
+
+    public void Unarchive(IEnumerable<string> ids) => Command(new { type = "Unarchive", ids = new List<string>(ids) });
+
+    /// <summary>Ctrl+Z: false when there was nothing to undo.</summary>
+    public bool Undo() => Command(new { type = "Undo" })["done"]?.GetValue<bool>() == true;
+
+    public bool Redo() => Command(new { type = "Redo" })["done"]?.GetValue<bool>() == true;
+
+    // listening
+
+    private static int ActiveSlot(JsonObject reply) => reply["active_slot"]?.GetValue<int>() ?? 0;
+
+    /// <summary>0 to 9. Returns the slot heard.</summary>
+    public int PressDigit(int digit) => ActiveSlot(Command(new { type = "PressDigit", digit }));
+
+    /// <summary>`: the original and the fix compared.</summary>
+    public int ToggleAB() => ActiveSlot(Command(new { type = "ToggleAB" }));
+
+    /// <summary>R: what the fix took out.</summary>
+    public int ToggleRemoved() => ActiveSlot(Command(new { type = "ToggleRemoved" }));
+
+    public int ListenTo(string? candidate, string? mark = null, bool? removed = null, bool focus = true) => ActiveSlot(Command(new { type = "ListenTo", candidate, mark, removed, focus }));
+
+    public async Task<int> ListenToAsync(string? candidate, string? mark = null, bool? removed = null, bool focus = true, CancellationToken cancel = default) => ActiveSlot(await CommandAsync(new { type = "ListenTo", candidate, mark, removed, focus }, cancel).ConfigureAwait(false));
+
+    public int SetActiveSlot(int slot) => ActiveSlot(Command(new { type = "SetActiveSlot", slot }));
+
+    public int ListenMaster() => ActiveSlot(Command(new { type = "ListenMaster" }));
+
+    public int MasterRowTapped() => ActiveSlot(Command(new { type = "MasterRowTapped" }));
+
+    /// <summary><paramref name="preset"/>: apple, youtube, spotify; around a place when one is given.</summary>
+    public int ListenCodec(string preset, double? aroundStart = null, double? aroundEnd = null) => ActiveSlot(Command(new { type = "ListenCodec", preset, around = Range(aroundStart, aroundEnd) }));
+
+    public void SongSeek(double time) => Command(new { type = "SongSeek", time });
+
+    /// <summary>A plain click on the timeline: the selection and the marker's keys let go, the cursor moves.</summary>
+    public void SongClickTo(double time) => Command(new { type = "SongClickTo", time });
+
+    public bool SongTogglePlay() => Command(new { type = "SongTogglePlay" })["playing"]?.GetValue<bool>() == true;
+
+    public void SongStop() => Command(new { type = "SongStop" });
+
+    /// <summary>The selection (seconds), or none when either end is null.</summary>
+    public void SongSetSelection(double? start, double? end) => Command(new { type = "SongSetSelection", range = Range(start, end) });
+
+    /// <summary>A box on the spectrogram: the selection's band in Hz, or none.</summary>
+    public void SongSetSelectionBand(double? low, double? high) => Command(new { type = "SongSetSelectionBand", band = Range(low, high) });
+
+    public void SongSetLooping(bool on) => Command(new { type = "SongSetLooping", on });
+
+    public void ToggleBandSolo() => Command(new { type = "ToggleBandSolo" });
+
+    // folds
+
+    public void ToggleTakesFold() => Command(new { type = "ToggleTakesFold" });
+
+    public void SetTakesFolded(bool folded) => Command(new { type = "SetTakesFolded", folded });
+
+    public void SetShowSpectrum(bool on) => Command(new { type = "SetShowSpectrum", on });
+
+    public void SetShowStems(bool on) => Command(new { type = "SetShowStems", on });
+
+    public void SetNotesShown(bool shown) => Command(new { type = "SetNotesShown", shown });
+
+    public void SetNotePart(string? part) => Command(new { type = "SetNotePart", part });
+
+    public string? PickNote(string part, long pitch, double start, double end, bool mark = false) => MarkId(Command(new { type = "PickNote", part, pitch, start, end, mark }));
+
+    // the easy side (쉽게 다듬기)
+
+    public void SetSongEasy(bool on) => Command(new { type = "SetSongEasy", on });
+
+    /// <summary>A marker's sound named: <paramref name="sound"/> is one of the state's <c>easy_sounds</c> raws
+    /// (hiss, click, tone, …).</summary>
+    public void EasyFix(string mark, string sound) => Command(new { type = "EasyFix", mark, sound });
+
+    /// <summary>약하게 / 보통 / 강하게: soft, normal, hard.</summary>
+    public void SetEasyLevel(string mark, string level) => Command(new { type = "SetEasyLevel", mark, level });
+
+    /// <summary>A found place taken: returns the new marker's id.</summary>
+    public string? EasyAccept(string finding) => MarkId(Command(new { type = "EasyAccept", finding }));
+
+    public void EasyNudge(string mark, bool earlier) => Command(new { type = "EasyNudge", mark, earlier });
+
+    public void EasyOpen(string mark) => Command(new { type = "EasyOpen", mark });
+
+    public void EasyOpened() => Command(new { type = "EasyOpened" });
+
+    /// <summary>The notes' words in the app's language, by the state's <c>note_keys</c>.</summary>
+    public void SetNoteWords(IReadOnlyDictionary<string, string> words) => Command(new { type = "SetNoteWords", words = new Dictionary<string, string>(words) });
+
+    // the checkup (곡 점검)
+
+    /// <summary>Starts the engine's checkup; its end is an engine_done event with "app": "checkup".</summary>
+    public void RunCheckup() => Command(new { type = "RunCheckup" });
+
+    public string? AcceptFinding(string id, string? note = null) => MarkId(Command(new { type = "AcceptFinding", id, note }));
+
+    public void DismissFinding(string id) => Command(new { type = "DismissFinding", id });
+
+    public void ShowFindingAgain(string id) => Command(new { type = "ShowFindingAgain", id });
+
+    public void ResetDismissedFindings() => Command(new { type = "ResetDismissedFindings" });
+
+    // cards
+
+    /// <summary>One card of a marker (<paramref name="kind"/>: declick, denoise, deess, deshimmer, eq, …);
+    /// null leaves that part as it is. <paramref name="render"/> false waits for more changes.</summary>
+    public void SetCard(string mark, string kind, bool? on = null, double? amount = null, double? cents = null, double? shiftMs = null, bool? formant = null, bool render = true) =>
+        Command(new { type = "SetCard", mark, kind, on, amount, cents, shift_ms = shiftMs, formant, render });
+
+    public void ResetCards(string mark) => Command(new { type = "ResetCards", mark });
+
+    // the finished song, lyrics, the release checklist, the AI
+
+    /// <summary>app.json's <c>master</c> (denoise, soften, loudness, target, ceiling…). Returns whether the
+    /// finished song is out of date now.</summary>
+    public bool SetMasterSettings(JsonObject settings) => Command(new { type = "SetMasterSettings", settings })["out_of_date"]?.GetValue<bool>() == true;
+
+    public double NudgeLyrics(double delta) => Command(new { type = "NudgeLyrics", delta })["offset"]?.GetValue<double>() ?? 0;
+
+    public void ResetLyricsOffset() => Command(new { type = "ResetLyricsOffset" });
+
+    /// <summary>발매 전 점검표: <c>rows</c> (six, each with title, state, state_label, detail, caution) and the
+    /// warning counts; compared with a slot's audio when one is given.</summary>
+    public JsonObject ReleaseChecklist(int? comparison = null) => Command(new { type = "ReleaseChecklist", comparison });
+
+    /// <summary>Whether an AI read the requests lately: <c>mcp</c> is not_connected, connected or seen_before.</summary>
+    public JsonObject RefreshMcp() => Command(new { type = "RefreshMcp" });
 
     // MARK: strings across the boundary
 

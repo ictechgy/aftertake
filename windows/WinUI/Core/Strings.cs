@@ -19,6 +19,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AfterTake.Core;
 
@@ -93,6 +94,68 @@ public static class Strings
 
     /// <summary>Whether the app's language has this key.</summary>
     public static bool Has(string key) => !string.IsNullOrEmpty(_lookup(Name(key)));
+
+    /// <summary>A text of the core's song screen (<c>GetAppState</c>, a command's reply) in the app's
+    /// language: <c>{"key","args"}</c> through <see cref="T"/> (an argument may itself be a text),
+    /// <c>{"text"}</c> as it is (a memo, a lyric, a file name), <c>{"parts"}</c> one after another. A symbolic
+    /// key the language lacks gives its <c>default</c>. Null for null.</summary>
+    public static string? Render(JsonNode? text)
+    {
+        switch (text)
+        {
+            case null:
+                return null;
+            case JsonValue value:
+                return value.TryGetValue(out string? plain) ? plain : value.ToJsonString();
+            case JsonObject keyed when keyed["key"] is JsonValue keyValue && keyValue.TryGetValue(out string? key):
+                if (keyed["default"] is JsonValue fallback && fallback.TryGetValue(out string? byDefault) && !Has(key))
+                {
+                    return byDefault;
+                }
+                var args = new List<object?>();
+                if (keyed["args"] is JsonArray given)
+                {
+                    foreach (JsonNode? arg in given)
+                    {
+                        args.Add(Argument(arg));
+                    }
+                }
+                return T(key, args.ToArray());
+            case JsonObject plainObject when plainObject["text"] is JsonValue plainText && plainText.TryGetValue(out string? words):
+                return words;
+            case JsonObject joinedObject when joinedObject["parts"] is JsonArray parts:
+                var joined = new StringBuilder();
+                foreach (JsonNode? part in parts)
+                {
+                    joined.Append(Render(part));
+                }
+                return joined.ToString();
+            case JsonObject other:
+                return other["ko"] is JsonValue korean && korean.TryGetValue(out string? ko) ? ko : null;
+            default:
+                return text.ToJsonString();
+        }
+    }
+
+    private static object? Argument(JsonNode? arg)
+    {
+        if (arg is JsonValue v)
+        {
+            if (v.TryGetValue(out long whole))
+            {
+                return whole;
+            }
+            if (v.TryGetValue(out double number))
+            {
+                return number;
+            }
+            if (v.TryGetValue(out string? words))
+            {
+                return words;
+            }
+        }
+        return arg is null ? null : Render(arg);
+    }
 
     [Conditional("DEBUG")]
     private static void Check(string key, int given)

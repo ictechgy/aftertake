@@ -1,0 +1,132 @@
+//! ⌘Z / Ctrl+Z within one run: the steps the Mac app registers with its window's `UndoManager`, as data.
+//!
+//! As with `UndoManager`, a step names what brings the state back, and doing it registers its own opposite: on
+//! the redo stack while undoing, on the undo stack while redoing; a new step made by hand clears the redo stack.
+//! The marker steps belong to the project they were made in: opening another project clears them, reopening
+//! the same one keeps them (`AppModel.shownRoot`).
+//!
+//! One step goes beyond the Mac app: 보관 and 꺼내기 (the Mac app puts fixes away and takes them out without
+//! an undo step; the Windows port was asked for one).
+
+use std::collections::BTreeSet;
+
+use crate::model::text::Text;
+use crate::model::{ChainCard, Mark, MarkKind};
+
+/// The marker just deleted, for the panel's 되돌리기 (the same as Ctrl+Z) while it shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeletedMark {
+    pub mark: Mark,
+    /// its number when it was deleted (1-based)
+    pub number: usize,
+    pub title: Text,
+    pub was_open: bool,
+    /// which delete this is (the panel dismisses only its own)
+    pub token: u64,
+    /// Ctrl+Z still brings it back first. False once something else was done after it (AI marks came in, a
+    /// field changed): Ctrl+Z takes that back first.
+    pub command_z: bool,
+}
+
+/// What a step does when it is undone (or redone): the state it brings back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    /// a marker's start and end
+    Timing { id: String, start: f64, end: f64 },
+    Kind { id: String, kind: MarkKind },
+    /// a choice (`status`, `chosen_candidate_id`), with the toast the change back says
+    Choice { id: String, status: String, chosen: Option<String>, toast: Option<Text> },
+    Band { id: String, fmin: Option<f64>, fmax: Option<f64>, toast: Option<Text> },
+    Chain { id: String, chain: Option<Vec<ChainCard>> },
+    /// one 곡 점검 place dismissed or shown again
+    FindingDismissed { id: String, dismissed: bool },
+    /// the dismissed places as a whole (제외한 항목 다시 보기)
+    Findings { dismissed: BTreeSet<String> },
+    /// a deleted marker comes back
+    Restore(Box<DeletedMark>),
+    /// a marker put back goes again
+    Delete { id: String },
+    /// AI marks that came in go (their receipts stay)
+    RemoveAIMarks { ids: BTreeSet<String> },
+    /// AI marks taken back come in again
+    PutBackAIMarks { marks: Vec<Mark> },
+    /// fixes put away (`archive` true) or taken out
+    Archive { ids: Vec<String>, archive: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// The catalogue key of the step's name ("마커 이동", "수정본 선택", …).
+    pub name: &'static str,
+    pub step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Mode {
+    #[default]
+    Normal,
+    Undoing,
+    Redoing,
+}
+
+#[derive(Debug, Default)]
+pub struct UndoStack {
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    pub(crate) mode: Mode,
+}
+
+impl UndoStack {
+    /// The Mac app keeps the window's default; this many steps is far more than a session makes.
+    pub const LIMIT: usize = 200;
+
+    pub fn register(&mut self, name: &'static str, step: Step) {
+        let e = Entry { name, step };
+        match self.mode {
+            Mode::Normal => {
+                self.undo.push(e);
+                self.redo.clear();
+            }
+            Mode::Undoing => self.redo.push(e),
+            Mode::Redoing => self.undo.push(e),
+        }
+        if self.undo.len() > Self::LIMIT {
+            self.undo.remove(0);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The name of the step Ctrl+Z takes back.
+    pub fn undo_name(&self) -> Option<&'static str> {
+        self.undo.last().map(|e| e.name)
+    }
+
+    pub fn redo_name(&self) -> Option<&'static str> {
+        self.redo.last().map(|e| e.name)
+    }
+
+    pub(crate) fn is_replaying(&self) -> bool {
+        self.mode != Mode::Normal
+    }
+
+    pub(crate) fn pop_undo(&mut self) -> Option<Entry> {
+        self.undo.pop()
+    }
+
+    pub(crate) fn pop_redo(&mut self) -> Option<Entry> {
+        self.redo.pop()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.mode = Mode::Normal;
+    }
+}

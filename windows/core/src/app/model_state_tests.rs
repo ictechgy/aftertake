@@ -1,0 +1,1364 @@
+//! `ModelStateTests.swift`: its tests of the song screen's own state (markers, slots, the top switch, the
+//! 완성본 and codec slots, choosing, findings, cards, undo), test for test where this crate has the feature.
+//!
+//! The Mac tests wait on the run loop; here [`Model::pump`] reads the slots asked for and [`Model::poll`] takes
+//! in the files another process wrote. Left out, with their reason:
+//! - drops, the project list, beats, MIDI, the Link server, slugs and the engine's own contracts (other
+//!   screens, or the engine, not the song screen);
+//! - similar-place suggestions and donor search (`suggestions.json`, not ported to Windows yet);
+//! - the Mac's key handling and timeline view (the arrow-key and Esc steps go to `open_adjacent_mark` and
+//!   `close_mark`, which the keys call);
+//! - loudness matching gains and stem audio (the transport's, tested with it).
+//!
+//! Undo: the Mac's `UndoManager` also holds other targets' steps (text typing); here the shell keeps those
+//! itself, so [`SongApp`]'s stack holds only the song's steps (see `a_deleted_marker_comes_back_with_everything_it_had`).
+
+use std::collections::BTreeSet;
+
+use super::marks::{listen_items, row_choice, MarkCounts, MarkState};
+use super::test_support::*;
+use super::undo::Step;
+use super::SongApp;
+use crate::audio::{removed, MASTER_SLOT, SPARE_SLOT};
+use crate::files::ProjectFiles;
+use crate::model::{iso, AppSettingsFile, Candidate, CardKind, Mark, MarkAmount, MarkKind, MasterSettings};
+
+/// Marks written straight into marks.json: (id, start, end, status, chosen).
+fn write_marks5(d: &Project, items: &[(&str, f64, f64, &str, Option<&str>)]) {
+    let rows: Vec<String> = items
+        .iter()
+        .map(|(id, s, e, status, chosen)| {
+            let chosen = chosen.map_or_else(|| "null".to_string(), |c| format!("\"{c}\""));
+            format!(r#"{{"id":"{id}","start":{s},"end":{e},"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"{status}","chosen_candidate_id":{chosen},"created":"2026-11-22T10:00:00.000+09:00","updated":"2026-11-22T10:00:00.000+09:00"}}"#)
+        })
+        .collect();
+    d.write("marks.json", &format!(r#"{{"schema_version":1,"marks":[{}]}}"#, rows.join(",")));
+}
+
+/// Fixed versions copied from the project's audio: (id, old project-wide key or none, mark id or none), with a
+/// stored fix number for the ids in `numbers`.
+fn write_candidates(d: &Project, items: &[(&str, Option<i64>, Option<&str>)], numbers: &[(&str, i64)]) {
+    std::fs::create_dir_all(d.join("candidates")).unwrap();
+    let rows: Vec<String> = items
+        .iter()
+        .map(|(id, slot, mark)| {
+            let file = d.join(&format!("candidates/{id}.wav"));
+            if !file.exists() {
+                std::fs::copy(d.join("audio.wav"), &file).unwrap();
+            }
+            let slot = slot.map_or_else(|| "null".to_string(), |s| s.to_string());
+            let mark = mark.map_or_else(|| "null".to_string(), |m| format!("\"{m}\""));
+            let number = numbers.iter().find(|(n, _)| n == id).map(|(_, n)| format!(r#","number":{n}"#)).unwrap_or_default();
+            format!(r#"{{"id":"{id}","slot":{slot}{number},"label":"{id}","file":"candidates/{id}.wav","mark_id":{mark},"created":"2026-11-16T10:00:00.000+09:00"}}"#)
+        })
+        .collect();
+    d.write("candidates.json", &format!(r#"{{"schema_version":1,"candidates":[{}]}}"#, rows.join(",")));
+}
+
+fn saved(d: &Project) -> Vec<Mark> {
+    saved_marks(d).marks
+}
+
+fn settings(d: &Project) -> AppSettingsFile {
+    ProjectFiles::new(d.path()).read("app.json").unwrap()
+}
+
+/// One second of a constant level, as a WAV.
+fn write_level(d: &Project, name: &str, v: f32) {
+    crate::audio::pcm::wav::write_f32(&d.join(name), 2, 48000, &vec![v; 96000]).unwrap();
+}
+
+fn master_json(file: &str, fixes: &str, settings: &str, after: &str) -> String {
+    format!(
+        r#"{{"schema_version":1,"created":"2026-11-16T10:00:00.000+09:00","file":"{file}","sample_rate":48000,"channels":2,"duration":1.0,"inputs":{{"fixes":[{fixes}],"bases":[],"settings":{settings}}},"changed":[[0.2,0.4]],"loudness":{{"on":true,"target":-14.0,"ceiling":-1.0,"before":{{"i":-20.0,"tp":-6.0}},"gain_db":5.0,"after":{after},"stopped_by_peak":false}},"warnings":[]}}"#
+    )
+}
+
+const PLAIN_SETTINGS: &str = r#"{"denoise":false,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}"#;
+const AFTER: &str = r#"{"i":-15.0,"tp":-1.0}"#;
+
+fn ids(cs: Vec<&Candidate>) -> Vec<String> {
+    cs.into_iter().map(|c| c.id.clone()).collect()
+}
+
+fn mark_ids(app: &SongApp) -> Vec<String> {
+    app.marks().iter().map(|m| m.id.clone()).collect()
+}
+
+fn heard(m: &Model) -> Option<String> {
+    m.app.candidate_in(m.app.active_slot()).map(|c| c.id.clone())
+}
+
+// MARK: fixes put away, the 완성본, codec previews
+
+#[test]
+fn going_to_a_fixed_version_turns_solo_and_mute_off() {
+    let d = make_project("solofix");
+    write_marks5(&d, &[("m1", 0.2, 0.4, "open", None)]);
+    write_candidates(&d, &[("fix1", Some(1), Some("m1"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1")); // its fixes take the number keys
+    assert!(model.app.loaded_slots().contains(&1));
+    model.deck.set_stems(&[0], &[]); // a solo
+    model.app.set_active(1, &mut model.deck); // under a solo only stems play: a fixed version means hearing all
+    assert_eq!(model.app.active_slot(), 1);
+    assert!(!model.deck.stems_shaped());
+    assert_eq!(model.app.status().map(|t| t.korean()).as_deref(), Some("수정본을 들으려고 솔로·뮤트를 풀었어요"));
+}
+
+#[test]
+fn putting_fixes_away_folds_them_and_remembers_it() {
+    let d = make_project("shelf");
+    d.write("marks.json", r#"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]}"#);
+    write_candidates(&d, &[("a", Some(1), Some("m1")), ("b", Some(2), Some("m1")), ("loose", Some(3), None)], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::Fixes(2));
+    model.app.archive(&["a".into()]);
+    assert_eq!(ids(model.app.shown_candidates(Some("m1"))), ["b"]);
+    assert_eq!(ids(model.app.archived_candidates(Some("m1"))), ["a"]);
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::Fixes(1));
+    model.app.choose(Some("b"), Some("m1"));
+    model.app.archive(&["b".into()]); // the chosen one stays in the list
+    assert_eq!(ids(model.app.shown_candidates(Some("m1"))), ["b"]);
+    assert_eq!(settings(&d).archived_candidates.unwrap_or_default(), ["a"]); // the engine reads this to hand keys on
+    let mut again = Model::new();
+    again.open(&d);
+    assert_eq!(ids(again.app.archived_candidates(Some("m1"))), ["a"]);
+    again.app.unarchive(&["a".into()]);
+    assert!(again.app.archived_candidates(Some("m1")).is_empty());
+    assert_eq!(settings(&d).archived_candidates, None);
+    // Windows: putting away is a step of Ctrl+Z too
+    again.app.undo_step(&mut again.deck);
+    assert_eq!(ids(again.app.archived_candidates(Some("m1"))), ["a"]);
+    again.app.redo_step(&mut again.deck);
+    assert!(again.app.archived_candidates(Some("m1")).is_empty());
+}
+
+#[test]
+fn the_finished_song_plays_in_its_own_slot_and_knows_when_it_is_out_of_date() {
+    let d = make_project("master");
+    write_candidates(&d, &[("fix1", Some(1), Some("m1"))], &[]);
+    write_marks5(&d, &[("m1", 0.2, 0.4, "resolved", Some("fix1"))]);
+    std::fs::copy(d.join("audio.wav"), d.join("master-ab12.wav")).unwrap();
+    d.write("master.json", &master_json("master-ab12.wav", r#"{"mark_id":"m1","candidate_id":"fix1","file":"candidates/fix1.wav"}"#, PLAIN_SETTINGS, AFTER));
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1")); // its fix takes number key 1
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT) && model.app.loaded_slots().contains(&1));
+    assert!(model.app.master().is_some());
+    assert!(!model.app.master_out_of_date());
+    model.app.listen_master(&mut model.deck);
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    assert_eq!(model.app.active_label().korean(), "완성본");
+    assert_eq!(model.app.fixed_label().korean(), "완성본");
+    model.app.toggle_removed(&mut model.deck); // a level change makes the difference the whole song
+    assert!(!model.app.hearing_removed());
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    model.app.toggle_ab(&mut model.deck); // ` goes back to the 완성본, the last one heard
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    model.app.set_active(1, &mut model.deck);
+    assert_eq!(model.app.active_slot(), 1);
+    let mut s = model.app.master_settings();
+    s.soften = true; // a setting changed: out of date, and saved for the engine
+    model.app.set_master_settings(s.clone());
+    assert!(model.app.master_out_of_date());
+    let saved_master = settings(&d).master.unwrap();
+    assert!(saved_master.soften);
+    assert!(saved_master.loudness);
+    s.soften = false;
+    model.app.set_master_settings(s);
+    assert!(!model.app.master_out_of_date());
+    model.app.clear_choice("m1"); // the choice went: out of date again
+    assert!(model.app.master_out_of_date());
+    std::fs::remove_file(d.join("master.json")).unwrap();
+    model.open(&d);
+    model.select(Some("m1"));
+    assert!(model.app.master().is_none());
+    assert!(!model.app.loaded_slots().contains(&MASTER_SLOT));
+}
+
+#[test]
+fn seeking_stays_within_what_is_heard() {
+    let d = make_project("seekend"); // a one-second original
+    std::fs::create_dir_all(d.join("candidates")).unwrap();
+    crate::audio::pcm::wav::write_f32(&d.join("candidates/long.wav"), 2, 48000, &vec![0.0; 3 * 48000 * 2]).unwrap(); // an ending fix three seconds long
+    d.write("candidates.json", r#"{"schema_version":1,"candidates":[{"id":"long","slot":1,"label":"long","file":"candidates/long.wav","mark_id":"m1","created":"2026-11-16T10:00:00.000+09:00"}]}"#);
+    write_marks5(&d, &[("m1", 0.8, 0.9, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1")); // its fix takes number key 1
+    assert!(model.app.loaded_slots().contains(&0) && model.app.loaded_slots().contains(&1));
+    model.app.seek(1.9, &mut model.deck);
+    close(model.deck.cursor(), 1.0, 1e-6); // hearing the original: not past its end
+    model.app.set_active(1, &mut model.deck);
+    model.app.seek(1.9, &mut model.deck);
+    close(model.deck.cursor(), 1.9, 1e-6); // hearing the longer fix: its own end
+}
+
+/// `testTheTopBarSpellsOutTheRangeAndSpeedSteps` without its speed steps: on Windows the shell steps the
+/// speed with the transport's `SetSpeed` (the formatting is checked here).
+#[test]
+fn the_top_bar_spells_out_the_range() {
+    use crate::model::text::fmt;
+    let d = make_project("range");
+    let mut model = Model::new();
+    model.open(&d);
+    assert_eq!(model.app.shown_range(), None);
+    model.app.set_selection(Some((0.25, 0.75)), &mut model.deck); // while dragging, too
+    assert_eq!(model.app.shown_range(), Some((None, (0.25, 0.75))));
+    assert_eq!(fmt::cs(0.25), "0:00.25");
+    assert_eq!(fmt::cs(75.5), "1:15.50");
+    model.app.add_mark(&mut model.deck); // the open marker, by its number
+    assert_eq!(model.app.shown_range(), Some((Some(1), (0.25, 0.75))));
+    model.app.set_selection(Some((0.1, 0.2)), &mut model.deck); // a new selection wins
+    assert_eq!(model.app.shown_range().map(|r| r.0), Some(None));
+    model.app.set_selection(None, &mut model.deck);
+    let id = model.app.marks()[0].id.clone();
+    model.app.update_mark(&id, |m| m.end = m.start); // a point marker
+    model.app.set_looping(true, &mut model.deck); // shows what repeats: ±0.2 s
+    let (n, (lo, hi)) = model.app.readout_range(&model.deck).unwrap();
+    assert_eq!(n, Some(1));
+    close(lo, 0.05, 1e-9);
+    close(hi, 0.45, 1e-9);
+    model.app.set_looping(false, &mut model.deck);
+    assert_eq!(fmt::speed(0.5), "0.5×");
+    assert_eq!(fmt::speed(1.0), "1×");
+}
+
+#[test]
+fn master_out_of_date_detects_source_audio_sha_change() {
+    let d = make_project("shachange");
+    std::fs::copy(d.join("audio.wav"), d.join("master-s1.wav")).unwrap();
+    let project = |sha: &str| format!(r#"{{"schema_version":1,"title":"t","slug":"shachange","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":1.0,"audio_sha256":"{sha}"}}"#);
+    // a master without audio_sha256 stays current even when project.json has one
+    d.write("project.json", &project("sha-v1"));
+    d.write("master.json", &master_json("master-s1.wav", "", PLAIN_SETTINGS, AFTER));
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT));
+    assert!(!model.app.master_out_of_date());
+    // the same audio_sha256 stays current; another one is out of date
+    let with_sha = master_json("master-s1.wav", "", PLAIN_SETTINGS, AFTER).replace(r#""settings":"#, r#""audio_sha256":"sha-v1","settings":"#);
+    d.write("master.json", &with_sha);
+    model.open(&d);
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT));
+    assert!(!model.app.master_out_of_date());
+    d.write("project.json", &project("sha-v2"));
+    model.open(&d);
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT));
+    assert!(model.app.master_out_of_date());
+}
+
+#[test]
+fn partial_master_settings_keep_their_defaults() {
+    let s: MasterSettings = serde_json::from_str(r#"{"soften":true}"#).unwrap();
+    assert!(s.soften);
+    assert!(s.loudness);
+    assert_eq!(s.target, -14.0);
+}
+
+#[test]
+fn without_fixes_the_top_switch_goes_to_the_finished_song() {
+    let d = make_project("masteronly");
+    std::fs::copy(d.join("audio.wav"), d.join("master-cd34.wav")).unwrap();
+    let settings = r#"{"denoise":true,"soften":false,"loudness":true,"target":-14.0,"ceiling":-1.0}"#;
+    d.write("master.json", &master_json("master-cd34.wav", "", settings, r#"{"i":null,"tp":null}"#));
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT));
+    assert!(model.app.master_out_of_date(), "the settings say no song pass, the 완성본 had one");
+    assert_eq!(model.app.fixed_label().korean(), "완성본");
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+}
+
+fn codec_row(p: &str, service: &str, codec: &str, kbps: i64, file: &str) -> String {
+    format!(
+        r#"{{"preset":"{p}","service":"{service}","codec":"{codec}","kbps":{kbps},"encoder":"afconvert","rate":48000,"file":"{file}","delay_measured":0,"delay_applied":0,"tail_trimmed":0,"peak_db":3.5,"tp":3.6,"i":-15.0,"overs":{{"samples":1,"count":1,"places":[[0.0,0.001]]}},"size_bytes":10}}"#
+    )
+}
+
+fn write_codec(d: &Project, rows: &[String], master: &str, recipe: i64) {
+    d.write(
+        "codec.json",
+        &format!(
+            r#"{{"schema_version":1,"recipe":{recipe},"created":"2026-11-22T10:00:00.000+09:00","master_file":"{master}","master_tp":-1.0,"sample_rate":48000,"channels":2,"frames":48000,"format":"f32le","versions":[{}],"skipped":[]}}"#,
+            rows.join(",")
+        ),
+    );
+}
+
+/// Raw interleaved float32, as the engine writes a codec preview.
+fn write_raw(d: &Project, name: &str, v: f32, over: bool) {
+    let mut samples = vec![v; 96000];
+    if over {
+        samples[10] = 1.5;
+    }
+    let bytes: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
+    std::fs::write(d.join(name), bytes).unwrap();
+}
+
+#[test]
+fn codec_versions_pair_with_the_finished_song() {
+    let d = make_project("codec");
+    write_level(&d, "audio.wav", 0.5);
+    write_level(&d, "master-cd34.wav", 0.1);
+    d.write("master.json", &master_json("master-cd34.wav", "", PLAIN_SETTINGS, AFTER));
+    let presets = [("apple", "Apple Music", "AAC", 256, 0.25f32), ("youtube", "YouTube", "Opus", 128, 0.35), ("spotify", "Spotify", "Vorbis", 96, 0.45)];
+    for (p, _, _, _, level) in presets {
+        write_raw(&d, &format!("codec-{p}-x1.f32"), level, p == "apple");
+    }
+    let all: Vec<String> = presets.iter().map(|(p, s, c, k, _)| codec_row(p, s, c, *k, &format!("codec-{p}-x1.f32"))).collect();
+    write_codec(&d, &all, "master-cd34.wav", crate::model::CodecFile::CURRENT_RECIPE);
+    let mut model = Model::new();
+    model.open(&d);
+    assert!([11, 12, 13, 14].iter().all(|s| model.app.loaded_slots().contains(s)));
+    let presets_read: Vec<String> = model.app.codec().unwrap().versions.iter().map(|v| v.preset.clone()).collect();
+    assert_eq!(presets_read, ["apple", "youtube", "spotify"]);
+    // each name on its own audio
+    for (slot, (p, _, _, _, level)) in (12..=14).zip(presets) {
+        assert_eq!(model.app.codec_version(slot).map(|v| v.preset.as_str()), Some(p));
+        assert_eq!(model.deck.player().source(slot).unwrap().sample(100, 0), level);
+    }
+    assert_eq!(model.deck.player().source(12).unwrap().sample(5, 0), 1.5, "mapped as written: the over is kept");
+    model.app.listen_codec("youtube", None, &mut model.deck);
+    assert_eq!(model.app.active_slot(), 13);
+    assert_eq!(model.app.active_label().korean(), "YouTube · Opus 128");
+    assert_eq!(model.app.codec_pair(), Some(13));
+    model.app.toggle_ab(&mut model.deck); // ` : the 완성본, still paired with the codec version
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    assert_eq!(model.app.codec_pair(), Some(13));
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 13);
+    model.app.toggle_removed(&mut model.deck); // R: what the codec changed in the 완성본
+    assert!(model.app.hearing_removed());
+    assert_eq!(model.deck.player().active(), removed(13));
+    assert_eq!(model.app.active_label().korean(), "차이: YouTube · Opus 128");
+    model.app.listen_codec("youtube", None, &mut model.deck); // its row (or a place) is the version itself
+    assert!(!model.app.hearing_removed());
+    assert_eq!(model.deck.player().active(), 13);
+    model.app.toggle_removed(&mut model.deck);
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    assert!(!model.app.hearing_removed());
+    model.app.toggle_removed(&mut model.deck); // from the paired 완성본, R opens that codec's difference
+    assert_eq!(model.app.active_slot(), 13);
+    assert!(model.app.hearing_removed());
+    model.app.flush(&model.deck);
+    let session = session(&d);
+    assert_eq!(session.active_source, "codec:youtube");
+    assert_eq!(session.residual, Some(true), "hearing the 완성본 − codec difference");
+    model.app.listen_master(&mut model.deck); // the 완성본's own row: ` goes to the original again
+    assert_eq!(model.app.codec_pair(), None);
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    model.app.listen_codec("youtube", None, &mut model.deck);
+    model.app.toggle_ab(&mut model.deck); // on the paired 완성본, its row (pause/play) leaves the pair
+    model.app.master_row_tapped(&mut model.deck);
+    assert_eq!(model.app.codec_pair(), None);
+    model.app.listen_codec("youtube", None, &mut model.deck);
+    model.app.set_active(0, &mut model.deck); // 0 leaves the pair
+    assert_eq!(model.app.codec_partner, None);
+    // made again without AAC: YouTube keeps its slot and its name stays on its own audio
+    model.app.listen_codec("youtube", None, &mut model.deck);
+    write_codec(&d, &all[1..], "master-cd34.wav", crate::model::CodecFile::CURRENT_RECIPE);
+    model.poll();
+    assert!(!model.app.loaded_slots().contains(&12));
+    assert!(model.app.codec_version(12).is_none());
+    assert_eq!(model.app.active_slot(), 13);
+    assert_eq!(model.app.active_label().korean(), "YouTube · Opus 128");
+    assert_eq!(model.deck.player().source(13).unwrap().sample(100, 0), 0.35);
+    // new audio for the version playing: off it to the 완성본 at once, back on it once it is in
+    write_raw(&d, "codec-youtube-x2.f32", 0.55, false);
+    write_codec(&d, &[codec_row("youtube", "YouTube", "Opus", 128, "codec-youtube-x2.f32"), all[2].clone()], "master-cd34.wav", crate::model::CodecFile::CURRENT_RECIPE);
+    model.poll();
+    assert_eq!(model.deck.player().source(13).unwrap().sample(100, 0), 0.55);
+    assert_eq!(model.app.active_slot(), MASTER_SLOT, "never the new name on the old sound");
+    assert_eq!(model.app.codec_pair(), None);
+    model.app.listen_codec("youtube", None, &mut model.deck);
+    assert_eq!(model.app.active_slot(), 13);
+    // a preview of another 완성본 file is not this one's sound: gone from the player
+    write_codec(&d, &all[1..], "master-old.wav", crate::model::CodecFile::CURRENT_RECIPE);
+    model.poll();
+    assert!(model.app.codec().is_none());
+    assert!(!model.app.loaded_slots().contains(&13));
+    assert!(!model.app.loaded_slots().contains(&14));
+    assert_eq!(model.app.active_slot(), MASTER_SLOT, "its 완성본 keeps playing");
+}
+
+#[test]
+fn a_codec_version_waits_for_its_own_finished_song() {
+    let d = make_project("codecwait");
+    write_level(&d, "master-aa.wav", 0.1);
+    d.write("master.json", &master_json("master-aa.wav", "", PLAIN_SETTINGS, AFTER));
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(model.app.loaded_slots().contains(&MASTER_SLOT));
+    // a new 완성본 whose audio never comes in (unreadable here), with a preview made from it
+    d.write("master-bb.wav", "not audio");
+    d.write("master.json", &master_json("master-bb.wav", "", PLAIN_SETTINGS, AFTER));
+    write_raw(&d, "codec-apple-x1.f32", 0.2, false);
+    let row = r#"{"preset":"apple","service":"Apple Music","codec":"AAC","kbps":256,"encoder":"afconvert","rate":48000,"file":"codec-apple-x1.f32","peak_db":-1.0,"tp":-1.0,"i":-15.0,"overs":{"samples":0,"count":0,"places":[]}}"#;
+    write_codec(&d, &[row.to_string()], "master-bb.wav", crate::model::CodecFile::CURRENT_RECIPE);
+    model.poll();
+    assert!(model.app.loaded_slots().contains(&12));
+    assert_eq!(model.app.codec().unwrap().master_file, "master-bb.wav");
+    assert!(!model.app.codec_ready(12), "the 완성본 slot still holds the old file");
+    model.app.listen_codec("apple", None, &mut model.deck);
+    assert_ne!(model.app.active_slot(), 12, "not paired with another 완성본's sound");
+    assert_eq!(model.app.status().map(|t| t.korean()).as_deref(), Some("완성본을 읽는 중이에요"));
+    model.app.set_active(12, &mut model.deck); // nor by going to its slot directly
+    assert_ne!(model.app.active_slot(), 12);
+}
+
+#[test]
+fn a_preview_by_an_older_recipe_is_not_played() {
+    let d = make_project("coderecipe");
+    write_level(&d, "master-aa.wav", 0.1);
+    d.write("master.json", &master_json("master-aa.wav", "", PLAIN_SETTINGS, AFTER));
+    write_raw(&d, "codec-apple-x1.f32", 0.2, false);
+    let row = r#"{"preset":"apple","service":"Apple Music","codec":"AAC","kbps":256,"encoder":"afconvert","rate":48000,"file":"codec-apple-x1.f32","peak_db":-1.0,"tp":-1.0,"i":-15.0,"overs":{"samples":0,"count":0,"places":[]}}"#;
+    let current = crate::model::CodecFile::CURRENT_RECIPE;
+    write_codec(&d, &[row.to_string()], "master-aa.wav", current - 1);
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(model.app.codec().is_none(), "an older recipe is made again, not played");
+    assert!(!model.app.loaded_slots().contains(&12));
+    write_codec(&d, &[row.to_string()], "master-aa.wav", current);
+    model.poll();
+    assert!(model.app.loaded_slots().contains(&12));
+}
+
+#[test]
+fn a_fix_without_a_number_key_plays_from_its_row() {
+    let d = make_project("spare");
+    // "tenth" was made for an AI mark the app has not taken yet: a fix without a marker for now
+    write_candidates(&d, &[("keyed", Some(1), None), ("tenth", None, Some("m1a2b3c4d"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    let tenth = model.app.candidate("tenth").unwrap().clone();
+    assert_eq!(model.app.play_slot_of(&tenth), None);
+    assert_eq!(model.app.key_of(&tenth), None); // fixes without a marker have no number key
+    model.app.listen_to(Some("tenth"), None, None, true, &mut model.deck);
+    model.pump();
+    assert_eq!(model.app.active_slot(), SPARE_SLOT);
+    model.app.stop(&mut model.deck);
+    assert_eq!(model.app.active_slot(), SPARE_SLOT);
+    assert_eq!(model.app.play_slot_of(&tenth), Some(SPARE_SLOT));
+    assert_eq!(model.app.candidate_in(SPARE_SLOT).map(|c| c.id.as_str()), Some("tenth"));
+    assert_eq!(model.app.active_label().korean(), "tenth"); // no number to show
+    assert_eq!(model.app.spare_loading_id, None);
+    // its marker arrives and opens: the fix is that marker's 1 now, and its audio moves from the spare slot to
+    // key 1, which goes on playing it
+    d.write(
+        "ai_marks.json",
+        r#"{"schema_version":1,"marks":[{"id":"m1a2b3c4d","start":0.2,"end":0.4,"kind":"noise","note":"칙","amount":"normal","keep":["melody","timing"],"created":"2026-11-23T10:00:00.000+09:00"}]}"#,
+    );
+    model.poll();
+    assert!(model.app.mark("m1a2b3c4d").is_some());
+    model.app.select_mark(Some("m1a2b3c4d"), &mut model.deck);
+    let tenth = model.app.candidate("tenth").unwrap().clone();
+    assert_eq!(model.app.key_of(&tenth), Some(1));
+    assert_eq!(model.app.active_slot(), 1);
+    assert_eq!(model.app.candidate_in(1).map(|c| c.id.as_str()), Some("tenth"));
+    assert!(model.app.candidate_in(SPARE_SLOT).is_none());
+}
+
+// MARK: lyrics and markers
+
+#[test]
+fn line_spans_follow_words_and_anchors_follow_timing() {
+    let d = make_project("lyrics");
+    d.write(
+        "lyrics.json",
+        r#"{"source":"suno","lines":[{"text":"a b","start":0.0,"end":0.9,"section":"1절","words":[{"w":"a","s":0.2,"e":0.4,"est":false},{"w":"b","s":0.5,"e":0.7,"est":false}]}]}"#,
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    let line = model.app.line_spans()[0].clone();
+    assert_eq!(line.s, 0.2); // where it is sung, not the line's own (earlier) start
+    assert_eq!(line.e, 0.7);
+    assert_eq!(line.section.as_deref(), Some("1절"));
+    assert_eq!(model.app.line_span(0.6).map(|l| l.text.as_str()), Some("a b"));
+    model.deck.seek(0.55);
+    model.app.add_mark(&mut model.deck);
+    let a = model.app.marks()[0].anchor.clone().unwrap();
+    assert_eq!(a.text, "b");
+    close(a.offset, 0.05, 1e-9);
+    model.app.nudge_lyrics(0.1); // the words move; the mark stays and its description follows
+    assert_eq!(model.app.marks()[0].start, 0.55);
+    close(model.app.marks()[0].anchor.as_ref().unwrap().offset, -0.05, 1e-9);
+    model.app.reset_lyrics_offset();
+    assert_eq!(model.app.lyrics_offset(), 0.0);
+}
+
+#[test]
+fn opening_another_project_with_lyrics_does_not_take_the_old_marks() {
+    let (a, b) = (make_project("la"), make_project("lb"));
+    let lyrics = |w: &str| format!(r#"{{"lines":[{{"text":"{w}","start":0.1,"end":0.9,"words":[{{"w":"{w}","s":0.1,"e":0.9,"est":false}}]}}]}}"#);
+    a.write("lyrics.json", &lyrics("x"));
+    b.write("lyrics.json", &lyrics("y"));
+    a.write("marks.json", r#"{"schema_version":1,"marks":[{"id":"ma","start":0.5,"end":0.5,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"","updated":""}]}"#);
+    let mut model = Model::new();
+    model.open(&a); // the stored mark has no anchor yet: opening fills it in and saves
+    model.open(&b);
+    assert!(saved(&b).is_empty());
+    assert_eq!(saved(&a)[0].anchor.as_ref().map(|x| x.text.as_str()), Some("x"));
+}
+
+const CHECKUP: &str = r#"{"schema_version":1,"algorithm":"checkup-v1","at":"","checks":[{"check":"sibilance","name":"ㅅ·ㅈ·ㅊ 소리","found":2,"ran":true}],
+ "findings":[
+  {"id":"sibilance-0.2","check":"sibilance","scope":"place","start":0.2,"end":0.38,"fmin":5000,"fmax":10000,"score":12,"kind":"noise",
+   "title":"'스' 소리가 날카로운 것 같아요","detail":"12dB","chain":[{"kind":"deess","on":true,"amount":0.5}]},
+  {"id":"sibilance-0.7","check":"sibilance","scope":"place","start":0.7,"end":0.88,"fmin":5000,"fmax":10000,"score":11,"kind":"noise",
+   "title":"'진' 소리","detail":"11dB","chain":[{"kind":"deess","on":true,"amount":0.5}]},
+  {"id":"top","check":"top","scope":"song","score":2,"kind":"other","title":"고음이 없어요","detail":"보고만"},
+  {"id":"stereo-0.5","check":"stereo","scope":"place","start":0.5,"end":0.6,"fmin":20,"fmax":120,"score":1,"kind":"other",
+   "title":"낮은 소리","detail":""}]}"#;
+
+fn finding_ids(app: &SongApp) -> Vec<String> {
+    app.shown_findings().into_iter().map(|f| f.id.clone()).collect()
+}
+
+#[test]
+fn checkup_findings_are_suggestions_until_accepted() {
+    let d = make_project("checkup");
+    d.write("checkup.json", CHECKUP);
+    let mut model = Model::new();
+    model.open(&d);
+    assert_eq!(finding_ids(&model.app), ["sibilance-0.2", "sibilance-0.7", "top", "stereo-0.5"]);
+    assert!(model.app.marks().is_empty()); // nothing becomes a mark by itself
+    let f = model.app.shown_findings()[0].clone();
+    let id = model.app.accept_finding(&f.id, None, &mut model.deck).unwrap();
+    model.cancel_renders();
+    let m = model.app.mark(&id).unwrap().clone();
+    assert_eq!(m.band(), Some((5000.0, 10000.0)));
+    assert_eq!(m.note, f.title);
+    let cards = model.app.cards(&m);
+    assert_eq!(cards.iter().filter(|c| c.on).map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["deess"]);
+    assert_eq!(cards.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), CardKind::ALL.iter().map(|k| k.raw()).collect::<Vec<_>>());
+    assert_eq!(finding_ids(&model.app), ["sibilance-0.7", "top", "stereo-0.5"]); // marked now: off the list
+    assert!(model.app.accept_finding("top", None, &mut model.deck).is_none()); // a note about the song can't be a mark
+    model.app.dismiss_finding("sibilance-0.7");
+    assert_eq!(finding_ids(&model.app), ["top", "stereo-0.5"]);
+    // no cards proposed: all off, not the usual defaults (which would put EQ on the band)
+    let sid = model.app.accept_finding("stereo-0.5", None, &mut model.deck).unwrap();
+    model.cancel_renders();
+    let low = model.app.mark(&sid).unwrap().clone();
+    assert!(model.app.cards(&low).iter().all(|c| !c.on));
+    assert_eq!(settings(&d).dismissed_findings.unwrap_or_default(), ["sibilance-0.7"]);
+}
+
+#[test]
+fn switching_projects_keeps_marks_in_their_own_project() {
+    let (a, b) = (make_project("a"), make_project("b"));
+    let mut model = Model::new();
+    model.open(&a);
+    model.deck.seek(0.5);
+    model.app.add_mark(&mut model.deck);
+    model.open(&b); // must finish A's write, not move it to B
+    assert_eq!(saved(&a).len(), 1);
+    assert_eq!(saved(&b).len(), 0);
+}
+
+#[test]
+fn adding_a_mark_clears_the_session_selection() {
+    let a = make_project("c");
+    let mut model = Model::new();
+    model.open(&a);
+    model.app.set_selection(Some((0.2, 0.4)), &mut model.deck);
+    model.app.write_session_if_needed(&model.deck);
+    assert!(session(&a).selection.is_some());
+    model.app.add_mark(&mut model.deck);
+    model.app.write_session_if_needed(&model.deck);
+    assert!(session(&a).selection.is_none());
+    close(saved(&a)[0].start, 0.2, 1e-6);
+}
+
+#[test]
+fn asking_choosing_and_undoing() {
+    let a = make_project("d");
+    let mut model = Model::new();
+    model.open(&a);
+    model.deck.seek(0.5);
+    model.app.add_mark(&mut model.deck);
+    let id = model.app.selected_mark_id().unwrap().to_string();
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::Fresh);
+
+    model.app.request(&id);
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::Requested);
+    assert!(model.app.request_text(&id).unwrap().korean().contains(&id));
+
+    model.app.click_to(0.9, &mut model.deck); // moving the playhead keeps the spot open, but keys no longer act on it
+    assert_eq!(model.app.selected_mark_id(), Some(id.as_str()));
+    assert!(!model.app.mark_focused());
+    model.select(Some(&id));
+    assert!(model.app.mark_focused());
+
+    model.app.choose(None, Some(&id)); // keep the original
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::KeptOriginal);
+    model.app.clear_choice(&id);
+    assert_eq!(model.app.state_of(&model.app.marks()[0]), MarkState::Requested);
+
+    model.app.flush(&model.deck);
+    let s = saved(&a)[0].clone();
+    assert!(s.requested.is_some());
+    assert_eq!(s.status, "open");
+}
+
+#[test]
+fn arrow_keys_step_through_markers_in_list_order() {
+    let d = make_project("arrows");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.5, "open", None), ("m3", 0.8, 0.9, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let open = |m: &Model| m.app.selected_mark_id().map(str::to_string);
+    model.app.seek(0.45, &mut model.deck);
+    model.app.open_adjacent_mark(1, &mut model.deck); // none open: the first at or after the playhead
+    assert_eq!(open(&model).as_deref(), Some("m2"));
+    assert!(model.app.mark_focused()); // Delete and ← → act on the marker opened
+    model.app.open_adjacent_mark(1, &mut model.deck);
+    assert_eq!(open(&model).as_deref(), Some("m3"));
+    model.app.open_adjacent_mark(1, &mut model.deck); // the last one stays
+    assert_eq!(open(&model).as_deref(), Some("m3"));
+    for _ in 0..3 {
+        model.app.open_adjacent_mark(-1, &mut model.deck);
+    }
+    assert_eq!(open(&model).as_deref(), Some("m1"));
+    model.select(None);
+    model.app.seek(0.95, &mut model.deck);
+    model.app.open_adjacent_mark(1, &mut model.deck); // nothing after the playhead: nothing opens
+    assert_eq!(open(&model), None);
+    model.app.open_adjacent_mark(-1, &mut model.deck); // none open: the last one before the playhead
+    assert_eq!(open(&model).as_deref(), Some("m3"));
+    model.app.close_mark(&mut model.deck);
+    model.app.seek(0.6, &mut model.deck);
+    model.app.open_adjacent_mark(-1, &mut model.deck);
+    assert_eq!(open(&model).as_deref(), Some("m2"));
+    model.select(Some("m3"));
+    model.app.close_mark(&mut model.deck); // the playhead is at m3's start
+    model.app.open_adjacent_mark(1, &mut model.deck);
+    assert_eq!(open(&model).as_deref(), Some("m3"));
+    // Esc: back to the list with the loop and the selection off
+    model.app.set_looping(true, &mut model.deck);
+    model.app.close_mark(&mut model.deck);
+    assert_eq!(open(&model), None);
+    assert!(!model.looping());
+    assert!(!model.app.mark_focused());
+}
+
+#[test]
+fn a_deleted_marker_comes_back_with_everything_it_had() {
+    let d = make_project("undo");
+    let mut model = Model::new();
+    model.open(&d);
+    model.deck.seek(0.05);
+    model.app.add_mark(&mut model.deck);
+    let earlier = model.app.selected_mark_id().unwrap().to_string();
+    model.app.set_selection(Some((0.2, 0.4)), &mut model.deck);
+    model.app.set_selection_band(Some((2000.0, 6000.0)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let id = model.app.selected_mark_id().unwrap().to_string();
+    model.app.update_mark(&id, |m| {
+        m.note = "칙 소리\n둘째 줄".into();
+        m.requested = Some(iso::now());
+        m.amount = MarkAmount::Hard;
+        m.chosen_candidate_id = Some("original".into());
+        m.status = "resolved".into();
+    });
+    model.deck.seek(0.8);
+    model.app.add_mark(&mut model.deck);
+    let before = model.app.mark(&id).unwrap().clone();
+    assert_eq!(model.app.mark_name(&before).korean(), "칙 소리"); // the memo's first line names it
+
+    model.select(Some(&id));
+    model.app.delete_mark(&id, &mut model.deck);
+    assert!(model.app.mark(&id).is_none());
+    assert_eq!(model.app.selected_mark_id(), None);
+    assert_eq!(model.app.deleted_mark().map(|d| d.number), Some(2));
+    assert_eq!(model.app.deleted_mark().map(|d| d.title.korean()).as_deref(), Some("칙 소리"));
+    assert_eq!(model.app.undo_name(), Some("마커 삭제"));
+
+    model.app.undo_step(&mut model.deck); // Ctrl+Z
+    assert_eq!(model.app.mark(&id), Some(&before)); // memo, band, request, strength: all of it
+    assert_eq!(mark_ids(&model.app)[0..2], [earlier.clone(), id.clone()]); // back in its place, between the others
+    assert_eq!(model.app.selected_mark_id(), Some(id.as_str())); // it was open, so it opens again
+    assert!(model.app.deleted_mark().is_none());
+    model.app.redo_step(&mut model.deck);
+    assert!(model.app.mark(&id).is_none());
+
+    model.app.undo_delete(&mut model.deck); // 되돌리기 on the panel
+    assert_eq!(model.app.mark(&id), Some(&before));
+    assert!(model.app.can_redo()); // it went through Ctrl+Z: redo deletes it again
+    // another step of this list after the delete (none of the marker's fields): the panel puts it back directly,
+    // and Ctrl+Z then has nothing left that would delete it again. (On the Mac that step is the shell's typing,
+    // another target of its UndoManager; here the shell keeps its own text undo, so a step of the list stands in.)
+    model.app.delete_mark(&id, &mut model.deck);
+    model.app.undo.register("Typing", Step::Findings { dismissed: BTreeSet::new() });
+    model.app.undo_delete(&mut model.deck);
+    assert_eq!(model.app.mark(&id), Some(&before));
+    assert_ne!(model.app.undo_name(), Some("마커 삭제"));
+    assert!(!model.app.can_undo()); // no stale marker step left in Ctrl+Z
+    model.app.flush(&model.deck);
+    assert_eq!(saved(&d).iter().find(|m| m.id == id).map(|m| m.note.as_str()), Some("칙 소리\n둘째 줄"));
+
+    // the open marker's loop ends with it
+    model.select(Some(&id));
+    model.app.set_looping(true, &mut model.deck);
+    model.app.delete_mark(&id, &mut model.deck);
+    assert!(!model.looping());
+    model.app.undo_step(&mut model.deck);
+
+    // two markers on the same start: the first one comes back first (its number and ↑/↓ place)
+    model.app.set_selection(Some((0.2, 0.4)), &mut model.deck);
+    model.app.set_selection_band(Some((500.0, 900.0)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let twin = model.app.selected_mark_id().unwrap().to_string();
+    let order = mark_ids(&model.app);
+    assert_eq!(order.iter().position(|x| *x == id).unwrap() + 1, order.iter().position(|x| *x == twin).unwrap());
+    model.app.delete_mark(&id, &mut model.deck);
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(mark_ids(&model.app), order);
+    assert_eq!(model.app.selected_mark_id(), Some(twin.as_str())); // it was not open: the open one stays
+
+    // reopening the same song keeps Ctrl+Z; another song does not get this song's marker back
+    model.app.delete_mark(&id, &mut model.deck);
+    model.open(&d);
+    assert!(model.app.deleted_mark().is_some());
+    assert!(model.app.can_undo());
+    let other = make_project("other");
+    model.open(&other);
+    assert!(model.app.deleted_mark().is_none());
+    assert!(!model.app.can_undo());
+}
+
+#[test]
+fn the_list_counts_what_waits_and_opens_the_next_to_choose() {
+    let d = make_project("counts");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.1, "open", None), ("m2", 0.2, 0.2, "open", None), ("m3", 0.3, 0.3, "resolved", Some("original")), ("m4", 0.4, 0.4, "resolved", Some("gone")), ("m5", 0.5, 0.5, "open", None), ("m6", 0.6, 0.6, "resolved", Some("c6"))],
+    );
+    write_candidates(&d, &[("c2", Some(1), Some("m2")), ("c5", Some(2), Some("m5")), ("c6", Some(3), Some("m6"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    assert_eq!(model.app.candidates().len(), 3);
+    model.app.request("m1");
+    assert_eq!(model.app.state_of(&model.app.marks()[3]), MarkState::ChosenMissing); // its chosen fix was removed
+    assert_eq!(model.app.mark_counts(), MarkCounts { to_choose: 3, waiting: 1, done: 2 });
+    let next = |m: &Model, after: Option<&str>| m.app.next_to_choose(after).map(|x| x.id.clone());
+    assert_eq!(next(&model, None).as_deref(), Some("m2"));
+    for want in ["m2", "m4", "m5", "m2"] {
+        model.app.open_next_to_choose(&mut model.deck); // wraps around
+        assert_eq!(model.app.selected_mark_id(), Some(want));
+    }
+    model.app.choose(Some("c2"), Some("m2"));
+    assert_eq!(model.app.mark_counts(), MarkCounts { to_choose: 2, waiting: 1, done: 3 });
+    assert_eq!(next(&model, None).as_deref(), Some("m4"));
+    assert_eq!(next(&model, Some("m5")).as_deref(), Some("m4")); // wraps around, past the one chosen
+    assert!(!model.app.is_finished(&model.app.marks()[3].clone())); // a removed choice waits again
+    assert!(model.app.is_finished(&model.app.marks()[2].clone()));
+    model.app.choose(None, Some("m4"));
+    assert_eq!(next(&model, Some("m5")), None); // the open one itself is not "next"
+    assert_eq!(next(&model, None).as_deref(), Some("m5"));
+}
+
+#[test]
+fn marking_the_same_spot_again_opens_the_marker_there() {
+    let d = make_project("dupe");
+    let mut model = Model::new();
+    model.open(&d);
+    let sel = |m: &mut Model, a: f64, b: f64| m.app.set_selection(Some((a, b)), &mut m.deck);
+    sel(&mut model, 0.2, 0.4);
+    model.app.add_mark(&mut model.deck);
+    let first = model.app.selected_mark_id().unwrap().to_string();
+    model.select(None);
+    sel(&mut model, 0.2, 0.4);
+    model.app.add_mark(&mut model.deck);
+    assert_eq!(model.app.marks().len(), 1);
+    assert_eq!(model.app.selected_mark_id(), Some(first.as_str()));
+    assert_eq!(model.app.selection(), None);
+    model.select(None);
+    model.app.seek(0.7, &mut model.deck);
+    model.app.add_mark(&mut model.deck); // a point
+    let point = model.app.selected_mark_id().unwrap().to_string();
+    model.app.add_mark(&mut model.deck); // again: it opens, the playhead stays
+    assert_eq!(model.app.selected_mark_id(), Some(point.as_str()));
+    close(model.deck.cursor(), 0.7, 1e-6);
+    model.app.add_mark(&mut model.deck);
+    assert_eq!(model.app.marks().len(), 2);
+    sel(&mut model, 0.2, 0.4); // the same range with a band is another spot
+    model.app.set_selection_band(Some((1000.0, 3000.0)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    assert_eq!(model.app.marks().len(), 3);
+    model.select(None);
+    sel(&mut model, 0.205, 0.405); // within 10 ms on both ends: the same spot
+    model.app.add_mark(&mut model.deck);
+    assert_eq!(model.app.marks().len(), 3);
+    assert_eq!(model.app.selected_mark_id(), Some(first.as_str()));
+    sel(&mut model, 0.2, 0.6); // another end: another spot
+    model.app.add_mark(&mut model.deck);
+    sel(&mut model, 0.25, 0.4); // another start
+    model.app.add_mark(&mut model.deck);
+    assert_eq!(model.app.marks().len(), 5);
+}
+
+// MARK: the number keys and the top switch
+
+#[test]
+fn opening_a_marker_leaves_another_markers_fix() {
+    let d = make_project("follow");
+    write_marks5(&d, &[("mA", 0.1, 0.2, "open", None), ("mB", 0.6, 0.7, "open", None)]);
+    write_candidates(&d, &[("a1", Some(1), Some("mA")), ("b1", Some(2), Some("mB")), ("loose", Some(3), None)], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("mA"));
+    assert_eq!(model.app.candidate_in(1).map(|c| c.id.as_str()), Some("a1"));
+    model.app.press_digit(1, &mut model.deck);
+    assert_eq!(heard(&model).as_deref(), Some("a1"));
+    model.select(Some("mB")); // A's fix sounds like the original here: hear the original
+    assert_eq!(model.app.active_slot(), 0);
+    assert_eq!(model.app.fixed_label().korean(), "b1"); // ` goes to B's fix
+    assert_eq!(model.app.last_candidate_id(), Some("a1")); // still the fix really heard
+    assert_eq!(model.app.candidate_in(1).map(|c| c.id.as_str()), Some("b1")); // B's fix 1 has key 1 now
+    model.app.choose(Some("b1"), Some("mB"));
+    model.select(Some("mA"));
+    model.app.press_digit(1, &mut model.deck);
+    model.select(Some("mB")); // B has a choice: hear it, as soon as its audio is in
+    assert_eq!(heard(&model).as_deref(), Some("b1"));
+    model.app.listen_to(Some("loose"), None, None, true, &mut model.deck); // a fix without a marker plays from its row
+    model.pump();
+    assert_eq!(model.app.active_slot(), SPARE_SLOT);
+    model.select(Some("mA")); // a fix without a marker is left alone
+    assert_eq!(heard(&model).as_deref(), Some("loose"));
+    assert_eq!(model.app.last_candidate_id(), Some("loose"));
+
+    model.pump();
+    model.app.press_digit(1, &mut model.deck);
+    model.app.toggle_removed(&mut model.deck); // hearing what A's fix took out
+    assert!(model.app.hearing_removed());
+    model.select(Some("mB")); // B's chosen fix, not B's difference
+    assert_eq!(heard(&model).as_deref(), Some("b1"));
+    assert!(!model.app.hearing_removed());
+
+    // from the original too: a marker whose fix is chosen opens on that fix; one with nothing chosen opens on
+    // what was playing
+    model.select(None);
+    model.app.set_active(0, &mut model.deck);
+    model.select(Some("mB"));
+    assert_eq!(heard(&model).as_deref(), Some("b1"));
+    model.select(None);
+    model.app.set_active(0, &mut model.deck);
+    model.select(Some("mA"));
+    assert_eq!(model.app.active_slot(), 0);
+
+    // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing
+    model.app.press_digit(1, &mut model.deck);
+    model.app.delete_mark("mA", &mut model.deck); // the page closes; its fix still plays
+    assert_eq!(heard(&model).as_deref(), Some("a1"));
+    model.select(Some("mB"));
+    assert_eq!(heard(&model).as_deref(), Some("a1"));
+    assert_eq!(model.app.active_slot(), SPARE_SLOT);
+    assert_eq!(model.deck.player().active(), SPARE_SLOT);
+    assert_eq!(model.app.candidate_in(1).map(|c| c.id.as_str()), Some("b1"));
+}
+
+#[test]
+fn a_compare_row_offers_the_choice_of_the_sound_it_shows() {
+    let g = ["soft", "normal", "hard"];
+    assert_eq!(row_choice(&g, Some("normal"), Some("normal")), (true, true)); // ✓ 선택됨
+    assert_eq!(row_choice(&g, Some("hard"), Some("normal")), (true, false)); // 이걸로 선택
+    assert_eq!(row_choice(&g, Some("hard"), Some("other")), (false, false));
+    assert_eq!(row_choice(&[], None, Some("original")), (true, true)); // 원본 유지
+    assert_eq!(row_choice(&[], None, Some("normal")), (false, false));
+    assert_eq!(row_choice(&g, Some("soft"), None), (false, false));
+}
+
+#[test]
+fn the_top_switch_waits_for_a_fix_still_loading() {
+    let d = make_project("abwait");
+    write_marks5(&d, &[("mB", 0.6, 0.7, "open", None)]);
+    write_candidates(&d, &[("b1", Some(1), Some("mB"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.select_mark(Some("mB"), &mut model.deck); // b1 is still being read
+    assert!(!model.app.loaded_slots().contains(&1));
+    model.app.toggle_removed(&mut model.deck); // R before it is in: nothing starts, no difference left on
+    assert_eq!(model.app.active_slot(), 0);
+    assert!(!model.app.hearing_removed());
+    assert!(!model.looping());
+    assert!(!model.deck.is_playing());
+    assert!(model.app.status().unwrap().korean().contains('1'));
+    model.pump(); // once it is in, R's difference plays
+    assert_eq!(model.app.active_slot(), 1);
+    assert!(model.app.hearing_removed());
+    model.app.stop(&mut model.deck);
+}
+
+#[test]
+fn the_top_switch_compares_at_the_open_marker() {
+    let d = make_project("ab");
+    write_marks5(&d, &[("mA", 0.1, 0.2, "open", None), ("mB", 0.6, 0.7, "open", None), ("mC", 0.9, 0.95, "open", None)]);
+    write_candidates(&d, &[("a1", Some(1), Some("mA")), ("bk", None, Some("mB"))], &[("bk", 10)]); // B's tenth: no number key
+    std::fs::copy(d.join("audio.wav"), d.join("master-cd34.wav")).unwrap();
+    d.write("master.json", &master_json("master-cd34.wav", "", PLAIN_SETTINGS, r#"{"i":null,"tp":null}"#));
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("mA"));
+    assert!(model.app.loaded_slots().contains(&1) && model.app.loaded_slots().contains(&MASTER_SLOT));
+    model.app.press_digit(1, &mut model.deck);
+    model.select(Some("mB")); // B's only fix has no number key
+    assert_eq!(model.app.active_slot(), 0);
+    model.app.toggle_ab(&mut model.deck); // `: B's fix, loaded into the spare slot (not A's)
+    model.pump();
+    assert_eq!(model.app.active_slot(), SPARE_SLOT);
+    model.app.stop(&mut model.deck);
+    assert_eq!(model.app.candidate_in(SPARE_SLOT).map(|c| c.id.as_str()), Some("bk"));
+
+    // a marker with no fix of its own: `, R and the top switch stay with the original
+    model.select(Some("mA"));
+    model.app.press_digit(1, &mut model.deck);
+    model.select(Some("mC"));
+    assert_eq!(model.app.active_slot(), 0);
+    assert_eq!(model.app.fixed_slot(), 0);
+    assert_eq!(model.app.fixed_label().korean(), "수정본");
+    assert_eq!(model.app.fixed_key(), None);
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    model.app.toggle_removed(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    assert!(!model.app.hearing_removed());
+    model.select(Some("mA")); // at A, R hears what A's fix took out
+    assert_eq!(model.app.fixed_key(), Some(1));
+    model.app.toggle_removed(&mut model.deck);
+    model.pump();
+    assert_eq!(heard(&model).as_deref(), Some("a1"));
+    assert!(model.app.hearing_removed());
+    model.app.set_active(0, &mut model.deck);
+
+    // comparing the original with the 완성본: opening a marker keeps that pair
+    model.select(None);
+    model.app.listen_master(&mut model.deck);
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    model.select(Some("mA"));
+    model.app.toggle_ab(&mut model.deck);
+    assert_eq!(model.app.active_slot(), MASTER_SLOT);
+    model.app.stop(&mut model.deck);
+}
+
+#[test]
+fn a_fix_still_loading_does_not_reopen_the_marker_left() {
+    let d = make_project("late");
+    write_marks5(&d, &[("mA", 0.1, 0.2, "open", None), ("mB", 0.6, 0.7, "open", None)]);
+    write_candidates(&d, &[("keyed", Some(1), Some("mA")), ("tenth", None, Some("mA"))], &[("keyed", 1), ("tenth", 10)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("mA"));
+    let tenth = model.app.candidate("tenth").unwrap().clone();
+    assert_eq!(model.app.key_of(&tenth), None); // the 10th fix of its marker has no number key
+    model.app.listen_to(Some("tenth"), Some("mA"), None, true, &mut model.deck); // into the spare slot first
+    model.app.select_mark(Some("mB"), &mut model.deck); // ↓ before it is in
+    model.pump();
+    assert_eq!(model.app.spare_loading_id, None);
+    model.app.stop(&mut model.deck);
+    assert!(model.app.loaded_slots().contains(&SPARE_SLOT)); // it did load; it just did not take over
+    assert_eq!(model.app.selected_mark_id(), Some("mB"));
+    assert_ne!(model.app.active_slot(), SPARE_SLOT);
+}
+
+#[test]
+fn click_inside_paused_loop_stays_where_clicked() {
+    let a = make_project("e");
+    let mut model = Model::new();
+    model.open(&a);
+    model.app.set_selection(Some((0.2, 0.8)), &mut model.deck);
+    model.app.set_looping(true, &mut model.deck); // paused: jumps to the loop start
+    close(model.deck.cursor(), 0.2, 1e-9);
+    model.app.seek(0.5, &mut model.deck); // a click inside the loop must not snap back to 0.2
+    close(model.deck.cursor(), 0.5, 1e-9);
+}
+
+#[test]
+fn iso_keeps_milliseconds_and_reads_both_offsets() {
+    let a = iso::now();
+    assert!(a.contains('.'), "{a}");
+    assert!(iso::parse("2026-11-12T10:00:00.123+09:00").is_some());
+    assert!(iso::parse("2026-11-12T10:00:00.100+09:00").unwrap() < iso::parse("2026-11-12T10:00:00.900+09:00").unwrap());
+    assert_eq!(iso::parse("2026-11-12T10:00:00+09:00"), iso::parse("2026-11-12T10:00:00+0900"));
+}
+
+fn cand(id: &str, mark: Option<&str>, group: Option<&str>, strength: Option<&str>) -> Candidate {
+    let mut v = serde_json::json!({"id": id, "label": "칙 줄임", "file": format!("candidates/{id}.wav")});
+    if let Some(m) = mark {
+        v["mark_id"] = m.into();
+    }
+    if let Some(g) = group {
+        v["group"] = g.into();
+    }
+    if let Some(s) = strength {
+        v["strength"] = s.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn strengths_fold_into_one_row_in_soft_normal_hard_order() {
+    let m1 = Some("m1");
+    let items = listen_items(&[
+        cand("a", m1, None, None),
+        cand("h", m1, Some("g"), Some("hard")),
+        cand("s", m1, Some("g"), Some("soft")),
+        cand("n", m1, Some("g"), Some("normal")),
+        cand("n2", m1, Some("g"), Some("normal")), // made again: the newer 보통 wins
+        cand("x", m1, Some("lonely"), Some("soft")), // a group of one is a plain row
+        cand("o", Some("m2"), Some("g"), Some("soft")), // same group name at another mark: separate
+    ]);
+    let rows: Vec<Vec<String>> = items.iter().map(|i| i.members().iter().map(|c| c.id.clone()).collect()).collect();
+    assert_eq!(rows, [vec!["a"], vec!["s", "n2", "h"], vec!["n"], vec!["x"], vec!["o"]]);
+}
+
+#[test]
+fn strength_is_part_of_the_title_only_outside_its_group_row() {
+    let m = SongApp::new();
+    assert_eq!(m.title_of(&cand("s", Some("m1"), Some("g"), Some("soft"))).korean(), "칙 줄임 · 약하게");
+    assert_eq!(m.title_of(&cand("a", Some("m1"), None, None)).korean(), "칙 줄임");
+    assert_eq!(m.title_of(&cand("q", Some("m1"), None, Some("soft"))).korean(), "칙 줄임", "no group: the engine would have refused it");
+}
+
+#[test]
+fn box_marks_keep_their_band_and_solo_follows_the_open_mark() {
+    let d = make_project("band");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_selection(Some((0.2, 0.4)), &mut model.deck);
+    model.app.set_selection_band(Some((2000.0, 6000.0)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let boxed = model.app.marks()[0].clone();
+    assert_eq!(boxed.band(), Some((2000.0, 6000.0)));
+    assert_eq!(model.app.selection_band, None); // the box went into the mark
+    assert!(model.app.request_text(&boxed.id).unwrap().korean().contains("2.0–6.0kHz"));
+    model.app.toggle_band_solo(&mut model.deck);
+    assert!(model.app.band_solo);
+    assert_eq!(model.app.solo_band(), Some((2000.0, 6000.0))); // what the top bar shows as "…만"
+    model.deck.seek(0.8);
+    model.app.set_selection(None, &mut model.deck);
+    model.app.add_mark(&mut model.deck); // a plain mark, now open: no band
+    assert_eq!(model.app.marks().last().unwrap().band(), None);
+    assert!(!model.app.band_solo); // solo turned itself off
+    model.app.clear_band(&boxed.id, &mut model.deck);
+    assert_eq!(model.app.mark(&boxed.id).unwrap().band(), None);
+    assert_eq!(crate::model::text::fmt::band(300.0, 1200.0), "300Hz–1.2kHz");
+}
+
+#[test]
+fn cards_start_from_the_mark_and_keep_the_users_changes() {
+    use super::marks::{default_chain, CardChange};
+    let d = make_project("cards");
+    let mut model = Model::new();
+    model.open(&d);
+    model.deck.seek(0.3);
+    model.app.add_mark(&mut model.deck);
+    let m = model.app.marks()[0].clone();
+    let on = |cs: &[crate::model::ChainCard]| cs.iter().filter(|c| c.on).map(|c| c.kind.clone()).collect::<Vec<_>>();
+    assert_eq!(on(&model.app.cards(&m)), ["declick"]); // a point of noise
+    assert_eq!(model.app.cards(&m).iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), CardKind::ALL.iter().map(|k| k.raw()).collect::<Vec<_>>());
+    model.app.update_mark(&m.id, |x| x.amount = MarkAmount::Hard);
+    assert_eq!(model.app.cards(&model.app.marks()[0].clone())[0].amount, 0.8);
+    model.app.set_card(&m.id, CardKind::Denoise, &CardChange { on: Some(true), ..Default::default() }, false);
+    model.app.set_card(&m.id, CardKind::Declick, &CardChange { amount: Some(0.237), ..Default::default() }, false);
+    let mine = model.app.marks()[0].chain.clone().unwrap();
+    assert_eq!(on(&mine), ["declick", "denoise"]);
+    assert_eq!(mine[0].amount, 0.24);
+    model.app.update_mark(&m.id, |x| x.amount = MarkAmount::Soft); // the user's cards stay
+    assert_eq!(model.app.cards(&model.app.marks()[0].clone())[0].amount, 0.24);
+    let mut ranged = m.clone();
+    ranged.end = 2.0;
+    ranged.fmin = Some(3000.0);
+    ranged.fmax = Some(8000.0);
+    assert_eq!(on(&default_chain(&ranged)), ["deshimmer", "eq"]);
+    ranged.kind = MarkKind::Melody;
+    assert!(on(&default_chain(&ranged)).is_empty());
+    let c: Candidate = serde_json::from_str(r#"{"id":"cards-m","slot":3,"label":"카드로 고친 소리","file":"c.wav","cards":true,"chain":[{"kind":"declick","on":true,"amount":0.4}]}"#).unwrap();
+    assert_eq!(c.chain.as_ref().unwrap()[0].amount, 0.4);
+    assert_eq!(c.cards, Some(true));
+}
+
+#[cfg(unix)]
+#[test]
+fn marks_write_failure_does_not_pretend_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = make_project("ro-marks");
+    let mut model = Model::new();
+    model.open(&d);
+    model.deck.seek(0.3);
+    model.app.add_mark(&mut model.deck);
+    let id = model.app.marks()[0].id.clone();
+    assert_eq!(saved(&d).len(), 1);
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    model.app.update_mark(&id, |m| m.note = "실패해야 함".into());
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(model.app.status().unwrap().korean().contains("marks.json을 저장하지 못했어요"));
+    assert_eq!(saved(&d)[0].note, "");
+}
+
+#[test]
+fn move_and_nudge_mark_preserve_span_at_zero_and_re_sort() {
+    let d = make_project("bounds");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_selection(Some((0.1, 0.3)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let m1 = model.app.selected_mark_id().unwrap().to_string();
+    model.app.set_selection(Some((0.5, 0.6)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let m2 = model.app.selected_mark_id().unwrap().to_string();
+
+    model.app.move_mark(&m1, -0.5, &mut model.deck);
+    let at_start = model.app.mark(&m1).unwrap().clone();
+    close(at_start.start, 0.0, 1e-6);
+    close(at_start.end, 0.2, 1e-6);
+
+    model.app.select_mark_with(Some(&m1), false, true, &mut model.deck);
+    model.app.nudge_selected_mark(-1.0, &mut model.deck);
+    let after = model.app.mark(&m1).unwrap().clone();
+    close(after.start, 0.0, 1e-6);
+    close(after.end, 0.2, 1e-6);
+
+    model.app.move_mark(&m1, 0.9, &mut model.deck);
+    let at_end = model.app.mark(&m1).unwrap().clone();
+    close(at_end.start, 0.8, 1e-6);
+    close(at_end.end, 1.0, 1e-6);
+
+    model.app.move_mark(&m1, 0.7, &mut model.deck);
+    assert_eq!(mark_ids(&model.app), [m2, m1]);
+}
+
+#[test]
+fn looping_resets_when_loop_range_becomes_nil() {
+    let d = make_project("loop-nil");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_selection(Some((0.2, 0.5)), &mut model.deck);
+    model.app.set_looping(true, &mut model.deck);
+    assert!(model.looping());
+    model.app.click_to(0.3, &mut model.deck);
+    assert_eq!(model.app.selection(), None);
+    assert_eq!(model.app.loop_range(), None);
+    assert!(!model.looping());
+}
+
+// MARK: AI
+
+#[test]
+fn mcp_status_reads_receipt_and_marks_seen() {
+    use super::ai::McpStatus;
+    let d = make_project("mcpcheck");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.add_mark(&mut model.deck);
+    let id = model.app.marks()[0].id.clone();
+    model.app.request(&id);
+    let mark = model.app.marks()[0].clone();
+    let dir = crate::files::atomic::testdir::TestDir::new("mcp");
+    let path = dir.path().join("mcp_seen.json");
+    let now = iso::parse(&iso::now()).unwrap();
+    let at = |ms: i64| iso::format(ms, 9 * 3600);
+    // the engine writes the project's folder name composed; a Mac may hand it out decomposed
+    let decomposed: String = unicode_normalization::UnicodeNormalization::nfd("mcpcheck").collect();
+    std::fs::write(&path, format!(r#"{{"schema_version":1,"last_seen":"{}","last_tool":"get_requests","profile":"full","project_requests_seen":{{"{decomposed}":"{}"}}}}"#, at(now), at(now + 5000))).unwrap();
+    match model.app.refresh_mcp(&path, now) {
+        McpStatus::Connected { profile, .. } => assert_eq!(profile.as_deref(), Some("full")),
+        other => panic!("expected connected, got {other:?}"),
+    }
+    assert!(model.app.mark_request_seen_by_ai(&mark));
+    let old = at(now - 3_600_000);
+    std::fs::write(&path, format!(r#"{{"schema_version":1,"last_seen":"{old}","last_tool":"get_requests","profile":"core","project_requests_seen":{{"mcpcheck":"{old}"}}}}"#)).unwrap();
+    match model.app.refresh_mcp(&path, now) {
+        McpStatus::SeenBefore { profile, .. } => assert_eq!(profile.as_deref(), Some("core")),
+        other => panic!("expected seen before, got {other:?}"),
+    }
+    assert!(!model.app.mark_request_seen_by_ai(&mark));
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(model.app.refresh_mcp(&path, now), McpStatus::NotConnected);
+}
+
+/// AI marks (the engine's add_marks): taken with a receipt, refused with one, one Ctrl+Z takes the batch
+/// back, and the receipts keep them from coming in again.
+#[test]
+fn ai_marks_come_in_once_and_one_undo_takes_them_back() {
+    let d = make_project("aimarks");
+    write_marks(&d, &[mark_row("m1", 0.2, 0.4)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1"));
+    write_ai_marks(
+        &d,
+        &[
+            ai_row("a1", "0.6", 0.7, "noise", ""),
+            ai_row("a2", "0.205", 0.405, "noise", ""), // m1's spot: joins it
+            ai_row("a3", "0.5", 2.0, "noise", ""),     // past the song's end: refused
+            ai_row("a4", "0.8", 0.8, "nonsense", ""),  // an unknown kind: refused
+        ],
+    );
+    model.poll();
+    assert_eq!(mark_ids(&model.app), ["m1", "a1"]);
+    assert_eq!(model.app.selected_mark_id(), Some("m1")); // the open marker stays
+    let taken = model.app.taken_ai_marks();
+    assert_eq!(taken.get("a1").map(String::as_str), Some("a1"));
+    assert_eq!(taken.get("a2").map(String::as_str), Some("m1"));
+    assert_eq!(taken.get("a3").map(String::as_str), Some(""));
+    assert_eq!(model.app.status().map(|t| t.korean()).as_deref(), Some("AI가 마커 1개를 추가했어요"));
+    assert_eq!(model.app.mark("a1").unwrap().source.as_deref(), Some("ai"));
+    assert_eq!(model.app.undo_name(), Some("AI 마커 추가"));
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(mark_ids(&model.app), ["m1"]);
+    model.app.redo_step(&mut model.deck);
+    assert_eq!(mark_ids(&model.app), ["m1", "a1"]);
+    model.app.undo_step(&mut model.deck);
+    // the same file read again (another app's write, or this one reopened): nothing comes back
+    model.open(&d);
+    assert_eq!(mark_ids(&model.app), ["m1"]);
+    // 숨기기 on an AI mark: gone, and its receipt stays
+    write_ai_marks(&d, &[ai_row("a1", "0.6", 0.7, "noise", ""), ai_row("a5", "0.9", 0.95, "noise", "")]);
+    model.poll();
+    assert_eq!(mark_ids(&model.app), ["m1", "a5"]);
+    model.app.remove_ai_marks(&["a5".to_string()].into_iter().collect(), &mut model.deck);
+    assert_eq!(mark_ids(&model.app), ["m1"]);
+    assert!(model.app.taken_ai_marks().contains_key("a5"));
+}
+
+// MARK: undo
+
+#[test]
+fn song_undo_covers_kind_clear_band_reset_cards_choose_drag_and_dismiss_finding() {
+    use super::marks::CardChange;
+    let d = make_project("song-undo");
+    let id = "m1";
+    d.write("marks.json", r#"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.5,"fmin":1000,"fmax":3000,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#);
+    write_candidates(&d, &[("c1", Some(1), Some(id))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some(id));
+    let first = |m: &Model| m.app.marks()[0].clone();
+
+    // set_kind undo/redo
+    model.app.set_kind(id, MarkKind::Melody);
+    assert!(model.app.can_undo());
+    assert_eq!(first(&model).kind, MarkKind::Melody);
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(first(&model).kind, MarkKind::Noise);
+    model.app.redo_step(&mut model.deck);
+    assert_eq!(first(&model).kind, MarkKind::Melody);
+
+    // clear_band undo/redo
+    model.app.clear_band(id, &mut model.deck);
+    assert_eq!(first(&model).fmin, None);
+    assert_eq!(first(&model).fmax, None);
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(first(&model).fmin, Some(1000.0));
+    assert_eq!(first(&model).fmax, Some(3000.0));
+    model.app.redo_step(&mut model.deck);
+    assert_eq!(first(&model).fmin, None);
+
+    // reset_cards undo
+    model.app.set_card(id, CardKind::Deess, &CardChange { on: Some(true), amount: Some(0.7), ..Default::default() }, false);
+    assert!(first(&model).chain.is_some());
+    model.app.reset_cards(id);
+    assert_eq!(first(&model).chain, None);
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(first(&model).chain.unwrap().iter().find(|c| c.kind == "deess").map(|c| c.amount), Some(0.7));
+    model.cancel_renders();
+
+    // choose + reopen undo
+    model.app.choose(Some("c1"), Some(id));
+    assert_eq!(first(&model).status, "resolved");
+    assert_eq!(first(&model).chosen_candidate_id.as_deref(), Some("c1"));
+    model.app.clear_choice(id);
+    assert_eq!(first(&model).status, "open");
+    assert_eq!(first(&model).chosen_candidate_id, None);
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(first(&model).status, "resolved");
+    assert_eq!(first(&model).chosen_candidate_id.as_deref(), Some("c1"));
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(first(&model).status, "open");
+    assert_eq!(first(&model).chosen_candidate_id, None);
+
+    // nudge_selected_mark + a drag, each one step
+    let s0 = first(&model).start;
+    model.app.nudge_selected_mark(0.1, &mut model.deck);
+    close(first(&model).start, s0 + 0.1, 1e-6);
+    model.app.undo_step(&mut model.deck);
+    close(first(&model).start, s0, 1e-6);
+    model.app.begin_mark_drag(id);
+    model.app.move_mark(id, s0 + 0.1, &mut model.deck);
+    model.app.move_mark(id, s0 + 0.25, &mut model.deck);
+    model.app.end_mark_drag(id);
+    close(first(&model).start, s0 + 0.25, 1e-6);
+    model.app.undo_step(&mut model.deck);
+    close(first(&model).start, s0, 1e-6);
+
+    // dismiss_finding + reset_dismissed_findings undo
+    model.app.dismiss_finding("sib-1");
+    assert!(model.app.dismissed_findings.contains("sib-1"));
+    model.app.undo_step(&mut model.deck);
+    assert!(!model.app.dismissed_findings.contains("sib-1"));
+    model.app.dismiss_finding("sib-1");
+    model.app.reset_dismissed_findings();
+    assert!(model.app.dismissed_findings.is_empty());
+    model.app.undo_step(&mut model.deck);
+    assert!(model.app.dismissed_findings.contains("sib-1"));
+
+    // delete_mark -> a later field edit -> undo_delete keeps the newer field undo
+    model.app.set_selection(Some((0.6, 0.8)), &mut model.deck);
+    model.app.set_selection_band(None, &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let id2 = model.app.marks().last().unwrap().id.clone();
+    let kind2 = model.app.mark(&id2).unwrap().kind;
+    model.app.delete_mark(id, &mut model.deck);
+    assert!(model.app.deleted_mark().is_some());
+    model.app.set_kind(&id2, MarkKind::Ending);
+    assert_eq!(model.app.deleted_mark().map(|d| d.command_z), Some(false));
+    model.app.undo_delete(&mut model.deck);
+    assert!(model.app.mark(id).is_some());
+    assert!(model.app.can_undo());
+    assert_eq!(model.app.undo_name(), Some("마커 유형 변경"));
+    model.app.undo_step(&mut model.deck);
+    assert_eq!(model.app.mark(&id2).unwrap().kind, kind2);
+}
+
+#[test]
+fn stale_chosen_mark_tracked_on_move_and_cleared_on_render_or_reopen() {
+    let d = make_project("stale-fix");
+    let id = "m1";
+    let card = "cards-m1";
+    d.write("marks.json", r#"{"schema_version":1,"marks":[{"id":"m1","start":0.1,"end":0.4,"fmin":800,"fmax":2500,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#);
+    write_candidates(&d, &[(card, Some(1), Some(id))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some(id));
+    model.app.choose(Some(card), Some(id));
+    assert!(model.app.stale_chosen_marks().is_empty());
+    // moving the mark flags the chosen card fix as stale
+    model.app.nudge_selected_mark(0.1, &mut model.deck);
+    assert!(model.app.stale_chosen_marks().contains(id));
+    assert_eq!(model.app.release_checklist(None).quality, super::checklist::CheckState::Review);
+    // a render that finished clears it
+    model.app.render_finished(id, true, "", &mut model.deck);
+    assert!(!model.app.stale_chosen_marks().contains(id));
+    // resizing flags it again, reopening clears it
+    model.app.update_mark(id, |m| m.end += 0.1);
+    assert!(model.app.stale_chosen_marks().contains(id));
+    model.app.clear_choice(id);
+    assert!(!model.app.stale_chosen_marks().contains(id));
+    // clearing the band of a chosen card fix flags it, choosing the original clears it
+    model.app.choose(Some(card), Some(id));
+    model.app.clear_band(id, &mut model.deck);
+    assert!(model.app.stale_chosen_marks().contains(id));
+    model.app.choose(None, Some(id));
+    assert!(!model.app.stale_chosen_marks().contains(id));
+}

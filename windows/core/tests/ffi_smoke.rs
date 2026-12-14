@@ -438,6 +438,134 @@ fn an_engine_command_still_running_is_stopped_when_the_handle_ends() {
     assert_eq!((size(&mark), size(&second)), (a, b), "the engine's helpers were stopped with it");
 }
 
+/// Waits for the events that `pick` keeps, polling as a UI does.
+fn wait_for(handle: *mut AfterTakeCoreHandle, seconds: u64, pick: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let began = Instant::now();
+    let mut seen = Vec::new();
+    while seen.is_empty() && began.elapsed() < Duration::from_secs(seconds) {
+        std::thread::sleep(Duration::from_millis(10));
+        seen = events(handle).into_iter().filter(|e| pick(e)).collect();
+    }
+    seen
+}
+
+/// The song screen's commands (`ffi::song`) on the same handle: a marker opened reads its fix before the
+/// reply, the number keys and ` switch what is heard, a marker dragged and taken back, the folds, the
+/// release checklist; its own writes are no events, another process's files are taken in, and the engine's
+/// 곡 점검 comes back into the screen.
+#[test]
+fn the_song_screen_through_the_c_abi() {
+    let dir = TempDir::new("song");
+    let root = dir.0.join("가상의-노래");
+    make_project(&root);
+    std::fs::write(root.join("marks.json"), r#"{"schema_version":1,"marks":[{"id":"m1","start":0.2,"end":0.4,"kind":"noise","note":"칙","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#).unwrap();
+    let fix = |id: &str, mark: &str| format!(r#"{{"id":"{id}","slot":1,"label":"칙 줄임","file":"candidates/c1.wav","mark_id":"{mark}","created":"2026-12-14T10:00:00.000+09:00"}}"#);
+    std::fs::write(root.join("candidates.json"), format!(r#"{{"schema_version":1,"candidates":[{}]}}"#, fix("c1", "m1"))).unwrap();
+    let py = python();
+    let mut config = json!({"output": "headless", "poll_ms": 1, "lang": "ko"});
+    if let Some(py) = &py {
+        config["engine_program"] = json!(py.to_string_lossy());
+        config["engine_args"] = json!([Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py").to_string_lossy()]);
+    }
+    let config = CString::new(config.to_string()).unwrap();
+    // SAFETY: a NUL-terminated string; no error wanted
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+    refused(handle, json!({"type": "GetAppState"}), "no_project");
+    refused(handle, json!({"type": "SelectMark", "mark": "m1"}), "invalid_argument"); // its field is `id`
+    refused(handle, json!({"type": "Choose", "candidate": 3}), "invalid_argument");
+    ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(state["open"], true);
+    assert_eq!(state["marks"].as_array().unwrap().len(), 1);
+    assert_eq!(state["status"]["key"], "%@ 열림");
+    assert!(state["note_keys"].as_array().unwrap().len() > 10);
+
+    // opening a marker reads its fix into key 1 before the reply
+    assert_eq!(ok(handle, json!({"type": "SelectMark", "id": "m1"}))["mark_id"], "m1");
+    assert_ne!(snapshot(handle).loaded_slots_mask & (1 << 1), 0);
+    assert_eq!(ok(handle, json!({"type": "PressDigit", "digit": 1}))["active_slot"], 1);
+    assert_eq!(snapshot(handle).active_slot, 1);
+    assert_eq!(ok(handle, json!({"type": "ToggleAB"}))["active_slot"], 0);
+    refused(handle, json!({"type": "PressDigit", "digit": 12}), "invalid_argument");
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(state["open_mark"]["id"], "m1");
+    assert_eq!(state["audio"]["fixed_slot"], 1);
+
+    // the easy side: a stretch dragged becomes a marker; deleted, Ctrl+Z brings it back (as on the Mac,
+    // adding one is no undo step)
+    ok(handle, json!({"type": "SetSongEasy", "on": true}));
+    let added = ok(handle, json!({"type": "MarkRange", "start": 1.0, "end": 1.3}))["mark_id"].as_str().unwrap().to_string();
+    let marks = |h| ok(h, json!({"type": "GetAppState"}))["marks"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(marks(handle), ["m1".to_string(), added.clone()]);
+    assert_eq!(ok(handle, json!({"type": "DeleteMark", "id": added}))["deleted"]["number"], 2);
+    assert_eq!(marks(handle), ["m1"]);
+    assert_eq!(ok(handle, json!({"type": "Undo"}))["done"], true);
+    assert_eq!(marks(handle), ["m1".to_string(), added.clone()]);
+    ok(handle, json!({"type": "Redo"}));
+    assert_eq!(marks(handle), ["m1"]);
+    ok(handle, json!({"type": "Undo"}));
+    ok(handle, json!({"type": "SetEasyLevel", "mark": added, "level": "hard"}));
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(state["marks"][1]["amount"], "hard");
+
+    // the folds: one fix, nothing to fold
+    ok(handle, json!({"type": "SelectMark", "id": "m1"}));
+    ok(handle, json!({"type": "ToggleTakesFold"}));
+    let folds = &ok(handle, json!({"type": "GetAppState"}))["folds"];
+    assert_eq!((folds["can_fold_takes"].as_bool(), folds["takes_folded"].as_bool()), (Some(false), Some(false)));
+
+    // the release checklist: six rows, each with its catalogue key
+    let sheet = ok(handle, json!({"type": "ReleaseChecklist"}));
+    let rows = sheet["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|r| r["title"]["key"].is_string() && r["state"].is_string()));
+
+    // the screen's own writes (marks.json, session.json) are not news
+    std::thread::sleep(Duration::from_millis(20));
+    let own: Vec<Value> = events(handle).into_iter().filter(|e| e["type"] == "files_changed").collect();
+    assert!(own.is_empty(), "{own:?}");
+    // a fix another process made for the new marker comes into the screen with its event
+    std::fs::write(root.join("candidates.json"), format!(r#"{{"schema_version":1,"candidates":[{},{}]}}"#, fix("c1", "m1"), fix("c2", &added))).unwrap();
+    let seen = wait_for(handle, 5, |e| e["type"] == "files_changed");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0]["files"], json!(["candidates.json"]));
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    let m2 = state["marks"].as_array().unwrap().iter().find(|m| m["id"] == added.as_str()).unwrap().clone();
+    assert_eq!((m2["state"].as_str(), m2["fixes"].as_u64()), (Some("fixes"), Some(1)), "{m2}");
+
+    // 곡 점검 runs in the engine and its end comes back into the screen
+    if py.is_some() {
+        ok(handle, json!({"type": "RunCheckup"}));
+        assert_eq!(ok(handle, json!({"type": "GetAppState"}))["checkup"]["running"], true);
+        let done = wait_for(handle, 60, |e| e["type"] == "engine_done");
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!((done[0]["ok"].as_bool(), done[0]["app"].as_str()), (Some(true), Some("checkup")));
+        let checkup = &ok(handle, json!({"type": "GetAppState"}))["checkup"];
+        assert_eq!((checkup["running"].as_bool(), checkup["found"].as_u64()), (Some(false), Some(1)));
+        assert_eq!(checkup["findings"][0]["id"], "sibilance-0.5");
+        let id = ok(handle, json!({"type": "AcceptFinding", "id": "sibilance-0.5"}))["mark_id"].as_str().unwrap().to_string();
+        // its cards go to the engine's render (the stand-in does not know it: the render fails, and says so)
+        let done = wait_for(handle, 60, |e| e["type"] == "engine_done");
+        assert_eq!((done[0]["app"].as_str(), done[0]["mark_id"].as_str()), (Some("render"), Some(id.as_str())));
+        assert_eq!(ok(handle, json!({"type": "GetAppState"}))["rendering_mark"], Value::Null);
+    } else {
+        assert!(std::env::var_os("AFTERTAKE_REQUIRE_ENGINE").is_none(), "AFTERTAKE_REQUIRE_ENGINE is set, and there is no Python to stand in for the engine");
+    }
+
+    // the same song opened again keeps its undo; closing saves it
+    ok(handle, json!({"type": "SetKind", "id": "m1", "kind": "beat"}));
+    ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["undo"]["undo_name"], "마커 유형 변경");
+    ok(handle, json!({"type": "CloseProject"}));
+    let saved: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    assert!(saved["marks"].as_array().unwrap().iter().any(|m| m["id"] == added.as_str() && m["amount"] == "hard"));
+    refused(handle, json!({"type": "Undo"}), "no_project");
+    // SAFETY: ended once
+    unsafe { aftertake_core_destroy(handle) };
+}
+
 /// The built library, opened as the app opens the DLL: its functions found by name, and called.
 #[cfg(unix)]
 #[test]

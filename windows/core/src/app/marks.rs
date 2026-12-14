@@ -1,0 +1,1284 @@
+//! The marker list (`AppModel.swift`: `// MARK: marks`, `asking Claude`, `처리 카드`, `곡 전체 점검`):
+//! adding, moving, deleting and bringing back a marker, choosing among its fixes, its effect cards and band,
+//! 곡 점검's places, and the undo steps all of these make.
+
+use std::collections::BTreeSet;
+
+use super::undo::{DeletedMark, Mode, Step};
+use super::{round_to, Deck, EngineRequest, SongApp};
+use crate::model::text::{self, fmt, Arg, Text};
+use crate::model::{iso, Candidate, CardKind, ChainCard, Finding, Mark, MarkAmount, MarkKind, MelodyTrack};
+
+/// What a marker is waiting for (the list on the right).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkState {
+    Fresh,
+    Requested,
+    /// fixes to choose from (three strengths of one recipe count once; put away ones not)
+    Fixes(usize),
+    Chosen,
+    KeptOriginal,
+    /// the chosen fix was removed (by an AI, or by hand): it needs a choice again
+    ChosenMissing,
+}
+
+impl MarkState {
+    pub fn raw(self) -> &'static str {
+        match self {
+            MarkState::Fresh => "fresh",
+            MarkState::Requested => "requested",
+            MarkState::Fixes(_) => "fixes",
+            MarkState::Chosen => "chosen",
+            MarkState::KeptOriginal => "kept_original",
+            MarkState::ChosenMissing => "chosen_missing",
+        }
+    }
+
+    /// The list heading's group: 고를 것 (to choose), 요청 대기 (waiting), 끝남 (done), or none.
+    pub fn group(self) -> Option<&'static str> {
+        match self {
+            MarkState::Fixes(_) | MarkState::ChosenMissing => Some("to_choose"),
+            MarkState::Requested => Some("waiting"),
+            MarkState::Chosen | MarkState::KeptOriginal => Some("done"),
+            MarkState::Fresh => None,
+        }
+    }
+}
+
+/// The list heading's counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MarkCounts {
+    pub to_choose: usize,
+    pub waiting: usize,
+    pub done: usize,
+}
+
+/// The listen list: fixed versions in order, one recipe at several strengths folded into one row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListenItem {
+    Single(Box<Candidate>),
+    /// soft, normal, hard order; one per strength
+    Strengths(Vec<Candidate>),
+}
+
+impl ListenItem {
+    pub fn id(&self) -> String {
+        match self {
+            ListenItem::Single(c) => c.id.clone(),
+            ListenItem::Strengths(cs) => format!("g:{}", cs.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(",")),
+        }
+    }
+
+    pub fn members(&self) -> Vec<&Candidate> {
+        match self {
+            ListenItem::Single(c) => vec![c.as_ref()],
+            ListenItem::Strengths(cs) => cs.iter().collect(),
+        }
+    }
+}
+
+/// Groups by (mark, group). Within a group the newest candidate of each strength wins; an older one of the
+/// same strength stays as its own row, and a group left with one strength is a plain row.
+pub fn listen_items(cs: &[Candidate]) -> Vec<ListenItem> {
+    let key = |c: &Candidate| -> Option<String> {
+        let g = c.group.as_ref()?;
+        let s = c.strength_level()?;
+        Some(format!("{}|{}|{}", c.mark_id.as_deref().unwrap_or(""), g, s.raw()))
+    };
+    let mut newest: std::collections::BTreeMap<String, &Candidate> = std::collections::BTreeMap::new();
+    for c in cs {
+        if let Some(k) = key(c) {
+            newest.insert(k, c);
+        }
+    }
+    let group_key = |c: &Candidate| format!("{}|{}", c.mark_id.as_deref().unwrap_or(""), c.group.as_deref().unwrap_or(""));
+    let mut groups: std::collections::BTreeMap<String, Vec<&Candidate>> = std::collections::BTreeMap::new();
+    for c in cs {
+        if key(c).is_some_and(|k| newest.get(&k).is_some_and(|n| n.id == c.id)) {
+            groups.entry(group_key(c)).or_default().push(c);
+        }
+    }
+    let order = |c: &Candidate| MarkAmount::ALL.iter().position(|a| Some(*a) == c.strength_level()).unwrap_or(0);
+    let mut out = Vec::new();
+    let mut placed: BTreeSet<String> = BTreeSet::new();
+    for c in cs {
+        let gk = group_key(c);
+        match groups.get(&gk) {
+            Some(members) if c.group.is_some() && c.strength_level().is_some() && members.iter().any(|m| m.id == c.id) && members.len() > 1 => {
+                if placed.insert(gk) {
+                    let mut sorted: Vec<Candidate> = members.iter().map(|m| (*m).clone()).collect();
+                    sorted.sort_by_key(order);
+                    out.push(ListenItem::Strengths(sorted));
+                }
+            }
+            _ => out.push(ListenItem::Single(Box::new(c.clone()))),
+        }
+    }
+    out
+}
+
+/// M's rule for one spot marked twice: start and end each within 10 ms, the same band and the same note.
+pub fn is_same_spot(a: &Mark, b: &Mark) -> bool {
+    (a.start - b.start).abs() < 0.01 && (a.end - b.end).abs() < 0.01 && a.fmin == b.fmin && a.fmax == b.fmax && a.pitch == b.pitch && a.pitch_part == b.pitch_part
+}
+
+/// The user's own words for a marker: the first line of its memo, if there is one.
+pub fn memo_title(m: &Mark) -> Option<String> {
+    let first = m.note.split(['\n', '\r', '\u{2028}', '\u{2029}', '\u{85}', '\u{0B}', '\u{0C}']).find(|l| !l.is_empty()).unwrap_or("");
+    let first = first.trim_matches([' ', '\t']);
+    (!first.is_empty()).then(|| first.to_string())
+}
+
+/// A row of 비교 듣기: whether it holds the marker's choice and whether the sound it shows is the choice.
+/// `shown` is the member shown, None for the original row.
+pub fn row_choice(members: &[&str], shown: Option<&str>, chosen: Option<&str>) -> (bool, bool) {
+    let Some(shown) = shown else {
+        let kept = chosen == Some("original");
+        return (kept, kept);
+    };
+    (chosen.is_some_and(|c| members.contains(&c)), Some(shown) == chosen)
+}
+
+/// "m" and six hex digits, as the Mac app names a new marker.
+pub fn new_mark_id() -> String {
+    format!("m{}", &crate::files::atomic::token()[..6])
+}
+
+/// 약하게 / 보통 / 세게 as the cards' amount (`defaultChain`, `easyFactor`).
+pub fn amount_factor(a: MarkAmount) -> f64 {
+    match a {
+        MarkAmount::Soft => 0.3,
+        MarkAmount::Normal => 0.5,
+        MarkAmount::Hard => 0.8,
+    }
+}
+
+/// The broad cards start gentler (the engine's START).
+fn start_factor(k: CardKind) -> f64 {
+    match k {
+        CardKind::Declick | CardKind::Attenuate | CardKind::Deess => 1.0,
+        CardKind::Tonal | CardKind::Warmth => 0.5,
+        CardKind::Denoise | CardKind::Deshimmer | CardKind::Eq | CardKind::Dyneq => 0.6,
+        CardKind::Pitch => 0.75,
+    }
+}
+
+/// The cards a mark starts with (the engine's default_chain): its kind, length and band decide which are on,
+/// its 고칠 세기 how strong.
+pub fn default_chain(m: &Mark) -> Vec<ChainCard> {
+    let amt = amount_factor(m.amount);
+    let mut on: Vec<CardKind> = Vec::new();
+    if m.kind == MarkKind::Noise {
+        if m.is_point() || m.end - m.start < 0.3 {
+            on = vec![CardKind::Declick];
+        } else if m.band().is_some() {
+            on = vec![CardKind::Deshimmer, CardKind::Eq];
+        } else {
+            on = vec![CardKind::Denoise];
+        }
+    }
+    CardKind::ALL
+        .iter()
+        .map(|k| {
+            let mut c = ChainCard::new(k.raw(), on.contains(k), (amt * start_factor(*k) * 100.0).round() / 100.0);
+            if *k == CardKind::Pitch {
+                c.cents = Some(0.0);
+                c.shift_ms = Some(0.0);
+            }
+            c
+        })
+        .collect()
+}
+
+/// A card a stored chain does not have (an older file, or a card added since): off, at its usual strength.
+pub fn missing_card(k: CardKind) -> ChainCard {
+    if k == CardKind::Pitch {
+        let mut c = ChainCard::new(k.raw(), false, 0.75);
+        c.cents = Some(0.0);
+        c.shift_ms = Some(0.0);
+        c
+    } else {
+        ChainCard::new(k.raw(), false, 0.5)
+    }
+}
+
+/// Every card, in the engine's order (음정/박자 last).
+pub fn cards_for(m: &Mark) -> Vec<ChainCard> {
+    let mine = m.chain.clone().unwrap_or_else(|| default_chain(m));
+    CardKind::ALL.iter().map(|k| mine.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k))).collect()
+}
+
+/// One card changed (`AppModel.setCard`); `None` leaves that part as it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CardChange {
+    pub on: Option<bool>,
+    pub amount: Option<f64>,
+    pub cents: Option<f64>,
+    pub shift_ms: Option<f64>,
+    pub formant: Option<bool>,
+}
+
+impl SongApp {
+    // MARK: reading the list
+
+    /// A marker's number (1-based, its place in the list).
+    pub fn number_of_mark(&self, m: &Mark) -> usize {
+        self.marks.iter().position(|x| x.id == m.id).unwrap_or(0) + 1
+    }
+
+    pub fn mark(&self, id: &str) -> Option<&Mark> {
+        self.marks.iter().find(|m| m.id == id)
+    }
+
+    /// Fixed versions made for a mark; `None` gives the ones not tied to any mark.
+    pub fn candidates_for(&self, mark_id: Option<&str>) -> Vec<&Candidate> {
+        self.candidates
+            .iter()
+            .filter(|c| match mark_id {
+                Some(id) => c.mark_id.as_deref() == Some(id),
+                None => c.mark_id.as_ref().is_none_or(|id| !self.marks.iter().any(|m| &m.id == id)),
+            })
+            .collect()
+    }
+
+    /// The fixed versions listed for a mark, without the ones put away.
+    pub fn shown_candidates(&self, mark_id: Option<&str>) -> Vec<&Candidate> {
+        self.candidates_for(mark_id).into_iter().filter(|c| !self.archived.contains(&c.id)).collect()
+    }
+
+    /// The ones put away (보관), folded under the list.
+    pub fn archived_candidates(&self, mark_id: Option<&str>) -> Vec<&Candidate> {
+        self.candidates_for(mark_id).into_iter().filter(|c| self.archived.contains(&c.id)).collect()
+    }
+
+    pub fn candidate(&self, id: &str) -> Option<&Candidate> {
+        self.candidates.iter().find(|c| c.id == id)
+    }
+
+    /// The user's own card render for a mark, if made.
+    pub fn card_candidate(&self, mark_id: &str) -> Option<&Candidate> {
+        let id = format!("cards-{mark_id}");
+        self.candidates.iter().find(|c| c.id == id)
+    }
+
+    /// A fix's number: counted from 1 within its marker, never changed. The stored one, else the backfill's.
+    pub fn number_of(&self, c: &Candidate) -> Option<i64> {
+        c.stored_number().or_else(|| self.numbers.get(&c.id).copied())
+    }
+
+    /// The digit that plays a fix: its number, when it belongs to the open marker and is 1-9.
+    pub fn key_of(&self, c: &Candidate) -> Option<i64> {
+        let open = self.selected_mark_id.as_deref()?;
+        let n = self.number_of(c)?;
+        (c.mark_id.as_deref() == Some(open) && (1..=9).contains(&n)).then_some(n)
+    }
+
+    /// The open marker's fix with this number.
+    pub fn fix_number(&self, n: i64, mark_id: &str) -> Option<&Candidate> {
+        self.candidates.iter().find(|c| c.mark_id.as_deref() == Some(mark_id) && self.number_of(c) == Some(n))
+    }
+
+    /// A fixed version's name with its strength: "칙 소리 줄임 · 세게".
+    pub fn title_of(&self, c: &Candidate) -> Text {
+        match c.strength_level() {
+            Some(s) if c.group.is_some() && !c.label.ends_with(&text::mark_amount_label(s).korean()) => {
+                Text::Concat(vec![text::candidate_label(c), Text::plain(" · "), text::mark_amount_label(s)])
+            }
+            _ => text::candidate_label(c),
+        }
+    }
+
+    pub fn state_of(&self, m: &Mark) -> MarkState {
+        if m.status == "resolved" {
+            if m.chosen_candidate_id.as_deref() == Some("original") {
+                return MarkState::KeptOriginal;
+            }
+            let there = m.chosen_candidate_id.as_deref().is_some_and(|id| self.candidates.iter().any(|c| c.id == id));
+            return if there { MarkState::Chosen } else { MarkState::ChosenMissing };
+        }
+        let shown: Vec<Candidate> = self.shown_candidates(Some(&m.id)).into_iter().cloned().collect();
+        let n = listen_items(&shown).len();
+        if n > 0 {
+            return MarkState::Fixes(n);
+        }
+        if m.requested.is_none() {
+            MarkState::Fresh
+        } else {
+            MarkState::Requested
+        }
+    }
+
+    pub fn mark_counts(&self) -> MarkCounts {
+        let mut n = MarkCounts::default();
+        for m in &self.marks {
+            match self.state_of(m).group() {
+                Some("to_choose") => n.to_choose += 1,
+                Some("waiting") => n.waiting += 1,
+                Some("done") => n.done += 1,
+                _ => {}
+            }
+        }
+        n
+    }
+
+    /// The next marker after `id` (wrapping around) whose fixes wait for a choice.
+    pub fn next_to_choose(&self, after: Option<&str>) -> Option<&Mark> {
+        let len = self.marks.len();
+        let start = after.and_then(|i| self.marks.iter().position(|m| m.id == i)).map_or(0, |p| p + 1).min(len);
+        self.marks[start..]
+            .iter()
+            .chain(self.marks[..start].iter())
+            .find(|m| Some(m.id.as_str()) != after && matches!(self.state_of(m), MarkState::Fixes(_) | MarkState::ChosenMissing))
+    }
+
+    /// 고를 것 (the list heading) and 다음 고를 곳 (the marker page).
+    pub fn open_next_to_choose(&mut self, deck: &mut dyn Deck) {
+        let after = self.selected_mark_id.clone();
+        if let Some(id) = self.next_to_choose(after.as_deref()).map(|m| m.id.clone()) {
+            self.select_mark(Some(&id), deck);
+        }
+    }
+
+    /// Finished: a fix chosen (and still there) or the original kept.
+    pub fn is_finished(&self, m: &Mark) -> bool {
+        matches!(self.state_of(m), MarkState::Chosen | MarkState::KeptOriginal)
+    }
+
+    /// ↑ / ↓: the previous or next marker in the list. With none open, ↓ opens the nearest one at or after the
+    /// playhead and ↑ the nearest one before it.
+    pub fn open_adjacent_mark(&mut self, dir: i32, deck: &mut dyn Deck) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let target = match self.selected_mark_id.as_deref().and_then(|id| self.marks.iter().position(|m| m.id == id)) {
+            Some(i) => {
+                let j = i as i64 + i64::from(dir);
+                (0..self.marks.len() as i64).contains(&j).then(|| self.marks[j as usize].id.clone())
+            }
+            None => {
+                let t = deck.cursor() - 0.001;
+                let pick = if dir > 0 {
+                    self.marks.iter().filter(|m| m.start >= t).min_by(|a, b| a.start.total_cmp(&b.start))
+                } else {
+                    self.marks.iter().filter(|m| m.start < t).max_by(|a, b| a.start.total_cmp(&b.start))
+                };
+                pick.map(|m| m.id.clone())
+            }
+        };
+        if let Some(id) = target {
+            self.select_mark(Some(&id), deck);
+        }
+    }
+
+    /// Where a mark is, in words: "「어느새」 바로 앞", "「어느새」 0.4초 뒤", "「어느새」에서"; with its note.
+    pub fn describe(&self, m: &Mark) -> Text {
+        let place = self.describe_place(m);
+        match m.pitch {
+            Some(p) => Text::Concat(vec![place, Text::plain(format!(" · {}", MelodyTrack::note_name(p)))]),
+            None => place,
+        }
+    }
+
+    fn describe_place(&self, m: &Mark) -> Text {
+        let Some(a) = &m.anchor else { return Text::plain(fmt::clock(m.start)) };
+        let word = || Arg::Text(Text::plain(a.text.clone()));
+        let off = a.offset;
+        if !m.is_point() && m.end >= a.word_start && m.start <= a.word_start + 0.05 {
+            return Text::with("「%@」에서", vec![word()]);
+        }
+        if off.abs() < 0.15 {
+            return Text::with(if off < 0.0 { "「%@」 바로 앞" } else { "「%@」 시작" }, vec![word()]);
+        }
+        if off > 0.0 && self.words.iter().find(|w| w.line == a.line && w.index == a.word).is_some_and(|w| m.start < w.e) {
+            return Text::with("「%@」 중간", vec![word()]);
+        }
+        Text::with("「%@」 %.1f초 %@", vec![word(), Arg::Float(off.abs()), Arg::Text(Text::key(if off < 0.0 { "앞" } else { "뒤" }))])
+    }
+
+    /// Where a time or range is, in words, as for a mark.
+    pub fn describe_range(&self, start: f64, end: f64) -> Text {
+        let mut m = blank_mark("", start, end, MarkKind::Other);
+        m.anchor = self.anchor_for(start);
+        self.describe(&m)
+    }
+
+    /// What a marker is called in the list and on its page: its memo, else where it is.
+    pub fn mark_name(&self, m: &Mark) -> Text {
+        memo_title(m).map(Text::plain).unwrap_or_else(|| self.describe(m))
+    }
+
+    /// The marker the person works on with the keys (Delete, the arrows): the open one while it has the focus.
+    pub fn focused_mark(&self) -> Option<&Mark> {
+        self.selected_mark().filter(|_| self.mark_focused)
+    }
+
+    // MARK: adding and opening
+
+    /// M: a range mark from the selection, else a point mark at the cursor.
+    pub fn add_mark(&mut self, deck: &mut dyn Deck) {
+        let (a, b) = match self.selection {
+            Some((a, b)) if b - a > 0.005 => (a, b),
+            _ => (deck.cursor(), deck.cursor()),
+        };
+        let mut m = blank_mark(&new_mark_id(), round_to(a, 4), round_to(b, 4), self.last_kind);
+        m.anchor = self.anchor_for(a);
+        if let Some((lo, hi)) = self.selection_band {
+            if b > a {
+                m.fmin = Some(lo.round());
+                m.fmax = Some(hi.round());
+            }
+        }
+        if let Some(n) = self.active_picked_note() {
+            // one note of one instrument: fix it on that instrument when its sound lines up with the song
+            m.pitch = Some(n.pitch);
+            m.pitch_part = Some(n.part.clone());
+            if self.fixable_stems().contains(&n.part) {
+                m.stem = Some(n.part);
+            }
+        }
+        self.picked_note = None;
+        // the same spot marked again (same range, band and note) opens the marker already there
+        if let Some(same) = self.marks.iter().find(|x| is_same_spot(x, &m)).map(|x| x.id.clone()) {
+            self.selection = None;
+            self.selection_band = None;
+            deck.set_selection(None);
+            self.select_mark_with(Some(&same), false, true, deck);
+            self.say_key("같은 곳에 이미 마커가 있어서 열었어요");
+            return;
+        }
+        self.marks.push(m.clone());
+        self.sort_marks_stable();
+        self.select_mark_with(Some(&m.id), false, true, deck);
+        // the box went into the marker: the selection and its band end
+        self.selection = None;
+        self.selection_band = None;
+        deck.set_selection(None);
+        self.apply_band(deck);
+        self.save_marks();
+        let d = self.describe(&m);
+        self.say(Text::with("마커 추가됨: %@", vec![Arg::Text(d)]));
+    }
+
+    /// Instruments a fix can be made on (stems.json `fix`).
+    pub fn fixable_stems(&self) -> Vec<String> {
+        self.stems.as_ref().map(|s| s.present().into_iter().filter(|p| p.fix == Some(true)).map(|p| p.part.clone()).collect()).unwrap_or_default()
+    }
+
+    fn sort_marks_stable(&mut self) {
+        // a stable sort: marks sharing a start keep their order (numbers, ↑/↓)
+        self.marks.sort_by(|a, b| a.start.total_cmp(&b.start));
+    }
+
+    /// Open a marker (None: none), seeking to it and hearing its choice.
+    pub fn select_mark(&mut self, id: Option<&str>, deck: &mut dyn Deck) {
+        self.select_mark_with(id, true, true, deck);
+    }
+
+    /// `seek` false keeps the playhead where it is; `hear_choice` false for a caller that switches the sound itself.
+    pub fn select_mark_with(&mut self, id: Option<&str>, seek: bool, hear_choice: bool, deck: &mut dyn Deck) {
+        let id = id.filter(|i| self.marks.iter().any(|m| m.id == *i));
+        let changed = id != self.selected_mark_id.as_deref();
+        // a fix still loading for the marker that was open must not play, and reopen that marker, once it is in
+        if changed && self.spare_listen.as_ref().is_some_and(|w| w.mark_id.as_deref() != id) {
+            self.spare_listen = None;
+        }
+        self.selected_mark_id = id.map(str::to_string);
+        self.mark_focused = id.is_some();
+        self.push_mark_to_deck(deck);
+        self.apply_band(deck);
+        let Some(m) = self.selected_mark().cloned() else {
+            self.after_selection_changed();
+            self.session_dirty = true;
+            return;
+        };
+        self.selection = None;
+        if self.selection_band.take().is_some() {
+            self.apply_band(deck);
+        }
+        deck.set_selection(None);
+        // the easy side: an open marker repeats (its page is for hearing it), from where its loop begins
+        if self.song_easy && !deck.looping() {
+            deck.set_looping(true);
+        }
+        if seek {
+            let t = if self.song_easy {
+                self.loop_range().map_or(m.start, |r| r.0)
+            } else if m.is_point() {
+                (m.start - 0.2).max(0.0)
+            } else {
+                m.start
+            };
+            deck.seek(t);
+        }
+        if changed {
+            self.follow_mark(&m, hear_choice, deck);
+        }
+        self.after_selection_changed();
+        self.session_dirty = true;
+    }
+
+    /// The fold and spectrogram preference follow the open marker.
+    pub(crate) fn after_selection_changed(&mut self) {
+        self.sync_spectrum_preference();
+        self.sync_take_fold();
+    }
+
+    /// ‹ 마커 목록 and Esc: back to the list; the selection and the loop that went with the marker end too.
+    pub fn close_mark(&mut self, deck: &mut dyn Deck) {
+        self.select_mark(None, deck);
+        self.selection = None;
+        if self.selection_band.take().is_some() {
+            self.apply_band(deck);
+        }
+        deck.set_selection(None);
+        deck.set_looping(false);
+    }
+
+    // MARK: changing a marker
+
+    /// Changes a marker: start and end kept in order and inside the song, the word it sits on found again, the
+    /// list kept in time order. A chosen card fix whose spot moved no longer matches its marker.
+    pub fn update_mark(&mut self, id: &str, body: impl FnOnce(&mut Mark)) {
+        let Some(i) = self.marks.iter().position(|m| m.id == id) else { return };
+        let old = self.marks[i].clone();
+        let mut m = old.clone();
+        body(&mut m);
+        if m.end < m.start {
+            std::mem::swap(&mut m.start, &mut m.end);
+        }
+        m.start = m.start.max(0.0);
+        m.end = m.end.max(m.start);
+        m.anchor = self.anchor_for(m.start);
+        m.updated = iso::now();
+        let spot_changed = (m.start - old.start).abs() > 1e-6 || (m.end - old.end).abs() > 1e-6 || m.fmin != old.fmin || m.fmax != old.fmax;
+        if spot_changed && m.chosen_candidate_id.as_deref() == Some(&format!("cards-{}", m.id)) {
+            self.stale_chosen_marks.insert(m.id.clone());
+        }
+        let moved = m.start != old.start;
+        self.marks[i] = m;
+        if moved && !self.marks.windows(2).all(|w| w[0].start <= w[1].start) {
+            self.sort_marks_stable();
+        }
+        self.save_marks();
+        self.after_marks_changed();
+    }
+
+    /// Drag on the timeline: moves a marker, keeping its length, inside the song.
+    pub fn move_mark(&mut self, id: &str, raw_start: f64, deck: &mut dyn Deck) {
+        let d = self.duration();
+        self.update_mark(id, |m| {
+            let len = (m.end - m.start).max(0.0);
+            let max_start = if d > 0.0 { (d - len).max(0.0) } else { raw_start.max(0.0) };
+            let s = raw_start.max(0.0).min(max_start);
+            m.start = s;
+            m.end = s + len;
+        });
+        self.push_mark_to_deck(deck);
+    }
+
+    /// A drag on the timeline begins: the marker's place is kept, so the whole drag is one undo step.
+    pub fn begin_mark_drag(&mut self, id: &str) {
+        if self.mark_drag_start.contains_key(id) {
+            return;
+        }
+        if let Some(m) = self.mark(id) {
+            let span = (m.start, m.end);
+            self.mark_drag_start.insert(id.to_string(), span);
+        }
+    }
+
+    /// The drag ended: one "마커 이동" step back to where it began (none when it did not move).
+    pub fn end_mark_drag(&mut self, id: &str) {
+        let Some((start, end)) = self.mark_drag_start.remove(id) else { return };
+        let Some(cur) = self.mark(id) else { return };
+        if (cur.start - start).abs() <= 1e-6 && (cur.end - end).abs() <= 1e-6 {
+            return;
+        }
+        self.register_field_undo("마커 이동", Step::Timing { id: id.to_string(), start, end });
+    }
+
+    /// Sets a marker's start and end as one undo step ("마커 이동").
+    pub fn set_mark_timing(&mut self, id: &str, start: f64, end: f64, deck: &mut dyn Deck) {
+        self.set_mark_timing_named(id, start, end, "마커 이동", deck);
+    }
+
+    fn set_mark_timing_named(&mut self, id: &str, start: f64, end: f64, name: &'static str, deck: &mut dyn Deck) {
+        let Some(cur) = self.mark(id).cloned() else { return };
+        self.update_mark(id, |m| {
+            m.start = start;
+            m.end = end;
+        });
+        self.push_mark_to_deck(deck);
+        let Some(updated) = self.mark(id) else { return };
+        if (updated.start - cur.start).abs() <= 1e-6 && (updated.end - cur.end).abs() <= 1e-6 {
+            return;
+        }
+        self.register_field_undo(name, Step::Timing { id: id.to_string(), start: cur.start, end: cur.end });
+    }
+
+    /// Arrow keys: move the selected mark by `delta` seconds (both edges), or one edge of a range.
+    pub fn nudge_selected_mark(&mut self, delta: f64, deck: &mut dyn Deck) {
+        let Some(m) = self.selected_mark().cloned() else { return };
+        let d = self.duration();
+        let len = (m.end - m.start).max(0.0);
+        let max_start = if d > 0.0 { (d - len).max(0.0) } else { (m.start + delta).max(0.0) };
+        let s = (m.start + delta).max(0.0).min(max_start);
+        self.set_mark_timing(&m.id, s, s + len, deck);
+        if let Some(u) = self.selected_mark().cloned() {
+            let t = self.describe(&u);
+            self.say(t);
+        }
+    }
+
+    /// Shift+arrow: one edge of a range marker (`start` true moves the start). A point marker moves whole.
+    pub fn nudge_selected_edge(&mut self, delta: f64, start: bool, deck: &mut dyn Deck) {
+        let Some(m) = self.selected_mark().cloned() else { return };
+        if m.is_point() {
+            self.nudge_selected_mark(delta, deck);
+            return;
+        }
+        let d = self.duration();
+        let top = if d > 0.0 { d } else { f64::INFINITY };
+        let (s, e) = if start { ((m.start + delta).clamp(0.0, m.end), m.end) } else { (m.start, (m.end + delta).clamp(m.start, top)) };
+        self.set_mark_timing(&m.id, s, e, deck);
+    }
+
+    pub fn set_kind(&mut self, id: &str, kind: MarkKind) {
+        self.last_kind = kind;
+        self.restore_kind(id, kind, "마커 유형 변경");
+    }
+
+    fn restore_kind(&mut self, id: &str, kind: MarkKind, name: &'static str) {
+        let Some(cur) = self.mark(id).filter(|m| m.kind != kind).cloned() else { return };
+        self.last_kind = kind;
+        self.update_mark(id, |m| m.kind = kind);
+        self.register_field_undo(name, Step::Kind { id: id.to_string(), kind: cur.kind });
+    }
+
+    pub fn set_amount(&mut self, id: &str, amount: MarkAmount) {
+        self.update_mark(id, |m| m.amount = amount);
+    }
+
+    pub fn set_note(&mut self, id: &str, note: &str) {
+        let note = note.to_string();
+        self.update_mark(id, |m| m.note = note);
+    }
+
+    /// What a fix must keep (melody, timing).
+    pub fn set_keep(&mut self, id: &str, keep: Vec<String>) {
+        self.update_mark(id, |m| m.keep = keep);
+    }
+
+    // MARK: delete and bring back
+
+    /// Delete a marker. It can come back (Ctrl+Z, or 되돌리기 on the panel) with everything it had: the memo,
+    /// band, effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
+    pub fn delete_mark(&mut self, id: &str, deck: &mut dyn Deck) {
+        let Some(i) = self.marks.iter().position(|m| m.id == id) else { return };
+        let title = self.mark_name(&self.marks[i]);
+        let m = self.marks.remove(i);
+        let was_open = self.selected_mark_id.as_deref() == Some(id);
+        if was_open {
+            self.selected_mark_id = None;
+            self.mark_focused = false;
+            // it was looping this marker's range
+            if deck.looping() && self.selection.is_none() {
+                deck.set_looping(false);
+            }
+            self.push_mark_to_deck(deck);
+        }
+        self.save_marks();
+        self.after_marks_changed();
+        self.status_serial += 1;
+        let d = DeletedMark { mark: m, number: i + 1, title, was_open, token: self.status_serial, command_z: true };
+        self.deleted_mark = Some(d.clone());
+        self.undo.register("마커 삭제", Step::Restore(Box::new(d)));
+    }
+
+    /// Put a deleted marker back where it was (in time order), and reopen it if it was open.
+    pub fn restore_mark(&mut self, d: &DeletedMark, deck: &mut dyn Deck) {
+        if self.marks.iter().any(|m| m.id == d.mark.id) {
+            return;
+        }
+        // back at its number: a marker sharing its start must not swap places with it
+        let at = (d.number.saturating_sub(1)).min(self.marks.len());
+        self.marks.insert(at, d.mark.clone());
+        if !self.marks.windows(2).all(|w| w[0].start <= w[1].start) {
+            self.sort_marks_stable();
+        }
+        self.save_marks();
+        self.after_marks_changed();
+        if self.deleted_mark.as_ref().is_some_and(|x| x.mark.id == d.mark.id) {
+            self.deleted_mark = None;
+        }
+        // only as Ctrl+Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
+        if self.undo.is_replaying() {
+            self.undo.register("마커 삭제", Step::Delete { id: d.mark.id.clone() });
+        }
+        if d.was_open {
+            self.select_mark(Some(&d.mark.id), deck);
+        }
+        self.say_key("마커를 되돌렸어요");
+    }
+
+    /// 되돌리기 on the panel: Ctrl+Z when this delete is the last thing done, else put the marker back directly
+    /// and drop older marker steps if needed.
+    pub fn undo_delete(&mut self, deck: &mut dyn Deck) {
+        let Some(d) = self.deleted_mark.clone() else { return };
+        if self.undo.undo_name() == Some("마커 삭제") {
+            self.undo_step(deck);
+            if self.marks.iter().any(|m| m.id == d.mark.id) {
+                return;
+            }
+        }
+        if !d.command_z || self.undo.undo_name() == Some("AI 마커 추가") {
+            self.restore_mark(&d, deck);
+            return;
+        }
+        self.undo.clear();
+        self.restore_mark(&d, deck);
+    }
+
+    /// The delete panel went away (its time ran out, or it was closed).
+    pub fn dismiss_deleted(&mut self, token: u64) {
+        if self.deleted_mark.as_ref().is_some_and(|d| d.token == token) {
+            self.deleted_mark = None;
+        }
+    }
+
+    // MARK: choosing
+
+    /// Record the choice for a mark: a fixed version (its id), or `None` to keep the original there. The mark is
+    /// the one given, else the fix's, else the open one.
+    pub fn choose(&mut self, candidate_id: Option<&str>, mark_id: Option<&str>) {
+        let c = candidate_id.and_then(|id| self.candidate(id)).cloned();
+        if candidate_id.is_some() && c.is_none() {
+            self.say_key("수정본이 없어요");
+            return;
+        }
+        let id = mark_id.map(str::to_string).or_else(|| c.as_ref().and_then(|c| c.mark_id.clone())).or_else(|| self.selected_mark_id.clone());
+        let Some(id) = id else {
+            self.say_key("마커를 먼저 선택하세요");
+            return;
+        };
+        let target = c.as_ref().map_or_else(|| "original".to_string(), |c| c.id.clone());
+        let (name, toast) = match &c {
+            Some(c) => ("수정본 선택", Text::with("선택됨: %@", vec![Arg::Text(text::candidate_label(c))])),
+            None => ("원본 유지", Text::key("원본 유지로 선택함")),
+        };
+        self.set_mark_choice(&id, "resolved", Some(target), name, Some(toast.clone()));
+        self.say(toast);
+    }
+
+    /// 원본 유지.
+    pub fn keep_original(&mut self, mark_id: Option<&str>) {
+        self.choose(None, mark_id);
+    }
+
+    /// 선택 취소: the marker waits for a choice again.
+    pub fn clear_choice(&mut self, id: &str) {
+        self.set_mark_choice(id, "open", None, "선택 취소", Some(Text::key("선택 취소됨")));
+        self.say_key("선택 취소됨");
+    }
+
+    fn set_mark_choice(&mut self, id: &str, status: &str, chosen: Option<String>, name: &'static str, toast: Option<Text>) {
+        let Some(cur) = self.mark(id).cloned() else { return };
+        self.stale_chosen_marks.remove(id);
+        if cur.status == status && cur.chosen_candidate_id == chosen {
+            return;
+        }
+        let new_status = status.to_string();
+        self.update_mark(id, |m| {
+            m.status = new_status;
+            m.chosen_candidate_id = chosen;
+        });
+        if let Some(t) = toast {
+            self.say(t);
+        }
+        let revert_toast = (cur.status == "open").then(|| Text::key("선택 취소됨"));
+        self.register_field_undo(name, Step::Choice { id: id.to_string(), status: cur.status, chosen: cur.chosen_candidate_id, toast: revert_toast });
+    }
+
+    /// 고쳐 달라고 하기: the mark is flagged in marks.json; an AI finds it with get_requests.
+    pub fn request(&mut self, id: &str) {
+        self.update_mark(id, |m| m.requested = Some(iso::now()));
+        self.say_key("요청 목록에 추가함");
+    }
+
+    pub fn cancel_request(&mut self, id: &str) {
+        self.update_mark(id, |m| m.requested = None);
+        self.say_key("요청 목록에서 뺌");
+    }
+
+    // MARK: 보관
+
+    /// 보관: put tried fixes away. They fold under the list, keep their numbers (and number keys) and still play
+    /// from their rows. A chosen one is never put away.
+    pub fn archive(&mut self, ids: &[String]) {
+        let ids: Vec<String> = ids.iter().filter(|id| !self.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(id.as_str())) && !self.archived.contains(*id)).cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.archived.extend(ids.iter().cloned());
+        self.write_settings();
+        self.say_key("보관함으로 옮겼어요");
+        self.register_field_undo("보관", Step::Archive { ids, archive: false });
+        self.after_selection_changed();
+    }
+
+    pub fn unarchive(&mut self, ids: &[String]) {
+        let ids: Vec<String> = ids.iter().filter(|id| self.archived.contains(*id)).cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in &ids {
+            self.archived.remove(id);
+        }
+        self.write_settings();
+        self.say_key("보관함에서 꺼냈어요");
+        self.register_field_undo("보관", Step::Archive { ids, archive: true });
+        self.after_selection_changed();
+    }
+
+    // MARK: 처리 카드
+
+    /// Every card of a marker, in the engine's order.
+    pub fn cards(&self, m: &Mark) -> Vec<ChainCard> {
+        cards_for(m)
+    }
+
+    /// Change one card. `render` false while a slider is being dragged. 음정/박자's move is kept in the engine's
+    /// range: `cents` ±200, `shift_ms` ±120 (to 0.1).
+    pub fn set_card(&mut self, mark_id: &str, kind: CardKind, change: &CardChange, render: bool) {
+        let Some(m) = self.mark(mark_id).cloned() else { return };
+        let mut chain = cards_for(&m);
+        let Some(i) = chain.iter().position(|c| c.kind == kind.raw()) else { return };
+        if let Some(on) = change.on {
+            chain[i].on = on;
+        }
+        if let Some(a) = change.amount.filter(|a| a.is_finite()) {
+            chain[i].amount = (a.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+        }
+        if let Some(c) = change.cents.filter(|c| c.is_finite()) {
+            chain[i].cents = Some((c.clamp(-200.0, 200.0) * 10.0).round() / 10.0);
+        }
+        if let Some(s) = change.shift_ms.filter(|s| s.is_finite()) {
+            chain[i].shift_ms = Some((s.clamp(-120.0, 120.0) * 10.0).round() / 10.0);
+        }
+        if let Some(f) = change.formant {
+            chain[i].formant = Some(f);
+        }
+        if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
+            self.stale_chosen_marks.insert(mark_id.to_string());
+        }
+        self.update_mark(mark_id, |m| m.chain = Some(chain));
+        if render {
+            self.schedule_render(mark_id);
+        }
+    }
+
+    /// 처음대로: back to the defaults for this spot.
+    pub fn reset_cards(&mut self, mark_id: &str) {
+        self.set_mark_chain(mark_id, None, "이펙트 초기화");
+    }
+
+    pub(crate) fn set_mark_chain(&mut self, mark_id: &str, chain: Option<Vec<ChainCard>>, name: &'static str) {
+        let Some(cur) = self.mark(mark_id).cloned() else { return };
+        if cur.chain == chain {
+            return;
+        }
+        if cur.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
+            self.stale_chosen_marks.insert(mark_id.to_string());
+        }
+        self.update_mark(mark_id, |m| m.chain = chain);
+        self.schedule_render(mark_id);
+        self.register_field_undo(name, Step::Chain { id: mark_id.to_string(), chain: cur.chain });
+    }
+
+    /// 대역 지우기 (a band comes onto a marker only with it: a box on the spectrogram, then M).
+    pub fn clear_band(&mut self, id: &str, deck: &mut dyn Deck) {
+        self.set_mark_band(id, None, None, "대역 지우기", Some(Text::key("대역 지움")));
+        self.apply_band(deck);
+    }
+
+    fn set_mark_band(&mut self, id: &str, fmin: Option<f64>, fmax: Option<f64>, name: &'static str, toast: Option<Text>) {
+        let Some(cur) = self.mark(id).cloned() else { return };
+        if cur.fmin == fmin && cur.fmax == fmax {
+            return;
+        }
+        self.update_mark(id, |m| {
+            m.fmin = fmin;
+            m.fmax = fmax;
+        });
+        if let Some(t) = toast {
+            self.say(t);
+        }
+        // the effects fix was made for the band: make it again for the whole range
+        if let Some(m) = self.mark(id).cloned() {
+            if (self.card_candidate(id).is_some() || m.chain.is_some()) && cards_for(&m).iter().any(ChainCard::is_active) {
+                self.schedule_render(id);
+            }
+        }
+        let back = if cur.fmin.is_some() { Text::key("대역 복원됨") } else { Text::key("대역 지움") };
+        self.register_field_undo(name, Step::Band { id: id.to_string(), fmin: cur.fmin, fmax: cur.fmax, toast: Some(back) });
+    }
+
+    /// 쉽게 다듬기 changing a marker's cards along with what goes with them (its kind, strength, name): saved and
+    /// rendered like any card change.
+    pub(crate) fn apply_easy(&mut self, mark_id: &str, body: impl FnOnce(&mut Mark)) {
+        let Some(m) = self.mark(mark_id) else { return };
+        if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
+            self.stale_chosen_marks.insert(mark_id.to_string());
+        }
+        self.update_mark(mark_id, body);
+        self.schedule_render(mark_id);
+    }
+
+    // MARK: rendering a marker's cards
+
+    /// A card render is asked for (the Mac app waits 0.3 s for more changes; here the caller takes it with
+    /// `take_engine_requests`, which starts what is waiting).
+    pub fn schedule_render(&mut self, mark_id: &str) {
+        if !self.scheduled_renders.iter().any(|m| m == mark_id) {
+            self.scheduled_renders.push(mark_id.to_string());
+        }
+    }
+
+    /// Starts every render asked for that can start (one at a time) and returns the engine commands to run:
+    /// `render <project> <mark>` and `checkup <project>`.
+    pub fn take_engine_requests(&mut self) -> Vec<EngineRequest> {
+        for id in std::mem::take(&mut self.scheduled_renders) {
+            self.start_render(&id);
+        }
+        std::mem::take(&mut self.engine_requests)
+    }
+
+    fn start_render(&mut self, mark_id: &str) {
+        let Some(m) = self.mark(mark_id).cloned() else { return };
+        if self.rendering_mark_id.is_some() {
+            if !self.render_again.iter().any(|x| x == mark_id) {
+                self.render_again.push(mark_id.to_string());
+            }
+            return;
+        }
+        // with every card off the engine removes the card sound (nothing to make)
+        if !cards_for(&m).iter().any(ChainCard::is_active) && self.card_candidate(mark_id).is_none() {
+            self.say_key("켜진 이펙트가 없어요");
+            return;
+        }
+        // the engine reads the cards from marks.json: with saving stopped, made once it saves again
+        if !self.marks_written() {
+            self.render_after_stop.insert(mark_id.to_string());
+            return;
+        }
+        let Some(root) = self.root.clone() else { return };
+        self.rendering_mark_id = Some(mark_id.to_string());
+        if self.archived.remove(&format!("cards-{mark_id}")) {
+            self.write_settings(); // changed cards are a live try again
+        }
+        self.say_key("이펙트 수정본 만드는 중…");
+        self.engine_requests.push(EngineRequest::Render {
+            mark_id: mark_id.to_string(),
+            args: vec!["render".into(), root.to_string_lossy().into_owned(), mark_id.to_string()],
+        });
+    }
+
+    /// Renders that waited for marks.json to save again.
+    pub(crate) fn render_waiting(&mut self) {
+        for id in std::mem::take(&mut self.render_after_stop) {
+            self.schedule_render(&id);
+        }
+    }
+
+    /// The marker a card render is being made for.
+    pub fn rendering_mark_id(&self) -> Option<&str> {
+        self.rendering_mark_id.as_deref()
+    }
+
+    /// A card render is over: what came of it, the new sound when the original is heard at that marker, then
+    /// the next render waiting. `output` is what the engine wrote.
+    pub fn render_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn Deck) {
+        self.rendering_mark_id = None;
+        if ok && output.contains("모두 꺼서") {
+            self.stale_chosen_marks.remove(mark_id);
+            self.reload("candidates.json", deck);
+            self.say_key("이펙트를 모두 꺼서 이펙트 수정본을 지웠어요");
+        } else if ok {
+            self.stale_chosen_marks.remove(mark_id);
+            self.reload("candidates.json", deck);
+            if let Some(c) = self.card_candidate(mark_id).cloned() {
+                let here = self.selected_mark_id.as_deref() == Some(mark_id);
+                let marker = self.mark(mark_id).cloned();
+                if let (false, Some(m), Some(n)) = (here, marker, self.number_of(&c)) {
+                    let k = self.number_of_mark(&m) as i64;
+                    self.say(Text::with("마커 %lld의 이펙트 수정본 완성 (%lld번)", vec![Arg::Int(k), Arg::Int(n)]));
+                } else if let Some(k) = self.key_of(&c) {
+                    self.say(Text::with("이펙트 수정본 완성 (%lld번)", vec![Arg::Int(k)]));
+                    // hearing the original at this spot: switch to the new sound
+                    if self.active_slot == 0 {
+                        if let Some(s) = self.play_slot_of(&c) {
+                            if self.loaded.contains(&s) {
+                                self.set_active(s, deck);
+                            } else {
+                                self.auto_listen = Some(super::AutoListen { slot: s, mark_id: Some(mark_id.to_string()), candidate_id: c.id.clone(), removed: false, autoplay: false });
+                            }
+                        }
+                    }
+                } else if let (true, Some(n)) = (here, self.number_of(&c)) {
+                    self.say(Text::with("이펙트 수정본 완성 (%lld번, 숫자 키 없음: 줄을 눌러 들어요)", vec![Arg::Int(n)]));
+                } else {
+                    self.say_key("이펙트 수정본 완성 (숫자 키 없음: 줄을 눌러 들어요)");
+                }
+            }
+        } else {
+            let last = output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+            self.say(Text::Concat(vec![Text::key("만들지 못했어요: "), Text::plain(last)]));
+        }
+        // the next one waiting; one that cannot start does not hold up the rest
+        while self.rendering_mark_id.is_none() && !self.render_again.is_empty() {
+            let next = self.render_again.remove(0);
+            self.start_render(&next);
+        }
+    }
+
+    // MARK: 곡 전체 점검
+
+    /// Findings still to look at: not dismissed, and (for short places) not already marked.
+    pub fn shown_findings(&self) -> Vec<&Finding> {
+        let Some(c) = &self.checkup else { return Vec::new() };
+        c.findings
+            .iter()
+            .filter(|f| {
+                if self.dismissed_findings.contains(&f.id) {
+                    return false;
+                }
+                match (f.is_place(), f.start, f.end) {
+                    (true, Some(s), Some(e)) if e - s < 5.0 => !self.marks.iter().any(|m| m.start - 0.05 <= e && s <= m.end + 0.05),
+                    _ => true,
+                }
+            })
+            .collect()
+    }
+
+    pub fn checking_up(&self) -> bool {
+        self.checking_up
+    }
+
+    /// 곡 점검: asks for the engine's `checkup`.
+    pub fn run_checkup(&mut self) {
+        if self.checking_up {
+            return;
+        }
+        let Some(root) = self.root.clone() else { return };
+        self.checking_up = true;
+        self.say_key("곡 전체 점검 중…");
+        self.engine_requests.push(EngineRequest::Checkup { args: vec!["checkup".into(), root.to_string_lossy().into_owned()] });
+    }
+
+    /// The checkup ended (`cancelled` when the person stopped it).
+    pub fn checkup_finished(&mut self, ok: bool, cancelled: bool, output: &str, deck: &mut dyn Deck) {
+        self.checking_up = false;
+        self.reload("checkup.json", deck);
+        if cancelled {
+            self.say_key("곡 점검을 취소했어요");
+        } else if ok {
+            let n = self.shown_findings().len();
+            if n > 0 {
+                self.say(Text::with("확인할 곳 %lld개를 찾았어요. 들어 보고 정하세요", vec![Arg::Int(n as i64)]));
+            } else {
+                self.say_key("찾은 문제가 없어요");
+            }
+        } else {
+            let last = output.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            self.say(if last.is_empty() { Text::key("점검 실패") } else { Text::plain(last) });
+        }
+    }
+
+    /// Accept a finding: it becomes an ordinary mark with the finding's band and cards, opened, and its cards are
+    /// rendered. A finding that proposes no cards starts with all of them off. `note` is the memo (the shell
+    /// passes the finding's title in its language; none: the title in Korean).
+    pub fn accept_finding(&mut self, finding_id: &str, note: Option<&str>, deck: &mut dyn Deck) -> Option<String> {
+        let f = self.checkup.as_ref()?.findings.iter().find(|f| f.id == finding_id)?.clone();
+        if !f.is_place() {
+            return None;
+        }
+        let (s, e) = (f.start?, f.end?);
+        let keep = f.keep.clone().filter(|k| !k.is_empty()).unwrap_or_else(|| vec!["melody".into(), "timing".into()]);
+        let mut m = blank_mark(&new_mark_id(), round_to(s, 4), round_to(s.max(e), 4), f.kind);
+        m.note = note.map(str::to_string).unwrap_or_else(|| self.file_words(&text::finding_title(&f)));
+        m.keep = keep;
+        m.anchor = self.anchor_for(s);
+        if let (Some(lo), Some(hi)) = (f.fmin, f.fmax) {
+            if hi > lo {
+                m.fmin = Some(lo);
+                m.fmax = Some(hi);
+            }
+        }
+        if let (Some(p), Some(part)) = (f.pitch, f.pitch_part.clone()) {
+            m.pitch = Some(p);
+            // a guess from the mix has no stem to fix on (and no card): it stays a whole-song mark
+            if f.from_mix != Some(true) && self.fixable_stems().contains(&part) {
+                m.stem = Some(part.clone());
+            }
+            m.pitch_part = Some(part);
+        }
+        let proposed = f.chain.clone().unwrap_or_default();
+        m.chain = Some(CardKind::ALL.iter().map(|k| proposed.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k))).collect());
+        self.marks.push(m.clone());
+        self.sort_marks_stable();
+        self.save_marks();
+        self.select_mark(Some(&m.id), deck);
+        if m.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active)) {
+            self.schedule_render(&m.id);
+        }
+        let d = self.describe(&m);
+        self.say(Text::with("마커 추가됨: %@", vec![Arg::Text(d)]));
+        Some(m.id)
+    }
+
+    pub fn dismiss_finding(&mut self, id: &str) {
+        self.set_finding_dismissed(id, true, "점검 항목 제외");
+    }
+
+    pub fn show_finding_again(&mut self, id: &str) {
+        self.set_finding_dismissed(id, false, "점검 항목 제외");
+    }
+
+    fn set_finding_dismissed(&mut self, id: &str, dismissed: bool, name: &'static str) {
+        if dismissed {
+            if !self.dismissed_findings.insert(id.to_string()) {
+                return;
+            }
+            self.write_settings();
+            self.say_key("목록에서 제외함");
+        } else {
+            if !self.dismissed_findings.remove(id) {
+                return;
+            }
+            self.write_settings();
+            self.say_key("점검 항목을 다시 표시해요");
+        }
+        self.register_field_undo(name, Step::FindingDismissed { id: id.to_string(), dismissed: !dismissed });
+    }
+
+    pub fn reset_dismissed_findings(&mut self) {
+        if self.dismissed_findings.is_empty() {
+            return;
+        }
+        self.restore_dismissed_findings(BTreeSet::new(), "제외한 항목 다시 보기");
+    }
+
+    fn restore_dismissed_findings(&mut self, target: BTreeSet<String>, name: &'static str) {
+        let prev = self.dismissed_findings.clone();
+        if prev == target {
+            return;
+        }
+        let empty = target.is_empty();
+        self.dismissed_findings = target;
+        self.write_settings();
+        if empty {
+            self.say_key("제외했던 점검 항목을 다시 보여줘요");
+        }
+        self.register_field_undo(name, Step::Findings { dismissed: prev });
+    }
+
+    // MARK: undo and redo
+
+    /// A step that changes a field of a marker (or a setting): Ctrl+Z after it no longer brings a deleted
+    /// marker back first.
+    pub(crate) fn register_field_undo(&mut self, name: &'static str, step: Step) {
+        self.undo.register(name, step);
+        if let Some(d) = self.deleted_mark.as_mut() {
+            d.command_z = false;
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    /// Ctrl+Z.
+    pub fn undo_step(&mut self, deck: &mut dyn Deck) -> bool {
+        let Some(e) = self.undo.pop_undo() else { return false };
+        self.undo.mode = Mode::Undoing;
+        self.apply_step(e.name, e.step, deck);
+        self.undo.mode = Mode::Normal;
+        true
+    }
+
+    /// Ctrl+Y / Ctrl+Shift+Z.
+    pub fn redo_step(&mut self, deck: &mut dyn Deck) -> bool {
+        let Some(e) = self.undo.pop_redo() else { return false };
+        self.undo.mode = Mode::Redoing;
+        self.apply_step(e.name, e.step, deck);
+        self.undo.mode = Mode::Normal;
+        true
+    }
+
+    pub fn undo_name(&self) -> Option<&'static str> {
+        self.undo.undo_name()
+    }
+
+    pub fn redo_name(&self) -> Option<&'static str> {
+        self.undo.redo_name()
+    }
+
+    fn apply_step(&mut self, name: &'static str, step: Step, deck: &mut dyn Deck) {
+        match step {
+            Step::Timing { id, start, end } => self.set_mark_timing_named(&id, start, end, name, deck),
+            Step::Kind { id, kind } => self.restore_kind(&id, kind, name),
+            Step::Choice { id, status, chosen, toast } => self.set_mark_choice(&id, &status, chosen, name, toast),
+            Step::Band { id, fmin, fmax, toast } => {
+                self.set_mark_band(&id, fmin, fmax, name, toast);
+                self.apply_band(deck);
+            }
+            Step::Chain { id, chain } => self.set_mark_chain(&id, chain, name),
+            Step::FindingDismissed { id, dismissed } => self.set_finding_dismissed(&id, dismissed, name),
+            Step::Findings { dismissed } => self.restore_dismissed_findings(dismissed, name),
+            Step::Restore(d) => self.restore_mark(&d, deck),
+            Step::Delete { id } => self.delete_mark(&id, deck),
+            Step::RemoveAIMarks { ids } => self.remove_ai_marks(&ids, deck),
+            Step::PutBackAIMarks { marks } => self.put_back_ai_marks(marks),
+            Step::Archive { ids, archive } => {
+                if archive {
+                    self.archive(&ids)
+                } else {
+                    self.unarchive(&ids)
+                }
+            }
+        }
+    }
+}
+
+/// A new open mark with the defaults of M: 보통, keep melody and timing.
+pub(crate) fn blank_mark(id: &str, start: f64, end: f64, kind: MarkKind) -> Mark {
+    let now = iso::now();
+    Mark {
+        id: id.to_string(),
+        start,
+        end,
+        kind,
+        note: String::new(),
+        amount: MarkAmount::Normal,
+        keep: vec!["melody".into(), "timing".into()],
+        anchor: None,
+        status: "open".into(),
+        chosen_candidate_id: None,
+        created: now.clone(),
+        updated: now,
+        requested: None,
+        fmin: None,
+        fmax: None,
+        chain: None,
+        stem: None,
+        pitch: None,
+        pitch_part: None,
+        harmonics: None,
+        source: None,
+        extra: Default::default(),
+    }
+}

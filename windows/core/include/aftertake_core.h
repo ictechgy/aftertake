@@ -93,6 +93,31 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   engine     RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
  *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
  *
+ * The song screen (markers, fixes, folds, the easy side, undo; AppModel on the Mac), on the same handle. A shell
+ * showing the song screen sends these rather than the transport's own, which leave the screen's state behind:
+ *   state      GetAppState -> the whole screen; texts as {"key","args","ko"} (catalogue keys)
+ *   markers    AddMark  MarkRange{start,end}  SelectMark{id?,seek?}  CloseMark  OpenAdjacentMark{direction}
+ *              OpenNextToChoose  DeleteMark{id}  UndoDelete  DismissDeleted{token}  MoveMark{id,start}
+ *              BeginMarkDrag{id}  EndMarkDrag{id}  SetMarkTiming{id,start,end}  NudgeMark{delta,edge?}
+ *              SetKind{id,kind}  SetNote{id,note}  SetAmount{id,amount}  SetKeep{id,keep}  ClearBand{id}
+ *              Request{id}  CancelRequest{id}  RequestText{id}  RequestCopied  RemoveAiMarks{ids}
+ *   choosing   Choose{candidate?,mark?}  KeepOriginal{mark?}  ClearChoice{mark}  Archive{ids}  Unarchive{ids}
+ *              Undo  Redo
+ *   listening  PressDigit{digit}  ToggleAB  ToggleRemoved  ListenTo{candidate?,mark?,removed?,focus?}
+ *              SetActiveSlot{slot}  ListenMaster  MasterRowTapped  ListenCodec{preset,around?}  SongSeek{time}
+ *              SongClickTo{time}  SongTogglePlay  SongStop  SongSetSelection{range?}  SongSetSelectionBand{band?}
+ *              SongSetLooping{on}  ToggleBandSolo
+ *   folds      ToggleTakesFold  SetTakesFolded{folded}  SetShowSpectrum{on}  SetShowStems{on}
+ *              SetNotesShown{shown}  SetNotePart{part?}  PickNote{part,pitch,start,end,mark?}
+ *   easy       SetSongEasy{on}  EasyFix{mark,sound}  SetEasyLevel{mark,level}  EasyAccept{finding}
+ *              EasyNudge{mark,earlier}  EasyOpen{mark}  EasyOpened  SetNoteWords{words}
+ *   checkup    RunCheckup  AcceptFinding{id,note?}  DismissFinding{id}  ShowFindingAgain{id}  ResetDismissedFindings
+ *   cards      SetCard{mark,kind,on?,amount?,cents?,shift_ms?,formant?,render?}  ResetCards{mark}
+ *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{comparison?}
+ *              RefreshMcp
+ * The audio a song command asks for (a marker's fixes, the finished song) is read before its reply; the engine
+ * commands it asks for (a card render, the song checkup) start then, and their engine_done says "app".
+ *
  * Paths are project file names with forward slashes ("candidates/c1.wav"). A command that decodes audio or
  * computes a spectrogram takes as long as that takes: send it from a worker thread. */
 char *aftertake_core_command(AfterTakeCoreHandle *handle, const char *cmd_json);
@@ -105,7 +130,10 @@ int32_t aftertake_core_transport_snapshot(const AfterTakeCoreHandle *handle, Aft
  *   {"type":"engine_progress","job":n,"line":"..."}
  *   {"type":"engine_done","job":n,"ok":true,"stdout":"...","stderr":"..."}
  *   {"type":"engine_done","job":n,"ok":false,"error":{"code","message"}}
- *   {"type":"playing_changed","playing":false,"time":s} */
+ *     (one the song screen asked for also has "app":"render" with "mark_id", or "app":"checkup")
+ *   {"type":"playing_changed","playing":false,"time":s}
+ * The song screen takes in the changed files and its engine results before they are returned; its own
+ * writes (marks.json, app.json, session.json) are no files_changed. After either, read GetAppState. */
 char *aftertake_core_poll_events(AfterTakeCoreHandle *handle);
 
 /* Copies `count` blocks of a slot's waveform peaks (ComputePeaks first), from block `first`, into out_min

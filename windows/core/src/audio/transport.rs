@@ -333,9 +333,53 @@ impl Transport {
         }
     }
 
+    /// What is heard was copied to `slot` (the same audio, see [`Transport::copy_source`]): hear it from there,
+    /// the same tap and mode, with no crossfade. False when `slot` has no audio.
+    pub fn move_active(&mut self, slot: usize, difference: bool) -> bool {
+        if slot >= SLOT_COUNT {
+            return false;
+        }
+        let difference = difference && slot != 0 && slot != MASTER_SLOT;
+        if !self.player.move_active(if difference { removed(slot) } else { slot }) {
+            return false;
+        }
+        self.active_slot = slot;
+        self.hearing_removed = difference;
+        self.apply_gains(None);
+        true
+    }
+
+    /// One slot's audio into another (the same samples, nothing read again).
+    pub fn copy_source(&mut self, from: usize, to: usize) -> bool {
+        if from >= SLOT_COUNT || to >= SLOT_COUNT {
+            return false;
+        }
+        match self.player.source(from) {
+            Some(pcm) => {
+                self.player.set_source(to, Some(pcm));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Empties a slot. The one heard is left for the original first (a codec version for its 완성본: the
+    /// caller decides, see `app::slots`).
+    pub fn clear_source(&mut self, slot: usize) {
+        if slot >= SLOT_COUNT || slot == 0 {
+            return;
+        }
+        if self.active_slot == slot {
+            self.set_active(0, false);
+        }
+        self.player.set_source(slot, None);
+        self.apply_gains(None);
+    }
+
     // MARK: stems (악기별 듣기)
 
-    fn stems_shaped(&self) -> bool {
+    /// Some instruments are soloed or muted: the original's stems play instead of what is heard.
+    pub fn stems_shaped(&self) -> bool {
         self.soloed.iter().any(|s| *s) || self.muted.iter().any(|m| *m)
     }
 

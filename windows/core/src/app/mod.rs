@@ -1,0 +1,1138 @@
+//! The song screen without its drawing: what the Mac app's `AppModel` keeps about a song while it is open,
+//! and every rule it follows when the person marks, compares, chooses, folds and undoes.
+//!
+//! WinUI 3 is a thin shell over this: it sends what the person did (a command), draws what [`SongApp::state`]
+//! says, and plays what the [`Deck`] (the transport over the player) is told to play. Nothing here draws,
+//! waits or starts a thread; whatever takes time is asked for in the outbox ([`SongApp::take_loads`],
+//! [`SongApp::take_engine_requests`]) and the caller reports back when it is done
+//! ([`SongApp::slot_loaded`], [`SongApp::render_finished`]).
+//!
+//! | module | what it is | ported from |
+//! |---|---|---|
+//! | [`marks`] | the marker list: add, move, delete and bring back, choose, request, cards, 곡 점검 | `AppModel.swift` (`// MARK: marks`, `처리 카드`, `곡 전체 점검`) |
+//! | [`slots`] | which fixed version is in which of the 15 player slots, and what ` R 0-9 play | `AppModel.swift` (`fillSlots`, `setActive`, `toggleAB`, `listen`) |
+//! | [`folds`] | the timeline's groups that fold, the two spectrogram preferences, 음표, the lanes' names | `AppModel.swift` (`// MARK: folding`), `TimelineView.swift` |
+//! | [`easy`] | 쉽게 다듬기: places on the waveform, naming a sound, the three strengths | `AppModel+Easy.swift`, `EasyPanel.swift` |
+//! | [`checklist`] | 발매 전 점검표 | `ReleaseChecklist.swift`, `ReleaseChecklistSheet.swift` |
+//! | [`ai`] | the request an AI is handed, AI marks with their receipts, what the MCP server has seen | `AppModel.swift` (`asking Claude`, `AI marks`) |
+//! | [`undo`] | one run's undo and redo of marker, choice, card, band, finding and 보관 steps | `UndoManager` as `AppModel` uses it |
+//! | [`deck`] | what this needs of the transport, and the transport's side of it | `Player` as `AppModel` drives it |
+
+pub mod ai;
+pub mod checklist;
+pub mod deck;
+pub mod easy;
+pub mod folds;
+pub mod marks;
+pub mod slots;
+pub mod state;
+pub mod undo;
+
+#[cfg(test)]
+mod catalogue_tests;
+#[cfg(test)]
+mod checklist_tests;
+#[cfg(test)]
+mod easy_tests;
+#[cfg(test)]
+mod fold_tests;
+#[cfg(test)]
+mod model_state_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use crate::audio::{CODEC_SLOTS, MASTER_SLOT, SPARE_SLOT};
+use crate::error::{CoreError, Result};
+use crate::files::ProjectFiles;
+use crate::model::text::{self, Arg, Text};
+use crate::model::{
+    AppSettingsFile, Candidate, CandidatesFile, CheckupFile, CodecFile, LyricLine, LyricsFile, MarkKind, MarksFile,
+    MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange, StemsFile,
+};
+use crate::model::{iso, Mark};
+
+pub use deck::Deck;
+pub use undo::{DeletedMark, UndoStack};
+
+/// One word of the lyrics, where it is sung (the lyrics offset added).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlatWord {
+    /// index in the flattened list
+    pub id: usize,
+    /// 1-based
+    pub line: i64,
+    /// 0-based within the line
+    pub index: i64,
+    pub text: String,
+    pub s: f64,
+    pub e: f64,
+    pub est: bool,
+}
+
+/// One line of the lyrics, from its first sung word to its last.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineSpan {
+    pub index: usize,
+    pub text: String,
+    pub section: Option<String>,
+    pub s: f64,
+    pub e: f64,
+    pub words: std::ops::Range<usize>,
+}
+
+/// The note picked in the 음표 lane. It counts only while the selection is still its span.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PickedNote {
+    pub part: String,
+    pub pitch: i64,
+    pub span: (f64, f64),
+}
+
+/// What ` and the top switch go back to from the original: the 완성본, or a fix by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Heard {
+    Fix(String),
+    Master,
+}
+
+/// Audio the caller is asked to read into a player slot: a project file (`candidates/c1.wav`), or an engine's
+/// raw float32 file with its channel count and rate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotLoad {
+    pub slot: usize,
+    pub file: String,
+    pub raw: Option<(usize, f64)>,
+}
+
+/// An engine command the song screen asks for (the caller runs it and reports with `render_finished`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineRequest {
+    /// `render <project> <mark>`: the marker's card fix.
+    Render { mark_id: String, args: Vec<String> },
+    /// `checkup <project>`: 곡 점검.
+    Checkup { args: Vec<String> },
+}
+
+/// A fix whose audio is being read, to be switched to once it is in (when nothing else was chosen meanwhile).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AutoListen {
+    pub slot: usize,
+    pub mark_id: Option<String>,
+    pub candidate_id: String,
+    pub removed: bool,
+    pub autoplay: bool,
+}
+
+/// A fix without a number key being read into the spare slot, to be heard there once it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SpareListen {
+    pub mark_id: Option<String>,
+    pub removed: bool,
+    pub focus: bool,
+}
+
+/// The song screen: one song open at most, its markers, fixed versions and what the person is doing with them.
+#[derive(Debug)]
+pub struct SongApp {
+    // the project
+    pub(crate) files: Option<ProjectFiles>,
+    pub(crate) root: Option<PathBuf>,
+    pub(crate) meta: Option<ProjectMeta>,
+    /// The project the marker steps in undo belong to (reopening the same one keeps them).
+    pub(crate) shown_root: Option<PathBuf>,
+    pub(crate) lines: Vec<LyricLine>,
+    pub(crate) words: Vec<FlatWord>,
+    pub(crate) line_spans: Vec<LineSpan>,
+    pub(crate) lyrics_offset: f64,
+    pub(crate) marks: Vec<Mark>,
+    /// The marks as marks.json held them when last read or written (see `merge_after_stop`).
+    pub(crate) marks_on_disk: Vec<Mark>,
+    /// marks.json is there but did not decode: nothing writes it until it reads again.
+    pub(crate) marks_unreadable: bool,
+    pub(crate) taken_ai_marks: BTreeMap<String, String>,
+    pub(crate) candidates: Vec<Candidate>,
+    pub(crate) numbers: BTreeMap<String, i64>,
+    pub(crate) archived: BTreeSet<String>,
+    pub(crate) checkup: Option<CheckupFile>,
+    pub(crate) dismissed_findings: BTreeSet<String>,
+    /// app.json as read: what this build does not change of it (suggestions dismissed, 완성본 settings, the
+    /// linked beat, fields it has no name for) is written back as it was.
+    pub(crate) settings: AppSettingsFile,
+    pub(crate) stems: Option<StemsFile>,
+    pub(crate) melody: Option<MelodyFile>,
+    pub(crate) master: Option<MasterFile>,
+    pub(crate) codec: Option<CodecFile>,
+    /// Markers whose chosen card fix no longer matches their spot or cards.
+    pub(crate) stale_chosen_marks: BTreeSet<String>,
+    /// The MCP server's receipts: project folder name (NFC) -> when it last read the requests (ms since 1970).
+    pub(crate) mcp_requests_seen: BTreeMap<String, i64>,
+
+    // the view
+    pub(crate) selection: Option<(f64, f64)>,
+    pub(crate) selection_band: Option<(f64, f64)>,
+    pub(crate) selected_mark_id: Option<String>,
+    /// The person is working on the open marker (picked it), so the arrow keys and Delete act on it.
+    pub(crate) mark_focused: bool,
+    pub(crate) last_kind: MarkKind,
+    pub(crate) song_easy: bool,
+    pub(crate) band_solo: bool,
+    pub(crate) show_spectrum: bool,
+    pub(crate) spectrum_pref_rest: bool,
+    pub(crate) spectrum_pref_marker: bool,
+    pub(crate) spectrum_at_marker: bool,
+    pub(crate) show_stems: bool,
+    pub(crate) note_part: Option<String>,
+    pub(crate) last_note_part: Option<String>,
+    pub(crate) picked_note: Option<PickedNote>,
+    pub(crate) takes_folded: bool,
+    pub(crate) take_fold_choice: BTreeMap<String, bool>,
+    pub(crate) take_fold_mark: Option<String>,
+    pub(crate) take_fold_count: usize,
+
+    // the slots
+    pub(crate) active_slot: usize,
+    pub(crate) hearing_removed: bool,
+    pub(crate) last_heard: Option<Heard>,
+    pub(crate) slot_owner: Option<String>,
+    pub(crate) slot_candidate: BTreeMap<usize, String>,
+    /// slot -> the file being read for it (or read last)
+    pub(crate) loading: BTreeMap<usize, String>,
+    /// slot -> the file whose audio it plays now
+    pub(crate) loaded_files: BTreeMap<usize, String>,
+    pub(crate) loaded: BTreeSet<usize>,
+    pub(crate) spare_loading_id: Option<String>,
+    pub(crate) spare_listen: Option<SpareListen>,
+    pub(crate) auto_listen: Option<AutoListen>,
+    pub(crate) codec_partner: Option<usize>,
+
+    // work asked for
+    pub(crate) loads: Vec<SlotLoad>,
+    pub(crate) engine_requests: Vec<EngineRequest>,
+    /// card renders asked for and not started yet, in the order asked
+    pub(crate) scheduled_renders: Vec<String>,
+    pub(crate) rendering_mark_id: Option<String>,
+    pub(crate) render_again: Vec<String>,
+    pub(crate) render_after_stop: BTreeSet<String>,
+    pub(crate) checking_up: bool,
+
+    pub(crate) status: Option<Text>,
+    pub(crate) status_serial: u64,
+    pub(crate) deleted_mark: Option<DeletedMark>,
+    pub(crate) undo: UndoStack,
+    /// session.json is to be written again (the caller does it with `write_session` when it suits it)
+    pub(crate) session_dirty: bool,
+    /// The person's words for the texts written into memos (`easy::note_keys`), by catalogue key.
+    pub(crate) note_words: BTreeMap<String, String>,
+    /// A marker being dragged on the timeline: where it was when the drag began (one undo step per drag).
+    pub(crate) mark_drag_start: BTreeMap<String, (f64, f64)>,
+}
+
+impl Default for SongApp {
+    fn default() -> Self {
+        SongApp::new()
+    }
+}
+
+impl SongApp {
+    /// No song open; the detailed side (자세히 고치기), the spectrogram folded unless asked for, the instruments
+    /// shown (the Mac app's defaults in a test run: nothing saved decides them).
+    pub fn new() -> SongApp {
+        SongApp {
+            files: None,
+            root: None,
+            meta: None,
+            shown_root: None,
+            lines: Vec::new(),
+            words: Vec::new(),
+            line_spans: Vec::new(),
+            lyrics_offset: 0.0,
+            marks: Vec::new(),
+            marks_on_disk: Vec::new(),
+            marks_unreadable: false,
+            taken_ai_marks: BTreeMap::new(),
+            candidates: Vec::new(),
+            numbers: BTreeMap::new(),
+            archived: BTreeSet::new(),
+            checkup: None,
+            dismissed_findings: BTreeSet::new(),
+            settings: AppSettingsFile::default(),
+            stems: None,
+            melody: None,
+            master: None,
+            codec: None,
+            stale_chosen_marks: BTreeSet::new(),
+            mcp_requests_seen: BTreeMap::new(),
+            selection: None,
+            selection_band: None,
+            selected_mark_id: None,
+            mark_focused: false,
+            last_kind: MarkKind::Noise,
+            song_easy: false,
+            band_solo: false,
+            show_spectrum: false,
+            spectrum_pref_rest: false,
+            spectrum_pref_marker: true,
+            spectrum_at_marker: false,
+            show_stems: true,
+            note_part: None,
+            last_note_part: None,
+            picked_note: None,
+            takes_folded: false,
+            take_fold_choice: BTreeMap::new(),
+            take_fold_mark: None,
+            take_fold_count: 0,
+            active_slot: 0,
+            hearing_removed: false,
+            last_heard: None,
+            slot_owner: None,
+            slot_candidate: BTreeMap::new(),
+            loading: BTreeMap::new(),
+            loaded_files: BTreeMap::new(),
+            loaded: BTreeSet::new(),
+            spare_loading_id: None,
+            spare_listen: None,
+            auto_listen: None,
+            codec_partner: None,
+            loads: Vec::new(),
+            engine_requests: Vec::new(),
+            scheduled_renders: Vec::new(),
+            rendering_mark_id: None,
+            render_again: Vec::new(),
+            render_after_stop: BTreeSet::new(),
+            checking_up: false,
+            status: None,
+            status_serial: 0,
+            deleted_mark: None,
+            undo: UndoStack::default(),
+            session_dirty: false,
+            note_words: BTreeMap::new(),
+            mark_drag_start: BTreeMap::new(),
+        }
+    }
+
+    // MARK: reading
+
+    pub fn is_open(&self) -> bool {
+        self.files.is_some()
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn meta(&self) -> Option<&ProjectMeta> {
+        self.meta.as_ref()
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.meta.as_ref().map_or(0.0, |m| m.duration)
+    }
+
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    pub fn candidates(&self) -> &[Candidate] {
+        &self.candidates
+    }
+
+    pub fn selected_mark_id(&self) -> Option<&str> {
+        self.selected_mark_id.as_deref()
+    }
+
+    pub fn selected_mark(&self) -> Option<&Mark> {
+        let id = self.selected_mark_id.as_deref()?;
+        self.marks.iter().find(|m| m.id == id)
+    }
+
+    pub fn selection(&self) -> Option<(f64, f64)> {
+        self.selection
+    }
+
+    pub fn status(&self) -> Option<&Text> {
+        self.status.as_ref()
+    }
+
+    pub fn active_slot(&self) -> usize {
+        self.active_slot
+    }
+
+    pub fn hearing_removed(&self) -> bool {
+        self.hearing_removed
+    }
+
+    pub fn loaded_slots(&self) -> &BTreeSet<usize> {
+        &self.loaded
+    }
+
+    pub fn archived(&self) -> &BTreeSet<String> {
+        &self.archived
+    }
+
+    pub fn song_easy(&self) -> bool {
+        self.song_easy
+    }
+
+    pub fn mark_focused(&self) -> bool {
+        self.mark_focused
+    }
+
+    pub fn deleted_mark(&self) -> Option<&DeletedMark> {
+        self.deleted_mark.as_ref()
+    }
+
+    pub fn checkup(&self) -> Option<&CheckupFile> {
+        self.checkup.as_ref()
+    }
+
+    pub fn files(&self) -> Option<&ProjectFiles> {
+        self.files.as_ref()
+    }
+
+    /// Sets the status line (the toast): a text to show once.
+    pub(crate) fn say(&mut self, t: Text) {
+        self.status = Some(t);
+        self.status_serial += 1;
+    }
+
+    pub(crate) fn say_key(&mut self, key: &'static str) {
+        self.say(Text::key(key));
+    }
+
+    /// The audio the caller is asked to read into slots, oldest first (each is answered with `slot_loaded` or
+    /// `slot_failed`).
+    pub fn take_loads(&mut self) -> Vec<SlotLoad> {
+        std::mem::take(&mut self.loads)
+    }
+
+    pub fn pending_loads(&self) -> &[SlotLoad] {
+        &self.loads
+    }
+
+    // MARK: open and close
+
+    /// Opens a song folder. One that cannot be opened leaves the song on screen as it was.
+    pub fn open(&mut self, dir: &Path, deck: &mut dyn Deck) -> Result<()> {
+        let f = ProjectFiles::new(dir);
+        let meta: ProjectMeta = f.read_checked("project.json")?.ok_or_else(|| {
+            CoreError::io(f.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a song folder"))
+        })?;
+        if self.files.is_some() {
+            self.flush(deck);
+        }
+        self.files = Some(f);
+        self.root = Some(dir.to_path_buf());
+        self.meta = Some(meta);
+        self.reset_view();
+        // a deleted marker belongs to the project it came from: never bring it back into another one
+        let another = self.shown_root.as_deref() != Some(dir);
+        if another {
+            self.deleted_mark = None;
+            self.undo.clear();
+            self.reset_folds();
+        }
+        self.shown_root = Some(dir.to_path_buf());
+        if let Some(f) = self.files.as_mut() {
+            for name in WATCHED {
+                f.changed(name);
+            }
+        }
+        // the song itself: in slot 0 already when the caller opened the player with it, else read like any slot
+        let audio = self.meta.as_ref().map(|m| m.audio.clone()).unwrap_or_default();
+        if deck.has_audio(0) {
+            self.loaded_files.insert(0, audio.clone());
+            self.loading.insert(0, audio);
+            self.loaded.insert(0);
+        } else {
+            self.load_source(0, &audio, None);
+        }
+        self.reload_lyrics();
+        self.reload_marks();
+        self.reload_settings();
+        self.reload_candidates(deck);
+        self.reload_checkup();
+        self.reload_stems();
+        self.reload_melody();
+        self.reload_master(deck);
+        let title = self.meta.as_ref().map(|m| m.title.clone()).unwrap_or_default();
+        if self.marks_unreadable {
+            self.say_key("marks.json을 읽지 못해 저장을 멈췄어요");
+        } else {
+            self.say(Text::with("%@ 열림", vec![Arg::Text(Text::plain(title))]));
+        }
+        // last: the marks, lyrics (anchors), stems (an AI mark's stem) and fixes are in
+        self.reload_ai_marks();
+        self.session_dirty = true;
+        self.write_session(deck, true);
+        Ok(())
+    }
+
+    /// Everything about the song left: what is chosen by hand for another song does not carry over.
+    fn reset_view(&mut self) {
+        self.peaks_reset();
+        self.selection = None;
+        self.selected_mark_id = None;
+        self.mark_focused = false;
+        self.active_slot = 0;
+        self.hearing_removed = false;
+        self.last_heard = None;
+        self.slot_owner = None;
+        self.stale_chosen_marks.clear();
+        self.marks.clear();
+        self.lyrics_offset = 0.0;
+        self.taken_ai_marks.clear();
+        self.marks_unreadable = false;
+        self.marks_on_disk.clear();
+        self.numbers.clear();
+        self.candidates.clear();
+        self.band_solo = false;
+        self.selection_band = None;
+        self.checkup = None;
+        self.dismissed_findings.clear();
+        self.checking_up = false;
+        self.settings = AppSettingsFile::default();
+        self.stems = None;
+        self.melody = None;
+        self.note_part = None;
+        self.picked_note = None;
+        self.master = None;
+        self.codec = None;
+        self.codec_partner = None;
+        self.rendering_mark_id = None;
+        self.render_again.clear();
+        self.render_after_stop.clear();
+        self.scheduled_renders.clear();
+        self.engine_requests.clear();
+        self.auto_listen = None;
+        self.lines.clear();
+        self.words.clear();
+        self.line_spans.clear();
+        self.mark_drag_start.clear();
+    }
+
+    fn peaks_reset(&mut self) {
+        self.loaded.clear();
+        self.loading.clear();
+        self.loaded_files.clear();
+        self.slot_candidate.clear();
+        self.loads.clear();
+        self.spare_loading_id = None;
+        self.spare_listen = None;
+        self.archived.clear();
+    }
+
+    /// The player is about to be replaced (the shell opens a song with a player of its own): the song is
+    /// saved with the old player's playhead, and what opening the same song again keeps (undo, the deleted
+    /// marker, the folds) stays for [`SongApp::open`].
+    pub fn release(&mut self, deck: &dyn Deck) {
+        if self.files.is_some() {
+            self.flush(deck);
+        }
+        self.files = None;
+    }
+
+    /// 곡 목록: the song is saved and let go. Opening it again brings back every marker and fixed version.
+    pub fn close_project(&mut self, deck: &mut dyn Deck) {
+        if self.root.is_none() {
+            return;
+        }
+        if self.files.is_some() {
+            self.flush(deck);
+        }
+        deck.stop();
+        self.reset_view();
+        self.deleted_mark = None;
+        self.reset_folds();
+        self.undo.clear();
+        self.files = None;
+        self.meta = None;
+        self.root = None;
+        self.shown_root = None;
+        self.status = None;
+        self.session_dirty = false;
+    }
+
+    /// On quit and on leaving the project: marks.json and session.json (saying it is closed) now.
+    pub fn flush(&mut self, deck: &dyn Deck) {
+        self.write_marks();
+        self.write_session(deck, false);
+    }
+
+    // MARK: the project's files
+
+    /// Looks at the project's files and takes in what another process changed (the engine, an AI, the other
+    /// app). Returns the names that changed.
+    pub fn poll_files(&mut self, deck: &mut dyn Deck) -> Vec<&'static str> {
+        let Some(f) = self.files.as_mut() else { return Vec::new() };
+        let changed: Vec<&'static str> = WATCHED.into_iter().filter(|name| f.changed(name)).collect();
+        let stopped = self.marks_unreadable;
+        for name in &changed {
+            self.reload(name, deck);
+        }
+        // last, as on the Mac: AI marks that waited while saving was stopped come in once marks.json reads again
+        if !changed.contains(&"ai_marks.json") && stopped && !self.marks_unreadable {
+            self.reload_ai_marks();
+        }
+        changed
+    }
+
+    /// Takes in one file again (its name as in the project).
+    pub fn reload(&mut self, name: &str, deck: &mut dyn Deck) {
+        match name {
+            "project.json" => self.reload_project_meta(),
+            "lyrics.json" => self.reload_lyrics(),
+            "candidates.json" => self.reload_candidates(deck),
+            "marks.json" => self.reload_marks(),
+            "app.json" => self.reload_settings(),
+            "checkup.json" => self.reload_checkup(),
+            "stems.json" => self.reload_stems(),
+            "melody.json" => self.reload_melody(),
+            "master.json" => self.reload_master(deck),
+            "codec.json" => self.reload_codec(deck),
+            "ai_marks.json" => self.reload_ai_marks(),
+            _ => {}
+        }
+    }
+
+    fn read<T: serde::de::DeserializeOwned>(&mut self, name: &str) -> Option<T> {
+        let f = self.files.as_mut()?;
+        f.changed(name);
+        f.read(name)
+    }
+
+    fn reload_project_meta(&mut self) {
+        if let Some(m) = self.read::<ProjectMeta>("project.json") {
+            self.meta = Some(m);
+        }
+    }
+
+    fn reload_checkup(&mut self) {
+        self.checkup = self.read("checkup.json");
+    }
+
+    fn reload_stems(&mut self) {
+        self.stems = self.read("stems.json");
+    }
+
+    fn reload_melody(&mut self) {
+        let had = self.melody.is_some();
+        self.melody = self.read("melody.json");
+        self.melody_changed(had);
+    }
+
+    fn reload_lyrics(&mut self) {
+        self.lines = self.read::<LyricsFile>("lyrics.json").map(|l| l.lines).unwrap_or_default();
+        self.rebuild_words();
+    }
+
+    fn reload_settings(&mut self) {
+        let s: AppSettingsFile = self.read("app.json").unwrap_or_default();
+        self.lyrics_offset = s.lyrics_offset;
+        self.dismissed_findings = s.dismissed_findings.iter().flatten().cloned().collect();
+        self.archived = s.archived_candidates.iter().flatten().cloned().collect();
+        self.settings = s;
+        self.rebuild_words();
+        self.sync_spectrum_preference();
+        self.sync_take_fold();
+    }
+
+    /// app.json with what changed here; the rest as it was read.
+    pub(crate) fn write_settings(&mut self) -> bool {
+        let mut s = self.settings.clone();
+        s.lyrics_offset = self.lyrics_offset;
+        s.dismissed_findings = (!self.dismissed_findings.is_empty()).then(|| self.dismissed_findings.iter().cloned().collect());
+        s.archived_candidates = (!self.archived.is_empty()).then(|| self.archived.iter().cloned().collect());
+        if s.master.as_ref().is_some_and(|m| m.normalized() == crate::model::MasterSettings::default()) {
+            s.master = None;
+        }
+        let Some(f) = self.files.as_mut() else { return false };
+        let ok = f.write("app.json", &s).is_ok();
+        if ok {
+            self.settings = s;
+        }
+        ok
+    }
+
+    fn rebuild_words(&mut self) {
+        let mut out: Vec<FlatWord> = Vec::new();
+        let mut spans: Vec<LineSpan> = Vec::new();
+        for (li, line) in self.lines.iter().enumerate() {
+            let first = out.len();
+            for (wi, w) in line.words.iter().enumerate() {
+                out.push(FlatWord {
+                    id: out.len(),
+                    line: li as i64 + 1,
+                    index: wi as i64,
+                    text: w.w.clone(),
+                    s: w.s + self.lyrics_offset,
+                    e: w.e + self.lyrics_offset,
+                    est: w.est,
+                });
+            }
+            let ws = &out[first..];
+            let s = ws.first().map_or(line.start + self.lyrics_offset, |w| w.s);
+            let top = ws.iter().map(|w| w.e).fold(f64::NEG_INFINITY, f64::max);
+            let e = if ws.is_empty() { line.end + self.lyrics_offset } else { top }.max(s);
+            spans.push(LineSpan { index: li, text: line.text.clone(), section: line.section.clone(), s, e, words: first..out.len() });
+        }
+        self.words = out;
+        self.line_spans = spans;
+        self.refresh_anchors();
+    }
+
+    /// 가사 타이밍: the words move by `delta` seconds (app.json `lyrics_offset`); the marks stay where they are
+    /// and only the words they are described by follow.
+    pub fn nudge_lyrics(&mut self, delta: f64) {
+        if self.meta.is_none() || !delta.is_finite() {
+            return;
+        }
+        self.lyrics_offset = round_to(self.lyrics_offset + delta, 3);
+        self.write_settings();
+        self.rebuild_words();
+        self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
+    }
+
+    pub fn reset_lyrics_offset(&mut self) {
+        self.nudge_lyrics(-self.lyrics_offset);
+    }
+
+    pub fn lyrics_offset(&self) -> f64 {
+        self.lyrics_offset
+    }
+
+    /// The lyric lines where they are sung (their words' span), for the timeline's 가사 lane.
+    pub fn line_spans(&self) -> &[LineSpan] {
+        &self.line_spans
+    }
+
+    /// The line sung at a time.
+    pub fn line_span(&self, t: f64) -> Option<&LineSpan> {
+        self.line_spans.iter().find(|l| l.s <= t && t <= l.e)
+    }
+
+    /// Marks describe their place by the nearest word: when the word times change the mark stays where it is
+    /// and only that description follows.
+    fn refresh_anchors(&mut self) {
+        if self.words.is_empty() || self.marks.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for i in 0..self.marks.len() {
+            let a = self.anchor_for(self.marks[i].start);
+            if a != self.marks[i].anchor {
+                self.marks[i].anchor = a;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_marks();
+        }
+    }
+
+    pub(crate) fn word_at(&self, t: f64) -> Option<&FlatWord> {
+        self.words.iter().find(|w| w.s <= t && t < w.e)
+    }
+
+    /// The word a time is described by: the one sung there, else the next within 1.5 s, else the last before.
+    pub fn anchor_for(&self, t: f64) -> Option<crate::model::Anchor> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let w = self
+            .word_at(t)
+            .or_else(|| self.words.iter().find(|w| w.s >= t && w.s - t <= 1.5))
+            .or_else(|| self.words.iter().rev().find(|w| w.e <= t))
+            .unwrap_or(&self.words[0]);
+        Some(crate::model::Anchor {
+            line: w.line,
+            word: w.index,
+            text: w.text.clone(),
+            word_start: round_to(w.s, 3),
+            offset: round_to(t - w.s, 3),
+            est: w.est,
+            extra: Default::default(),
+        })
+    }
+
+    fn reload_marks(&mut self) {
+        let Some(f) = self.files.as_mut() else { return };
+        f.changed("marks.json");
+        let exists = f.exists("marks.json");
+        let file: Option<MarksFile> = f.read("marks.json");
+        let Some(file) = file else {
+            if exists {
+                // there but unreadable: keep the marks shown, and write nothing over the file until it reads again
+                self.marks_unreadable = true;
+                self.say_key("marks.json을 읽지 못해 저장을 멈췄어요");
+                return;
+            }
+            if !self.marks_unreadable {
+                self.marks.clear();
+                self.marks_on_disk.clear();
+                self.after_marks_changed();
+                return;
+            }
+            // the file that did not read was moved away: the marks kept meanwhile are the only copy
+            self.marks_unreadable = false;
+            if !self.write_marks() {
+                return;
+            }
+            self.say_key("marks.json 저장을 다시 시작했어요");
+            self.render_waiting();
+            return;
+        };
+        let recovered = self.marks_unreadable;
+        let merged = if recovered { merge_after_stop(&self.marks_on_disk, &self.marks, &file.marks) } else { file.marks.clone() };
+        self.marks_unreadable = false;
+        self.marks = merged;
+        self.marks_on_disk = file.marks.clone();
+        // a receipt is never taken back: one this app wrote stays even if the file lost it
+        for (k, v) in file.taken_ai_marks.clone().unwrap_or_default() {
+            self.taken_ai_marks.entry(k).or_insert(v);
+        }
+        if recovered && (self.marks != file.marks || self.taken_ai_marks != file.taken_ai_marks.clone().unwrap_or_default()) {
+            self.write_marks();
+        }
+        self.after_marks_changed();
+        if recovered && !self.marks_unreadable {
+            self.say_key("marks.json 저장을 다시 시작했어요");
+            self.render_waiting();
+        }
+    }
+
+    /// The open marker may have changed or gone: what follows it (the band, the folds) follows.
+    pub(crate) fn after_marks_changed(&mut self) {
+        if self.selected_mark_id.as_deref().is_some_and(|id| !self.marks.iter().any(|m| m.id == id)) {
+            self.selected_mark_id = None;
+            self.mark_focused = false;
+        }
+        if self.band_solo && self.solo_band().is_none() {
+            self.band_solo = false;
+        }
+        self.sync_spectrum_preference();
+        self.sync_take_fold();
+    }
+
+    /// marks.json: the marks and the receipts for AI marks, together.
+    pub(crate) fn marks_file(&self) -> MarksFile {
+        let mut f = MarksFile::new(self.marks.clone());
+        f.taken_ai_marks = (!self.taken_ai_marks.is_empty()).then(|| self.taken_ai_marks.clone());
+        f
+    }
+
+    /// Saves the marks (the Mac app waits 0.25 s; here it is written at once, which the next read sees the same).
+    pub(crate) fn save_marks(&mut self) {
+        self.write_marks();
+        self.session_dirty = true;
+    }
+
+    /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
+    pub(crate) fn write_marks(&mut self) -> bool {
+        if self.files.is_none() || self.marks_unreadable || self.marks_broke_unseen() {
+            return false;
+        }
+        let file = self.marks_file();
+        let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
+        if ok {
+            self.marks_on_disk = self.marks.clone();
+        } else {
+            self.say_key("marks.json을 저장하지 못했어요");
+        }
+        ok
+    }
+
+    /// marks.json broke since the last look: a write now would go over it unseen, so saving stops.
+    fn marks_broke_unseen(&mut self) -> bool {
+        let Some(f) = self.files.as_ref() else { return false };
+        if !f.exists("marks.json") || f.read::<MarksFile>("marks.json").is_some() {
+            return false;
+        }
+        self.reload_marks();
+        true
+    }
+
+    /// Before an engine run that reads marks.json: write it, or say why the run does not start.
+    pub(crate) fn marks_written(&mut self) -> bool {
+        if self.write_marks() {
+            return true;
+        }
+        let key = if self.marks_unreadable { "marks.json을 읽지 못해 저장을 멈췄어요" } else { "marks.json을 저장하지 못했어요" };
+        self.say_key(key);
+        false
+    }
+
+    fn reload_candidates(&mut self, deck: &mut dyn Deck) {
+        let Some(f) = self.files.as_mut() else { return };
+        f.changed("candidates.json");
+        let file: Option<CandidatesFile> = f.read("candidates.json");
+        // numbered over the whole list as written: a fix whose audio is missing still holds its number
+        self.numbers = file.as_ref().map(CandidatesFile::numbers).unwrap_or_default();
+        let f = self.files.as_ref().expect("checked above");
+        // only fixes whose audio is already on disk (the engine writes the WAV before the JSON)
+        self.candidates = file.map(|c| c.candidates).unwrap_or_default().into_iter().filter(|c| f.path(&c.file).exists()).collect();
+        let owner = self.slot_owner.clone();
+        self.fill_slots(owner.as_deref(), deck);
+        self.sync_spectrum_preference();
+        self.sync_take_fold();
+    }
+
+    // MARK: session.json
+
+    /// session.json: what the app is doing now, for an AI (`get_selection`). `open` false once the app left.
+    pub fn write_session(&mut self, deck: &dyn Deck, open: bool) {
+        if self.files.is_none() {
+            return;
+        }
+        self.session_dirty = false;
+        let selection = self.selection.map(|(a, b)| SessionRange {
+            start: round_to(a, 4),
+            end: round_to(b, 4),
+            fmin: self.selection_band.map(|(lo, _)| lo.round()),
+            fmax: self.selection_band.map(|(_, hi)| hi.round()),
+            extra: Default::default(),
+        });
+        let active = self.active_slot;
+        let source = if active == 0 {
+            "original".to_string()
+        } else if active == MASTER_SLOT {
+            "master".to_string()
+        } else if let Some(v) = self.codec_version(active) {
+            format!("codec:{}", v.preset)
+        } else {
+            self.candidate_in(active).map_or_else(|| "original".to_string(), |c| c.id.clone())
+        };
+        let session = SessionFile {
+            schema_version: crate::model::SCHEMA_VERSION,
+            pid: std::process::id() as i32,
+            playhead: round_to(deck.cursor(), 4),
+            selection,
+            active_source: source,
+            active_label: self.active_label().korean(),
+            residual: Some(self.hearing_removed && active != 0),
+            looping: deck.looping(),
+            open_mark: self.selected_mark_id.clone(),
+            open: Some(open),
+            caps: Some(SessionFile::CAPS.iter().map(|s| s.to_string()).collect()),
+            solo_stems: None,
+            muted_stems: None,
+            open_mark_chain: self.selected_mark().map(marks::cards_for),
+            updated: iso::now(),
+            extra: Default::default(),
+        };
+        if let Some(f) = self.files.as_mut() {
+            let _ = f.write("session.json", &session);
+        }
+    }
+
+    /// Writes session.json when something it says changed since the last write.
+    pub fn write_session_if_needed(&mut self, deck: &dyn Deck) {
+        if self.session_dirty {
+            self.write_session(deck, true);
+        }
+    }
+
+    // MARK: the band
+
+    /// The band 이 대역만 듣기 plays: a box being selected, else the open mark's band.
+    pub fn solo_band(&self) -> Option<(f64, f64)> {
+        self.selection_band.or_else(|| self.selected_mark().and_then(Mark::band))
+    }
+
+    pub(crate) fn apply_band(&mut self, deck: &mut dyn Deck) {
+        if self.band_solo && self.solo_band().is_none() {
+            self.band_solo = false;
+        }
+        deck.set_band(if self.band_solo { self.solo_band() } else { None });
+    }
+
+    /// The selection on the timeline (a drag), or none. A new range lets a picked note go unless it is its span.
+    pub fn set_selection(&mut self, range: Option<(f64, f64)>, deck: &mut dyn Deck) {
+        self.selection = range.filter(|(a, b)| a.is_finite() && b.is_finite()).map(|(a, b)| (a.min(b), a.max(b)));
+        if self.selection.is_none() {
+            self.selection_band = None;
+        }
+        deck.set_selection(self.selection);
+        self.apply_band(deck);
+        self.session_dirty = true;
+    }
+
+    /// A box dragged on the frequency view: the selection's band (Hz). M makes a mark with it.
+    pub fn set_selection_band(&mut self, band: Option<(f64, f64)>, deck: &mut dyn Deck) {
+        self.selection_band = band.filter(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo);
+        self.apply_band(deck);
+        self.session_dirty = true;
+    }
+
+    /// B: only the band of the selection or the open mark.
+    pub fn toggle_band_solo(&mut self, deck: &mut dyn Deck) {
+        if self.band_solo {
+            self.band_solo = false;
+            self.apply_band(deck);
+            self.say_key("전체 대역 재생");
+            return;
+        }
+        let Some((lo, hi)) = self.solo_band() else {
+            self.say_key("대역이 있는 마커나 스펙트로그램에서 그린 네모에서 쓸 수 있어요");
+            return;
+        };
+        self.band_solo = true;
+        self.apply_band(deck);
+        self.say(Text::with("%@만 재생 중 (B로 해제)", vec![Arg::Text(Text::plain(text::fmt::band(lo, hi)))]));
+    }
+
+    /// The selected mark's span goes to the deck (its loop), and the easy side's wider loop.
+    pub(crate) fn push_mark_to_deck(&self, deck: &mut dyn Deck) {
+        deck.set_easy(self.song_easy);
+        deck.set_mark(self.selected_mark().map(|m| (m.start, m.end)));
+    }
+
+    /// The range that repeats: the selection, else the open marker (a point ±0.2 s; on the easy side a short
+    /// place with what is around it).
+    pub fn loop_range(&self) -> Option<(f64, f64)> {
+        if let Some((a, b)) = self.selection {
+            if b - a > 0.02 {
+                return Some((a, b));
+            }
+        }
+        let m = self.selected_mark()?;
+        if m.is_point() {
+            return Some(((m.start - 0.2).max(0.0), m.start + 0.2));
+        }
+        if self.song_easy && m.end - m.start < easy::EASY_LOOP {
+            let pad = (easy::EASY_LOOP - (m.end - m.start)) / 2.0;
+            let lo = (m.start - pad).max(0.0);
+            let d = self.duration();
+            return Some((lo, if d > 0.0 { d.min(m.end + pad) } else { m.end + pad }));
+        }
+        Some((m.start, m.end))
+    }
+
+    /// The range the top bar spells out: the selection (also while dragging), else the open marker.
+    pub fn shown_range(&self) -> Option<(Option<usize>, (f64, f64))> {
+        if let Some((a, b)) = self.selection {
+            if b - a > 0.005 {
+                return Some((None, (a, b)));
+            }
+        }
+        let m = self.selected_mark()?;
+        Some((Some(self.number_of_mark(m)), (m.start, m.end)))
+    }
+
+    /// While looping, the range that really repeats, else `shown_range`.
+    pub fn readout_range(&self, deck: &dyn Deck) -> Option<(Option<usize>, (f64, f64))> {
+        if !deck.looping() {
+            return self.shown_range();
+        }
+        let r = self.loop_range()?;
+        let from_selection = self.selection.is_some_and(|(a, b)| b - a > 0.02);
+        Some((if from_selection { None } else { self.selected_mark().map(|m| self.number_of_mark(m)) }, r))
+    }
+
+    /// Turns the loop on or off (a loop with no range turns itself off).
+    pub fn set_looping(&mut self, on: bool, deck: &mut dyn Deck) {
+        deck.set_looping(on && self.loop_range().is_some());
+        self.session_dirty = true;
+    }
+
+    pub fn seek(&mut self, t: f64, deck: &mut dyn Deck) {
+        deck.seek(t);
+        self.session_dirty = true;
+    }
+
+    /// A plain click on the timeline: the selection goes, the open marker stays open but loses the keys.
+    pub fn click_to(&mut self, t: f64, deck: &mut dyn Deck) {
+        self.selection = None;
+        self.selection_band = None;
+        self.mark_focused = false;
+        deck.set_selection(None);
+        deck.seek(t);
+        self.apply_band(deck);
+        self.session_dirty = true;
+    }
+
+    /// Play or pause (a fix still loading into the spare slot does not take over once it is in).
+    pub fn toggle_play(&mut self, deck: &mut dyn Deck) {
+        self.spare_listen = None;
+        deck.toggle_play();
+        self.session_dirty = true;
+    }
+
+    pub fn stop(&mut self, deck: &mut dyn Deck) {
+        self.spare_listen = None;
+        deck.stop();
+    }
+
+    pub(crate) fn play_if_stopped(&mut self, deck: &mut dyn Deck) {
+        if !deck.is_playing() {
+            self.toggle_play(deck);
+        }
+    }
+}
+
+/// The files the song screen reads, in the order a look takes them in (ai_marks.json last: the marks, stems
+/// and fixes of the same look are in first).
+pub const WATCHED: [&str; 11] = [
+    "project.json",
+    "lyrics.json",
+    "candidates.json",
+    "marks.json",
+    "app.json",
+    "checkup.json",
+    "stems.json",
+    "melody.json",
+    "master.json",
+    "codec.json",
+    "ai_marks.json",
+];
+
+/// `x` to `places` decimals, halves away from zero (Swift `rounded(toPlaces:)`).
+pub fn round_to(x: f64, places: i32) -> f64 {
+    let p = 10f64.powi(places);
+    (x * p).round() / p
+}
+
+/// The marks after marks.json reads again, worked out three ways from `base`, the marks it held when it last
+/// read or was written (`AppModel.mergeAfterStop`). A mark the file changed since (or added) is taken as the
+/// file has it; one the file left as it was is the app's (its edit, or gone when the app deleted it); marks the
+/// app added keep their place in time unless the file has one with that id or on that spot.
+pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark> {
+    let mut before: BTreeMap<&str, &Mark> = BTreeMap::new();
+    for m in base {
+        before.entry(m.id.as_str()).or_insert(m);
+    }
+    let mut now: BTreeMap<&str, &Mark> = BTreeMap::new();
+    for m in mine {
+        now.entry(m.id.as_str()).or_insert(m);
+    }
+    let mut out: Vec<Mark> = Vec::new();
+    for f in file {
+        match before.get(f.id.as_str()) {
+            Some(b) if *b == f => {
+                if let Some(m) = now.get(f.id.as_str()) {
+                    out.push((*m).clone());
+                }
+            }
+            _ => out.push(f.clone()),
+        }
+    }
+    for m in mine {
+        if before.contains_key(m.id.as_str()) || out.iter().any(|o| o.id == m.id || marks::is_same_spot(o, m)) {
+            continue;
+        }
+        let at = out.iter().position(|o| o.start > m.start).unwrap_or(out.len());
+        out.insert(at, m.clone());
+    }
+    out
+}
+
+/// The codec slot of a preset, in `CODEC_PRESETS` order.
+pub const CODEC_PRESETS: [&str; 3] = ["apple", "youtube", "spotify"];
+
+pub(crate) fn codec_slot_of(preset: &str) -> Option<usize> {
+    CODEC_PRESETS.iter().position(|p| *p == preset).map(|i| *CODEC_SLOTS.start() + i)
+}
+
+pub(crate) const SPARE: usize = SPARE_SLOT;
