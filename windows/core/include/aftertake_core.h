@@ -1,0 +1,135 @@
+/* aftertake_core.h: the C ABI of aftertake_core.dll (libaftertake_core.dylib / .so elsewhere).
+ *
+ * Written by hand against windows/core/src/ffi/mod.rs; a test there fails when the two disagree
+ * (every exported function declared here, the struct's fields in the same order, the same constants).
+ *
+ * The rules of the boundary:
+ *   - No callbacks: ask with aftertake_core_command, read numbers with aftertake_core_transport_snapshot
+ *     (every frame is fine), drain what happened meanwhile with aftertake_core_poll_events.
+ *   - Strings are UTF-8, NUL-terminated. A `char *` this library returns is yours to give back with
+ *     aftertake_core_free_string, and only with that (not free()).
+ *   - Errors are a stable code and a message: in a reply as {"ok":false,"error":{"code","message"}};
+ *     after a function that returns a number, from aftertake_core_last_error on the same thread.
+ *     Codes: io, decode, encode, unsupported_schema_version, invalid_name, engine_not_found, engine_spawn,
+ *     engine_failed, engine_cancelled, engine_timed_out, invalid_audio, invalid_argument, no_project, internal.
+ *   - A handle may be used from several threads at once; not after aftertake_core_destroy.
+ *   - No panic or exception crosses the boundary.
+ */
+#ifndef AFTERTAKE_CORE_H
+#define AFTERTAKE_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Changes when a signature or AfterTakeTransportSnapshot's layout does. Compare with
+ * aftertake_core_abi_version() before any other call. */
+#define AFTERTAKE_CORE_ABI_VERSION 1u
+
+/* pixel_format of aftertake_core_copy_spectrogram_tile */
+#define AFTERTAKE_PIXEL_RGBA8 0
+/* DirectXPixelFormat.B8G8R8A8UIntNormalized: what a Win2D CanvasBitmap takes */
+#define AFTERTAKE_PIXEL_BGRA8 1
+
+typedef struct AfterTakeCoreHandle AfterTakeCoreHandle;
+
+/* The transport as the UI reads it every frame. 96 bytes, 8-byte aligned. */
+typedef struct AfterTakeTransportSnapshot {
+    uint64_t snapshot_seq;      /* counts the snapshots taken of this handle */
+    double time;                /* seconds: the cursor (playing: what is leaving the speakers now) */
+    double duration;            /* seconds */
+    double loop_start;          /* the range that repeats; both 0 while nothing repeats */
+    double loop_end;
+    double speed;               /* 0.25 to 1 */
+    double level_l;             /* the meter, 0 to 1 over -48 to 0 dBFS; 0 while stopped */
+    double level_r;
+    double output_latency;      /* seconds from a buffer being filled to its sound */
+    uint32_t loaded_slots_mask; /* bit `slot` set: that slot has audio */
+    int32_t active_slot;        /* 0 original, 1-9 fixes, 10 spare, 11 the finished song, 12-14 codec versions */
+    uint8_t playing;
+    uint8_t hearing_removed;    /* the difference of the active slot is heard */
+    uint8_t looping;
+    uint8_t loudness_match;
+    uint8_t project_open;       /* 0: no project; every field but snapshot_seq is 0 */
+    uint8_t reserved[3];
+    uint32_t sample_rate;       /* the song's, Hz */
+    uint32_t device_changes;    /* times the output device changed under the stream */
+} AfterTakeTransportSnapshot;
+
+#ifdef __cplusplus
+static_assert(sizeof(AfterTakeTransportSnapshot) == 96, "AfterTakeTransportSnapshot is 96 bytes");
+#else
+_Static_assert(sizeof(AfterTakeTransportSnapshot) == 96, "AfterTakeTransportSnapshot is 96 bytes");
+#endif
+
+/* The ABI this library speaks. */
+uint32_t aftertake_core_abi_version(void);
+
+/* sizeof(AfterTakeTransportSnapshot) as the library was built. */
+uint32_t aftertake_core_transport_snapshot_size(void);
+
+/* Makes a handle. config_json: NULL, "" or a JSON object, every field optional:
+ *   {"output":"device"|"headless"|"headless_clocked", "headless_sample_rate":48000, "headless_channels":2,
+ *    "playhead_offset_ms":0, "lang":"ko", "engine_program":"...", "engine_args":["..."],
+ *    "projects_dir":"...", "poll_ms":500}
+ * On failure: NULL, and *err_out (when err_out is not NULL) is {"code","message"}, a string to free. */
+AfterTakeCoreHandle *aftertake_core_create(const char *config_json, char **err_out);
+
+/* Ends a handle (NULL is fine): playback stops, running engine commands are stopped, the project closes. */
+void aftertake_core_destroy(AfterTakeCoreHandle *handle);
+
+/* One command, e.g. {"type":"Seek","time":12.5}. The reply is a JSON object with "ok"; a string to free.
+ *
+ *   project    OpenProject{dir}  CloseProject  ReadJson{name}  WriteJson{name,value}
+ *              LoadAudioSlot{slot,path,channels?,sample_rate?}  ClearAudioSlot{slot}  LoadStem{index,path?}
+ *   transport  Play  Pause  TogglePlay  Seek{time}  ClickTo{time}  GoToStart
+ *              SetActive{slot,difference?}  SetLoop{range?,looping?}  SetSelection{range?}  SetMark{range?}
+ *              SetLoudnessMatch{on}  SetSpeed{rate}  SetBandSolo{band?}  SetStemMix{solo,mute}
+ *              SetPlayheadOffset{ms}  SetEasy{on}  LevelsAt{time?}  GetState
+ *   analysis   ComputePeaks{slot,block_size?}  ComputeSpectrogram{slot,fft_size?,hop?,rows?,f_min?,f_max?,floor_db?}
+ *   engine     RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
+ *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
+ *
+ * Paths are project file names with forward slashes ("candidates/c1.wav"). A command that decodes audio or
+ * computes a spectrogram takes as long as that takes: send it from a worker thread. */
+char *aftertake_core_command(AfterTakeCoreHandle *handle, const char *cmd_json);
+
+/* Fills *out with the transport as it is now. 0, or -1 on a NULL argument. */
+int32_t aftertake_core_transport_snapshot(const AfterTakeCoreHandle *handle, AfterTakeTransportSnapshot *out);
+
+/* What happened since the last call, oldest first: a JSON array ("[]" when nothing did); a string to free.
+ *   {"type":"files_changed","dir":"...","files":["marks.json",...]}
+ *   {"type":"engine_progress","job":n,"line":"..."}
+ *   {"type":"engine_done","job":n,"ok":true,"stdout":"...","stderr":"..."}
+ *   {"type":"engine_done","job":n,"ok":false,"error":{"code","message"}}
+ *   {"type":"playing_changed","playing":false,"time":s} */
+char *aftertake_core_poll_events(AfterTakeCoreHandle *handle);
+
+/* Copies `count` blocks of a slot's waveform peaks (ComputePeaks first), from block `first`, into out_min
+ * and out_max (each `count` floats; either may be NULL). Returns the blocks copied, or -1. */
+int32_t aftertake_core_copy_peaks(const AfterTakeCoreHandle *handle, uint32_t slot, uint64_t first, uint32_t count,
+                                  float *out_min, float *out_max);
+
+/* Copies one tile of a slot's spectrogram (ComputeSpectrogram first) as opaque pixels, 4 bytes each, row by
+ * row from the top, in the light ramp or (dark != 0) the dark one. Returns the bytes the tile takes
+ * (width * height * 4) and sets *out_width and *out_height; the pixels are written only when out is not
+ * NULL and capacity is at least that. -1 on an error. */
+int32_t aftertake_core_copy_spectrogram_tile(const AfterTakeCoreHandle *handle, uint32_t slot, uint32_t tile,
+                                             int32_t pixel_format, int32_t dark, uint8_t *out, size_t capacity,
+                                             uint32_t *out_width, uint32_t *out_height);
+
+/* Why the last call on this thread that returns a number gave -1 (or create gave NULL): {"code","message"},
+ * a string to free; NULL when that call went well. */
+char *aftertake_core_last_error(void);
+
+/* Gives back a string this library returned. NULL is fine. */
+void aftertake_core_free_string(char *text);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* AFTERTAKE_CORE_H */

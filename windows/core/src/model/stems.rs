@@ -1,0 +1,274 @@
+//! stems.json, melody.json and tempo.json, all the engine's (the app writes stems.json only when it makes a
+//! song out of a beat).
+
+use serde::{Deserialize, Serialize};
+
+use super::lenient::{int, opt_int};
+use super::Extra;
+
+/// Where the stems came from. Every field is optional: older files write `"source": {}`, Suno imports
+/// `clip_id` and `mode`, a local split `provider: "local-mlx"` with its model and weights licence.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct StemsSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights_license: Option<String>,
+    /// the stems add up to the original sample for sample (a local split)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_residual_rms_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub residual_rms_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StemPiece {
+    pub start: f64,
+    pub end: f64,
+    #[serde(deserialize_with = "int")]
+    pub lag: i64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// One instrument's copy of the song, lined up and level-matched with the original.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StemPart {
+    pub part: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silent: Option<bool>,
+    /// Its loudness follows the song well enough to fix on (song-wide `mag_r`); else listen only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mag_r: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f64>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub lag: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pieces: Option<Vec<StemPiece>>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub take: Option<i64>,
+    /// A note on it can be moved (음정/박자): a local stem that adds up to the original.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_ok: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl StemPart {
+    /// It has audio the app can play.
+    pub fn is_present(&self) -> bool {
+        self.file.is_some() && self.stale != Some(true) && self.present != Some(false)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StemsFile {
+    /// When the engine wrote it: a new import may reuse the same file names with new sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_sha256: Option<String>,
+    pub parts: Vec<StemPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leftover_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StemsSource>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl StemsFile {
+    /// The parts that have audio, in the engine's order.
+    pub fn present(&self) -> Vec<&StemPart> {
+        self.parts.iter().filter(|p| p.is_present()).collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MelodyNote {
+    pub s: f64,
+    pub e: f64,
+    #[serde(deserialize_with = "int")]
+    pub pitch: i64,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub vel: Option<i64>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub cents: Option<i64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MelodyTrack {
+    pub part: String,
+    pub name: String,
+    /// "suno": Suno's MIDI transcription of the stem; "pitch": measured from the stem's sound
+    pub source: String,
+    /// How the notes were found: "yin", "swift-f0", "basic-pitch", … (none in older files)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<String>,
+    pub notes: Vec<MelodyNote>,
+    /// The sung pitch every `hop` seconds (MIDI, fractional), none where there is no clear pitch. Vocals only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contour: Option<Vec<Option<f64>>>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl MelodyTrack {
+    pub const NAMES: [&'static str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+    /// The pitch range worth showing: almost every note, plus a little room.
+    pub fn range(&self) -> (i64, i64) {
+        let mut ps: Vec<i64> = self.notes.iter().map(|n| n.pitch).collect();
+        if ps.is_empty() {
+            return (57, 72);
+        }
+        ps.sort_unstable();
+        let at = |q: f64| ps[((ps.len() - 1) as f64 * q) as usize];
+        let (lo, hi) = (at(0.02), at(0.98));
+        (lo - 1, (lo + 12).max(hi + 1))
+    }
+
+    /// "C4" for 60. Swift's `/` truncates toward zero, so a note below 0 is named as Swift names it.
+    pub fn note_name(pitch: i64) -> String {
+        format!("{}{}", Self::NAMES[pitch.rem_euclid(12) as usize], pitch / 12 - 1)
+    }
+}
+
+/// 음표 (melody.json): per stem part, its notes in song time, for the piano roll. View only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MelodyFile {
+    pub hop: f64,
+    pub tracks: Vec<MelodyTrack>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl MelodyFile {
+    pub fn track(&self, part: &str) -> Option<&MelodyTrack> {
+        self.tracks.iter().find(|t| t.part == part)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempoKey {
+    /// pitch class, 0 = C
+    #[serde(deserialize_with = "int")]
+    pub root: i64,
+    /// "major" | "minor"
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TempoBar {
+    /// 1-based
+    #[serde(deserialize_with = "int")]
+    pub bar: i64,
+    pub start: f64,
+    pub end: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// 박자·마디 (tempo.json): beats, downbeats, bars and key on the original song's clock. View only.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TempoFile {
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<TempoKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beats: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downbeats: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bars: Option<Vec<TempoBar>>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn track(pitches: &[i64]) -> MelodyTrack {
+        let notes: Vec<_> = pitches.iter().map(|p| json!({"s": 0.0, "e": 1.0, "pitch": p})).collect();
+        serde_json::from_value(json!({"part": "vocals", "name": "보컬", "source": "pitch", "notes": notes})).unwrap()
+    }
+
+    #[test]
+    fn the_shown_range_leaves_out_stray_notes() {
+        assert_eq!(track(&[]).range(), (57, 72));
+        assert_eq!(track(&[60]).range(), (59, 72));
+        assert_eq!(track(&[60, 62, 80]).range(), (59, 72));          // the top 2 % is cut: 62 stands for the top
+        let mut many: Vec<i64> = (0..100).map(|i| 50 + i % 20).collect();
+        many.push(120);
+        assert_eq!(track(&many).range(), (49, 70));
+    }
+
+    #[test]
+    fn notes_are_named_as_the_mac_names_them() {
+        assert_eq!(MelodyTrack::note_name(60), "C4");
+        assert_eq!(MelodyTrack::note_name(69), "A4");
+        assert_eq!(MelodyTrack::note_name(61), "C#4");
+        assert_eq!(MelodyTrack::note_name(0), "C-1");
+        assert_eq!(MelodyTrack::note_name(127), "G9");
+    }
+
+    #[test]
+    fn a_stem_is_present_when_it_can_be_played() {
+        let f: StemsFile = serde_json::from_value(json!({"parts": [
+            {"part": "vocals", "name": "보컬", "file": "stems/v.wav", "lag": 3.0},
+            {"part": "bass", "name": "베이스", "file": "stems/b.wav", "stale": true},
+            {"part": "drums", "name": "드럼"},
+            {"part": "fx", "name": "효과음", "file": "stems/f.wav", "present": false}]})).unwrap();
+        assert_eq!(f.present().iter().map(|p| p.part.as_str()).collect::<Vec<_>>(), ["vocals"]);
+        assert_eq!(f.parts[0].lag, Some(3));
+        assert!(serde_json::from_value::<StemsFile>(json!({"source": {}})).is_err());
+        assert!(serde_json::from_value::<MelodyFile>(json!({"tracks": []})).is_err());   // `hop` is required on the Mac
+    }
+}

@@ -61,3 +61,45 @@ Optional AI models are downloaded on demand into `~/Library/Caches/AfterTake/mod
 
 - **NeuralNote v2 (`MuScriptor`)** model weights (`CC-BY-NC-4.0`) are **not** bundled or downloaded by AfterTake. Only standard multi-track `.mid` files exported by the user from external NeuralNote installations can be imported via `import_midi`.
 - Copyleft GPL/AGPL engines (`Rubber Band`, `Pedalboard`, `Matchering`, `Essentia`, `StemDeck`, `Synkopa`) are excluded from AfterTake binaries and Python runtime dependencies.
+
+---
+
+## 5. Windows Core Rust Crates (`windows/Cargo.lock`)
+
+The Windows app's core (`windows/core`, crate `aftertake-core`, MIT) uses only permissively licensed crates and no UI toolkit. `windows/core/tests/licenses.rs` asks cargo for the licence of every crate in `Cargo.lock` and fails the build on one that is not on this list's terms (no GPL, LGPL or MPL), on a UI toolkit crate, and on a UI part of Microsoft's binding crates being turned on.
+
+Linked into the library on every platform:
+
+- **serde**, **serde_core**, **serde_json**, **itoa** — MIT OR Apache-2.0
+- **memchr** — Unlicense OR MIT
+- **zmij** — MIT
+- **unicode-normalization** — (MIT OR Apache-2.0) AND Unicode-3.0 (Unicode data tables)
+- **tinyvec** — Zlib OR Apache-2.0 OR MIT
+- **cpal** (the audio output: WASAPI on Windows, CoreAudio on macOS) — Apache-2.0 (`Copyright (c) The CPAL contributors`)
+- **dasp_sample** — MIT OR Apache-2.0
+- **memmap2** (decoded audio is read through a memory map of the app's own copy) — MIT OR Apache-2.0
+
+Linked into `aftertake_core.dll` (Windows builds only):
+
+- **windows-sys**, **windows-targets** and its import library `windows_x86_64_msvc` (plain Win32 declarations: Job Objects, threads, file times) — MIT OR Apache-2.0
+- **windows**, **windows-core**, **windows-collections**, **windows-future**, **windows-numerics**, **windows-result**, **windows-strings**, **windows-threading**, **windows-link** (Microsoft's bindings, used by cpal for WASAPI; only the audio, COM and device-property parts are turned on, no WinUI, XAML or WebView binding) — MIT OR Apache-2.0
+
+Linked into `libaftertake_core.dylib` (macOS builds, used for development and CI; not shipped):
+
+- **coreaudio-rs** — MIT OR Apache-2.0
+- **objc2**, **objc2-encode**, **objc2-foundation**, **block2** — MIT
+- **objc2-core-audio**, **objc2-core-audio-types**, **objc2-audio-toolbox**, **objc2-core-foundation**, **dispatch2** — Zlib OR Apache-2.0 OR MIT
+- **mach2** — BSD-2-Clause OR MIT OR Apache-2.0
+- **bitflags**, **libc** — MIT OR Apache-2.0
+
+C++ compiled into the library (`windows/core/native/player_stretch.cpp`, playback speed with the pitch kept):
+
+- **Signalsmith Stretch** and **Signalsmith Linear** — MIT License (`Copyright (c) Signalsmith Audio`). The same vendored headers the engine uses (`engine/src/aftertake_engine/_native/`, revisions and checksums in section 1); the core compiles them statically and exports none of their symbols.
+
+Used only while building (procedural macros and build scripts, not part of the library):
+
+- **serde_derive**, **syn**, **quote**, **proc-macro2**, **windows-implement**, **windows-interface** — MIT OR Apache-2.0
+- **unicode-ident** — (MIT OR Apache-2.0) AND Unicode-3.0
+- **cc**, **find-msvc-tools**, **shlex** (compile the C++ above) — MIT OR Apache-2.0
+
+`Cargo.lock` also names the crates cpal would use on platforms AfterTake is not built for (Linux `alsa`, Android `ndk` / `jni`, the web `wasm-bindgen` / `web-sys`, iOS `objc2-avf-audio`, and what they need). They are never compiled into an AfterTake build; all are MIT, Apache-2.0, BSD or Zlib licensed, and the licence test checks them too.

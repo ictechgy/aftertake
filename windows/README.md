@@ -1,0 +1,256 @@
+# AfterTake for Windows
+
+The Windows app is a WinUI 3 (C#) front end on a Rust core. This folder holds the core, its C ABI, and the
+C# layer that calls it; the WinUI project itself (windows, pages, XAML) is made on the Windows PC as
+described under "Starting the WinUI 3 app" below.
+
+```
+windows/
+  Cargo.toml          the workspace
+  core/               aftertake-core: no UI in it; a Rust library and aftertake_core.dll
+    src/model/        the file contract (Models.swift, LinkProtocol.swift), field for field
+    src/files/        folders by platform, atomic writes, change detection, cache copies
+    src/analysis/     waveform peaks, the spectrogram in texture-sized tiles, its colours
+    src/engine/       starting, following and stopping the Python engine
+    src/audio/        the player: pcm, render (sample-locked slots), dsp (speed, band, rate), output, transport
+    src/layout.rs     where the timeline's lanes are and what stretch of the song is in view
+    src/ffi/          the C ABI
+    include/          aftertake_core.h
+    native/           player_stretch.cpp (Signalsmith Stretch, compiled into the library)
+    tests/            the contract fixtures, a real engine process, the C ABI, 0 allocations, the licences
+  i18n/extra.py       text only the Windows app shows
+  WinUI/              the WinUI 3 project
+    Core/             NativeCore.cs, AfterTakeCoreClient.cs, Strings.cs (in git; no WinUI type in them)
+    Strings/, Themes/ThemeResources.xaml     generated, not in git
+```
+
+## Build and test
+
+Any machine with Rust (stable), a C++ compiler (Xcode's clang on a Mac, MSVC on Windows) and Python 3.9+.
+A Mac is fine: no test needs Windows or an audio device (the player's tests drive a headless output).
+
+```sh
+cargo test   --manifest-path windows/Cargo.toml --locked            # everything below
+cargo clippy --manifest-path windows/Cargo.toml --locked --all-targets -- -D warnings
+cargo build  --manifest-path windows/Cargo.toml --locked --release  # target/release/aftertake_core.dll on Windows
+python3 scripts/check-core-exports.py windows/target/release/libaftertake_core.dylib   # or ...\aftertake_core.dll
+python3 scripts/export-winui-strings.py --check          # the .resw files from app/Localizable.xcstrings
+python3 scripts/export-winui-theme.py --check            # ThemeResources.xaml from Theme.swift
+```
+
+What `cargo test` runs: the unit tests (the Mac app's player tests among them, name for name:
+`audio/render_tests.rs`, `audio/player_tests.rs`, `transport_tests.rs`), the contract fixtures, a real
+engine process, the C ABI walked through its `extern "C"` functions (`tests/ffi_smoke.rs`), the audio
+callback path counted for heap allocations (`tests/render_no_alloc.rs`: 0), and every crate's licence.
+
+Without `--check` the two scripts write `windows/WinUI/Strings/<locale>/Resources.resw`,
+`windows/WinUI/Strings/strings.manifest.json` and `windows/WinUI/Themes/ThemeResources.xaml`. Those are not
+in git: they are made from the Mac app's sources at build time.
+
+To type-check the Windows-only code on a Mac: `rustup target add x86_64-pc-windows-msvc`, then
+`cargo check --manifest-path windows/Cargo.toml --locked --target x86_64-pc-windows-msvc --tests`. The C++
+part is not compiled for that target on a Mac (no MSVC headers): the build script says so and goes on, which
+is enough for `cargo check` and not for a build. The DLL itself is built on Windows.
+
+CI: `.github/workflows/windows-core.yml` (macOS and Windows): test, clippy, the release library, its
+export table against the header, the two generators. The Windows run uploads `aftertake_core.dll` and
+`aftertake_core.h` as the artifact `aftertake-core-win-x64`.
+
+## The C ABI
+
+`core/include/aftertake_core.h` is the whole surface; `aftertake_core.dll` exports exactly these.
+
+| Function | What it does |
+|---|---|
+| `aftertake_core_abi_version` | The ABI the library speaks (1). Checked first. |
+| `aftertake_core_transport_snapshot_size` | `sizeof(AfterTakeTransportSnapshot)` (96), for the caller to compare with its own struct. |
+| `aftertake_core_create` / `_destroy` | A handle: one open project at most, its player, the engine, the events. |
+| `aftertake_core_command` | One JSON command, one JSON reply (`{"ok":true,…}` or `{"ok":false,"error":{"code","message"}}`). |
+| `aftertake_core_transport_snapshot` | The transport as numbers, for every frame: no JSON, one short lock. |
+| `aftertake_core_poll_events` | What happened since the last call: `files_changed`, `engine_progress`, `engine_done`, `playing_changed`. |
+| `aftertake_core_copy_peaks` | Waveform peaks of a slot into the caller's arrays. |
+| `aftertake_core_copy_spectrogram_tile` | A spectrogram tile as RGBA or BGRA (`B8G8R8A8`) pixels into the caller's buffer. |
+| `aftertake_core_last_error` | Why the last number-returning call on this thread failed. |
+| `aftertake_core_free_string` | Gives back a string the library returned. |
+
+The rules: no callbacks (the caller asks and polls), no panic crosses the boundary (it becomes the error
+`internal`), strings are UTF-8 and freed by the library, a handle may be used from several threads at once.
+The commands are listed in the header; error codes are `CoreError::code()` (`core/src/error.rs`).
+
+A change to a signature or to the snapshot's layout raises `ABI_VERSION` (`core/src/ffi/mod.rs`), the
+header's `AFTERTAKE_CORE_ABI_VERSION` and `NativeCore.AbiVersion` together. A test in `ffi/mod.rs` reads
+the header and `NativeCore.cs` and fails when one of the three says something else.
+
+## Starting the WinUI 3 app (on the Windows PC, "God Desktop")
+
+Nothing below has been run yet: the C# files were written on a Mac without a .NET SDK. The first build on
+the PC is where they are compiled for the first time.
+
+### 1. Tools
+
+- Visual Studio 2022 (17.10 or later) with the workloads **.NET desktop development**, **WinUI application
+  development** (the Windows App SDK C# templates; older installers call it "Windows application
+  development") and **Desktop development with C++** (MSVC and the Windows SDK: Rust links with them, and
+  the core's C++ part is compiled with them).
+- .NET 8 SDK or later (`dotnet --version`).
+- Rust: `rustup default stable-x86_64-pc-windows-msvc`.
+- Python 3.9+ and `uv` (the engine, and the two generators).
+- `git config --global core.longpaths true` before cloning.
+
+### 2. The core and the generated resources
+
+In the repository's root, in a "Developer PowerShell for VS 2022":
+
+```powershell
+cargo test  --manifest-path windows\Cargo.toml --locked
+cargo build --manifest-path windows\Cargo.toml --locked --release
+python scripts\check-core-exports.py windows\target\release\aftertake_core.dll
+python scripts\export-winui-strings.py      # windows\WinUI\Strings\<locale>\Resources.resw + strings.manifest.json
+python scripts\export-winui-theme.py        # windows\WinUI\Themes\ThemeResources.xaml
+uv sync --project engine                    # the engine, for a development run
+```
+
+### 3. The project
+
+In Visual Studio: **Create a new project → C# → WinUI → Blank App, Packaged (WinUI 3 in Desktop)**, named
+`AfterTake`, with **Location** `windows\` and **Place solution and project in the same directory** checked,
+then move the created files into `windows\WinUI\` (or create it elsewhere and copy `AfterTake.csproj`,
+`App.xaml*`, `MainWindow.xaml*`, `Package.appxmanifest`, `app.manifest`, `Assets\`, `Properties\` there).
+What matters is that `AfterTake.csproj` ends up beside `Core\`: an SDK-style project compiles every `.cs`
+under its folder, so `Core\*.cs` is in without being listed, and `Strings\<locale>\Resources.resw` is
+picked up as the app's resources the same way.
+
+Then in `AfterTake.csproj`:
+
+```xml
+<PropertyGroup>
+  <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+  <Platforms>x64</Platforms>
+  <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  <Nullable>enable</Nullable>
+  <!-- NativeCore.cs and AfterTakeCoreClient.cs use pointers (LibraryImport, fixed) -->
+  <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  <DefaultLanguage>ko-KR</DefaultLanguage>
+</PropertyGroup>
+
+<ItemGroup>
+  <!-- the spectrogram and the waveform are drawn with Win2D (CanvasBitmap from BGRA tiles) -->
+  <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.*" />
+</ItemGroup>
+
+<ItemGroup>
+  <!-- the core, copied beside AfterTake.exe: [LibraryImport("aftertake_core")] finds it there -->
+  <Content Include="..\target\release\aftertake_core.dll" Link="aftertake_core.dll">
+    <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+  </Content>
+  <Content Include="Strings\strings.manifest.json">
+    <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+  </Content>
+</ItemGroup>
+```
+
+(Keep the `Microsoft.WindowsAppSDK` and `Microsoft.Windows.SDK.BuildTools` references the template wrote.)
+Build for **x64** only: the DLL is x64.
+
+In `App.xaml`, merge the generated colours after `XamlControlsResources`:
+
+```xml
+<ResourceDictionary.MergedDictionaries>
+  <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+  <ResourceDictionary Source="ms-appx:///Themes/ThemeResources.xaml" />
+</ResourceDictionary.MergedDictionaries>
+```
+
+and use them as `{ThemeResource AfterTakeCanvasBrush}`.
+
+### 4. Wiring `Core\` to `aftertake_core.dll`
+
+`App.xaml.cs`, once at startup:
+
+```csharp
+using AfterTake.Core;
+
+var loader = new Microsoft.Windows.ApplicationModel.Resources.ResourceLoader();
+Strings.Use(loader.GetString);                              // Strings.T("완성본이 아직 없어요")
+#if DEBUG
+Strings.LoadManifest(Path.Combine(AppContext.BaseDirectory, "Strings", "strings.manifest.json"));
+#endif
+
+// checks the DLL's ABI version and the snapshot struct's size and offsets, then makes the handle
+Core = new AfterTakeCoreClient(new { output = "device", lang = "ko" });
+```
+
+Commands (JSON in, JSON out; a refusal is a `CoreException` with a stable `Code`):
+
+```csharp
+await Core.CommandAsync(new { type = "OpenProject", dir = projectFolder });      // decodes: off the UI thread
+await Core.CommandAsync(new { type = "LoadAudioSlot", slot = 1, path = "candidates/c1.wav" });
+Core.Command(new { type = "Play" });
+Core.Command(new { type = "SetActive", slot = 1, difference = false });
+Core.Command(new { type = "SetLoop", range = new[] { 12.0, 15.5 } });
+var job = Core.Command(new { type = "RunEngine", args = new[] { "checkup", slug } })["job"]!.GetValue<long>();
+```
+
+The transport and the events, on the UI thread, every frame (`CompositionTarget.Rendering`, or a
+`DispatcherQueueTimer` at 16 ms). The core never calls back:
+
+```csharp
+if (Core.TrySnapshot(out var now))            // a 96-byte struct: no JSON, no allocation
+{
+    playhead.Time = now.Time;
+    meter.Set(now.LevelL, now.LevelR);
+    playButton.IsChecked = now.IsPlaying;
+}
+foreach (var e in Core.PollEvents())           // files_changed, engine_progress, engine_done, playing_changed
+{
+    Handle(e);
+}
+```
+
+The waveform and the spectrogram:
+
+```csharp
+Core.Command(new { type = "ComputePeaks", slot = 0 });
+int blocks = Core.CopyPeaks(slot: 0, first: 0, min, max);          // Span<float>
+
+Core.Command(new { type = "ComputeSpectrogram", slot = 0 });       // long: use CommandAsync in the app
+using var tile = Core.CopySpectrogramTile(slot: 0, tile: 0, dark: ActualTheme == ElementTheme.Dark);
+var bitmap = CanvasBitmap.CreateFromBytes(device, tile.Buffer.AsSpan(0, tile.ByteCount).ToArray(),
+    tile.Width, tile.Height, DirectXPixelFormat.B8G8R8A8UIntNormalized);
+```
+
+A tile is at most 16 384 columns wide (the texture limit), so a long song is several bitmaps side by side.
+
+For a development run the engine is found beside the repository (`uv run --project engine …`); a packaged
+app looks for a bundled Python beside `AfterTake.exe` (`EngineCommand::locate`). To point at another
+engine, pass `engine_program` and `engine_args` in the configuration.
+
+### 5. Checking the binding without the UI
+
+`AfterTakeCoreClient` with `new { output = "headless" }` needs no audio device: `Pump` pulls audio through
+the player as a device would, so a console or test project that includes `Core\*.cs` can open a project,
+play, seek and read snapshots on a CI machine. `windows/core/tests/ffi_smoke.rs` does the same walk from
+Rust and is the reference for what each call answers.
+
+## Rules the core keeps
+
+- **It reads what the Mac app reads and refuses what it refuses.** A field required in `Models.swift` is
+  required here; a number the Mac reads leniently (`3.0` for 3) is read so here.
+- **Nothing unknown is lost.** Every object keeps the fields this build has no name for and writes them
+  back, so a project can go Mac → Windows → Mac.
+- **A newer file is not written over.** A file whose `schema_version` is above this build's is refused with
+  `UnsupportedSchemaVersion`.
+- **The app never holds a file the engine owns.** On Windows an open or mapped file cannot be replaced, so
+  the app maps a copy in the project's `.cache/` (`files::cache`), never the engine's `.f32` or `.wav`.
+- **A stopped command leaves nothing running.** The engine is started suspended, put in a Job Object (a
+  process group elsewhere) and only then let run, and the whole tree is stopped.
+- **Switching what is heard never moves the song.** Every slot is read at the same frame (`audio::render`),
+  with the Mac player's fades; its tests are the Mac's.
+- **The audio callback does not allocate.** `tests/render_no_alloc.rs` counts.
+- **No words.** The core says which catalogue key and arguments to show (`model::text`); the UI looks them
+  up in its `.resw` (`Strings.T`).
+- **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
+
+Not here yet: the WinUI project's own files (windows, pages, drawing), the beat editor's mixer
+(`BeatMixer`) and the typed `beat.json` (`BeatDocument`; today a beat's document is carried through
+untouched).

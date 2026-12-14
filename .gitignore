@@ -23,3 +23,15 @@ engine/src/aftertake_engine/_native/*.dylib
 engine/src/aftertake_engine/_native/*.so
 # the native library built ahead of time for an installer (CI makes it; see _stretch_native.build_prebuilt)
 engine/src/aftertake_engine/_native/prebuilt/
+
+# the Windows core (Rust): build output and packaged installers
+windows/target/
+windows/dist/
+# WinUI resources made from the Mac app's catalogue and theme (scripts/export-winui-strings.py,
+# scripts/export-winui-theme.py): made again at build time, never edited
+windows/WinUI/Strings/
+windows/WinUI/Themes/ThemeResources.xaml
+# the WinUI 3 project's build output
+windows/WinUI/bin/
+windows/WinUI/obj/
+windows/WinUI/.vs/

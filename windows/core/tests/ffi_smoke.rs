@@ -1,0 +1,596 @@
+//! The C ABI, called the way the WinUI app calls it: through the `extern "C"` functions, with C strings and
+//! raw pointers, on a made-up project. No audio device is needed (the handle is made with a headless
+//! output, which the test drives a buffer at a time), so this runs on a CI machine.
+//!
+//! One walk through a session: make a handle, open a project, load a fix, play, seek, switch, loop, read the
+//! snapshot as a UI does at 60 Hz, copy peaks and spectrogram tiles (RGBA and BGRA), see the error codes,
+//! get file and engine events, close.
+//!
+//! And once more across a real library boundary: the built `libaftertake_core` is opened with `dlopen` and
+//! the same functions are found by name and called (Unix; on Windows the export table is checked by
+//! `scripts/check-core-exports.py` in CI).
+
+use std::ffi::{c_char, CStr, CString};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use aftertake_core::audio::pcm::wav;
+use aftertake_core::ffi::*;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> TempDir {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("aftertake-ffi-{label}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A string the library returned, copied and given back.
+fn owned(text: *mut c_char) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: a NUL-terminated string this library just returned; freed once, here
+    let copy = unsafe { CStr::from_ptr(text) }.to_str().expect("UTF-8").to_string();
+    unsafe { aftertake_core_free_string(text) };
+    Some(copy)
+}
+
+fn command(handle: *mut AfterTakeCoreHandle, cmd: Value) -> Value {
+    let text = CString::new(cmd.to_string()).unwrap();
+    // SAFETY: a live handle and a NUL-terminated string
+    let reply = owned(unsafe { aftertake_core_command(handle, text.as_ptr()) }).expect("a reply");
+    serde_json::from_str(&reply).expect("the reply is JSON")
+}
+
+/// A command that must go well.
+fn ok(handle: *mut AfterTakeCoreHandle, cmd: Value) -> Value {
+    let reply = command(handle, cmd.clone());
+    assert_eq!(reply["ok"], true, "{cmd} -> {reply}");
+    reply
+}
+
+/// A command that must be refused, with this code.
+fn refused(handle: *mut AfterTakeCoreHandle, cmd: Value, code: &str) {
+    let reply = command(handle, cmd.clone());
+    assert_eq!(reply["ok"], false, "{cmd} -> {reply}");
+    assert_eq!(reply["error"]["code"], code, "{cmd} -> {reply}");
+    assert!(!reply["error"]["message"].as_str().unwrap().is_empty());
+}
+
+fn snapshot(handle: *mut AfterTakeCoreHandle) -> AfterTakeTransportSnapshot {
+    let mut s = AfterTakeTransportSnapshot::default();
+    // SAFETY: a live handle and a writable struct
+    assert_eq!(unsafe { aftertake_core_transport_snapshot(handle, &mut s) }, 0);
+    s
+}
+
+fn events(handle: *mut AfterTakeCoreHandle) -> Vec<Value> {
+    // SAFETY: a live handle
+    let text = owned(unsafe { aftertake_core_poll_events(handle) }).expect("an array");
+    serde_json::from_str(&text).expect("the events are JSON")
+}
+
+fn last_error_code() -> Option<String> {
+    owned(aftertake_core_last_error()).map(|text| serde_json::from_str::<Value>(&text).unwrap()["code"].as_str().unwrap().to_string())
+}
+
+fn python() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("AFTERTAKE_TEST_PYTHON").filter(|p| !p.is_empty()) {
+        return Some(named.into());
+    }
+    let names: [&str; 2] = if cfg!(windows) { ["python", "python3"] } else { ["python3", "python"] };
+    names.into_iter().find(|name| Command::new(name).args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"]).output().is_ok_and(|out| out.status.success())).map(PathBuf::from)
+}
+
+/// A project as the engine's `import` leaves it: project.json, the song, and one fixed version.
+/// The song is two seconds of a 440 Hz tone at 0.5; the fix is the same tone at half the level.
+fn make_project(root: &Path) {
+    let tone: Vec<f32> = (0..96000).flat_map(|i| [0.5 * (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48000.0).sin(); 2]).collect();
+    std::fs::create_dir_all(root.join("candidates")).unwrap();
+    wav::write_i16(&root.join("audio.wav"), 2, 48000, &tone).unwrap();
+    wav::write_f32(&root.join("candidates").join("c1.wav"), 2, 48000, &tone.iter().map(|v| v * 0.5).collect::<Vec<_>>()).unwrap();
+    let meta = json!({"schema_version": 1, "title": "가상의 노래", "slug": "가상의-노래", "audio": "audio.wav", "sample_rate": 48000, "channels": 2, "duration": 2.0});
+    std::fs::write(root.join("project.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+    std::fs::write(root.join("marks.json"), br#"{"schema_version":1,"marks":[]}"#).unwrap();
+}
+
+#[test]
+fn a_session_through_the_c_abi() {
+    assert_eq!(aftertake_core_abi_version(), ABI_VERSION);
+    assert_eq!(aftertake_core_transport_snapshot_size() as usize, std::mem::size_of::<AfterTakeTransportSnapshot>());
+
+    // a handle that cannot be made says why
+    let mut why: *mut c_char = std::ptr::null_mut();
+    let bad = CString::new(r#"{"output":"speakers"}"#).unwrap();
+    // SAFETY: a NUL-terminated string and a writable pointer
+    let none = unsafe { aftertake_core_create(bad.as_ptr(), &mut why) };
+    assert!(none.is_null());
+    let said: Value = serde_json::from_str(&owned(why).expect("an error")).unwrap();
+    assert_eq!(said["code"], "invalid_argument");
+    assert_eq!(last_error_code().as_deref(), Some("invalid_argument"));
+
+    let dir = TempDir::new("session");
+    let root = dir.0.join("가상의-노래"); // a path that is not ASCII, as a Korean user's is
+    make_project(&root);
+    let py = python();
+    let mut config = json!({"output": "headless", "poll_ms": 1, "lang": "ko"});
+    if let Some(py) = &py {
+        config["engine_program"] = json!(py.to_string_lossy());
+        config["engine_args"] = json!([Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py").to_string_lossy()]);
+    }
+    let config = CString::new(config.to_string()).unwrap();
+    let mut why: *mut c_char = std::ptr::null_mut();
+    // SAFETY: as above
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), &mut why) };
+    assert!(!handle.is_null() && why.is_null());
+
+    // before a project is open
+    refused(handle, json!({"type": "Play"}), "no_project");
+    let s = snapshot(handle);
+    assert_eq!((s.project_open, s.playing, s.duration), (0, 0, 0.0));
+    assert_eq!(ok(handle, json!({"type": "GetState"}))["project"], Value::Null);
+
+    // what is not a command
+    let garbage = CString::new("{not json").unwrap();
+    // SAFETY: a live handle and a NUL-terminated string
+    let reply: Value = serde_json::from_str(&owned(unsafe { aftertake_core_command(handle, garbage.as_ptr()) }).unwrap()).unwrap();
+    assert_eq!(reply["error"]["code"], "invalid_argument");
+    refused(handle, json!({"type": "Fly"}), "invalid_argument");
+    refused(handle, json!({"type": "Seek"}), "invalid_argument");
+    // SAFETY: null arguments are answered, not followed
+    let reply: Value = serde_json::from_str(&owned(unsafe { aftertake_core_command(handle, std::ptr::null()) }).unwrap()).unwrap();
+    assert_eq!(reply["error"]["code"], "invalid_argument");
+    let reply: Value = serde_json::from_str(&owned(unsafe { aftertake_core_command(std::ptr::null_mut(), garbage.as_ptr()) }).unwrap()).unwrap();
+    assert_eq!(reply["error"]["code"], "invalid_argument");
+    assert_eq!(unsafe { aftertake_core_transport_snapshot(handle, std::ptr::null_mut()) }, -1);
+    assert_eq!(last_error_code().as_deref(), Some("invalid_argument"));
+
+    // a folder that is not a project
+    refused(handle, json!({"type": "OpenProject", "dir": dir.0.join("nowhere").to_string_lossy()}), "io");
+
+    // the project
+    let opened = ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+    assert_eq!(opened["frames"], 96000);
+    assert_eq!(opened["project"]["title"], "가상의 노래");
+    assert_eq!(opened["project"]["sample_rate"], 48000);
+    let s = snapshot(handle);
+    assert_eq!((s.project_open, s.playing, s.loaded_slots_mask, s.sample_rate, s.active_slot), (1, 0, 0b1, 48000, 0));
+    assert_eq!((s.time, s.duration, s.speed), (0.0, 2.0, 1.0));
+    assert!(root.join(".cache").is_dir(), "the song was copied before it was mapped");
+
+    // a fixed version into slot 1; what cannot be loaded says so
+    let loaded = ok(handle, json!({"type": "LoadAudioSlot", "slot": 1, "path": "candidates/c1.wav"}));
+    assert_eq!((loaded["frames"].as_u64(), loaded["channels"].as_u64()), (Some(96000), Some(2)));
+    refused(handle, json!({"type": "LoadAudioSlot", "slot": 99, "path": "candidates/c1.wav"}), "invalid_argument");
+    refused(handle, json!({"type": "LoadAudioSlot", "slot": 2, "path": "../outside.wav"}), "invalid_name");
+    refused(handle, json!({"type": "LoadAudioSlot", "slot": 2, "path": "candidates/missing.wav"}), "io");
+    // a file that is not audio: ffmpeg says so, or there is no ffmpeg to ask; `invalid_audio` either way
+    refused(handle, json!({"type": "LoadAudioSlot", "slot": 2, "path": "project.json"}), "invalid_audio");
+    assert_eq!(snapshot(handle).loaded_slots_mask, 0b11);
+    // loudness match is on: the half-level fix is brought up to the original (+6 dB)
+    let gains = ok(handle, json!({"type": "SetLoudnessMatch", "on": true}));
+    assert!((gains["gains"][1].as_f64().unwrap() - 2.0).abs() < 0.01, "{gains}");
+
+    // play, and read the transport as a UI does: 60 times a second, 800 frames of audio between two reads
+    let played = ok(handle, json!({"type": "Play"}));
+    assert_eq!((played["playing"].as_bool(), &played["output_error"]), (Some(true), &Value::Null));
+    let mut last = snapshot(handle);
+    assert_eq!(last.playing, 1);
+    let mut loudest = 0.0f64;
+    for frame in 1..=30 {
+        let pumped = ok(handle, json!({"type": "Pump", "frames": 800}));
+        assert!(pumped["peak"].as_f64().unwrap() <= 0.51);
+        let now = snapshot(handle);
+        assert_eq!(now.snapshot_seq, last.snapshot_seq + 1);
+        assert!((now.time - frame as f64 * 800.0 / 48000.0).abs() < 1e-9, "frame {frame}: {}", now.time);
+        assert_eq!((now.playing, now.project_open, now.active_slot, now.hearing_removed), (1, 1, 0, 0));
+        loudest = loudest.max(now.level_l.max(now.level_r));
+        last = now;
+    }
+    // the meter: a 0.5 tone is -6 dBFS, 42 of 48 dB up the scale
+    assert!((loudest - 42.0 / 48.0).abs() < 0.01, "{loudest}");
+    assert_eq!(last.output_latency, 0.0);
+
+    // seek, then switch to the fix and to what it took out
+    let sought = ok(handle, json!({"type": "Seek", "time": 1.0}));
+    assert_eq!(sought["time"], 1.0);
+    ok(handle, json!({"type": "Pump", "frames": 480}));
+    assert!((snapshot(handle).time - 1.01).abs() < 1e-9);
+    let switched = ok(handle, json!({"type": "SetActive", "slot": 1}));
+    assert_eq!((switched["switched"].as_bool(), switched["active_slot"].as_u64()), (Some(true), Some(1)));
+    let heard = ok(handle, json!({"type": "Pump", "frames": 4800}));
+    assert!((heard["peak"].as_f64().unwrap() - 0.5).abs() < 0.01, "the fix at the original's level: {heard}");
+    let difference = ok(handle, json!({"type": "SetActive", "slot": 1, "difference": true}));
+    assert_eq!(difference["hearing_removed"], true);
+    ok(handle, json!({"type": "Pump", "frames": 2400}));
+    let heard = ok(handle, json!({"type": "Pump", "frames": 2400}));
+    assert!((heard["peak"].as_f64().unwrap() - 0.25).abs() < 0.01, "original minus fix, at its natural level: {heard}");
+    let s = snapshot(handle);
+    assert_eq!((s.active_slot, s.hearing_removed), (1, 1));
+    assert!((s.level_l - (48.0 + 20.0 * 0.25f64.log10()) / 48.0).abs() < 0.01, "the meter reads the difference: {}", s.level_l);
+    let none = ok(handle, json!({"type": "SetActive", "slot": 5}));
+    assert_eq!(none["switched"], false);
+    refused(handle, json!({"type": "SetActive", "slot": 40}), "invalid_argument");
+    ok(handle, json!({"type": "SetActive", "slot": 0}));
+
+    // a loop: playback goes there and stays inside it
+    let looped = ok(handle, json!({"type": "SetLoop", "range": [0.5, 0.75]}));
+    assert_eq!((looped["looping"].as_bool(), &looped["loop"]), (Some(true), &json!([0.5, 0.75])));
+    for _ in 0..40 {
+        ok(handle, json!({"type": "Pump", "frames": 1200}));
+        let s = snapshot(handle);
+        assert!(s.looping == 1 && s.time >= 0.5 && s.time < 0.75, "{}", s.time);
+        assert_eq!((s.loop_start, s.loop_end), (0.5, 0.75));
+    }
+    // a move outside it ends it, as in the Mac app
+    let moved = ok(handle, json!({"type": "Seek", "time": 1.5}));
+    assert_eq!(moved["looping"], false);
+    assert_eq!(snapshot(handle).looping, 0);
+    refused(handle, json!({"type": "SetLoop", "range": [2.0, 1.0]}), "invalid_argument");
+
+    // speed, a band alone, stems, the meter by hand, the playhead offset
+    assert_eq!(ok(handle, json!({"type": "SetSpeed", "rate": 0.5}))["speed"], 0.5);
+    assert_eq!(snapshot(handle).speed, 0.5);
+    assert_eq!(ok(handle, json!({"type": "SetSpeed", "rate": 9.0}))["speed"], 1.0);
+    let band = ok(handle, json!({"type": "SetBandSolo", "band": [2000.0, 4000.0]}));
+    assert!((band["band"][0].as_f64().unwrap() - 2000.0).abs() < 0.5);
+    ok(handle, json!({"type": "Pump", "frames": 9600}));
+    let filtered = ok(handle, json!({"type": "Pump", "frames": 2400}));
+    assert!(filtered["peak"].as_f64().unwrap() < 0.02, "440 Hz is outside 2 to 4 kHz: {filtered}");
+    assert_eq!(ok(handle, json!({"type": "SetBandSolo"}))["band"], Value::Null);
+    refused(handle, json!({"type": "SetBandSolo", "band": [0.0, 100.0]}), "invalid_argument");
+    ok(handle, json!({"type": "SetStemMix", "solo": [], "mute": []}));
+    refused(handle, json!({"type": "SetStemMix", "solo": [14]}), "invalid_argument");
+    let levels = ok(handle, json!({"type": "LevelsAt", "time": 0.25}));
+    assert!((levels["levels"][0].as_f64().unwrap() - 42.0 / 48.0).abs() < 0.01);
+    assert_eq!(ok(handle, json!({"type": "SetPlayheadOffset", "ms": 120}))["playhead_offset_ms"], 120);
+    assert!((snapshot(handle).output_latency - 0.12).abs() < 1e-9);
+    ok(handle, json!({"type": "SetPlayheadOffset", "ms": 0}));
+
+    // the device goes away and another takes its place: playing goes on at the new rate
+    let changed = ok(handle, json!({"type": "SimulateDeviceChange", "sample_rate": 44100.0, "channels": 2}));
+    assert_eq!(changed["device_changes"], 1);
+    assert_eq!(snapshot(handle).device_changes, 1);
+    assert!(ok(handle, json!({"type": "Pump", "frames": 4410}))["peak"].as_f64().unwrap() > 0.4);
+
+    // pause, and the song's own end
+    let paused = ok(handle, json!({"type": "Pause"}));
+    assert_eq!(paused["playing"], false);
+    assert_eq!(snapshot(handle).playing, 0);
+    ok(handle, json!({"type": "Seek", "time": 1.99}));
+    ok(handle, json!({"type": "Play"}));
+    let _ = events(handle);
+    ok(handle, json!({"type": "Pump", "frames": 4410}));
+    assert_eq!(snapshot(handle).playing, 0, "it stopped at the end");
+    let said = events(handle);
+    assert!(said.iter().any(|e| e["type"] == "playing_changed" && e["playing"] == false), "{said:?}");
+    assert_eq!(ok(handle, json!({"type": "GoToStart"}))["time"], 0.0);
+
+    // peaks
+    // SAFETY (the copies below): a live handle, and buffers as long as the counts say
+    let mut mins = vec![9.0f32; 100];
+    let mut maxs = vec![9.0f32; 100];
+    assert_eq!(unsafe { aftertake_core_copy_peaks(handle, 0, 0, 100, mins.as_mut_ptr(), maxs.as_mut_ptr()) }, -1, "not computed yet");
+    assert_eq!(last_error_code().as_deref(), Some("invalid_argument"));
+    let peaks = ok(handle, json!({"type": "ComputePeaks", "slot": 0}));
+    assert_eq!((peaks["blocks"].as_u64(), peaks["block_size"].as_u64(), peaks["frames"].as_u64()), (Some(1500), Some(64), Some(96000)));
+    assert_eq!(unsafe { aftertake_core_copy_peaks(handle, 0, 0, 100, mins.as_mut_ptr(), maxs.as_mut_ptr()) }, 100);
+    assert_eq!(last_error_code(), None, "a call that went well leaves no error");
+    // a block is 64 frames (63 steps) of a 109-frame period: at worst it sits around a trough, and still
+    // reaches 0.5·cos(76°) = 0.12 on the other side
+    assert!(maxs.iter().all(|v| *v > 0.1 && *v <= 0.5001) && mins.iter().all(|v| *v < -0.1 && *v >= -0.5001), "a 440 Hz tone at 0.5: {:?} {:?}", &mins[..4], &maxs[..4]);
+    assert!(maxs.iter().any(|v| *v > 0.49) && mins.iter().any(|v| *v < -0.49));
+    assert_eq!(unsafe { aftertake_core_copy_peaks(handle, 0, 1450, 100, mins.as_mut_ptr(), maxs.as_mut_ptr()) }, 50, "fewer at the end");
+    assert_eq!(unsafe { aftertake_core_copy_peaks(handle, 0, 5000, 100, std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+    refused(handle, json!({"type": "ComputePeaks", "slot": 7}), "invalid_argument");
+
+    // the spectrogram, as RGBA and as BGRA (what a Win2D CanvasBitmap takes)
+    let (mut width, mut height) = (0u32, 0u32);
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_BGRA8, 1, std::ptr::null_mut(), 0, &mut width, &mut height) }, -1, "not computed yet");
+    let sp = ok(handle, json!({"type": "ComputeSpectrogram", "slot": 0}));
+    // 2048-frame windows every 256 frames, none hanging over the end: (96000 - 2048) / 256 + 1 columns
+    assert_eq!((sp["tiles"].as_u64(), sp["rows"].as_u64(), sp["columns"].as_u64()), (Some(1), Some(256), Some(368)));
+    let bytes = unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_BGRA8, 1, std::ptr::null_mut(), 0, &mut width, &mut height) };
+    assert_eq!((width, height, bytes), (368, 256, 368 * 256 * 4));
+    let mut bgra = vec![0u8; bytes as usize];
+    let mut rgba = vec![0u8; bytes as usize];
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_BGRA8, 1, bgra.as_mut_ptr(), bgra.len(), &mut width, &mut height) }, bytes);
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_RGBA8, 1, rgba.as_mut_ptr(), rgba.len(), std::ptr::null_mut(), std::ptr::null_mut()) }, bytes);
+    assert!(bgra.chunks(4).zip(rgba.chunks(4)).all(|(b, r)| b[0] == r[2] && b[1] == r[1] && b[2] == r[0] && b[3] == 255 && r[3] == 255), "the same picture with red and blue changed over, opaque");
+    assert!(bgra.chunks(4).any(|p| p[0] != p[2]), "and it has colour in it");
+    // a buffer too short is left alone
+    let mut short = vec![7u8; 16];
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_BGRA8, 0, short.as_mut_ptr(), short.len(), &mut width, &mut height) }, bytes);
+    assert!(short.iter().all(|b| *b == 7));
+    // the light ramp is another picture; a tile or a format that does not exist is an error
+    let mut light = vec![0u8; bytes as usize];
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, PIXEL_BGRA8, 0, light.as_mut_ptr(), light.len(), &mut width, &mut height) }, bytes);
+    assert_ne!(light, bgra);
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 3, PIXEL_BGRA8, 1, std::ptr::null_mut(), 0, &mut width, &mut height) }, -1);
+    assert_eq!(unsafe { aftertake_core_copy_spectrogram_tile(handle, 0, 0, 5, 1, std::ptr::null_mut(), 0, &mut width, &mut height) }, -1);
+    assert_eq!(last_error_code().as_deref(), Some("invalid_argument"));
+    // new audio in the slot: what was computed for the old audio is not handed out for it
+    ok(handle, json!({"type": "LoadAudioSlot", "slot": 0, "path": "candidates/c1.wav"}));
+    assert_eq!(unsafe { aftertake_core_copy_peaks(handle, 0, 0, 100, mins.as_mut_ptr(), maxs.as_mut_ptr()) }, -1);
+
+    // project files: read, write (not reported back to the writer), and a change by someone else (reported)
+    let marks = ok(handle, json!({"type": "ReadJson", "name": "marks.json"}));
+    assert_eq!(marks["value"]["schema_version"], 1);
+    assert_eq!(ok(handle, json!({"type": "ReadJson", "name": "lyrics.json"}))["value"], Value::Null);
+    refused(handle, json!({"type": "ReadJson", "name": "../secret.json"}), "invalid_name");
+    let _ = events(handle);
+    ok(handle, json!({"type": "WriteJson", "name": "app.json", "value": {"schema_version": 1, "archived": []}}));
+    assert!(root.join("app.json").is_file());
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(!events(handle).iter().any(|e| e["type"] == "files_changed"), "its own write is not news to it");
+    std::fs::write(root.join("candidates.json"), br#"{"schema_version":1,"candidates":[]}"#).unwrap(); // the engine
+    let began = Instant::now();
+    let mut seen = Vec::new();
+    while seen.is_empty() && began.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+        seen = events(handle).into_iter().filter(|e| e["type"] == "files_changed").collect();
+    }
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0]["files"], json!(["candidates.json"]));
+    // a file written by a newer app is not written over
+    std::fs::write(root.join("session.json"), br#"{"schema_version":99}"#).unwrap();
+    refused(handle, json!({"type": "WriteJson", "name": "session.json", "value": {"schema_version": 1}}), "unsupported_schema_version");
+
+    // the engine: lines as they come, then the end; a failure with what it said
+    if py.is_some() {
+        let job = ok(handle, json!({"type": "RunEngine", "args": ["progress"]}))["job"].as_u64().unwrap();
+        let failing = ok(handle, json!({"type": "RunEngine", "args": ["fail"]}))["job"].as_u64().unwrap();
+        assert_ne!(job, failing);
+        let began = Instant::now();
+        let (mut lines, mut done) = (Vec::new(), Vec::new());
+        while done.len() < 2 && began.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(10));
+            for e in events(handle) {
+                match e["type"].as_str() {
+                    Some("engine_progress") if e["job"] == job => lines.push(e["line"].as_str().unwrap().to_string()),
+                    Some("engine_done") => done.push(e),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(lines, ["스템 나누는 중 1/2", "스템 나누는 중 2/2", "음정 재는 중 50%", "음정 재는 중 100%", "다 됐어요 ✓ 日本語 中文"]);
+        let finished = done.iter().find(|e| e["job"] == job).expect("the job's end");
+        assert_eq!(finished["ok"], true);
+        assert!(finished["stdout"].as_str().unwrap().contains("내보냄: /p/가상의-노래/master.wav"));
+        let failed = done.iter().find(|e| e["job"] == failing).expect("the failing job's end");
+        assert_eq!((failed["ok"].as_bool(), failed["error"]["code"].as_str()), (Some(false), Some("engine_failed")));
+        assert!(failed["error"]["message"].as_str().unwrap().contains("곡을 찾지 못했어요"));
+        assert_eq!(ok(handle, json!({"type": "CancelEngine", "job": 999}))["cancelled"], false);
+        refused(handle, json!({"type": "RunEngine", "args": []}), "invalid_argument");
+    } else {
+        eprintln!("no Python 3.9+ on PATH: the engine part of the C ABI walk was not run");
+        assert!(std::env::var_os("AFTERTAKE_REQUIRE_ENGINE").is_none(), "AFTERTAKE_REQUIRE_ENGINE is set, and there is no Python to stand in for the engine");
+    }
+
+    // the end
+    ok(handle, json!({"type": "CloseProject"}));
+    assert_eq!(snapshot(handle).project_open, 0);
+    refused(handle, json!({"type": "Seek", "time": 0.5}), "no_project");
+    // SAFETY: the handle is ended once; null is fine for both
+    unsafe {
+        aftertake_core_destroy(handle);
+        aftertake_core_destroy(std::ptr::null_mut());
+        aftertake_core_free_string(std::ptr::null_mut());
+    }
+}
+
+#[test]
+fn an_engine_command_still_running_is_stopped_when_the_handle_ends() {
+    let Some(py) = python() else {
+        eprintln!("no Python 3.9+ on PATH: not run");
+        return;
+    };
+    let dir = TempDir::new("stop");
+    let mark = dir.0.join("alive.txt");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
+    let config = CString::new(json!({"output": "headless", "engine_program": py.to_string_lossy(), "engine_args": [script.to_string_lossy()]}).to_string()).unwrap();
+    // SAFETY: a NUL-terminated string; no error wanted
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+    // the fake engine starts a helper of its own that keeps writing to the file, then waits for ever
+    let job = ok(handle, json!({"type": "RunEngine", "args": ["sleep", mark.to_string_lossy()]}))["job"].as_u64().unwrap();
+    let began = Instant::now();
+    while !mark.exists() && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(mark.exists(), "the engine's own helper is running");
+    assert_eq!(ok(handle, json!({"type": "CancelEngine", "job": job}))["cancelled"], true);
+    let began = Instant::now();
+    let mut end = None;
+    while end.is_none() && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+        end = events(handle).into_iter().find(|e| e["type"] == "engine_done");
+    }
+    let end = end.expect("the job ended");
+    assert_eq!((end["ok"].as_bool(), end["error"]["code"].as_str()), (Some(false), Some("engine_cancelled")));
+    // and another, left running: ending the handle stops it and waits for it
+    let second = dir.0.join("alive-2.txt");
+    ok(handle, json!({"type": "RunEngine", "args": ["sleep", second.to_string_lossy()]}));
+    let began = Instant::now();
+    while !second.exists() && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: ended once
+    unsafe { aftertake_core_destroy(handle) };
+    // nothing of the tree writes any more
+    std::thread::sleep(Duration::from_millis(600));
+    let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let (a, b) = (size(&mark), size(&second));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((size(&mark), size(&second)), (a, b), "the engine's helpers were stopped with it");
+}
+
+/// The built library, opened as the app opens the DLL: its functions found by name, and called.
+#[cfg(unix)]
+#[test]
+fn the_built_library_exports_the_functions_and_they_answer() {
+    use std::ffi::c_void;
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> i32;
+    }
+    const RTLD_NOW: i32 = 2;
+    // target/<profile>/deps/ffi_smoke-… -> target/<profile>/libaftertake_core.{dylib,so}
+    let exe = std::env::current_exe().unwrap();
+    let profile = exe.parent().and_then(Path::parent).expect("target/<profile>");
+    let name = if cfg!(target_os = "macos") { "libaftertake_core.dylib" } else { "libaftertake_core.so" };
+    let library = [profile.join(name), profile.join("deps").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{name} was not built into {}", profile.display()));
+    let path = CString::new(library.to_string_lossy().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path; the handle is checked before it is used and closed at the end
+    let lib = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
+    assert!(!lib.is_null(), "cannot open {}", library.display());
+    let find = |symbol: &str| -> *mut c_void {
+        let name = CString::new(symbol).unwrap();
+        // SAFETY: a live library handle and a NUL-terminated name
+        let at = unsafe { dlsym(lib, name.as_ptr()) };
+        assert!(!at.is_null(), "{symbol} is not exported by {}", library.display());
+        at
+    };
+    for symbol in [
+        "aftertake_core_abi_version",
+        "aftertake_core_transport_snapshot_size",
+        "aftertake_core_create",
+        "aftertake_core_destroy",
+        "aftertake_core_command",
+        "aftertake_core_transport_snapshot",
+        "aftertake_core_poll_events",
+        "aftertake_core_copy_peaks",
+        "aftertake_core_copy_spectrogram_tile",
+        "aftertake_core_last_error",
+        "aftertake_core_free_string",
+    ] {
+        find(symbol);
+    }
+    // SAFETY: each pointer is the exported function of that name, with the signature of aftertake_core.h
+    unsafe {
+        let abi_version: extern "C" fn() -> u32 = std::mem::transmute(find("aftertake_core_abi_version"));
+        let snapshot_size: extern "C" fn() -> u32 = std::mem::transmute(find("aftertake_core_transport_snapshot_size"));
+        let create: unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> *mut c_void = std::mem::transmute(find("aftertake_core_create"));
+        let command: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char = std::mem::transmute(find("aftertake_core_command"));
+        let take_snapshot: unsafe extern "C" fn(*const c_void, *mut AfterTakeTransportSnapshot) -> i32 = std::mem::transmute(find("aftertake_core_transport_snapshot"));
+        let free_string: unsafe extern "C" fn(*mut c_char) = std::mem::transmute(find("aftertake_core_free_string"));
+        let destroy: unsafe extern "C" fn(*mut c_void) = std::mem::transmute(find("aftertake_core_destroy"));
+
+        assert_eq!(abi_version(), ABI_VERSION);
+        assert_eq!(snapshot_size(), 96);
+        let config = CString::new(r#"{"output":"headless"}"#).unwrap();
+        let handle = create(config.as_ptr(), std::ptr::null_mut());
+        assert!(!handle.is_null());
+        let ask = CString::new(r#"{"type":"GetState"}"#).unwrap();
+        let reply = command(handle, ask.as_ptr());
+        let text = CStr::from_ptr(reply).to_str().unwrap().to_string();
+        free_string(reply); // by the library that made it
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"ok": true, "project": null}));
+        let mut s = AfterTakeTransportSnapshot::default();
+        assert_eq!(take_snapshot(handle, &mut s), 0);
+        assert_eq!((s.snapshot_seq, s.project_open), (1, 0));
+        destroy(handle);
+        dlclose(lib);
+    }
+}
+
+/// The header as a C compiler reads it: a C program that includes `aftertake_core.h`, built against the
+/// library and run. What it prints is the snapshot as C lays the struct out, so a field at another offset
+/// than Rust's shows here. The same source is also checked as C++.
+#[cfg(unix)]
+#[test]
+fn a_c_program_built_against_the_header_runs() {
+    let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !has("cc") {
+        eprintln!("no C compiler (cc) on PATH: the header was not compiled");
+        return;
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let exe = std::env::current_exe().unwrap();
+    let profile = exe.parent().and_then(Path::parent).expect("target/<profile>");
+    let name = if cfg!(target_os = "macos") { "libaftertake_core.dylib" } else { "libaftertake_core.so" };
+    let library = [profile.join(name), profile.join("deps").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{name} was not built into {}", profile.display()));
+
+    let dir = TempDir::new("c");
+    let root = dir.0.join("가상의-노래");
+    make_project(&root);
+    let source = dir.0.join("walk.c");
+    std::fs::write(
+        &source,
+        r#"#include "aftertake_core.h"
+#include <stdio.h>
+#include <string.h>
+
+static void show(const AfterTakeCoreHandle *h) {
+    AfterTakeTransportSnapshot s;
+    memset(&s, 0xEE, sizeof s);
+    if (aftertake_core_transport_snapshot(h, &s) != 0) { printf("no snapshot\n"); return; }
+    printf("%llu %.3f %.3f %.2f %u %d %u%u%u%u%u %u %u\n", (unsigned long long)s.snapshot_seq, s.time, s.duration, s.speed,
+           (unsigned)s.loaded_slots_mask, (int)s.active_slot, (unsigned)s.playing, (unsigned)s.hearing_removed, (unsigned)s.looping,
+           (unsigned)s.loudness_match, (unsigned)s.project_open, (unsigned)s.sample_rate, (unsigned)s.device_changes);
+}
+
+int main(int argc, char **argv) {
+    char command[4096];
+    char *reply, *error = NULL;
+    AfterTakeCoreHandle *h;
+    float lo[4], hi[4];
+    if (argc < 2) return 9;
+    if (aftertake_core_abi_version() != AFTERTAKE_CORE_ABI_VERSION) return 1;
+    if (aftertake_core_transport_snapshot_size() != sizeof(AfterTakeTransportSnapshot)) return 2;
+    h = aftertake_core_create("{\"output\":\"headless\"}", &error);
+    if (h == NULL || error != NULL) return 3;
+    show(h);
+    snprintf(command, sizeof command, "{\"type\":\"OpenProject\",\"dir\":\"%s\"}", argv[1]);
+    reply = aftertake_core_command(h, command);
+    if (reply == NULL || strstr(reply, "\"ok\":true") == NULL) { printf("%s\n", reply ? reply : "(null)"); return 4; }
+    aftertake_core_free_string(reply);
+    reply = aftertake_core_command(h, "{\"type\":\"Seek\",\"time\":1.25}");
+    aftertake_core_free_string(reply);
+    show(h);
+    if (aftertake_core_copy_peaks(h, 0, 0, 4, lo, hi) != -1) return 5;      /* not computed yet */
+    error = aftertake_core_last_error();
+    if (error == NULL || strstr(error, "invalid_argument") == NULL) return 6;
+    aftertake_core_free_string(error);
+    reply = aftertake_core_command(h, "{\"type\":\"ComputePeaks\",\"slot\":0}");
+    aftertake_core_free_string(reply);
+    if (aftertake_core_copy_peaks(h, 0, 0, 4, lo, hi) != 4 || !(hi[1] > 0.1f) || !(lo[1] < -0.1f)) return 7;
+    if (aftertake_core_last_error() != NULL) return 8;
+    reply = aftertake_core_poll_events(h);
+    printf("%s\n", reply);
+    aftertake_core_free_string(reply);
+    aftertake_core_destroy(h);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let program = dir.0.join("walk");
+    let built = Command::new("cc").args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-I"]).arg(here.join("include")).arg(&source).arg(&library).arg("-o").arg(&program).output().unwrap();
+    assert!(built.status.success(), "cc: {}", String::from_utf8_lossy(&built.stderr));
+    let lib_dir = library.parent().unwrap();
+    let ran = Command::new(&program).arg(&root).env("DYLD_LIBRARY_PATH", lib_dir).env("LD_LIBRARY_PATH", lib_dir).output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success(), "exit {:?}: {said} {}", ran.status.code(), String::from_utf8_lossy(&ran.stderr));
+    assert_eq!(said.lines().collect::<Vec<_>>(), ["1 0.000 0.000 0.00 0 0 00000 0 0", "2 1.250 2.000 1.00 1 0 00011 48000 0", "[]"]);
+
+    // and as C++ (the header's `extern "C"` and `static_assert` side)
+    if has("c++") {
+        let checked = Command::new("c++").args(["-std=c++17", "-fsyntax-only", "-Wall", "-Werror", "-Wno-deprecated", "-x", "c++", "-I"]).arg(here.join("include")).arg(&source).output().unwrap();
+        assert!(checked.status.success(), "c++: {}", String::from_utf8_lossy(&checked.stderr));
+    }
+}
