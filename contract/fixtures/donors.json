@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "searches": [
+    {
+      "mark_id": "m3f9a2c",
+      "mark": [
+        42.9,
+        44.3
+      ],
+      "band": [
+        180.0,
+        3200.0
+      ],
+      "lyrics_offset": -0.12,
+      "at": "2026-12-01T09:36:13.820+09:00",
+      "algorithm": "lyrics-env-v1",
+      "donors": [
+        {
+          "id": "m3f9a2c@L5",
+          "line": 5,
+          "section": "마지막 후렴",
+          "text": "다시 처음부터 불러 볼게",
+          "start": 121.4,
+          "end": 122.8,
+          "offset": 78.5,
+          "score": 0.84,
+          "context_db": -0.6,
+          "clean_db": 3.2,
+          "flags": []
+        },
+        {
+          "id": "m3f9a2c@L9",
+          "line": 9,
+          "section": "후렴",
+          "text": "다시 처음부터 불러 볼게",
+          "start": 84.02,
+          "end": 85.42,
+          "offset": 41.12,
+          "score": 0.126,
+          "context_db": 0.0,
+          "clean_db": 0.0,
+          "flags": [
+            "key",
+            "level",
+            "timing"
+          ]
+        }
+      ]
+    },
+    {
+      "mark_id": "m7b1d04",
+      "mark": [
+        17.25,
+        17.25
+      ],
+      "band": null,
+      "lyrics_offset": 0.0,
+      "at": "2026-12-01T09:37:00.000+09:00",
+      "algorithm": "lyrics-env-v1",
+      "donors": []
+    }
+  ]
+}

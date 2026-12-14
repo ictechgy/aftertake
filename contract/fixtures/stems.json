@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "source": {
+    "provider": "local-mlx",
+    "mode": "vocals",
+    "model": "mel-band-roformer-vocals",
+    "model_sha": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a",
+    "weights_license": "MIT",
+    "sample_locked": true,
+    "raw_residual_rms_db": -92.4,
+    "residual_rms_db": -180.2
+  },
+  "parts": [
+    {
+      "part": "vocals",
+      "take": 1,
+      "source_file": "vocals-1.wav",
+      "lag": -12,
+      "r": 0.97,
+      "rival": 0.31,
+      "locked": false,
+      "flip": false,
+      "pieces": [
+        {
+          "start": 0.0,
+          "end": 90.0,
+          "lag": 0
+        },
+        {
+          "start": 90.0,
+          "end": 187.52,
+          "lag": -12
+        }
+      ],
+      "gain": 1.0,
+      "mag_r": 0.96,
+      "drift_ms": 0.0,
+      "fix": true,
+      "level_db": -4.2,
+      "name": "보컬",
+      "pitch_ok": true,
+      "takes": [
+        {
+          "take": 1,
+          "source_file": "vocals-1.wav",
+          "gain": 1.0,
+          "mag_r": 0.96,
+          "r": 0.97,
+          "fix": true
+        }
+      ],
+      "file": "stems/vocals-d8a58a.wav"
+    },
+    {
+      "part": "instrumental",
+      "take": 1,
+      "source_file": "instrumental-1.wav",
+      "lag": 0,
+      "r": 0.42,
+      "rival": 0.05,
+      "locked": false,
+      "flip": false,
+      "pieces": [
+        {
+          "start": 0.0,
+          "end": 187.52,
+          "lag": 0
+        }
+      ],
+      "gain": 1.0,
+      "mag_r": 0.79,
+      "drift_ms": null,
+      "fix": true,
+      "level_db": -2.1,
+      "name": "반주",
+      "pitch_ok": false,
+      "takes": [
+        {
+          "take": 1,
+          "source_file": "instrumental-1.wav",
+          "gain": 1.0,
+          "mag_r": 0.96,
+          "r": 0.97,
+          "fix": true
+        }
+      ],
+      "file": "stems/instrumental-d8a58a.wav"
+    },
+    {
+      "part": "drums",
+      "take": 2,
+      "source_file": "drums-2.wav",
+      "lag": 300,
+      "r": 0.97,
+      "rival": 0.31,
+      "locked": false,
+      "flip": false,
+      "pieces": [
+        {
+          "start": 0.0,
+          "end": 187.52,
+          "lag": 0
+        }
+      ],
+      "gain": 0.5,
+      "mag_r": 0.41,
+      "drift_ms": 0.0,
+      "fix": false,
+      "level_db": -6.4,
+      "name": "드럼",
+      "pitch_ok": false,
+      "takes": [
+        {
+          "take": 1,
+          "source_file": "drums-1.wav",
+          "gain": 1.0,
+          "mag_r": 0.2,
+          "r": 0.1,
+          "fix": false
+        },
+        {
+          "take": 2,
+          "source_file": "drums-2.wav",
+          "gain": 0.5,
+          "mag_r": 0.41,
+          "r": 0.6,
+          "fix": false
+        }
+      ],
+      "file": "stems/drums-d8a58a.wav"
+    },
+    {
+      "part": "brass",
+      "name": "금관",
+      "silent": true,
+      "source_file": "brass-1.wav",
+      "take": 1,
+      "level_db": -80.3
+    },
+    {
+      "part": "bass",
+      "name": "베이스",
+      "file": "stems/bass-0c1d2e.wav",
+      "stale": true,
+      "gain": 1.0,
+      "lag": 0
+    },
+    {
+      "part": "strings",
+      "name": "현악",
+      "present": false
+    }
+  ],
+  "leftover_db": -178.4,
+  "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a",
+  "at": "2026-12-01T09:10:13.130+09:00"
+}

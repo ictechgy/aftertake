@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "algorithm": "checkup-v1",
+  "at": "2026-12-01T09:20:14.237+09:00",
+  "checks": [
+    {
+      "check": "sibilance",
+      "name": "ㅅ·ㅈ·ㅊ 소리",
+      "found": 1,
+      "ran": true
+    },
+    {
+      "check": "resonance",
+      "name": "공진음",
+      "found": 1,
+      "ran": true
+    },
+    {
+      "check": "level",
+      "name": "구간 음량",
+      "found": 0,
+      "ran": true
+    },
+    {
+      "check": "stereo",
+      "name": "저음 위상",
+      "found": 0,
+      "ran": true
+    },
+    {
+      "check": "clipping",
+      "name": "클리핑",
+      "found": 0,
+      "ran": true
+    },
+    {
+      "check": "top",
+      "name": "고음역",
+      "found": 1,
+      "ran": true
+    },
+    {
+      "check": "ending",
+      "name": "엔딩",
+      "found": 0,
+      "ran": true
+    },
+    {
+      "check": "pitch",
+      "name": "음정",
+      "found": 2,
+      "ran": false
+    }
+  ],
+  "findings": [
+    {
+      "id": "sibilance-31.2",
+      "check": "sibilance",
+      "scope": "place",
+      "start": 31.2,
+      "end": 31.9,
+      "fmin": 5000.0,
+      "fmax": 9000.0,
+      "score": 7.5,
+      "kind": "noise",
+      "title": "「숫자를」의 '수' 치찰음이 강함",
+      "detail": "이 곡의 다른 ㅅ·ㅈ·ㅊ보다 8dB 큼",
+      "chain": [
+        {
+          "kind": "deess",
+          "on": true,
+          "amount": 0.5
+        }
+      ],
+      "msg": {
+        "key": "sibilance",
+        "args": {
+          "word": "숫자를",
+          "syllable": "수",
+          "db": 8
+        }
+      }
+    },
+    {
+      "id": "resonance-2400",
+      "check": "resonance",
+      "scope": "place",
+      "start": 60.0,
+      "end": 70.0,
+      "fmin": 2300.0,
+      "fmax": 2500.0,
+      "score": 4.25,
+      "kind": "noise",
+      "title": "2.4kHz 공진음 의심",
+      "detail": "10초 구간 3곳에서 같은 주파수로 울려요",
+      "chain": [
+        {
+          "kind": "tonal",
+          "on": true,
+          "amount": 0.5
+        }
+      ],
+      "msg": {
+        "key": "resonance",
+        "args": {
+          "khz": 2.4,
+          "blocks": 3
+        }
+      }
+    },
+    {
+      "id": "top",
+      "check": "top",
+      "scope": "song",
+      "score": 1.0,
+      "kind": "other",
+      "title": "16kHz 이상 고음이 거의 없음",
+      "detail": "잘라낸 듯 막혀 있어 처리로 복구하기 어려워요. 다른 테이크나 원본 파일을 확인해 보세요",
+      "msg": {
+        "key": "top",
+        "args": {
+          "khz": 16
+        }
+      }
+    },
+    {
+      "id": "pitch-42.9",
+      "check": "pitch",
+      "scope": "place",
+      "start": 42.9,
+      "end": 44.3,
+      "score": 38.0,
+      "kind": "melody",
+      "title": "「처음부터」 음정이 조금 낮음",
+      "detail": "D4보다 38센트 낮음 (반음 = 100센트)",
+      "chain": [
+        {
+          "kind": "pitch",
+          "on": true,
+          "amount": 1.0,
+          "cents": 38.0,
+          "shift_ms": 0.0
+        }
+      ],
+      "keep": [
+        "timing"
+      ],
+      "pitch": 62,
+      "pitch_part": "vocals",
+      "msg": {
+        "key": "pitch.low",
+        "args": {
+          "word": "처음부터",
+          "note": "D4",
+          "cents": 38,
+          "tuning": -6
+        }
+      }
+    },
+    {
+      "id": "pitch-121.4",
+      "check": "pitch",
+      "scope": "place",
+      "start": 121.4,
+      "end": 122.8,
+      "score": 22.0,
+      "kind": "melody",
+      "title": "음정이 조금 높음",
+      "detail": "E4보다 22센트 높음 (반음 = 100센트)",
+      "pitch": 64,
+      "pitch_part": "vocals",
+      "from_mix": true,
+      "msg": {
+        "key": "pitch.high",
+        "args": {
+          "word": null,
+          "note": "E4",
+          "cents": 22,
+          "tuning": 0
+        }
+      }
+    }
+  ]
+}

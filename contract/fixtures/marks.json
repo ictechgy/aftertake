@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "marks": [
+    {
+      "id": "m3f9a2c",
+      "start": 42.9,
+      "end": 44.3,
+      "kind": "melody",
+      "note": "처음부터가 살짝 낮게 들림",
+      "amount": "normal",
+      "keep": [
+        "timing"
+      ],
+      "anchor": {
+        "line": 3,
+        "word": 1,
+        "text": "처음부터",
+        "word_start": 42.9,
+        "offset": 0.0,
+        "est": false
+      },
+      "status": "resolved",
+      "chosen_candidate_id": "cards-m3f9a2c",
+      "created": "2026-12-01T09:30:12.345+09:00",
+      "updated": "2026-12-01T09:41:02.010+09:00",
+      "requested": "2026-12-01T09:31:00.500+09:00",
+      "fmin": 180.0,
+      "fmax": 3200.0,
+      "chain": [
+        {
+          "kind": "declick",
+          "on": false,
+          "amount": 0.5
+        },
+        {
+          "kind": "tonal",
+          "on": true,
+          "amount": 0.6
+        },
+        {
+          "kind": "attenuate",
+          "on": true,
+          "amount": 0.5,
+          "ref": "repeat",
+          "offset": 78.5
+        },
+        {
+          "kind": "deess",
+          "on": true,
+          "amount": 0.3
+        },
+        {
+          "kind": "pitch",
+          "on": true,
+          "amount": 0.75,
+          "cents": -38.0,
+          "shift_ms": 20.0,
+          "formant": true
+        }
+      ],
+      "stem": "vocals",
+      "pitch": 62,
+      "pitch_part": "vocals",
+      "harmonics": "partials"
+    },
+    {
+      "id": "m7b1d04",
+      "start": 17.25,
+      "end": 17.25,
+      "kind": "noise",
+      "note": "칙",
+      "amount": "soft",
+      "keep": [
+        "melody",
+        "timing"
+      ],
+      "anchor": {
+        "line": 2,
+        "word": 1,
+        "text": "둘",
+        "word_start": 17.0,
+        "offset": 0.25,
+        "est": false
+      },
+      "status": "open",
+      "created": "2026-12-01T09:33:00.000+09:00",
+      "updated": "2026-12-01T09:33:00.000+09:00"
+    },
+    {
+      "id": "m0a1b2c3d",
+      "start": 150.0,
+      "end": 153.5,
+      "kind": "other",
+      "note": "AI가 짚은 곳: 고음이 날카로움",
+      "amount": "hard",
+      "keep": [
+        "melody",
+        "timing"
+      ],
+      "status": "resolved",
+      "chosen_candidate_id": "original",
+      "created": "2026-12-01T10:02:00.000+09:00",
+      "updated": "2026-12-01T10:06:00.000+09:00",
+      "fmin": 5000.0,
+      "fmax": 9000.0,
+      "source": "ai"
+    },
+    {
+      "id": "m55e6f7",
+      "start": 181.0,
+      "end": 187.52,
+      "kind": "ending",
+      "note": "",
+      "amount": "normal",
+      "keep": [],
+      "status": "open",
+      "created": "2026-12-01T10:20:00.000+09:00",
+      "updated": "2026-12-01T10:20:00.000+09:00",
+      "source": "ios"
+    },
+    {
+      "id": "m8c9d0e",
+      "start": 60.0,
+      "end": 62.0,
+      "kind": "beat",
+      "note": "드럼이 밀림",
+      "amount": "normal",
+      "keep": [
+        "melody"
+      ],
+      "status": "open",
+      "created": "2026-12-01T10:25:00.000+09:00",
+      "updated": "2026-12-01T10:25:00.000+09:00",
+      "stem": "drums",
+      "harmonics": "gaps"
+    }
+  ],
+  "taken_ai_marks": {
+    "m0a1b2c3d": "m0a1b2c3d",
+    "m0e5f6a7b": "m7b1d04",
+    "m0c0ffee0": ""
+  }
+}

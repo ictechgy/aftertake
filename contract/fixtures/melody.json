@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "at": "2026-12-01T09:12:13.659+09:00",
+  "hop": 0.01,
+  "tracks": [
+    {
+      "part": "vocals",
+      "name": "보컬",
+      "source": "pitch",
+      "notes": [
+        {
+          "s": 12.4,
+          "e": 13.05,
+          "pitch": 62,
+          "cents": -12
+        },
+        {
+          "s": 13.1,
+          "e": 13.7,
+          "pitch": 64,
+          "cents": 0
+        },
+        {
+          "s": 42.9,
+          "e": 44.3,
+          "pitch": 62,
+          "cents": -38
+        }
+      ],
+      "contour": [
+        null,
+        null,
+        61.88,
+        61.9,
+        62.03,
+        null,
+        63.97,
+        64.0
+      ],
+      "algorithm": "yin"
+    },
+    {
+      "part": "keyboard",
+      "name": "건반",
+      "source": "suno",
+      "notes": [
+        {
+          "s": 0.5,
+          "e": 1.0,
+          "pitch": 48,
+          "vel": 96
+        },
+        {
+          "s": 0.5,
+          "e": 1.0,
+          "pitch": 55,
+          "vel": 90
+        },
+        {
+          "s": 1.0,
+          "e": 2.0,
+          "pitch": 52,
+          "vel": 101
+        }
+      ]
+    },
+    {
+      "part": "guitar",
+      "name": "기타",
+      "source": "basic-pitch",
+      "algorithm": "basic-pitch",
+      "notes": []
+    }
+  ]
+}

@@ -1,0 +1,920 @@
+{
+  "server_info": {
+    "schema_version": 1,
+    "server_id": "9d2c1b7e-5a4f-4c3d-8b2a-111111111111",
+    "server_name": "가상의 Mac Studio",
+    "app_version": "0.1.0",
+    "port": 47811,
+    "requires_pairing": true
+  },
+  "pair_request": {
+    "pin": "428913",
+    "device_name": "가상의 iPhone",
+    "device_id": "c0ffee00-0000-4000-8000-222222222222"
+  },
+  "pair_response": {
+    "token": "tok_3f9a2c7b1d0455e6f78c9d0e",
+    "device_id": "c0ffee00-0000-4000-8000-222222222222",
+    "server_id": "9d2c1b7e-5a4f-4c3d-8b2a-111111111111",
+    "server_name": "가상의 Mac Studio"
+  },
+  "paired_device": {
+    "id": "c0ffee00-0000-4000-8000-222222222222",
+    "name": "가상의 iPhone",
+    "paired_at": "2026-12-01T11:58:00.000+09:00"
+  },
+  "project_summary": {
+    "slug": "가상의-노래",
+    "title": "가상의 노래",
+    "kind": "song",
+    "duration": 187.52,
+    "marks_count": 5,
+    "resolved_count": 2,
+    "has_master": true,
+    "updated": "2026-12-01T10:30:14.744+09:00",
+    "open_on_mac": true
+  },
+  "project_summaries": [
+    {
+      "slug": "가상-비트-곡",
+      "title": "가상 비트 (곡)",
+      "kind": "song",
+      "duration": 96.0,
+      "marks_count": 0,
+      "resolved_count": 0,
+      "has_master": false,
+      "open_on_mac": false
+    }
+  ],
+  "asset": {
+    "asset_id": "codec:apple",
+    "label": "Apple Music",
+    "kind": "codec",
+    "format": "f32",
+    "sample_rate": 48000,
+    "channels": 2,
+    "size_bytes": 72007680,
+    "cache_key": "codec-apple-923461b6.f32-72007680-1796086274765"
+  },
+  "peaks": {
+    "block_size": 128,
+    "sample_rate": 48000.0,
+    "top": 0.75,
+    "mins": [
+      -0.5,
+      -0.75,
+      -0.125,
+      0.0
+    ],
+    "maxs": [
+      0.5,
+      0.625,
+      0.25,
+      0.0
+    ]
+  },
+  "project_state": {
+    "schema_version": 1,
+    "revision": "r-1796086274765-5",
+    "project": {
+      "schema_version": 1,
+      "title": "가상의 노래",
+      "slug": "가상의-노래",
+      "audio": "audio.wav",
+      "sample_rate": 48000,
+      "channels": 2,
+      "duration": 187.52,
+      "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a",
+      "source": {
+        "song_dir": "/Users/example/Music/가상의 노래",
+        "audio": "가상의 노래.mp3",
+        "imported_at": "2026-12-01T09:00:00.000+09:00"
+      }
+    },
+    "lyrics": {
+      "schema_version": 1,
+      "source": "suno+lrc",
+      "lines": [
+        {
+          "text": "창가에 앉아 숫자를 세어",
+          "start": 12.4,
+          "end": 15.92,
+          "section": "1절",
+          "stanza": 0,
+          "words": [
+            {
+              "w": "창가에",
+              "s": 12.4,
+              "e": 13.05,
+              "est": false
+            },
+            {
+              "w": "앉아",
+              "s": 13.1,
+              "e": 13.7,
+              "est": false
+            },
+            {
+              "w": "숫자를",
+              "s": 13.9,
+              "e": 14.8,
+              "est": false
+            },
+            {
+              "w": "세어",
+              "s": 14.95,
+              "e": 15.92,
+              "est": true
+            }
+          ]
+        },
+        {
+          "text": "하나 둘 셋 넷",
+          "start": 16.3,
+          "end": 19.0,
+          "section": "1절",
+          "stanza": 0,
+          "words": [
+            {
+              "w": "하나",
+              "s": 16.3,
+              "e": 16.9,
+              "est": false
+            },
+            {
+              "w": "둘",
+              "s": 17.0,
+              "e": 17.5,
+              "est": false
+            },
+            {
+              "w": "셋",
+              "s": 17.6,
+              "e": 18.2,
+              "est": false
+            },
+            {
+              "w": "넷",
+              "s": 18.3,
+              "e": 19.0,
+              "est": false
+            }
+          ]
+        },
+        {
+          "text": "다시 처음부터 불러 볼게",
+          "start": 42.0,
+          "end": 46.5,
+          "section": "후렴",
+          "stanza": 1,
+          "words": [
+            {
+              "w": "다시",
+              "s": 42.0,
+              "e": 42.8,
+              "est": false
+            },
+            {
+              "w": "처음부터",
+              "s": 42.9,
+              "e": 44.3,
+              "est": false
+            },
+            {
+              "w": "불러",
+              "s": 44.4,
+              "e": 45.2,
+              "est": false
+            },
+            {
+              "w": "볼게",
+              "s": 45.3,
+              "e": 46.5,
+              "est": false
+            }
+          ]
+        },
+        {
+          "text": "(la la la)",
+          "start": 90.0,
+          "end": 93.25,
+          "stanza": 2,
+          "words": []
+        },
+        {
+          "text": "다시 처음부터 불러 볼게",
+          "start": 120.5,
+          "end": 125.0,
+          "section": "마지막 후렴",
+          "stanza": 3,
+          "words": [
+            {
+              "w": "다시",
+              "s": 120.5,
+              "e": 121.3,
+              "est": false
+            },
+            {
+              "w": "처음부터",
+              "s": 121.4,
+              "e": 122.8,
+              "est": false
+            },
+            {
+              "w": "불러",
+              "s": 122.9,
+              "e": 123.7,
+              "est": false
+            },
+            {
+              "w": "볼게",
+              "s": 123.8,
+              "e": 125.0,
+              "est": true
+            }
+          ]
+        }
+      ]
+    },
+    "lyrics_offset": -0.12,
+    "marks": [
+      {
+        "id": "m3f9a2c",
+        "start": 42.9,
+        "end": 44.3,
+        "kind": "melody",
+        "note": "처음부터가 살짝 낮게 들림",
+        "amount": "normal",
+        "keep": [
+          "timing"
+        ],
+        "anchor": {
+          "line": 3,
+          "word": 1,
+          "text": "처음부터",
+          "word_start": 42.9,
+          "offset": 0.0,
+          "est": false
+        },
+        "status": "resolved",
+        "chosen_candidate_id": "cards-m3f9a2c",
+        "created": "2026-12-01T09:30:12.345+09:00",
+        "updated": "2026-12-01T09:41:02.010+09:00",
+        "requested": "2026-12-01T09:31:00.500+09:00",
+        "fmin": 180.0,
+        "fmax": 3200.0,
+        "chain": [
+          {
+            "kind": "declick",
+            "on": false,
+            "amount": 0.5
+          },
+          {
+            "kind": "tonal",
+            "on": true,
+            "amount": 0.6
+          },
+          {
+            "kind": "attenuate",
+            "on": true,
+            "amount": 0.5,
+            "ref": "repeat",
+            "offset": 78.5
+          },
+          {
+            "kind": "deess",
+            "on": true,
+            "amount": 0.3
+          },
+          {
+            "kind": "pitch",
+            "on": true,
+            "amount": 0.75,
+            "cents": -38.0,
+            "shift_ms": 20.0,
+            "formant": true
+          }
+        ],
+        "stem": "vocals",
+        "pitch": 62,
+        "pitch_part": "vocals",
+        "harmonics": "partials"
+      },
+      {
+        "id": "m7b1d04",
+        "start": 17.25,
+        "end": 17.25,
+        "kind": "noise",
+        "note": "칙",
+        "amount": "soft",
+        "keep": [
+          "melody",
+          "timing"
+        ],
+        "anchor": {
+          "line": 2,
+          "word": 1,
+          "text": "둘",
+          "word_start": 17.0,
+          "offset": 0.25,
+          "est": false
+        },
+        "status": "open",
+        "created": "2026-12-01T09:33:00.000+09:00",
+        "updated": "2026-12-01T09:33:00.000+09:00"
+      }
+    ],
+    "candidates": [
+      {
+        "id": "cards-m3f9a2c",
+        "number": 1,
+        "label": "카드로 고친 소리",
+        "file": "candidates/cards-m3f9a2c-4b5d92.wav",
+        "mark_id": "m3f9a2c",
+        "note": "삐·윙 소리 제거 60 · 기준만큼 줄이기(다른 반복) 50 · 치찰음 다듬기 30 · 음정/박자 -38¢ +20ms 75",
+        "base": null,
+        "region": [
+          41.65,
+          45.55
+        ],
+        "changed": [
+          [
+            42.9,
+            44.3
+          ]
+        ],
+        "group": null,
+        "strength": null,
+        "melody": {
+          "kept": true,
+          "similarity": 0.982,
+          "differs": [],
+          "removed": [
+            [
+              43.6,
+              43.8
+            ]
+          ],
+          "pitch_fix": {
+            "start": 42.9,
+            "end": 44.3,
+            "expected_cents": -38.0,
+            "measured_cents": -36.4,
+            "expected_shift_ms": 20.0,
+            "measured_shift_ms": 18.5,
+            "within_tol": true,
+            "orig_left_db": -27.5
+          },
+          "pitch_fixes": [
+            {
+              "start": 42.9,
+              "end": 43.6,
+              "expected_cents": -38.0,
+              "measured_cents": -36.4,
+              "expected_shift_ms": 20.0,
+              "measured_shift_ms": 18.5,
+              "within_tol": true,
+              "orig_left_db": -27.5
+            },
+            {
+              "start": 43.6,
+              "end": 44.3,
+              "expected_cents": -38.0,
+              "measured_cents": null,
+              "expected_shift_ms": 0.0,
+              "measured_shift_ms": null,
+              "within_tol": false,
+              "orig_left_db": null
+            }
+          ]
+        },
+        "seams": [
+          {
+            "at": 42.9,
+            "kind": "level",
+            "db": 1.8
+          }
+        ],
+        "aligned_by_samples": 0,
+        "duration": 187.52,
+        "created": "2026-12-01T09:40:14.052+09:00",
+        "band": [
+          180.0,
+          3200.0
+        ],
+        "chain": [
+          {
+            "kind": "declick",
+            "on": false,
+            "amount": 0.5
+          },
+          {
+            "kind": "tonal",
+            "on": true,
+            "amount": 0.6
+          },
+          {
+            "kind": "attenuate",
+            "on": true,
+            "amount": 0.5,
+            "ref": "repeat",
+            "offset": 78.5
+          },
+          {
+            "kind": "deess",
+            "on": true,
+            "amount": 0.3
+          },
+          {
+            "kind": "pitch",
+            "on": true,
+            "amount": 0.75,
+            "cents": -38.0,
+            "shift_ms": 20.0,
+            "formant": true
+          }
+        ],
+        "cards": true,
+        "stem": {
+          "part": "vocals",
+          "name": "보컬",
+          "mag_r": 0.988,
+          "overlap": 0.93,
+          "ok": true,
+          "warn": true,
+          "why": "이 구간에서는 이 스템이 원곡과 조금 달라요. 차이 듣기로 모음이 남는지 확인해 보세요",
+          "why_key": "close",
+          "pitch_ok": true
+        },
+        "donor": {
+          "offset": 78.5,
+          "start": 121.4,
+          "end": 122.8,
+          "score": 0.84,
+          "auto": true,
+          "line": 5,
+          "section": "마지막 후렴",
+          "flags": []
+        },
+        "harmonics": "partials",
+        "tones": {
+          "cut": [
+            5215.0,
+            8004.5
+          ],
+          "left": [
+            {
+              "hz": 936.0,
+              "why": "partial"
+            },
+            {
+              "hz": 12480.0,
+              "why": "unknown"
+            }
+          ]
+        },
+        "intended": [
+          {
+            "start": 42.9,
+            "end": 44.3,
+            "cents": -38.0,
+            "shift_ms": 20.0
+          }
+        ]
+      },
+      {
+        "id": "cards-m7b1d04",
+        "number": 1,
+        "label": "이펙트 수정본",
+        "file": "candidates/cards-m7b1d04-0a9c11.wav",
+        "mark_id": "m7b1d04",
+        "note": "톡 튀는 잡음 제거 50",
+        "base": null,
+        "region": [
+          16.0,
+          18.5
+        ],
+        "changed": [
+          [
+            17.2,
+            17.3
+          ]
+        ],
+        "group": null,
+        "strength": null,
+        "melody": {
+          "kept": true,
+          "similarity": 1.0,
+          "differs": [],
+          "removed": []
+        },
+        "seams": [],
+        "aligned_by_samples": 0,
+        "duration": 187.52,
+        "created": "2026-12-01T09:35:09.000+09:00",
+        "chain": [
+          {
+            "kind": "declick",
+            "on": true,
+            "amount": 0.5
+          }
+        ],
+        "cards": true,
+        "stem": {
+          "part": "drums",
+          "name": "드럼",
+          "mag_r": null,
+          "overlap": null,
+          "ok": false,
+          "warn": false,
+          "why": "이 구간에는 이 스템 소리가 거의 없어 여기서 수정할 수 없어요",
+          "why_key": "silent"
+        }
+      }
+    ],
+    "master": {
+      "file": "master-33628054.wav",
+      "created": "2026-12-01T10:30:14.744+09:00",
+      "duration": 187.52,
+      "inputs": {
+        "fixes": [
+          {
+            "mark_id": "m3f9a2c",
+            "candidate_id": "cards-m3f9a2c",
+            "file": "candidates/cards-m3f9a2c-4b5d92.wav"
+          },
+          {
+            "mark_id": "m0a1b2c3d",
+            "candidate_id": "original",
+            "file": null
+          }
+        ],
+        "bases": [
+          {
+            "id": "cards-m3f9a2c",
+            "file": "candidates/cards-m3f9a2c-4b5d92.wav"
+          }
+        ],
+        "settings": {
+          "denoise": false,
+          "soften": true,
+          "polish": false,
+          "loudness": true,
+          "target": -14.0,
+          "ceiling": -1.0,
+          "loudness_mode": "true_peak_limit",
+          "lra": 9.5
+        },
+        "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a"
+      },
+      "changed": [
+        [
+          42.9,
+          44.3
+        ]
+      ],
+      "loudness": {
+        "on": true,
+        "target": -14.0,
+        "ceiling": -1.0,
+        "before": {
+          "i": -20.7,
+          "tp": -3.5,
+          "lra": 6.2
+        },
+        "gain_db": 2.45,
+        "after": {
+          "i": -18.3,
+          "tp": -1.0,
+          "lra": 6.1
+        },
+        "stopped_by_peak": true,
+        "mode": "true_peak_limit",
+        "effective_mode": "gain",
+        "target_met": false,
+        "lra_before": 6.2,
+        "lra_after": 6.1,
+        "max_gr_db": 0.0
+      },
+      "stem_provenance": {
+        "provider": "local-mlx",
+        "model": "mel-band-roformer-vocals",
+        "weights_license": "MIT",
+        "commercial_safe": true,
+        "used_stems": [
+          "vocals"
+        ]
+      },
+      "diagnostics": {
+        "true_peak_4x_db": -1.03,
+        "crest_db": 17.96,
+        "plr_db": 17.3,
+        "low_corr": 0.94,
+        "clip_runs": 0,
+        "dc_offset_db": -78.2
+      },
+      "warnings": [
+        {
+          "key": "unchosen",
+          "marks": [
+            2,
+            5
+          ]
+        },
+        {
+          "key": "overlap",
+          "marks": [
+            1,
+            3
+          ],
+          "at": [
+            42.9,
+            44.3
+          ]
+        },
+        {
+          "key": "combined",
+          "marks": []
+        }
+      ]
+    },
+    "codec": {
+      "schema_version": 1,
+      "recipe": 3,
+      "created": "2026-12-01T10:31:14.765+09:00",
+      "master_file": "master-33628054.wav",
+      "master_tp": -1.0,
+      "sample_rate": 48000,
+      "channels": 2,
+      "frames": 9000960,
+      "format": "f32le",
+      "versions": [
+        {
+          "preset": "apple",
+          "service": "Apple Music",
+          "codec": "AAC",
+          "kbps": 256,
+          "encoder": "aac",
+          "rate": 48000,
+          "stream": {
+            "rate": 48000,
+            "channels": 2
+          },
+          "delay_measured": 0,
+          "delay_applied": 0,
+          "tail_trimmed": 0,
+          "size_bytes": 6000640,
+          "file": "codec-apple-923461b6.f32",
+          "peak_db": -1.16,
+          "tp": -0.82,
+          "i": -18.3,
+          "overs": {
+            "samples": 0,
+            "count": 0,
+            "places": []
+          },
+          "peak_margin": -0.18,
+          "tried": [
+            {
+              "encoder": "afconvert",
+              "why": "not on this computer"
+            }
+          ]
+        },
+        {
+          "preset": "youtube",
+          "service": "YouTube",
+          "codec": "Opus",
+          "kbps": 128,
+          "encoder": "libopus",
+          "rate": 48000,
+          "stream": {
+            "rate": 48000,
+            "channels": 2
+          },
+          "delay_measured": 0,
+          "delay_applied": 0,
+          "tail_trimmed": 0,
+          "size_bytes": 6000640,
+          "file": "codec-youtube-923461b6.f32",
+          "peak_db": 0.12,
+          "tp": 0.31,
+          "i": -18.3,
+          "overs": {
+            "samples": 14,
+            "count": 2,
+            "places": [
+              [
+                43.1,
+                43.1002
+              ],
+              [
+                121.6,
+                121.6001
+              ]
+            ]
+          },
+          "peak_margin": -1.31
+        }
+      ],
+      "skipped": [
+        {
+          "preset": "spotify",
+          "why": "이 컴퓨터에 인코더가 없음"
+        }
+      ],
+      "suggested_ceiling": -2.2
+    },
+    "assets": [
+      {
+        "asset_id": "original",
+        "label": "원본",
+        "kind": "original",
+        "format": "wav",
+        "sample_rate": 48000,
+        "channels": 2,
+        "size_bytes": 54005804,
+        "cache_key": "audio.wav-54005804-1796080000000"
+      },
+      {
+        "asset_id": "cards-m3f9a2c",
+        "label": "이펙트 수정본",
+        "mark_id": "m3f9a2c",
+        "kind": "candidate",
+        "format": "wav",
+        "cache_key": "cards-m3f9a2c-4b5d92.wav-54005804-1796082414052"
+      },
+      {
+        "asset_id": "master",
+        "label": "완성본",
+        "kind": "master",
+        "format": "wav",
+        "sample_rate": 48000,
+        "channels": 2,
+        "size_bytes": 54005804,
+        "cache_key": "master-33628054.wav-54005804-1796086214744"
+      }
+    ],
+    "peaks": {
+      "block_size": 6144,
+      "sample_rate": 48000.0,
+      "top": 0.875,
+      "mins": [
+        -0.25,
+        -0.875,
+        -0.5
+      ],
+      "maxs": [
+        0.25,
+        0.75,
+        0.5
+      ]
+    }
+  },
+  "project_state_minimal": {
+    "schema_version": 1,
+    "revision": "r-0",
+    "project": {
+      "schema_version": 1,
+      "title": "가상 비트 (곡)",
+      "slug": "가상-비트-곡",
+      "audio": "audio.wav",
+      "sample_rate": 48000,
+      "channels": 2,
+      "duration": 96.0,
+      "audio_sha256": "a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0b6c8a2f4e5d7a9c0f1b3",
+      "linked_beat": "가상-비트",
+      "source": {
+        "beat": "가상-비트",
+        "audio": "audio.wav",
+        "imported_at": "2026-12-01T21:05:00.000+09:00"
+      }
+    },
+    "lyrics_offset": 0.0,
+    "marks": [],
+    "candidates": [],
+    "assets": []
+  },
+  "op_batch_request": {
+    "client_id": "c0ffee00-0000-4000-8000-222222222222",
+    "ops": [
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000001",
+        "type": "add_mark",
+        "start": 30.0,
+        "end": 31.5,
+        "kind": "noise",
+        "note": "폰에서 짚음",
+        "amount": "soft",
+        "fmin": 2000.0,
+        "fmax": 6000.0,
+        "created": "2026-12-01T12:00:01.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000002",
+        "type": "update_mark",
+        "mark_id": "m7b1d04",
+        "start": 17.2,
+        "end": 17.4,
+        "kind": "beat",
+        "note": "칙 소리",
+        "amount": "hard",
+        "clear_band": true,
+        "created": "2026-12-01T12:00:02.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000003",
+        "type": "delete_mark",
+        "mark_id": "m55e6f7",
+        "created": "2026-12-01T12:00:03.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000004",
+        "type": "choose_candidate",
+        "mark_id": "m3f9a2c",
+        "candidate_id": "cards-m3f9a2c",
+        "created": "2026-12-01T12:00:04.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000005",
+        "type": "choose_candidate",
+        "mark_id": "m0a1b2c3d",
+        "keep_original": true,
+        "created": "2026-12-01T12:00:05.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000006",
+        "type": "reopen_mark",
+        "mark_id": "m3f9a2c",
+        "created": "2026-12-01T12:00:06.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000007",
+        "type": "archive_candidate",
+        "mark_id": "m3f9a2c",
+        "candidate_id": "c2a7f32",
+        "created": "2026-12-01T12:00:07.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000008",
+        "type": "request_ai",
+        "mark_id": "m7b1d04",
+        "requested": true,
+        "created": "2026-12-01T12:00:08.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000009",
+        "type": "trigger_render",
+        "mark_id": "m7b1d04",
+        "created": "2026-12-01T12:00:09.000+09:00"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-00000000000a",
+        "type": "trigger_master"
+      }
+    ]
+  },
+  "op_batch_response": {
+    "receipts": [
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000001",
+        "status": "applied",
+        "mark_id": "m1e2f3a"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000002",
+        "status": "duplicate",
+        "mark_id": "m7b1d04"
+      },
+      {
+        "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000003",
+        "status": "rejected",
+        "reason": "mark_not_found"
+      }
+    ],
+    "revision": "r-1796086274765-6"
+  },
+  "events": [
+    {
+      "event": "hello",
+      "at": "2026-12-01T12:00:00.000+09:00"
+    },
+    {
+      "event": "changed",
+      "slug": "가상의-노래",
+      "at": "2026-12-01T12:00:09.500+09:00"
+    },
+    {
+      "event": "ping",
+      "at": "2026-12-01T12:00:30.000+09:00"
+    }
+  ],
+  "mobile_receipts": {
+    "schema_version": 1,
+    "applied_ops": {
+      "0f7d4a52-0c8f-4f4e-9a1b-000000000001": "m1e2f3a",
+      "0f7d4a52-0c8f-4f4e-9a1b-000000000003": ""
+    }
+  },
+  "pairing_url": "aftertake-link://pair?host=100.101.102.103&port=47811&pin=428913&name=Studio"
+}

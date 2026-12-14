@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "recipe": 3,
+  "created": "2026-12-01T10:31:14.765+09:00",
+  "master_file": "master-33628054.wav",
+  "master_tp": -1.0,
+  "sample_rate": 48000,
+  "channels": 2,
+  "frames": 9000960,
+  "format": "f32le",
+  "versions": [
+    {
+      "preset": "apple",
+      "service": "Apple Music",
+      "codec": "AAC",
+      "kbps": 256,
+      "encoder": "aac",
+      "rate": 48000,
+      "stream": {
+        "rate": 48000,
+        "channels": 2
+      },
+      "delay_measured": 0,
+      "delay_applied": 0,
+      "tail_trimmed": 0,
+      "size_bytes": 6000640,
+      "file": "codec-apple-923461b6.f32",
+      "peak_db": -1.16,
+      "tp": -0.82,
+      "i": -18.3,
+      "overs": {
+        "samples": 0,
+        "count": 0,
+        "places": []
+      },
+      "peak_margin": -0.18,
+      "tried": [
+        {
+          "encoder": "afconvert",
+          "why": "not on this computer"
+        }
+      ]
+    },
+    {
+      "preset": "youtube",
+      "service": "YouTube",
+      "codec": "Opus",
+      "kbps": 128,
+      "encoder": "libopus",
+      "rate": 48000,
+      "stream": {
+        "rate": 48000,
+        "channels": 2
+      },
+      "delay_measured": 0,
+      "delay_applied": 0,
+      "tail_trimmed": 0,
+      "size_bytes": 6000640,
+      "file": "codec-youtube-923461b6.f32",
+      "peak_db": 0.12,
+      "tp": 0.31,
+      "i": -18.3,
+      "overs": {
+        "samples": 14,
+        "count": 2,
+        "places": [
+          [
+            43.1,
+            43.1002
+          ],
+          [
+            121.6,
+            121.6001
+          ]
+        ]
+      },
+      "peak_margin": -1.31
+    }
+  ],
+  "skipped": [
+    {
+      "preset": "spotify",
+      "why": "이 컴퓨터에 인코더가 없음"
+    }
+  ],
+  "suggested_ceiling": -2.2
+}

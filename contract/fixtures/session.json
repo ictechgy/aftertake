@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "pid": 4321,
+  "playhead": 43.125,
+  "selection": {
+    "start": 42.9,
+    "end": 44.3,
+    "fmin": 180.0,
+    "fmax": 3200.0
+  },
+  "active_source": "cards-m3f9a2c",
+  "active_label": "이펙트 수정본",
+  "residual": false,
+  "loop": true,
+  "open_mark": "m3f9a2c",
+  "open": true,
+  "caps": [
+    "ai_marks",
+    "numbers"
+  ],
+  "solo_stems": [
+    "vocals"
+  ],
+  "muted_stems": [
+    "bass",
+    "drums"
+  ],
+  "open_mark_chain": [
+    {
+      "kind": "declick",
+      "on": false,
+      "amount": 0.5
+    },
+    {
+      "kind": "tonal",
+      "on": true,
+      "amount": 0.6
+    },
+    {
+      "kind": "attenuate",
+      "on": true,
+      "amount": 0.5,
+      "ref": "repeat",
+      "offset": 78.5
+    },
+    {
+      "kind": "deess",
+      "on": true,
+      "amount": 0.3
+    },
+    {
+      "kind": "pitch",
+      "on": true,
+      "amount": 0.75,
+      "cents": -38.0,
+      "shift_ms": 20.0,
+      "formant": true
+    }
+  ],
+  "updated": "2026-12-01T09:41:02.500+09:00"
+}

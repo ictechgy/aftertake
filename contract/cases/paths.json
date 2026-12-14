@@ -1,0 +1,75 @@
+{
+  "about": "Where each side puts this user's folders. The engine (engine/src/aftertake_engine/_os.py) and the Windows core (windows/core/src/files/paths.rs) must give the same answers: the app reads mcp_seen.json and the model cache that the engine writes. Made-up users.",
+  "cases": [
+    {
+      "name": "mac",
+      "platform": "darwin",
+      "home": "/Users/garam",
+      "env": {},
+      "user_cache_dir": "/Users/garam/Library/Caches/AfterTake",
+      "default_projects_dir": "/Users/garam/AfterTake/Projects",
+      "mcp_seen": "/Users/garam/Library/Caches/AfterTake/mcp_seen.json",
+      "model_cache": "/Users/garam/Library/Caches/AfterTake/models"
+    },
+    {
+      "name": "mac ignores the other systems' variables",
+      "platform": "darwin",
+      "home": "/Users/garam",
+      "env": {"XDG_CACHE_HOME": "/x", "LOCALAPPDATA": "C:\\no", "USERPROFILE": "C:\\no"},
+      "user_cache_dir": "/Users/garam/Library/Caches/AfterTake",
+      "default_projects_dir": "/Users/garam/AfterTake/Projects",
+      "mcp_seen": "/Users/garam/Library/Caches/AfterTake/mcp_seen.json",
+      "model_cache": "/Users/garam/Library/Caches/AfterTake/models"
+    },
+    {
+      "name": "windows",
+      "platform": "win32",
+      "home": "C:\\Users\\가람",
+      "env": {"LOCALAPPDATA": "C:\\Users\\가람\\AppData\\Local", "USERPROFILE": "C:\\Users\\가람"},
+      "user_cache_dir": "C:\\Users\\가람\\AppData\\Local\\AfterTake",
+      "default_projects_dir": "C:\\Users\\가람\\AfterTake\\Projects",
+      "mcp_seen": "C:\\Users\\가람\\AppData\\Local\\AfterTake\\mcp_seen.json",
+      "model_cache": "C:\\Users\\가람\\AppData\\Local\\AfterTake\\models"
+    },
+    {
+      "name": "windows with a profile on another drive",
+      "platform": "win32",
+      "home": "C:\\Users\\garam",
+      "env": {"LOCALAPPDATA": "E:\\Cache\\Local", "USERPROFILE": "D:\\Home\\garam"},
+      "user_cache_dir": "E:\\Cache\\Local\\AfterTake",
+      "default_projects_dir": "D:\\Home\\garam\\AfterTake\\Projects",
+      "mcp_seen": "E:\\Cache\\Local\\AfterTake\\mcp_seen.json",
+      "model_cache": "E:\\Cache\\Local\\AfterTake\\models"
+    },
+    {
+      "name": "windows with nothing in the environment",
+      "platform": "win32",
+      "home": "C:\\Users\\garam",
+      "env": {},
+      "user_cache_dir": "C:\\Users\\garam\\AppData\\Local\\AfterTake",
+      "default_projects_dir": "C:\\Users\\garam\\AfterTake\\Projects",
+      "mcp_seen": "C:\\Users\\garam\\AppData\\Local\\AfterTake\\mcp_seen.json",
+      "model_cache": "C:\\Users\\garam\\AppData\\Local\\AfterTake\\models"
+    },
+    {
+      "name": "linux",
+      "platform": "linux",
+      "home": "/home/garam",
+      "env": {},
+      "user_cache_dir": "/home/garam/.cache/aftertake",
+      "default_projects_dir": "/home/garam/AfterTake/Projects",
+      "mcp_seen": "/home/garam/.cache/aftertake/mcp_seen.json",
+      "model_cache": "/home/garam/.cache/aftertake/models"
+    },
+    {
+      "name": "linux with XDG_CACHE_HOME",
+      "platform": "linux",
+      "home": "/home/garam",
+      "env": {"XDG_CACHE_HOME": "/var/cache/garam"},
+      "user_cache_dir": "/var/cache/garam/aftertake",
+      "default_projects_dir": "/home/garam/AfterTake/Projects",
+      "mcp_seen": "/var/cache/garam/aftertake/mcp_seen.json",
+      "model_cache": "/var/cache/garam/aftertake/models"
+    }
+  ]
+}

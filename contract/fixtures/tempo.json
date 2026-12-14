@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "at": "2026-12-01T09:13:13.793+09:00",
+  "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a",
+  "algorithm": "numpy-onset-v1",
+  "model_sha": null,
+  "bpm": 120.0,
+  "time_signature": "4/4",
+  "key": {
+    "root": 9,
+    "mode": "minor",
+    "name": "A minor",
+    "confidence": 0.7153
+  },
+  "beats": [
+    0.24,
+    0.74,
+    1.24,
+    1.74,
+    2.24,
+    2.74,
+    3.24,
+    3.74,
+    4.24,
+    4.74,
+    5.24,
+    5.74,
+    6.24,
+    6.74,
+    7.24,
+    7.74
+  ],
+  "downbeats": [
+    0.74,
+    2.74,
+    4.74,
+    6.74
+  ],
+  "bars": [
+    {
+      "bar": 1,
+      "start": 0.74,
+      "end": 2.74,
+      "bpm": 120.0
+    },
+    {
+      "bar": 2,
+      "start": 2.74,
+      "end": 4.74,
+      "bpm": 120.0
+    },
+    {
+      "bar": 3,
+      "start": 4.74,
+      "end": 6.74,
+      "bpm": 120.0
+    },
+    {
+      "bar": 4,
+      "start": 6.74,
+      "end": 8.24
+    }
+  ]
+}

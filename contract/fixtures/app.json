@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "linked_beat": "가상-비트",
+  "lyrics_offset": -0.12,
+  "dismissed_suggestions": [
+    "m3f9a2c@121400",
+    "m7b1d04@88000"
+  ],
+  "dismissed_findings": [
+    "sibilance-31.2",
+    "top"
+  ],
+  "archived_candidates": [
+    "c2a7f32"
+  ],
+  "master": {
+    "denoise": false,
+    "soften": true,
+    "polish": false,
+    "loudness": true,
+    "target": -14.0,
+    "ceiling": -1.0,
+    "loudness_mode": "true_peak_limit",
+    "lra": 9.5
+  }
+}

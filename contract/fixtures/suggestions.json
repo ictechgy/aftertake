@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "searches": [
+    {
+      "mark_id": "m7b1d04",
+      "mark": [
+        17.25,
+        17.25
+      ],
+      "algorithm": "stand-out-v1",
+      "band": null,
+      "at": "2026-12-01T09:34:14.106+09:00",
+      "template": [
+        17.2,
+        17.35
+      ],
+      "suggestions": [
+        {
+          "id": "m7b1d04@88000",
+          "start": 88.0,
+          "end": 88.15,
+          "score": 0.904
+        },
+        {
+          "id": "m7b1d04@133250",
+          "start": 133.25,
+          "end": 133.4,
+          "score": 0.871
+        }
+      ]
+    },
+    {
+      "mark_id": "m0a1b2c3d",
+      "mark": [
+        150.0,
+        153.5
+      ],
+      "algorithm": "tone-v1",
+      "band": [
+        5000.0,
+        9000.0
+      ],
+      "at": "2026-12-01T10:03:00.000+09:00",
+      "template": [
+        150.0,
+        153.5
+      ],
+      "tone_hz": 8004.5,
+      "suggestions": [
+        {
+          "id": "m0a1b2c3d@30000",
+          "start": 30.0,
+          "end": 33.5,
+          "score": 0.66
+        }
+      ]
+    },
+    {
+      "mark_id": "m8c9d0e",
+      "mark": [
+        60.0,
+        62.0
+      ],
+      "algorithm": "clap-v1",
+      "query": "a snare drum that lands late",
+      "band": null,
+      "at": "2026-12-01T10:26:00.000+09:00",
+      "template": [
+        60.0,
+        62.0
+      ],
+      "suggestions": []
+    }
+  ]
+}

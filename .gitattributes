@@ -1,0 +1,3 @@
+# The file contract's fixtures and golden files are the bytes each side writes (LF): the same on every
+# checkout, also on Windows, where git would otherwise hand out CRLF.
+contract/** text eol=lf

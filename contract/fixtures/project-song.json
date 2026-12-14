@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "title": "가상의 노래",
+  "slug": "가상의-노래",
+  "audio": "audio.wav",
+  "sample_rate": 48000,
+  "channels": 2,
+  "duration": 187.52,
+  "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a",
+  "source": {
+    "song_dir": "/Users/example/Music/가상의 노래",
+    "audio": "가상의 노래.mp3",
+    "imported_at": "2026-12-01T09:00:00.000+09:00"
+  }
+}

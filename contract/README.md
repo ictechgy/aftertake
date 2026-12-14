@@ -1,0 +1,42 @@
+# The file contract, as files
+
+The Mac app (Swift), the engine (Python) and the Windows core (Rust) share state only through the files of a
+project folder (DESIGN.md). This folder holds one made-up example of each of those files, and each side has
+a test that reads them with its own code:
+
+| side | test | what it checks |
+|---|---|---|
+| engine | `engine/tests/test_contract_fixtures.py` | every fixture goes through `read_json` / `write_json` unchanged; whole numbers are read however written; **every field the engine writes today is in the fixture** |
+| Mac app | `app/Tests/AfterTakeTests/ContractFixtureTests.swift` | each fixture decodes with the app's types; the app's own files (`marks`, `app`, `session`) come back whole; of the engine's files, what the app writes back is a part of the fixture |
+| Windows core | `windows/core/tests/contract_fixtures.rs` | each fixture decodes with the core's types and comes back whole, fields it has no name for included |
+
+Run them all:
+
+```sh
+cd engine && uv run pytest tests/test_contract_fixtures.py
+swift test --package-path app --filter ContractFixtureTests
+cargo test --manifest-path windows/Cargo.toml
+```
+
+## What is here
+
+- `fixtures/` — the examples. One per project file (`project-song.json`, `marks.json`, `candidates.json`, …)
+  and `link-messages.json`, an object with one example of every AfterTake Link message. `project-beat.json`
+  is a beat's `project.json`; `project-song-from-beat.json` a song made from a beat.
+- `cases/paths.json` — where each side puts the user's folders (cache, projects), by platform. The engine and
+  the Windows core must agree: the app reads files the engine writes there.
+- `golden/analysis.json` — what the Mac app's own waveform and spectrogram code gives for a fixed test
+  signal, and its colour ramp. Written by the Swift test (`AFTERTAKE_WRITE_GOLDEN=1`); the Windows core
+  computes the same with its own FFT and compares.
+
+## Rules
+
+- **Everything here is invented.** No title, lyric, id, path or number comes from a real project. Do not copy
+  from `projects/` or `exports/`. The Python test fails on a real home folder name or an e-mail address.
+- The fixtures are written as the engine writes JSON (2-space indent, UTF-8, LF, a final newline), except
+  where a value is odd on purpose: `candidates.json` has `3.0` and `2e0` where whole numbers belong, because
+  all three sides must read those as 3 and 2.
+- When a file gains a field: add it to the fixture first. The engine test tells you when the engine writes a
+  field the fixture lacks; the Swift and Rust tests then show whether the apps keep it.
+- A new fixture file must be added to all three tests (each has a "every fixture is covered" test that fails
+  until it is).

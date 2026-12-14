@@ -1,0 +1,293 @@
+{
+  "schema_version": 1,
+  "numbering": {
+    "m3f9a2c": 3.0,
+    "m7b1d04": 1,
+    "": 1
+  },
+  "candidates": [
+    {
+      "id": "cards-m3f9a2c",
+      "number": 1,
+      "label": "카드로 고친 소리",
+      "file": "candidates/cards-m3f9a2c-4b5d92.wav",
+      "mark_id": "m3f9a2c",
+      "note": "삐·윙 소리 제거 60 · 기준만큼 줄이기(다른 반복) 50 · 치찰음 다듬기 30 · 음정/박자 -38¢ +20ms 75",
+      "base": null,
+      "region": [
+        41.65,
+        45.55
+      ],
+      "changed": [
+        [
+          42.9,
+          44.3
+        ]
+      ],
+      "group": null,
+      "strength": null,
+      "melody": {
+        "kept": true,
+        "similarity": 0.982,
+        "differs": [],
+        "removed": [
+          [
+            43.6,
+            43.8
+          ]
+        ],
+        "pitch_fix": {
+          "start": 42.9,
+          "end": 44.3,
+          "expected_cents": -38.0,
+          "measured_cents": -36.4,
+          "expected_shift_ms": 20.0,
+          "measured_shift_ms": 18.5,
+          "within_tol": true,
+          "orig_left_db": -27.5
+        },
+        "pitch_fixes": [
+          {
+            "start": 42.9,
+            "end": 43.6,
+            "expected_cents": -38.0,
+            "measured_cents": -36.4,
+            "expected_shift_ms": 20.0,
+            "measured_shift_ms": 18.5,
+            "within_tol": true,
+            "orig_left_db": -27.5
+          },
+          {
+            "start": 43.6,
+            "end": 44.3,
+            "expected_cents": -38.0,
+            "measured_cents": null,
+            "expected_shift_ms": 0.0,
+            "measured_shift_ms": null,
+            "within_tol": false,
+            "orig_left_db": null
+          }
+        ]
+      },
+      "seams": [
+        {
+          "at": 42.9,
+          "kind": "level",
+          "db": 1.8
+        }
+      ],
+      "aligned_by_samples": 0,
+      "duration": 187.52,
+      "created": "2026-12-01T09:40:14.052+09:00",
+      "band": [
+        180.0,
+        3200.0
+      ],
+      "chain": [
+        {
+          "kind": "declick",
+          "on": false,
+          "amount": 0.5
+        },
+        {
+          "kind": "tonal",
+          "on": true,
+          "amount": 0.6
+        },
+        {
+          "kind": "attenuate",
+          "on": true,
+          "amount": 0.5,
+          "ref": "repeat",
+          "offset": 78.5
+        },
+        {
+          "kind": "deess",
+          "on": true,
+          "amount": 0.3
+        },
+        {
+          "kind": "pitch",
+          "on": true,
+          "amount": 0.75,
+          "cents": -38.0,
+          "shift_ms": 20.0,
+          "formant": true
+        }
+      ],
+      "cards": true,
+      "stem": {
+        "part": "vocals",
+        "name": "보컬",
+        "mag_r": 0.988,
+        "overlap": 0.93,
+        "ok": true,
+        "warn": true,
+        "why": "이 구간에서는 이 스템이 원곡과 조금 달라요. 차이 듣기로 모음이 남는지 확인해 보세요",
+        "why_key": "close",
+        "pitch_ok": true
+      },
+      "donor": {
+        "offset": 78.5,
+        "start": 121.4,
+        "end": 122.8,
+        "score": 0.84,
+        "auto": true,
+        "line": 5,
+        "section": "마지막 후렴",
+        "flags": []
+      },
+      "harmonics": "partials",
+      "tones": {
+        "cut": [
+          5215.0,
+          8004.5
+        ],
+        "left": [
+          {
+            "hz": 936.0,
+            "why": "partial"
+          },
+          {
+            "hz": 12480.0,
+            "why": "unknown"
+          }
+        ]
+      },
+      "intended": [
+        {
+          "start": 42.9,
+          "end": 44.3,
+          "cents": -38.0,
+          "shift_ms": 20.0
+        }
+      ]
+    },
+    {
+      "id": "c2a7f31",
+      "number": 2e0,
+      "label": "AI 수정본",
+      "file": "candidates/c2a7f31.wav",
+      "mark_id": "m3f9a2c",
+      "note": "보컬 2.4–3.5 kHz 반정수 배음만 줄임",
+      "base": "cards-m3f9a2c",
+      "region": [
+        42.5,
+        44.8
+      ],
+      "changed": [
+        [
+          42.95,
+          43.4
+        ],
+        [
+          43.9,
+          44.2
+        ]
+      ],
+      "group": "g81c0",
+      "strength": "soft",
+      "melody": {
+        "kept": false,
+        "similarity": 0.71,
+        "differs": [
+          [
+            43.0,
+            43.3
+          ]
+        ],
+        "removed": []
+      },
+      "seams": [],
+      "duration": 187.52,
+      "created": "2026-12-01T09:52:40.118+09:00",
+      "chain": [
+        {
+          "kind": "eq",
+          "on": true,
+          "amount": 0.4
+        }
+      ],
+      "cards": false
+    },
+    {
+      "id": "c2a7f32",
+      "number": 3,
+      "label": "AI 수정본",
+      "file": "candidates/c2a7f32.wav",
+      "mark_id": "m3f9a2c",
+      "note": null,
+      "base": "cards-m3f9a2c",
+      "region": [
+        42.5,
+        44.8
+      ],
+      "changed": [],
+      "group": "g81c0",
+      "strength": "hard",
+      "melody": null,
+      "duration": 187.52,
+      "created": "2026-12-01T09:52:41.300+09:00"
+    },
+    {
+      "id": "old-whole-song",
+      "slot": 3.0,
+      "label": "곡 전체 잡음 줄임",
+      "file": "candidates/old-whole-song.wav",
+      "mark_id": null,
+      "region": null,
+      "changed": null,
+      "duration": 187.6,
+      "created": "2026-11-12T10:00:00+0900"
+    },
+    {
+      "id": "cards-m7b1d04",
+      "number": 1,
+      "label": "이펙트 수정본",
+      "file": "candidates/cards-m7b1d04-0a9c11.wav",
+      "mark_id": "m7b1d04",
+      "note": "톡 튀는 잡음 제거 50",
+      "base": null,
+      "region": [
+        16.0,
+        18.5
+      ],
+      "changed": [
+        [
+          17.2,
+          17.3
+        ]
+      ],
+      "group": null,
+      "strength": null,
+      "melody": {
+        "kept": true,
+        "similarity": 1.0,
+        "differs": [],
+        "removed": []
+      },
+      "seams": [],
+      "aligned_by_samples": 0,
+      "duration": 187.52,
+      "created": "2026-12-01T09:35:09.000+09:00",
+      "chain": [
+        {
+          "kind": "declick",
+          "on": true,
+          "amount": 0.5
+        }
+      ],
+      "cards": true,
+      "stem": {
+        "part": "drums",
+        "name": "드럼",
+        "mag_r": null,
+        "overlap": null,
+        "ok": false,
+        "warn": false,
+        "why": "이 구간에는 이 스템 소리가 거의 없어 여기서 수정할 수 없어요",
+        "why_key": "silent"
+      }
+    }
+  ]
+}
