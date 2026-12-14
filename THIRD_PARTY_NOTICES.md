@@ -35,17 +35,18 @@ This file documents the licenses and separation boundaries for bundled, runtime,
 
 ## 3. Optional ML Packages & On-Demand Cached AI Models (`models_manifest.json`)
 
-Optional Python runtime packages (`uv sync --extra ml-onnx` / `--extra ml-mlx` / `--extra all-ml`):
+Optional Python runtime packages (`uv sync --extra ml-onnx` / `--extra ml-mlx` / `--extra ml-win` / `--extra all-ml`):
 
 - **onnxruntime** — MIT License (`Microsoft Corporation`)
+- **onnxruntime-directml** — MIT License (`Microsoft Corporation`); `[ml-win]`, Windows x64 only. It installs the same `onnxruntime` module, so it replaces `[ml-onnx]` / `[all-ml]` there (`[tool.uv] conflicts` refuses the pair).
 - **swift-f0** — MIT License (`lars76/swift-f0`)
 - **huggingface-hub** — Apache-2.0 License
-- **mlx** — MIT License (`Apple Inc.`)
+- **mlx** — MIT License (`Apple Inc.`) — the MLX packages install only on macOS arm64 (environment markers in `engine/pyproject.toml`)
 - **mlx-audio-io** — MIT License (`Lucas Newman`)
 - **mlx-audio-separator** — MIT License
 - **demucs-mlx** — MIT License (`ssmall256/demucs-mlx`)
 
-Optional AI models are downloaded on demand into `~/Library/Caches/AfterTake/models/` (never bundled inside `AfterTake.app` or saved into `projects/`). Code licenses and pre-trained model weights licenses are tracked separately:
+Optional AI models are downloaded on demand into the user cache folder (`~/Library/Caches/AfterTake/models/` on macOS, `%LOCALAPPDATA%\AfterTake\models\` on Windows; never bundled inside `AfterTake.app` or saved into `projects/`). Code licenses and pre-trained model weights licenses are tracked separately:
 
 | Model ID | Source Repository | Code License | Weights License | Attribution / Notice |
 |---|---|---|---|---|
@@ -54,8 +55,16 @@ Optional AI models are downloaded on demand into `~/Library/Caches/AfterTake/mod
 | `swift-f0` | `lars76/swift-f0` | MIT | **MIT** | Embedded ONNX F0 detector packaged with `swift-f0`. |
 | `beat-this-onnx` | `CPJKU/beat_this` / `musetric/beat-this-onnx` @ `25308706` | MIT | **MIT** | `beat_this.onnx` + `mel-filterbank.bin` + `config.json`. See upstream `CPJKU/beat_this` dataset provenance notes. |
 | `clap-onnx` | `LAION-AI/CLAP` (`Xenova/clap-htsat-unfused` @ `c28f2883`) | CC0-1.0 / MIT | **Apache-2.0** | Contrastive Language-Audio Pretraining weights (`onnx/model.onnx`, `tokenizer.json`, `config.json`). |
-| `kim-melband-roformer` | `KimberleyJensen/Mel-Band-Roformer-Vocal-Model` / `mlx-community/mel-roformer-kim-vocal-2-mlx` @ `64cbfcb004e39430e5f584552c05949440ec39ce` | MIT | **MIT** | Upstream author `KimberleyJensen`, MLX conversion `mlx-community` (`sha256:312c38e5...`). Weights carry MIT license metadata, though the public model card does not publish a complete training dataset list. |
+| `kim-melband-roformer` | Weights `KimberleyJSN/melbandroformer` @ `ac9b0614ab3cd7f77219e18ba494dfd93956c348` (`MelBandRoformer.ckpt`, `sha256:87201f4d...`); MLX conversion `mlx-community/mel-roformer-kim-vocal-2-mlx` @ `64cbfcb004e39430e5f584552c05949440ec39ce` | MIT | **MIT** | Weights by Kimberley Jensen, MIT since 2026-04-22 (see "Kim MelBand RoFormer provenance" below); MLX conversion by `mlx-community` (`sha256:312c38e5...`), MIT. Runs on MLX (`local-mlx`). |
+| `kim-melband-roformer-onnx` | The same checkpoint as exported to ONNX by `audiojs/mel-roformer` @ `c1aba02c00a0bee852d6754fe6ede8164f90a4b3` (`mel-roformer.fp16.onnx`, `sha256:adcbbb82...`; `LICENSE` `sha256:cf8a86f9...`, kept beside the weights) | MIT (export: audiojs; model code: Phil Wang `lucidrains/BS-RoFormer`, Roman Solovyev `ZFTurbo/Music-Source-Separation-Training`, both MIT) | **MIT** | `MIT License, Copyright (c) Kimberley Jensen`. The network between the STFT and the iSTFT, float16 weights; the STFT pair and the overlap-add run in `stems_local.py`. Runs on ONNX Runtime (`local-onnx`): Windows, or a Mac without MLX. Measured on this Mac against the MLX conversion: 56.7 dB SNR between the two vocal stems, 0-sample lag. |
 | `htdemucs` / `htdemucs_6s` | `ssmall256/demucs-mlx` @ `35ecb1a9` (from `facebookresearch/demucs`) | MIT | **Research Notice (`#327`)** | Converted MLX checkpoint carries MIT metadata on Hugging Face, but upstream Meta `facebookresearch/demucs#327` notes training on MUSDB18 research datasets; explicit user consent is required before downloading/using in AfterTake. |
+
+### Kim MelBand RoFormer provenance (checked 2026-12-14 at the sources)
+
+- **Weights licence, from the rights holder.** `KimberleyJSN/melbandroformer` on Hugging Face (the download that `KimberleyJensen/Mel-Band-Roformer-Vocal-Model`'s README points to) declares `license: mit` in its model card since commit `ac9b0614ab3cd7f77219e18ba494dfd93956c348` (2026-04-22, by `KimberleyJSN`). The author wrote the same day on GitHub (`KimberleyJensen/Mel-Band-Roformer-Vocal-Model#18`, as repository owner): "I have changed the license to MIT on huggingface, that can apply to the Kim_Vocal_2 too, you are free to use these models and redistribute them in any way you like."
+- **Earlier terms, superseded.** The card said `license: unknown` from the upload (2024-08-06), `license: gpl-3.0` from 2025-06-17 (`discussions/2`), and the author wrote in `discussions/1` (2024-08-20) that the weights were released "for personal / research usage". The MIT grant of 2026-04-22 is the current one; the checkpoint file itself (`sha256:87201f4d...`) has not changed since 2024-08-06. The GitHub code repository has no `LICENSE` file; the MIT text AfterTake keeps beside the ONNX weights is the one audiojs ships with its export.
+- **`CC-BY-NC-SA-4.0` labels seen elsewhere are not this checkpoint's.** On Hugging Face they are on other Mel-Band RoFormer models (`Sucial/Aspiration_Mel_Band_Roformer`, `Sucial/Dereverb-Echo_Mel_Band_Roformer`; `becruily/mel-band-roformer-deux` is `CC-BY-NC-4.0`). Every redistribution of this checkpoint found (`mlx-community`, `audiojs`, `phuongnse`, `TrevorJS`, `mlboydaisuke`, `thepatch`, `Allinsama`) is tagged MIT; the `gpl-3.0` copies (`Intel/…openvino`, `mochiya98/…`) date from the GPL period.
+- **Not settled by any licence: the training data.** The author has not said what the model was trained on (the README thanks aufr33, Anjok and bascurtiz for dataset contributions). Questions about commercial use and the training data (HF `discussions/4`, `/5`, `/6`; GitHub `#20`, `#21`, `#22`, `#24`) have no answer from the author. If MUSDB18 or MoisesDB were used, as some of those posts assume, their terms are research-only (part of MUSDB18 is MedleyDB audio under `CC BY-NC-SA`). AfterTake treats this the way the MIT licence allows; whether the training-data question should change `commercial_safe` for this checkpoint (both runtimes) is a product decision.
 
 ## 4. Excluded Non-Commercial / Copyleft Components
 
