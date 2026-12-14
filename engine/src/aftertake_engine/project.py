@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -35,8 +36,28 @@ def projects_root() -> Path:
     return _os.default_projects_dir()
 
 
+def bundled_ffmpeg(executable: str | None = None, windows: bool | None = None) -> Path | None:
+    """The one ffmpeg of the Windows app's bundle, beside the Python that runs the engine:
+    `<app>/engine/python/python.exe` -> `<app>/engine/ffmpeg.exe`, the file the Rust core also plays from
+    (scripts/bundle-win-engine.py moves imageio-ffmpeg's copy there). None when there is no such file, as in
+    a development `.venv`, where `<venv>/ffmpeg` is never made."""
+    exe = sys.executable if executable is None else executable
+    if not exe:
+        return None
+    windows = _os.IS_WINDOWS if windows is None else windows
+    path = Path(exe).resolve().parent.parent / ("ffmpeg.exe" if windows else "ffmpeg")
+    return path if path.is_file() else None
+
+
 def ffmpeg() -> str:
-    """The ffmpeg bundled with imageio-ffmpeg, else one on PATH."""
+    """The ffmpeg to run: `IMAGEIO_FFMPEG_EXE`, then `AFTERTAKE_FFMPEG` (each when it names a file), then the
+    bundle's own (`bundled_ffmpeg`), then the one imageio-ffmpeg brings, else one on PATH."""
+    for var in ("IMAGEIO_FFMPEG_EXE", "AFTERTAKE_FFMPEG"):
+        named = os.environ.get(var)
+        if named and Path(named).is_file():
+            return named
+    if (bundled := bundled_ffmpeg()) is not None:
+        return str(bundled)
     try:
         import imageio_ffmpeg
 

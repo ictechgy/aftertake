@@ -102,6 +102,79 @@ def test_projects_root_env_then_repo_then_installed_default(monkeypatch, tmp_pat
     assert P.projects_root() == tmp_path / "AfterTake" / "Projects"
 
 
+# -- which ffmpeg -----------------------------------------------------------------------------------
+def _fake_bundle(root: Path, windows: bool) -> tuple[Path, Path]:
+    """The Windows app's layout (`engine/python/python.exe` beside `engine/ffmpeg.exe`), or a relocatable
+    Python's elsewhere (`python/bin/python3` beside `python/ffmpeg`): (the Python, its ffmpeg)."""
+    if windows:
+        python, ff = root / "engine" / "python" / "python.exe", root / "engine" / "ffmpeg.exe"
+    else:
+        python, ff = root / "python" / "bin" / "python3", root / "python" / "ffmpeg"
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"")
+    ff.write_bytes(b"")
+    return python, ff
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_bundles_ffmpeg_is_the_one_beside_its_python(tmp_path, windows):
+    python, ff = _fake_bundle(tmp_path / "AfterTake 한글", windows)
+    assert P.bundled_ffmpeg(str(python), windows=windows) == ff.resolve()
+    # the other system's name is not taken: python.exe looks for ffmpeg.exe, python3 for ffmpeg
+    assert P.bundled_ffmpeg(str(python), windows=not windows) is None
+    ff.unlink()
+    assert P.bundled_ffmpeg(str(python), windows=windows) is None
+    assert P.bundled_ffmpeg("", windows=windows) is None             # an embedded Python without a path
+
+
+def test_ffmpeg_is_looked_for_in_order(tmp_path, monkeypatch):
+    """IMAGEIO_FFMPEG_EXE, AFTERTAKE_FFMPEG (each only when it names a file), the bundle's, imageio-ffmpeg's,
+    PATH. A development `.venv` has no `<venv>/ffmpeg`, so there nothing changes."""
+    import shutil
+
+    import imageio_ffmpeg
+
+    for var in ("IMAGEIO_FFMPEG_EXE", "AFTERTAKE_FFMPEG"):
+        monkeypatch.delenv(var, raising=False)
+    python, bundled = _fake_bundle(tmp_path / "app", _os.IS_WINDOWS)
+    named = {k: tmp_path / f"{k}.exe" for k in ("imageio_env", "aftertake_env", "wheel", "path")}
+    for f in named.values():
+        f.write_bytes(b"")
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(imageio_ffmpeg, "get_ffmpeg_exe", lambda: str(named["wheel"]))
+    monkeypatch.setattr(shutil, "which", lambda name: str(named["path"]) if name == "ffmpeg" else None)
+
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(named["imageio_env"]))
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", str(named["aftertake_env"]))
+    assert ffmpeg() == str(named["imageio_env"])                                     # 1
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(tmp_path / "not-there.exe"))       # a name that is no file
+    assert ffmpeg() == str(named["aftertake_env"])                                   # 2
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE")
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", "")
+    assert ffmpeg() == str(bundled.resolve())                                        # 3
+    bundled.unlink()                                       # a development .venv: no ffmpeg beside it
+    assert ffmpeg() == str(named["wheel"])                                           # 4
+
+    def no_wheel():
+        raise RuntimeError("no ffmpeg binary in imageio_ffmpeg/binaries")
+
+    monkeypatch.setattr(imageio_ffmpeg, "get_ffmpeg_exe", no_wheel)
+    assert ffmpeg() == str(named["path"])                                            # 5
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(RuntimeError):
+        ffmpeg()
+
+
+def test_the_development_venv_keeps_its_ffmpeg():
+    """Run from the repo's `.venv` (this test run), nothing sits beside the interpreter's folder: the
+    ffmpeg is imageio-ffmpeg's or one named by the environment, as before the bundle."""
+    assert P.bundled_ffmpeg() is None
+    if not (os.environ.get("IMAGEIO_FFMPEG_EXE") or os.environ.get("AFTERTAKE_FFMPEG")):
+        import imageio_ffmpeg
+
+        assert ffmpeg() == imageio_ffmpeg.get_ffmpeg_exe()
+
+
 # -- names and links --------------------------------------------------------------------------------
 @pytest.mark.parametrize("name", ["CON", "con", "nul.wav", "NUL.tar.gz", "COM1", "lpt9.txt", "aux ", "a.", "a ",
                                   "a:b", "a?b", "a*b", 'a"b', "a<b", "a|b", "a\\b", "a/b", "a\x01b", "", ".", ".."])
