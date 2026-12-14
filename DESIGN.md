@@ -29,6 +29,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 
 - 앱과 MCP 서버는 서로 직접 통신하지 않는다. 같은 프로젝트 폴더의 파일을 읽고 쓴다. 앱이 꺼져 있어도 Claude는 짚은 표시를 읽을 수 있다.
 - 파일마다 쓰는 쪽을 하나로 정해 충돌을 피한다. `marks.json`과 `session.json`은 앱이 쓰고, `candidates.json`과 `candidates/`는 엔진이 쓴다. AI가 MCP로 만든 마커도 marks.json에 직접 쓰지 않는다: 엔진이 `ai_marks.json`에 두고, 앱이 받아 marks.json에 넣는다(2026-11-23, 아래 "AI가 만든 마커"). 쓰기는 임시 파일에 쓴 뒤 rename한다(원자적 교체).
+- 엔진은 macOS와 Windows에서 같이 돈다(2026-12-14, Windows 포팅 1단계). 플랫폼마다 다른 것은 `engine/src/aftertake_engine/_os.py` 한 파일에만 둔다: 캐시 폴더(`user_cache_dir`: macOS `~/Library/Caches/AfterTake`, Windows `%LOCALAPPDATA%\AfterTake`), 저장소 밖에 설치됐을 때의 프로젝트 폴더(`default_projects_dir`: `<홈>/AfterTake/Projects`, Windows는 `%USERPROFILE%` 아래), 파일 잠금(`file_lock`: macOS `flock`, Windows 바이트 범위 잠금), 게시하는 교체(`replace`: Windows에서 대상을 누가 열고 있으면 2초까지 다시 시도), 앱이 살아 있는지(`pid_alive`: Windows에서는 `os.kill(pid, 0)`을 쓰지 않는다), 보조 프로그램 실행(`run`: 콘솔 창 없이, 출력은 UTF-8로), 링크 판별(`is_link`: 심볼릭 링크와 junction), 이름 규칙(`nfc`, `portable_name`). 다른 모듈은 `fcntl`, `os.kill`, `os.replace`, `os.chmod`, `subprocess.run`, `~/Library`나 `/usr/bin` 경로를 직접 쓰지 않는다(`tests/test_os_compat.py`가 소스를 읽어 검사한다).
+- 두 시스템에서 같은 폴더가 되도록: 엔진이 쓰는 글 파일은 줄바꿈이 LF다. 프로젝트 안의 경로는 `/`로만 적고 `\`와 `:`은 받지 않는다. 프로젝트 폴더 이름과 프로젝트 안의 파일 이름은 Windows도 받는 이름이어야 한다(금지 문자, 끝의 점·공백, `CON`·`NUL` 같은 장치 이름 제외). 폴더 이름은 NFC로 만들고, 이름 비교는 NFC로 한다(Finder가 만든 NFD 이름의 폴더도 찾는다).
 
 ## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 
@@ -63,8 +65,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `suggestions.json` | 엔진(similar, semantic) | `{schema_version, searches: [{mark_id, mark, algorithm, query?, band, at, template, suggestions: [{id, start, end, score}], tone_hz?}]}`: 비슷한 곳 찾기 결과(`stand-out-v1`, `tone-v1`, 또는 CLAP 시맨틱 검색 `clap-v1` + `query`) |
 | `donors.json` | 엔진(donors) | `{schema_version, searches: [{mark_id, mark, band, lyrics_offset, at, algorithm, donors: [{id, line, section, text, start, end, offset, score, clean_db, context_db, flags}]}]}`: 다른 반복 찾기 결과(아래 "다른 반복"). 사용자의 고른 반복은 marks.json의 카드에 들어간다 |
 | `.cache/` | 앱 | 소스별 float32 원시 PCM(mmap용), 스펙트로그램 |
-| `models_manifest.json` | 엔진(models) | 프로젝트 밖 전역 모델 캐시(`~/Library/Caches/AfterTake/models/models_manifest.json`, `AFTERTAKE_MODEL_CACHE`로 재정의). 내려받은 가중치의 `repo_id`, 커밋 리비전, SHA-256과 연구용(`#327`) 사용자 동의 기록(`consents`)을 저장한다 |
-| `mcp_seen.json` | 엔진(MCP 서버) | 프로젝트 밖 AI 연결 상태·요청 확인 영수증(`~/Library/Caches/AfterTake/mcp_seen.json`, `AFTERTAKE_MCP_STATE`로 재정의): `{schema_version, last_seen, last_tool, profile, project_requests_seen}`. 앱은 읽기 전용으로 연결 배지와 "AI가 확인했어요" 표시에 쓴다 |
+| `models_manifest.json` | 엔진(models) | 프로젝트 밖 전역 모델 캐시(macOS `~/Library/Caches/AfterTake/models/models_manifest.json`, Windows `%LOCALAPPDATA%\AfterTake\models\models_manifest.json`, `AFTERTAKE_MODEL_CACHE`로 재정의). 내려받은 가중치의 `repo_id`, 커밋 리비전, SHA-256과 연구용(`#327`) 사용자 동의 기록(`consents`)을 저장한다 |
+| `mcp_seen.json` | 엔진(MCP 서버) | 프로젝트 밖 AI 연결 상태·요청 확인 영수증(macOS `~/Library/Caches/AfterTake/mcp_seen.json`, Windows `%LOCALAPPDATA%\AfterTake\mcp_seen.json`, `AFTERTAKE_MCP_STATE`로 재정의): `{schema_version, last_seen, last_tool, profile, project_requests_seen}`. `project_requests_seen`의 키(프로젝트 폴더 이름)는 NFC로 적는다. 앱은 읽기 전용으로 연결 배지와 "AI가 확인했어요" 표시에 쓴다 |
 
 앱은 비트에서 곡을 만들 때 같은 프로젝트 루트 안의 숨김 `.aftertake-<UUID>` 폴더에 `project.json`, `audio.wav`, `stems.json`, `stems/`, `midi/`를 완성한다. `renameatx_np(RENAME_EXCL)`로 새 곡 폴더를 한 번에 게시한 뒤 비트의 `linked_song`을 갱신한다. 프로젝트 목록은 숨김 폴더를 건너뛴다. 실행 시 하루 이상 지난 작업 폴더 중 잠겨 있지 않은 앱 소유 폴더만 지운다.
 
@@ -278,7 +280,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
     - 이번에 쓸 파일은 쓰기 전에 목록에 올려, 이름을 바꾼 바로 뒤에 멈춰도 지울 수 있게 한다. 지울 때는 지금 `codec.json`(`master.json`)이 가리키는 파일은 남긴다. 그 기록의 이름 바꾸기가 끝난 바로 뒤에 멈추면, 예전에는 기록이 가리키는 소리를 지웠다(Codex 재검토).
     - 다 만든 뒤의 청소는 할 수 있는 만큼만 한다. 지울 수 없는 남은 파일 하나(옛 완성본 WAV, `codec.json`, 남은 임시 파일) 때문에 이미 끝난 작업을 실패로 알리지 않는다. 지울 수 없는 `codec.json`이 남으면 그것이 가리키는 소리도 남긴다. 그 미리듣기는 다른 완성본의 것으로 보여 쓰이지 않는다(Codex 재검토).
     - `codec.json` 자리에 읽을 수 없는 것(폴더)이 있어도 이번에 쓴 소리를 치우고 원래 오류를 알린다(Codex).
-    - 하나도 못 만들었을 때 오류는 서비스를 까닭별로 묶어 말한다: "이 Mac에 인코더가 없음 (YouTube, Spotify)", "압축 실패 (Apple Music)", "소리가 짧게 돌아옴", "시간을 맞출 수 없음"(Grok, Codex).
+    - 하나도 못 만들었을 때 오류는 서비스를 까닭별로 묶어 말한다: "이 컴퓨터에 인코더가 없음 (YouTube, Spotify)", "압축 실패 (Apple Music)", "소리가 짧게 돌아옴", "시간을 맞출 수 없음"(Grok, Codex).
     - 새 완성본을 만들면 `master.json`을 쓰고 옛 WAV를 지운 뒤, `codec.json`과 `codec-*`를 모두 지운다. 옛 완성본의 미리듣기는 새 완성본과 같은 자리가 아니기 때문이다. 그사이에는 `master_file`이 이미 다른 파일이라 미리듣기는 최신이 아니게 보인다.
     - 처음에는 `master.json`을 쓰기 전에 지웠는데, 그 쓰기가 실패하면 옛 완성본은 남고 그 미리듣기만 사라졌다(Codex). 지금은 쓰기가 실패하면 새 WAV를 지우고, 옛 완성본과 미리듣기를 그대로 둔다.
   - 최신인지: `master_file`이 지금 완성본 파일과 같고 `recipe`가 엔진의 것과 같으면 최신이다. 앱도 같은 recipe 번호를 갖고 있어(`CodecFile.currentRecipe`) 지난 recipe의 미리듣기는 틀지 않고 "만들기"를 보인다(Grok). 두 번호는 함께 바꾸고, 엔진 테스트가 Models.swift를 읽어 같은지 본다. 지금은 2다. 인코더 차례와 시간 맞춤이 바뀌어, 그전에 만든 미리듣기(32kHz 곡에서 Apple이 빠진 것 등)가 최신으로 쓰이지 않게 올렸다(Codex 재검토). 선택이나 설정이 바뀌어 완성본이 "바뀌었어요"가 되어도 파일은 그대로라, 미리듣기는 그 파일의 소리로 남는다.
