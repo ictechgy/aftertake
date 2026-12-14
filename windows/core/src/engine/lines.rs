@@ -37,6 +37,58 @@ impl LineSplitter {
     }
 }
 
+/// Reads one byte stream as UTF-8 text whatever the chunks it arrives in: a character cut by a chunk edge
+/// waits here for its other bytes, so the text given back always ends on a whole character.
+///
+/// This is what lets two streams (stdout and stderr) be joined chunk by chunk in the order they arrived:
+/// joined as raw bytes, a chunk of one landing between the bytes of a Korean character of the other turns
+/// that character into U+FFFD (3 bytes of "가" become one replacement and the rest goes wrong with it).
+/// Joined as text decoded per stream, each stream's characters stay whole. Bytes that are not UTF-8 at all
+/// still come out as U+FFFD, as `String::from_utf8_lossy` gives them.
+#[derive(Debug, Default)]
+pub struct Utf8Stream {
+    pending: Vec<u8>,
+}
+
+impl Utf8Stream {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feeds bytes; returns the text they complete (possibly empty), up to the last whole character.
+    pub fn feed(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let cut = self.pending.len() - incomplete_tail(&self.pending);
+        let text = String::from_utf8_lossy(&self.pending[..cut]).into_owned();
+        self.pending.drain(..cut);
+        text
+    }
+
+    /// What is left when the stream ends (a character never finished comes out as U+FFFD).
+    pub fn finish(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.pending)).into_owned()
+    }
+}
+
+/// How many bytes at the end begin a character whose other bytes have not arrived yet (0 to 3). A complete
+/// sequence, ASCII, or bytes that cannot start a character are not held back.
+fn incomplete_tail(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let b = bytes[bytes.len() - back];
+        if b & 0xC0 == 0x80 {
+            continue; // a continuation byte: its lead is further back
+        }
+        let needs = match b {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1, // ASCII, or a byte no character starts with
+        };
+        return if needs > back { back } else { 0 };
+    }
+    0
+}
+
 /// What a line shows as progress, or None when it is not for showing: an empty line, and the two lines that
 /// only name a path (`프로젝트: …`, `내보냄: …`). A failure's `✗ ` mark is dropped (the UI has its own).
 pub fn progress_line(raw: &str) -> Option<String> {
@@ -77,6 +129,44 @@ mod tests {
         assert_eq!(s.feed(b"a\n"), ["a"]);
         assert_eq!(s.finish(), None);
         assert_eq!(s.feed(&[0xff, b'\n']), ["\u{fffd}"]);        // bytes that are not UTF-8 are shown, not dropped
+    }
+
+    #[test]
+    fn a_character_cut_by_a_chunk_edge_waits_for_its_other_bytes() {
+        // 1, 2, 3 and 4 bytes a character, and bytes that are not UTF-8
+        let text = "a가é🎵日本 끝\n";
+        let bytes = text.as_bytes();
+        for size in 1..=9 {
+            let mut s = Utf8Stream::new();
+            let mut out = String::new();
+            for chunk in bytes.chunks(size) {
+                let piece = s.feed(chunk);
+                assert!(!piece.contains('\u{fffd}'), "chunks of {size}: {piece:?}");
+                out.push_str(&piece);
+            }
+            out.push_str(&s.finish());
+            assert_eq!(out, text, "chunks of {size}");
+        }
+        // two streams joined chunk by chunk: each keeps its characters whole, whatever comes between
+        let (mut a, mut b, mut joined) = (Utf8Stream::new(), Utf8Stream::new(), String::new());
+        for (x, y) in "가나다".as_bytes().chunks(2).zip("라마바".as_bytes().chunks(2)) {
+            joined.push_str(&a.feed(x));
+            joined.push_str(&b.feed(y));
+        }
+        joined.push_str(&a.finish());
+        joined.push_str(&b.finish());
+        assert!(!joined.contains('\u{fffd}'));
+        assert_eq!(joined.len(), "가나다라마바".len());
+        // what is not UTF-8 is shown, not dropped or held forever
+        let mut s = Utf8Stream::new();
+        assert_eq!(s.feed(&[0xff, b'a', 0x80]), "\u{fffd}a\u{fffd}");
+        assert_eq!(s.feed(&[0xea, 0xb0]), "");                     // the first two bytes of 가
+        assert_eq!(s.finish(), "\u{fffd}");                          // never finished
+        assert_eq!(s.feed(&[0xea, 0xb0, 0x80]), "가");
+        assert_eq!(incomplete_tail(&[0xf0, 0x9f, 0x8e]), 3);
+        assert_eq!(incomplete_tail(&[0xf0, 0x9f, 0x8e, 0xb5]), 0);
+        assert_eq!(incomplete_tail(b"abc"), 0);
+        assert_eq!(incomplete_tail(&[]), 0);
     }
 
     #[test]

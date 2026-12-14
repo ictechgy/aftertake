@@ -13,6 +13,7 @@
 //! | [`audio`] | the player: sample-locked slots, difference taps, loops, stems, speed, the output device | `Player.swift`, `PCM.swift`, `AppModel.swift` (transport) |
 //! | [`layout`] | where the timeline's lanes are and what stretch of the song is in view | `TimelineView.swift` (`TimelineLayout`, the time axis) |
 //! | [`app`] | the song screen without its drawing: markers, slots, folds, 쉽게 다듬기, the release checklist, undo | `AppModel.swift`, `AppModel+Easy.swift`, `ReleaseChecklist.swift` |
+//! | [`link`] | AfterTake Link: the HTTP/1.1 + event-stream server the iPhone app talks to over Tailscale | `AfterTakeLinkServer.swift`, `AppModel+Link.swift` |
 //! | [`ffi`] | the C ABI of `aftertake_core.dll` (`include/aftertake_core.h`) | (the WinUI 3 app calls it through `windows/WinUI/Core/`) |
 //!
 //! Nothing in this crate calls back into a UI: the UI asks, reads numbers every frame and drains events
@@ -32,6 +33,7 @@ pub mod error;
 pub mod ffi;
 pub mod files;
 pub mod layout;
+pub mod link;
 pub mod model;
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ mod lines;
 mod tree;
 
 pub use command::{bundled_pythons, find_uv, is_executable, EngineCommand, ENGINE_MODULE, ENGINE_SCRIPT};
-pub use lines::{output_is_result, progress_line, LineSplitter};
+pub use lines::{output_is_result, progress_line, LineSplitter, Utf8Stream};
 pub use tree::{creation_flags, CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
 use std::io::{Read, Write};
@@ -99,7 +99,8 @@ pub struct EngineOutput {
     pub stdout: String,
     /// standard error: warnings, and the `✗ …` line of a failure
     pub stderr: String,
-    /// both, in the order they arrived (what the Mac app calls the job's text)
+    /// both, in the order they arrived (what the Mac app calls the job's text); each stream's characters
+    /// stay whole, wherever the other's chunks fell (see [`Utf8Stream`])
     pub text: String,
 }
 
@@ -222,7 +223,10 @@ impl Engine {
 
         let quiet = output_is_result(&job.args);
         let started = Instant::now();
-        let (mut stdout, mut stderr, mut text) = (Vec::new(), Vec::new(), Vec::new());
+        // stdout and stderr are kept byte for byte; `text` joins them as they arrive, each decoded on its own
+        // up to its last whole character, so a chunk of one never lands inside a character of the other
+        let (mut stdout, mut stderr, mut text) = (Vec::new(), Vec::new(), String::new());
+        let (mut out_text, mut err_text) = (Utf8Stream::new(), Utf8Stream::new());
         let (mut out_lines, mut err_lines) = (LineSplitter::new(), LineSplitter::new());
         let mut open_pipes = 2;
         let mut status: Option<ExitStatus> = None;
@@ -233,12 +237,13 @@ impl Engine {
         loop {
             match rx.recv_timeout(TICK) {
                 Ok(Piped::Chunk { stderr: from_stderr, bytes }) => {
-                    text.extend_from_slice(&bytes);
                     let lines = if from_stderr {
                         stderr.extend_from_slice(&bytes);
+                        text.push_str(&err_text.feed(&bytes));
                         err_lines.feed(&bytes)
                     } else {
                         stdout.extend_from_slice(&bytes);
+                        text.push_str(&out_text.feed(&bytes));
                         out_lines.feed(&bytes)
                     };
                     if !quiet {
@@ -294,10 +299,13 @@ impl Engine {
             }
         }
 
+        // a character a stream never finished (it was killed mid-write) is shown as U+FFFD, once, at its end
+        text.push_str(&out_text.finish());
+        text.push_str(&err_text.finish());
         let output = EngineOutput {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            text: String::from_utf8_lossy(&text).into_owned(),
+            text,
         };
         if cancelled || cancel.is_cancelled() {
             return Err(CoreError::EngineCancelled);

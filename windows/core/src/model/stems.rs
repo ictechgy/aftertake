@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use super::lenient::{int, opt_int};
 use super::Extra;
 
-/// Where the stems came from. Every field is optional: older files write `"source": {}`, Suno imports
-/// `clip_id` and `mode`, a local split `provider: "local-mlx"` with its model and weights licence.
+/// Where the stems came from. Every field is optional: older files write `"source": {}`; a Suno import
+/// writes `clip_id` and `mode`; a local split writes `provider` (`"local-mlx"` on a Mac with MLX,
+/// `"local-onnx"` elsewhere, Windows among them), `model` (`"kim-melband-roformer"`), the `model_sha` of the
+/// file that ran, its `weights_license`, `sample_locked` and the residuals.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StemsSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]

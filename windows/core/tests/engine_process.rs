@@ -114,6 +114,34 @@ fn a_lot_of_output_on_both_pipes_is_all_read() {
     assert!(out.stdout.lines().all(|l| l == "가나다라마바사아자차카타파하 0123456789"));
 }
 
+/// Both pipes pour multi-byte text at once, in pieces that end inside characters: the joined text keeps every
+/// character of both whole (no U+FFFD), and nothing is lost or added. Before each stream was decoded on its
+/// own, a stderr chunk landing inside a stdout "가" made the text 3 bytes longer per cut (2097255 vs 2097252).
+#[test]
+fn multibyte_text_on_both_pipes_at_once_stays_whole() {
+    const LINE: &str = "가나다 é ü 日本語 🎵🎸 한글-ㅅㅆ 끝\n"; // fake_engine.py FLOOD_UTF8_LINE
+    const LINES: usize = 6000; // FLOOD_UTF8_LINES
+    let expected = LINE.repeat(LINES);
+    for round in 0..3 {
+        let mut progress = 0usize;
+        let out = engine("ko").run(&EngineJob::new(["flood_utf8"]), &CancelHandle::new(), &mut |_| progress += 1).unwrap();
+        // each stream byte for byte
+        assert_eq!(out.stdout.len(), expected.len(), "round {round}");
+        assert!(out.stdout == expected, "round {round}: stdout differs");
+        assert!(out.stderr == expected, "round {round}: stderr differs");
+        // the joined text: no replacement character, every byte and character of both
+        let bad = out.text.matches('\u{fffd}').count();
+        assert_eq!(bad, 0, "round {round}: {bad} characters were cut");
+        assert_eq!(out.text.len(), out.stdout.len() + out.stderr.len(), "round {round}");
+        assert_eq!(out.text.chars().count(), 2 * expected.chars().count(), "round {round}");
+        for ch in ['가', 'é', '日', '🎵', 'ㅆ', '끝'] {
+            assert_eq!(out.text.matches(ch).count(), 2 * expected.matches(ch).count(), "round {round}: {ch}");
+        }
+        // and every line arrived as progress, from both pipes
+        assert_eq!(progress, 2 * LINES, "round {round}");
+    }
+}
+
 /// The number the helper's helper last wrote, once it has written one.
 fn heartbeat(path: &Path) -> Option<u64> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()

@@ -33,6 +33,7 @@ internal static class Program
             Layout();
             StringsInEveryLanguage();
             ASongThroughTheCore();
+            LinkOnTheLoopback();
         }
         catch (Exception e)
         {
@@ -310,6 +311,72 @@ internal static class Program
             try
             {
                 Directory.Delete(Path.GetDirectoryName(root)!, recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // a temp folder left behind is no failure of the core
+            }
+        }
+    }
+
+    // MARK: AfterTake Link on the loopback
+
+    /// <summary>StartLink → GetLinkStatus → RotateLinkPin → StopLink, with /api/v1/info and a pairing asked
+    /// over HTTP as the iPhone app asks: a test token file, port 0, the loopback only.</summary>
+    private static void LinkOnTheLoopback()
+    {
+        Console.WriteLine("AfterTake Link on the loopback");
+        string dir = Path.Combine(Path.GetTempPath(), $"aftertake-link-tests-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}");
+        Directory.CreateDirectory(dir);
+        string store = Path.Combine(dir, "link.json");
+        try
+        {
+            using var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "ko", projects_dir = dir });
+            Check(core.GetLinkStatus()["running"]?.GetValue<bool>() == false, "GetLinkStatus before StartLink: not running");
+
+            JsonObject started = core.StartLink(bindHost: "127.0.0.1", port: 0, tokenStorePath: store, pairingSeconds: 60, cacheDir: Path.Combine(dir, "cache"));
+            int port = started["port"]!.GetValue<int>();
+            string pin = started["pin"]!.GetValue<string>();
+            Check(started["running"]?.GetValue<bool>() == true && port > 0, $"StartLink: listening on 127.0.0.1:{port}");
+            Check(pin.Length == 6 && pin.All(char.IsAsciiDigit), "a 6-digit PIN");
+
+            JsonObject status = core.GetLinkStatus();
+            string? uri = status["pairing_uri"]?.GetValue<string>();
+            Check(uri is not null && uri.StartsWith($"aftertake-link://pair?host=127.0.0.1&port={port}&pin={pin}", StringComparison.Ordinal), "GetLinkStatus: the pairing link " + uri);
+            Check(status["pairing_open"]?.GetValue<bool>() == true && status["connected"]?.GetValue<int>() == 0, "the pairing window is open, no phone connected");
+            Check(status["tailscale_addresses"] is JsonArray && status["tailscale_connected"] is not null, "the Tailscale addresses are listed");
+
+            using (var http = new System.Net.Http.HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}"), Timeout = TimeSpan.FromSeconds(10) })
+            {
+                var info = http.GetAsync("/api/v1/info").GetAwaiter().GetResult();
+                JsonNode? infoJson = JsonNode.Parse(info.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+                Check((int)info.StatusCode == 200 && infoJson?["port"]?.GetValue<int>() == port, "GET /api/v1/info answers without a token");
+                var projects = http.GetAsync("/api/v1/projects").GetAwaiter().GetResult();
+                Check((int)projects.StatusCode == 401, "GET /api/v1/projects without a token: 401");
+                var body = new System.Net.Http.StringContent("{\"pin\":\"" + pin + "\",\"device_name\":\"가상의 iPhone\",\"device_id\":\"dev-test\"}", Encoding.UTF8, "application/json");
+                var paired = http.PostAsync("/api/v1/pair", body).GetAwaiter().GetResult();
+                string? token = JsonNode.Parse(paired.Content.ReadAsStringAsync().GetAwaiter().GetResult())?["token"]?.GetValue<string>();
+                Check((int)paired.StatusCode == 200 && token is { Length: 64 }, "POST /api/v1/pair with the PIN gives a token");
+                Check(!File.ReadAllText(store).Contains(token ?? "-", StringComparison.Ordinal), "the token file keeps only the token's hash");
+                var withToken = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "/api/v1/projects");
+                withToken.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token ?? "");
+                Check((int)http.Send(withToken).StatusCode == 200, "GET /api/v1/projects with the token: 200");
+            }
+
+            JsonObject rotated = core.RotateLinkPin();
+            Check(rotated["pin"]?.GetValue<string>() is { Length: 6 } next && next != pin, "RotateLinkPin: a new PIN");
+            Check(rotated["pairing_open"]?.GetValue<bool>() == true, "and the pairing window open");
+            Check(core.GetLinkStatus()["devices"]!.AsArray().Count == 1, "one phone paired");
+            Check(core.RevokeLinkDevices()["devices"]!.AsArray().Count == 0, "RevokeLinkDevices: none paired");
+            Check(core.PollEvents().Any(e => e["type"]?.GetValue<string>() == "link_changed"), "link_changed events");
+            Check(core.StopLink(), "StopLink");
+            Check(core.GetLinkStatus()["running"]?.GetValue<bool>() == false, "GetLinkStatus after StopLink: not running");
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

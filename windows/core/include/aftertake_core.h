@@ -92,6 +92,11 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   analysis   ComputePeaks{slot,block_size?}  ComputeSpectrogram{slot,fft_size?,hop?,rows?,f_min?,f_max?,floor_db?}
  *   engine     RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
  *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
+ *   link       StartLink{bind_host?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,
+ *              keepalive_seconds?,transcoder?}  StopLink  GetLinkStatus  RotateLinkPin{pairing_seconds?}
+ *              OpenLinkPairing{seconds?}  CloseLinkPairing  RevokeLinkDevices{device_id?}
+ *              (AfterTake Link, the iPhone app's HTTP server: the status has running, port, pin, pairing_open,
+ *              connected, devices, tailscale_addresses, local_addresses, pairing_uri)
  *
  * The song screen (markers, fixes, folds, the easy side, undo; AppModel on the Mac), on the same handle. A shell
  * showing the song screen sends these rather than the transport's own, which leave the screen's state behind:
@@ -130,8 +135,11 @@ int32_t aftertake_core_transport_snapshot(const AfterTakeCoreHandle *handle, Aft
  *   {"type":"engine_progress","job":n,"line":"..."}
  *   {"type":"engine_done","job":n,"ok":true,"stdout":"...","stderr":"..."}
  *   {"type":"engine_done","job":n,"ok":false,"error":{"code","message"}}
- *     (one the song screen asked for also has "app":"render" with "mark_id", or "app":"checkup")
+ *     (one the song screen asked for also has "app":"render" with "mark_id", "app":"checkup", or "app":"master"
+ *     for a 완성본 the phone asked for)
  *   {"type":"playing_changed","playing":false,"time":s}
+ *   {"type":"link_changed","what":"started|stopped|clients|pin|devices|pairing",...}  read GetLinkStatus
+ *   {"type":"mobile_ops_applied","slug":"...","dir":"...","open":bool,"applied":n,"receipts":[...],"revision":"..."}
  * The song screen takes in the changed files and its engine results before they are returned; its own
  * writes (marks.json, app.json, session.json) are no files_changed. After either, read GetAppState. */
 char *aftertake_core_poll_events(AfterTakeCoreHandle *handle);

@@ -8,8 +8,14 @@
 //!
 //! The lock on a handle is held for short updates only. What takes time (decoding audio, the peaks, the
 //! spectrogram, an engine command) runs with the lock let go, so the 60 Hz snapshot never waits for it.
+//!
+//! AfterTake Link (`StartLink`): the server's threads read the open project through the same lock
+//! ([`CoreLinkHost`]); what the phone changed in it is made through the song screen, and what it changed
+//! elsewhere in the project's files. Its news comes as `link_changed` and `mobile_ops_applied` events.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -27,6 +33,9 @@ use crate::error::{CoreError, Result};
 use crate::files::names::refuse_relative;
 use crate::app::{EngineRequest, SongApp};
 use crate::files::{cache, Host, ProjectFiles};
+use crate::link::project::{find_project, is_beat, known_projects, slug_of, state_of_folder, state_of_open, summary_of_folder, summary_of_open};
+use crate::link::{self, DeviceStore, LinkHost, LinkNotice, LinkOptions, LinkServer, Tool};
+use crate::model::link::{LinkOpBatchRequest, LinkOpBatchResponse, LinkProjectState, LinkProjectSummary};
 use crate::model::ProjectMeta;
 
 use super::song::{self, SongCommand};
@@ -214,6 +223,49 @@ pub enum Command {
     Pump { frames: usize },
     /// The output device went away and one with this format took its place.
     SimulateDeviceChange { sample_rate: f64, channels: usize },
+    // AfterTake Link (the iPhone app)
+    /// Starts the Link server (answers with [`link::LinkStatus`]); already running, answers its status.
+    /// Every field may be left out: every address (`0.0.0.0`), port 48120 (any free one when it is taken),
+    /// the paired phones in `%APPDATA%\AfterTake\link.json`, the `.m4a` copies in the user cache folder, the
+    /// pairing window open for 300 s. Tests give `bind_host` "127.0.0.1", `port` 0 and a `token_store_path`.
+    StartLink {
+        #[serde(default)]
+        bind_host: Option<String>,
+        #[serde(default)]
+        port: Option<u16>,
+        #[serde(default)]
+        token_store_path: Option<String>,
+        #[serde(default)]
+        cache_dir: Option<String>,
+        #[serde(default)]
+        server_name: Option<String>,
+        /// 0: the pairing window starts closed
+        #[serde(default)]
+        pairing_seconds: Option<f64>,
+        #[serde(default)]
+        keepalive_seconds: Option<f64>,
+        /// the FFmpeg (or afconvert) that makes the `.m4a` copies; left out, it is looked for
+        #[serde(default)]
+        transcoder: Option<String>,
+    },
+    StopLink,
+    /// The PIN, the addresses (Tailscale's first), the pairing link, the phones connected and paired.
+    GetLinkStatus,
+    /// A new PIN, and the pairing window open again (`regenerateLinkPIN`).
+    RotateLinkPin {
+        #[serde(default)]
+        pairing_seconds: Option<f64>,
+    },
+    OpenLinkPairing {
+        #[serde(default)]
+        seconds: Option<f64>,
+    },
+    CloseLinkPairing,
+    /// One phone's pairing ends (`device_id`), or every phone's; every open session ends with it.
+    RevokeLinkDevices {
+        #[serde(default)]
+        device_id: Option<String>,
+    },
     /// The song screen's commands ([`super::song::SongCommand`]: `AddMark`, `Choose`, `GetAppState`, …).
     #[serde(untagged)]
     Song(SongCommand),
@@ -224,6 +276,8 @@ pub enum Command {
 enum AppJob {
     Render { mark_id: String },
     Checkup,
+    /// 완성본 (engine `master`), asked for by the phone (`trigger_master`)
+    Master,
 }
 
 /// The files the song screen writes itself: its own writes are not `files_changed` events.
@@ -244,6 +298,24 @@ struct Session {
     /// the song screen: markers, fixes, folds, undo (`AppModel` on the Mac)
     app: SongApp,
     app_jobs: HashMap<u64, AppJob>,
+    /// what the phone was last told of this project ([`link_print`]): a change is a `changed` event
+    link_print: u64,
+}
+
+/// A print of what the phone is shown of the open project: its markers, fixes, 완성본, codec previews and
+/// lyrics. Another print is news for the phone.
+fn link_print(app: &SongApp) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(app.marks()).unwrap_or_default().hash(&mut h);
+    for c in &app.candidates {
+        (&c.id, &c.file, &c.mark_id).hash(&mut h);
+    }
+    app.archived.hash(&mut h);
+    app.master().map(|m| (&m.file, &m.created)).hash(&mut h);
+    app.codec().map(|c| &c.created).hash(&mut h);
+    app.lyrics_offset().to_bits().hash(&mut h);
+    app.lines.len().hash(&mut h);
+    h.finish()
 }
 
 impl Session {
@@ -353,8 +425,134 @@ pub struct Core {
     config: Config,
     kind: OutputKind,
     shared: Arc<Shared>,
-    inner: Mutex<Inner>,
+    /// shared with the Link server's threads ([`CoreLinkHost`])
+    inner: Arc<Mutex<Inner>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    link: Mutex<Option<Arc<LinkServer>>>,
+    /// where the paired phones were kept by the last `StartLink` (None: the app's own `link.json`)
+    link_store: Mutex<Option<PathBuf>>,
+    /// a 완성본 the phone asked for, of this project, started at the next `poll_events`
+    link_master: Arc<Mutex<Option<PathBuf>>>,
+}
+
+/// What the Link server reads and changes through the handle: the open project from its song screen, the
+/// others from their files (`linkProjectSummaries`, `linkProjectState`, `applyMobileOps`).
+struct CoreLinkHost {
+    inner: Arc<Mutex<Inner>>,
+    shared: Arc<Shared>,
+    projects_dir: Option<PathBuf>,
+    master: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl CoreLinkHost {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn open_root(&self) -> Option<PathBuf> {
+        self.lock().session.as_ref().map(|s| s.root.clone())
+    }
+
+    fn find(&self, slug: &str) -> Option<(PathBuf, bool)> {
+        let open = self.open_root();
+        let dir = find_project(slug, open.as_deref(), self.projects_dir.as_deref())?;
+        if is_beat(&ProjectFiles::new(&dir)) {
+            return None;
+        }
+        let is_open = open.as_deref() == Some(dir.as_path());
+        Some((dir, is_open))
+    }
+
+    fn applied_event(&self, slug: &str, dir: &Path, open: bool, response: &LinkOpBatchResponse) {
+        let applied = response.receipts.iter().filter(|r| r.status == "applied").count();
+        if applied > 0 {
+            self.shared.push(json!({"type": "mobile_ops_applied", "slug": slug, "dir": dir.to_string_lossy(), "open": open, "applied": applied, "receipts": response.receipts, "revision": response.revision}));
+        }
+    }
+}
+
+impl LinkHost for CoreLinkHost {
+    fn projects(&self) -> Vec<LinkProjectSummary> {
+        let open = self.open_root();
+        known_projects(open.as_deref(), self.projects_dir.as_deref())
+            .iter()
+            .filter(|d| !is_beat(&ProjectFiles::new(d)))
+            .filter_map(|d| {
+                if open.as_deref() == Some(d.as_path()) {
+                    let inner = self.lock();
+                    if let Some(s) = inner.session.as_ref().filter(|s| s.root == *d) {
+                        return summary_of_open(d, &s.app);
+                    }
+                }
+                summary_of_folder(d)
+            })
+            .collect()
+    }
+
+    fn state(&self, slug: &str) -> Option<LinkProjectState> {
+        let (dir, is_open) = self.find(slug)?;
+        if is_open {
+            let inner = self.lock();
+            if let Some(s) = inner.session.as_ref().filter(|s| s.root == dir) {
+                let peaks = s.peaks.get(&0).map(|(_, p)| p.clone());
+                return state_of_open(&dir, &s.app, peaks.as_deref());
+            }
+        }
+        state_of_folder(&dir)
+    }
+
+    fn project_dir(&self, slug: &str) -> Option<PathBuf> {
+        self.find(slug).map(|(dir, _)| dir)
+    }
+
+    fn apply_ops(&self, slug: &str, request: &LinkOpBatchRequest) -> Result<Option<LinkOpBatchResponse>> {
+        let Some((dir, is_open)) = self.find(slug) else { return Ok(None) };
+        if is_open {
+            let mut inner = self.lock();
+            if let Some(s) = inner.session.as_mut().filter(|s| s.root == dir) {
+                let mut master = self.master.lock().unwrap_or_else(|e| e.into_inner());
+                let busy = master.is_some() || s.app_jobs.values().any(|j| matches!(j, AppJob::Master));
+                let outcome = link::ops::apply_open(&mut s.app, &mut s.transport, &dir, request, busy);
+                s.app.write_session_if_needed(&s.transport);
+                s.absorb_own_writes();
+                let outcome = outcome?;
+                if outcome.master_requested {
+                    *master = Some(dir.clone());
+                }
+                drop(master);
+                drop(inner);
+                self.applied_event(slug, &dir, true, &outcome.response);
+                return Ok(Some(outcome.response));
+            }
+        }
+        let response = link::ops::apply_closed(&dir, request)?;
+        if let Some(r) = &response {
+            self.applied_event(slug, &dir, false, r);
+        }
+        Ok(response)
+    }
+
+    fn notice(&self, notice: LinkNotice) {
+        self.shared.push(match notice {
+            LinkNotice::Clients(n) => json!({"type": "link_changed", "what": "clients", "connected": n}),
+            LinkNotice::Pin => json!({"type": "link_changed", "what": "pin"}),
+            LinkNotice::Devices => json!({"type": "link_changed", "what": "devices"}),
+            LinkNotice::Pairing(open) => json!({"type": "link_changed", "what": "pairing", "open": open}),
+            LinkNotice::Stopped => json!({"type": "link_changed", "what": "stopped"}),
+        });
+    }
+}
+
+fn status_value(status: &link::LinkStatus) -> Value {
+    serde_json::to_value(status).unwrap_or_else(|_| json!({}))
+}
+
+fn seconds(name: &str, v: Option<f64>, default: f64) -> Result<Duration> {
+    let s = v.unwrap_or(default);
+    if !s.is_finite() || !(0.0..=86_400.0).contains(&s) {
+        return Err(invalid(format!("{name} {s} (0 to 86400 seconds)")));
+    }
+    Ok(Duration::from_secs_f64(s))
 }
 
 fn error_value(e: &CoreError) -> Value {
@@ -402,8 +600,11 @@ impl Core {
             config,
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
-            inner: Mutex::new(Inner { session: None, engine, seq: 0 }),
+            inner: Arc::new(Mutex::new(Inner { session: None, engine, seq: 0 })),
             threads: Mutex::new(Vec::new()),
+            link: Mutex::new(None),
+            link_store: Mutex::new(None),
+            link_master: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -587,7 +788,187 @@ impl Core {
                 }
                 Ok(json!({"device_changes": s.player().device_changes()}))
             }),
+            C::StartLink { bind_host, port, token_store_path, cache_dir, server_name, pairing_seconds, keepalive_seconds, transcoder } => {
+                if let Some(server) = self.link_server() {
+                    return Ok(status_value(&server.status()));
+                }
+                let host = Host::current();
+                let mut options = LinkOptions::new(&cache_dir.map(PathBuf::from).unwrap_or_else(|| host.user_cache_dir().join("mobile-alac")));
+                if let Some(h) = bind_host {
+                    options.bind_host = h.trim().parse::<IpAddr>().map_err(|_| invalid(format!("bind_host {h:?} is not an IP address")))?;
+                }
+                options.port = port.unwrap_or(link::DEFAULT_PORT);
+                let store = token_store_path.map(PathBuf::from).unwrap_or_else(|| host.settings_dir().join("link.json"));
+                options.token_store_path = Some(store.clone());
+                if let Some(name) = server_name.map(|n| n.trim().chars().take(64).collect::<String>()).filter(|n| !n.is_empty()) {
+                    options.server_name = name;
+                }
+                let window = seconds("pairing_seconds", pairing_seconds, 300.0)?;
+                options.pairing_window = (!window.is_zero()).then_some(window);
+                let keepalive = seconds("keepalive_seconds", keepalive_seconds, 20.0)?;
+                options.keepalive = keepalive.max(Duration::from_millis(50));
+                options.transcoder = match transcoder {
+                    Some(p) => Some(Tool::at(Path::new(&p))),
+                    None => Tool::find(),
+                };
+                let link_host = CoreLinkHost {
+                    inner: self.inner.clone(),
+                    shared: self.shared.clone(),
+                    projects_dir: Some(self.config.projects_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| host.projects_dir())),
+                    master: self.link_master.clone(),
+                };
+                let server = Arc::new(LinkServer::start(options, Arc::new(link_host))?);
+                *self.link_store.lock().unwrap_or_else(|e| e.into_inner()) = Some(store);
+                *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
+                // what the phone is shown of the open project is news from here on
+                if let Some(s) = self.lock().session.as_mut() {
+                    s.link_print = link_print(&s.app);
+                }
+                self.shared.push(json!({"type": "link_changed", "what": "started", "port": server.port()}));
+                Ok(status_value(&server.status()))
+            }
+            C::StopLink => {
+                let server = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let was_running = server.is_some();
+                if let Some(server) = server {
+                    server.stop();
+                }
+                Ok(json!({"stopped": was_running}))
+            }
+            C::GetLinkStatus => Ok(match self.link_server() {
+                Some(server) => status_value(&server.status()),
+                None => self.stopped_link_status(),
+            }),
+            C::RotateLinkPin { pairing_seconds } => {
+                let server = self.link_server().ok_or_else(|| invalid("the Link server is not running: StartLink first"))?;
+                let pin = server.regenerate_pin()?;
+                let window = seconds("pairing_seconds", pairing_seconds, 300.0)?;
+                if window.is_zero() {
+                    server.close_pairing();
+                } else {
+                    server.open_pairing(window);
+                }
+                let mut v = status_value(&server.status());
+                v["pin"] = json!(pin);
+                Ok(v)
+            }
+            C::OpenLinkPairing { seconds: s } => {
+                let server = self.link_server().ok_or_else(|| invalid("the Link server is not running: StartLink first"))?;
+                let window = seconds("seconds", s, 300.0)?;
+                server.open_pairing(window.max(Duration::from_secs(1)));
+                Ok(status_value(&server.status()))
+            }
+            C::CloseLinkPairing => {
+                let server = self.link_server().ok_or_else(|| invalid("the Link server is not running: StartLink first"))?;
+                server.close_pairing();
+                Ok(status_value(&server.status()))
+            }
+            C::RevokeLinkDevices { device_id } => {
+                let id = device_id.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
+                match self.link_server() {
+                    Some(server) => {
+                        match &id {
+                            Some(id) => server.revoke_device(id)?,
+                            None => server.revoke_all()?,
+                        }
+                        Ok(status_value(&server.status()))
+                    }
+                    None => {
+                        let store = DeviceStore::open(&self.link_store_path());
+                        match &id {
+                            Some(id) => store.revoke_device(id)?,
+                            None => store.revoke_all()?,
+                        }
+                        self.shared.push(json!({"type": "link_changed", "what": "devices"}));
+                        Ok(self.stopped_link_status())
+                    }
+                }
+            }
             C::Song(command) => self.song(command),
+        }
+    }
+
+    // MARK: AfterTake Link
+
+    fn link_server(&self) -> Option<Arc<LinkServer>> {
+        self.link.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn link_store_path(&self) -> PathBuf {
+        self.link_store.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| Host::current().settings_dir().join("link.json"))
+    }
+
+    fn stopped_link_status(&self) -> Value {
+        let path = self.link_store_path();
+        let devices = if path.is_file() { DeviceStore::open(&path).devices() } else { Vec::new() };
+        let tailscale = link::net::tailscale_ipv4_addresses();
+        json!({
+            "running": false,
+            "port": null,
+            "pin": null,
+            "pairing_open": false,
+            "pairing_seconds_left": 0,
+            "connected": 0,
+            "devices": devices,
+            "tailscale_connected": !tailscale.is_empty(),
+            "tailscale_addresses": tailscale,
+            "local_addresses": link::net::local_ipv4_addresses(),
+            "pairing_host": null,
+            "pairing_host_is_tailscale": false,
+            "pairing_uri": null,
+            "token_store_path": path.to_string_lossy(),
+        })
+    }
+
+    /// The phone is told when what it is shown of the open project changed (`broadcastChange` after the
+    /// Mac app's `saveMarks`, `writeSettings`, `reloadCandidates`, …).
+    fn sync_link(&self) {
+        let Some(server) = self.link_server() else { return };
+        let changed = {
+            let mut inner = self.lock();
+            let Some(s) = inner.session.as_mut() else { return };
+            let print = link_print(&s.app);
+            if print == s.link_print {
+                None
+            } else {
+                s.link_print = print;
+                Some(slug_of(&s.root))
+            }
+        };
+        if let Some(slug) = changed {
+            server.broadcast_change(Some(&slug));
+        }
+    }
+
+    /// The 완성본 the phone asked for (`buildMaster`), when its project is still the open one.
+    fn start_link_master(&self) {
+        let Some(asked) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let root = {
+            let mut inner = self.lock();
+            let Some(s) = inner.session.as_mut().filter(|s| s.root == asked) else { return };
+            if s.app_jobs.values().any(|j| matches!(j, AppJob::Master)) {
+                return;
+            }
+            // the 완성본 is made of the fixes' files: one being made has to finish
+            if s.app.rendering_mark_id().is_some() {
+                s.app.say_key("이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요");
+                return;
+            }
+            s.app.write_marks();
+            s.app.say_key("완성본 만드는 중…");
+            s.absorb_own_writes();
+            s.root.clone()
+        };
+        let started = self.run_engine(vec!["master".into(), root.to_string_lossy().into_owned()], None, None);
+        let mut inner = self.lock();
+        let Some(s) = inner.session.as_mut() else { return };
+        match started {
+            Ok(reply) => {
+                if let Some(id) = reply["job"].as_u64() {
+                    s.app_jobs.insert(id, AppJob::Master);
+                }
+            }
+            Err(e) => Self::app_job_done(s, &AppJob::Master, false, false, &e.to_string()),
         }
     }
 
@@ -601,6 +982,7 @@ impl Core {
             reply
         })?;
         self.drain_app();
+        self.sync_link();
         Ok(reply)
     }
 
@@ -666,6 +1048,18 @@ impl Core {
         match job {
             AppJob::Render { mark_id } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::Master => {
+                s.app.say_key(if cancelled {
+                    "완성본 만들기를 취소했어요"
+                } else if ok {
+                    "완성본을 만들었어요"
+                } else {
+                    "완성본을 만들지 못했어요"
+                });
+                if !cancelled {
+                    s.app.poll_files(&mut s.transport);
+                }
+            }
         }
     }
 
@@ -688,6 +1082,9 @@ impl Core {
                 }
                 AppJob::Checkup => {
                     map.insert("app".into(), json!("checkup"));
+                }
+                AppJob::Master => {
+                    map.insert("app".into(), json!("master"));
                 }
             }
         }
@@ -752,14 +1149,19 @@ impl Core {
             spectrograms: HashMap::new(),
             app,
             app_jobs: HashMap::new(),
+            link_print: 0,
         };
         let reply = json!({"project": session.state()["project"], "frames": frames});
         let old = self.lock().session.replace(session);
         if let Some(mut old) = old {
             // the song left is saved (its markers, its session) before its player ends, outside the lock
             old.app.close_project(&mut old.transport);
+            if let Some(server) = self.link_server() {
+                server.broadcast_change(Some(&slug_of(&old.root)));
+            }
         }
         self.drain_app();
+        self.sync_link();
         Ok(reply)
     }
 
@@ -768,6 +1170,9 @@ impl Core {
         if let Some(mut s) = old {
             s.app.close_project(&mut s.transport);
             s.transport.stop();
+            if let Some(server) = self.link_server() {
+                server.broadcast_change(Some(&slug_of(&s.root)));
+            }
         }
     }
 
@@ -956,7 +1361,9 @@ impl Core {
                 s.absorb_own_writes();
             }
         }
+        self.start_link_master();
         self.drain_app();
+        self.sync_link();
         events
     }
 
@@ -1006,6 +1413,11 @@ const _: fn() = || {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        // the Link server first: its threads read the project through this handle
+        let link = self.link.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(server) = link {
+            server.stop();
+        }
         // every engine command still running is stopped, and waited for: its thread pushes into this handle
         for cancel in self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).values() {
             cancel.cancel();

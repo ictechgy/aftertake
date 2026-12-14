@@ -16,6 +16,8 @@ windows/
     src/layout.rs     where the timeline's lanes are and what stretch of the song is in view
     src/app/          the song screen without its drawing (AppModel, AppModel+Easy, ReleaseChecklist):
                       markers, the 15 slots, folds, 쉽게 다듬기, the release checklist, the AI, undo
+    src/link/         AfterTake Link: the iPhone app's HTTP/1.1 + event-stream server over Tailscale
+                      (AfterTakeLinkServer.swift, AppModel+Link.swift), standard library only
     src/ffi/          the C ABI (core.rs: the handle and the transport; song.rs: the song screen's commands)
     include/          aftertake_core.h
     native/           player_stretch.cpp (Signalsmith Stretch, compiled into the library)
@@ -48,7 +50,10 @@ from ReleaseChecklistTests, `app/model_state_tests.rs` from ModelStateTests' sta
 tests, and `app/catalogue_tests.rs`: every text the song screen gives is a key of
 `app/Localizable.xcstrings`, the one Windows-only text is in `i18n/extra.py`), the contract fixtures, a real
 engine process, the C ABI walked through its `extern "C"` functions (`tests/ffi_smoke.rs`), the audio
-callback path counted for heap allocations (`tests/render_no_alloc.rs`: 0), and every crate's licence.
+callback path counted for heap allocations (`tests/render_no_alloc.rs`: 0), every crate's licence, and
+AfterTake Link: the Mac app's eight `LinkSyncTests` test for test (`tests/link_sync.rs`) and a loopback
+HTTP/event-stream client against the server started through the handle (`tests/link_server.rs`: pairing,
+the PIN lockout, tokens, revoking, projects, the revision, byte ranges, the `.m4a` copy, the phone's ops).
 
 Without `--check` the two scripts write `windows/WinUI/Strings/<locale>/Resources.resw`,
 `windows/WinUI/Strings/strings.manifest.json` and `windows/WinUI/Themes/ThemeResources.xaml`. Those are not
@@ -76,7 +81,7 @@ the binding without the UI").
 | `aftertake_core_create` / `_destroy` | A handle: one open project at most, its player, the engine, the events. |
 | `aftertake_core_command` | One JSON command, one JSON reply (`{"ok":true,…}` or `{"ok":false,"error":{"code","message"}}`). |
 | `aftertake_core_transport_snapshot` | The transport as numbers, for every frame: no JSON, one short lock. |
-| `aftertake_core_poll_events` | What happened since the last call: `files_changed`, `engine_progress`, `engine_done`, `playing_changed`. |
+| `aftertake_core_poll_events` | What happened since the last call: `files_changed`, `engine_progress`, `engine_done`, `playing_changed`, `link_changed`, `mobile_ops_applied`. |
 | `aftertake_core_copy_peaks` | Waveform peaks of a slot into the caller's arrays. |
 | `aftertake_core_copy_spectrogram_tile` | A spectrogram tile as RGBA or BGRA (`B8G8R8A8`) pixels into the caller's buffer. |
 | `aftertake_core_last_error` | Why the last number-returning call on this thread failed. |
@@ -102,6 +107,57 @@ are no event. A shell showing the song screen sends these commands, not the tran
 A change to a signature or to the snapshot's layout raises `ABI_VERSION` (`core/src/ffi/mod.rs`), the
 header's `AFTERTAKE_CORE_ABI_VERSION` and `NativeCore.AbiVersion` together. A test in `ffi/mod.rs` reads
 the header and `NativeCore.cs` and fails when one of the three says something else.
+
+## AfterTake Link (the iPhone app)
+
+The iPhone companion talks to the desktop app over Tailscale (100.64.0.0/10) through a small HTTP/1.1 +
+Server-Sent Events server: the Mac app's `AfterTakeLinkServer.swift`, here `core/src/link/`, with no crate
+beyond the standard library (SHA-256 is in `link/crypto.rs`; the random bytes are `BCryptGenRandom` on
+Windows, `getentropy` on a Mac; the addresses `GetAdaptersAddresses` / `getifaddrs`). No Bonjour. The
+shell drives it with JSON commands on the same handle (the ABI is still 1, the snapshot 96 bytes):
+
+| Command | What it does |
+|---|---|
+| `StartLink{bind_host?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,keepalive_seconds?,transcoder?}` | Listens (every address, port 48120, any free one when it is taken), opens the pairing window (300 s), answers the status. |
+| `GetLinkStatus` | `running`, `port`, `pin`, `pairing_open`, `pairing_seconds_left`, `connected` (phones with the event stream open), `devices`, `tailscale_addresses` / `local_addresses` (`{name, ip}`, Tailscale's adapter first), `tailscale_connected`, `pairing_uri` (`aftertake-link://pair?host=…&port=…&pin=…&name=…`, for the QR code; its host is the Tailscale address, which the iPhone requires) and `pairing_host_is_tailscale`. |
+| `RotateLinkPin{pairing_seconds?}` / `OpenLinkPairing{seconds?}` / `CloseLinkPairing` | A new PIN (and the window open again); the window alone. |
+| `RevokeLinkDevices{device_id?}` | One phone's pairing ends, or every phone's; every open session ends with it. |
+| `StopLink` | Every connection closes. |
+
+Events: `link_changed` (`what`: started, stopped, clients, pin, devices, pairing: read `GetLinkStatus`) and
+`mobile_ops_applied` (the phone changed a project: `slug`, `open`, `applied`, `receipts`; for the open one,
+read `GetAppState`). `AfterTakeCoreClient` has a method for each command.
+
+What the server keeps, as on the Mac:
+
+- **Pairing.** Only `GET /api/v1/info` and `POST /api/v1/pair` need no token. The PIN (6 digits, from the
+  system's random numbers) pairs while the window is open; 5 wrong ones from one address or 10 in all within
+  60 s are answered 429, and after 5 in a row the PIN changes; a pairing that works changes it too. The token
+  is 32 random bytes; only its SHA-256 is kept, in `%APPDATA%\AfterTake\link.json` (`token_store_path` in
+  tests), and a token is compared in constant time.
+- **Sessions.** Every other route wants `Authorization: Bearer <token>` (not a query parameter), checked
+  against the session it was read in: `StopLink` and every revoke end the session, and the open event
+  streams close at once.
+- **Limits.** A request has 10 s to arrive whole (head 32 KiB, body 2 MiB); 32 requests at once and 8 from
+  one address, then 503; a `Host` header must be this machine, the LAN or a tailnet (DNS rebinding); a POST
+  must be `application/json`.
+- **Routes.** `GET /api/v1/events` (`text/event-stream; charset=utf-8`: `hello`, then `changed` with the
+  project, coalesced over 250 ms, and `: keepalive` every 20 s); `GET /api/v1/projects`;
+  `GET /api/v1/projects/<slug>/state` (also `/manifest`: the revision is made of the files' real stamps,
+  path, size and mtime, so a fix made again under the same name is a new revision);
+  `GET /api/v1/projects/<slug>/assets/<asset_id>` (also `/audio/<asset_id>`: `original`, `master`,
+  `cand:<id>`, `codec:<preset>`, looked up in the project's own files and kept inside its folder; byte
+  ranges with 206 and 416, `ETag` / `If-None-Match` / `If-Range`; `?format=alac` or `aac` serves an `.m4a`
+  made once into the user cache folder by FFmpeg, the one beside the app or the engine's, or afconvert on
+  a Mac, and the original when there is none); `POST /api/v1/projects/<slug>/ops`.
+- **The phone's changes.** For the project open in the app they go through the song screen (its undo, its
+  writes); for the others into their files. `.mobile_receipts.json` answers an op sent twice `duplicate`.
+  A `marks.json` that is there and does not read refuses the batch and is never written over.
+  `trigger_master` on the open project makes the 완성본 at the next `poll_events` (`engine_done` with
+  `"app": "master"`).
+
+The iPhone app asks for `/state` and `/assets/<id>?format=alac`; `/manifest` and `/audio/<id>` are the same
+routes under the names the Windows plan used.
 
 ## Starting the WinUI 3 app (on the Windows PC, "God Desktop")
 
@@ -271,7 +327,9 @@ library: `NativeCore.CheckLayout()`; the strings in ko-KR, en-US, ja-JP and zh-H
 `Strings.T` formatting, `Strings.Render`); and a made-up song in a temp folder: `OpenProject`,
 `LoadAudioSlot(0)`, `ComputePeaks` + `CopyPeaks`, `ComputeSpectrogram` + `CopySpectrogramTile` (BGRA pixels),
 `Play` / `Pump` / `TrySnapshot`, `MarkRange` / `GetAppState` / `ToggleTakesFold` / `ReleaseChecklist` /
-`Undo`, `PollEvents`, `Dispose`. Its project file copies `target\release\aftertake_core.dll` and
+`Undo`, `PollEvents`, `Dispose`; and AfterTake Link on the loopback: `StartLink` (port 0, a temp token
+file) → `GetLinkStatus` → `/api/v1/info` and a pairing over HTTP → `RotateLinkPin` → `RevokeLinkDevices` →
+`StopLink`. Its project file copies `target\release\aftertake_core.dll` and
 `WinUI\Strings\` beside the program when they are there:
 
 ```powershell
