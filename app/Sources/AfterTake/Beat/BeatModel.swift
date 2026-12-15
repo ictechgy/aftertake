@@ -1846,6 +1846,7 @@ final class BeatModel: ObservableObject {
         d.updated = ""
         d.linked_song = nil
         d.midi_mappings = nil
+        d.stems_weights_license = nil
         d.sanitizeMixer()
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]

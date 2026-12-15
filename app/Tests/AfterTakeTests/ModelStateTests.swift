@@ -1697,6 +1697,77 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(session.open_mark_chain?.map(\.kind), CardKind.allCases.map(\.rawValue))
     }
 
+    /// Wave A: a local split from either runtime counts as local, research or non-commercial weights are named as
+    /// such, the split says how it ran, and stems.json's `backup` (the set kept in stems/.backup) reads back.
+    func testLocalSplitResearchWeightsQualityAndBackupRead() throws {
+        typealias Source = StemsFile.Source
+        XCTAssertTrue(Source(provider: "local-mlx").isLocalSplit)
+        XCTAssertTrue(Source(provider: "local-onnx").isLocalSplit)
+        XCTAssertFalse(Source(provider: "aftertake-beat", sample_locked: true).isLocalSplit)
+        XCTAssertFalse(Source(clip_id: "abc").isLocalSplit)
+        for license in ["Research / MUSDB18 (#327)", "MUSDB18-HQ", "research only", "CC-BY-NC-SA-4.0", "Non-Commercial"] {
+            XCTAssertTrue(Source(weights_license: license).isResearchWeights, license)
+        }
+        for license in [nil, "", "MIT", "MIT (KimberleyJSN)", "Apache-2.0"] {
+            XCTAssertFalse(Source(weights_license: license).isResearchWeights, license ?? "nil")
+        }
+        let json = #"""
+        {"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals-abc123.wav","fix":true}],
+         "source":{"provider":"local-onnx","mode":"vocals","weights_license":"MIT","sample_locked":true,
+                   "quality":"precise","num_overlap":4,"resampler":"ffmpeg-swr"},
+         "backup":{"provider":"suno","mode":"twelve","part_count":12,"at":"2026-12-14T10:00:00.000+09:00"}}
+        """#
+        let file = try JSONDecoder().decode(StemsFile.self, from: Data(json.utf8))
+        XCTAssertEqual(file.source?.quality, "precise")
+        XCTAssertEqual(file.source?.num_overlap, 4)
+        XCTAssertNil(file.source?.shifts)
+        XCTAssertEqual(file.source?.resampler, "ffmpeg-swr")
+        XCTAssertEqual(file.backup, StemsFile.Backup(provider: "suno", mode: "twelve", part_count: 12,
+                                                     at: "2026-12-14T10:00:00.000+09:00"))
+        let back = try JSONDecoder().decode(StemsFile.self, from: JSONEncoder().encode(file))
+        XCTAssertEqual(back, file)
+        let none = try JSONDecoder().decode(StemsFile.self, from: Data(#"{"parts":[]}"#.utf8))
+        XCTAssertNil(none.backup)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(none), as: UTF8.self).contains("backup"))
+
+        // which runtime a failed split was missing, from the engine's own words
+        XCTAssertNotNil(AppModel.missingStemRuntime("✗ 로컬 스템 분리(MLX)를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다"))
+        let onnx = try XCTUnwrap(AppModel.missingStemRuntime("✗ ... [ml-onnx] ... (Windows GPU: uv sync --extra ml-win)"))
+        XCTAssertTrue(onnx.contains("ml-onnx"))
+        XCTAssertNotNil(AppModel.missingStemRuntime("ModuleNotFoundError: No module named 'onnxruntime'"))
+        XCTAssertNil(AppModel.missingStemRuntime("✗ 로컬 스템을 합한 결과가 원곡과 일치하지 않아요."))
+
+        // a local split asks first when it would replace Suno's stems or more than two parts
+        let d = try makeProject("wave-a-stems")
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("stems"), withIntermediateDirectories: true)
+        for part in ["vocals", "drums", "bass"] {
+            try FileManager.default.copyItem(at: d.appendingPathComponent("audio.wav"),
+                                             to: d.appendingPathComponent("stems/\(part).wav"))
+        }
+        func write(_ provider: String, _ parts: [String]) throws {
+            let entries = parts.map { #"{"part":"\#($0)","name":"\#($0)","file":"stems/\#($0).wav","fix":true}"# }
+            try #"{"schema_version":1,"parts":[\#(entries.joined(separator: ","))],"source":{"provider":"\#(provider)"}}"#
+                .write(to: d.appendingPathComponent("stems.json"), atomically: true, encoding: .utf8)
+        }
+        let model = AppModel()
+        XCTAssertEqual(model.stemQuality, "fast")
+        model.stemQuality = "best"
+        XCTAssertEqual(model.stemQuality, "fast")                                    // only fast or precise
+        try write("suno", ["vocals", "drums"])
+        model.open(d)
+        XCTAssertTrue(model.localSplitReplacesKeptStems)
+        try write("local-onnx", ["vocals", "drums"])
+        model.flush(); model.open(d)
+        XCTAssertFalse(model.localSplitReplacesKeptStems)
+        try write("local-mlx", ["vocals", "drums", "bass"])
+        model.flush(); model.open(d)
+        XCTAssertTrue(model.localSplitReplacesKeptStems)
+        XCTAssertTrue(model.stemPitchable("vocals"))                                 // local-mlx, no pitch_ok said
+        try write("local-onnx", ["vocals", "drums"])
+        model.flush(); model.open(d)
+        XCTAssertTrue(model.stemPitchable("vocals"))                                 // and local-onnx the same
+    }
+
     func testTempoFileIsReadAndFollowsTheFile() throws {
         // as beats_map.py writes it (model_sha is not read)
         let json = #"""

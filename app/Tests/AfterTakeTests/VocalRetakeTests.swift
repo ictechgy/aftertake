@@ -13,7 +13,10 @@ final class VocalRetakeTests: XCTestCase {
                          weights_license: "MIT", sample_locked: true, residual_rms_db: -137))
     }
 
-    private func song(rate: Int = 48_000) throws -> SongVocalRetake {
+    private func song(rate: Int = 48_000, stems: StemsFile? = nil,
+                      wavs: [(String, Double, Double)] = [("stems/vocals-demo.wav", 0.25, 0.25),
+                                                          ("stems/instrumental-demo.wav", 0.125, -0.125)]) throws -> SongVocalRetake {
+        let stems = stems ?? split
         let fm = FileManager.default
         let parent = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let root = parent.appendingPathComponent("song", isDirectory: true)
@@ -26,14 +29,13 @@ final class VocalRetakeTests: XCTestCase {
         other.id = "earlier"; other.start = 0.1; other.end = 0.2
         XCTAssertTrue(files.write(meta, "project.json"))
         XCTAssertTrue(files.write(MarksFile(marks: [other, mark]), "marks.json"))
-        XCTAssertTrue(files.write(split, "stems.json"))
-        for (path, l, r) in [("audio.wav", 0.375, 0.125), ("stems/vocals-demo.wav", 0.25, 0.25),
-                             ("stems/instrumental-demo.wav", 0.125, -0.125)] {
+        XCTAssertTrue(files.write(stems, "stems.json"))
+        for (path, l, r) in [("audio.wav", 0.375, 0.125)] + wavs {
             var audio = [Float](repeating: Float(l), count: 8 * rate)
             for i in stride(from: 1, to: audio.count, by: 2) { audio[i] = Float(r) }
             try WAV.write24(files.url(path), interleaved: audio, channels: 2, sampleRate: rate)
         }
-        let gate = try XCTUnwrap(SongVocalRetake.Split(split, audioHash: nil))
+        let gate = try XCTUnwrap(SongVocalRetake.Split(stems, audioHash: nil))
         return try SongVocalRetake(project: root, meta: meta, mark: mark, split: gate)
     }
 
@@ -55,17 +57,57 @@ final class VocalRetakeTests: XCTestCase {
         file.parts[0].stale = true
         XCTAssertNil(Split(file, audioHash: nil))
         file = split
-        file.source?.model = "htdemucs"
+        file.source?.weights_license = "Research / MUSDB18 (#327)"
         XCTAssertNil(Split(file, audioHash: nil))
         file = split
         file.source?.weights_license = "non-commercial"
         XCTAssertNil(Split(file, audioHash: nil))
+        file = split
+        file.source?.model = "some-later-vocal-model"                       // the model's name is no gate
+        file.source?.mode = nil
+        XCTAssertEqual(Split(file, audioHash: nil)?.backing, ["instrumental-demo.wav"])
         file = split
         file.audio_sha256 = "old"
         XCTAssertNil(Split(file, audioHash: "current"))
         file = split
         file.parts[0].file = "stems/../audio.wav"
         XCTAssertNil(Split(file, audioHash: nil))
+    }
+
+    /// Wave B: the weights decide, read from the licence. The hybrid 4-stem split (Kim + SCNet-large, MUSDB18-HQ)
+    /// never qualifies, even sample-locked; a split that names no licence (no engine version writes one so)
+    /// qualifies only as Kim's split did before licences were read, never as another model or none.
+    func testGateReadsTheLicenceAndAMissingOneOnlyPassesForKim() {
+        typealias Split = SongVocalRetake.Split
+        var hybrid = split
+        hybrid.parts = [
+            StemPart(part: "vocals", name: "Lead", file: "stems/vocals-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "drums", name: "Drums", file: "stems/drums-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "bass", name: "Bass", file: "stems/bass-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "other", name: "Other", file: "stems/other-demo.wav", fix: true, pitch_ok: true),
+        ]
+        hybrid.source = .init(provider: "local-onnx", mode: "4stems", model: "kim-melband-roformer+scnet-large",
+                              weights_license: "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)", sample_locked: true,
+                              residual_rms_db: -160)
+        XCTAssertTrue(hybrid.source!.isResearchWeights)
+        XCTAssertNil(Split(hybrid, audioHash: nil))
+        var mit = hybrid
+        mit.source?.weights_license = "MIT"                                  // a 4-way split of releasable weights
+        XCTAssertEqual(Split(mit, audioHash: nil)?.backing, ["drums-demo.wav", "bass-demo.wav", "other-demo.wav"])
+
+        for license in [nil, "", "  "] as [String?] {
+            var kim = split
+            kim.source?.weights_license = license
+            XCTAssertEqual(Split(kim, audioHash: nil)?.instrumental, "instrumental-demo.wav", "Kim, licence \(license ?? "nil")")
+            var file = kim
+            file.source?.model = "htdemucs"
+            XCTAssertNil(Split(file, audioHash: nil), "Demucs with no licence")
+            file.source?.model = nil
+            XCTAssertNil(Split(file, audioHash: nil), "no model, no licence")
+            file = hybrid
+            file.source?.weights_license = license
+            XCTAssertNil(Split(file, audioHash: nil), "the hybrid with no licence")
+        }
     }
 
     /// The engine's ONNX Runtime backend (Windows, a Mac without MLX) writes `local-onnx` for the same Kim
@@ -94,13 +136,118 @@ final class VocalRetakeTests: XCTestCase {
         XCTAssertNil(Split(file, audioHash: nil))
         file = onnx
         file.source?.model = "kim-melband-roformer-onnx"
-        XCTAssertNil(Split(file, audioHash: nil))
+        XCTAssertEqual(Split(file, audioHash: nil)?.vocals, "vocals-demo.wav")
         file = onnx
         file.source?.provider = "local-cuda"
         XCTAssertNil(Split(file, audioHash: nil))
         file = onnx
         file.audio_sha256 = "old"
         XCTAssertNil(Split(file, audioHash: "current"))
+    }
+
+    /// A split into more parts: everything but the vocals plays under the new voice, silent parts included (the
+    /// parts add up to the original only all together); a sounding part that does not line up closes the gate.
+    func testMultiStemSplitSumsEveryOtherPartUnderTheNewVoice() throws {
+        typealias Split = SongVocalRetake.Split
+        let four = StemsFile(parts: [
+            StemPart(part: "vocals", name: "Lead", file: "stems/vocals-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "drums", name: "Drums", file: "stems/drums-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "bass", name: "Bass", file: "stems/bass-demo.wav", fix: true, pitch_ok: true),
+            StemPart(part: "other", name: "Other", file: "stems/other-demo.wav", silent: true, fix: false, pitch_ok: false)
+        ], source: .init(provider: "local-onnx", mode: "4stems", model: "a-future-mit-model",
+                         weights_license: "MIT", sample_locked: true, residual_rms_db: -140))
+        let gate = try XCTUnwrap(Split(four, audioHash: nil))
+        XCTAssertEqual(gate.backing, ["drums-demo.wav", "bass-demo.wav", "other-demo.wav"])
+        XCTAssertNil(gate.instrumental)
+        var loose = four
+        loose.parts[1].pitch_ok = false                                       // sounding, not lined up
+        XCTAssertNil(Split(loose, audioHash: nil))
+        loose = four
+        loose.source?.weights_license = "Research / MUSDB18 (#327)"
+        XCTAssertNil(Split(loose, audioHash: nil))
+        loose = four
+        loose.parts = [four.parts[0]]                                         // nothing to play under it
+        XCTAssertNil(Split(loose, audioHash: nil))
+
+        let session = try song(stems: four, wavs: [("stems/vocals-demo.wav", 0.25, 0.25),
+                                                    ("stems/drums-demo.wav", 0.0625, -0.0625),
+                                                    ("stems/bass-demo.wav", 0.03125, -0.03125),
+                                                    ("stems/other-demo.wav", 0.03125, -0.03125)])
+        XCTAssertEqual(session.backing.data[0], 0.125, accuracy: 1e-6)        // 0.0625 + 0.03125 + 0.03125
+        XCTAssertEqual(session.backing.data[1], -0.125, accuracy: 1e-6)
+        let clip = session.emptyClip
+        var sung = clip
+        sung.takes = try session.inject([Float](repeating: 0.0625, count: session.window.frames.count), passes: 1, latencyMS: 0)
+        sung.active_take_id = sung.takes?.first?.id
+        let mix = try session.render(sung)
+        XCTAssertEqual(mix.data[0], 0.375, accuracy: 1e-6)                    // the original before the marker
+        XCTAssertEqual(mix.data[2 * 110_000], 0.125 + 0.0625, accuracy: 1e-6)  // backing + new voice inside
+    }
+
+    /// The old vocal's tail at the marker's start fades over 경계 페이드 (80 ms unless chosen); the new voice still
+    /// comes in over 10 ms, and the old vocal comes back over 10 ms at the end.
+    func testTailFadeIsSeparateFromTheNewVoicesFadeIn() throws {
+        typealias Splice = SongVocalRetake.Splice
+        XCTAssertEqual(Splice().tailFadeMS, 80)
+        XCTAssertEqual(Splice.tailFadeChoices, [10, 80, 150])
+        XCTAssertEqual(Splice(tailFadeMS: 80).tailFrames(target: 24_000), 3840)
+        XCTAssertEqual(Splice(tailFadeMS: 1000).tailFrames(target: 24_000), 7200)     // at most 150 ms
+        XCTAssertEqual(Splice(tailFadeMS: 1).tailFrames(target: 24_000), 480)         // at least 10 ms
+        XCTAssertEqual(Splice(tailFadeMS: .nan).tailFrames(target: 24_000), 3840)
+        XCTAssertEqual(Splice(tailFadeMS: 150).tailFrames(target: 1000), 999)        // never past the marker
+
+        let session = try song()
+        var clip = session.emptyClip
+        clip.takes = try session.inject([Float](repeating: 0.0625, count: session.window.frames.count), passes: 1, latencyMS: 0)
+        clip.active_take_id = clip.takes?.first?.id
+        let short = try session.render(clip, splice: Splice(tailFadeMS: 10))
+        XCTAssertEqual(short.data[2 * 96_240], 0.28125, accuracy: 1e-5)               // as before: both over 10 ms
+        let long = try session.render(clip)
+        let old = 1 - Float(0.5 - 0.5 * cos(240 * Double.pi / 3840))
+        XCTAssertEqual(long.data[2 * 96_240], 0.125 + old * 0.25 + 0.5 * 0.0625, accuracy: 1e-5)
+        XCTAssertEqual(long.data[2 * 96_480], 0.125 + (1 - Float(0.5 - 0.5 * cos(480 * Double.pi / 3840))) * 0.25 + 0.0625,
+                       accuracy: 1e-5)                                                 // new voice in, old still fading
+        XCTAssertEqual(long.data[2 * 99_840], 0.125 + 0.0625, accuracy: 1e-6)          // 80 ms on: only the new voice
+        for i in [119_700, 119_999, 120_000, 120_500] {                                 // the end: 10 ms, as before
+            XCTAssertEqual(long.data[2 * i], short.data[2 * i], accuracy: 1e-7)
+        }
+        for seam in [96_000, 99_840, 120_000] {
+            let jumps = (seam - 500...seam + 500).map { i in abs(long.data[2 * i] - long.data[2 * i - 2]) }
+            XCTAssertLessThan(jumps.max() ?? 1, 0.001)
+        }
+    }
+
+    /// 공간감 맞추기: at 0 the dry splice, sample for sample; above it, a fixed room on the new voice only (nothing
+    /// before the marker changes, the two sides differ, the same take renders the same).
+    func testRoomBlendIsOffAtZeroAndADeterministicStereoRoomAboveIt() throws {
+        typealias Splice = SongVocalRetake.Splice
+        for taps in SongVocalRetake.room {
+            XCTAssertFalse(taps.contains { $0.0 <= 0 })                              // no direct tap
+            XCTAssertEqual(taps.reduce(Float(0)) { $0 + $1.1 * $1.1 }, 1, accuracy: 1e-5)
+            XCTAssertLessThanOrEqual(taps.map { $0.0 }.max() ?? 0, Int(0.061 * BeatMixer.sampleRate))
+        }
+        XCTAssertNotEqual(SongVocalRetake.room[0].map { $0.0 }, SongVocalRetake.room[1].map { $0.0 })
+        XCTAssertEqual(Splice(roomBlend: 2).blend, 0.4)
+        XCTAssertEqual(Splice(roomBlend: -1).blend, 0)
+
+        let session = try song()
+        var clip = session.emptyClip
+        var voice = [Float](repeating: 0, count: session.window.frames.count)
+        for i in voice.indices { voice[i] = 0.05 * Float(sin(Double(i) * 0.05)) }
+        clip.takes = try session.inject(voice, passes: 1, latencyMS: 0)
+        clip.active_take_id = clip.takes?.first?.id
+        let dry = try session.render(clip, splice: Splice(roomBlend: 0))
+        let plain = try session.render(clip)
+        XCTAssertEqual(Array(UnsafeBufferPointer(start: dry.data, count: dry.frames * 2)),
+                       Array(UnsafeBufferPointer(start: plain.data, count: plain.frames * 2)))
+        let room = try session.render(clip, splice: Splice(roomBlend: 0.3))
+        let again = try session.render(clip, splice: Splice(roomBlend: 0.3))
+        XCTAssertEqual(Array(UnsafeBufferPointer(start: room.data, count: room.frames * 2)),
+                       Array(UnsafeBufferPointer(start: again.data, count: again.frames * 2)))
+        let first = (0..<room.frames * 2).first { room.data[$0] != dry.data[$0] } ?? .max
+        XCTAssertGreaterThanOrEqual(first / 2, session.window.target.lowerBound + 300)   // the earliest reflection, 7 ms in
+        let inside = 108_000
+        XCTAssertNotEqual(room.data[2 * inside] - dry.data[2 * inside], room.data[2 * inside + 1] - dry.data[2 * inside + 1])
     }
 
     func testCountInAndWindowEdges() throws {
@@ -154,14 +301,15 @@ final class VocalRetakeTests: XCTestCase {
         XCTAssertEqual(solo.data[99_000 + delay], 0.0625, accuracy: 1e-6)
         var nudged = clip
         nudged.takes?[0].latency_comp_ms = 11
-        let earlier = try session.render(nudged)
+        let tenMS = SongVocalRetake.Splice(tailFadeMS: 10)                    // the old vocal out over 10 ms too
+        let earlier = try session.render(nudged, splice: tenMS)
         XCTAssertEqual(earlier.data[2 * (99_000 - 48)], 0.625, accuracy: 1e-6)
         clip.comp = clip.swiping(takes[1], fileStart: 2.41, fileEnd: 2.21)
         let part = try XCTUnwrap(clip.comp?.first)
         XCTAssertEqual(part.start_s, 2.2, accuracy: 1e-8)
         XCTAssertEqual(part.end_s, 2.4, accuracy: 1e-8)
         XCTAssertEqual(part.take_id, takes[1].id)
-        let mix = try session.render(clip)
+        let mix = try session.render(clip, splice: tenMS)
         XCTAssertEqual(mix.frames, n)
         XCTAssertEqual(mix.channels, 2)
         for i in [0, 95_999, 96_000, 119_999, 120_000, n - 1] {
@@ -177,7 +325,7 @@ final class VocalRetakeTests: XCTestCase {
             XCTAssertLessThan(jumps.max() ?? 1, 0.001)
         }
         clip.gain_db = 30
-        let louder = try session.render(clip)
+        let louder = try session.render(clip, splice: tenMS)
         XCTAssertEqual(louder.data[2 * 110_000], 0.125 - 0.0625 * powf(10, 0.6), accuracy: 1e-5)
         XCTAssertEqual(louder.data[0], mix.data[0])
         XCTAssertTrue(try session.inject([Float](repeating: 0, count: n / 2), passes: 1, latencyMS: 0).isEmpty)

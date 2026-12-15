@@ -2502,24 +2502,24 @@
         }
       }
     },
-    "4스템(보컬·드럼·베이스·그 밖)은 MUSDB18로 학습한 Demucs 가중치(#327)를 써요. 이 가중치는 연구용이라 상업적 사용이 제한될 수 있어요. 발매할 곡에는 결과를 듣기와 판단에만 쓰고, 보컬 분리(MIT)를 쓰세요.": {
+    "4스템(보컬·드럼·베이스·그 밖)에 쓰는 가중치(Demucs #327, SCNet-large)는 연구용 음원 모음 MUSDB18로 학습했어요. 그래서 상업적 사용이 제한될 수 있어요. 발매할 곡에는 결과를 듣고 판단하는 데만 쓰고, 다듬기에는 보컬 분리(MIT)를 쓰세요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "4-stem splitting (vocals, drums, bass, other) uses Demucs weights (#327) trained on MUSDB18. These research weights may restrict commercial use; for commercial releases use Vocal Split (MIT) and limit 4-stem output to listening and review."
+            "value": "The weights used for 4 stems (vocals, drums, bass, other), Demucs #327 and SCNet-large, were trained on MUSDB18, a research music set, so commercial use may be restricted. For songs you release, use the 4 stems only to listen and judge, and use Vocal Split (MIT) for the fixes."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "4ステム分離（ボーカル・ドラム・ベース・その他）は MUSDB18 で学習された Demucs 重み（#327）を使います。研究用途のため商用利用が制限される場合があります。公開予定の曲にはボーカル分離（MIT）を使い、4ステム結果は試聴・確認用としてご利用ください。"
+            "value": "4ステム（ボーカル・ドラム・ベース・その他）に使う重み（Demucs #327、SCNet-large）は、研究用の音源セット MUSDB18 で学習されています。そのため商用利用が制限される場合があります。公開する曲では結果を聴いて判断するだけにして、修正にはボーカル分離（MIT）を使ってください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "4 分轨（人声、鼓、贝斯、其他）使用在 MUSDB18 上训练的 Demucs 权重（#327）。该权重仅限研究参考，可能限制商业用途；商业发行歌曲请使用人声分离（MIT），4 分轨结果仅用于试听与判断。"
+            "value": "4 分轨（人声、鼓、贝斯、其他）所用的权重（Demucs #327、SCNet-large）是在研究用音乐集 MUSDB18 上训练的，因此商业用途可能受限。要发行的歌曲请只用 4 分轨结果来试听和判断，修改请使用人声分离（MIT）。"
           }
         }
       }
@@ -5156,6 +5156,28 @@
         }
       }
     },
+    "Suno 스템 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld Suno stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suno ステム %lld 個"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条 Suno 分轨"
+          }
+        }
+      }
+    },
     "Suno가 새로 만든 스템이라 원곡과 똑같지는 않아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들어요. 흐린 이름은 듣기 전용이에요.": {
       "localizations": {
         "en": {
@@ -6730,6 +6752,28 @@
         }
       }
     },
+    "가져온 스템 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld imported stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込んだステム %lld 個"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条导入的分轨"
+          }
+        }
+      }
+    },
     "가져올 수 없는 파일이에요": {
       "localizations": {
         "en": {
@@ -7486,6 +7530,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "网格：%@"
+          }
+        }
+      }
+    },
+    "경계 페이드": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edge Fade"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "境目のフェード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "边界淡变"
           }
         }
       }
@@ -8920,6 +8986,28 @@
         }
       }
     },
+    "공간감 맞추기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Match the Room"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空間を合わせる"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匹配空间感"
+          }
+        }
+      }
+    },
     "공간감 바꾸기": {
       "localizations": {
         "en": {
@@ -9822,24 +9910,24 @@
         }
       }
     },
-    "기존 스템은 새로 분리한 목소리와 반주로 바뀌어요. 처음에는 모델을 내려받아요.": {
+    "기존 스템은 새로 분리한 목소리와 반주로 바뀌어요. Suno 스템은 보관해 두어 스템 섹션에서 되돌릴 수 있어요. 처음에는 모델을 내려받아요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The new vocals and backing will replace the current stems. The model downloads on first use."
+            "value": "The new vocals and backing will replace the current stems. Suno stems are kept, so you can restore them in the Stems section. The model downloads on first use."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "既存のステムは新しく分離したボーカルと伴奏に置き換わります。初回はモデルをダウンロードします。"
+            "value": "既存のステムは新しく分離したボーカルと伴奏に置き換わります。Suno のステムは保管され、ステムのセクションで元に戻せます。初回はモデルをダウンロードします。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新分离的人声和伴奏将替换现有分轨。首次使用时会下载模型。"
+            "value": "新分离的人声和伴奏将替换现有分轨。Suno 分轨会被保存，可在“分轨”部分恢复。首次使用时会下载模型。"
           }
         }
       }
@@ -13694,46 +13782,46 @@
         }
       }
     },
-    "로컬 4스템 (연구용 #327)": {
+    "로컬 4스템 (연구용 가중치)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Local 4-Stems (Research #327)"
+            "value": "Local 4-Stems (Research Weights)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカル 4 ステム（研究用 #327）"
+            "value": "ローカル 4 ステム（研究用の重み）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本地 4 分轨（研究权重 #327）"
+            "value": "本地 4 分轨（研究权重）"
           }
         }
       }
     },
-    "로컬 4스템으로 바꾸기 (연구용 #327)": {
+    "로컬 4스템으로 바꾸기 (연구용 가중치)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Switch to local 4 stems (Research #327)"
+            "value": "Switch to local 4 stems (Research Weights)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカル 4 ステムに変更（研究用 #327）"
+            "value": "ローカル 4 ステムに変更（研究用の重み）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "改为本地 4 分轨（研究权重 #327）"
+            "value": "改为本地 4 分轨（研究权重）"
           }
         }
       }
@@ -13848,6 +13936,50 @@
         }
       }
     },
+    "로컬 분리 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld locally split stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離 %lld 個"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条本地分离分轨"
+          }
+        }
+      }
+    },
+    "로컬 분리 %lld개 (연구용 가중치)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld locally split stems (Research Weights)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離 %lld 個（研究用の重み）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条本地分离分轨（研究权重）"
+          }
+        }
+      }
+    },
     "로컬 분리 (%@)": {
       "localizations": {
         "en": {
@@ -13892,24 +14024,46 @@
         }
       }
     },
-    "로컬 분리 (연구용 #327)": {
+    "로컬 분리 (연구용 가중치)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Local Split (Research #327)"
+            "value": "Local Split (Research Weights)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカル分離（研究用 #327）"
+            "value": "ローカル分離（研究用の重み）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本地分离（研究用 #327）"
+            "value": "本地分离（研究权重）"
+          }
+        }
+      }
+    },
+    "로컬 분리 전에 보관해 둔 스템으로 되돌려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go back to the stems kept before the local split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離の前に保管したステムに戻します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复为本地分离前保存的分轨"
           }
         }
       }
@@ -13932,6 +14086,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "缺少本地分轨所需的 MLX 模块。请在 engine 中运行 `uv sync --extra ml-mlx` 后重试。"
+          }
+        }
+      }
+    },
+    "로컬 분리에 필요한 ONNX Runtime이 없어요. engine에서 uv sync --extra ml-onnx 후 다시 해 주세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ONNX Runtime for local separation is missing. Run `uv sync --extra ml-onnx` in engine/ and retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離に必要な ONNX Runtime がありません。engine で `uv sync --extra ml-onnx` を実行してからやり直してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺少本地分轨所需的 ONNX Runtime。请在 engine 中运行 `uv sync --extra ml-onnx` 后重试。"
           }
         }
       }
@@ -15702,6 +15878,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已添加标记：%@"
+          }
+        }
+      }
+    },
+    "마커가 시작할 때 원래 목소리의 끝 울림을 얼마나 천천히 줄일지예요. 앞 소절 끝이 뚝 끊기면 길게 해 보세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How slowly the original voice’s ringing tail fades where the marker starts. If the end of the previous line cuts off abruptly, make it longer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーの始まりで、元の声の残響をどれだけゆっくり減らすかです。前のフレーズの終わりがぷつっと切れるなら長くしてみてください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记开始处原人声余音淡出的快慢。如果前一句结尾被生硬切断，请调长一些"
           }
         }
       }
@@ -19856,6 +20054,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法创建节拍"
+          }
+        }
+      }
+    },
+    "비트에서 만든 스템": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stems from the beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートから作ったステム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自节拍的分轨"
+          }
+        }
+      }
+    },
+    "비트에서 만든 스템 %lld개": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld stems from the beat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートから作ったステム %lld 個"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条来自节拍的分轨"
+          }
+        }
+      }
+    },
+    "비트에서 만든 스템 (연구용 가중치)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stems from the beat (Research Weights)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートから作ったステム（研究用の重み）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自节拍的分轨（研究权重）"
+          }
+        }
+      }
+    },
+    "비트의 트랙을 그대로 내보낸 스템이라 합치면 원곡과 같아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들고, 음정/박자 카드로 한 음을 옮길 수 있어요. 흐린 이름은 듣기 전용이에요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These stems are the beat’s own tracks, so together they equal the original. A fix on one stem is still made on top of the original, and the Pitch & Timing card can move a single note. Dimmed names are listen-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ビートのトラックをそのまま書き出したステムなので、合わせると原曲と同じです。1 つのステムで修正しても修正版は原曲の上に作られ、音程・タイミングカードで 1 音を動かせます。薄い名前は聴くだけです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些分轨是节拍的原始音轨直接导出的，合起来与原曲相同。在单条分轨上修复时，修复版仍建立在原曲之上，可用音高/节奏卡移动单个音。名称变暗的仅供试听。"
           }
         }
       }
@@ -26148,24 +26434,24 @@
         }
       }
     },
-    "연구용 가중치 안내(#327)에 동의해야 4·6스템으로 나눌 수 있어요": {
+    "연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Acknowledge the #327 research weights notice to run 4/6-stem splitting."
+            "value": "Agree to the research weights notice to split into 4 or 6 stems."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "4・6 ステム分離には研究用重みの案内（#327）への同意が必要です"
+            "value": "4・6 ステムに分けるには研究用の重みの案内への同意が必要です"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "须先确认 #327 研究权重提示，才能运行 4/6 分轨。"
+            "value": "须先同意研究权重提示，才能分成 4 或 6 个分轨。"
           }
         }
       }
@@ -29296,24 +29582,24 @@
         }
       }
     },
-    "음정/박자 편집이나 발매용 보컬 다듬기가 필요하면 이 Mac에서 무료로 다시 나눌 수 있어요. 실패해도 지금 스템은 남아요.": {
+    "음정/박자 편집이나 발매용 보컬 다듬기가 필요하면 이 Mac에서 무료로 다시 나눌 수 있어요. 지금 스템은 보관해 두어 되돌릴 수 있어요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Re-split locally on this Mac for Pitch & Timing edits or commercial vocal fixes. Your current stems stay if it fails."
+            "value": "Re-split locally on this Mac for Pitch & Timing edits or commercial vocal fixes. Your current stems are kept so you can restore them."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "音程・タイミング編集や公開用ボーカル調整が必要なら、この Mac で無料分離し直せます。失敗しても今のステムは残ります。"
+            "value": "音程・タイミング編集や公開用ボーカル調整が必要なら、この Mac で無料分離し直せます。今のステムは保管されるので元に戻せます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "若需单音音高/节奏精修或商用发行级人声处理，可在本 Mac 免费重新分离；即使失败也会保留现有分轨。"
+            "value": "若需单音音高/节奏精修或商用发行级人声处理，可在本 Mac 免费重新分离；现有分轨会被保存，可以恢复。"
           }
         }
       }
@@ -30970,6 +31256,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "上一个标记 (↑)"
+          }
+        }
+      }
+    },
+    "이전 스템 되돌리기 (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Previous Stems (%@)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のステムに戻す（%@）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复之前的分轨（%@）"
+          }
+        }
+      }
+    },
+    "이전 스템 되돌리는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restoring previous stems…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のステムに戻しています…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在恢复之前的分轨…"
+          }
+        }
+      }
+    },
+    "이전 스템으로 되돌리기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore Previous Stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のステムに戻す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复之前的分轨"
+          }
+        }
+      }
+    },
+    "이전 스템을 되돌렸어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous stems restored"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のステムに戻しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复之前的分轨"
+          }
+        }
+      }
+    },
+    "이전 스템을 되돌리지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t restore the previous stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のステムに戻せませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法恢复之前的分轨"
           }
         }
       }
@@ -33020,6 +33416,50 @@
         }
       }
     },
+    "정밀하게": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Precise"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精密に"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精细"
+          }
+        }
+      }
+    },
+    "정밀하게는 곡을 더 촘촘히 겹쳐 나눠 경계가 매끄럽지만, 시간이 두 배쯤 걸려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Precise overlaps the song more densely for smoother seams, but takes about twice as long"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精密にすると曲をより細かく重ねて分離するので境目がなめらかになりますが、時間は約 2 倍かかります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精细模式会更密集地重叠分离，接缝更平滑，但耗时约为两倍"
+          }
+        }
+      }
+    },
     "제안 뒤 비트 수정됨": {
       "localizations": {
         "en": {
@@ -33790,24 +34230,102 @@
         }
       }
     },
-    "지금 쓰던 스템(%@)을 이 Mac에서 무료 MIT 모델로 나눈 보컬·반주로 바꿔요. 원곡, 마커, 이미 만든 수정본은 그대로 남고, 실패하면 지금 스템을 유지해요.": {
+    "지금 스템(%@ %lld개)은 지우지 않고 보관해요. 스템 섹션의 ‘이전 스템 되돌리기’로 언제든 되돌릴 수 있어요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Replaces your current stems (%@) with free local MIT vocals & instrumental. Your audio, markers, and existing fixes stay safe; if splitting fails, current stems remain."
+            "value": "The current stems (%1$@, %2$lld) are kept, not deleted. You can bring them back any time with “Restore Previous Stems” in the Stems section."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "現在のステム（%@）を、この Mac の無料 MIT モデルで分離したボーカル・伴奏に置き換えます。原曲やマーカー・修正版は残り、失敗しても今のステムは維持されます。"
+            "value": "今のステム（%1$@ %2$lld 個）は削除せずに保管します。ステムのセクションの「以前のステムに戻す」でいつでも元に戻せます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "지금 스템(%1$@ %2$lld개)은 지우지 않고 보관해요. 스템 섹션의 ‘이전 스템 되돌리기’로 언제든 되돌릴 수 있어요."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将当前分轨（%@）替换为本 Mac 免费 MIT 模型拆分的纯净人声与伴奏。原曲、标记和已有修复均会保留；若分离失败也会维持原分轨。"
+            "value": "当前分轨（%1$@，%2$lld 条）会被保存而不会删除。随时可在“分轨”部分用“恢复之前的分轨”找回。"
+          }
+        }
+      }
+    },
+    "지금 스템(%@)을 지우고 보관해 둔 %@으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removes the current stems (%1$@) and brings back the kept %2$@. Your audio, markers, and existing fixes stay as they are."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今のステム（%1$@）を削除し、保管していた %2$@ に戻します。原曲、マーカー、作成済みの修正版はそのまま残ります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "지금 스템(%1$@)을 지우고 보관해 둔 %2$@으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除当前分轨（%1$@），恢复保存的 %2$@。原曲、标记和已有修复版保持不变。"
+          }
+        }
+      }
+    },
+    "지금 스템을 로컬 보컬 분리로 바꿀까요?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace the current stems with a local vocal split?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今のステムをローカルのボーカル分離に置き換えますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要用本地人声分离替换当前分轨吗？"
+          }
+        }
+      }
+    },
+    "지금 쓰던 스템(%@)을 이 Mac에서 무료 MIT 모델로 나눈 보컬·반주로 바꿔요. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요. 원곡, 마커, 이미 만든 수정본은 그대로 남고, 실패하면 지금 스템을 유지해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replaces your current stems (%@) with free local MIT vocals & instrumental. Your current stems are kept, so “Restore Previous Stems” can bring them back. Your audio, markers, and existing fixes stay safe; if splitting fails, current stems remain."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のステム（%@）を、この Mac の無料 MIT モデルで分離したボーカル・伴奏に置き換えます。今のステムは保管され、「以前のステムに戻す」で元に戻せます。原曲やマーカー・修正版は残り、失敗しても今のステムは維持されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前分轨（%@）替换为本 Mac 免费 MIT 模型拆分的纯净人声与伴奏。现有分轨会被保存，可通过“恢复之前的分轨”找回。原曲、标记和已有修复均会保留；若分离失败也会维持原分轨。"
           }
         }
       }
@@ -34138,6 +34656,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择的进行会在这个段落中重复。也可以在下方逐小节修改"
+          }
+        }
+      }
+    },
+    "집에서 녹음한 마른 목소리에 짧은 울림을 조금 더해 곡의 공간에 가깝게 해요. 0이면 녹음 그대로예요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adds a little short reverberation to a dry home recording so it sits closer to the song’s space. At 0 the recording is left as it is"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自宅で録ったドライな声に短い響きを少し足して、曲の空間に近づけます。0 なら録音そのままです"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "为在家录制的干声加入少量短混响，使其更贴近歌曲的空间感。为 0 时保持录音原样"
           }
         }
       }
@@ -38194,6 +38734,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择文件夹"
+          }
+        }
+      }
+    },
+    "품질": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quality"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "品質"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "质量"
           }
         }
       }

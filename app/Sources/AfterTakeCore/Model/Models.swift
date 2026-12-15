@@ -1240,7 +1240,9 @@ public enum ISO {
 /// stems.json (engine): per-instrument copies of the song, lined up and level-matched with the original.
 public struct StemsFile: Codable, Equatable, Sendable {
     /// Where the stems came from. Every field is optional: older files write `"source": {}`, Suno imports
-    /// `clip_id` and `mode`, a local split `provider: "local-mlx"` with its model and weights licence.
+    /// `clip_id` and `mode`, a local split `provider: "local-mlx"` or `"local-onnx"` with its model, weights
+    /// licence and how it ran (`quality`, `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`),
+    /// a song made from a beat `"aftertake-beat"`.
     public struct Source: Codable, Equatable, Sendable {
         public var provider: String? = nil
         public var mode: String? = nil
@@ -1252,13 +1254,49 @@ public struct StemsFile: Codable, Equatable, Sendable {
         public var raw_residual_rms_db: Double? = nil
         public var residual_rms_db: Double? = nil
         public var clip_id: String? = nil
+        /// a local split's 빠르게 ("fast") or 정밀하게 ("precise")
+        public var quality: String? = nil
+        public var num_overlap: Int? = nil
+        public var shifts: Int? = nil
+        public var resampler: String? = nil
 
         public init(provider: String? = nil, mode: String? = nil, model: String? = nil, model_sha: String? = nil,
                     weights_license: String? = nil, sample_locked: Bool? = nil, raw_residual_rms_db: Double? = nil,
-                    residual_rms_db: Double? = nil, clip_id: String? = nil) {
+                    residual_rms_db: Double? = nil, clip_id: String? = nil, quality: String? = nil,
+                    num_overlap: Int? = nil, shifts: Int? = nil, resampler: String? = nil) {
             self.provider = provider; self.mode = mode; self.model = model; self.model_sha = model_sha
             self.weights_license = weights_license; self.sample_locked = sample_locked
             self.raw_residual_rms_db = raw_residual_rms_db; self.residual_rms_db = residual_rms_db; self.clip_id = clip_id
+            self.quality = quality; self.num_overlap = num_overlap; self.shifts = shifts; self.resampler = resampler
+        }
+
+        /// The engine's `LOCAL_PROVIDERS`: a split made on this computer, whichever runtime ran it.
+        public static let localProviders: Set<String> = ["local-mlx", "local-onnx"]
+        public var isLocalSplit: Bool { provider.map(Self.localProviders.contains) ?? false }
+        /// Weights a released song should not carry (research / MUSDB18 #327, or a non-commercial licence).
+        public var isResearchWeights: Bool { Self.isResearchWeights(weights_license) }
+
+        /// The same words as ReleaseChecklist's restricted terms and the Windows core's `is_research_weights`.
+        public static let researchMarkers = ["#327", "musdb18", "research", "non-commercial", "noncommercial",
+                                             "non commercial", "cc-by-nc"]
+        public static func isResearchWeights(_ license: String?) -> Bool {
+            guard let license = license?.lowercased(), !license.isEmpty else { return false }
+            return researchMarkers.contains { license.contains($0) }
+        }
+    }
+
+    /// The stems a local split replaced, kept in stems/.backup (the engine's `stems-restore` puts them back).
+    public struct Backup: Codable, Equatable, Sendable {
+        public var provider: String? = nil
+        public var mode: String? = nil
+        public var part_count: Int? = nil
+        public var at: String? = nil
+        public var weights_license: String? = nil
+
+        public init(provider: String? = nil, mode: String? = nil, part_count: Int? = nil, at: String? = nil,
+                    weights_license: String? = nil) {
+            self.provider = provider; self.mode = mode; self.part_count = part_count; self.at = at
+            self.weights_license = weights_license
         }
     }
     /// When the engine wrote it: a new import may reuse the same file names with new sound.
@@ -1268,13 +1306,15 @@ public struct StemsFile: Codable, Equatable, Sendable {
     public var leftover_db: Double? = nil
     public var source: Source? = nil
     public var schema_version: Int? = nil
+    /// The set kept in stems/.backup when a local split replaced Suno stems or a larger split.
+    public var backup: Backup? = nil
     /// The parts that have audio, in the engine's order.
     public var present: [StemPart] { parts.filter { $0.file != nil && $0.stale != true && $0.present != false } }
 
     public init(at: String? = nil, parts: [StemPart], leftover_db: Double? = nil, source: Source? = nil,
-                schema_version: Int? = nil) {
+                schema_version: Int? = nil, backup: Backup? = nil) {
         self.at = at; self.parts = parts; self.leftover_db = leftover_db; self.source = source
-        self.schema_version = schema_version
+        self.schema_version = schema_version; self.backup = backup
     }
 }
 

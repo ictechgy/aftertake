@@ -152,6 +152,9 @@ enum BeatSongBridge {
         guard !selected.isEmpty || original else { throw Failure.noStems }
         guard selected.count + (original ? 1 : 0) <= BeatDocument.maxAudioTracks else { throw Failure.capacity }
         var batch = BeatAudioBatch()
+        if !selected.isEmpty, let source = stems?.source, source.isResearchWeights {
+            batch.weightsLicense = source.weights_license
+        }
         if let tempo = try optionalJSON(TempoFile.self, "tempo.json", in: dir) {
             guard tempo.audio_sha256 == nil || tempo.audio_sha256 == hash else { throw Failure.staleTempo }
             if let bpm = tempo.bpm, bpm.isFinite, bpm > 0 {
@@ -386,7 +389,10 @@ enum BeatSongBridge {
                                   pieces: [.init(start: 0, end: duration, lag: 0)]))
         }
         let hash = try digest(BeatAudioFiles.input("audio.wav", in: stageFD))
-        var manifest = StemsFile(at: ISO.now(), parts: parts, source: .init(provider: "aftertake-beat", sample_locked: true),
+        // research stems brought into the beat (#327) still mark the song for release (ReleaseChecklist, master)
+        var manifest = StemsFile(at: ISO.now(), parts: parts,
+                                 source: .init(provider: "aftertake-beat", weights_license: doc.stems_weights_license,
+                                               sample_locked: true),
                                  schema_version: 1)
         manifest.audio_sha256 = hash
         guard files.write(manifest, "stems.json") else { throw BeatAudioError.unreadable }

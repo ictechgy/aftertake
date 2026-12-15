@@ -183,7 +183,7 @@ final class AppModel: ObservableObject {
             case retryImport([URL], SongImportMode, slug: String?)
             case openExistingProject(URL)
             case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
-            case retryLocalStems(mode: String, acceptResearch: Bool)
+            case retryLocalStems(mode: String, quality: String, acceptResearch: Bool)
             case retryMIDI([URL])
             case retryBeats(force: Bool)
             case retryCheckup
@@ -391,6 +391,21 @@ final class AppModel: ObservableObject {
         let i = Self.speeds.firstIndex(of: speed) ?? Self.speeds.count - 1
         speed = Self.speeds[min(Self.speeds.count - 1, max(0, i + dir))]
         status = String(localized: "재생 속도 \(Fmt.speed(speed))")
+    }
+    /// 로컬 스템 분리 품질 (StemsSection's 품질): "fast" (빠르게) or "precise" (정밀하게: more overlap, about twice
+    /// the time). Every local split uses it; kept between runs (tests start from fast).
+    @Published var stemQuality: String = AppModel.savedStemQuality {
+        didSet {
+            guard stemQuality != oldValue else { return }
+            if !Self.stemQualities.contains(stemQuality) { stemQuality = "fast"; return }
+            if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(stemQuality, forKey: "stemQuality") }
+        }
+    }
+    static let stemQualities = ["fast", "precise"]
+    static var savedStemQuality: String {
+        guard !underTest, let saved = UserDefaults.standard.string(forKey: "stemQuality"),
+              stemQualities.contains(saved) else { return "fast" }
+        return saved
     }
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
     @Published var loudnessMatch = true { didSet { applyGains() } }
@@ -670,8 +685,8 @@ final class AppModel: ObservableObject {
             open(url)
         case .retryNewBeat(let title, let template, let showVibePicker):
             newBeat(title: title, template: template, showVibePicker: showVibePicker)
-        case .retryLocalStems(let mode, let acceptResearch):
-            separateLocalStems(mode: mode, acceptResearchWeights: acceptResearch)
+        case .retryLocalStems(let mode, let quality, let acceptResearch):
+            separateLocalStems(mode: mode, quality: quality, acceptResearchWeights: acceptResearch)
         case .retryMIDI(let url):
             importMIDI(url)
         case .retryBeats(let force):
@@ -1190,7 +1205,14 @@ final class AppModel: ObservableObject {
     func stemPitchable(_ part: String) -> Bool {
         guard let s = stems, let p = s.present.first(where: { $0.part == part }), p.fix ?? false else { return false }
         if let ok = p.pitch_ok { return ok }
-        return s.source?.provider == "local-mlx" || s.source?.sample_locked == true
+        return s.source?.isLocalSplit == true || s.source?.sample_locked == true
+    }
+
+    /// A local vocal split here would replace stems worth asking about: Suno's (paid for), a beat's, or a split
+    /// into more than two parts. The engine keeps those in stems/.backup (이전 스템 되돌리기).
+    var localSplitReplacesKeptStems: Bool {
+        guard let s = stems, !s.present.isEmpty else { return false }
+        return s.source?.isLocalSplit != true || s.present.count > 2
     }
 
     /// 어느 소리에서 고칠까요: the whole song (nil) or one part. Re-renders when cards are on.
@@ -1215,17 +1237,21 @@ final class AppModel: ObservableObject {
     }
 
     /// 로컬 분리 (engine `stems-local`, no credits): "vocals" (MIT weights) splits vocal and the rest; "4stems" and
-    /// "6stems" use Demucs weights trained for research (#327), so they run only with `acceptResearchWeights`,
-    /// which the UI passes after the user agreed to that notice.
-    func separateLocalStems(mode: String = "vocals", acceptResearchWeights: Bool = false) {
+    /// "6stems" use weights trained on the research set MUSDB18 (Demucs, #327; on ONNX Runtime, or with
+    /// AFTERTAKE_4STEM_BACKEND=hybrid, Kim's vocals plus SCNet-large's drums and bass), so they run only with
+    /// `acceptResearchWeights`, which the UI passes after the user agreed to that notice. `quality` is "fast" or "precise" (nil: the
+    /// 품질 setting). Replacing Suno stems or a larger split keeps the old set (`restorePreviousStems`).
+    func separateLocalStems(mode: String = "vocals", quality: String? = nil, acceptResearchWeights: Bool = false) {
         guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
         guard mode == "vocals" || acceptResearchWeights else {
-            status = String(localized: "연구용 가중치 안내(#327)에 동의해야 4·6스템으로 나눌 수 있어요")
+            status = String(localized: "연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요")
             return
         }
         splittingStems = true
         status = String(localized: "로컬에서 스템 나누는 중… (처음엔 모델을 내려받아요)")
-        let args = ["stems-local", f.root.path, "--mode", mode] + (acceptResearchWeights ? ["--accept-research-weights"] : [])
+        let quality = quality.flatMap { Self.stemQualities.contains($0) ? $0 : nil } ?? stemQuality
+        let args = ["stems-local", f.root.path, "--mode", mode, "--quality", quality]
+            + (acceptResearchWeights ? ["--accept-research-weights"] : [])
         let jobTitle = mode == "vocals"
             ? String(localized: "목소리와 반주 나누는 중…")
             : String(localized: "로컬 4·6스템 나누는 중…")
@@ -1244,14 +1270,13 @@ final class AppModel: ObservableObject {
                 self.status = String(localized: "스템 분리를 취소했어요")
             } else if ok {
                 self.status = String(localized: "로컬 스템을 나눴어요")
-            } else if text.contains("ml-mlx") || text.contains("No module named 'mlx") {
-                let msg = String(localized: "로컬 분리에 필요한 MLX 모듈이 없어요. engine에서 uv sync --extra ml-mlx 후 다시 해 주세요")
+            } else if let msg = Self.missingStemRuntime(text) {
                 self.presentError(
                     title: String(localized: "로컬 스템 분리 환경이 아직 준비되지 않았어요"),
                     summary: msg,
                     detail: text,
                     actions: [
-                        AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, acceptResearch: acceptResearchWeights)),
+                        AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, acceptResearch: acceptResearchWeights)),
                         AppError.Action(label: String(localized: "설치 안내"), primary: false, kind: .openSetupGuide),
                     ]
                 )
@@ -1262,7 +1287,48 @@ final class AppModel: ObservableObject {
                     title: String(localized: "로컬 스템을 나누지 못했어요"),
                     summary: summary,
                     detail: text,
-                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, acceptResearch: acceptResearchWeights))]
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, acceptResearch: acceptResearchWeights))]
+                )
+            }
+        }
+    }
+
+    /// The setup step a failed local split names, from the engine's own message: MLX (`[ml-mlx]`, Apple silicon)
+    /// or ONNX Runtime (`[ml-onnx]`; `[ml-win]` is the Windows GPU build of the same). nil: another failure.
+    static func missingStemRuntime(_ text: String) -> String? {
+        if text.contains("ml-mlx") || text.contains("No module named 'mlx") || text.contains("No module named 'demucs_mlx") {
+            return String(localized: "로컬 분리에 필요한 MLX 모듈이 없어요. engine에서 uv sync --extra ml-mlx 후 다시 해 주세요")
+        }
+        if text.contains("ml-onnx") || text.contains("ml-win") || text.contains("No module named 'onnxruntime") {
+            return String(localized: "로컬 분리에 필요한 ONNX Runtime이 없어요. engine에서 uv sync --extra ml-onnx 후 다시 해 주세요")
+        }
+        return nil
+    }
+
+    /// 이전 스템 되돌리기 (engine `stems-restore`): the stems a local split replaced, kept in stems/.backup, come
+    /// back, and the stems that replaced them go.
+    func restorePreviousStems() {
+        guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files, stems?.backup != nil else { return }
+        splittingStems = true
+        launchEngineJob(
+            kind: .stems,
+            title: String(localized: "이전 스템 되돌리는 중…"),
+            initialDetail: nil,
+            args: ["stems-restore", f.root.path],
+            cancellable: false,
+            in: f
+        ) { [weak self] ok, _, text in
+            guard let self else { return }
+            self.splittingStems = false
+            self.reloadStems(); self.reloadMelody()
+            if ok {
+                self.status = String(localized: "이전 스템을 되돌렸어요")
+            } else if !Self.isUVMissing(text) {
+                self.presentError(
+                    title: String(localized: "이전 스템을 되돌리지 못했어요"),
+                    summary: Self.lastError(text),
+                    detail: text,
+                    actions: []
                 )
             }
         }

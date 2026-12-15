@@ -2531,6 +2531,7 @@ private struct CardsSection: View {
     @ObservedObject var model: AppModel
     let mark: Mark
     @State private var dragging: [String: Double] = [:]   // slider values while held
+    @State private var confirmingPitchSplit = false
 
     var body: some View {
         let cards = model.cards(for: mark)
@@ -2695,24 +2696,38 @@ private struct CardsSection: View {
     }
 
     @ViewBuilder private var pitchRecoveryAction: some View {
-        if mark.stem == nil {
-            if let localStem = model.fixableStems.first(where: { model.stemPitchable($0.part) }) {
-                Button("\(localStem.shown) 대상으로 바꾸기") { model.setMarkStem(mark.id, localStem.part) }
+        Group {
+            if mark.stem == nil {
+                if let localStem = model.fixableStems.first(where: { model.stemPitchable($0.part) }) {
+                    Button("\(localStem.shown) 대상으로 바꾸기") { model.setMarkStem(mark.id, localStem.part) }
+                        .buttonStyle(TextButtonStyle(size: 11))
+                } else {
+                    Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리 (MIT · 무료)")) {
+                        splitForPitch()
+                    }
                     .buttonStyle(TextButtonStyle(size: 11))
-            } else {
-                Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리 (MIT · 무료)")) {
-                    model.separateLocalStems(mode: "vocals")
+                    .disabled(model.splittingStems)
+                }
+            } else if let s = mark.stem, !model.stemPitchable(s) {
+                Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리로 바꾸기 (MIT · 무료)")) {
+                    splitForPitch()
                 }
                 .buttonStyle(TextButtonStyle(size: 11))
                 .disabled(model.splittingStems)
             }
-        } else if let s = mark.stem, !model.stemPitchable(s) {
-            Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리로 바꾸기 (MIT · 무료)")) {
-                model.separateLocalStems(mode: "vocals")
-            }
-            .buttonStyle(TextButtonStyle(size: 11))
-            .disabled(model.splittingStems)
         }
+        .confirmationDialog(String(localized: "지금 스템을 로컬 보컬 분리로 바꿀까요?"), isPresented: $confirmingPitchSplit, titleVisibility: .visible) {
+            Button("보컬 분리 시작") { model.separateLocalStems(mode: "vocals") }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("지금 스템(\(stemsProvenance(model.stems?.source)) \(model.stems?.present.count ?? 0)개)은 지우지 않고 보관해요. 스템 섹션의 ‘이전 스템 되돌리기’로 언제든 되돌릴 수 있어요.")
+        }
+    }
+
+    /// The pitch card's own split: straight away, unless it would replace stems worth keeping (Suno's, or a
+    /// split into more than two); then it says first that those are kept and can come back.
+    private func splitForPitch() {
+        if model.localSplitReplacesKeptStems { confirmingPitchSplit = true } else { model.separateLocalStems(mode: "vocals") }
     }
 
     /// 음정/박자's move: how far the note goes in pitch (cents, ±200) and in time (ms, ±120). A marker that keeps
@@ -2951,6 +2966,35 @@ private struct SendSongToBeatView: View {
     }
 }
 
+/// Where the stems came from, as the stems section names them: a local split (with its weights' licence), a
+/// song made from a beat, or Suno's (older files say nothing: Suno).
+fileprivate func stemsProvenance(_ source: StemsFile.Source?) -> String {
+    if source?.provider == "aftertake-beat" {
+        return source?.isResearchWeights == true ? String(localized: "비트에서 만든 스템 (연구용 가중치)") : String(localized: "비트에서 만든 스템")
+    }
+    guard let source, source.isLocalSplit || source.sample_locked == true else { return String(localized: "Suno 스템") }
+    let license = source.weights_license ?? ""
+    if source.isResearchWeights { return String(localized: "로컬 분리 (연구용 가중치)") }
+    if license.hasPrefix("MIT") { return String(localized: "로컬 분리 (MIT)") }
+    return license.isEmpty ? String(localized: "로컬 분리") : String(localized: "로컬 분리 (\(license))")
+}
+
+/// The kept set, for 이전 스템 되돌리기: where it came from and how many parts.
+fileprivate func backupLabel(_ backup: StemsFile.Backup) -> String {
+    let count = backup.part_count ?? 0
+    switch backup.provider {
+    case "local-mlx"?, "local-onnx"?:
+        return StemsFile.Source.isResearchWeights(backup.weights_license)
+            ? String(localized: "로컬 분리 \(count)개 (연구용 가중치)") : String(localized: "로컬 분리 \(count)개")
+    case "aftertake-beat"?:
+        return String(localized: "비트에서 만든 스템 \(count)개")
+    case "suno"?:
+        return String(localized: "Suno 스템 \(count)개")
+    default:
+        return String(localized: "가져온 스템 \(count)개")
+    }
+}
+
 /// 스템: the song split into instruments (a free local split here, or Suno's stems brought in by an AI). Solo /
 /// mute / notes live in the timeline's gutter (notes / solo / mute icons); this section explains them, or offers
 /// the split when there are none.
@@ -2960,6 +3004,7 @@ private struct StemsSection: View {
     @State private var helpShown = false
     @State private var askingResearch = false
     @State private var confirmingLocalVocals = false
+    @State private var confirmingRestore = false
 
     var body: some View {
         let parts = model.stems?.present ?? []
@@ -2992,6 +3037,7 @@ private struct StemsSection: View {
                         HStack(spacing: 10) { localButtons }
                         VStack(alignment: .leading, spacing: 6) { localButtons }
                     }
+                    qualityPicker
                     Text("로컬로 나눈 스템은 합치면 원곡과 같아서, 음정/박자 카드로 한 음을 옮길 수 있어요.")
                         .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
@@ -3029,7 +3075,9 @@ private struct StemsSection: View {
                         Legend(symbol: "headphones", text: String(localized: "솔로: 이 스템만 듣기 (여러 개 켜면 켠 것끼리)"))
                         Legend(symbol: "speaker.slash.fill", text: String(localized: "뮤트: 이 스템 소리 끄기"))
                         Legend(symbol: "music.note", text: String(localized: "음표: 이 스템의 음을 피아노 롤로 보기"))
-                        Text(isLocal
+                        Text(model.stems?.source?.provider == "aftertake-beat"
+                             ? String(localized: "비트의 트랙을 그대로 내보낸 스템이라 합치면 원곡과 같아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들고, 음정/박자 카드로 한 음을 옮길 수 있어요. 흐린 이름은 듣기 전용이에요.")
+                             : isLocal
                              ? String(localized: "이 Mac에서 나눈 스템이라 합치면 원곡과 같아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들고, 음정/박자 카드로 한 음을 옮길 수 있어요. 흐린 이름은 듣기 전용이에요.")
                              : String(localized: "Suno가 새로 만든 스템이라 원곡과 똑같지는 않아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들어요. 흐린 이름은 듣기 전용이에요."))
                             .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
@@ -3048,17 +3096,26 @@ private struct StemsSection: View {
                                     .buttonStyle(OutlineButtonStyle())
                                     .disabled(model.splittingStems)
                                     .help("이 Mac에서 무료 MIT 모델로 보컬과 반주를 다시 나눠요. 음정/박자 편집과 발매용 보컬 수정을 쓸 수 있어요")
-                                Text("음정/박자 편집이나 발매용 보컬 다듬기가 필요하면 이 Mac에서 무료로 다시 나눌 수 있어요. 실패해도 지금 스템은 남아요.")
+                                Text("음정/박자 편집이나 발매용 보컬 다듬기가 필요하면 이 Mac에서 무료로 다시 나눌 수 있어요. 지금 스템은 보관해 두어 되돌릴 수 있어요.")
                                     .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                                     .fixedSize(horizontal: false, vertical: true)
+                                qualityPicker
                             }
                             .padding(.top, 4)
                         } else {
-                            Button("로컬 4스템으로 바꾸기 (연구용 #327)") { askingResearch = true }
+                            Button("로컬 4스템으로 바꾸기 (연구용 가중치)") { askingResearch = true }
                                 .buttonStyle(TextButtonStyle(size: 11.5))
                                 .disabled(model.splittingStems)
                                 .help("보컬·드럼·베이스·그 밖 4개 스템으로 다시 나눠요. 연구용 가중치라 먼저 안내를 확인해요")
                                 .padding(.top, 4)
+                            qualityPicker
+                        }
+                        if let backup = model.stems?.backup {
+                            Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { confirmingRestore = true }
+                                .buttonStyle(TextButtonStyle(size: 11.5))
+                                .disabled(model.splittingStems)
+                                .help("로컬 분리 전에 보관해 둔 스템으로 되돌려요")
+                                .padding(.top, 2)
                         }
                     }
                 }
@@ -3068,32 +3125,40 @@ private struct StemsSection: View {
             Button("보컬 분리 시작") { model.separateLocalStems(mode: "vocals") }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("지금 쓰던 스템(\(provenance))을 이 Mac에서 무료 MIT 모델로 나눈 보컬·반주로 바꿔요. 원곡, 마커, 이미 만든 수정본은 그대로 남고, 실패하면 지금 스템을 유지해요.")
+            Text("지금 쓰던 스템(\(provenance))을 이 Mac에서 무료 MIT 모델로 나눈 보컬·반주로 바꿔요. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요. 원곡, 마커, 이미 만든 수정본은 그대로 남고, 실패하면 지금 스템을 유지해요.")
+        }
+        .confirmationDialog(String(localized: "이전 스템으로 되돌리기"), isPresented: $confirmingRestore, titleVisibility: .visible) {
+            Button("이전 스템으로 되돌리기") { model.restorePreviousStems() }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("지금 스템(\(provenance))을 지우고 보관해 둔 \(model.stems?.backup.map(backupLabel) ?? "")으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요.")
         }
         .confirmationDialog(String(localized: "연구용 가중치로 4스템 나누기"), isPresented: $askingResearch, titleVisibility: .visible) {
             Button("동의하고 나누기") { model.separateLocalStems(mode: "4stems", acceptResearchWeights: true) }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("4스템(보컬·드럼·베이스·그 밖)은 MUSDB18로 학습한 Demucs 가중치(#327)를 써요. 이 가중치는 연구용이라 상업적 사용이 제한될 수 있어요. 발매할 곡에는 결과를 듣기와 판단에만 쓰고, 보컬 분리(MIT)를 쓰세요.")
+            Text("4스템(보컬·드럼·베이스·그 밖)에 쓰는 가중치(Demucs #327, SCNet-large)는 연구용 음원 모음 MUSDB18로 학습했어요. 그래서 상업적 사용이 제한될 수 있어요. 발매할 곡에는 결과를 듣고 판단하는 데만 쓰고, 다듬기에는 보컬 분리(MIT)를 쓰세요.")
         }
     }
 
-    private var isLocal: Bool { model.stems?.source?.provider == "local-mlx" || model.stems?.source?.sample_locked == true }
+    private var isLocal: Bool { model.stems?.source?.isLocalSplit == true || model.stems?.source?.sample_locked == true }
 
-    private var isResearch: Bool {
-        let license = model.stems?.source?.weights_license ?? ""
-        return isLocal && (license.contains("#327") || license.localizedCaseInsensitiveContains("research"))
-    }
+    private var isResearch: Bool { isLocal && model.stems?.source?.isResearchWeights == true }
 
-    /// Where the stems came from: a local split (with its weights' licence) or Suno's (older files say nothing: Suno).
-    private var provenance: String {
-        guard isLocal else { return String(localized: "Suno 스템") }
-        let license = model.stems?.source?.weights_license ?? ""
-        if license.contains("#327") || license.localizedCaseInsensitiveContains("research") {
-            return String(localized: "로컬 분리 (연구용 #327)")
+    private var provenance: String { stemsProvenance(model.stems?.source) }
+
+    /// 품질: 빠르게 or 정밀하게, for every local split from here (AppModel.stemQuality).
+    private var qualityPicker: some View {
+        HStack(spacing: 8) {
+            Text("품질").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            Picker("품질", selection: $model.stemQuality) {
+                Text("빠르게").tag("fast")
+                Text("정밀하게").tag("precise")
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .disabled(model.splittingStems)
+            .help("정밀하게는 곡을 더 촘촘히 겹쳐 나눠 경계가 매끄럽지만, 시간이 두 배쯤 걸려요")
         }
-        if license.hasPrefix("MIT") { return String(localized: "로컬 분리 (MIT)") }
-        return license.isEmpty ? String(localized: "로컬 분리") : String(localized: "로컬 분리 (\(license))")
     }
 
     @ViewBuilder private var localButtons: some View {
@@ -3101,7 +3166,7 @@ private struct StemsSection: View {
             .buttonStyle(OutlineButtonStyle())
             .disabled(model.splittingStems)
             .help("이 Mac에서 보컬과 반주로 나눠요. 크레딧이 들지 않고, 가중치는 MIT 라이선스예요. 처음엔 모델을 내려받아요")
-        Button("로컬 4스템 (연구용 #327)") { askingResearch = true }
+        Button("로컬 4스템 (연구용 가중치)") { askingResearch = true }
             .buttonStyle(OutlineButtonStyle())
             .disabled(model.splittingStems)
             .help("보컬·드럼·베이스·그 밖으로 나눠요. 연구용 가중치라 먼저 안내를 확인해요")

@@ -74,7 +74,7 @@ struct VocalRetakeSheet: View {
                 ProgressView("목소리와 반주 나누는 중…").controlSize(.small)
             } else if split == nil || failed {
                 Text(SongVocalRetake.splitHint).font(.body)
-                Text("기존 스템은 새로 분리한 목소리와 반주로 바뀌어요. 처음에는 모델을 내려받아요.")
+                Text("기존 스템은 새로 분리한 목소리와 반주로 바뀌어요. Suno 스템은 보관해 두어 스템 섹션에서 되돌릴 수 있어요. 처음에는 모델을 내려받아요.")
                     .foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
                 if attemptedSplit {
                     Text(model.activeError?.summary ?? model.status).foregroundStyle(Color(Theme.accentText))
@@ -240,15 +240,33 @@ private struct VocalRetakeControls: View {
                 deck.clip.takes?[i].latency_comp_ms = value
             }
         })
-        return HStack(spacing: 10) {
-            Text("목소리 크기")
-            Slider(value: gain, in: -12...12, step: 0.5)
-            Text(verbatim: String(format: "%+.1f dB", gain.wrappedValue)).monospacedDigit().frame(width: 66)
-            Spacer(minLength: 20)
-            Text("선택한 테이크 지연 보정")
-            Stepper(value: latency, in: -500...500, step: 1) {
-                Text(verbatim: String(format: "%+.1f ms", latency.wrappedValue)).monospacedDigit()
-            }.fixedSize()
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("목소리 크기")
+                Slider(value: gain, in: -12...12, step: 0.5)
+                Text(verbatim: String(format: "%+.1f dB", gain.wrappedValue)).monospacedDigit().frame(width: 66)
+                Spacer(minLength: 20)
+                Text("선택한 테이크 지연 보정")
+                Stepper(value: latency, in: -500...500, step: 1) {
+                    Text(verbatim: String(format: "%+.1f ms", latency.wrappedValue)).monospacedDigit()
+                }.fixedSize()
+            }
+            HStack(spacing: 10) {
+                Text("경계 페이드")
+                Picker("경계 페이드", selection: $deck.splice.tailFadeMS) {
+                    ForEach(SongVocalRetake.Splice.tailFadeChoices, id: \.self) { ms in
+                        Text(verbatim: "\(Int(ms)) ms").tag(ms)
+                    }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .help("마커가 시작할 때 원래 목소리의 끝 울림을 얼마나 천천히 줄일지예요. 앞 소절 끝이 뚝 끊기면 길게 해 보세요")
+                Spacer(minLength: 20)
+                Text("공간감 맞추기")
+                Slider(value: $deck.splice.roomBlend, in: SongVocalRetake.Splice.roomBlendRange)
+                    .frame(maxWidth: 180)
+                    .help("집에서 녹음한 마른 목소리에 짧은 울림을 조금 더해 곡의 공간에 가깝게 해요. 0이면 녹음 그대로예요")
+                Text(verbatim: "\(Int((deck.splice.roomBlend * 100).rounded()))%").monospacedDigit().frame(width: 44)
+            }
         }
     }
 

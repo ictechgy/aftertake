@@ -883,6 +883,75 @@ final class BeatRecordingCompTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: locked.path))
     }
 
+    /// Research stems (a local Demucs split, #327) taken into a beat keep their licence in beat.json, and a song
+    /// bounced from that beat says it again in stems.json, so its release checklist still warns. The licence is
+    /// not part of the render: the legacy beat's hash stays 159074523662.
+    func testResearchStemsKeepTheirLicenceThroughABeatIntoTheBouncedSong() throws {
+        let research = "Research / MUSDB18 (#327)"
+        let parent = try fixture()
+        func header(_: URL, _ midi: URL) throws {
+            try Data([0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 1, 0, 1, 1, 0xE0]).write(to: midi)
+        }
+        // a song whose stems came from a research split
+        let first = parent.appendingPathComponent("first-beat", isDirectory: true)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: false)
+        var seed = emptyBeat()
+        seed.sections[0].pattern.hits = ["kick": [StepHit(step: 0, vel: 0.8)]]
+        let song = try BeatSongBridge.createSong(from: seed, beatRoot: first, title: "Seed",
+                                                 snapshot: BeatScheduler(projectRoot: first).build(seed), exportMIDI: header)
+        let songFiles = ProjectFiles(root: song)
+        var stems = try XCTUnwrap(songFiles.read(StemsFile.self, "stems.json"))
+        XCTAssertNil(stems.source?.weights_license)                               // a plain beat: nothing to carry
+        stems.source = .init(provider: "local-mlx", mode: "4stems", model: "htdemucs", weights_license: research,
+                             sample_locked: true)
+        XCTAssertTrue(songFiles.write(stems, "stems.json"))
+
+        // into a second beat
+        let beatRoot = parent.appendingPathComponent("demo-beat", isDirectory: true)
+        try FileManager.default.createDirectory(at: beatRoot, withIntermediateDirectories: false)
+        let doc = emptyBeat()
+        let legacyHash = BeatModel.hash(doc)
+        let batch = try BeatSongBridge.importBatch(song.lastPathComponent, parts: nil, original: false, into: beatRoot)
+        XCTAssertEqual(batch.weightsLicense, research)
+        let onlyOriginal = try BeatSongBridge.importBatch(song.lastPathComponent, parts: [], original: true, into: beatRoot)
+        XCTAssertNil(onlyOriginal.weightsLicense)                                 // the original mix carries no stems
+        let inserted = try batch.inserting(into: doc, track: nil, at: 0)
+        XCTAssertEqual(inserted.stems_weights_license, research)
+        var plain = BeatAudioBatch()
+        plain.items = batch.items
+        XCTAssertEqual(try plain.inserting(into: inserted, track: nil, at: 0).stems_weights_license, research)   // kept
+        var bare = inserted
+        bare.stems_weights_license = nil
+        XCTAssertEqual(BeatModel.hash(inserted), BeatModel.hash(bare))            // not part of the render
+        XCTAssertEqual(BeatModel.hash(doc), legacyHash)
+        let encoded = try JSONEncoder().encode(inserted)
+        XCTAssertEqual(try JSONDecoder().decode(BeatDocument.self, from: encoded).stems_weights_license, research)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(bare), as: UTF8.self).contains("stems_weights_license"))
+
+        // bounced into a song: its stems.json says the licence, and so the checklist's restricted terms match
+        let bounced = try BeatSongBridge.createSong(from: inserted, beatRoot: beatRoot, title: "Demo",
+                                                    snapshot: BeatScheduler(projectRoot: beatRoot).build(inserted),
+                                                    exportMIDI: header)
+        let source = try XCTUnwrap(ProjectFiles(root: bounced).read(StemsFile.self, "stems.json")?.source)
+        XCTAssertEqual(source.provider, "aftertake-beat")
+        XCTAssertEqual(source.weights_license, research)
+        XCTAssertTrue(source.isResearchWeights)
+        XCTAssertFalse(source.isLocalSplit)
+
+        let legacy = Data("""
+        {"schema_version":1,"tempo":120,"swing":0.5,"key":{"root":0,"mode":"major"},
+        "tracks":[{"id":"kick","name":"Kick","sound":"kick","gain_db":0,"pan":0}],
+        "sections":[{"id":"a","name":"One","bars":1,"pattern":{"bars":1,"hits":{}},"chords":[null],"mute":[]}],
+        "keys":{"sound":"ep","rhythm":"comp","gain_db":0},"bass":{"sound":"808","rhythm":"kick","gain_db":0},
+        "humanize":false,"seed":7,"updated":"old"}
+        """.utf8)
+        var old = try JSONDecoder().decode(BeatDocument.self, from: legacy)
+        XCTAssertNil(old.stems_weights_license)
+        XCTAssertEqual(BeatModel.hash(old), "159074523662")
+        old.stems_weights_license = research
+        XCTAssertEqual(BeatModel.hash(old), "159074523662")
+    }
+
     @MainActor
     func testBridgeOpensTwoWayLinksAndImportsOriginalAndStemInOneUndo() throws {
         let parent = try fixture()

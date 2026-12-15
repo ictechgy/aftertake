@@ -22,6 +22,9 @@ struct BeatAudioBatch {
     var tempo: Double?
     var offset = 0.0
     var warning: String?
+    /// The song's stems were made with research weights (#327): the beat keeps the licence, so a song bounced
+    /// from it is still flagged for release.
+    var weightsLicense: String?
 
     func discard(in root: URL) {
         for item in items { BeatAudioFiles.removeRecording(item.path, in: root) }
@@ -54,6 +57,7 @@ struct BeatAudioBatch {
         }
         d.audio_tracks = tracks
         d.audio_clips = clips
+        if d.stems_weights_license == nil, let weightsLicense { d.stems_weights_license = weightsLicense }
         return d
     }
 }

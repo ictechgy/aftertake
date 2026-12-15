@@ -33,13 +33,17 @@ struct BeatDocument: Codable, Equatable {
     var audio_clips: [AudioClip]? = nil
     var linked_song: String? = nil
     var midi_mappings: [MidiMapping]? = nil
+    /// The weights licence of research stems (a local Demucs split, #327) brought into this beat from a song,
+    /// so a song bounced from it still says so (stems.json `source.weights_license`, ReleaseChecklist). Only
+    /// written when set; not part of the render hash.
+    var stems_weights_license: String? = nil
 
     var mixerRowIDs: [String] { tracks.map(\.id) + ["keys", "bass"] + effectiveInstruments.map(\.id) + effectiveAudioTracks.map(\.id) }
 
     private enum CodingKeys: String, CodingKey {
         case schema_version, tempo, swing, key, tracks, sections, keys, bass, humanize, seed, updated
         case room, instruments, clips, mixer, delay, master, automation
-        case audio_tracks, audio_clips, linked_song, midi_mappings
+        case audio_tracks, audio_clips, linked_song, midi_mappings, stems_weights_license
     }
 
     func encode(to encoder: Encoder) throws {
@@ -67,6 +71,7 @@ struct BeatDocument: Codable, Equatable {
         if let audio_clips, !audio_clips.isEmpty { try c.encode(audio_clips, forKey: .audio_clips) }
         try c.encodeIfPresent(Self.safeSlug(linked_song), forKey: .linked_song)
         if let midi_mappings, !midi_mappings.isEmpty { try c.encode(midi_mappings, forKey: .midi_mappings) }
+        try c.encodeIfPresent(stems_weights_license, forKey: .stems_weights_license)
     }
 
     var effectiveRoom: Double {
@@ -389,6 +394,7 @@ extension BeatDocument {
         audio_clips = try c.decodeIfPresent([AudioClip].self, forKey: .audio_clips)
         linked_song = try c.decodeIfPresent(String.self, forKey: .linked_song)
         midi_mappings = c.decodeOptionalList(.midi_mappings, limit: MidiMapping.limit)
+        stems_weights_license = try? c.decodeIfPresent(String.self, forKey: .stems_weights_license)
     }
 }
 

@@ -8,27 +8,107 @@ final class SongVocalRetake: Sendable {
     static let track = "retake"
     static let splitHint = String(localized: "깨끗하게 목소리만 갈아 끼우려면 먼저 로컬 보컬 분리가 필요해요")
 
+    /// The local split the new voice goes into. Any split made on this computer qualifies when it adds up to
+    /// the original (sample-locked, residual under -100 dB), was made from this audio and its weights may be
+    /// released; the runtime and the model's name do not matter. Under the new voice plays everything but the
+    /// vocals: a two-way split's instrumental, or the sum of a larger split's other parts.
+    ///
+    /// Whether the weights may be released is read from `weights_license`: research or non-commercial terms
+    /// (`isResearchWeights`: Demucs #327, SCNet-large's MUSDB18-HQ, CC-BY-NC, …) never qualify. Every engine
+    /// version writes a licence with a local split, so one without (or with an empty one) was not written by
+    /// it, and its weights are unknown: it qualifies only as the split this gate took before it read licences,
+    /// Kim MelBand RoFormer's (MIT), and never for another model or none named (`releasableWeights`).
     struct Split: Equatable, Sendable {
-        let instrumental: String
+        /// stems/ file names that sum to the backing (one for a two-way split).
+        let backing: [String]
         let vocals: String
+        /// The two-way split's instrumental: the backing in one file.
+        var instrumental: String? { backing.count == 1 ? backing[0] : nil }
+
+        /// The weights a split names may go into a released song (see `Split`).
+        static func releasableWeights(_ source: StemsFile.Source) -> Bool {
+            guard let license = source.weights_license, !license.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return source.model == "kim-melband-roformer"
+            }
+            return !source.isResearchWeights
+        }
 
         init?(_ stems: StemsFile?, audioHash: String?) {
-            guard let stems, let source = stems.source, source.provider == "local-mlx" || source.provider == "local-onnx",
-                  source.model == "kim-melband-roformer", source.mode == nil || source.mode == "vocals",
-                  source.weights_license == nil || source.weights_license?.hasPrefix("MIT") == true,
+            guard let stems, let source = stems.source, source.isLocalSplit, Self.releasableWeights(source),
                   source.sample_locked == true, (source.residual_rms_db ?? -120) < -100,
                   stems.audio_sha256 == nil || audioHash == nil || stems.audio_sha256 == audioHash else { return nil }
-            func filename(_ name: String) -> String? {
-                guard let part = stems.present.first(where: { $0.part == name }), part.pitch_ok == true,
-                      part.fix != false, part.silent != true, let path = part.file, path.hasPrefix("stems/"),
-                      path.hasSuffix(".wav") else { return nil }
+            func filename(_ part: StemPart) -> String? {
+                guard let path = part.file, path.hasPrefix("stems/"), path.hasSuffix(".wav") else { return nil }
                 return BeatDocument.safeSlug(String(path.dropFirst("stems/".count)))
             }
-            guard let backing = filename("instrumental"), let voice = filename("vocals"), backing != voice else { return nil }
-            instrumental = backing
-            vocals = voice
+            guard let voice = stems.present.first(where: { $0.part == "vocals" }), voice.pitch_ok == true,
+                  voice.fix != false, voice.silent != true, let vocals = filename(voice) else { return nil }
+            var backing: [String] = []
+            for part in stems.present where part.part != "vocals" {
+                // The parts sum to the original only all together: a silent one stays in (it still holds what
+                // little there is), a sounding one that does not line up means the sum cannot be trusted.
+                if part.silent != true, part.pitch_ok == false || part.fix == false { return nil }
+                guard let name = filename(part) else { return nil }
+                backing.append(name)
+            }
+            guard !backing.isEmpty, !backing.contains(vocals), Set(backing).count == backing.count else { return nil }
+            self.backing = backing
+            self.vocals = vocals
         }
     }
+
+    /// How the splice is made. The new voice comes in and goes out over `voiceFadeFrames` (10 ms); the old
+    /// vocal's tail at the marker's start fades out over `tailFadeMS` (10, 80 or 150 ms in the sheet), so what
+    /// rings on from the line before is not cut. `roomBlend` (0...0.4) adds a fixed set of early reflections
+    /// and a short diffuse tail to the new voice, so a dry home take sits nearer the song's space; at 0 the
+    /// result is the dry splice, sample for sample.
+    struct Splice: Equatable, Sendable {
+        static let voiceFadeFrames = 480
+        static let tailFadeChoices: [Double] = [10, 80, 150]
+        static let roomBlendRange: ClosedRange<Double> = 0...0.4
+        var tailFadeMS: Double = 80
+        var roomBlend: Double = 0
+
+        init(tailFadeMS: Double = 80, roomBlend: Double = 0) {
+            self.tailFadeMS = tailFadeMS
+            self.roomBlend = roomBlend
+        }
+
+        /// The tail fade in frames: 10...150 ms, and never longer than the marker.
+        func tailFrames(target: Int) -> Int {
+            let ms = tailFadeMS.isFinite ? min(150, max(10, tailFadeMS)) : 80
+            return max(1, min(Int((ms * BeatMixer.sampleRate / 1000).rounded()), target - 1))
+        }
+
+        var blend: Float {
+            Float(roomBlend.isFinite ? min(Self.roomBlendRange.upperBound, max(0, roomBlend)) : 0)
+        }
+    }
+
+    /// The room for `Splice.roomBlend`: per channel, (delay in frames, gain). No tap at 0, so the direct voice
+    /// keeps its level and timing; left and right differ, so a mono take opens out a little. Early reflections
+    /// (7-26 ms) and a sparse decaying tail to 60 ms from a fixed seed: the same take always sounds the same.
+    static let room: [[(Int, Float)]] = {
+        let rate = BeatMixer.sampleRate
+        var seed: UInt64 = 0x5EED_A17E
+        func next() -> Double {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(seed >> 11) / Double(1 << 53)
+        }
+        let early: [[(Double, Float)]] = [[(7.1, 0.42), (11.3, -0.30), (17.9, 0.22), (23.4, -0.16)],
+                                           [(8.3, 0.40), (13.1, -0.28), (19.7, 0.21), (26.2, -0.15)]]
+        return early.map { taps in
+            var out = taps.map { (Int(($0.0 * rate / 1000).rounded()), $0.1) }
+            var ms = 20.0
+            while ms < 60 {
+                ms += 0.8 + 1.6 * next()                       // about one tap a millisecond
+                let gain = Float(0.12 * exp(-(ms - 20) / 18)) * (next() < 0.5 ? -1 : 1)
+                out.append((Int((ms * rate / 1000).rounded()), gain))
+            }
+            let energy = out.reduce(Float(0)) { $0 + $1.1 * $1.1 }
+            return out.map { ($0.0, $0.1 / energy.squareRoot()) }   // unit energy: the blend sets the level
+        }
+    }()
 
     struct Window: Sendable {
         let frames: Range<Int>     // absolute song frames at 48 kHz
@@ -65,7 +145,14 @@ final class SongVocalRetake: Sendable {
         defer { Darwin.close(dir) }
         let stems = try BeatAudioFiles.childDirectory("stems", in: dir)
         defer { Darwin.close(stems) }
-        let backing = try BeatAudioClipLoader.window(BeatAudioFiles.input(split.instrumental, in: stems), frames: bounds.frames)
+        var sum: VoiceBuffer?
+        for name in split.backing {
+            let part = try BeatAudioClipLoader.window(BeatAudioFiles.input(name, in: stems), frames: bounds.frames)
+            guard let into = sum else { sum = part; continue }
+            guard part.channels == into.channels, part.frames == into.frames else { throw BeatAudioError.unreadable }
+            for j in 0..<(into.frames * into.channels) { into.data[j] += part.data[j] }
+        }
+        guard let backing = sum else { throw BeatAudioError.unreadable }
         let vocals = try BeatAudioClipLoader.window(BeatAudioFiles.input(split.vocals, in: stems), frames: bounds.frames)
         guard backing.channels == meta.channels, vocals.channels == backing.channels else { throw BeatAudioError.unreadable }
         self.backing = backing
@@ -119,7 +206,7 @@ final class SongVocalRetake: Sendable {
         return finishedTakes(result)
     }
 
-    func render(_ clip: AudioClip, solo: AudioTake? = nil) throws -> VoiceBuffer {
+    func render(_ clip: AudioClip, solo: AudioTake? = nil, splice: Splice = Splice()) throws -> VoiceBuffer {
         var edits = clip
         if let solo {
             edits.active_take_id = solo.id
@@ -130,25 +217,39 @@ final class SongVocalRetake: Sendable {
         if solo != nil { return voice }
         let output = VoiceBuffer(frames: backing.frames, channels: backing.channels)
         let target = window.target
-        // The local split defines the instrumental as mix - vocals. Reconstruct the original
+        // The local split defines the backing as mix - vocals. Reconstruct the original
         // handles on that same clock, without a second (possibly gapless MP3) decode.
-        let fade = max(1, min(480, (target.count - 1) / 2))
+        let fade = max(1, min(Splice.voiceFadeFrames, (target.count - 1) / 2))
+        let tail = splice.tailFrames(target: target.count)
+        func rise(_ distance: Int, _ over: Int) -> Float {
+            distance <= 0 ? 0 : distance >= over ? 1 : Float(0.5 - 0.5 * cos(Double(distance) * .pi / Double(over)))
+        }
+        // the new voice as it enters the mix: faded in and out over 10 ms inside the marker
+        var dry = [Float](repeating: 0, count: backing.frames)
+        for i in 0..<backing.frames where target.contains(i) && i < voice.frames {
+            dry[i] = rise(min(i - target.lowerBound, target.upperBound - 1 - i), fade) * voice.data[i * voice.channels]
+        }
+        let blend = splice.blend
         for i in 0..<backing.frames {
-            let distance = min(i - target.lowerBound, target.upperBound - 1 - i)
-            let amount: Float = distance <= 0 ? 0 : distance >= fade ? 1 :
-                Float(0.5 - 0.5 * cos(Double(distance) * .pi / Double(fade)))
-            let new = i < voice.frames ? voice.data[i * voice.channels] : 0
+            // the old vocal: out over the tail fade at the start, back over the voice's 10 ms at the end
+            let fromStart = i - target.lowerBound, toEnd = target.upperBound - 1 - i
+            let old: Float = fromStart <= 0 || toEnd <= 0 ? 1 : 1 - min(rise(fromStart, tail), rise(toEnd, fade))
             for ch in 0..<backing.channels {
                 let j = i * backing.channels + ch
-                let mix = backing.data[j] + (1 - amount) * oldVocal.data[j] + amount * new
+                var mix = backing.data[j] + old * oldVocal.data[j] + dry[i]
+                if blend > 0 {
+                    var wet: Float = 0
+                    for (delay, gain) in Self.room[ch % 2] where i >= delay { wet += gain * dry[i - delay] }
+                    mix += blend * wet
+                }
                 output.data[j] = min(1, max(-1, mix))
             }
         }
         return output
     }
 
-    func export(_ clip: AudioClip) throws -> URL {
-        let path = try BeatAudioFiles.writeComp(render(clip), in: root)
+    func export(_ clip: AudioClip, splice: Splice = Splice()) throws -> URL {
+        let path = try BeatAudioFiles.writeComp(render(clip, splice: splice), in: root)
         return root.appendingPathComponent(path)
     }
 }
@@ -167,6 +268,8 @@ final class VocalRetakeDeck: ObservableObject {
     @Published var looping = false
     @Published var monitor = false
     @Published var message: String?
+    /// 경계 페이드 and 공간감 맞추기 (Splice): how the take goes into the song.
+    @Published var splice = SongVocalRetake.Splice()
     let session: SongVocalRetake
     let bpm: Double
     private var player: BeatPlayer?
@@ -284,8 +387,8 @@ final class VocalRetakeDeck: ObservableObject {
         message = nil
         state = .rendering
         do {
-            let audio = try await Task.detached(priority: .userInitiated) { [session, clip] in
-                try session.render(clip, solo: solo)
+            let audio = try await Task.detached(priority: .userInitiated) { [session, clip, splice] in
+                try session.render(clip, solo: solo, splice: splice)
             }.value
             guard !closed else { return }
             let transport = BeatPlayer()
@@ -304,8 +407,8 @@ final class VocalRetakeDeck: ObservableObject {
         state = .registering
         message = nil
         do {
-            let file = try await Task.detached(priority: .userInitiated) { [session, clip] in
-                try session.export(clip)
+            let file = try await Task.detached(priority: .userInitiated) { [session, clip, splice] in
+                try session.export(clip, splice: splice)
             }.value
             guard !closed else { return }
             model.registerVocalRetake(session, wav: file) { [weak self, weak model] error in

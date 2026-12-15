@@ -71,6 +71,15 @@ final class ReleaseChecklistTests: XCTestCase {
         XCTAssertEqual(s.melodyWarnings, 1)
         m.stem_provenance?.commercial_safe = nil
         XCTAssertEqual(summary(m, codec).license, .review)
+        // Wave B: the hybrid 4-stem split's SCNet-large (MIT weights, trained on MUSDB18-HQ) is named by its
+        // licence alone, even when the record says nothing of commercial use
+        m.stem_provenance?.model = "kim-melband-roformer+scnet-large"
+        m.stem_provenance?.weights_license = "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
+        XCTAssertEqual(summary(m, codec).license, .review)
+        m.stem_provenance?.weights_license = "MIT (KimberleyJSN)"
+        m.stem_provenance?.model = "kim-melband-roformer"
+        m.stem_provenance?.commercial_safe = true
+        XCTAssertEqual(summary(m, codec).license, .checked)
     }
 
     func testCodecOverAndMissedCeiling() {

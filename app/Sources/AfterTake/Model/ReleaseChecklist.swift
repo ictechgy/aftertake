@@ -56,7 +56,7 @@ struct ReleaseChecklist {
             let terms = (p.weights_license ?? "").lowercased()
             let restricted = p.commercial_safe == false
                 || (p.commercial_safe == nil && p.model?.lowercased().contains("demucs") == true)
-                || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc"]
+                || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc", "musdb18"]
                     .contains(where: terms.contains)
             license = restricted ? .review : p.commercial_safe == true ? .checked : .pending
         } else {
