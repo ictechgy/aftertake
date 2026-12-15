@@ -280,6 +280,8 @@ enum AppJob {
     Stems,
     /// 이전 스템 되돌리기 (engine `stems-restore`)
     StemsRestore,
+    /// 외부 스템 가져오기 (engine `import --attach-to --stems-only`)
+    StemsImport,
     /// 완성본 (engine `master`), asked for by the phone (`trigger_master`)
     Master,
 }
@@ -1034,6 +1036,7 @@ impl Core {
                 EngineRequest::Checkup { args } => (args, AppJob::Checkup),
                 EngineRequest::Stems { args } => (args, AppJob::Stems),
                 EngineRequest::StemsRestore { args } => (args, AppJob::StemsRestore),
+                EngineRequest::StemsImport { args } => (args, AppJob::StemsImport),
             };
             let started = self.run_engine(args, None, None);
             let mut inner = self.lock();
@@ -1056,6 +1059,7 @@ impl Core {
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
             AppJob::Stems => s.app.stems_finished(ok, cancelled, output, &mut s.transport),
             AppJob::StemsRestore => s.app.stems_restore_finished(ok, output, &mut s.transport),
+            AppJob::StemsImport => s.app.stems_import_finished(ok, cancelled, output, &mut s.transport),
             AppJob::Master => {
                 s.app.say_key(if cancelled {
                     "완성본 만들기를 취소했어요"
@@ -1096,6 +1100,9 @@ impl Core {
                 }
                 AppJob::StemsRestore => {
                     map.insert("app".into(), json!("stems_restore"));
+                }
+                AppJob::StemsImport => {
+                    map.insert("app".into(), json!("stems_import"));
                 }
                 AppJob::Master => {
                     map.insert("app".into(), json!("master"));

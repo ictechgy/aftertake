@@ -366,6 +366,16 @@ public sealed class MainWindow : Window, IDisposable
         row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
         row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _engineJob = job["job"]?.GetValue<long>(); await Task.CompletedTask; }));
         row.Children.Add(Button("스템 분리", SeparateStemsAsync));
+        row.Children.Add(Button("외부 스템 가져오기", ImportExternalStemsAsync));
+        if (StemSummaryBadge() is string stemBadge)
+            row.Children.Add(new Border
+            {
+                Padding = new Thickness(8, 4, 8, 4),
+                CornerRadius = new CornerRadius(5),
+                Background = Brush("AfterTakeSurfaceBrush", 242, 242, 246),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = stemBadge, FontSize = 12, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) },
+            });
         row.Children.Add(Button("발매 전 점검표", ShowChecklistAsync));
         row.Children.Add(Button("완성본 만들기", MasterAsync));
         row.Children.Add(Button("Link", ShowLinkAsync));
@@ -572,6 +582,121 @@ public sealed class MainWindow : Window, IDisposable
             string modeValue = isFour ? "4stems" : "vocals";
             JsonObject job = _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept });
             _engineJob = job["job"]?.GetValue<long>();
+            await RefreshStateAsync();
+        });
+    }
+
+    private string? StemSummaryBadge()
+    {
+        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() != true) return null;
+        JsonObject stems = _state["stems"]!.AsObject();
+        string? provider = stems["provider"]?.GetValue<string>();
+        string? tool = stems["tool"]?.GetValue<string>();
+        string? tier = stems["license_tier"]?.GetValue<string>();
+        bool sampleLocked = stems["sample_locked"]?.GetValue<bool>() == true;
+        string origin = !string.IsNullOrWhiteSpace(tool) ? tool : provider switch
+        {
+            "aftertake-beat" => T("비트에서 만든 스템", "비트에서 만든 스템"),
+            "external" or "import" => T("외부 스템", "외부 스템"),
+            "local-mlx" or "local-onnx" => T("로컬 분리", "로컬 분리"),
+            "suno" => T("Suno 스템", "Suno 스템"),
+            _ => provider ?? T("스템", "스템"),
+        };
+        string tierLabel = tier switch
+        {
+            "cleared" => "확인됨",
+            "dataset_notice" => "데이터셋 안내",
+            "author_restricted" => "연구용",
+            _ => "미확인",
+        };
+        return sampleLocked ? $"{origin} · 샘플 동기화 · {tierLabel}" : $"{origin} · {tierLabel}";
+    }
+
+    private async Task ImportExternalStemsAsync()
+    {
+        var picked = new List<string>();
+        var selectedText = new TextBlock { Text = "선택한 파일·폴더가 없어요", TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) };
+        var sampleLockedCheck = new CheckBox { Content = "무손실 샘플 동기화 WAV로 검증", IsChecked = true };
+        var toolBox = new TextBox { PlaceholderText = "분리 도구 / DAW 이름 (예: Logic Pro, Moises, LALAL.AI)" };
+        var termsBox = new TextBox { PlaceholderText = "이용 약관 URL (선택)" };
+        var clearedCheck = new CheckBox { Content = "상업 사용 조건이 확인된 외부 스템으로 표시" };
+
+        var dialog = new ContentDialog
+        {
+            Title = T("외부 스템 가져오기", "외부 스템 가져오기"),
+            PrimaryButtonText = T("가져오기", "가져오기"),
+            CloseButtonText = T("취소", "취소"),
+            IsPrimaryButtonEnabled = false,
+            XamlRoot = _root.XamlRoot,
+        };
+
+        void UpdateSelectedLabel()
+        {
+            dialog.IsPrimaryButtonEnabled = picked.Count > 0;
+            if (picked.Count == 0) selectedText.Text = "선택한 파일·폴더가 없어요";
+            else selectedText.Text = $"선택한 항목 {picked.Count}개: " + string.Join(", ", picked.Select(Path.GetFileName).Take(4)) + (picked.Count > 4 ? " …" : "");
+        }
+
+        var pickFilesBtn = new Button { Content = "파일 고르기…" };
+        pickFilesBtn.Click += async (_, _) =>
+        {
+            var picker = new FileOpenPicker();
+            foreach (string ext in new[] { ".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".zip", ".mid", ".midi" }) picker.FileTypeFilter.Add(ext);
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var files = await picker.PickMultipleFilesAsync();
+            if (files is not null && files.Count > 0)
+            {
+                picked.Clear();
+                foreach (var f in files) picked.Add(f.Path);
+                UpdateSelectedLabel();
+            }
+        };
+
+        var pickFolderBtn = new Button { Content = "폴더 고르기…" };
+        pickFolderBtn.Click += async (_, _) =>
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is not null)
+            {
+                picked.Clear();
+                picked.Add(folder.Path);
+                UpdateSelectedLabel();
+            }
+        };
+
+        var pickButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        pickButtons.Children.Add(pickFilesBtn);
+        pickButtons.Children.Add(pickFolderBtn);
+
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(new TextBlock
+        {
+            Text = "DAW나 상용 도구에서 내보낸 스템 WAV·폴더·ZIP을 가져와요. 무손실 WAV 합산 검증을 통과하면 음정/박자 수정과 직접 다시 부르기를 바로 쓸 수 있어요.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brush("AfterTakeSubBrush", 105, 105, 110),
+        });
+        content.Children.Add(pickButtons);
+        content.Children.Add(selectedText);
+        content.Children.Add(sampleLockedCheck);
+        content.Children.Add(new TextBlock { Text = "분리 도구 / DAW (선택)" });
+        content.Children.Add(toolBox);
+        content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
+        content.Children.Add(termsBox);
+        content.Children.Add(clearedCheck);
+        dialog.Content = new ScrollViewer { Content = content, MaxHeight = 520 };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || picked.Count == 0) return;
+        await Safe(async () =>
+        {
+            _core.ImportStems(
+                picked,
+                tool: string.IsNullOrWhiteSpace(toolBox.Text) ? null : toolBox.Text.Trim(),
+                termsUrl: string.IsNullOrWhiteSpace(termsBox.Text) ? null : termsBox.Text.Trim(),
+                commercialCleared: clearedCheck.IsChecked == true,
+                sampleLocked: sampleLockedCheck.IsChecked == true);
             await RefreshStateAsync();
         });
     }

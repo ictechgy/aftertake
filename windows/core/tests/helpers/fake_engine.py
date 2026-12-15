@@ -187,6 +187,73 @@ def main(argv):
         os.remove(kept)
         print(json.dumps({"restored": True, "parts": len(data.get("parts", []))}), flush=True)
         return 0
+    if mode == "import":
+        args = argv[1:]
+        project = None
+        provider = None
+        tool = None
+        terms_url = None
+        commercial = False
+        sample_locked = False
+        paths = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                paths = args[i + 1:]
+                break
+            elif a == "--attach-to" and i + 1 < len(args):
+                project = args[i + 1]; i += 2
+            elif a == "--provider" and i + 1 < len(args):
+                provider = args[i + 1]; i += 2
+            elif a == "--tool" and i + 1 < len(args):
+                tool = args[i + 1]; i += 2
+            elif a == "--terms-url" and i + 1 < len(args):
+                terms_url = args[i + 1]; i += 2
+            elif a == "--commercial-cleared":
+                commercial = True; i += 1
+            elif a == "--sample-locked":
+                sample_locked = True; i += 1
+            elif a in ("--json", "--stems-only", "--midi-only", "--force"):
+                i += 1
+            else:
+                paths.append(a); i += 1
+        if not project:
+            return 2
+        write_json(os.path.join(project, "stems-import-args.json"), argv)
+        if any("mismatch" in os.path.basename(p) for p in paths) and sample_locked:
+            print("✗ 가져온 스템이 원곡과 샘플 단위로 일치하지 않아 리테이크/음정 수정에 쓸 수 없어요.", file=sys.stderr, flush=True)
+            return 1
+        with open(os.path.join(project, "project.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        with open(os.path.join(project, meta["audio"]), "rb") as f:
+            audio = f.read()
+        os.makedirs(os.path.join(project, "stems"), exist_ok=True)
+        for part in ("vocals", "instrumental"):
+            with open(os.path.join(project, "stems", part + ".wav"), "wb") as f:
+                f.write(audio)
+        src = {"provider": provider or "import", "sample_locked": sample_locked}
+        if tool:
+            src["tool"] = tool
+        if terms_url:
+            src["terms_url"] = terms_url
+        if commercial:
+            src["commercial_safe"] = True
+            src["license_tier"] = "cleared"
+        else:
+            src["commercial_safe"] = False
+            src["license_tier"] = "unverified"
+        made = {
+            "schema_version": 1,
+            "generation": "extfake1",
+            "at": "2026-12-16T05:00:00Z",
+            "parts": [{"part": p, "name": p, "file": "stems/" + p + ".wav", "fix": True, "pitch_ok": sample_locked}
+                      for p in ("vocals", "instrumental")],
+            "source": src,
+        }
+        write_json(os.path.join(project, "stems.json"), made)
+        print(json.dumps({"folder": project, "attached": True, "mix": None, "stems": [os.path.basename(p) for p in paths], "midi": [], "skipped": []}), flush=True)
+        return 0
     if mode == "heartbeat":
         n = 0
         while True:

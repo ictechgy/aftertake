@@ -121,6 +121,8 @@ final class AppModel: ObservableObject {
     @Published var showReleaseChecklist = false
     @Published var showShortcuts = false
     @Published var showLinkSheet = false
+    @Published var showingImportStemsSheet = false
+    @Published var importStemsPresetSampleLocked = false
     @Published var linkRunning = false
     @Published var linkPort = 48120
     @Published var linkPIN = ""
@@ -178,9 +180,17 @@ final class AppModel: ObservableObject {
         let cancellable: Bool
     }
 
+    struct StemImportOptions: Equatable {
+        var sampleLocked: Bool = false
+        var provider: String? = nil
+        var tool: String? = nil
+        var termsURL: String? = nil
+        var commercialCleared: Bool = false
+    }
+
     struct AppError: Identifiable, Equatable {
         enum ActionKind: Equatable {
-            case retryImport([URL], SongImportMode, slug: String?)
+            case retryImport([URL], SongImportMode, slug: String?, stemOptions: StemImportOptions? = nil)
             case openExistingProject(URL)
             case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
             case retryLocalStems(mode: String, quality: String, acceptResearch: Bool)
@@ -679,8 +689,8 @@ final class AppModel: ObservableObject {
     func performErrorAction(_ action: AppError.Action) {
         dismissError()
         switch action.kind {
-        case .retryImport(let urls, let mode, let slug):
-            importSong(urls, slug: slug, mode: mode)
+        case .retryImport(let urls, let mode, let slug, let stemOptions):
+            importSong(urls, slug: slug, mode: mode, stemOptions: stemOptions)
         case .openExistingProject(let url):
             open(url)
         case .retryNewBeat(let title, let template, let showVibePicker):
@@ -4581,19 +4591,46 @@ final class AppModel: ObservableObject {
         return try? JSONDecoder().decode(type, from: Data(line.utf8))
     }
 
+    static func stemImportArgs(projectPath: String, urls: [URL], options: StemImportOptions = StemImportOptions()) -> [String] {
+        var args = ["import", "--json", "--attach-to", projectPath, "--stems-only"]
+        let trimmedTool = options.tool?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedTerms = options.termsURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let explicitProvider = options.provider?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasExternalMeta = options.sampleLocked || options.commercialCleared || !trimmedTool.isEmpty || !trimmedTerms.isEmpty
+        let provider = !explicitProvider.isEmpty ? explicitProvider : (hasExternalMeta ? "external" : "")
+        if !provider.isEmpty { args += ["--provider", provider] }
+        if !trimmedTool.isEmpty { args += ["--tool", trimmedTool] }
+        if !trimmedTerms.isEmpty { args += ["--terms-url", trimmedTerms] }
+        if options.commercialCleared { args.append("--commercial-cleared") }
+        if options.sampleLocked { args.append("--sample-locked") }
+        args += ["--"] + urls.map(\.path)
+        return args
+    }
+
+    func presentImportStems(sampleLocked: Bool = false) {
+        guard meta != nil, canImportMIDI else { return }
+        importStemsPresetSampleLocked = sampleLocked
+        showingImportStemsSheet = true
+    }
+
     func importSong(_ url: URL, slug: String? = nil) { importSong([url], slug: slug) }
 
-    func importSong(_ urls: [URL], slug: String? = nil, mode: SongImportMode = .new) {
+    func importSong(_ urls: [URL], slug: String? = nil, mode: SongImportMode = .new, stemOptions: StemImportOptions? = nil) {
         guard !isImportingOrCreating, !importingMIDI, let first = urls.first else { return }
         let target = mode == .new ? nil : files
         guard mode == .new || (target != nil && !splittingStems) else { return }
         let gen = navigationGeneration
-        var args = ["import", "--json"]
-        if let target { args += ["--attach-to", target.root.path] }
-        if mode == .stems { args.append("--stems-only") }
-        if mode == .midi { args.append("--midi-only"); importingMIDI = true }
-        if let slug { args += ["--slug", slug] }
-        args += ["--"] + urls.map(\.path)
+        var args: [String]
+        if mode == .stems, let target {
+            args = Self.stemImportArgs(projectPath: target.root.path, urls: urls, options: stemOptions ?? StemImportOptions())
+        } else {
+            args = ["import", "--json"]
+            if let target { args += ["--attach-to", target.root.path] }
+            if mode == .stems { args.append("--stems-only") }
+            if mode == .midi { args.append("--midi-only"); importingMIDI = true }
+            if let slug { args += ["--slug", slug] }
+            args += ["--"] + urls.map(\.path)
+        }
         status = String(localized: "가져오는 중: \(first.lastPathComponent)…")
         launchEngineJob(kind: mode == .midi ? .midi : .importing,
                         title: String(localized: "가져오는 중: \(first.lastPathComponent)"),
@@ -4608,7 +4645,7 @@ final class AppModel: ObservableObject {
             }
             guard ok, let result = Self.engineResult(SongImportResult.self, text) else {
                 if !Self.isUVMissing(text) {
-                    self.presentImportError(sourceURLs: urls, mode: mode, attemptedSlug: slug,
+                    self.presentImportError(sourceURLs: urls, mode: mode, attemptedSlug: slug, stemOptions: stemOptions,
                                             output: ok ? String(localized: "변환 결과를 읽지 못했어요.") : text)
                 }
                 return
@@ -4643,7 +4680,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func presentImportError(sourceURLs: [URL], mode: SongImportMode, attemptedSlug: String?, output: String) {
+    private func presentImportError(sourceURLs: [URL], mode: SongImportMode, attemptedSlug: String?,
+                                    stemOptions: StemImportOptions? = nil, output: String) {
         let errLine = Self.lastError(output)
         if let existingURL = Self.extractDuplicateProjectURL(from: output) {
             let newSlug = Self.uniqueProjectSlug(base: existingURL.lastPathComponent)
@@ -4653,7 +4691,7 @@ final class AppModel: ObservableObject {
                 detail: output,
                 actions: [
                     AppError.Action(label: String(localized: "기존 작업 열기"), primary: true, kind: .openExistingProject(existingURL)),
-                    AppError.Action(label: String(localized: "새 사본으로 가져오기"), primary: false, kind: .retryImport(sourceURLs, mode, slug: newSlug)),
+                    AppError.Action(label: String(localized: "새 사본으로 가져오기"), primary: false, kind: .retryImport(sourceURLs, mode, slug: newSlug, stemOptions: stemOptions)),
                 ]
             )
             return
@@ -4663,7 +4701,7 @@ final class AppModel: ObservableObject {
             title: String(localized: "곡을 가져오지 못했어요"),
             summary: summary,
             detail: output,
-            actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryImport(sourceURLs, mode, slug: attemptedSlug))]
+            actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryImport(sourceURLs, mode, slug: attemptedSlug, stemOptions: stemOptions))]
         )
     }
 

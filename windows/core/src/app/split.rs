@@ -18,6 +18,7 @@ pub const STEM_QUALITIES: [&str; 2] = ["fast", "precise"];
 pub enum StemJob {
     Split,
     Restore,
+    Import,
 }
 
 impl StemJob {
@@ -25,6 +26,7 @@ impl StemJob {
         match self {
             StemJob::Split => "split",
             StemJob::Restore => "restore",
+            StemJob::Import => "import",
         }
     }
 }
@@ -38,7 +40,9 @@ pub enum StemRefusal {
     Quality,
     /// 4 or 6 stems without the research-weights notice agreed to
     Consent,
-    /// a split or a restore is running
+    /// no file or folder paths given for external import
+    EmptyPaths,
+    /// a split, restore or import is running
     Busy,
     /// no set kept in stems/.backup
     NoBackup,
@@ -138,6 +142,88 @@ impl SongApp {
         }
     }
 
+    /// 외부 스템 가져오기: runs `import --json --attach-to <project> --stems-only` with optional
+    /// lossless sample-locked verification and provenance flags (`provider`, `tool`, `terms_url`, `commercial_cleared`).
+    pub fn import_external_stems(
+        &mut self,
+        paths: &[String],
+        provider: Option<&str>,
+        tool: Option<&str>,
+        terms_url: Option<&str>,
+        commercial_cleared: bool,
+        sample_locked: bool,
+    ) -> Result<(), StemRefusal> {
+        if self.stem_job.is_some() {
+            return Err(StemRefusal::Busy);
+        }
+        let cleaned_paths: Vec<String> = paths
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .collect();
+        if cleaned_paths.is_empty() {
+            return Err(StemRefusal::EmptyPaths);
+        }
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
+        let tool = tool.map(str::trim).filter(|s| !s.is_empty());
+        let terms_url = terms_url.map(str::trim).filter(|s| !s.is_empty());
+        let explicit_provider = provider.map(str::trim).filter(|s| !s.is_empty());
+        let has_external_meta = sample_locked || commercial_cleared || tool.is_some() || terms_url.is_some();
+        let chosen_provider = explicit_provider.or(has_external_meta.then_some("external"));
+
+        let mut args = vec![
+            "import".to_string(),
+            "--json".into(),
+            "--attach-to".into(),
+            root.to_string_lossy().into_owned(),
+            "--stems-only".into(),
+        ];
+        if let Some(p) = chosen_provider {
+            args.push("--provider".into());
+            args.push(p.into());
+        }
+        if let Some(t) = tool {
+            args.push("--tool".into());
+            args.push(t.into());
+        }
+        if let Some(u) = terms_url {
+            args.push("--terms-url".into());
+            args.push(u.into());
+        }
+        if commercial_cleared {
+            args.push("--commercial-cleared".into());
+        }
+        if sample_locked {
+            args.push("--sample-locked".into());
+        }
+        args.push("--".into());
+        args.extend(cleaned_paths);
+
+        self.stem_job = Some(StemJob::Import);
+        self.say_key("외부 스템 가져오는 중…");
+        self.engine_requests.push(EngineRequest::StemsImport { args });
+        Ok(())
+    }
+
+    pub fn stems_import_finished(&mut self, ok: bool, cancelled: bool, output: &str, deck: &mut dyn Deck) {
+        self.stem_job = None;
+        self.reload("stems.json", deck);
+        self.reload("melody.json", deck);
+        if cancelled {
+            self.say_key("외부 스템 가져오기를 취소했어요");
+        } else if ok {
+            self.say_key("외부 스템을 가져왔어요");
+        } else {
+            let last = last_line(output);
+            self.say(if last.is_empty() {
+                Text::key("외부 스템을 가져오지 못했어요")
+            } else {
+                Text::Concat(vec![Text::key("외부 스템을 가져오지 못했어요: "), Text::plain(last)])
+            });
+        }
+    }
+
     /// The state's "stems": where the stems came from and what can be done with them.
     pub(crate) fn stems_state(&self) -> Value {
         let source = self.stems.as_ref().and_then(|s| s.source.as_ref());
@@ -147,11 +233,14 @@ impl SongApp {
             "generation": self.stems.as_ref().and_then(|s| s.generation.clone()),
             "running": self.stem_job.map(StemJob::raw),
             "provider": source.and_then(|s| s.provider.clone()),
+            "tool": source.and_then(|s| s.tool.clone()),
+            "terms_url": source.and_then(|s| s.terms_url.clone()),
             "mode": source.and_then(|s| s.mode.clone()),
             "model": source.and_then(|s| s.model.clone()),
             "weights_license": source.and_then(|s| s.weights_license.clone()),
             "license_tier": source.map(|s| s.license_tier().as_str()),
             "is_local_split": source.is_some_and(|s| s.is_local_split()),
+            "is_external_split": source.is_some_and(|s| s.is_external_split()),
             "is_research_weights": source.is_some_and(|s| s.is_research_weights()),
             "sample_locked": source.and_then(|s| s.sample_locked),
             "quality": source.and_then(|s| s.quality.clone()),

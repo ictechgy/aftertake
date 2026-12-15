@@ -601,3 +601,72 @@ def test_dual_guitar_merge_and_sample_locked_external_wav_import(tmp_path):
     encode(drums + bass + elec + acoust + other, bad_dir / "other.wav", SR, float32=True)
     with pytest.raises(ProjectError, match="일치하지 않아"):
         stems.import_stems(project_ext, bad_dir, sample_locked=True, log=_quiet)
+
+
+def test_cli_import_attaches_sample_locked_external_wav_and_refuses_mismatch(tmp_path, capsys):
+    from aftertake_engine import cli
+    from test_pitch_fix import NOTES, _band, _sung
+    import json
+
+    vocals, acc = _sung(NOTES), _band()
+    mix = (vocals + acc).astype(np.float32)
+    proj, _ = _stem_project(tmp_path / "proj_cli", mix, {})
+
+    good = tmp_path / "good"
+    good.mkdir()
+    vocals_wav = good / "vocals.wav"
+    acc_wav = good / "instrumental.wav"
+    encode(vocals, vocals_wav, SR, float32=True)
+    encode(acc, acc_wav, SR, float32=True)
+
+    rc = cli.main([
+        "import",
+        "--attach-to", str(proj.root),
+        "--stems-only",
+        "--sample-locked",
+        "--provider", "external",
+        "--tool", "Logic Pro",
+        "--terms-url", "https://example.com/terms",
+        "--commercial-cleared",
+        "--json",
+        "--",
+        str(vocals_wav),
+        str(acc_wav),
+    ])
+    assert rc == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    report = json.loads(lines[-1])
+    assert report["attached"] is True
+    assert set(report["stems"]) == {"vocals.wav", "instrumental.wav"}
+
+    saved = read_json(proj.root / "stems.json")
+    src = saved["source"]
+    assert src["sample_locked"] is True
+    assert src["license_tier"] == "cleared"
+    assert src["commercial_safe"] is True
+    assert src["provider"] == "external"
+    assert src["tool"] == "Logic Pro"
+    assert src["terms_url"] == "https://example.com/terms"
+    by_part = {p["part"]: p for p in saved["parts"]}
+    assert by_part["vocals"]["pitch_ok"] is True
+
+    # Negative: non-summing WAVs under --sample-locked fail and preserve prior stems.json
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    bad_v = bad / "vocals.wav"
+    bad_i = bad / "instrumental.wav"
+    encode(-vocals, bad_v, SR, float32=True)
+    encode(acc, bad_i, SR, float32=True)
+    rc_bad = cli.main([
+        "import",
+        "--attach-to", str(proj.root),
+        "--stems-only",
+        "--sample-locked",
+        "--provider", "external",
+        "--json",
+        "--",
+        str(bad_v),
+        str(bad_i),
+    ])
+    assert rc_bad != 0
+    assert read_json(proj.root / "stems.json") == saved

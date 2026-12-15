@@ -668,6 +668,25 @@ fn local_stems_through_the_c_abi() {
     let said = &state["status"];
     assert_eq!(said["parts"][0]["key"], "스템을 나누지 못했어요: ", "{said}");
     assert!(said["ko"].as_str().unwrap().contains("6stems"), "{said}");
+
+    // external sample-locked WAV import: empty paths refused, then valid import sets provenance and reloads stems
+    refused(handle, json!({"type": "ImportStems", "paths": []}), "invalid_argument");
+    assert_eq!(ok(handle, json!({"type": "ImportStems", "paths": ["vocals.wav", "instrumental.wav"], "tool": "Logic Pro", "terms_url": "https://example.com/terms", "commercial_cleared": true, "sample_locked": true}))["started"], true);
+    assert_eq!(stems(handle)["running"], "import");
+    refused(handle, json!({"type": "SeparateLocalStems", "accept_research_weights": true}), "invalid_argument");
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("stems_import")), "{seen:?}");
+    let import_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-import-args.json")).unwrap()).unwrap();
+    assert!(import_args.contains(&"--sample-locked".to_string()) && import_args.contains(&"--commercial-cleared".to_string()) && import_args.contains(&"--provider".to_string()));
+    let imported = stems(handle);
+    assert_eq!(
+        (imported["provider"].as_str(), imported["tool"].as_str(), imported["terms_url"].as_str(), imported["is_external_split"].as_bool(), imported["sample_locked"].as_bool(), imported["license_tier"].as_str()),
+        (Some("external"), Some("Logic Pro"), Some("https://example.com/terms"), Some(true), Some(true), Some("cleared")),
+        "{imported}"
+    );
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "외부 스템을 가져왔어요");
+
     // SAFETY: ended once
     unsafe { aftertake_core_destroy(handle) };
 }

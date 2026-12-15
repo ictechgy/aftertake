@@ -121,6 +121,8 @@ pub enum EngineRequest {
     Stems { args: Vec<String> },
     /// `stems-restore <project> --json`: 이전 스템 되돌리기.
     StemsRestore { args: Vec<String> },
+    /// `import --json --attach-to <project> --stems-only ...`: 외부 스템 가져오기.
+    StemsImport { args: Vec<String> },
 }
 
 /// A fix whose audio is being read, to be switched to once it is in (when nothing else was chosen meanwhile).

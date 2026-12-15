@@ -329,9 +329,29 @@ def _bundle_text(files: list[Path], audio: Path, suffix: str) -> Path | None:
     return texts[0] if texts else None
 
 
+def _external_stem_source(
+    provider: str | None = None,
+    tool: str | None = None,
+    terms_url: str | None = None,
+    commercial_cleared: bool = False,
+) -> dict | None:
+    """Build an optional `stems.import_stems` source dictionary from CLI/import provenance flags."""
+    src: dict = {}
+    for key, value in (("provider", provider), ("tool", tool), ("terms_url", terms_url)):
+        if isinstance(value, str):
+            trimmed = value.strip()
+            if trimmed:
+                src[key] = trimmed
+    if commercial_cleared:
+        src["commercial_safe"] = True
+    return src or None
+
+
 def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path | None = None,
                 slug: str | None = None, force: bool = False, log=print, *, attach_to: Project | None = None,
-                stems_only: bool = False, midi_only: bool = False, report: dict | None = None) -> Path:
+                stems_only: bool = False, midi_only: bool = False, report: dict | None = None,
+                provider: str | None = None, tool: str | None = None, terms_url: str | None = None,
+                commercial_cleared: bool = False, sample_locked: bool = False) -> Path:
     """Import a bundle, or attach its stems and MIDI to an open song. Keep the Path API for callers."""
     from . import melody
 
@@ -387,12 +407,24 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
                 else:
                     song.lyrics = "\n".join(c.text for c in L.parse_lrc(lrc))
 
+        stem_source = _external_stem_source(
+            provider=provider,
+            tool=tool,
+            terms_url=terms_url,
+            commercial_cleared=commercial_cleared,
+        )
         skipped = [p.name for p in files if p not in matched]
         if skipped:
             log(tr("건너뛴 파일: {names}", names=", ".join(skipped)))
         if attach:
             if parts:
-                stems.import_stems(attach_to, list(parts), log=log)
+                stems.import_stems(
+                    attach_to,
+                    list(parts),
+                    source=stem_source,
+                    sample_locked=True if sample_locked else None,
+                    log=log,
+                )
             if midis:
                 melody.import_midi(attach_to, midis, log=log, skipped=skipped)
         else:
@@ -403,7 +435,8 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
             origin = origin.resolve()
             dst = _import_project(origin if origin.is_dir() else origin.parent, mix, song, suno_words, slug, force, log,
                                   archive=None if origin.is_dir() else origin, lrc_text=lrc or None,
-                                  stem_files=list(parts), midis=midis, skipped=skipped, allow_untimed=not meta)
+                                  stem_files=list(parts), midis=midis, skipped=skipped, allow_untimed=not meta,
+                                  stem_source=stem_source, sample_locked=sample_locked)
         if report is not None:
             report.update(folder=str(dst), attached=bool(attach), mix=mix.name if mix else None,
                           stems=[p.name for p in parts], midi=[p.name for p in midis], skipped=skipped)
@@ -412,7 +445,8 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
 
 def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path | None, slug: str | None,
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
-                    stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False) -> Path:
+                    stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False,
+                    stem_source: dict | None = None, sample_locked: bool = False) -> Path:
     if slug is not None:
         slug_s = _os.nfc(slug.strip()) if isinstance(slug, str) else ""
         # one folder name, and one Windows can hold too (no `:` or `?`, no trailing dot, not a device name):
@@ -526,7 +560,13 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
                 write_json(dst / name, empty)
         (dst / "candidates").mkdir(exist_ok=True)
         if stem_files:
-            stems.import_stems(Project(dst), stem_files, log=log)
+            stems.import_stems(
+                Project(dst),
+                stem_files,
+                source=stem_source,
+                sample_locked=True if sample_locked else None,
+                log=log,
+            )
         elif (dst / "stems.json").is_file() and not (dst / "stems.json").is_symlink() and old_audio_sha != new_audio_sha:
             proj = Project(dst)
             with proj.lock():

@@ -486,6 +486,27 @@ public sealed class AfterTakeCoreClient : IDisposable
     /// an engine_done event with "app": "stems_restore".</summary>
     public void RestoreStemsBackup() => Command(new { type = "RestoreStemsBackup" });
 
+    /// <summary>Imports external stem files, folders, or Suno ZIPs onto the open song (engine
+    /// <c>import --attach-to --stems-only</c>); its end is an <c>engine_done</c> event with
+    /// <c>"app": "stems_import"</c>.</summary>
+    public void ImportStems(
+        IReadOnlyList<string> paths,
+        string? provider = null,
+        string? tool = null,
+        string? termsUrl = null,
+        bool commercialCleared = false,
+        bool sampleLocked = false) =>
+        Command(new
+        {
+            type = "ImportStems",
+            paths = new List<string>(paths),
+            provider,
+            tool,
+            terms_url = termsUrl,
+            commercial_cleared = commercialCleared,
+            sample_locked = sampleLocked,
+        });
+
     // cards
 
     /// <summary>One card of a marker (<paramref name="kind"/>: declick, denoise, deess, deshimmer, eq, …);

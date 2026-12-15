@@ -327,6 +327,16 @@ internal static class Program
                 {
                     Check(e.Code == "invalid_argument", "RestoreStemsBackup without a kept set is refused: " + e.Code);
                 }
+                try
+                {
+                    core.ImportStems(Array.Empty<string>(), tool: "Logic Pro", sampleLocked: true);
+                    Check(false, "ImportStems with empty paths is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "ImportStems with empty paths is refused: " + e.Code);
+                }
+                Check(core.GetAppState()["stems"]!["running"] is null, "a refused external import starts nothing");
 
                 // events: the screen's own writes are no news
                 System.Threading.Thread.Sleep(20);

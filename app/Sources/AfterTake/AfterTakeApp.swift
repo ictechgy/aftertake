@@ -296,16 +296,19 @@ enum Panels {
         }
     }
 
-    static func importStems(_ model: AppModel) {
-        guard model.meta != nil, model.canImportMIDI else { return }
+    static func importStems(_ model: AppModel, sampleLocked: Bool = false) {
+        model.presentImportStems(sampleLocked: sampleLocked)
+    }
+
+    static func pickStemsURLs() -> [URL]? {
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.canChooseFiles = true
         p.allowsMultipleSelection = true
         p.allowedContentTypes = [.audio, .midi, .zip, .folder]
-        p.prompt = String(localized: "가져오기")
+        p.prompt = String(localized: "선택")
         p.message = String(localized: "스템 파일이나 폴더, Suno ZIP을 선택하세요. 지금 곡의 스템을 교체하고 함께 있는 MIDI도 가져와요.")
-        if p.runModal() == .OK { model.importSong(p.urls, mode: .stems) }
+        return p.runModal() == .OK ? p.urls : nil
     }
 
     static func importMIDI(_ model: AppModel) {

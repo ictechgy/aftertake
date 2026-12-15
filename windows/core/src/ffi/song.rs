@@ -212,6 +212,22 @@ pub enum SongCommand {
     /// 이전 스템 되돌리기 (engine `stems-restore`): the set a local split kept in stems/.backup (the state's
     /// `stems.can_restore_backup`); its end is an engine_done with "app": "stems_restore".
     RestoreStemsBackup,
+    /// 외부 스템 가져오기 (engine `import --attach-to <project> --stems-only`): external WAV/ZIP stems with
+    /// optional lossless sample-lock verification (`sample_locked`) and provenance metadata (`provider`, `tool`,
+    /// `terms_url`, `commercial_cleared`). Its end is an `engine_done` with `"app": "stems_import"`.
+    ImportStems {
+        paths: Vec<String>,
+        #[serde(default)]
+        provider: Option<String>,
+        #[serde(default)]
+        tool: Option<String>,
+        #[serde(default)]
+        terms_url: Option<String>,
+        #[serde(default)]
+        commercial_cleared: Option<bool>,
+        #[serde(default)]
+        sample_locked: Option<bool>,
+    },
 
     // cards
     /// One card of a marker (`kind`: declick, denoise, deess, …); `render` false waits for more changes.
@@ -556,14 +572,29 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
                 StemRefusal::Mode => invalid(format!("mode {mode:?} (vocals, 4stems or 6stems)")),
                 StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
                 StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
-                StemRefusal::Busy | StemRefusal::NoBackup => invalid("a stem split or restore is running"),
+                StemRefusal::Busy | StemRefusal::NoBackup | StemRefusal::EmptyPaths => invalid("a stem split, restore or import is running"),
             })?;
             json!({"started": true})
         }
         C::RestoreStemsBackup => {
             app.restore_stems_backup().map_err(|why| match why {
                 StemRefusal::NoBackup => invalid("no stems kept in stems/.backup"),
-                _ => invalid("a stem split or restore is running"),
+                _ => invalid("a stem split, restore or import is running"),
+            })?;
+            json!({"started": true})
+        }
+        C::ImportStems { paths, provider, tool, terms_url, commercial_cleared, sample_locked } => {
+            app.import_external_stems(
+                &paths,
+                provider.as_deref(),
+                tool.as_deref(),
+                terms_url.as_deref(),
+                commercial_cleared.unwrap_or(false),
+                sample_locked.unwrap_or(false),
+            )
+            .map_err(|why| match why {
+                StemRefusal::EmptyPaths => invalid("ImportStems needs at least one file or folder path"),
+                _ => invalid("a stem split, restore or import is running"),
             })?;
             json!({"started": true})
         }

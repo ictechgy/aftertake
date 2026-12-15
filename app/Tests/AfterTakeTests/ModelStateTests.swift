@@ -2253,4 +2253,52 @@ final class ModelStateTests: XCTestCase {
         model.choose(nil, for: id)
         XCTAssertFalse(model.staleChosenMarks.contains(id))
     }
+
+    func testStemImportArgsIncludesSampleLockedAndProvenanceOptions() {
+        let urls = [
+            URL(fileURLWithPath: "/tmp/-vocals.wav"),
+            URL(fileURLWithPath: "/tmp/instrumental.wav"),
+        ]
+
+        // Default: no external metadata flags added, double-dash precedes file paths
+        let basic = AppModel.stemImportArgs(projectPath: "/tmp/proj", urls: urls)
+        XCTAssertEqual(basic, [
+            "import", "--json", "--attach-to", "/tmp/proj", "--stems-only",
+            "--", "/tmp/-vocals.wav", "/tmp/instrumental.wav",
+        ])
+
+        // Sample-locked without explicit provider defaults provider=external and trims tool/URL whitespace
+        let sampleLocked = AppModel.stemImportArgs(
+            projectPath: "/tmp/proj",
+            urls: urls,
+            options: AppModel.StemImportOptions(
+                sampleLocked: true,
+                provider: "  ",
+                tool: "  Logic Pro  ",
+                termsURL: " https://example.com/terms\n",
+                commercialCleared: true
+            )
+        )
+        XCTAssertEqual(sampleLocked, [
+            "import", "--json", "--attach-to", "/tmp/proj", "--stems-only",
+            "--provider", "external",
+            "--tool", "Logic Pro",
+            "--terms-url", "https://example.com/terms",
+            "--commercial-cleared",
+            "--sample-locked",
+            "--", "/tmp/-vocals.wav", "/tmp/instrumental.wav",
+        ])
+
+        // Explicit provider overrides default
+        let explicit = AppModel.stemImportArgs(
+            projectPath: "/tmp/proj",
+            urls: urls,
+            options: AppModel.StemImportOptions(sampleLocked: false, provider: "suno", tool: nil, termsURL: nil, commercialCleared: false)
+        )
+        XCTAssertEqual(explicit, [
+            "import", "--json", "--attach-to", "/tmp/proj", "--stems-only",
+            "--provider", "suno",
+            "--", "/tmp/-vocals.wav", "/tmp/instrumental.wav",
+        ])
+    }
 }

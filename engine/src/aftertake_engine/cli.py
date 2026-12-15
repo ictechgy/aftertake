@@ -24,6 +24,15 @@ def _song(ref: str) -> Project:
     return p
 
 
+def _add_external_stem_args(parser: argparse.ArgumentParser) -> None:
+    """Attach external stem provenance and sample-lock flags shared by `import` and `stems`."""
+    parser.add_argument("--provider", help="스템 출처(예: external, suno, import)")
+    parser.add_argument("--tool", help="외부 분리 도구/DAW 이름(예: Logic Pro, Moises, LALAL.AI)")
+    parser.add_argument("--terms-url", help="외부 도구·음원 이용 약관 URL")
+    parser.add_argument("--commercial-cleared", action="store_true", help="상업 사용 조건이 확인된 외부 스템으로 표시")
+    parser.add_argument("--sample-locked", action="store_true", help="무손실 WAV 합산·지연 검증 후 샘플 동기화 허용")
+
+
 def main(argv: list[str] | None = None) -> int:
     _os.utf8_stdio()           # before argparse prints its Korean help: a Windows pipe is cp949 otherwise
     ap = argparse.ArgumentParser(prog="aftertake-engine")
@@ -38,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--suno-words", help="Suno audio-lyrics-alignment 결과 JSON 파일")
     a.add_argument("--slug")
     a.add_argument("--force", action="store_true", help="이미 있으면 오디오와 가사만 다시 가져오기")
+    _add_external_stem_args(a)
 
     sub.add_parser("list", help="프로젝트 목록")
     nb = sub.add_parser("new-beat", help="새 비트 프로젝트 만들기 (project.json만; 비트는 앱이 씀)")
@@ -91,11 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("folder")
     st.add_argument("--clip-id")
     st.add_argument("--mode", choices=["two", "twelve", "vocals", "4stems", "6stems"])
-    st.add_argument("--provider", help="스템 출처(예: external, suno, import)")
-    st.add_argument("--tool", help="외부 분리 도구/DAW 이름(예: Logic Pro, Moises, LALAL.AI)")
-    st.add_argument("--terms-url", help="외부 도구·음원 이용 약관 URL")
-    st.add_argument("--commercial-cleared", action="store_true", help="상업 사용 조건이 확인된 외부 스템으로 표시")
-    st.add_argument("--sample-locked", action="store_true", help="무손실 WAV 합산·지연 검증 후 샘플 동기화 허용")
+    _add_external_stem_args(st)
 
     mi = sub.add_parser("midi", help="스템의 Suno MIDI(<악기>.mid) 또는 다트랙 .mid를 가져와 음표 만들기")
     mi.add_argument("project")
@@ -186,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
             report = {}
             import_song(args.song_dir, args.suno_words, args.slug, args.force,
                         attach_to=_song(args.attach_to) if args.attach_to else None, stems_only=args.stems_only, midi_only=args.midi_only,
+                        provider=args.provider, tool=args.tool, terms_url=args.terms_url,
+                        commercial_cleared=args.commercial_cleared, sample_locked=args.sample_locked,
                         log=(lambda _: None) if args.json else print, report=report)
             if args.json:
                 print(json.dumps(report, ensure_ascii=False))

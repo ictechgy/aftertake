@@ -163,6 +163,11 @@ impl StemsSource {
         self.provider.as_deref().is_some_and(|p| LOCAL_PROVIDERS.contains(&p))
     }
 
+    /// Stems brought in from outside (a DAW, third-party tool, or folder import rather than Suno or local ML).
+    pub fn is_external_split(&self) -> bool {
+        matches!(self.provider.as_deref(), Some("external") | Some("import"))
+    }
+
     pub fn license_tier(&self) -> LicenseTier {
         classify_license(
             self.license_tier.as_deref(),
