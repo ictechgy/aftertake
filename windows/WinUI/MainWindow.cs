@@ -1,0 +1,851 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using AfterTake.Core;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.UI.Xaml;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+using D2DColor = Windows.UI.Color;
+
+namespace AfterTake;
+
+public sealed class MainWindow : Window, IDisposable
+{
+    private const float Gutter = 196;
+    private readonly AfterTakeCoreClient _core;
+    private readonly Grid _root = new();
+    private DispatcherQueueTimer? _timer;
+    private JsonObject? _state;
+    private string? _projectDir;
+    private string? _slug;
+    private string? _selectedMark;
+    private bool _easy;
+    private bool _disposed;
+    private bool _dragging;
+    private double _dragStart;
+    private double _dragEnd;
+    private double _time;
+    private double _duration;
+    private double _zoom = 1;
+    private double _pan;
+    private float[] _peakMin = [];
+    private float[] _peakMax = [];
+    private float[] _compareMin = [];
+    private float[] _compareMax = [];
+    private int? _compareSlot;
+    private CanvasBitmap? _spectrum;
+    private CanvasControl? _timeline;
+    private TextBlock? _timeLabel;
+    private TextBlock? _slotLabel;
+    private TextBlock? _statusLabel;
+    private TextBlock? _progressLabel;
+    private ProgressBar? _progressBar;
+    private Button? _cancelButton;
+    private Button? _playButton;
+    private Border? _meterL;
+    private Border? _meterR;
+    private Slider? _scroll;
+    private string _status = "AfterTake";
+    private string _progress = "";
+    private bool _engineBusy;
+    private long? _engineJob;
+    private HashSet<string>? _projectsBeforeImport;
+
+    public MainWindow(AfterTakeCoreClient core)
+    {
+        _core = core;
+        Title = "AfterTake";
+        Content = _root;
+        _root.Background = Brush("AfterTakeCanvasBrush", 255, 255, 255);
+        _root.RequestedTheme = ElementTheme.Light;
+        SetWindowIcon();
+        try { AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 900)); } catch { }
+        ShowLibrary();
+        _timer = DispatcherQueue.CreateTimer();
+        _timer.Interval = TimeSpan.FromMilliseconds(16);
+        _timer.Tick += OnTick;
+        _timer.Start();
+        _root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(OnKeyDown), true);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _timer?.Stop();
+        _timer = null;
+        _spectrum?.Dispose();
+        _spectrum = null;
+    }
+
+    public void ShowError(string message) => _ = Alert("AfterTake", message);
+
+    private void SetWindowIcon()
+    {
+        try
+        {
+            string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
+            if (!File.Exists(icon)) return;
+            IntPtr hwnd = WindowNative.GetWindowHandle(this);
+            AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd)).SetIcon(icon);
+        }
+        catch { }
+    }
+
+    private async void OnTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed) return;
+        if (_core.TrySnapshot(out TransportSnapshot snap))
+        {
+            _time = snap.Time;
+            _duration = snap.Duration;
+            if (_timeLabel is not null) _timeLabel.Text = $"{Time(_time)} / {Time(_duration)}";
+            if (_playButton is not null) _playButton.Content = snap.IsPlaying ? "Ⅱ" : "▶";
+            if (_slotLabel is not null) _slotLabel.Text = Strings.Render(_state?["audio"]?["active_label"]) ?? $"{T("원본", "원본")} · {snap.ActiveSlot}";
+            SetMeter(_meterL, snap.LevelL);
+            SetMeter(_meterR, snap.LevelR);
+            _timeline?.Invalidate();
+        }
+        foreach (JsonObject ev in _core.PollEvents())
+        {
+            string type = ev["type"]?.GetValue<string>() ?? "";
+            if (type == "engine_progress")
+            {
+                _progress = ev["line"]?.GetValue<string>() ?? "";
+                _engineBusy = true;
+                _engineJob = ev["job"]?.GetValue<long>() ?? _engineJob;
+                if (_progressLabel is not null) _progressLabel.Text = _progress;
+                if (_progressBar is not null)
+                {
+                    Match percent = Regex.Match(_progress, @"(?<value>\d+(?:\.\d+)?)%");
+                    if (percent.Success && double.TryParse(percent.Groups["value"].Value, CultureInfo.InvariantCulture, out double value))
+                    { _progressBar.IsIndeterminate = false; _progressBar.Value = Math.Clamp(value, 0, 100); }
+                    else _progressBar.IsIndeterminate = true;
+                    _progressBar.Visibility = Visibility.Visible;
+                }
+                if (_cancelButton is not null) _cancelButton.Visibility = _engineJob is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+            else if (type == "engine_done")
+            {
+                _engineBusy = false;
+                _engineJob = null;
+                _progress = ev["ok"]?.GetValue<bool>() == true ? "작업이 끝났어요" : ev["error"]?.ToJsonString() ?? "작업을 마치지 못했어요";
+                if (_progressLabel is not null) _progressLabel.Text = _progress;
+                if (_progressBar is not null) _progressBar.Visibility = Visibility.Collapsed;
+                if (_cancelButton is not null) _cancelButton.Visibility = Visibility.Collapsed;
+                if (_projectDir is null && ev["ok"]?.GetValue<bool>() == true)
+                {
+                    if (_projectsBeforeImport is not null) await OpenImportedProjectAsync();
+                    else RefreshLibrary();
+                }
+                if (_projectDir is not null) await RefreshStateAsync();
+            }
+            else if (type is "files_changed" or "playing_changed" or "link_changed" or "mobile_ops_applied")
+            {
+                if (_projectDir is not null && type != "playing_changed") await RefreshStateAsync();
+            }
+        }
+    }
+
+    private void ShowLibrary()
+    {
+        _projectDir = null;
+        _root.Children.Clear();
+        var page = new Grid { RowSpacing = 22, Background = Brush("AfterTakeCanvasBrush", 255, 255, 255) };
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        top.Children.Add(new TextBlock { Text = "AfterTake", FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 0, 20, 0) });
+        top.Children.Add(Button(T("곡 가져오기…", "곡 가져오기…"), ImportFileAsync));
+        top.Children.Add(Button(T("폴더 열기…", "폴더 열기…"), PickProjectAsync));
+        top.Children.Add(Button(T("AfterTake Link", "AfterTake Link"), ShowLinkAsync));
+        page.Children.Add(top);
+        var intro = new TextBlock { Text = T("곡을 골라 작업을 이어가세요.", "곡을 골라 작업을 이어가세요."), FontSize = 17, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) };
+        Grid.SetRow(intro, 1); page.Children.Add(intro);
+        var list = new StackPanel { Spacing = 8 };
+        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Grid.SetRow(scroll, 2); page.Children.Add(scroll);
+        _root.Children.Add(new Border { Padding = new Thickness(44), Child = page, Background = Brush("AfterTakeCanvasBrush", 255, 255, 255) });
+        LoadLibraryItems(list);
+    }
+
+    private string ProjectsPath => Environment.GetEnvironmentVariable("AFTERTAKE_PROJECTS") is { Length: > 0 } custom
+        ? custom : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AfterTake", "Projects");
+
+    private void LoadLibraryItems(Panel list)
+    {
+        list.Children.Clear();
+        string dir = ProjectsPath;
+        try
+        {
+            if (Directory.Exists(dir))
+            {
+                foreach (string project in Directory.EnumerateDirectories(dir).OrderByDescending(Directory.GetLastWriteTimeUtc))
+                {
+                    string captured = project;
+                    list.Children.Add(Button(Path.GetFileName(project), () => OpenProjectAsync(captured)));
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _status = e.Message; }
+        if (list.Children.Count == 0)
+            list.Children.Add(new TextBlock { Text = T("아직 곡이 없어요. 곡을 가져오거나 폴더를 열어 주세요.", "아직 곡이 없어요. 곡을 가져오거나 폴더를 열어 주세요."), Margin = new Thickness(0, 14, 0, 0), Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
+    }
+
+    private void RefreshLibrary()
+    {
+        if (_projectDir is not null) return;
+        ShowLibrary();
+    }
+
+    private async Task PickProjectAsync()
+    {
+        var picker = new FolderPicker(); picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var folder = await picker.PickSingleFolderAsync();
+        if (folder is not null) await OpenProjectAsync(folder.Path);
+    }
+
+    private async Task ImportFileAsync()
+    {
+        var picker = new FileOpenPicker();
+        foreach (string ext in new[] { ".wav", ".mp3", ".flac", ".m4a", ".zip" }) picker.FileTypeFilter.Add(ext);
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+        _projectsBeforeImport = ExistingProjects();
+        _progress = "곡을 가져오는 중이에요"; _engineBusy = true;
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", file.Path } });
+        _engineJob = job["job"]?.GetValue<long>();
+        ShowLibrary();
+    }
+
+    private HashSet<string> ExistingProjects()
+    {
+        try { return Directory.Exists(ProjectsPath) ? Directory.EnumerateDirectories(ProjectsPath).ToHashSet(StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    private async Task OpenImportedProjectAsync()
+    {
+        HashSet<string> before = _projectsBeforeImport ?? new(StringComparer.OrdinalIgnoreCase);
+        _projectsBeforeImport = null;
+        try
+        {
+            string? imported = Directory.EnumerateDirectories(ProjectsPath)
+                .Where(path => !before.Contains(path)).OrderByDescending(Directory.GetLastWriteTimeUtc).FirstOrDefault();
+            if (imported is not null) await OpenProjectAsync(imported);
+            else ShowLibrary();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _status = e.Message; ShowLibrary(); }
+    }
+
+    private async Task OpenProjectAsync(string folder)
+    {
+        await Safe(async () =>
+        {
+            await _core.CommandAsync(new { type = "OpenProject", dir = folder });
+            _projectDir = folder;
+            string projectFile = Path.Combine(folder, "project.json");
+            if (File.Exists(projectFile))
+            {
+                using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(projectFile));
+                _slug = doc.RootElement.TryGetProperty("slug", out JsonElement slug) ? slug.GetString() : Path.GetFileName(folder);
+                if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
+                    await _core.CommandAsync(new { type = "LoadAudioSlot", slot = 0, path = audio.GetString() });
+            }
+            JsonObject peaks = await _core.CommandAsync(new { type = "ComputePeaks", slot = 0 });
+            int blocks = peaks["blocks"]?.GetValue<int>() ?? 0;
+            _peakMin = new float[blocks]; _peakMax = new float[blocks];
+            if (blocks > 0) _core.CopyPeaks(0, 0, _peakMin, _peakMax);
+            _compareSlot = null; _compareMin = []; _compareMax = [];
+            _state = await _core.GetAppStateAsync();
+            _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
+            ShowWorkbench();
+        });
+    }
+
+    private async Task CloseProjectAsync()
+    {
+        await Safe(async () =>
+        {
+            await _core.CommandAsync(new { type = "CloseProject" });
+            _projectDir = null; _state = null; _peakMin = []; _peakMax = [];
+            _spectrum?.Dispose(); _spectrum = null;
+            ShowLibrary();
+        });
+    }
+
+    private async Task RefreshStateAsync()
+    {
+        if (_projectDir is null || _disposed) return;
+        try
+        {
+            _state = await _core.GetAppStateAsync();
+            _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
+            _selectedMark = _state["selected_mark"]?.GetValue<string>();
+            await LoadComparisonPeaksAsync();
+            ShowWorkbench();
+        }
+        catch (CoreException e) { _status = e.Message; }
+    }
+
+    private async Task LoadComparisonPeaksAsync()
+    {
+        string? candidateId = _state?["open_mark"]?["compare_fix"]?.GetValue<string>();
+        if (candidateId is null) { _compareSlot = null; _compareMin = []; _compareMax = []; return; }
+        JsonArray? rows = _state?["open_mark"]?["rows"] as JsonArray;
+        JsonObject? candidate = rows?.SelectMany(r => (r?["members"] as JsonArray)?.OfType<JsonObject>() ?? [])
+            .FirstOrDefault(c => c["id"]?.GetValue<string>() == candidateId);
+        int? slot = candidate?["slot"]?.GetValue<int>();
+        if (slot is null || slot == 0 || slot == _compareSlot) return;
+        try
+        {
+            JsonObject info = await _core.CommandAsync(new { type = "ComputePeaks", slot });
+            int blocks = info["blocks"]?.GetValue<int>() ?? 0;
+            var min = new float[blocks]; var max = new float[blocks];
+            if (blocks > 0 && _core.CopyPeaks(slot.Value, 0, min, max) == blocks)
+            { _compareSlot = slot; _compareMin = min; _compareMax = max; }
+        }
+        catch (CoreException) { _compareSlot = null; _compareMin = []; _compareMax = []; }
+    }
+
+    private void ShowWorkbench()
+    {
+        _root.Children.Clear();
+        var layout = new Grid { RowSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.Children.Add(BuildTransportBar());
+        var body = new Grid { ColumnSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        _timeline = new CanvasControl { MinHeight = 400, Background = Brush("AfterTakeCanvasBrush", 255, 255, 255) };
+        _timeline.Draw += DrawTimeline;
+        _timeline.PointerPressed += TimelinePressed;
+        _timeline.PointerMoved += TimelineMoved;
+        _timeline.PointerReleased += TimelineReleased;
+        _timeline.PointerWheelChanged += TimelineWheel;
+        body.Children.Add(_timeline);
+        var sidePanel = BuildSidePanel();
+        Grid.SetColumn(sidePanel, 1); body.Children.Add(sidePanel);
+        Grid.SetRow(body, 1); layout.Children.Add(body);
+        var footer = BuildFooter(); Grid.SetRow(footer, 2); layout.Children.Add(footer);
+        _root.Children.Add(layout);
+    }
+
+    private FrameworkElement BuildTransportBar()
+    {
+        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(18, 12, 18, 12), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(Button(T("‹ 곡 목록", "‹ 곡 목록"), CloseProjectAsync));
+        row.Children.Add(new TextBlock { Text = Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 14, 0) });
+        row.Children.Add(Button(_easy ? "자세히 고치기" : "쉽게 다듬기", async () => { _easy = !_easy; _core.SetSongEasy(_easy); await RefreshStateAsync(); }));
+        row.Children.Add(Button("|<", async () => { _core.SongSeek(0); await Task.CompletedTask; }));
+        _playButton = Button("▶", async () => { _core.SongTogglePlay(); await Task.CompletedTask; }); row.Children.Add(_playButton);
+        _timeLabel = new TextBlock { Text = "00:00 / 00:00", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 5, 0) }; row.Children.Add(_timeLabel);
+        _slotLabel = new TextBlock { Text = "원본", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) }; row.Children.Add(_slotLabel);
+        row.Children.Add(Button("구간 반복", async () => { _core.SongSetLooping(!_core.TrySnapshot(out var s) || !s.IsLooping); await Task.CompletedTask; }));
+        row.Children.Add(new TextBlock { Text = "L", VerticalAlignment = VerticalAlignment.Center }); _meterL = Meter(); row.Children.Add(_meterL);
+        row.Children.Add(new TextBlock { Text = "R", VerticalAlignment = VerticalAlignment.Center }); _meterR = Meter(); row.Children.Add(_meterR);
+        var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = 3 };
+        speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] }); row.Children.Add(speed);
+        row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
+        row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _engineJob = job["job"]?.GetValue<long>(); await Task.CompletedTask; }));
+        row.Children.Add(Button("스템 분리", SeparateStemsAsync));
+        row.Children.Add(Button("발매 전 점검표", ShowChecklistAsync));
+        row.Children.Add(Button("완성본 만들기", MasterAsync));
+        row.Children.Add(Button("Link", ShowLinkAsync));
+        if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
+            row.Children.Add(Button("이전 스템 복원", async () => { _core.RestoreStemsBackup(); await RefreshStateAsync(); }));
+        if (_state?["master"] is JsonObject master && master["loaded"]?.GetValue<bool>() == true)
+            row.Children.Add(Button("완성본 듣기", async () => { _core.ListenMaster(); await Task.CompletedTask; }));
+        if (_state?["codec"] is JsonArray codecs)
+            foreach (JsonNode? codec in codecs)
+                if (codec?["ready"]?.GetValue<bool>() == true && codec["preset"]?.GetValue<string>() is string preset)
+                    row.Children.Add(Button(Strings.Render(codec["name"]) ?? preset, async () => { _core.ListenCodec(preset); await Task.CompletedTask; }));
+        panel.Children.Add(row);
+        var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        options.Children.Add(Button("스펙트로그램", async () =>
+        {
+            bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
+            _core.SetShowSpectrum(on);
+            if (on)
+            {
+                await _core.CommandAsync(new { type = "ComputeSpectrogram", slot = 0 });
+                using var tile = _core.CopySpectrogramTile(0, 0, _root.ActualTheme == ElementTheme.Dark);
+                _spectrum?.Dispose();
+                if (_timeline is not null) _spectrum = CanvasBitmap.CreateFromBytes(_timeline, tile.Pixels.ToArray(), tile.Width, tile.Height, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized);
+            }
+            await RefreshStateAsync();
+        }));
+        options.Children.Add(Button("테이크 접기 / 펼치기", async () => { _core.ToggleTakesFold(); await RefreshStateAsync(); }));
+        options.Children.Add(Button("스템 표시", async () => { bool on = _state?["folds"]?["show_stems"]?.GetValue<bool>() != true; _core.SetShowStems(on); await RefreshStateAsync(); }));
+        options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
+        _scroll = new Slider { Minimum = 0, Maximum = 100, Value = 0, Width = 220 };
+        _scroll.ValueChanged += (_, e) => { _pan = e.NewValue / 100d * Math.Max(0, 1 - 1 / _zoom); _timeline?.Invalidate(); };
+        options.Children.Add(_scroll); panel.Children.Add(options);
+        Grid.SetRow(panel, 0);
+        return panel;
+    }
+
+    private FrameworkElement BuildSidePanel()
+    {
+        var panel = new StackPanel { Padding = new Thickness(16), Spacing = 9, Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        var modes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        modes.Children.Add(Button("쉽게 다듬기", async () => { _easy = true; _core.SetSongEasy(true); await RefreshStateAsync(); }));
+        modes.Children.Add(Button("자세히 고치기", async () => { _easy = false; _core.SetSongEasy(false); await RefreshStateAsync(); }));
+        panel.Children.Add(modes);
+        panel.Children.Add(new TextBlock { Text = _easy ? "확인할 곳" : "마커", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        if (!_easy)
+        {
+            JsonObject? counts = _state?["counts"] as JsonObject;
+            if (counts is not null) panel.Children.Add(new TextBlock { Text = counts.ToJsonString(), TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
+            panel.Children.Add(Button("다음 고를 곳", async () => { _selectedMark = _core.OpenNextToChoose(); await RefreshStateAsync(); }));
+            panel.Children.Add(Button("+ 마커 추가", async () => { _selectedMark = _core.AddMark(); await RefreshStateAsync(); }));
+        }
+        var marks = _state?["marks"] as JsonArray;
+        if (marks is not null)
+        {
+            foreach (JsonNode? node in marks)
+            {
+                if (node is not JsonObject mark || mark["id"]?.GetValue<string>() is not string id) continue;
+                string label = $"{Time(mark["start"]?.GetValue<double>() ?? 0)}  {Strings.Render(mark["place"]) ?? Strings.Render(mark["name"]) ?? "마커"}";
+                panel.Children.Add(Button(label, async () => { _selectedMark = await _core.SelectMarkAsync(id); await RefreshStateAsync(); }));
+            }
+        }
+        JsonArray? easyPlaces = _state?["easy_places"] as JsonArray;
+        if (_easy && easyPlaces is not null)
+        {
+            foreach (JsonNode? place in easyPlaces)
+            {
+                if (place is not JsonObject item) continue;
+                string? markId = item["mark_id"]?.GetValue<string>();
+                string? findingId = item["finding_id"]?.GetValue<string>();
+                string label = Strings.Render(item["label"]) ?? Strings.Render(item["title"]) ?? markId ?? findingId ?? "확인할 곳";
+                panel.Children.Add(Button(label, async () =>
+                {
+                    if (markId is not null) { _selectedMark = markId; _core.EasyOpen(markId); }
+                    else if (findingId is not null) _selectedMark = _core.EasyAccept(findingId);
+                    await RefreshStateAsync();
+                }));
+            }
+        }
+        JsonObject? selected = marks?.OfType<JsonObject>().FirstOrDefault(m => m["id"]?.GetValue<string>() == _selectedMark);
+        if (selected is not null)
+        {
+            panel.Children.Add(new Border { Height = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229), Margin = new Thickness(0, 4, 0, 4) });
+            panel.Children.Add(new TextBlock { Text = Strings.Render(selected["place"]) ?? Strings.Render(selected["name"]) ?? "선택한 마커", FontSize = 17, TextWrapping = TextWrapping.Wrap });
+            if (_easy)
+            {
+                if (_state?["easy_sounds"] is JsonArray sounds)
+                    foreach (JsonNode? soundNode in sounds)
+                    {
+                        if (soundNode is not JsonObject soundInfo || soundInfo["raw"]?.GetValue<string>() is not string sound) continue;
+                        string title = Strings.Render(soundInfo["label"]) ?? sound;
+                        panel.Children.Add(Button(title, async () => { _core.EasyFix(_selectedMark!, sound); await RefreshStateAsync(); }));
+                    }
+                var level = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                foreach ((string code, string title) in new[] { ("soft", "약하게"), ("normal", "보통"), ("hard", "강하게") })
+                    level.Children.Add(Button(title, async () => { _core.SetEasyLevel(_selectedMark!, code); await RefreshStateAsync(); }));
+                panel.Children.Add(level);
+                panel.Children.Add(Button("A / B", async () => { _core.ToggleAB(); await Task.CompletedTask; }));
+                panel.Children.Add(Button("차이 듣기", async () => { _core.ToggleRemoved(); await Task.CompletedTask; }));
+                panel.Children.Add(Button("고치기 적용", async () => { string? candidate = _state?["open_mark"]?["card_candidate"]?.GetValue<string>(); _core.Choose(candidate, _selectedMark); await RefreshStateAsync(); }));
+                panel.Children.Add(Button("원본 유지", async () => { _core.KeepOriginal(_selectedMark); await RefreshStateAsync(); }));
+                var nudge = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                nudge.Children.Add(Button("← 조금", async () => { _core.EasyNudge(_selectedMark!, true); await RefreshStateAsync(); }));
+                nudge.Children.Add(Button("조금 →", async () => { _core.EasyNudge(_selectedMark!, false); await RefreshStateAsync(); })); panel.Children.Add(nudge);
+                panel.Children.Add(Button("마커 삭제", async () => { _core.DeleteMark(_selectedMark!); await RefreshStateAsync(); }));
+                panel.Children.Add(Button("삭제 취소", async () => { _core.UndoDelete(); await RefreshStateAsync(); }));
+            }
+            else
+            {
+                var kind = new ComboBox { ItemsSource = new[] { "noise", "beat", "melody", "ending", "other" }, SelectedItem = selected["kind"]?.GetValue<string>() ?? "noise" };
+                kind.SelectionChanged += (_, _) => { if (kind.SelectedItem is string v) _core.SetKind(_selectedMark!, v); }; panel.Children.Add(kind);
+                var note = new TextBox { Text = Strings.Render(selected["note"]) ?? "", PlaceholderText = "메모" };
+                note.LostFocus += (_, _) => _core.SetNote(_selectedMark!, note.Text); panel.Children.Add(note);
+                if (_state?["open_mark"]?["rows"] is JsonArray fixRows)
+                {
+                    int digit = 0;
+                    foreach (JsonNode? rowNode in fixRows)
+                    {
+                        if (rowNode?["members"] is not JsonArray members) continue;
+                        foreach (JsonNode? fixNode in members)
+                        {
+                            if (fixNode is not JsonObject fix) continue;
+                            string? candidate = fix["id"]?.GetValue<string>();
+                            if (candidate is null) continue;
+                            string label = $"{digit % 10} · {Strings.Render(fix["title"]) ?? Strings.Render(fix["label"]) ?? candidate}";
+                            var fixActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+                            fixActions.Children.Add(Button(label, async () => { await _core.ListenToAsync(candidate, _selectedMark); _core.Choose(candidate, _selectedMark); await RefreshStateAsync(); }));
+                            fixActions.Children.Add(Button("보관", async () => { _core.Archive(new[] { candidate }); await RefreshStateAsync(); }));
+                            panel.Children.Add(fixActions); digit++;
+                        }
+                    }
+                }
+                panel.Children.Add(Button("A / B", async () => { _core.ToggleAB(); await Task.CompletedTask; }));
+                panel.Children.Add(Button("원본 유지", async () => { _core.KeepOriginal(_selectedMark); await RefreshStateAsync(); }));
+                foreach (string card in new[] { "declick", "denoise", "deess", "deshimmer", "eq", "pitch" })
+                {
+                    JsonObject? existing = (_state?["open_mark"]?["cards"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(c => c["kind"]?.GetValue<string>() == card);
+                    bool turnOn = existing?["on"]?.GetValue<bool>() != true;
+                    panel.Children.Add(Button($"{card} 도구 · {(turnOn ? "켜기" : "끄기")}", async () =>
+                    {
+                        _core.SetCard(_selectedMark!, card, on: turnOn,
+                            amount: existing?["amount"]?.GetValue<double>(), cents: existing?["cents"]?.GetValue<double>(),
+                            shiftMs: existing?["shift_ms"]?.GetValue<double>(), formant: existing?["formant"]?.GetValue<bool>());
+                        await RefreshStateAsync();
+                    }));
+                }
+                panel.Children.Add(Button("도구 초기화", async () => { _core.ResetCards(_selectedMark!); await RefreshStateAsync(); }));
+                panel.Children.Add(Button("AI에게 요청 · 복사", async () => await CopyRequestAsync(_selectedMark!)));
+            }
+        }
+        panel.Children.Add(Button("실행 취소", async () => { _core.Undo(); await RefreshStateAsync(); }));
+        if (!_easy) panel.Children.Add(Button("다시 실행", async () => { _core.Redo(); await RefreshStateAsync(); }));
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+    }
+
+    private FrameworkElement BuildFooter()
+    {
+        var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 8, 16, 8), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        _statusLabel = new TextBlock { Text = Strings.Render(_state?["status"]) ?? _status, TextTrimming = TextTrimming.CharacterEllipsis };
+        _progressLabel = new TextBlock { Text = _progress, FontSize = 12, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) };
+        _progressBar = new ProgressBar { Height = 4, Visibility = _engineBusy ? Visibility.Visible : Visibility.Collapsed, IsIndeterminate = true };
+        panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel); panel.Children.Add(_progressBar);
+        _cancelButton = Button("취소", async () =>
+        {
+            if (_engineJob is long jobId) _core.Command(new { type = "CancelEngine", job = jobId });
+            await Task.CompletedTask;
+        });
+        _cancelButton.Visibility = _engineBusy && _engineJob is not null ? Visibility.Visible : Visibility.Collapsed;
+        panel.Children.Add(_cancelButton);
+        return panel;
+    }
+
+    private async Task SeparateStemsAsync()
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        var mode = new ComboBox { ItemsSource = new[] { "vocals", "4stems" }, SelectedIndex = 0 };
+        var quality = new ComboBox { ItemsSource = new[] { "fast", "precise" }, SelectedIndex = 0 };
+        panel.Children.Add(new TextBlock { Text = "분리 방식" }); panel.Children.Add(mode);
+        panel.Children.Add(new TextBlock { Text = "품질" }); panel.Children.Add(quality);
+        bool accept = false;
+        var choose = new ContentDialog { Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
+        if (await choose.ShowAsync() != ContentDialogResult.Primary) return;
+        if (mode.SelectedIndex == 1)
+        {
+            var notice = new StackPanel { Spacing = 8 };
+            notice.Children.Add(new TextBlock { Text = "4개 스템은 연구용 또는 비상업용 조건이 있는 모델 가중치를 사용합니다. 사용 범위를 확인하세요.", TextWrapping = TextWrapping.Wrap });
+            var check = new CheckBox { Content = "조건을 확인했고 계속합니다" };
+            notice.Children.Add(check);
+            var confirm = new ContentDialog { Title = "연구용 가중치 안내", Content = notice, PrimaryButtonText = "확인하고 분리", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
+            accept = await confirm.ShowAsync() == ContentDialogResult.Primary && check.IsChecked == true;
+            if (!accept) return;
+        }
+        await Safe(async () =>
+        {
+            string modeValue = mode.SelectedIndex == 1 ? "4stems" : "vocals";
+            JsonObject job = _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept });
+            _engineJob = job["job"]?.GetValue<long>();
+            await RefreshStateAsync();
+        });
+    }
+
+    private async Task ShowChecklistAsync()
+    {
+        await Safe(async () =>
+        {
+            JsonObject sheet = await Task.Run(() => _core.ReleaseChecklist());
+            var content = new StackPanel { Spacing = 7 };
+            var compare = new ComboBox { ItemsSource = new[] { "원본과 비교", "수정본 1", "수정본 2", "완성본" }, SelectedIndex = 0 };
+            content.Children.Add(compare);
+            foreach (JsonNode? row in sheet["rows"]?.AsArray() ?? [])
+            {
+                content.Children.Add(new TextBlock { Text = $"{Strings.Render(row?["title"])} · {Strings.Render(row?["state_label"] ?? row?["state"])}", TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                if (Strings.Render(row?["detail"]) is string detail) content.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
+                if (Strings.Render(row?["caution"]) is string caution) content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeMarkRedBrush", 185, 50, 60) });
+            }
+            var dialog = new ContentDialog { Title = T("발매 전 점검표", "발매 전 점검표"), Content = new ScrollViewer { Content = content, MaxHeight = 520 }, PrimaryButtonText = "선택과 비교", CloseButtonText = "닫기", XamlRoot = _root.XamlRoot };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                int? slot = compare.SelectedIndex switch { 1 => 1, 2 => 2, 3 => 11, _ => null };
+                JsonObject updated = await Task.Run(() => _core.ReleaseChecklist(slot));
+                await ShowChecklistResultAsync(updated);
+            }
+        });
+    }
+
+    private async Task ShowChecklistResultAsync(JsonObject sheet)
+    {
+        var content = new StackPanel { Spacing = 6 };
+        foreach (JsonNode? row in sheet["rows"]?.AsArray() ?? [])
+        {
+            content.Children.Add(new TextBlock { Text = $"{Strings.Render(row?["title"])} · {Strings.Render(row?["state_label"] ?? row?["state"])}", TextWrapping = TextWrapping.Wrap });
+            if (Strings.Render(row?["caution"]) is string caution)
+                content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeMarkRedBrush", 185, 50, 60) });
+        }
+        await new ContentDialog { Title = "비교 결과", Content = new ScrollViewer { Content = content, MaxHeight = 520 }, CloseButtonText = "닫기", XamlRoot = _root.XamlRoot }.ShowAsync();
+    }
+
+    private async Task MasterAsync()
+    {
+        await Safe(async () =>
+        {
+            var dialog = new ContentDialog { Title = "완성본 만들기", Content = "현재 곡을 바탕으로 완성본을 렌더링할까요?", PrimaryButtonText = "만들기", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                var job = _core.Command(new { type = "RunEngine", args = new[] { "master", _slug ?? Path.GetFileName(_projectDir) ?? "song" } });
+                _engineJob = job["job"]?.GetValue<long>();
+            }
+        });
+    }
+
+    private async Task ShowLinkAsync()
+    {
+        await Safe(async () =>
+        {
+            JsonObject state = _core.GetLinkStatus();
+            if (state["running"]?.GetValue<bool>() != true) _core.StartLink();
+            state = _core.GetLinkStatus();
+            var content = new StackPanel { Spacing = 8, MinWidth = 420 };
+            var qr = new CanvasControl { Width = 220, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
+            bool[,]? matrix = null;
+            var info = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 16 };
+            var uriText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            var warning = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) };
+            var devices = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            qr.Draw += (_, e) =>
+            {
+                e.DrawingSession.Clear(D2DColor.FromArgb(255, 255, 255, 255));
+                if (matrix is null) return;
+                float cell = Math.Min((float)qr.ActualWidth, (float)qr.ActualHeight) / matrix.GetLength(0);
+                for (int y = 0; y < matrix.GetLength(0); y++) for (int x = 0; x < matrix.GetLength(1); x++)
+                    if (matrix[y, x]) e.DrawingSession.FillRectangle(x * cell, y * cell, cell, cell, D2DColor.FromArgb(255, 28, 28, 30));
+            };
+            void UpdateStatus(JsonObject value)
+            {
+                state = value;
+                string host = LinkHost(state);
+                string pin = state["pin"]?.GetValue<string>() ?? "------";
+                int left = state["pairing_seconds_left"]?.GetValue<int>() ?? 0;
+                info.Text = $"{host}  |  PIN {pin}  |  {left}s";
+                string? uri = state["pairing_uri"]?.GetValue<string>();
+                uriText.Text = uri ?? "Pairing QR is unavailable until a Tailscale address is ready.";
+                matrix = uri is null ? null : NativeQrEncoder.Encode(uri);
+                warning.Text = state["pairing_host_is_tailscale"]?.GetValue<bool>() == true
+                    ? "Pairing is open for new devices. Connections use the Tailscale network."
+                    : "A Tailscale address was not found. Start Tailscale before pairing a phone.";
+                if (state["devices"] is JsonArray list)
+                    devices.Text = list.Count == 0 ? "No paired devices." : string.Join("\n", list.Select(d => d?["name"]?.GetValue<string>() ?? d?["device_id"]?.GetValue<string>() ?? "Paired device"));
+                else devices.Text = "";
+                qr.Invalidate();
+            }
+            UpdateStatus(state);
+            content.Children.Add(qr);
+            content.Children.Add(info);
+            content.Children.Add(uriText);
+            content.Children.Add(warning);
+            content.Children.Add(devices);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            actions.Children.Add(Button("Rotate PIN", async () => { _core.RotateLinkPin(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+            actions.Children.Add(Button("Revoke devices", async () => { _core.RevokeLinkDevices(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+            actions.Children.Add(Button("Stop Link", async () => { _core.StopLink(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+            content.Children.Add(actions);
+            await new ContentDialog { Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync();
+        });
+    }
+
+    private static string LinkHost(JsonObject status) =>
+        (status["tailscale_addresses"] as JsonArray)?.FirstOrDefault()?["ip"]?.GetValue<string>() ??
+        (status["local_addresses"] as JsonArray)?.FirstOrDefault()?["ip"]?.GetValue<string>() ?? "No network address";
+
+    private async Task CopyRequestAsync(string id)
+    {
+        await Safe(async () =>
+        {
+            JsonNode? text = _core.Request(id);
+            string copy = Strings.Render(text) ?? "";
+            var package = new DataPackage(); package.SetText(copy); Clipboard.SetContent(package);
+            _core.RequestCopied(); await Alert("AI에게 요청", copy);
+        });
+    }
+
+    private void DrawTimeline(CanvasControl sender, CanvasDrawEventArgs args)
+    {
+        var ds = args.DrawingSession;
+        D2DColor ink = _root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 245, 245, 247) : D2DColor.FromArgb(255, 28, 28, 30);
+        D2DColor sub = _root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 170, 170, 175) : D2DColor.FromArgb(255, 120, 120, 126);
+        D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
+        ds.Clear(_root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
+        float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
+        if (_spectrum is not null && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true)
+            ds.DrawImage(_spectrum, Gutter, h * 0.74f, new Windows.Foundation.Rect(0, 0, Math.Max(1, w - Gutter), Math.Max(100, h * 0.22f)));
+        ds.FillRectangle(0, 0, Gutter, h, _root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
+        ds.DrawLine(Gutter, 42, w, 42, sub, 1);
+        ds.DrawLine(Gutter, 70, w, 70, sub, 1);
+        ds.DrawText("Overview", 18, 12, sub);
+        ds.DrawText("Time", 18, 48, sub);
+        ds.DrawText("Markers", 18, 76, sub);
+        ds.DrawText("Original", 18, h * 0.36f, ink);
+        ds.DrawText("Takes", 18, h * 0.58f, ink);
+        ds.DrawText("Difference", 18, h * 0.76f, sub);
+        if (_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) ds.DrawText("Spectrogram", 18, h * 0.9f, sub);
+        float contentWidth = Math.Max(1, w - Gutter);
+        for (int i = 0; i <= 10; i++)
+        {
+            float x = Gutter + contentWidth * i / 10;
+            ds.DrawLine(x, 34, x, h - 12, D2DColor.FromArgb(40, 120, 120, 126), 1);
+            ds.DrawText(Time(_duration * (_pan + (1 / _zoom) * i / 10)), x + 3, 48, sub);
+        }
+        if (_peakMin.Length > 0 && _duration > 0)
+        {
+            float mid = h * 0.43f, amp = Math.Max(25, h * 0.2f);
+            int stride = Math.Max(1, _peakMin.Length / Math.Max(1, (int)w));
+            for (int i = 0; i < _peakMin.Length; i += stride)
+            {
+                double t = (double)i / _peakMin.Length;
+                if (t < _pan || t > _pan + 1 / _zoom) continue;
+                float x = Gutter + (float)((t - _pan) * _zoom * contentWidth);
+                ds.DrawLine(x, mid - _peakMax[i] * amp, x, mid - _peakMin[i] * amp, blue, 1.2f);
+            }
+            if (_compareMin.Length > 0)
+            {
+                int count = Math.Min(_compareMin.Length, _peakMin.Length);
+                int compareStride = Math.Max(1, count / Math.Max(1, (int)contentWidth));
+                float diffMid = h * 0.75f, diffAmp = Math.Max(18, h * 0.08f);
+                for (int i = 0; i < count; i += compareStride)
+                {
+                    double t = (double)i / count;
+                    if (t < _pan || t > _pan + 1 / _zoom) continue;
+                    float x = Gutter + (float)((t - _pan) * _zoom * contentWidth);
+                    ds.DrawLine(x, mid - _compareMax[i] * amp, x, mid - _compareMin[i] * amp, red, 1.1f);
+                    ds.DrawLine(x, diffMid - (_compareMax[i] - _peakMax[i]) * diffAmp,
+                        x, diffMid - (_compareMin[i] - _peakMin[i]) * diffAmp, red, 1f);
+                }
+            }
+        }
+        if (_state?["marks"] is JsonArray marks)
+            foreach (JsonNode? m in marks)
+            {
+                double start = m?["start"]?.GetValue<double>() ?? 0, end = m?["end"]?.GetValue<double>() ?? start;
+                float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                if (x2 < 0 || x1 > w) continue;
+                ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), h - 54, D2DColor.FromArgb(24, 210, 64, 68));
+                ds.DrawLine(x1, 44, x1, h - 8, red, 1);
+            }
+        if (_dragging)
+        {
+            float x1 = XAt(_dragStart, w), x2 = XAt(_dragEnd, w);
+            ds.FillRectangle(Math.Min(x1, x2), 48, Math.Abs(x2 - x1), h - 56, D2DColor.FromArgb(35, 58, 126, 210));
+        }
+        float playX = XAt(_time, w);
+        ds.DrawLine(playX, 42, playX, h - 4, ink, 2);
+        ds.DrawCircle(playX, 42, 4, ink, 2);
+    }
+
+    private void TimelinePressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_timeline is null) return;
+        _dragging = true; _dragStart = TimeAt(e.GetCurrentPoint(_timeline).Position.X, (float)_timeline.ActualWidth); _dragEnd = _dragStart;
+        _timeline.CapturePointer(e.Pointer); _timeline.Invalidate();
+    }
+    private void TimelineMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_dragging || _timeline is null) return;
+        _dragEnd = TimeAt(e.GetCurrentPoint(_timeline).Position.X, (float)_timeline.ActualWidth); _timeline.Invalidate();
+    }
+    private async void TimelineReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_dragging || _timeline is null) return;
+        _dragEnd = TimeAt(e.GetCurrentPoint(_timeline).Position.X, (float)_timeline.ActualWidth); _dragging = false;
+        _timeline.ReleasePointerCapture(e.Pointer); _timeline.Invalidate();
+        await Safe(async () =>
+        {
+            if (Math.Abs(_dragEnd - _dragStart) > 0.08)
+            {
+                if (_easy) _selectedMark = _core.MarkRange(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd));
+                else _core.SongSetSelection(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd));
+            }
+            else _core.SongClickTo(_dragEnd);
+            await RefreshStateAsync();
+        });
+    }
+    private void TimelineWheel(object sender, PointerRoutedEventArgs e)
+    {
+        int delta = e.GetCurrentPoint(_timeline).Properties.MouseWheelDelta;
+        if (InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) _zoom = Math.Clamp(_zoom * (delta > 0 ? 1.2 : 0.83), 1, 32);
+        else _pan = Math.Clamp(_pan - Math.Sign(delta) * 0.04 / _zoom, 0, Math.Max(0, 1 - 1 / _zoom));
+        if (_scroll is not null && _zoom > 1) _scroll.Value = _pan / (1 - 1 / _zoom) * 100;
+        _timeline?.Invalidate();
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        try
+        {
+            if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.Redo(); else _core.Undo(); _ = RefreshStateAsync(); }
+            else if ((int)e.Key == 0xC0) _core.ToggleAB(); // VK_OEM_3: the backtick key
+            else if (e.Key == Windows.System.VirtualKey.R) _core.ToggleRemoved();
+            else if (e.Key == Windows.System.VirtualKey.M) { _selectedMark = _core.AddMark(); _ = RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.L && _core.TrySnapshot(out var s)) _core.SongSetLooping(!s.IsLooping);
+            else if (e.Key == Windows.System.VirtualKey.Escape) { _core.CloseMark(); _ = RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Left && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _selectedMark = _core.OpenAdjacentMark(-1); _ = RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Right && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _selectedMark = _core.OpenAdjacentMark(1); _ = RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Number0 || e.Key == Windows.System.VirtualKey.Number1 || e.Key == Windows.System.VirtualKey.Number2 || e.Key == Windows.System.VirtualKey.Number3 || e.Key == Windows.System.VirtualKey.Number4 || e.Key == Windows.System.VirtualKey.Number5 || e.Key == Windows.System.VirtualKey.Number6 || e.Key == Windows.System.VirtualKey.Number7 || e.Key == Windows.System.VirtualKey.Number8 || e.Key == Windows.System.VirtualKey.Number9) _core.PressDigit((int)e.Key - (int)Windows.System.VirtualKey.Number0);
+            else if (e.Key == Windows.System.VirtualKey.Add) { _zoom = Math.Min(32, _zoom * 1.2); _timeline?.Invalidate(); }
+            else if (e.Key == Windows.System.VirtualKey.Subtract) { _zoom = Math.Max(1, _zoom / 1.2); _timeline?.Invalidate(); }
+        }
+        catch (CoreException ex) { _status = ex.Message; }
+    }
+
+    private async Task Safe(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception e) when (e is CoreException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
+        { _status = e.Message; await Alert("AfterTake", e.Message); }
+    }
+    private async Task Alert(string title, string message)
+    {
+        try { await new ContentDialog { Title = title, Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, CloseButtonText = "닫기", XamlRoot = _root.XamlRoot }.ShowAsync(); }
+        catch { }
+    }
+    private Button Button(string label, Func<Task> action)
+    {
+        var button = new Button { Content = label, Padding = new Thickness(10, 6, 10, 6), MinWidth = 36 };
+        button.Content = Strings.Has(label) ? Strings.T(label) : label;
+        button.Click += async (_, _) => await Safe(action); return button;
+    }
+    private static Border Meter() => new() { Width = 62, Height = 8, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(D2DColor.FromArgb(255, 232, 232, 235)), Child = new Border { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Background = new SolidColorBrush(D2DColor.FromArgb(255, 58, 126, 210)), CornerRadius = new CornerRadius(4) } };
+    private static void SetMeter(Border? border, double value)
+    {
+        if (border?.Child is Border fill) fill.Width = Math.Clamp(value, 0, 1) * border.Width;
+    }
+    private float XAt(double time, float width) => Gutter + (float)((time / Math.Max(0.01, _duration) - _pan) * _zoom * Math.Max(1, width - Gutter));
+    private double TimeAt(double x, float width) => Math.Clamp((_pan + ((x - Gutter) / Math.Max(1, width - Gutter)) / _zoom) * _duration, 0, Math.Max(0.01, _duration));
+    private static string Time(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
+        int minutes = (int)(seconds / 60); return $"{minutes:00}:{seconds % 60:00.0}";
+    }
+    private static string T(string key, string fallback) => Strings.Has(key) ? Strings.T(key) : fallback;
+    private static Brush Brush(string key, byte r, byte g, byte b) => Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush value ? value : new SolidColorBrush(D2DColor.FromArgb(255, r, g, b));
+}
