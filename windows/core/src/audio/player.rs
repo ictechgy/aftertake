@@ -148,10 +148,25 @@ impl Source {
 /// The mixer and everything after it, for one device format. The output owns it and calls
 /// [`Chain::process`] for each buffer; all its memory is made in [`Chain::new`].
 pub struct Chain {
-    source: Source,
+    source: ChainSource,
+    controls: Option<Arc<Controls>>,
     resampler: Option<Resampler>,
     l: Vec<f32>,
     r: Vec<f32>,
+}
+
+enum ChainSource {
+    Song(Box<Source>),
+    Beat(crate::beat::SharedBeatMixer),
+}
+
+impl ChainSource {
+    fn fill(&mut self, left: &mut [f32], right: &mut [f32]) {
+        match self {
+            ChainSource::Song(source) => source.fill(left, right),
+            ChainSource::Beat(mixer) => mixer.lock().unwrap_or_else(|e| e.into_inner()).render_stereo(left, right),
+        }
+    }
 }
 
 impl Chain {
@@ -168,11 +183,19 @@ impl Chain {
         eq.set_band(controls.band());
         let band_seen = controls.band_gen.load(Ordering::Acquire);
         Chain {
-            source: Source { state, controls, channels, stretch, stretching: false, owed: 0.0, eq, band_seen, in_l: vec![0.0; BLOCK], in_r: vec![0.0; BLOCK] },
+            source: ChainSource::Song(Box::new(Source { state, controls: controls.clone(), channels, stretch, stretching: false, owed: 0.0, eq, band_seen, in_l: vec![0.0; BLOCK], in_r: vec![0.0; BLOCK] })),
+            controls: Some(controls),
             resampler,
             l: vec![0.0; OUT_BLOCK],
             r: vec![0.0; OUT_BLOCK],
         }
+    }
+
+    /// The same callback chain for a 48 kHz BeatMixer, with conversion to the device's sample rate.
+    pub fn new_beat(mixer: crate::beat::SharedBeatMixer, device: OutputFormat) -> Chain {
+        let source_rate = f64::from(crate::beat::schedule::SAMPLE_RATE);
+        let resampler = if device.sample_rate == source_rate { None } else { Resampler::new(source_rate, device.sample_rate).ok() };
+        Chain { source: ChainSource::Beat(mixer), controls: None, resampler, l: vec![0.0; OUT_BLOCK], r: vec![0.0; OUT_BLOCK] }
     }
 
     /// Whether the song's rate is converted to the device's.
@@ -184,12 +207,13 @@ impl Chain {
     /// the device says this buffer is from the speakers. Called on the audio thread: it takes the render
     /// lock and allocates nothing.
     pub fn process(&mut self, out: &mut [f32], channels: usize, behind: Option<Duration>) {
-        let controls = &self.source.controls;
-        if let Some(d) = behind {
-            controls.device_latency_ns.store(d.as_nanos().min(u128::from(u64::MAX)) as u64, Ordering::Relaxed);
+        if let Some(controls) = &self.controls {
+            if let Some(d) = behind {
+                controls.device_latency_ns.store(d.as_nanos().min(u128::from(u64::MAX)) as u64, Ordering::Relaxed);
+            }
+            controls.callbacks.fetch_add(1, Ordering::Relaxed);
         }
-        controls.callbacks.fetch_add(1, Ordering::Relaxed);
-        let silent = controls.silent.load(Ordering::Relaxed);
+        let silent = self.controls.as_ref().is_some_and(|c| c.silent.load(Ordering::Relaxed));
         if channels == 0 {
             return;
         }

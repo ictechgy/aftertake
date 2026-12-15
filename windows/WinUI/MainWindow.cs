@@ -20,7 +20,7 @@ using D2DColor = Windows.UI.Color;
 
 namespace AfterTake;
 
-public sealed class MainWindow : Window, IDisposable
+public sealed partial class MainWindow : Window, IDisposable
 {
     private const float Gutter = 196;
     private readonly AfterTakeCoreClient _core;
@@ -171,6 +171,7 @@ public sealed class MainWindow : Window, IDisposable
         top.Children.Add(Button(T("곡 가져오기…", "곡 가져오기…"), ImportFileAsync));
         top.Children.Add(Button(T("폴더 열기…", "폴더 열기…"), PickProjectAsync));
         top.Children.Add(Button(T("AfterTake Link", "AfterTake Link"), ShowLinkAsync));
+        top.Children.Add(Button("New Beat", CreateBeatAsync));
         page.Children.Add(top);
         var intro = new TextBlock { Text = T("곡을 골라 작업을 이어가세요.", "곡을 골라 작업을 이어가세요."), FontSize = 17, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) };
         Grid.SetRow(intro, 1); page.Children.Add(intro);
@@ -195,7 +196,7 @@ public sealed class MainWindow : Window, IDisposable
                 foreach (string project in Directory.EnumerateDirectories(dir).OrderByDescending(Directory.GetLastWriteTimeUtc))
                 {
                     string captured = project;
-                    list.Children.Add(Button(Path.GetFileName(project), () => OpenProjectAsync(captured)));
+                    list.Children.Add(Button(ProjectLabel(project), () => OpenProjectAsync(captured)));
                 }
             }
         }
@@ -263,6 +264,15 @@ public sealed class MainWindow : Window, IDisposable
             {
                 using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(projectFile));
                 _slug = doc.RootElement.TryGetProperty("slug", out JsonElement slug) ? slug.GetString() : Path.GetFileName(folder);
+                string? kind = doc.RootElement.TryGetProperty("kind", out JsonElement projectKind) ? projectKind.GetString() : null;
+                if (kind == "beat")
+                {
+                    _peakMin = []; _peakMax = []; _compareMin = []; _compareMax = []; _compareSlot = null;
+                    _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
+                    _state = _core.GetBeatState();
+                    ShowBeatWorkbench();
+                    return;
+                }
                 if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
                     await _core.CommandAsync(new { type = "LoadAudioSlot", slot = 0, path = audio.GetString() });
             }
@@ -283,6 +293,7 @@ public sealed class MainWindow : Window, IDisposable
         {
             await _core.CommandAsync(new { type = "CloseProject" });
             _projectDir = null; _state = null; _peakMin = []; _peakMax = [];
+            _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
             _spectrum?.Dispose(); _spectrum = null;
             ShowLibrary();
         });
@@ -293,6 +304,12 @@ public sealed class MainWindow : Window, IDisposable
         if (_projectDir is null || _disposed) return;
         try
         {
+            if (IsBeatProject)
+            {
+                _state = _core.GetBeatState();
+                ShowBeatWorkbench();
+                return;
+            }
             _state = await _core.GetAppStateAsync();
             _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
             _selectedMark = _state["selected_mark"]?.GetValue<string>();
@@ -936,6 +953,12 @@ public sealed class MainWindow : Window, IDisposable
         bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         try
         {
+            if (IsBeatProject)
+            {
+                if (e.Key == Windows.System.VirtualKey.Space) _core.BeatTogglePlay();
+                else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.BeatRedo(); else _core.BeatUndo(); _ = RefreshStateAsync(); }
+                return;
+            }
             if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
             else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.Redo(); else _core.Undo(); _ = RefreshStateAsync(); }
             else if ((int)e.Key == 0xC0) _core.ToggleAB(); // VK_OEM_3: the backtick key

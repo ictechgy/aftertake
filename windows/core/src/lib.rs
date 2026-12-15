@@ -28,6 +28,7 @@
 pub mod analysis;
 pub mod app;
 pub mod audio;
+pub mod beat;
 pub mod engine;
 pub mod error;
 pub mod ffi;

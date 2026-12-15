@@ -13,6 +13,7 @@ windows/
     src/analysis/     waveform peaks, the spectrogram in texture-sized tiles, its colours
     src/engine/       starting, following and stopping the Python engine
     src/audio/        the player: pcm, render (sample-locked slots), dsp (speed, band, rate), output, transport
+    src/beat/         deterministic beat scheduler, procedural voices, fixed mixer, bounce and song export
     src/layout.rs     where the timeline's lanes are and what stretch of the song is in view
     src/app/          the song screen without its drawing (AppModel, AppModel+Easy, ReleaseChecklist):
                       markers, the 15 slots, folds, 쉽게 다듬기, the release checklist, the AI, undo
@@ -258,7 +259,7 @@ PowerShell 5.1 (and dry-runs it in 5.1), runs `build-win.ps1 -Configuration Rele
 --run-smoke`, and uploads the zip, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
 `engine/tests/test_win_packaging.py` tests both scripts on any system (a made-up Python folder for the bundle).
 
-Not yet: an installer (MSIX or setup.exe), signing, the Beat Editor and BeatMixer.
+Not yet: an installer (MSIX or setup.exe) and signing.
 
 ## WinUI 3 desktop app
 
@@ -284,8 +285,11 @@ self-contained app to `windows\dist\AfterTake-win-x64`; `-Zip` also writes a zip
 `AfterTake.exe --self-check` validates localization, core commands and media processing using a synthetic
 WAV project in the system temporary folder, then removes it.
 
-The Song Workbench and AfterTake Link are available. The Beat Editor and BeatMixer remain pending. An
-installer and code signing also remain pending.
+The Song Workbench, Beat Workbench and AfterTake Link are available. The Beat Workbench supports typed
+beat projects, deterministic drum patterns, keys and bass, instrument and MIDI notes, mixer controls,
+WAV bounce and sample-locked export to a Song project. Windows keeps unknown Mac fields when it edits a
+Beat document. Mac-only audio-track clips and AU instrument state are preserved but are not rendered by
+the Windows BeatMixer yet. An installer and code signing remain pending.
 
 ## Rules the core keeps
 
@@ -306,7 +310,5 @@ installer and code signing also remain pending.
   up in its `.resw` (`Strings.T`).
 - **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
 
-Not here yet: the song screen's similar-place
-suggestions and donor search (`suggestions.json`), the beat editor's mixer
-(`BeatMixer`) and the typed `beat.json` (`BeatDocument`; today a beat's document is carried through
-untouched).
+Not here yet: the song screen's similar-place suggestions and donor search (`suggestions.json`), or
+Windows rendering for Mac-only audio-track clips and AU instrument state in a Beat project.

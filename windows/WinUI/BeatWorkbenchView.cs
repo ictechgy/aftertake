@@ -1,0 +1,348 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using AfterTake.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace AfterTake;
+
+public sealed partial class MainWindow
+{
+    private string? _beatSectionId;
+    private int _beatPatternBar;
+    private bool _beatLooping;
+    private bool _beatMetronome;
+
+    private bool IsBeatProject => _state?["project"]?["kind"]?.GetValue<string>() == "beat";
+
+    private string ProjectLabel(string folder)
+    {
+        string title = Path.GetFileName(folder);
+        string kind = "Song";
+        string projectFile = Path.Combine(folder, "project.json");
+        try
+        {
+            if (File.Exists(projectFile))
+            {
+                using JsonDocument document = JsonDocument.Parse(File.ReadAllText(projectFile));
+                JsonElement root = document.RootElement;
+                if (root.TryGetProperty("title", out JsonElement titleNode) && titleNode.ValueKind == JsonValueKind.String)
+                    title = titleNode.GetString() ?? title;
+                if (root.TryGetProperty("kind", out JsonElement kindNode) && kindNode.ValueKind == JsonValueKind.String && kindNode.GetString() == "beat")
+                    kind = "Beat";
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
+        return $"{kind} · {title}";
+    }
+
+    private async Task CreateBeatAsync()
+    {
+        var titleInput = new TextBox { PlaceholderText = "Beat title", Width = 360 };
+        var template = new ComboBox { Width = 180, SelectedIndex = 0, ItemsSource = new[] { "boombap", "lofi", "trap" } };
+        var content = new StackPanel { Spacing = 10 };
+        content.Children.Add(titleInput);
+        content.Children.Add(template);
+        var dialog = new ContentDialog
+        {
+            Title = "Create a Beat",
+            Content = content,
+            PrimaryButtonText = "Create",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = _root.XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(titleInput.Text)) return;
+        await Safe(async () =>
+        {
+            JsonObject created = _core.CreateBeat(titleInput.Text.Trim(), template.SelectedItem?.ToString());
+            string? dir = created["dir"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(dir)) throw new CoreException("internal", "The core did not return the new project folder.");
+            await OpenProjectAsync(dir);
+        });
+    }
+
+    private void ShowBeatWorkbench()
+    {
+        JsonObject? beat = _state?["beat"] as JsonObject;
+        if (beat is null) { _status = "Beat state is missing."; ShowLibrary(); return; }
+        if (_beatSectionId is null || !Sections(beat).Any(s => s?["id"]?.GetValue<string>() == _beatSectionId))
+            _beatSectionId = Sections(beat).FirstOrDefault()?["id"]?.GetValue<string>();
+
+        _root.Children.Clear();
+        var page = new Grid { RowSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(16, 10, 16, 10), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255), VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(Button("Library", CloseProjectAsync));
+        header.Children.Add(new TextBlock { Text = _state?["project"]?["title"]?.GetValue<string>() ?? "Beat", FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 12, 0) });
+        header.Children.Add(Button("|<", () => { _core.BeatSeek(0); return Task.CompletedTask; }));
+        _playButton = Button("Play", () => { _core.BeatTogglePlay(); return Task.CompletedTask; });
+        header.Children.Add(_playButton);
+        _timeLabel = new TextBlock { Text = "00:00 / 00:00", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 8, 0) };
+        header.Children.Add(_timeLabel);
+        header.Children.Add(Button("Undo", async () => { _core.BeatUndo(); await RefreshStateAsync(); }));
+        header.Children.Add(Button("Redo", async () => { _core.BeatRedo(); await RefreshStateAsync(); }));
+        var tempo = new NumberBox { Header = "Tempo", Width = 106, Minimum = 50, Maximum = 200, SmallChange = 1, Value = beat["tempo"]?.GetValue<double>() ?? 120 };
+        tempo.ValueChanged += (sender, e) => { if (double.IsFinite(e.NewValue)) _ = BeatEditAsync(() => _core.BeatSetTempo(e.NewValue)); };
+        header.Children.Add(tempo);
+        var swing = new NumberBox { Header = "Swing", Width = 96, Minimum = 0.5, Maximum = 0.75, SmallChange = 0.01, Value = beat["swing"]?.GetValue<double>() ?? 0.5 };
+        swing.ValueChanged += (sender, e) => { if (double.IsFinite(e.NewValue)) _ = BeatEditAsync(() => _core.BeatSetSwing(e.NewValue)); };
+        header.Children.Add(swing);
+        var key = beat["key"] as JsonObject;
+        var root = new ComboBox { Header = "Key", Width = 92, SelectedIndex = (int)((key?["root"]?.GetValue<int>() ?? 0) % 12), ItemsSource = new[] { "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B" } };
+        var mode = new ComboBox { Header = "Mode", Width = 92, SelectedIndex = key?["mode"]?.GetValue<string>() == "minor" ? 1 : 0, ItemsSource = new[] { "major", "minor" } };
+        void SetKey() => _ = BeatEditAsync(() => _core.BeatSetKey(Math.Clamp(root.SelectedIndex, 0, 11), mode.SelectedItem?.ToString() ?? "major"));
+        root.SelectionChanged += (_, _) => SetKey(); mode.SelectionChanged += (_, _) => SetKey();
+        header.Children.Add(root); header.Children.Add(mode);
+        header.Children.Add(Button(_beatMetronome ? "Metronome on" : "Metronome off", () =>
+        {
+            _beatMetronome = !_beatMetronome; _core.BeatSetMetronome(_beatMetronome); ShowBeatWorkbench(); return Task.CompletedTask;
+        }));
+        header.Children.Add(Button("Loop", () =>
+        {
+            _beatLooping = !_beatLooping;
+            _core.BeatSetLoop(0, Math.Max(0.1, _duration), _beatLooping);
+            return Task.CompletedTask;
+        }));
+        Grid.SetRow(header, 0); page.Children.Add(header);
+
+        var body = new Grid { ColumnSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
+        BuildBeatSections(beat, body);
+        var editor = BuildBeatEditor(beat);
+        Grid.SetColumn(editor, 1); body.Children.Add(editor);
+        var instruments = BuildBeatInstruments(beat);
+        Grid.SetColumn(instruments, 2); body.Children.Add(instruments);
+        Grid.SetRow(body, 1); page.Children.Add(body);
+
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 8, 14, 8), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        footer.Children.Add(Button("Bounce WAV", async () =>
+        {
+            JsonObject result = await _core.CommandAsync(new { type = "BeatBounceWav" });
+            await Alert("Beat bounce", result["path"]?.GetValue<string>() ?? "WAV created.");
+        }));
+        footer.Children.Add(Button("Export to Song", async () =>
+        {
+            JsonObject result = await _core.CommandAsync(new { type = "BeatExportToSong" });
+            string? project = result["project"]?.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(project)) await OpenProjectAsync(project);
+        }));
+        footer.Children.Add(Button("Export MIDI", () =>
+        {
+            JsonObject job = _core.BeatExportMidi();
+            _engineJob = job["job"]?.GetValue<long>(); _engineBusy = true; _progress = "Exporting MIDI…";
+            ShowBeatWorkbench();
+            return Task.CompletedTask;
+        }));
+        if (beat["humanize"]?.GetValue<bool>() == true) footer.Children.Add(new TextBlock { Text = "Humanize on", VerticalAlignment = VerticalAlignment.Center });
+        footer.Children.Add(Button("Toggle humanize", () => BeatEditAsync(() => _core.BeatSetHumanize(beat["humanize"]?.GetValue<bool>() != true))));
+        footer.Children.Add(new TextBlock { Text = $"Room {beat["room"]?.GetValue<double>() ?? 0:0.00}", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 2, 0) });
+        var room = new Slider { Width = 140, Minimum = 0, Maximum = 1, Value = beat["room"]?.GetValue<double>() ?? 0 };
+        room.ValueChanged += (_, e) => _ = BeatEditAsync(() => _core.BeatSetRoom(e.NewValue));
+        footer.Children.Add(room);
+        if (_engineBusy)
+        {
+            _progressLabel = new TextBlock { Text = _progress, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+            _progressBar = new ProgressBar { Width = 110, IsIndeterminate = true, Visibility = Visibility.Visible };
+            _cancelButton = Button("Cancel", () =>
+            {
+                if (_engineJob is long jobId) _core.Command(new { type = "CancelEngine", job = jobId });
+                return Task.CompletedTask;
+            });
+            _cancelButton.Visibility = _engineJob is null ? Visibility.Collapsed : Visibility.Visible;
+            footer.Children.Add(_progressLabel); footer.Children.Add(_progressBar); footer.Children.Add(_cancelButton);
+        }
+        else { _progressLabel = null; _progressBar = null; _cancelButton = null; }
+        Grid.SetRow(footer, 2); page.Children.Add(footer);
+        _root.Children.Add(page);
+    }
+
+    private void BuildBeatSections(JsonObject beat, Grid body)
+    {
+        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        panel.Children.Add(new TextBlock { Text = "Sections", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(Button("+ Add section", async () => { JsonObject added = _core.BeatAddSection("Section", 4, "boombap"); _beatSectionId = added["id"]?.GetValue<string>(); await RefreshStateAsync(); }));
+        foreach (JsonObject? section in Sections(beat))
+        {
+            if (section is null) continue;
+            string id = section["id"]?.GetValue<string>() ?? "";
+            string name = section["name"]?.GetValue<string>() ?? id;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            row.Children.Add(Button($"{name} · {section["bars"]?.GetValue<int>() ?? 4} bars", () => { _beatSectionId = id; ShowBeatWorkbench(); return Task.CompletedTask; }));
+            if (Sections(beat).Count() > 1)
+                row.Children.Add(Button("×", async () => { _core.BeatRemoveSection(id); if (_beatSectionId == id) _beatSectionId = null; await RefreshStateAsync(); }));
+            panel.Children.Add(row);
+        }
+        var scroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        body.Children.Add(scroll);
+    }
+
+    private FrameworkElement BuildBeatEditor(JsonObject beat)
+    {
+        var panel = new StackPanel { Spacing = 12, Padding = new Thickness(16), Background = Brush("AfterTakeCanvasBrush", 255, 255, 255) };
+        JsonObject? section = Sections(beat).FirstOrDefault(s => s?["id"]?.GetValue<string>() == _beatSectionId);
+        if (section is null) return panel;
+        panel.Children.Add(new TextBlock { Text = section["name"]?.GetValue<string>() ?? "Section", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var preset = new ComboBox { Header = "Drum preset", Width = 180, SelectedIndex = 0, ItemsSource = new[] { "boombap", "trap", "lofi", "four", "pop", "ballad", "none" } };
+        preset.SelectionChanged += (_, _) => _ = BeatEditAsync(() => _core.BeatApplyDrumPreset(_beatSectionId ?? "", preset.SelectedItem?.ToString() ?? "boombap"));
+        panel.Children.Add(preset);
+        var hits = section["pattern"]?["hits"] as JsonObject;
+        var tracks = beat["tracks"] as JsonArray ?? new JsonArray();
+        int patternBars = Math.Clamp(section["pattern"]?["bars"]?.GetValue<int>() ?? 1, 1, 4);
+        _beatPatternBar = Math.Clamp(_beatPatternBar, 0, patternBars - 1);
+        var patternBar = new ComboBox { Header = "Pattern bar", Width = 150, SelectedIndex = _beatPatternBar, ItemsSource = Enumerable.Range(1, patternBars).Select(n => $"Bar {n}").ToArray() };
+        patternBar.SelectionChanged += (_, _) =>
+        {
+            _beatPatternBar = Math.Clamp(patternBar.SelectedIndex, 0, patternBars - 1);
+            ShowBeatWorkbench();
+        };
+        panel.Children.Add(patternBar);
+        var grid = new Grid { ColumnSpacing = 3, RowSpacing = 4 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        for (int i = 0; i < 16; i++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AddStepLabel(grid, "Track", 0, 0);
+        for (int i = 0; i < 16; i++) AddStepLabel(grid, (i + 1).ToString(), i + 1, 0);
+        for (int r = 0; r < tracks.Count; r++)
+        {
+            if (tracks[r] is not JsonObject track) continue;
+            string id = track["id"]?.GetValue<string>() ?? "";
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddStepLabel(grid, track["name"]?.GetValue<string>() ?? id, 0, r + 1);
+            for (int step = 0; step < 16; step++)
+            {
+                int selectedStep = step;
+                int patternStep = _beatPatternBar * 16 + selectedStep;
+                bool active = (hits?[id] as JsonArray)?.Any(hit => hit?["step"]?.GetValue<int>() == patternStep) == true;
+                var button = new Button { Content = active ? "●" : "·", Padding = new Thickness(2), MinWidth = 24, MinHeight = 34,
+                    Background = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 63, 122, 207) : Windows.UI.Color.FromArgb(255, 240, 240, 243)),
+                    Foreground = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 255, 255, 255) : Windows.UI.Color.FromArgb(255, 70, 70, 74)) };
+                button.Click += async (_, _) => { _core.BeatToggleHit(_beatSectionId ?? "", id, patternStep); await RefreshStateAsync(); };
+                Grid.SetColumn(button, step + 1); Grid.SetRow(button, r + 1); grid.Children.Add(button);
+            }
+        }
+        var gridScroll = new ScrollViewer { Content = grid, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        panel.Children.Add(gridScroll);
+        var chordRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        chordRow.Children.Add(new TextBlock { Text = "Chord", VerticalAlignment = VerticalAlignment.Center });
+        var chord = new TextBox { Width = 110, Text = (section["chords"] as JsonArray)?.FirstOrDefault()?.GetValue<string>() ?? "C" };
+        chordRow.Children.Add(chord);
+        chordRow.Children.Add(Button("Save chord", async () => { _core.BeatSetSection(_beatSectionId ?? "", chords: new string?[] { chord.Text }); await RefreshStateAsync(); }));
+        panel.Children.Add(chordRow);
+        var parts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var keys = beat["keys"] as JsonObject;
+        var keySound = new ComboBox { Header = "Keys sound", Width = 130, SelectedItem = keys?["sound"]?.GetValue<string>() ?? "ep", ItemsSource = new[] { "ep", "piano", "organ", "pad", "pluck" } };
+        keySound.SelectionChanged += (_, _) => _ = BeatEditAsync(() => _core.BeatSetKeys(sound: keySound.SelectedItem?.ToString()));
+        var bass = beat["bass"] as JsonObject;
+        var bassSound = new ComboBox { Header = "Bass sound", Width = 130, SelectedItem = bass?["sound"]?.GetValue<string>() ?? "808", ItemsSource = new[] { "808", "sub", "bass", "pluck" } };
+        bassSound.SelectionChanged += (_, _) => _ = BeatEditAsync(() => _core.BeatSetBass(sound: bassSound.SelectedItem?.ToString()));
+        parts.Children.Add(keySound); parts.Children.Add(bassSound); panel.Children.Add(parts);
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private FrameworkElement BuildBeatInstruments(JsonObject beat)
+    {
+        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        panel.Children.Add(new TextBlock { Text = "Mixer, instruments and MIDI", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        JsonObject? mixer = beat["mixer"] as JsonObject;
+        if (beat["tracks"] is JsonArray tracks)
+            foreach (JsonObject? track in tracks.OfType<JsonObject>())
+                AddBeatMixerRow(panel, mixer, track["id"]?.GetValue<string>() ?? "", track["name"]?.GetValue<string>() ?? "Drum", track["gain_db"]?.GetValue<double>() ?? 0, track["pan"]?.GetValue<double>() ?? 0);
+        AddBeatMixerRow(panel, mixer, "keys", "Keys", beat["keys"]?["gain_db"]?.GetValue<double>() ?? 0, beat["keys"]?["pan"]?.GetValue<double>() ?? 0);
+        AddBeatMixerRow(panel, mixer, "bass", "Bass", beat["bass"]?["gain_db"]?.GetValue<double>() ?? 0, beat["bass"]?["pan"]?.GetValue<double>() ?? 0);
+        if (beat["instruments"] is JsonArray mixerInstruments)
+            foreach (JsonObject? track in mixerInstruments.OfType<JsonObject>())
+                AddBeatMixerRow(panel, mixer, track["id"]?.GetValue<string>() ?? "", track["name"]?.GetValue<string>() ?? "Instrument", track["gain_db"]?.GetValue<double>() ?? 0, track["pan"]?.GetValue<double>() ?? 0);
+        panel.Children.Add(Button("Import MIDI", async () =>
+        {
+            var picker = new FileOpenPicker();
+            picker.FileTypeFilter.Add(".mid"); picker.FileTypeFilter.Add(".midi");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            var files = await picker.PickMultipleFilesAsync();
+            if (files.Count == 0) return;
+            JsonObject job = _core.BeatImportMidi(files.Select(file => file.Path));
+            _engineJob = job["job"]?.GetValue<long>(); _engineBusy = true; _progress = "Importing MIDI…";
+            await RefreshStateAsync();
+        }));
+        panel.Children.Add(Button("+ Add instrument", async () => { _core.BeatAddInstrument("Lead", "lead"); await RefreshStateAsync(); }));
+        if (beat["instruments"] is JsonArray instruments)
+        {
+            foreach (JsonObject? instrument in instruments.OfType<JsonObject>())
+            {
+                string id = instrument["id"]?.GetValue<string>() ?? "instrument";
+                string name = instrument["name"]?.GetValue<string>() ?? id;
+                panel.Children.Add(new TextBlock { Text = $"{name} · {instrument["sound"]?.GetValue<string>() ?? "lead"}", Margin = new Thickness(0, 4, 0, 0) });
+                panel.Children.Add(Button("Add C4 note", async () =>
+                {
+                    string noteId = "note-" + Guid.NewGuid().ToString("N");
+                    _core.BeatSetMidiNote("clip-" + id, id, noteId, 60, 0, 4, 0.8);
+                    await RefreshStateAsync();
+                }));
+            }
+        }
+        if (_state?["proposals"] is JsonArray proposals && proposals.Count > 0)
+        {
+            panel.Children.Add(new TextBlock { Text = "Beat proposals", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 0) });
+            foreach (JsonObject? proposal in proposals.OfType<JsonObject>())
+            {
+                string id = proposal["id"]?.GetValue<string>() ?? "";
+                panel.Children.Add(new TextBlock { Text = proposal["title"]?.GetValue<string>() ?? id, TextWrapping = TextWrapping.Wrap });
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                actions.Children.Add(Button("Apply", async () => { _core.BeatApplyProposal(id); await RefreshStateAsync(); }));
+                actions.Children.Add(Button("Dismiss", async () => { _core.BeatDismissProposal(id); await RefreshStateAsync(); }));
+                panel.Children.Add(actions);
+            }
+        }
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private void AddBeatMixerRow(Panel panel, JsonObject? mixer, string id, string name, double defaultGain, double defaultPan)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        JsonObject? strip = mixer?[id] as JsonObject;
+        var row = new StackPanel { Spacing = 4, Margin = new Thickness(0, 6, 0, 6) };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        actions.Children.Add(new TextBlock { Text = name, Width = 74, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+        actions.Children.Add(Button("Audition", () => { _core.BeatAuditionRow(id); return Task.CompletedTask; }));
+        actions.Children.Add(Button(strip?["mute"]?.GetValue<bool>() == true ? "Unmute" : "Mute", async () =>
+        {
+            _core.BeatSetTrackMix(id, mute: strip?["mute"]?.GetValue<bool>() != true);
+            await RefreshStateAsync();
+        }));
+        actions.Children.Add(Button(strip?["solo"]?.GetValue<bool>() == true ? "Unsolo" : "Solo", async () =>
+        {
+            _core.BeatSetTrackMix(id, solo: strip?["solo"]?.GetValue<bool>() != true);
+            await RefreshStateAsync();
+        }));
+        row.Children.Add(actions);
+        var values = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        var gain = new NumberBox { Header = "Gain dB", Width = 105, Minimum = -24, Maximum = 12, SmallChange = 1, Value = strip?["gain_db"]?.GetValue<double>() ?? defaultGain };
+        var pan = new NumberBox { Header = "Pan", Width = 90, Minimum = -1, Maximum = 1, SmallChange = 0.1, Value = strip?["pan"]?.GetValue<double>() ?? defaultPan };
+        values.Children.Add(gain); values.Children.Add(pan);
+        values.Children.Add(Button("Set", async () => { _core.BeatSetTrackMix(id, gain.Value, pan.Value); await RefreshStateAsync(); }));
+        row.Children.Add(values);
+        panel.Children.Add(new Border { BorderBrush = Brush("AfterTakeHairlineBrush", 225, 225, 229), BorderThickness = new Thickness(0, 0, 0, 1), Child = row });
+    }
+
+    private async Task BeatEditAsync(Action edit)
+    {
+        try { edit(); await RefreshStateAsync(); }
+        catch (CoreException e) { _status = e.Message; await Alert("Beat", e.Message); }
+    }
+
+    private static IEnumerable<JsonObject?> Sections(JsonObject beat) => (beat["sections"] as JsonArray ?? new JsonArray()).OfType<JsonObject>();
+
+    private static void AddStepLabel(Grid grid, string text, int column, int row)
+    {
+        var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 4, 2, 4), TextTrimming = TextTrimming.CharacterEllipsis };
+        Grid.SetColumn(label, column); Grid.SetRow(label, row); grid.Children.Add(label);
+    }
+}

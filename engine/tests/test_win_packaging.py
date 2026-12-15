@@ -333,7 +333,10 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir):
+def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir, monkeypatch):
+    # Keep this fixture independent of a locally built Windows native-stretch DLL. The test exercises the
+    # no-prebuilt bundle path; real bundle builds still discover and include the verified default library.
+    monkeypatch.setattr(bundler, "PREBUILT_DEFAULT", tmp_path / "no-default-stretch")
     out = tmp_path / "AfterTake 한글 win-x64"
     assert _build(out, python_dir) == 0
     py, site = out / "engine" / "python", out / "engine" / "python" / "Lib" / "site-packages"

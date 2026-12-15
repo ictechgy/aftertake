@@ -33,7 +33,11 @@ use serde_json::Value;
 
 use crate::error::CoreError;
 
-pub use beat::{BeatDocumentRaw, BeatProjectMeta};
+pub use beat::{
+    drum_preset_pattern, starter_beat, BassPart, BeatAppState, BeatDocument, BeatDocumentRaw, BeatKey,
+    BeatProposal, BeatProposalsFile, BeatProjectMeta, BeatSection, BeatTrack, Chord, DrumFill, DrumPattern,
+    InstrumentTrack, KeysPart, MidiClip, MidiNote, StepHit,
+};
 pub use candidates::{
     Candidate, CandidatesFile, DonorUse, IntendedPitch, MelodyCheck, PitchFix, Seam, StemFit, ToneLeft, ToneReport,
 };

@@ -1,6 +1,6 @@
 // Program.cs: the WinUI app's core binding (NativeCore, AfterTakeCoreClient, Strings) against the real
 // aftertake_core library, with no WinUI and no audio device: the layout check, the strings in all four
-// languages, then one walk through a made-up song with a headless output, as the app's song screen walks it.
+// languages, then a made-up Song and Beat with headless output, as their workbenches walk them.
 //
 //   dotnet run --project windows/WinUI/Core.Tests -c Release
 //
@@ -33,6 +33,7 @@ internal static class Program
             Layout();
             StringsInEveryLanguage();
             ASongThroughTheCore();
+            ABeatThroughTheCore();
             LinkOnTheLoopback();
         }
         catch (Exception e)
@@ -360,6 +361,56 @@ internal static class Program
             {
                 // a temp folder left behind is no failure of the core
             }
+        }
+    }
+
+    // MARK: one made-up Beat through the core
+
+    private static void ABeatThroughTheCore()
+    {
+        Console.WriteLine("a beat through the core");
+        string parent = Path.Combine(Path.GetTempPath(), $"aftertake-beat-tests-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}");
+        string root = Path.Combine(parent, "synthetic-beat");
+        string song = Path.Combine(parent, "synthetic-song");
+        Directory.CreateDirectory(parent);
+        try
+        {
+            using var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "en", projects_dir = parent });
+            JsonObject created = core.CreateBeat("Synthetic Beat", "boombap", root);
+            Check(created["kind"]?.GetValue<string>() == "beat" && created["dir"]?.GetValue<string>() == root, "CreateBeat returns a Beat project folder");
+            JsonObject opened = core.Command(new { type = "OpenProject", dir = root });
+            Check(opened["kind"]?.GetValue<string>() == "beat" && opened["project"]?["kind"]?.GetValue<string>() == "beat", "OpenProject detects the Beat project kind");
+            JsonObject state = core.GetBeatState();
+            string section = state["beat"]?["sections"]?[0]?["id"]?.GetValue<string>() ?? "";
+            Check(!string.IsNullOrEmpty(section), "GetBeatState returns the initial section");
+            core.BeatSetTempo(137);
+            core.BeatToggleHit(section, "kick", 0);
+            core.BeatSetMetronome(true);
+            JsonObject loop = core.BeatSetLoop(0, 1, true);
+            Check(loop["looping"]?.GetValue<bool>() == true, "Beat loop reports its effective state");
+            Check(core.GetBeatState()["beat"]?["tempo"]?.GetValue<double>() == 137, "Beat edits persist through the typed state");
+            core.BeatSetKeys(gainDb: -6, pan: -0.25, roomSend: 0.75, muted: true);
+            core.BeatSetTrackMix("kick", gainDb: -3, mute: true);
+            Check(core.GetBeatState()["beat"]?["mixer"]?["kick"]?["gain_db"]?.GetValue<double>() == -3, "Beat mixer settings persist by row");
+            Check(core.BeatUndo() && core.GetBeatState()["beat"]?["mixer"]?["kick"] is null, "Beat undo restores a mixer edit");
+            Check(core.BeatRedo() && core.GetBeatState()["beat"]?["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat redo reapplies a mixer edit");
+            core.BeatTogglePlay();
+            core.Command(new { type = "Pump", frames = 4800 });
+            Check(core.TrySnapshot(out TransportSnapshot snapshot) && snapshot.IsProjectOpen && snapshot.SampleRate == 48000, "Beat playback uses the shared 48 kHz transport");
+            core.BeatPause();
+            JsonObject bounced = core.BeatBounceWav();
+            string wav = bounced["path"]!.GetValue<string>();
+            Check(File.Exists(wav) && Encoding.ASCII.GetString(File.ReadAllBytes(wav), 0, 4) == "RIFF", "BeatBounceWav writes a RIFF WAV");
+            JsonObject exported = core.BeatExportToSong("Synthetic Beat Song", song);
+            Check(exported["sample_locked"]?.GetValue<bool>() == true && Directory.Exists(song), "BeatExportToSong creates a linked sample-locked song");
+            Check(File.Exists(Path.Combine(song, "audio.wav")) && File.Exists(Path.Combine(song, "stems.json")), "the exported song contains audio and stem metadata");
+            core.Command(new { type = "CloseProject" });
+            Check(core.TrySnapshot(out TransportSnapshot closed) && !closed.IsProjectOpen, "CloseProject closes a Beat session");
+        }
+        finally
+        {
+            try { Directory.Delete(parent, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 

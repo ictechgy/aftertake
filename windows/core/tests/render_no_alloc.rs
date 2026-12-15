@@ -12,9 +12,12 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aftertake_core::audio::{removed, LoopRange, OutputFormat, OutputKind, Pcm, Player, RenderState, MASTER_SLOT};
+use aftertake_core::beat::BeatMixer;
+use aftertake_core::model::beat::{starter_beat, InstrumentTrack, MidiClip, MidiNote, StepHit};
 
 struct Counting;
 
@@ -187,4 +190,65 @@ fn the_players_whole_chain_makes_0_allocations_in_a_device_callback() {
     callback(&mut total);
     assert_eq!((rust_only, total), (0, 0), "allocator calls in the device callback");
     assert!(buffer.iter().any(|v| v.abs() > 0.01), "and it did play");
+}
+
+#[test]
+fn beat_mixer_render_makes_0_allocations_with_drums_keys_bass_instrument_room_and_loop() {
+    let mut doc = starter_beat("boombap");
+    doc.room = Some(0.72);
+    doc.sections[0].bars = 1;
+    doc.sections[0].pattern.bars = 1;
+    doc.sections[0].pattern.hits = BTreeMap::from([
+        ("kick".into(), vec![StepHit { step: 0, vel: 1.0, offset: Some(0.1), ratchet: None, prob: None, extra: Default::default() }]),
+        ("snare".into(), vec![StepHit { step: 4, vel: 0.85, offset: None, ratchet: None, prob: None, extra: Default::default() }]),
+        ("hat".into(), vec![StepHit { step: 2, vel: 0.7, offset: None, ratchet: Some(2), prob: None, extra: Default::default() }]),
+    ]);
+    doc.sections[0].chords = vec![Some("Cm7".into())];
+    doc.keys.rhythm = "hold".into();
+    doc.keys.room_send = Some(0.65);
+    doc.bass.rhythm = "eighth".into();
+    doc.bass.room_send = Some(0.35);
+    doc.instruments = Some(vec![InstrumentTrack {
+        id: "lead".into(), name: "Lead".into(), sound: "bell".into(), gain_db: -3.0, pan: 0.1,
+        room_send: 0.75, octave: None, color: None, muted: None, au_instrument: None, extra: Default::default(),
+    }]);
+    doc.clips = Some(vec![MidiClip {
+        id: "clip1".into(), track_id: "lead".into(), name: "Phrase".into(), start_bar: 0, bars: 1,
+        loop_bars: None, notes: vec![MidiNote { id: "n1".into(), pitch: 72, step: 0.0, len: 5.0,
+            vel: 0.9, extra: Default::default() }], muted: None, extra: Default::default(),
+    }]);
+    let mut mixer = BeatMixer::new(doc);
+    mixer.set_row_mix("kick", None, None, None, None, Some(0.7));
+    mixer.set_row_mix("keys", None, Some(-0.25), None, None, Some(0.8));
+    mixer.set_row_mix("bass", None, Some(0.1), None, None, Some(0.5));
+    mixer.set_row_mix("lead", None, Some(0.2), None, None, Some(0.9));
+    mixer.set_loop(Some([0.0, 0.22]), Some(true));
+    mixer.set_metronome(true);
+    mixer.play();
+    let (mut left, mut right) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+    let mut calls = 0;
+    for _ in 0..24 {
+        calls += heap_calls(|| mixer.render_stereo(&mut left, &mut right));
+    }
+    assert_eq!(calls, 0, "allocator calls on the BeatMixer render thread");
+    assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+    assert!(left.iter().chain(&right).any(|x| x.abs() > 0.001));
+    assert!(mixer.is_playing(), "the loop seam kept playback active");
+
+    let mut interleaved = vec![0.0f32; 512 * 2];
+    for _ in 0..24 {
+        calls += heap_calls(|| mixer.render_interleaved(&mut interleaved, 2));
+    }
+    assert_eq!(calls, 0, "allocator calls in the interleaved Beat output path");
+    assert!(interleaved.iter().all(|x| x.is_finite()));
+
+    let mut silent_doc = starter_beat("none");
+    silent_doc.keys.muted = Some(true);
+    silent_doc.bass.muted = Some(true);
+    let mut clicker = BeatMixer::new(silent_doc);
+    clicker.set_metronome(true);
+    clicker.play();
+    let mut clicks = vec![0.0f32; 256 * 2];
+    clicker.render_interleaved(&mut clicks, 2);
+    assert!(clicks.iter().any(|x| x.abs() > 0.001), "the interleaved path renders the metronome");
 }

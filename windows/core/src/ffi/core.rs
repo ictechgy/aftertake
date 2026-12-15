@@ -32,11 +32,12 @@ use crate::engine::{CancelHandle, Engine, EngineCommand, EngineJob};
 use crate::error::{CoreError, Result};
 use crate::files::names::refuse_relative;
 use crate::app::{EngineRequest, SongApp};
+use crate::beat::app::BeatApp;
 use crate::files::{cache, Host, ProjectFiles};
 use crate::link::project::{find_project, is_beat, known_projects, slug_of, state_of_folder, state_of_open, summary_of_folder, summary_of_open};
 use crate::link::{self, DeviceStore, LinkHost, LinkNotice, LinkOptions, LinkServer, Tool};
 use crate::model::link::{LinkOpBatchRequest, LinkOpBatchResponse, LinkProjectState, LinkProjectSummary};
-use crate::model::ProjectMeta;
+use crate::model::{ProjectKind, ProjectMeta};
 
 use super::song::{self, SongCommand};
 
@@ -110,6 +111,7 @@ fn invalid(message: impl Into<String>) -> CoreError {
 pub enum Command {
     // the project
     OpenProject { dir: String },
+    CreateBeat { title: String, #[serde(default)] template: Option<String>, #[serde(default)] dir: Option<String> },
     CloseProject,
     /// A project file as JSON (`marks.json`), or null when it is not there.
     ReadJson { name: String },
@@ -271,6 +273,51 @@ pub enum Command {
     Song(SongCommand),
 }
 
+/// Beat editor commands use the same JSON entry point as Song commands and keep the C ABI version unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum BeatCommand {
+    GetBeatState,
+    BeatPlay,
+    BeatPause,
+    BeatTogglePlay,
+    BeatSeek { time: f64 },
+    BeatSetLoop { #[serde(default)] range: Option<[f64; 2]>, #[serde(default)] looping: Option<bool> },
+    BeatSetMetronome { on: bool },
+    BeatSetTempo { tempo: f64 },
+    BeatSetSwing { swing: f64 },
+    BeatSetKey { root: i64, mode: String },
+    BeatSetHumanize { on: bool },
+    BeatSetRoom { amount: f64 },
+    BeatToggleHit { section_id: String, track_id: String, step: usize },
+    BeatSetHitVelocity { section_id: String, track_id: String, step: usize, #[serde(default)] vel: Option<f64> },
+    BeatSetTrackMix { row_id: String, #[serde(default)] gain_db: Option<f64>, #[serde(default)] pan: Option<f64>,
+        #[serde(default)] mute: Option<bool>, #[serde(default)] solo: Option<bool>, #[serde(default)] room_send: Option<f64> },
+    BeatSetTrackSound { row_id: String, sound: String },
+    BeatSetKeys { #[serde(default)] sound: Option<String>, #[serde(default)] rhythm: Option<String>, #[serde(default)] gain_db: Option<f64>,
+        #[serde(default)] pan: Option<f64>, #[serde(default)] room_send: Option<f64>, #[serde(default)] muted: Option<bool> },
+    BeatSetBass { #[serde(default)] sound: Option<String>, #[serde(default)] rhythm: Option<String>, #[serde(default)] gain_db: Option<f64>,
+        #[serde(default)] pan: Option<f64>, #[serde(default)] room_send: Option<f64>, #[serde(default)] muted: Option<bool> },
+    BeatAddSection { #[serde(default)] name: Option<String>, #[serde(default)] bars: Option<i64>, #[serde(default)] preset: Option<String> },
+    BeatRemoveSection { id: String },
+    BeatSetSection { id: String, #[serde(default)] name: Option<String>, #[serde(default)] bars: Option<i64>,
+        #[serde(default)] pattern_bars: Option<i64>, #[serde(default)] chords: Option<Vec<Option<String>>> },
+    BeatApplyDrumPreset { section_id: String, preset: String },
+    BeatAddInstrument { name: String, #[serde(default)] sound: Option<String> },
+    BeatSetMidiNote { #[serde(default)] clip_id: Option<String>, track_id: String, note_id: String, pitch: i64, step: f64, len: f64,
+        #[serde(default)] vel: Option<f64> },
+    BeatRemoveMidiNote { clip_id: String, note_id: String },
+    BeatAuditionRow { row_id: String },
+    BeatUndo,
+    BeatRedo,
+    BeatApplyProposal { id: String },
+    BeatDismissProposal { id: String },
+    BeatBounceWav,
+    BeatExportToSong { #[serde(default)] title: Option<String>, #[serde(default)] open_dir: Option<String> },
+    BeatImportMidi { paths: Vec<String> },
+    BeatExportMidi,
+}
+
 /// An engine command the song screen asked for, waiting for its `engine_done`.
 #[derive(Debug, Clone)]
 enum AppJob {
@@ -400,6 +447,7 @@ impl Shared {
 
 struct Inner {
     session: Option<Session>,
+    beat: Option<BeatApp>,
     engine: Option<Engine>,
     seq: u64,
 }
@@ -606,7 +654,7 @@ impl Core {
             config,
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
-            inner: Arc::new(Mutex::new(Inner { session: None, engine, seq: 0 })),
+            inner: Arc::new(Mutex::new(Inner { session: None, beat: None, engine, seq: 0 })),
             threads: Mutex::new(Vec::new()),
             link: Mutex::new(None),
             link_store: Mutex::new(None),
@@ -623,10 +671,26 @@ impl Core {
         body(self.lock().session.as_mut().ok_or(CoreError::NoProject)?)
     }
 
+    fn with_beat<T>(&self, body: impl FnOnce(&mut BeatApp) -> Result<T>) -> Result<T> {
+        body(self.lock().beat.as_mut().ok_or(CoreError::NoProject)?)
+    }
+
     /// One command, as JSON in and JSON out. Never panics on what the caller sent: a command that cannot be
     /// read is an `invalid_argument`.
     pub fn command(&self, json_text: &str) -> Value {
-        let command: Command = match serde_json::from_str(json_text) {
+        let raw: Value = match serde_json::from_str(json_text) {
+            Ok(c) => c,
+            Err(e) => return failure(&invalid(format!("not a command: {e}"))),
+        };
+        let tag = raw.get("type").and_then(Value::as_str).unwrap_or("");
+        if tag == "GetBeatState" || tag.starts_with("Beat") {
+            let command: BeatCommand = match serde_json::from_value(raw) {
+                Ok(c) => c,
+                Err(e) => return failure(&invalid(format!("not a beat command: {e}"))),
+            };
+            return match self.run_beat(command) { Ok(v) => ok(v), Err(e) => failure(&e) };
+        }
+        let command: Command = match serde_json::from_value(raw) {
             Ok(c) => c,
             Err(e) => return failure(&invalid(format!("not a command: {e}"))),
         };
@@ -640,6 +704,12 @@ impl Core {
         use Command as C;
         match command {
             C::OpenProject { dir } => self.open_project(Path::new(&dir)),
+            C::CreateBeat { title, template, dir } => {
+                let host = Host::current();
+                let projects = self.config.projects_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| host.projects_dir());
+                let root = BeatApp::create(&title, template.as_deref(), dir.as_deref().map(Path::new), &projects)?;
+                Ok(json!({"dir": root.to_string_lossy(), "kind": "beat"}))
+            }
             C::CloseProject => {
                 self.close_project();
                 Ok(json!({}))
@@ -754,9 +824,8 @@ impl Core {
             }),
             C::GetState => {
                 let inner = self.lock();
-                Ok(match &inner.session {
-                    Some(s) => s.state(),
-                    None => json!({"project": null}),
+                Ok(if let Some(beat) = &inner.beat { beat.state_json() } else {
+                    match &inner.session { Some(s) => s.state(), None => json!({"project": null}) }
                 })
             }
             C::ComputePeaks { slot, block_size } => self.compute_peaks(slot, block_size.unwrap_or(Peaks::BLOCK_SIZE)),
@@ -777,23 +846,37 @@ impl Core {
                 let found = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(&job).map(|c| c.cancel()).is_some();
                 Ok(json!({"cancelled": found}))
             }
-            C::Pump { frames } => self.with_session(|s| {
+            C::Pump { frames } => {
                 if frames > 1 << 22 {
                     return Err(invalid(format!("{frames} frames at once")));
                 }
-                let out = s.player().pump(frames).ok_or_else(|| invalid("Pump is for a headless output, after Play"))?;
-                let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-                Ok(json!({"frames": frames, "peak": peak, "time": s.player().current_time()}))
-            }),
-            C::SimulateDeviceChange { sample_rate, channels } => self.with_session(|s| {
+                let mut inner = self.lock();
+                if let Some(beat) = inner.beat.as_mut() {
+                    let out = beat.pump(frames).ok_or_else(|| invalid("Pump is for a headless output, after BeatPlay"))?;
+                    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                    let time = beat.mixer.lock().unwrap_or_else(|e| e.into_inner()).snapshot().time;
+                    Ok(json!({"frames": frames, "peak": peak, "time": time}))
+                } else {
+                    let s = inner.session.as_ref().ok_or(CoreError::NoProject)?;
+                    let out = s.player().pump(frames).ok_or_else(|| invalid("Pump is for a headless output, after Play"))?;
+                    let peak = out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                    Ok(json!({"frames": frames, "peak": peak, "time": s.player().current_time()}))
+                }
+            }
+            C::SimulateDeviceChange { sample_rate, channels } => {
                 if !(sample_rate > 0.0) || !(1..=8).contains(&channels) {
                     return Err(invalid(format!("a device of {sample_rate} Hz and {channels} channels")));
                 }
-                if !s.player().simulate_device_change(OutputFormat { sample_rate, channels }) {
-                    return Err(invalid("SimulateDeviceChange is for a headless output, after Play"));
-                }
-                Ok(json!({"device_changes": s.player().device_changes()}))
-            }),
+                let mut inner = self.lock();
+                let format = OutputFormat { sample_rate, channels };
+                if let Some(beat) = inner.beat.as_mut() {
+                    if !beat.simulate_device_change(format) { return Err(invalid("SimulateDeviceChange is for a headless output, after BeatPlay")); }
+                    Ok(json!({"device_changes": 1}))
+                } else if let Some(s) = inner.session.as_ref() {
+                    if !s.player().simulate_device_change(format) { return Err(invalid("SimulateDeviceChange is for a headless output, after Play")); }
+                    Ok(json!({"device_changes": s.player().device_changes()}))
+                } else { Err(CoreError::NoProject) }
+            }
             C::StartLink { bind_host, port, token_store_path, cache_dir, server_name, pairing_seconds, keepalive_seconds, transcoder } => {
                 if let Some(server) = self.link_server() {
                     return Ok(status_value(&server.status()));
@@ -891,6 +974,114 @@ impl Core {
                 }
             }
             C::Song(command) => self.song(command),
+        }
+    }
+
+    fn run_beat(&self, command: BeatCommand) -> Result<Value> {
+        use BeatCommand as B;
+        match command {
+            B::GetBeatState => self.with_beat(|b| Ok(b.state_json())),
+            B::BeatPlay => self.with_beat(|b| {
+                b.play(self.kind.clone())?;
+                Ok(json!({"playing": true, "state": b.state_json()}))
+            }),
+            B::BeatPause => self.with_beat(|b| {
+                b.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause();
+                Ok(json!({"playing": false, "time": b.mixer.lock().unwrap_or_else(|e| e.into_inner()).snapshot().time}))
+            }),
+            B::BeatTogglePlay => self.with_beat(|b| {
+                if b.mixer.lock().unwrap_or_else(|e| e.into_inner()).is_playing() {
+                    b.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause();
+                } else { b.play(self.kind.clone())?; }
+                Ok(json!({"playing": b.mixer.lock().unwrap_or_else(|e| e.into_inner()).is_playing()}))
+            }),
+            B::BeatSeek { time } => self.with_beat(|b| {
+                if !time.is_finite() { return Err(invalid("beat seek time is not finite")); }
+                let mut mixer = b.mixer.lock().unwrap_or_else(|e| e.into_inner());
+                mixer.seek(time);
+                Ok(json!({"time": mixer.snapshot().time}))
+            }),
+            B::BeatSetLoop { range, looping } => self.with_beat(|b| {
+                let mut mixer = b.mixer.lock().unwrap_or_else(|e| e.into_inner());
+                mixer.set_loop(range, looping);
+                Ok(json!({"looping": mixer.is_looping(), "range": range}))
+            }),
+            B::BeatSetMetronome { on } => self.with_beat(|b| {
+                b.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_metronome(on);
+                Ok(json!({"metronome": on}))
+            }),
+            B::BeatSetTempo { tempo } => self.with_beat(|b| { b.set_tempo(tempo)?; Ok(json!({"tempo": b.doc.tempo})) }),
+            B::BeatSetSwing { swing } => self.with_beat(|b| { b.set_swing(swing)?; Ok(json!({"swing": b.doc.swing})) }),
+            B::BeatSetKey { root, mode } => self.with_beat(|b| { b.set_key(root, &mode)?; Ok(json!({"key": b.doc.key})) }),
+            B::BeatSetHumanize { on } => self.with_beat(|b| { b.set_humanize(on)?; Ok(json!({"humanize": b.doc.humanize})) }),
+            B::BeatSetRoom { amount } => self.with_beat(|b| { b.set_room(amount)?; Ok(json!({"room": b.doc.room})) }),
+            B::BeatToggleHit { section_id, track_id, step } => self.with_beat(|b| {
+                b.toggle_hit(&section_id, &track_id, step)?;
+                Ok(json!({"beat": b.doc}))
+            }),
+            B::BeatSetHitVelocity { section_id, track_id, step, vel } => self.with_beat(|b| {
+                b.set_hit_velocity(&section_id, &track_id, step, vel)?;
+                Ok(json!({"beat": b.doc}))
+            }),
+            B::BeatSetTrackMix { row_id, gain_db, pan, mute, solo, room_send } => self.with_beat(|b| {
+                if !b.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_row_mix(&row_id, gain_db, pan, mute, solo, room_send) {
+                    return Err(invalid(format!("unknown BeatMixer row {row_id}")));
+                }
+                b.set_track_mix(&row_id, gain_db, pan, mute, solo, room_send)?;
+                Ok(json!({"row_id": row_id, "beat": b.doc}))
+            }),
+            B::BeatSetTrackSound { row_id, sound } => self.with_beat(|b| {
+                b.set_track_sound(&row_id, &sound)?; Ok(json!({"row_id": row_id, "sound": sound}))
+            }),
+            B::BeatSetKeys { sound, rhythm, gain_db, pan, room_send, muted } => self.with_beat(|b| {
+                b.set_keys(sound, rhythm, gain_db, pan, room_send, muted)?; Ok(json!({"keys": b.doc.keys}))
+            }),
+            B::BeatSetBass { sound, rhythm, gain_db, pan, room_send, muted } => self.with_beat(|b| {
+                b.set_bass(sound, rhythm, gain_db, pan, room_send, muted)?; Ok(json!({"bass": b.doc.bass}))
+            }),
+            B::BeatAddSection { name, bars, preset } => self.with_beat(|b| {
+                let id = b.add_section(name, bars, preset.as_deref())?; Ok(json!({"id": id, "beat": b.doc}))
+            }),
+            B::BeatRemoveSection { id } => self.with_beat(|b| { b.remove_section(&id)?; Ok(json!({"beat": b.doc})) }),
+            B::BeatSetSection { id, name, bars, pattern_bars, chords } => self.with_beat(|b| {
+                b.set_section(&id, name, bars, pattern_bars, chords)?; Ok(json!({"beat": b.doc}))
+            }),
+            B::BeatApplyDrumPreset { section_id, preset } => self.with_beat(|b| {
+                b.apply_drum_preset(&section_id, &preset)?; Ok(json!({"beat": b.doc}))
+            }),
+            B::BeatAddInstrument { name, sound } => self.with_beat(|b| {
+                let id = b.add_instrument(name, sound)?; Ok(json!({"id": id, "beat": b.doc}))
+            }),
+            B::BeatSetMidiNote { clip_id, track_id, note_id, pitch, step, len, vel } => self.with_beat(|b| {
+                if !step.is_finite() || !len.is_finite() || vel.is_some_and(|v| !v.is_finite()) { return Err(invalid("MIDI note contains a non-finite number")); }
+                let note = crate::model::beat::MidiNote { id: note_id, pitch: pitch.clamp(0, 127), step: step.max(0.0), len: len.clamp(0.25, 64.0),
+                    vel: vel.unwrap_or(0.85).clamp(0.05, 1.0), extra: Default::default() };
+                let id = b.set_midi_note(clip_id, track_id, note)?; Ok(json!({"clip_id": id, "beat": b.doc}))
+            }),
+            B::BeatRemoveMidiNote { clip_id, note_id } => self.with_beat(|b| { b.remove_midi_note(&clip_id, &note_id)?; Ok(json!({"beat": b.doc})) }),
+            B::BeatAuditionRow { row_id } => self.with_beat(|b| {
+                let ok = b.mixer.lock().unwrap_or_else(|e| e.into_inner()).audition(&row_id);
+                if !ok { return Err(invalid(format!("unknown BeatMixer row {row_id}"))); }
+                b.play(self.kind.clone())?;
+                Ok(json!({"row_id": row_id, "playing": true}))
+            }),
+            B::BeatUndo => self.with_beat(|b| Ok(json!({"changed": b.undo_once()?}))),
+            B::BeatRedo => self.with_beat(|b| Ok(json!({"changed": b.redo_once()?}))),
+            B::BeatApplyProposal { id } => self.with_beat(|b| { b.handle_proposal(&id, true)?; Ok(json!({"handled": id, "applied": true})) }),
+            B::BeatDismissProposal { id } => self.with_beat(|b| { b.handle_proposal(&id, false)?; Ok(json!({"handled": id, "applied": false})) }),
+            B::BeatBounceWav => self.with_beat(crate::beat::bounce::bounce_wav),
+            B::BeatExportToSong { title, open_dir } => self.with_beat(|b| crate::beat::bounce::export_to_song(b, title.as_deref(), open_dir.as_deref().map(Path::new))),
+            B::BeatImportMidi { paths } => {
+                let root = self.with_beat(|b| Ok(b.root.clone()))?;
+                let mut args = vec!["beat-import-midi".to_string()];
+                args.extend(paths);
+                args.push("--project".into()); args.push(root.to_string_lossy().into_owned());
+                self.run_engine(args, None, None)
+            }
+            B::BeatExportMidi => {
+                let root = self.with_beat(|b| Ok(b.root.clone()))?;
+                self.run_engine(vec!["beat-midi".into(), root.to_string_lossy().into_owned()], None, None)
+            }
         }
     }
 
@@ -1115,6 +1306,10 @@ impl Core {
 
     fn open_project(&self, dir: &Path) -> Result<Value> {
         let files = ProjectFiles::new(dir);
+        let kind = files.read_checked::<ProjectKind>("project.json")?;
+        if kind.as_ref().is_some_and(ProjectKind::is_beat) {
+            return self.open_beat_project(dir);
+        }
         let meta: ProjectMeta = files.read_checked("project.json")?.ok_or_else(|| CoreError::io(files.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a project folder")))?;
         if !(1..=384_000).contains(&meta.sample_rate) || !(1..=8).contains(&meta.channels) {
             return Err(CoreError::InvalidAudio { message: format!("project.json says {} Hz and {} channels", meta.sample_rate, meta.channels) });
@@ -1173,7 +1368,11 @@ impl Core {
             link_print: 0,
         };
         let reply = json!({"project": session.state()["project"], "frames": frames});
-        let old = self.lock().session.replace(session);
+        let (old, old_beat) = {
+            let mut inner = self.lock();
+            (inner.session.replace(session), inner.beat.take())
+        };
+        drop(old_beat);
         if let Some(mut old) = old {
             // the song left is saved (its markers, its session) before its player ends, outside the lock
             old.app.close_project(&mut old.transport);
@@ -1186,8 +1385,30 @@ impl Core {
         Ok(reply)
     }
 
+    fn open_beat_project(&self, dir: &Path) -> Result<Value> {
+        let mut beat = BeatApp::open(dir)?;
+        if !(1..=384_000).contains(&beat.meta.sample_rate) || !(1..=8).contains(&beat.meta.channels) {
+            return Err(CoreError::InvalidAudio { message: format!("beat project.json says {} Hz and {} channels", beat.meta.sample_rate, beat.meta.channels) });
+        }
+        for name in WATCHED_FILES { beat.files.changed(name); }
+        let state = beat.state_json();
+        let project = state["project"].clone();
+        self.close_project();
+        self.lock().beat = Some(beat);
+        self.drain_app();
+        self.sync_link();
+        Ok(json!({"project": project, "kind": "beat", "beat": state}))
+    }
+
     fn close_project(&self) {
-        let old = self.lock().session.take();
+        let (old, old_beat) = {
+            let mut inner = self.lock();
+            (inner.session.take(), inner.beat.take())
+        };
+        if let Some(beat) = old_beat {
+            beat.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause();
+            drop(beat);
+        }
         if let Some(mut s) = old {
             s.app.close_project(&mut s.transport);
             s.transport.stop();
@@ -1370,6 +1591,27 @@ impl Core {
                 if !changed.is_empty() {
                     self.shared.push(json!({"type": "files_changed", "dir": s.root.to_string_lossy(), "files": changed}));
                 }
+            } else if let Some(beat) = inner.beat.as_mut().filter(|b| b.looked.elapsed() >= Duration::from_millis(interval)) {
+                beat.looked = Instant::now();
+                let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| beat.files.changed(name)).collect();
+                if changed.contains(&"beat.json") {
+                    if let Some(value) = beat.files.read::<Value>("beat.json") {
+                        if crate::model::guard_schema_version("beat.json", &value).is_ok() {
+                            if let Ok(doc) = serde_json::from_value::<crate::model::beat::BeatDocument>(value) {
+                                beat.doc = doc.sanitized();
+                                if let Ok(mut mixer) = beat.mixer.lock() { mixer.replace_document(beat.doc.clone()); }
+                            }
+                        }
+                    }
+                }
+                if changed.contains(&"beat_proposals.json") {
+                    if let Some(file) = beat.files.read::<crate::model::beat::BeatProposalsFile>("beat_proposals.json") {
+                        beat.proposals = file;
+                    }
+                }
+                if !changed.is_empty() {
+                    self.shared.push(json!({"type": "files_changed", "dir": beat.root.to_string_lossy(), "files": changed}));
+                }
             }
         }
         let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
@@ -1394,6 +1636,11 @@ impl Core {
         let mut inner = self.lock();
         inner.seq += 1;
         let seq = inner.seq;
+        if let Some(beat) = inner.beat.as_ref() {
+            let state = beat.mixer.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+            return Snapshot { seq, time: state.time, duration: state.duration, level_l: state.level_l, level_r: state.level_r,
+                playing: state.is_playing, project_open: true, sample_rate: crate::beat::schedule::SAMPLE_RATE, ..Snapshot::default() };
+        }
         let Some(s) = inner.session.as_mut() else { return Snapshot { seq, ..Snapshot::default() } };
         if s.transport.tick() {
             self.shared.push(json!({"type": "playing_changed", "playing": s.transport.is_playing(), "time": s.transport.cursor()}));
