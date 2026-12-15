@@ -11,7 +11,7 @@ from test_engine import SR, _smf, _stem_project
 from test_pitch_fix import NOTES, _band, _mark, _pitch, _sung
 
 ONNX_ID = "kim-melband-roformer-onnx"
-ONNX_ONLY_VOCALS = "보컬 분리\\(vocals\\)만"
+ONNX_NO_SIX = "6stems를 지원하지 않아요"
 
 
 @pytest.fixture(autouse=True)
@@ -464,19 +464,19 @@ def test_local_onnx_counts_as_a_local_split_where_local_mlx_does():
     assert stems_local.PROVIDERS == {"mlx": "local-mlx", "onnx": "local-onnx"}
 
 
-@pytest.mark.parametrize("mode", ["4stems", "6stems"])
-def test_onnx_refuses_demucs_modes_before_the_license_notice(tmp_path, model_file, monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["6stems"])     # 4stems on ONNX is the hybrid (test_stems_wave_b)
+def test_onnx_refuses_six_stems_before_the_license_notice(tmp_path, model_file, monkeypatch, mode):
     monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
     monkeypatch.setattr(stems_local, "_require", lambda *a, **k: pytest.fail("a runtime was loaded"))
     project, _ = _stem_project(tmp_path, np.zeros((SR // 4, 2), np.float32), {})
     for accept in (False, True):
-        with pytest.raises(ProjectError, match=ONNX_ONLY_VOCALS):
+        with pytest.raises(ProjectError, match=ONNX_NO_SIX):
             stems_local.separate_local_stems(project, mode, accept_research_weights=accept, allow_download=False,
                                              _runner=lambda *_: pytest.fail("ran"), log=lambda _: None)
     assert not models.has_consent(stems_local.MODES[mode][0])   # no #327 consent taken for weights it can't run
     assert not (project.root / "stems.json").exists()
     monkeypatch.setenv("AFTERTAKE_LANG", "en")
-    with pytest.raises(ProjectError, match=r"vocal split \(vocals\) only.*MLX on a Mac with Apple silicon"):
+    with pytest.raises(ProjectError, match=r"does not support 6stems.*MLX on a Mac with Apple silicon"):
         stems_local.separate_local_stems(project, mode, allow_download=False, log=lambda _: None)
 
 

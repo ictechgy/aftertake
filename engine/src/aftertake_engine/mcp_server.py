@@ -42,7 +42,7 @@ mcp = MCPServer(
         "with pitch_ok true; refused on Suno stems or harmonics). find_similar finds matching spots, tones, or "
         "CLAP semantic descriptions; search_audio searches text queries across the mix. extract_region cuts a "
         "region (and band_path when banded; pass band_only=true). Stems: prefer free local separation via "
-        "separate_local_stems (MIT vocal split, or ask before Demucs research weights) or import Suno stems "
+        "separate_local_stems (MIT vocal split, or ask before 4/6-stem research weights) or import Suno stems "
         "(two/twelve; confirm credits first) via import_stems. Notes: import_midi (Suno or multi-track .mid), "
         "transcribe_local (free local Basic Pitch), analyze_beats / verify_beat_alignment. make_master "
         "(완성본; export_daw='reaper' creates .rpp, export_format='alac'|'aac' adds Apple M4A) and "
@@ -842,28 +842,47 @@ def import_midi(project: str, folder: str) -> dict:
 
 @mcp.tool()
 def separate_local_stems(project: str, mode: str = "vocals", accept_research_weights: bool = False,
-                         replace_midi: bool = False, allow_download: bool = False) -> dict:
+                         replace_midi: bool = False, allow_download: bool = False, quality: str = "fast") -> dict:
     """Separate the project mix on this computer (MLX on a Mac with Apple silicon, `[ml-mlx]`; elsewhere ONNX
     Runtime, `[ml-onnx]` / `[ml-win]`), sample-locked (`pitch_ok: true`, residual < -100 dB) so the `pitch` card
     works cleanly without doubling. Free (0 Suno credits).
-    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release; both runtimes) or
-      "4stems" / "6stems" (HTDemucs / HTDemucs-6s, MLX only: requires prior user consent recorded via the app's
-      #327 dialog or `aftertake-engine models --download <id> --accept-non-commercial-notice`, plus
-      `accept_research_weights=True`).
+    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release; both runtimes),
+      "4stems" (both runtimes: HTDemucs on MLX; on ONNX Runtime — or MLX with AFTERTAKE_4STEM_BACKEND=hybrid —
+      Kim's vocals plus SCNet-large's drums and bass from the rest, `model` "kim-melband-roformer+scnet-large")
+      or "6stems" (HTDemucs-6s, MLX only). 4stems / 6stems use research-notice weights (Demucs #327, SCNet
+      MUSDB18-HQ): they need prior user consent recorded in the app's research notice or via
+      `aftertake-engine models --download <id> --accept-non-commercial-notice` (<id> htdemucs, htdemucs_6s or
+      scnet-large-onnx), plus `accept_research_weights=True`. Ask the user before either.
+    - quality: "fast" (default) or "precise" (more overlap / Demucs shifts, about twice the time).
     - replace_midi: set True to remove stale stem MIDI files from earlier splits.
-    - allow_download: False by default; ask before downloading large weights."""
+    - allow_download: False by default; ask before downloading large weights.
+    Replacing Suno stems, or more parts than the split makes, keeps the old set in stems/.backup
+    (`backup` in the result); restore_stems_backup puts it back."""
     from .stems_local import separate_local_stems as _sep
 
     logs: list[str] = []
     data = _sep(
         _song(project),
         mode=mode,
+        quality=quality,
         accept_research_weights=accept_research_weights,
         replace_midi=replace_midi,
         allow_download=allow_download,
         require_stored_consent=True,
         log=logs.append,
     )
+    return {**data, "log": logs}
+
+
+@mcp.tool()
+def restore_stems_backup(project: str) -> dict:
+    """Put back the stems a local split replaced (kept in stems/.backup when it replaced Suno stems or more
+    parts; stems.json `backup` describes them). Refused when there is none or the song audio changed since.
+    The current stems are removed. Ask the user first."""
+    from .stems import restore_stems_backup as _restore
+
+    logs: list[str] = []
+    data = _restore(_song(project), log=logs.append)
     return {**data, "log": logs}
 
 
@@ -970,7 +989,7 @@ PROFILES: dict[str, tuple[str, ...]] = {
     ),
     "studio": (
         "list_projects", "get_project", "import_song", "import_stems", "separate_local_stems",
-        "import_midi", "transcribe_local", "transcribe_to_beat", "analyze_beats",
+        "restore_stems_backup", "import_midi", "transcribe_local", "transcribe_to_beat", "analyze_beats",
         "verify_beat_alignment", "search_audio", "find_similar", "compare_similarity", "checkup", "retime_lyrics",
         "make_master", "import_midi_to_beat", "export_beat_midi",
     ),

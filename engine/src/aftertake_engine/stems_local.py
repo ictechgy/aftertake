@@ -1,14 +1,33 @@
 """Separate the project mix with verified local weights and keep its sample clock.
 
 Two runtimes run the same Kim MelBand RoFormer checkpoint: MLX on a Mac with Apple silicon (`[ml-mlx]`, also
-HTDemucs 4/6 stems) and ONNX Runtime everywhere else (`[ml-onnx]`, or `[ml-win]` for DirectML on Windows;
-vocals only). `AFTERTAKE_STEM_BACKEND` (`mlx` | `onnx`) picks one by hand.
+HTDemucs 4/6 stems) and ONNX Runtime everywhere else (`[ml-onnx]`, or `[ml-win]` for DirectML on Windows).
+`AFTERTAKE_STEM_BACKEND` (`mlx` | `onnx`) picks one by hand.
+
+4 stems on ONNX Runtime are a two-stage hybrid (`_run_hybrid`): Kim takes the vocals (stage 1, 0-50 %), then
+SCNet-large (`scnet-large-onnx`, MIT weights trained on MUSDB18-HQ: the research notice applies) splits what is
+left at the model's rate, mix - vocals, and only its drums and bass are kept (stage 2, 50-100 %): its own vocal
+guess is not used, so the vocal stem is Kim's and the rest folds into `other` as ever. On MLX, 4 stems stay
+HTDemucs unless `AFTERTAKE_4STEM_BACKEND=hybrid` asks for the same hybrid there (Kim on MLX, SCNet on ONNX
+Runtime). 6 stems are HTDemucs-6s on MLX only. The research notice for SCNet-large is checked before either
+model is fetched or run, the cancel check runs between the stages too, and Kim's session is let go before
+SCNet's runs. On the CPU a 16 s song at 48 kHz took ~14 s for Kim and ~15 s for SCNet-large, with a peak of
+~5 GB (Apple silicon, onnxruntime 1.32, `fast`; 2026-12-14).
+
+Both runtimes go through the same path around the network: the bundled ffmpeg's swr resampler to the model's
+44.1 kHz and back, and one overlap-add (`_demix`: the song reflected out at both ends, raised-cosine edges,
+chunk progress and a cancel check between chunks). On a project above 44.1 kHz the top band the model never
+heard (above 20.5 kHz) is shared out between the parts by their share of the 12-20 kHz band (`_share_air`).
 """
 from __future__ import annotations
 
 import importlib
+import inspect
 import os
+import subprocess
+import time
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 
@@ -22,18 +41,40 @@ MODES = {
     "4stems": ("htdemucs", stems.FOUR_STEM_SPLIT),
     "6stems": ("htdemucs_6s", stems.SIX_STEM_SPLIT),
 }
+# 빠르게 / 정밀하게. RoFormer: how many chunks cover each sample in the overlap-add (2: every 4 s of an 8 s
+# chunk; 4: every 2 s, about twice the time). Demucs: its random time shifts averaged (1 runs it twice, from a
+# fixed seed so the same song splits the same way).
+QUALITIES = {"fast": {"num_overlap": 2, "shifts": 0}, "precise": {"num_overlap": 4, "shifts": 1}}
+# The resampler both runtimes use, as stems.json `source.resampler` names it: flat to 21 kHz, no delay.
+RESAMPLER = "ffmpeg-swr"
+SWR = "resampler=swr:filter_size=256:phase_shift=10:cutoff=0.985"
+# Every registered separation model runs at 44.1 kHz.
+MODEL_RATE = 44100
+# Above AIR_HZ (a raised-cosine crossover) a part gets its share of the mix, measured in AIR_REF_HZ.
+AIR_HZ = (20500.0, 21500.0)
+AIR_REF_HZ = (12000.0, 20000.0)
+PROGRESS_SECONDS = 1.0
 EXTRA = "로컬 스템 분리(MLX)를 쓰려면 [ml-mlx] 선택 패키지가 필요합니다: uv sync --extra ml-mlx"
 ONNX_EXTRA = ("로컬 스템 분리(ONNX)를 쓰려면 [ml-onnx] 선택 패키지가 필요합니다: uv sync --extra ml-onnx "
               "(Windows GPU: uv sync --extra ml-win)")
 
 BACKEND_ENV = "AFTERTAKE_STEM_BACKEND"
 BACKENDS = ("mlx", "onnx")
+# 4 stems on MLX: HTDemucs (the default) or the hybrid ONNX Runtime always runs. Read on MLX only.
+FOUR_STEM_ENV = "AFTERTAKE_4STEM_BACKEND"
+FOUR_STEM_BACKENDS = ("htdemucs", "hybrid")
 # stems.json source.provider per runtime. source.model stays the checkpoint (KIM) for both: the app's direct
 # re-sing split checks it, and model_sha names the exact file that ran.
 PROVIDERS = {"mlx": "local-mlx", "onnx": "local-onnx"}
 assert frozenset(PROVIDERS.values()) == stems.LOCAL_PROVIDERS
-# The registry entry that holds each checkpoint's ONNX export. HTDemucs has none: ONNX runs vocals only.
+# The registry entry that holds each checkpoint's ONNX export. HTDemucs has none (it runs on MLX only).
 ONNX_MODELS = {KIM: "kim-melband-roformer-onnx"}
+# The hybrid 4-stem split: Kim's vocals, then SCNet-large's drums and bass from what Kim left.
+SCNET = "scnet-large"
+SCNET_ONNX = "scnet-large-onnx"
+HYBRID = f"{KIM}+{SCNET}"
+HYBRID_LICENSE = "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
+HYBRID_STAGE2 = ("drums", "bass")
 
 
 def _mlx_importable() -> bool:
@@ -57,6 +98,15 @@ def _backend() -> str:
     return "mlx" if _mlx_importable() else "onnx"
 
 
+def _hybrid_four(backend: str) -> bool:
+    """Whether 4 stems run as the hybrid (Kim + SCNet-large): always on ONNX Runtime, which has no HTDemucs; on
+    MLX when `AFTERTAKE_4STEM_BACKEND=hybrid` (default `htdemucs`)."""
+    want = os.environ.get(FOUR_STEM_ENV, "").strip().lower()
+    if want and want not in FOUR_STEM_BACKENDS:
+        raise ProjectError(tr("AFTERTAKE_4STEM_BACKEND는 htdemucs 또는 hybrid여야 해요: {value}", value=want))
+    return backend == "onnx" or want == "hybrid"
+
+
 def _require(package: str, message: str = EXTRA) -> None:
     try:
         importlib.import_module(package)
@@ -64,9 +114,49 @@ def _require(package: str, message: str = EXTRA) -> None:
         raise ProjectError(tr(message)) from exc
 
 
+class StemsCancelled(ProjectError):
+    """The split was cancelled between chunks, before anything was published."""
+
+    def __init__(self) -> None:
+        super().__init__(tr("스템 분리를 취소했어요."))
+
+
+def _check(cancel_check: Callable[[], bool] | None) -> None:
+    if cancel_check is not None and cancel_check():
+        raise StemsCancelled()
+
+
+class _Progress:
+    """Chunk progress lines ("보컬 분리 중… 42% (21/50)"): the first chunk's, then at most one every
+    PROGRESS_SECONDS, and always the last. The app shows the engine's last line as the job's detail. A stage of
+    a longer split covers `start` to `start + span` percent (the hybrid's vocals 0-50, its drums and bass
+    50-100: `drums` names the second)."""
+
+    def __init__(self, log, total: int, *, clock=time.monotonic, start: int = 0, span: int = 100,
+                 drums: bool = False) -> None:
+        self.log, self.total, self.clock = log, max(1, int(total)), clock
+        self.start, self.span, self.drums = int(start), int(span), drums
+        self.done, self.last = 0, None
+
+    def step(self) -> None:
+        self.done += 1
+        if self.log is None:
+            return
+        now = self.clock()
+        if self.done >= self.total or self.last is None or now - self.last >= PROGRESS_SECONDS:
+            self.last = now
+            done = min(self.done, self.total)
+            pct = self.start + self.span * done // self.total
+            if self.drums:
+                self.log(tr("드럼·베이스 분리 중… {pct}% ({done}/{total})", pct=pct, done=done, total=self.total))
+            else:
+                self.log(tr("보컬 분리 중… {pct}% ({done}/{total})", pct=pct, done=done, total=self.total))
+
+
 def _resample_ffmpeg(audio, sr: int, target: int) -> np.ndarray:
     """Time-major float32 samples (n, channels) at `target`, through the bundled ffmpeg's windowed-sinc
-    resampler (no `mlx_audio_io` needed). swr keeps time zero where it was, so a round trip does not move the
+    resampler (`SWR`: 256 taps, cutoff 0.985 of the lower Nyquist). Both runtimes use it: a 48 kHz round trip
+    through 44.1 kHz stays flat to 21 kHz. swr keeps time zero where it was, so a round trip does not move the
     signal; the length is set to round(n · target / sr)."""
     x = np.asarray(audio, dtype=np.float32)
     if x.ndim == 1:
@@ -77,7 +167,7 @@ def _resample_ffmpeg(audio, sr: int, target: int) -> np.ndarray:
     ch = x.shape[1]
     raw = _os.run(
         [ffmpeg(), "-v", "error", "-f", "f32le", "-ac", str(ch), "-ar", str(sr), "-i", "-",
-         "-af", f"aresample={target}:resampler=swr:filter_size=128:phase_shift=10:cutoff=0.97",
+         "-af", f"aresample={target}:{SWR}",
          "-f", "f32le", "-ac", str(ch), "-ar", str(target), "-"],
         input=np.ascontiguousarray(x).tobytes(), capture_output=True, check=True,
     ).stdout
@@ -117,30 +207,52 @@ def _istft(spec: np.ndarray, n_fft: int, hop: int, window: np.ndarray, length: i
     return y / np.where(env > 1e-11, env, 1.0)
 
 
-def _demix(audio: np.ndarray, cfg: dict, model) -> np.ndarray:
+def _chunks(n0: int, chunk: int, num_overlap: int) -> int:
+    """How many chunks `_demix` runs over n0 samples (at the model's rate)."""
+    step = max(1, chunk // num_overlap)
+    border = chunk - step
+    n = n0 + 2 * border if border > 0 and n0 > 2 * border else n0
+    return len(range(0, n, step))
+
+
+def _demix(audio: np.ndarray, cfg: dict, model, *, num_overlap: int | None = None, log=None,
+           progress: _Progress | None = None, cancel_check: Callable[[], bool] | None = None) -> np.ndarray:
     """Overlap-add the model over (channels, n) at the model's rate, as Music-Source-Separation-Training's
-    demix() runs this checkpoint: chunks of `chunk_size` every chunk_size / num_overlap, a linear fade of a
-    tenth of a chunk at each side (none at the song's two ends), the song reflected out by the overlap so its
-    ends get a full context. `model` maps one (channels, chunk_size) chunk to the same shape."""
+    demix() runs this checkpoint: chunks of `chunk_size` every chunk_size / num_overlap (the registry's, or the
+    quality's `num_overlap`), the song reflected out by the overlap so its ends get a full context. Each chunk
+    rises and falls over min(step, chunk / 2) with a raised cosine (none at the song's two ends), so
+    neighbouring chunks hand over without the corner a linear fade leaves; the sum is divided by the weights,
+    so a model that changes nothing gives the input back. `model` maps one (channels, chunk_size) chunk to the
+    same shape, or to rows of its own (a multi-stem graph: each stem's channels, stem by stem), which come back
+    as rows. `cancel_check` is asked before every chunk; progress goes to `progress` (or a new one on `log`)."""
     chunk = int(cfg["chunk_size"])
-    step = chunk // int(cfg["num_overlap"])
-    fade = chunk // 10
+    overlap = int(num_overlap or cfg["num_overlap"])
+    step = max(1, chunk // overlap)
+    fade = max(1, min(step, chunk // 2))
     border = chunk - step
     n0 = audio.shape[1]
     padded = border > 0 and n0 > 2 * border
     x = np.pad(audio, ((0, 0), (border, border)), mode="reflect") if padded else audio
     n = x.shape[1]
+    # half a sample in, so no weight is exactly zero and every sample has a chunk that counts
+    ramp = 0.5 * (1.0 - np.cos(np.pi * (np.arange(fade) + 0.5) / fade))
     window = np.ones(chunk)
-    window[:fade] = np.linspace(0, 1, fade)
-    window[-fade:] = np.linspace(1, 0, fade)
-    result = np.zeros(x.shape)
+    window[:fade] = ramp
+    window[-fade:] = np.minimum(window[-fade:], ramp[::-1])
+    result: np.ndarray | None = None
     counter = np.zeros(n)
-    for start in range(0, n, step):
+    starts = range(0, n, step)
+    if progress is None and log is not None:
+        progress = _Progress(log, len(starts))
+    for start in starts:
+        _check(cancel_check)
         part = x[:, start:start + chunk]
         seg = part.shape[1]
         if seg < chunk:
             part = np.pad(part, ((0, 0), (0, chunk - seg)), mode="reflect" if seg > chunk // 2 else "constant")
         y = np.asarray(model(np.ascontiguousarray(part, dtype=np.float32)), dtype=np.float64)
+        if result is None:
+            result = np.zeros((y.shape[0], n))
         w = window.copy()
         if start == 0:
             w[:fade] = 1.0
@@ -148,17 +260,23 @@ def _demix(audio: np.ndarray, cfg: dict, model) -> np.ndarray:
             w[-fade:] = 1.0
         result[:, start:start + seg] += y[:, :seg] * w[:seg]
         counter[start:start + seg] += w[:seg]
+        if progress is not None:
+            progress.step()
+    _check(cancel_check)
+    if result is None:           # no samples: no chunk ran
+        result = np.zeros(x.shape)
     out = np.nan_to_num(result / np.where(counter > 0, counter, np.nan), nan=0.0)
     return out[:, border:border + n0] if padded else out
 
 
 def _open_session(path: Path, cfg: dict, *, cpu: bool = False):
     """The shared onnxruntime session (melody.open_ort_session: DirectML, then Core ML, then the CPU), less the
-    accelerators the registry's config says this graph fails on; `cpu` for the CPU alone."""
+    accelerators the registry's config says this graph fails on; `cpu` for the CPU alone. Lean: no memory arena
+    or memory-pattern plan, so a long split's memory stays at one chunk's."""
     from .melody import ORT_PROVIDERS, open_ort_session
 
     exclude = ORT_PROVIDERS[:-1] if cpu else tuple(cfg.get("ort_exclude", ()))
-    return open_ort_session(path, exclude=exclude)
+    return open_ort_session(path, exclude=exclude, lean=True)
 
 
 def _on_cpu(session) -> bool:
@@ -166,15 +284,33 @@ def _on_cpu(session) -> bool:
     return not callable(providers) or providers()[:1] in ([], ["CPUExecutionProvider"])
 
 
+def _stem_names(cfg: dict) -> list[str]:
+    """The stems a graph gives, in its order (a vocal model: one, `vocals`)."""
+    return [str(name) for name in cfg.get("stems") or ("vocals",)]
+
+
+def _frames(cfg: dict) -> int:
+    """STFT frames per chunk: the config's `frames` (a chunk zero-padded at its end to them, as SCNet.forward
+    pads it), else what a centred STFT of one chunk gives."""
+    return int(cfg.get("frames") or int(cfg["chunk_size"]) // int(cfg["hop_length"]) + 1)
+
+
 def _check_graph(session, cfg: dict) -> None:
-    """The graph must take and give what the registry's config says, or its output is no stem."""
+    """The graph must take and give what the registry's config says, or its output is no stem: one chunk in
+    (its spectrogram, channels as re and im, or its waveform) and every stem of `stems` out."""
     chunk, hop, n_fft = int(cfg["chunk_size"]), int(cfg["hop_length"]), int(cfg["n_fft"])
-    if cfg.get("stft") == "outside":
-        want = [1, 2 * int(cfg["channels"]), n_fft // 2 + 1, chunk // hop + 1]
-    else:
-        want = [1, int(cfg["channels"]), chunk]
-    ins, outs = session.get_inputs(), session.get_outputs()
+    ch, count = int(cfg["channels"]), len(_stem_names(cfg))
     problems = []
+    if cfg.get("stft") == "outside":
+        frames = _frames(cfg)
+        want = [1, 2 * ch, n_fft // 2 + 1, frames]
+        want_out = [1, count * 2 * ch, n_fft // 2 + 1, frames]
+        if hop * (frames - 1) < chunk:
+            problems.append(f"frames {frames} < a chunk of {chunk}")
+    else:
+        want = [1, ch, chunk]
+        want_out = [1, count, ch, chunk]
+    ins, outs = session.get_inputs(), session.get_outputs()
     if [i.name for i in ins] != [cfg["input"]]:
         problems.append(f"inputs {[i.name for i in ins]}")
     if not outs or outs[0].name != cfg["output"]:
@@ -184,93 +320,187 @@ def _check_graph(session, cfg: dict) -> None:
         if len(shape) != len(want) or any(isinstance(d, int) and d != w for d, w in zip(shape, want)):
             problems.append(f"{ins[0].name} {shape} != {want}")
     if outs:
-        # The stem may carry a stems axis of 1 ([1, 1, 2, n]); a known shape must still hold one chunk.
+        # A stem may carry a stems axis of 1 ([1, 1, 2, n]); a known shape must still hold every stem's chunk.
         shape = list(getattr(outs[0], "shape", None) or [])
-        if shape and all(isinstance(d, int) for d in shape) and int(np.prod(shape)) != int(np.prod(want)):
-            problems.append(f"{outs[0].name} {shape} != {want}")
+        if shape and all(isinstance(d, int) for d in shape) and int(np.prod(shape)) != int(np.prod(want_out)):
+            problems.append(f"{outs[0].name} {shape} != {want_out}")
     if problems:
-        raise ProjectError(tr("ONNX 보컬 분리 모델의 입출력이 설정과 맞지 않아요: {detail}", detail="; ".join(problems)))
+        raise ProjectError(tr("ONNX 스템 분리 모델의 입출력이 설정과 맞지 않아요: {detail}", detail="; ".join(problems)))
+
+
+def _stft_window(cfg: dict) -> np.ndarray:
+    """The model's analysis window in an n_fft frame: torch.hann_window(win_length), periodic and centred as
+    torch pads a shorter one (the default), or `window: ones` (torch.stft's window=None: rectangular)."""
+    n_fft = int(cfg["n_fft"])
+    win = int(cfg.get("win_length", n_fft))
+    window = np.zeros(n_fft)
+    left = (n_fft - win) // 2
+    if cfg.get("window") == "ones":
+        window[left:left + win] = 1.0
+    else:
+        window[left:left + win] = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(win) / win)
+    return window
 
 
 def _chunk_model(session, cfg: dict):
-    """One chunk (channels, chunk_size) through the graph. With `stft: outside` the graph maps a complex
-    spectrogram to the stem's (channels interleaved as re, im: L re, L im, R re, R im) and the STFT pair runs
-    here; otherwise it maps the waveform to the stem's waveform."""
-    chunk, ch = int(cfg["chunk_size"]), int(cfg["channels"])
+    """One chunk (channels, chunk_size) through the graph: every stem's channels, stem by stem, as rows
+    (stems × channels, chunk_size). With `stft: outside` the graph maps a complex spectrogram (channels as re
+    and im: L re, L im, R re, R im) to each stem's (stem, channel, re/im) and the STFT pair runs here: the chunk
+    zero-padded at its end to `frames`, the config's window, scaled by 1/sqrt(n_fft) when `normalized` (and the
+    stems scaled back). Otherwise it maps the waveform to each stem's waveform."""
+    chunk, ch, count = int(cfg["chunk_size"]), int(cfg["channels"]), len(_stem_names(cfg))
     if cfg.get("stft") != "outside":
         def run_wave(part):
             out = session.run([cfg["output"]], {cfg["input"]: part[None].astype(np.float32)})[0]
-            return np.asarray(out, dtype=np.float32).reshape(-1, ch, chunk)[0]
+            return np.asarray(out, dtype=np.float32).reshape(count * ch, chunk)
         return run_wave
     n_fft, hop = int(cfg["n_fft"]), int(cfg["hop_length"])
-    win = int(cfg.get("win_length", n_fft))
-    # torch.hann_window(win) is periodic; a shorter window sits centred in the n_fft frame, as torch pads it.
-    window = np.zeros(n_fft)
-    left = (n_fft - win) // 2
-    window[left:left + win] = 0.5 - 0.5 * np.cos(2 * np.pi * np.arange(win) / win)
+    window = _stft_window(cfg)
+    pad = hop * (_frames(cfg) - 1) - chunk
+    scale = 1.0 / np.sqrt(n_fft) if cfg.get("normalized") else 1.0
 
     def run_spec(part):
-        spec = _stft(part.astype(np.float64), n_fft, hop, window)
+        x = part.astype(np.float64)
+        if pad > 0:
+            x = np.pad(x, ((0, 0), (0, pad)))
+        spec = _stft(x, n_fft, hop, window) * scale
         bins, frames = spec.shape[1:]
         feed = np.stack([spec.real, spec.imag], axis=1).reshape(1, 2 * ch, bins, frames).astype(np.float32)
         out = np.asarray(session.run([cfg["output"]], {cfg["input"]: feed})[0], dtype=np.float64)
-        out = out.reshape(ch, 2, bins, frames)
-        return _istft(out[:, 0] + 1j * out[:, 1], n_fft, hop, window, chunk)
+        out = out.reshape(count * ch, 2, bins, frames)
+        return _istft((out[:, 0] + 1j * out[:, 1]) / scale, n_fft, hop, window, chunk)
     return run_spec
 
 
-def _run_onnx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=None) -> dict[str, np.ndarray]:
-    """The registry's ONNX export of a vocal model over the whole mix, back on the mix's sample clock. Each
-    channel pair runs as stereo (a lone channel is duplicated in and averaged out), at the model's rate."""
-    cfg = models.get_spec(model_id)["onnx"]
-    session = _open_session(model_path, cfg)
-    _check_graph(session, cfg)
-    state = {"run": _chunk_model(session, cfg), "cpu": _on_cpu(session)}
+def _pairs(channels: int, ch: int = 2) -> range:
+    return range(0, channels, ch)
 
-    def model(part):
-        # An accelerator can accept the graph and still fail an op (or give NaN) when it runs: the CPU goes on
-        # from that chunk, and the chunks already summed stay.
-        if not state["cpu"]:
+
+class _OnnxNet:
+    """A registry ONNX export, run a chunk at a time: the shared session (an accelerator first, less what the
+    config excludes), its graph checked against the config, and the CPU going on from the chunk where an
+    accelerator failed (an error, or NaN), the chunks already summed kept."""
+
+    def __init__(self, path: Path, model_id: str, *, log=None) -> None:
+        self.path, self.model_id, self.log = path, model_id, log
+        self.cfg = models.get_spec(model_id)["onnx"]
+        session = _open_session(path, self.cfg)
+        _check_graph(session, self.cfg)
+        self.run, self.cpu = _chunk_model(session, self.cfg), _on_cpu(session)
+        self.stems = _stem_names(self.cfg)
+        self.rate, self.channels = int(self.cfg["sample_rate"]), int(self.cfg["channels"])
+
+    def __call__(self, part: np.ndarray) -> np.ndarray:
+        if not self.cpu:
             try:
-                out = state["run"](part)
+                out = self.run(part)
                 if np.isfinite(out).all():
                     return out
                 why = "NaN/Inf"
             except Exception as exc:  # noqa: BLE001 - any runtime failure of the accelerator
                 why = exc
-            if log is not None:
-                log(f"GPU 실행이 실패해 CPU로 이어서 분리합니다: {why}")
-            state["run"], state["cpu"] = _chunk_model(_open_session(model_path, cfg, cpu=True), cfg), True
-        return state["run"](part)
+            if self.log is not None:
+                self.log(f"GPU 실행이 실패해 CPU로 이어서 분리합니다: {why}")
+            self.run, self.cpu = _chunk_model(_open_session(self.path, self.cfg, cpu=True), self.cfg), True
+        return self.run(part)
 
-    rate, ch = int(cfg["sample_rate"]), int(cfg["channels"])
-    pairs = range(0, mix.shape[1], ch)
-    tracks = []
-    for k, start in enumerate(pairs):
-        pair = mix[:, start:start + ch]
+    def chunks(self, n_rate: int, num_overlap: int | None) -> int:
+        return _chunks(n_rate, int(self.cfg["chunk_size"]), int(num_overlap or self.cfg["num_overlap"]))
+
+    def separate(self, audio: np.ndarray, *, num_overlap: int | None = None, progress: _Progress | None = None,
+                 cancel_check: Callable[[], bool] | None = None) -> dict[str, np.ndarray]:
+        """(channels, n) at the model's rate to {stem: (channels, n)}. With `standardize` the input goes in over
+        its mono mean and deviation, as Music-Source-Separation-Training's normalize does, and the stems come
+        back scaled by the deviation (the mean to no stem)."""
+        x, scale = np.asarray(audio, dtype=np.float64), 1.0
+        if self.cfg.get("standardize"):
+            mono = x.mean(axis=0)
+            mean, std = float(mono.mean()), float(mono.std())
+            if std > 1e-8:
+                x, scale = (x - mean) / std, std
+        out = _demix(x, self.cfg, self, num_overlap=num_overlap, progress=progress, cancel_check=cancel_check)
+        out = out.reshape(len(self.stems), x.shape[0], -1) * scale
+        return {name: out[i] for i, name in enumerate(self.stems)}
+
+
+def _back(track: np.ndarray, rate: int, sr: int, n: int, mono: bool) -> np.ndarray:
+    """One stem of a pair, (channels, n) at the model's rate, on the mix's clock: (n, 1 or 2)."""
+    back = _resample_ffmpeg(np.asarray(track, dtype=np.float32).T, rate, sr)
+    if len(back) != n:
+        back = stems.shift(back, 0, n)
+    return back.mean(axis=1, keepdims=True) if mono else back
+
+
+def _run_onnx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=None, num_overlap: int | None = None,
+              cancel_check: Callable[[], bool] | None = None) -> dict[str, np.ndarray]:
+    """The registry's ONNX export over the whole mix, every stem it gives, back on the mix's sample clock. Each
+    channel pair runs as stereo (a lone channel is duplicated in and averaged out), at the model's rate."""
+    net = _OnnxNet(model_path, model_id, log=log)
+    overlap = int(num_overlap or net.cfg["num_overlap"])
+    pairs = _pairs(mix.shape[1], net.channels)
+    n_rate = int(round(len(mix) * net.rate / sr))
+    progress = _Progress(log, len(pairs) * net.chunks(n_rate, overlap)) if log else None
+    tracks: dict[str, list[np.ndarray]] = {}
+    for start in pairs:
+        pair = mix[:, start:start + net.channels]
         mono = pair.shape[1] == 1
-        stereo = np.repeat(pair, ch, axis=1) if mono else pair
-        audio = _resample_ffmpeg(stereo, sr, rate)
-        if log is not None:
-            log(f"보컬 분리 중 ({k + 1}/{len(pairs)}, {len(audio) / rate:.0f}초)")
-        vocals = _demix(np.ascontiguousarray(audio.T), cfg, model).T
-        back = _resample_ffmpeg(vocals.astype(np.float32), rate, sr)
-        if len(back) != len(mix):
-            back = stems.shift(back, 0, len(mix))
-        tracks.append(back.mean(axis=1, keepdims=True) if mono else back)
-    return {"vocals": np.concatenate(tracks, axis=1)}
+        stereo = np.repeat(pair, net.channels, axis=1) if mono else pair
+        audio = _resample_ffmpeg(stereo, sr, net.rate)
+        split = net.separate(np.ascontiguousarray(audio.T), num_overlap=overlap, progress=progress,
+                             cancel_check=cancel_check)
+        for name, track in split.items():
+            tracks.setdefault(name, []).append(_back(track, net.rate, sr, len(mix), mono))
+    return {name: np.concatenate(parts, axis=1) for name, parts in tracks.items()}
+
+
+def _run_hybrid(mix: np.ndarray, sr: int, open_vocal, scnet: _OnnxNet, *, log=None, num_overlap: int | None = None,
+                cancel_check: Callable[[], bool] | None = None) -> dict[str, np.ndarray]:
+    """The hybrid 4-stem split over the whole mix, back on its sample clock: vocals, drums and bass (the caller
+    folds the rest into `other`). `open_vocal()` gives Kim at the model's rate, `(cfg, chunk model)` (its ONNX
+    export or its MLX weights); it is let go before stage 2, so the two models never hold their memory at once.
+    Stage 1 (progress 0-50 %): Kim's vocals from each channel pair at 44.1 kHz. Stage 2 (50-100 %): SCNet-large
+    on what Kim left, mix - vocals at the same rate (no round trip between the stages); of its four stems only
+    drums and bass are kept: its vocal guess would bring back the bleed Kim took out."""
+    vocal_cfg, vocal_model = open_vocal()
+    if int(scnet.rate) != MODEL_RATE:
+        raise ProjectError(tr("ONNX 스템 분리 모델의 입출력이 설정과 맞지 않아요: {detail}",
+                              detail=f"sample_rate {scnet.rate} != {MODEL_RATE}"))
+    overlap = int(num_overlap or vocal_cfg["num_overlap"])
+    pairs = _pairs(mix.shape[1])
+    n_rate = int(round(len(mix) * MODEL_RATE / sr))
+    first = _Progress(log, len(pairs) * _chunks(n_rate, int(vocal_cfg["chunk_size"]), overlap), span=50) \
+        if log else None
+    staged = []
+    for start in pairs:
+        pair = mix[:, start:start + 2]
+        mono = pair.shape[1] == 1
+        stereo = np.repeat(pair, 2, axis=1) if mono else pair
+        audio = np.ascontiguousarray(_resample_ffmpeg(stereo, sr, MODEL_RATE).T, dtype=np.float64)
+        vocals = _demix(audio, vocal_cfg, vocal_model, num_overlap=overlap, progress=first,
+                        cancel_check=cancel_check)
+        staged.append((audio, vocals, mono))
+    del vocal_model
+    _check(cancel_check)
+    second = _Progress(log, len(pairs) * scnet.chunks(n_rate, overlap), start=50, span=50, drums=True) \
+        if log else None
+    tracks: dict[str, list[np.ndarray]] = {}
+    for audio, vocals, mono in staged:
+        split = scnet.separate(audio - vocals, num_overlap=overlap, progress=second, cancel_check=cancel_check)
+        for name, track in (("vocals", vocals), *((part, split[part]) for part in HYBRID_STAGE2)):
+            tracks.setdefault(name, []).append(_back(track, MODEL_RATE, sr, len(mix), mono))
+    _check(cancel_check)
+    return {name: np.concatenate(parts, axis=1) for name, parts in tracks.items()}
 
 
 # -- MLX ---------------------------------------------------------------------------------------------------
-def _resample(audio, sr: int, target: int):
-    if sr == target:
-        return audio
-    from mlx_audio_io import resample
+def _resample(audio, sr: int, target: int) -> np.ndarray:
+    """Channels-first (channels, n) through `_resample_ffmpeg`: the MLX path resamples as the ONNX one does
+    (mlx_audio_io's resampler rolled off from 18.5 kHz)."""
+    x = np.asarray(audio, dtype=np.float32)
+    return np.ascontiguousarray(_resample_ffmpeg(x.T, sr, target).T)
 
-    return resample(audio, sr, target, quality="high", layout="channels_first")
 
-
-def _load_kim(path: Path):
+def _load_kim(path: Path, num_overlap: int | None = None):
     import mlx.core as mx
     from mlx.nn import Identity
     from mlx.utils import tree_flatten
@@ -282,6 +512,7 @@ def _load_kim(path: Path):
         raise ProjectError(tr("Kim MelBand RoFormer 모델 설정 파일(config.json)이 필요해요."))
     rate = config["sample_rate"]
     chunk = config["chunk_size"] / rate
+    overlap = int(num_overlap or config["num_overlap"])
     model = MelBandRoformerMLX(
         config["dim"], depth=config["depth"], stereo=True, num_stems=1,
         time_transformer_depth=1, freq_transformer_depth=1,
@@ -289,7 +520,7 @@ def _load_kim(path: Path):
         mlp_expansion_factor=config["mlp_expansion_factor"], mask_estimator_depth=config["mask_estimator_depth"] + 1,
         sample_rate=rate, stft_n_fft=config["n_fft"], stft_hop_length=config["hop_length"],
         stft_win_length=config["win_length"], chunk_seconds=chunk,
-        overlap_seconds=chunk * (1 - 1 / config["num_overlap"]), match_input_audio_length=True,
+        overlap_seconds=chunk * (1 - 1 / overlap), match_input_audio_length=True,
     )
     model.final_norm = Identity()
     weights = mx.load(str(path))
@@ -311,6 +542,22 @@ def _load_kim(path: Path):
     return model
 
 
+def _kim_mlx(path: Path, num_overlap: int):
+    """Kim on MLX as `_demix` runs it: (its config: chunk at its rate and the overlap, a chunk model)."""
+    import mlx.core as mx
+
+    model = _load_kim(path, num_overlap)
+    rate = int(model.sample_rate)
+    if rate != MODEL_RATE:
+        raise ProjectError(tr("Kim MelBand RoFormer의 가중치가 모델 설정과 맞지 않아요."))
+    cfg = {"chunk_size": int(round(model.chunk_seconds * rate)), "num_overlap": int(num_overlap)}
+
+    def chunk_model(part):
+        return np.asarray(model(mx.array(part)[None])[0].astype(mx.float32))
+
+    return cfg, chunk_model
+
+
 def _load_demucs(path: Path, model_id: str):
     from demucs_mlx.mlx_convert import load_mlx_model_from_safetensors
 
@@ -322,35 +569,66 @@ def _load_demucs(path: Path, model_id: str):
     return model
 
 
-def _run_mlx(mix: np.ndarray, sr: int, model_path: Path, model_id: str) -> dict[str, np.ndarray]:
+def _demucs_options(apply_model, shifts: int, cancel_check: Callable[[], bool] | None) -> dict:
+    """Keyword arguments for demucs_mlx's apply_model: the quality's shifts (from a fixed seed, so a song
+    splits the same way twice) and the cancel check between its batches, where this build takes them."""
+    params = inspect.signature(apply_model).parameters
+    options: dict = {"shifts": int(shifts)}
+    if shifts and "seed" in params:
+        options["seed"] = 0
+    if cancel_check is not None and "_check_cancel" in params:
+        options["_check_cancel"] = lambda: _check(cancel_check)
+    return options
+
+
+def _run_mlx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=None, quality: str = "fast",
+             cancel_check: Callable[[], bool] | None = None) -> dict[str, np.ndarray]:
+    """The MLX models over the whole mix, back on its sample clock. Kim runs one chunk at a time through
+    `_demix` (as the ONNX export does); Demucs splits the song itself (its own overlap and shifts)."""
     import mlx.core as mx
 
+    options = QUALITIES[quality]
+    pairs = _pairs(mix.shape[1])
     if model_id == KIM:
-        model = _load_kim(model_path)
-        rate = model.sample_rate
+        overlap = int(options["num_overlap"])
+        cfg, chunk_model = _kim_mlx(model_path, overlap)
+        rate = MODEL_RATE
+        n_rate = int(round(len(mix) * rate / sr))
+        progress = _Progress(log, len(pairs) * _chunks(n_rate, cfg["chunk_size"], overlap)) if log else None
 
         def separate(audio):
-            return {"vocals": model.separate(audio, sr=rate)}
+            return {"vocals": _demix(audio, cfg, chunk_model, num_overlap=overlap, progress=progress,
+                                     cancel_check=cancel_check)}
     else:
         from demucs_mlx.apply_mlx import apply_model
 
         model = _load_demucs(model_path, model_id)
-        rate = model.samplerate
+        rate = int(model.samplerate)
+        kwargs = _demucs_options(apply_model, options["shifts"], cancel_check)
+        done = {"pairs": 0}
 
         def separate(audio):
-            separated = apply_model(model, audio[None], shifts=0)[0]
-            return dict(zip(model.sources, separated, strict=True))
+            _check(cancel_check)
+            if log is not None:
+                log(tr("스템 분리 중… ({done}/{total})", done=done["pairs"] + 1, total=len(pairs)))
+            separated = apply_model(model, mx.array(audio)[None], **kwargs)[0]
+            done["pairs"] += 1
+            return {name: np.asarray(track.astype(mx.float32))
+                    for name, track in zip(model.sources, separated, strict=True)}
 
     # The models take stereo. Process each channel pair, duplicating a lone channel at the input.
     parts: dict[str, list[np.ndarray]] = {}
-    for start in range(0, mix.shape[1], 2):
+    for start in pairs:
         pair = mix[:, start:start + 2].T
         mono = len(pair) == 1
         stereo = np.repeat(pair, 2, axis=0) if mono else pair
-        audio = _resample(mx.array(stereo), sr, rate)
+        audio = _resample(stereo, sr, rate)
         for part, track in separate(audio).items():
-            samples = np.asarray(_resample(track.astype(mx.float32), rate, sr)).T
+            samples = _resample(track, rate, sr).T
+            if len(samples) != len(mix):
+                samples = stems.shift(samples, 0, len(mix))
             parts.setdefault(part, []).append(samples.mean(axis=1, keepdims=True) if mono else samples)
+    _check(cancel_check)
     return {part: np.concatenate(tracks, axis=1) for part, tracks in parts.items()}
 
 
@@ -395,35 +673,137 @@ def _measure_part_lag(mix: np.ndarray, track: np.ndarray, sr: int, band) -> dict
     return m_lag
 
 
-def separate_local_stems(project: Project, mode: str = "vocals", *, accept_research_weights: bool = False,
-                         replace_midi: bool = False, allow_download: bool = True,
-                         require_stored_consent: bool = False, _runner=None, log=print) -> dict:
+# -- the top band above the model's ------------------------------------------------------------------------
+def _air_mask(size: int, sr: int) -> np.ndarray:
+    """Gain per rfft bin: 0 below AIR_HZ[0], 1 above AIR_HZ[1], a raised cosine between."""
+    f = np.fft.rfftfreq(size, 1 / sr)
+    lo, hi = AIR_HZ
+    return 0.5 - 0.5 * np.cos(np.pi * np.clip((f - lo) / (hi - lo), 0.0, 1.0))
+
+
+def _air(x: np.ndarray, sr: int) -> np.ndarray:
+    """The band above AIR_HZ of time-major `x`, zero-phase, in float64 (padded like stems._bandpass)."""
+    x = np.asarray(x, dtype=np.float64)
+    n = len(x)
+    size = 1 << max(1, (2 * n - 1).bit_length() - 1)
+    if size < n + sr // 10:
+        size *= 2
+    mask = _air_mask(size, sr)
+    out = np.empty_like(x)
+    for c in range(x.shape[1]):
+        out[:, c] = np.fft.irfft(np.fft.rfft(x[:, c], size) * mask, size)[:n]
+    return out
+
+
+def _band_energy(x: np.ndarray, sr: int, win: int, hop: int, band) -> np.ndarray:
+    """Energy in `band` per Hann frame of `win` samples (frame i centred on sample i·hop), channels summed."""
+    x = np.asarray(x, dtype=np.float64)
+    frames = len(x) // hop + 1
+    f = np.fft.rfftfreq(win, 1 / sr)
+    pick = (f >= band[0]) & (f <= band[1])
+    hann = np.hanning(win)
+    padded = np.pad(x, ((win // 2, win), (0, 0)))
+    energy = np.zeros(frames)
+    for c in range(x.shape[1]):
+        view = np.lib.stride_tricks.sliding_window_view(padded[:, c], win)[::hop][:frames]
+        for b in range(0, frames, 4096):
+            spec = np.fft.rfft(view[b:b + 4096] * hann, axis=1)[:, pick]
+            energy[b:b + 4096] += np.sum(spec.real ** 2 + spec.imag ** 2, axis=1)
+    return energy
+
+
+def _air_weights(mix: np.ndarray, audio: dict[str, np.ndarray], others: list[str], sr: int) -> dict[str, np.ndarray]:
+    """Each part's share of the top band, per sample: its share of the AIR_REF_HZ energy in ~20 ms Hann frames
+    among the parts and what they leave of the mix (the remainder before its fold), linear between frame
+    centres. A frame where all of them are silent gives every part 0 (the top band stays in the remainder)."""
+    win = 1 << int(round(np.log2(0.02 * sr)))
+    hop = win // 2
+    left = mix.astype(np.float64)
+    energy = {}
+    for part in others:
+        left = left - audio[part]
+        energy[part] = _band_energy(audio[part], sr, win, hop, AIR_REF_HZ)
+    total = sum(energy.values()) + _band_energy(left, sr, win, hop, AIR_REF_HZ)
+    eps = max(float(total.max()) * 1e-12, 1e-30)
+    live = total > eps
+    t, centres = np.arange(len(mix)), np.arange(len(total)) * hop
+    return {part: np.interp(t, centres, np.where(live, e / np.where(live, total, 1.0), 0.0))
+            for part, e in energy.items()}
+
+
+def _share_air(mix: np.ndarray, audio: dict[str, np.ndarray], remainder: str, sr: int) -> bool:
+    """On a project above the model's rate, give each part (but the remainder) its share of the mix above
+    AIR_HZ, where the model gave nothing true: the part's own top band (what the resampler let through) is
+    replaced by W(t) · the mix's. The remainder's fold afterwards takes the rest, so the sum still nulls.
+    Returns whether it ran (the Nyquist must be above the crossover)."""
+    others = [part for part in audio if part != remainder]
+    if sr / 2 <= AIR_HZ[1] or not others:
+        return False
+    weights = _air_weights(mix, audio, others, sr)
+    top = _air(mix, sr)
+    for part in others:
+        track = audio[part].astype(np.float64)
+        audio[part] = (track - _air(track, sr) + weights[part][:, None] * top).astype(np.float32)
+    return True
+
+
+def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str = "fast",
+                         accept_research_weights: bool = False, replace_midi: bool = False,
+                         allow_download: bool = True, require_stored_consent: bool = False,
+                         cancel_check: Callable[[], bool] | None = None, _runner=None,
+                         _runner_rate: int | None = None, log=print) -> dict:
     """Publish float WAVs whose sum reconstructs the decoded mix on its original sample clock.
 
-    The runtime is `_backend()`'s: MLX (`source.provider` "local-mlx") or ONNX Runtime ("local-onnx", vocals
-    only). An injected runner receives (mix, sample_rate, model_path) and returns time-major stems at that rate.
+    The runtime is `_backend()`'s: MLX (`source.provider` "local-mlx") or ONNX Runtime ("local-onnx"). On ONNX
+    Runtime "4stems" is the hybrid (Kim's vocals, then SCNet-large's drums and bass from what Kim left; see the
+    module) and "6stems" is refused; on MLX "4stems" is HTDemucs unless `AFTERTAKE_4STEM_BACKEND=hybrid`.
+    The research notice (accept_research_weights, and the stored consent when asked) is checked before any
+    weights are fetched or run: Demucs's #327, SCNet's MUSDB18-HQ. `quality` is "fast" or "precise"
+    (QUALITIES). `cancel_check` is asked between chunks (and between the hybrid's stages); when it says yes the
+    split stops with StemsCancelled and nothing is published. An injected runner receives (mix, sample_rate,
+    model_path) and returns time-major stems at that rate; `_runner_rate` says the rate it separated at (the
+    model's 44.1 kHz brings in the top-band sharing; default: the project's own).
     """
     if mode not in MODES:
         raise ProjectError(tr("로컬 스템 모드는 vocals, 4stems, 6stems 중 하나여야 해요."))
+    if quality not in QUALITIES:
+        raise ProjectError(tr("스템 분리 품질은 fast(빠르게) 또는 precise(정밀하게) 중 하나여야 해요."))
     backend = _backend()
-    if backend == "onnx" and mode != "vocals":
+    if backend == "onnx" and mode == "6stems":
         # Before the #327 notice: no consent is asked for weights this runtime cannot run.
         raise ProjectError(tr(
-            "이 컴퓨터의 로컬 스템 분리(ONNX)는 보컬 분리(vocals)만 지원해요. 4stems·6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요."
+            "이 컴퓨터의 로컬 스템 분리(ONNX)는 6stems를 지원하지 않아요. 6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요."
         ))
-    model_id, expected = MODES[mode]
-    weights_id = ONNX_MODELS[model_id] if backend == "onnx" else model_id
+    hybrid = mode == "4stems" and _hybrid_four(backend)
+    if hybrid:
+        model_id, expected, weights_id = HYBRID, stems.FOUR_STEM_SPLIT, SCNET_ONNX
+        vocal_id = ONNX_MODELS[KIM] if backend == "onnx" else KIM
+    else:
+        model_id, expected = MODES[mode]
+        weights_id = ONNX_MODELS[model_id] if backend == "onnx" else model_id
+        vocal_id = None
+    # The notice gates SCNet-large (the hybrid) or Demucs before either stage is fetched or runs.
     models.check_commercial_gate(
         weights_id,
         accept_non_commercial_notice=accept_research_weights,
         require_stored_consent=require_stored_consent,
     )
     if _runner is None:
-        if backend == "onnx":
+        if backend == "onnx" or hybrid:
             _require("onnxruntime", ONNX_EXTRA)
-        else:
-            _require("mlx_audio_separator" if mode == "vocals" else "demucs_mlx")
+        if backend == "mlx":
+            _require("mlx_audio_separator" if mode == "vocals" or hybrid else "demucs_mlx")
     spec = models.get_spec(weights_id)
+    pipeline: list[dict] = []
+    vocal_path = None
+    if vocal_id is not None:
+        vocal_spec = models.get_spec(vocal_id)
+        log(f"모델 확인 중: {vocal_spec['name']} (최초 실행 시 약 {vocal_spec['size_mb']} MB)")
+        vocal_path = models.resolve_model(vocal_id, allow_download=allow_download)
+        pipeline.append({"stage": 1, "model": KIM, "model_id": vocal_id, "model_sha": models.sha256_file(vocal_path),
+                         "weights_license": vocal_spec["weights_license"],
+                         "commercial_safe": bool(vocal_spec["commercial_safe"]), "runtime": backend,
+                         "parts": ["vocals"], "input": "mix"})
     log(f"모델 확인 중: {spec['name']} (최초 실행 시 약 {spec['size_mb']} MB)")
     path = (
         models.resolve_model(weights_id, allow_download=allow_download)
@@ -432,27 +812,53 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
             weights_id, allow_download=allow_download, accept_non_commercial_notice=accept_research_weights,
         )
     )
-    model_sha = models.sha256_file(path)
+    if hybrid:
+        pipeline.append({"stage": 2, "model": SCNET, "model_id": SCNET_ONNX, "model_sha": models.sha256_file(path),
+                         "weights_license": spec["weights_license"], "commercial_safe": bool(spec["commercial_safe"]),
+                         "runtime": "onnx", "parts": list(HYBRID_STAGE2), "input": "mix - vocals"})
+    # the vocal stem's file (the hybrid's stage 1); `pipeline` names every file that ran
+    model_sha = pipeline[0]["model_sha"] if pipeline else models.sha256_file(path)
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
     source_version = stems._source_version(project)
     mix = decode(source_version[0], sr, ch)
     if not len(mix) or not np.isfinite(mix).all():
         raise ProjectError(tr("분리할 수 있는 원곡 샘플이 없어요."))
+    options = QUALITIES[quality]
+    _check(cancel_check)
     if _runner is None:
         log("이 컴퓨터에서 오디오 분리 중…")
         # onnxruntime's own errors (Fail, InvalidArgument, ...) and ffmpeg's CalledProcessError derive from
-        # Exception only, so the ONNX side catches that.
-        failures = Exception if backend == "onnx" else (
-            OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError)
+        # Exception only, so the ONNX side catches that. ffmpeg's resampler runs on both sides.
+        failures = Exception if backend == "onnx" or hybrid else (
+            OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError,
+            subprocess.CalledProcessError)
         try:
-            raw = _run_onnx(mix, sr, path, weights_id, log=log) if backend == "onnx" else _run_mlx(mix, sr, path, model_id)
+            if hybrid:
+                overlap = int(options["num_overlap"])
+
+                def open_vocal():
+                    if backend == "mlx":
+                        return _kim_mlx(vocal_path, overlap)
+                    kim = _OnnxNet(vocal_path, vocal_id, log=log)
+                    return {**kim.cfg, "num_overlap": overlap}, kim
+                # SCNet's graph is checked before Kim's minutes; its memory comes when it runs
+                raw = _run_hybrid(mix, sr, open_vocal, _OnnxNet(path, SCNET_ONNX, log=log), log=log,
+                                  num_overlap=overlap, cancel_check=cancel_check)
+            elif backend == "onnx":
+                raw = _run_onnx(mix, sr, path, weights_id, log=log, num_overlap=options["num_overlap"],
+                                cancel_check=cancel_check)
+            else:
+                raw = _run_mlx(mix, sr, path, model_id, log=log, quality=quality, cancel_check=cancel_check)
         except failures as exc:
             if isinstance(exc, ProjectError):
                 raise
             raise ProjectError(tr("로컬 스템 분리에 실패했어요: {error}", error=exc)) from exc
+        rate = MODEL_RATE
     else:
         raw = _runner(mix, sr, path)
+        rate = int(_runner_rate or sr)
+    _check(cancel_check)
     audio = {stems._canonical_part(part.lower()): _fit(track, mix) for part, track in raw.items()}
     if mode == "vocals" and "vocals" in audio:
         audio = {"vocals": audio["vocals"]}
@@ -527,6 +933,9 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
             alignment_by_part[part] = "aligned"
             any_aligned = True
 
+    # Above the model's rate the parts hold only what the resampler let through: share the mix's top band out.
+    if sr > rate:
+        _share_air(mix, audio, remainder, sr)
     # Accumulate in float64 so the measured null reflects the float files and not summation roundoff.
     residual = mix.astype(np.float64)
     for track in audio.values():
@@ -571,11 +980,20 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, accept_resea
         parts.append({"part": part, "name": stems.PARTS[part], "fix": not silent, "pitch_ok": p_ok,
                       "alignment": p_align, "mag_r": None if shape is None else round(shape, 3),
                       "drift_ms": p_drift, "level_db": round(level, 1), "silent": silent})
-    data = {"schema_version": 1, "parts": parts, "leftover_db": residual_db, "source": {
+    source = {
         "provider": PROVIDERS[backend], "mode": mode, "model": model_id, "model_sha": model_sha,
-        "weights_license": spec["weights_license"], "sample_locked": sample_locked,
-        "raw_residual_rms_db": raw_db, "residual_rms_db": residual_db,
-    }}
+        "weights_license": HYBRID_LICENSE if hybrid else spec["weights_license"], "sample_locked": sample_locked,
+        "raw_residual_rms_db": raw_db, "residual_rms_db": residual_db, "quality": quality,
+    }
+    if model_id in (KIM, HYBRID):
+        source["num_overlap"] = int(options["num_overlap"])
+    else:
+        source["shifts"] = int(options["shifts"])
+    source["resampler"] = RESAMPLER
+    if pipeline:
+        source["pipeline"] = pipeline
+    data = {"schema_version": 1, "parts": parts, "leftover_db": residual_db, "source": source}
+    _check(cancel_check)
     log("스템 저장 및 음표 분석 중…")
     stems._publish(project, sr, data, audio, source_version, replace_midi=replace_midi, log=log)
     log(f"로컬 스템 {len(audio)}개, 합친 것과 원본의 차이 {residual_db}dB")

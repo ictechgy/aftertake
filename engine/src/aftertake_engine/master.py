@@ -684,8 +684,10 @@ def _build(live: Project) -> dict:
         if isinstance(stems_data, dict) and stems_data.get("parts"):
             s_src = stems_data.get("source") if isinstance(stems_data.get("source"), dict) else {}
             w_lic = s_src.get("weights_license")
+            # MUSDB18 counts too: SCNet-large's MIT weights (the hybrid 4-stem split) were trained on it alone
             non_comm = isinstance(w_lic, str) and (
                 "#327" in w_lic or "research" in w_lic.lower() or "non-commercial" in w_lic.lower()
+                or "musdb18" in w_lic.lower()
             )
             if used_stems or non_comm:
                 stem_provenance = {
@@ -1135,7 +1137,7 @@ def readme(r: dict) -> str:
         used = ", ".join(spv.get("used_stems") or []) or "none directly in fixes"
         lic = f" ({spv['weights_license']})" if spv.get("weights_license") else ""
         model_info = f" `{spv['model']}`" if spv.get("model") else ""
-        notice = " — research/non-commercial weights (#327) notice applies." if not spv.get("commercial_safe", True) else ""
+        notice = " — research/non-commercial weights notice (#327 / MUSDB18) applies." if not spv.get("commercial_safe", True) else ""
         rows += ["", "## Stems", "",
                  f"- Source `{spv.get('provider')}`{model_info}{lic}; stems used: {used}{notice}"]
     cp = r.get("codec_preview")

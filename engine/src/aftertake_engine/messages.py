@@ -440,20 +440,30 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "ローカルのステム分離（ONNX）には [ml-onnx] オプションが必要です: uv sync --extra ml-onnx（Windows の GPU: uv sync --extra ml-win）",
         "zh-Hans": "本地分轨（ONNX）需要安装 [ml-onnx] 可选依赖包：uv sync --extra ml-onnx（Windows GPU：uv sync --extra ml-win）",
     },
-    "이 컴퓨터의 로컬 스템 분리(ONNX)는 보컬 분리(vocals)만 지원해요. 4stems·6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요.": {
-        "en": "Local stem separation on this computer (ONNX) supports the vocal split (vocals) only. 4stems and 6stems need MLX on a Mac with Apple silicon.",
-        "ja": "このコンピューターのローカルステム分離（ONNX）はボーカル分離（vocals）のみ対応です。4stems・6stems は Apple シリコン搭載 Mac の MLX でのみ使えます。",
-        "zh-Hans": "此电脑上的本地分轨（ONNX）仅支持人声分离（vocals）。4stems、6stems 只能在 Apple 芯片 Mac 上通过 MLX 使用。",
+    "이 컴퓨터의 로컬 스템 분리(ONNX)는 6stems를 지원하지 않아요. 6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요.": {
+        "en": "Local stem separation on this computer (ONNX) does not support 6stems. 6stems needs MLX on a Mac with Apple silicon.",
+        "ja": "このコンピューターのローカルステム分離（ONNX）は 6stems に対応していません。6stems は Apple シリコン搭載 Mac の MLX でのみ使えます。",
+        "zh-Hans": "此电脑上的本地分轨（ONNX）不支持 6stems。6stems 只能在 Apple 芯片 Mac 上通过 MLX 使用。",
     },
     "AFTERTAKE_STEM_BACKEND는 mlx 또는 onnx여야 해요: {value}": {
         "en": "AFTERTAKE_STEM_BACKEND must be mlx or onnx: {value}",
         "ja": "AFTERTAKE_STEM_BACKEND は mlx または onnx にしてください: {value}",
         "zh-Hans": "AFTERTAKE_STEM_BACKEND 必须是 mlx 或 onnx：{value}",
     },
-    "ONNX 보컬 분리 모델의 입출력이 설정과 맞지 않아요: {detail}": {
-        "en": "The ONNX vocal separation model's inputs and outputs do not match its config: {detail}",
-        "ja": "ONNX ボーカル分離モデルの入出力が設定と一致しません: {detail}",
-        "zh-Hans": "ONNX 人声分离模型的输入输出与配置不符：{detail}",
+    "AFTERTAKE_4STEM_BACKEND는 htdemucs 또는 hybrid여야 해요: {value}": {
+        "en": "AFTERTAKE_4STEM_BACKEND must be htdemucs or hybrid: {value}",
+        "ja": "AFTERTAKE_4STEM_BACKEND は htdemucs または hybrid にしてください: {value}",
+        "zh-Hans": "AFTERTAKE_4STEM_BACKEND 必须是 htdemucs 或 hybrid：{value}",
+    },
+    "ONNX 스템 분리 모델의 입출력이 설정과 맞지 않아요: {detail}": {
+        "en": "The ONNX stem separation model's inputs and outputs do not match its config: {detail}",
+        "ja": "ONNX ステム分離モデルの入出力が設定と一致しません: {detail}",
+        "zh-Hans": "ONNX 分轨模型的输入输出与配置不符：{detail}",
+    },
+    "드럼·베이스 분리 중… {pct}% ({done}/{total})": {
+        "en": "Separating drums and bass… {pct}% ({done}/{total})",
+        "ja": "ドラムとベースを分離中… {pct}% ({done}/{total})",
+        "zh-Hans": "正在分离鼓和贝斯… {pct}% ({done}/{total})",
     },
     "Kim MelBand RoFormer 모델 설정 파일(config.json)이 필요해요.": {
         "en": "Kim MelBand RoFormer requires config.json alongside its weights.",
@@ -509,6 +519,61 @@ TABLE: dict[str, dict[str, str]] = {
         "en": "Local stem separation failed: {error}",
         "ja": "ローカルステム分離に失敗しました: {error}",
         "zh-Hans": "本地分轨失败：{error}",
+    },
+    "스템 분리를 취소했어요.": {
+        "en": "Stem separation was cancelled.",
+        "ja": "ステム分離をキャンセルしました。",
+        "zh-Hans": "已取消分轨。",
+    },
+    "보컬 분리 중… {pct}% ({done}/{total})": {
+        "en": "Separating vocals… {pct}% ({done}/{total})",
+        "ja": "ボーカルを分離中… {pct}% ({done}/{total})",
+        "zh-Hans": "正在分离人声… {pct}%（{done}/{total}）",
+    },
+    "스템 분리 중… ({done}/{total})": {
+        "en": "Separating stems… ({done}/{total})",
+        "ja": "ステムを分離中… ({done}/{total})",
+        "zh-Hans": "正在分轨… （{done}/{total}）",
+    },
+    "스템 분리 품질은 fast(빠르게) 또는 precise(정밀하게) 중 하나여야 해요.": {
+        "en": "Stem separation quality must be fast or precise.",
+        "ja": "ステム分離の品質は fast（速く）か precise（精密に）のどちらかです。",
+        "zh-Hans": "分轨质量必须是 fast（快速）或 precise（精细）。",
+    },
+    "이전 스템 {count}개를 stems/.backup에 보관했어요. 되돌릴 수 있어요.": {
+        "en": "Kept the previous {count} stems in stems/.backup. You can restore them.",
+        "ja": "以前のステム {count} 個を stems/.backup に保管しました。元に戻せます。",
+        "zh-Hans": "已将之前的 {count} 条分轨保存在 stems/.backup，可以恢复。",
+    },
+    "되돌릴 이전 스템이 없어요.": {
+        "en": "There are no previous stems to restore.",
+        "ja": "元に戻せる以前のステムがありません。",
+        "zh-Hans": "没有可恢复的之前分轨。",
+    },
+    "이전 스템 백업을 읽을 수 없어요: {error}": {
+        "en": "Couldn't read the previous stems' backup: {error}",
+        "ja": "以前のステムのバックアップを読み込めません: {error}",
+        "zh-Hans": "无法读取之前分轨的备份：{error}",
+    },
+    "이전 스템은 지금과 다른 원곡에서 만든 것이라 되돌릴 수 없어요.": {
+        "en": "The previous stems were made from different song audio, so they can't be restored.",
+        "ja": "以前のステムは今とは別の原曲から作られたため、元に戻せません。",
+        "zh-Hans": "之前的分轨来自不同的原曲音频，无法恢复。",
+    },
+    "이전 스템 백업에 파일이 없어요: {name}": {
+        "en": "A file is missing from the previous stems' backup: {name}",
+        "ja": "以前のステムのバックアップにファイルがありません: {name}",
+        "zh-Hans": "之前分轨的备份中缺少文件：{name}",
+    },
+    "되돌릴 스템과 같은 이름의 파일이 이미 있어요: {name}": {
+        "en": "A file with the same name as a stem to restore already exists: {name}",
+        "ja": "元に戻すステムと同じ名前のファイルがすでにあります: {name}",
+        "zh-Hans": "已存在与要恢复的分轨同名的文件：{name}",
+    },
+    "이전 스템 {count}개를 되돌렸어요.": {
+        "en": "Restored the previous {count} stems.",
+        "ja": "以前のステム {count} 個を元に戻しました。",
+        "zh-Hans": "已恢复之前的 {count} 条分轨。",
     },
     "박자 분석 중 원곡 파일이 바뀌었어요. 다시 분석해 주세요.": {
         "en": "The original audio changed during beat analysis. Please run again.",
@@ -605,10 +670,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "シンボリックリンクには保存できません: {path}",
         "zh-Hans": "无法保存到符号链接路径：{path}",
     },
-    "{name} 모델({license})은 앱의 #327 안내 버튼 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.": {
-        "en": "The {name} weights ({license}) require prior user consent in the app's #327 dialog or CLI (`aftertake-engine models --download {id} --accept-non-commercial-notice`) before running via MCP.",
-        "ja": "{name}（{license}）を MCP から実行するには、先にアプリの #327 案内ダイアログまたは CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）で同意が必要です。",
-        "zh-Hans": "在通过 MCP 运行 {name}（{license}）之前，需先在应用的 #327 提示对话框或 CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）中由用户确认同意。",
+    "{name} 모델({license})은 앱의 연구용 가중치 안내(#327 · MUSDB18) 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.": {
+        "en": "The {name} weights ({license}) require prior user consent in the app's research-weights notice (#327 · MUSDB18) or CLI (`aftertake-engine models --download {id} --accept-non-commercial-notice`) before running via MCP.",
+        "ja": "{name}（{license}）を MCP から実行するには、先にアプリの研究用ウェイト案内（#327・MUSDB18）または CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）で同意が必要です。",
+        "zh-Hans": "在通过 MCP 运行 {name}（{license}）之前，需先在应用的研究用权重提示（#327 · MUSDB18）或 CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）中由用户确认同意。",
     },
     "ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}": {
         "en": "Too many entries in ZIP archive (max {n}): {path}",

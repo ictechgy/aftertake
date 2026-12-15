@@ -103,10 +103,18 @@ def main(argv: list[str] | None = None) -> int:
     sl = sub.add_parser("stems-local", help="이 컴퓨터의 로컬 모델(MLX 또는 ONNX)로 스템 분리 (0 크레딧)")
     sl.add_argument("project")
     sl.add_argument("--mode", choices=["vocals", "4stems", "6stems"], default="vocals",
-                    help="4stems·6stems는 Apple Silicon Mac의 MLX에서만 (AFTERTAKE_STEM_BACKEND=mlx|onnx로 고정)")
-    sl.add_argument("--accept-research-weights", action="store_true", help="Demucs 연구용 가중치 안내(#327) 동의")
+                    help="4stems: MLX에서는 HTDemucs(AFTERTAKE_4STEM_BACKEND=hybrid면 Kim+SCNet-large), ONNX에서는 "
+                         "Kim+SCNet-large 하이브리드. 6stems는 Apple Silicon Mac의 MLX에서만 "
+                         "(AFTERTAKE_STEM_BACKEND=mlx|onnx로 고정)")
+    sl.add_argument("--quality", choices=["fast", "precise"], default="fast",
+                    help="fast(빠르게) 또는 precise(정밀하게: 겹쳐 돌리는 횟수를 늘려 약 두 배 걸림)")
+    sl.add_argument("--accept-research-weights", action="store_true",
+                    help="연구용 가중치 안내 동의: Demucs(#327) 또는 SCNet-large(MUSDB18-HQ 학습)")
     sl.add_argument("--replace-midi", action="store_true")
     sl.add_argument("--no-download", action="store_false", dest="allow_download", default=True)
+    sr_ = sub.add_parser("stems-restore", help="로컬 분리 전에 보관해 둔 이전 스템(stems/.backup) 되돌리기")
+    sr_.add_argument("project")
+    sr_.add_argument("--json", action="store_true", help="되돌린 stems.json을 JSON으로 출력")
 
     trc = sub.add_parser("transcribe", help="악기 스템을 Basic Pitch로 로컬 채보하기")
     trc.add_argument("project")
@@ -262,15 +270,24 @@ def main(argv: list[str] | None = None) -> int:
                 allow_download=args.allow_download,
             )
         elif args.cmd == "stems-local":
-            from .stems_local import separate_local_stems
+            from .stems_local import StemsCancelled, separate_local_stems
 
-            separate_local_stems(
-                _song(args.project),
-                mode=args.mode,
-                accept_research_weights=args.accept_research_weights,
-                replace_midi=args.replace_midi,
-                allow_download=args.allow_download,
-            )
+            with _os.stop_on_terminate(StemsCancelled):
+                separate_local_stems(
+                    _song(args.project),
+                    mode=args.mode,
+                    quality=args.quality,
+                    accept_research_weights=args.accept_research_weights,
+                    replace_midi=args.replace_midi,
+                    allow_download=args.allow_download,
+                )
+        elif args.cmd == "stems-restore":
+            from .stems import restore_stems_backup
+
+            quiet = args.json
+            data = restore_stems_backup(_song(args.project), log=(lambda *a, **k: None) if quiet else print)
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False))
         elif args.cmd == "transcribe":
             from .transcribe import transcribe_stems
 

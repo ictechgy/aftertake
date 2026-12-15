@@ -133,6 +133,60 @@ MODELS: dict[str, dict] = {
             "ort_exclude": ["CoreMLExecutionProvider"],
         },
     },
+    # SCNet-large (starrytong/SCNet, ICASSP 2024) as audiojs exported it to ONNX: the network between its STFT
+    # and iSTFT, int8 weights (83 of 88; the five layers ending the decoder in float16) computed in float32.
+    # The weights' author confirmed MIT for the released checkpoints and their ONNX exports (starrytong/SCNet#35,
+    # 2026-07-17); they were trained on MUSDB18-HQ alone, whose terms are educational, so the research notice
+    # stays (commercial_safe False). stems_local runs it as the second stage of the hybrid 4-stem split: on the
+    # instrumental Kim leaves (mix - vocals), for drums and bass. LICENSE is the export's MIT notice
+    # (Copyright (c) 2024 starrytong), kept beside the weights.
+    "scnet-large-onnx": {
+        "name": "SCNet-large 4-Stem (ONNX)",
+        "repo_id": "audiojs/scnet-large",
+        "filename": "scnet-large.int8.onnx",
+        "extra_files": ["LICENSE"],
+        "extra_sha256": {
+            "LICENSE": "0bdf1b69335198118ab16cfc50d337b496b8c6d90e83beeaba4643781ab62513",
+        },
+        "revision": "95f22d9e68f6cab78aef358f1a0de248d4edf805",
+        "sha256": "b2dc586a1e0e6c0afe4915e9057ea29111397b7bbf589edc3d85de91de79cd72",
+        "code_license": "MIT",
+        "weights_license": "MIT (starrytong/SCNet#35) / MUSDB18-HQ trained",
+        "commercial_safe": False,
+        "runtime": "ml-onnx",
+        "size_mb": 45,
+        "notice": (
+            "starrytong/SCNet SCNet-large (MIT; weights MIT per the author, starrytong/SCNet#35) / audiojs/scnet-large "
+            "ONNX export (MIT). 가중치는 MUSDB18-HQ(교육·비상업 조건)로만 학습해 상업 발매곡 기본 사용에 주의가 필요합니다."
+        ),
+        "onnx": {
+            "stft": "outside",
+            "input": "mix_spec",
+            "output": "stems_spec",
+            # [1, 16, 2049, 476]: each source in this order, then its channel, then re and im
+            "stems": ["drums", "bass", "other", "vocals"],
+            "sample_rate": 44100,
+            "channels": 2,
+            # one 11 s segment, zero-padded at its end to 476 frames as SCNet.forward pads it (1300 samples)
+            "chunk_size": 485100,
+            "frames": 476,
+            # upstream's demix(): every sample in four segments; the quality's own (fast 2, precise 4) wins
+            "num_overlap": 4,
+            "n_fft": 4096,
+            "hop_length": 1024,
+            "win_length": 4096,
+            # torch.stft(window=None, normalized=True): a rectangular window, scaled by 1/sqrt(n_fft)
+            "window": "ones",
+            "normalized": True,
+            # Music-Source-Separation-Training's normalize: the input over its mono mean and deviation, the
+            # stems scaled back (the mean to no stem: the remainder's fold takes the DC)
+            "standardize": True,
+            # Core ML (onnxruntime 1.32, macOS 27, Apple silicon) takes 993 of the 1050 nodes in 33 partitions,
+            # spends ~674 s building the session and then runs one 11 s segment in ~5.3 s, against ~0.1 s and
+            # ~3.0 s on the CPU (2026-12-14, agreeing to 52.5 dB): the CPU is faster from the first segment.
+            "ort_exclude": ["CoreMLExecutionProvider"],
+        },
+    },
     "htdemucs": {
         "name": "HTDemucs 4-Stem (MLX)",
         "repo_id": "ssmall256/demucs-mlx",
@@ -254,7 +308,7 @@ def check_commercial_gate(
         if not has_consent(model_id):
             raise ProjectError(
                 tr(
-                    "{name} 모델({license})은 앱의 #327 안내 버튼 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.",
+                    "{name} 모델({license})은 앱의 연구용 가중치 안내(#327 · MUSDB18) 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.",
                     name=spec["name"],
                     license=spec["weights_license"],
                     id=model_id,

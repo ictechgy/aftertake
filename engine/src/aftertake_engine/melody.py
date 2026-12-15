@@ -390,11 +390,14 @@ def ort_session(model_id: str, *, allow_download: bool = False, what: str = "이
 ORT_PROVIDERS = ("DmlExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
 
 
-def open_ort_session(path, *, exclude=()):
+def open_ort_session(path, *, exclude=(), lean=False):
     """An onnxruntime session for a model file: the machine's accelerator first (DirectML on Windows when that
     runtime is the one installed, Core ML on a Mac), then the CPU, which runs every ONNX op. Melody, Basic
     Pitch and the ONNX stem split (stems_local) all open their models here. `exclude` names accelerators a
-    model's graph is known to fail on, so no time goes into compiling it for them."""
+    model's graph is known to fail on, so no time goes into compiling it for them. `lean` (the stem split's
+    long chunks) runs without the CPU memory arena and the memory-pattern plan, so each chunk's tensors are let
+    go when it ends: on the CPU the peak stayed at one chunk's (Kim 3.6 GB, SCNet-large 4.7 GB) where with them
+    it reached 6.2 and 7.2 GB by the second chunk and kept growing, at the same speed (2026-12-14)."""
     import onnxruntime as ort
 
     try:
@@ -402,21 +405,27 @@ def open_ort_session(path, *, exclude=()):
     except Exception:  # noqa: BLE001 - an old or stub runtime
         avail = {"CPUExecutionProvider"}
     providers = [p for p in ORT_PROVIDERS if p in avail and p not in exclude] or ["CPUExecutionProvider"]
-    extra = {}
-    if "DmlExecutionProvider" in providers:
+
+    def options(dml: bool) -> dict:
+        if not (dml or lean):
+            return {}
         try:               # DirectML runs one node at a time and without the memory-pattern plan
             opts = ort.SessionOptions()
             opts.enable_mem_pattern = False
-            opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            extra = {"sess_options": opts}
+            if dml:
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            if lean:
+                opts.enable_cpu_mem_arena = False
+            return {"sess_options": opts}
         except Exception:  # noqa: BLE001 - a runtime without these options: let the session decide
-            extra = {}
+            return {}
+
     try:
-        return ort.InferenceSession(str(path), providers=providers, **extra)
+        return ort.InferenceSession(str(path), providers=providers, **options("DmlExecutionProvider" in providers))
     except Exception:  # noqa: BLE001 - the accelerator refused the graph: the CPU runs every ONNX op
         if providers == ["CPUExecutionProvider"]:
             raise
-        return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"], **options(False))
 
 
 def _mel_filters(sr: int, n_fft: int, n_mels: int, fmin: float, fmax: float) -> np.ndarray:

@@ -8,7 +8,10 @@
     "weights_license": "MIT",
     "sample_locked": true,
     "raw_residual_rms_db": -92.4,
-    "residual_rms_db": -180.2
+    "residual_rms_db": -180.2,
+    "quality": "fast",
+    "num_overlap": 2,
+    "resampler": "ffmpeg-swr"
   },
   "parts": [
     {
@@ -153,5 +156,11 @@
   ],
   "leftover_db": -178.4,
   "audio_sha256": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a",
-  "at": "2026-12-01T09:10:13.130+09:00"
+  "at": "2026-12-01T09:10:13.130+09:00",
+  "backup": {
+    "provider": "suno",
+    "mode": "twelve",
+    "part_count": 12,
+    "at": "2026-11-30T21:04:55.002+09:00"
+  }
 }

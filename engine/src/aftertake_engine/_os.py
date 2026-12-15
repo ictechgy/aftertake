@@ -312,6 +312,33 @@ def run(cmd, *, text: bool = False, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kw)
 
 
+@contextlib.contextmanager
+def stop_on_terminate(make_error):
+    """Inside the block a SIGTERM (the app's 취소 stops an engine job with one) raises `make_error()` in the
+    main thread at its next Python step, so the code being stopped cleans up after itself (a half-written
+    generation, a staged backup) instead of the process vanishing mid-write. Outside the block, or off the
+    main thread, nothing changes. Windows stops a process with TerminateProcess, which no handler sees."""
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGTERM"):
+        yield
+        return
+
+    def handler(signum, frame):
+        raise make_error()
+
+    try:
+        previous = signal.signal(signal.SIGTERM, handler)
+    except (ValueError, OSError):
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def utf8_stdio() -> None:
     """Make this process write UTF-8 to stdout and stderr whatever the system's code page (the app reads the
     engine's lines as UTF-8, and ✗ or a Japanese title cannot be written in cp949 at all)."""

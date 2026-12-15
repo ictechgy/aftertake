@@ -15,13 +15,16 @@ mix is limited while they are not. So:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import shutil
 import tempfile
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import numpy as np
 
+from . import _os
 from .messages import t as tr
 from .project import Project, ProjectError, decode, encode, now_iso, read_json, safe_project_path, write_json
 
@@ -415,19 +418,177 @@ def _source_version(project: Project) -> tuple[Path, int, int, int, int]:
     return path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+# -- the previous stems, kept once ------------------------------------------------------------------------
+# A local split that replaces Suno stems (paid for in credits), or a split with fewer parts than the one it
+# replaces, first puts the stems it replaces in stems/.backup/ (their stems.json and WAVs): one slot, the
+# newest replaced set. restore_stems_backup puts them back.
+BACKUP = ".backup"
+_STEM_FILE = re.compile(r"stems/([^/]+\.wav)")
+
+
+def _playable(entry) -> bool:
+    return isinstance(entry, dict) and not entry.get("stale") and entry.get("present") is not False
+
+
+def _present_files(project: Project, data: dict, *, playable_only: bool = True) -> dict[str, Path]:
+    """{file name: path} of the parts' WAVs in stems/ that are there: the playable parts', or every part's."""
+    out = {}
+    for entry in data.get("parts") or []:
+        if not isinstance(entry, dict) or (playable_only and not _playable(entry)):
+            continue
+        rel = entry.get("file")
+        if not isinstance(rel, str) or not (match := _STEM_FILE.fullmatch(rel)):
+            continue
+        try:
+            path = safe_project_path(project.root, rel, allowed_subdirs=("stems",))
+        except ProjectError:
+            continue
+        if path.is_file():
+            out[match[1]] = path
+    return out
+
+
+def _provider_of(source: dict | None) -> str:
+    source = source if isinstance(source, dict) else {}
+    return str(source.get("provider") or ("suno" if source.get("clip_id") else "import"))
+
+
+def _backup_summary(data: dict, part_count: int) -> dict:
+    """What stems.json says about the backup: enough for the app's 이전 스템 되돌리기 button."""
+    source = data.get("source") if isinstance(data.get("source"), dict) else {}
+    out = {"provider": _provider_of(source), "mode": source.get("mode"), "part_count": int(part_count),
+           "at": data.get("at")}
+    if source.get("weights_license"):
+        out["weights_license"] = source["weights_license"]
+    return out
+
+
+def _needs_backup(old: dict, old_count: int, new_source: dict | None, new_count: int) -> bool:
+    if old_count == 0:
+        return False
+    old_source = old.get("source") if isinstance(old.get("source"), dict) else None
+    return (not local_split(old_source) and local_split(new_source)) or old_count > new_count
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    """A hard link where the volume allows one (no second copy of a large WAV), else a copy."""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def _stage_backup(project: Project, stem_dir: Path, old: dict, files: dict[str, Path], audio_sha: str) -> Path:
+    """A finished backup folder, still under a temporary name: the old WAVs and the old stems.json (its own
+    backup note dropped; its audio hash filled in when an older file had none, as the stems were in use
+    with this audio)."""
+    staging = stem_dir / f"{BACKUP}-{uuid.uuid4().hex[:8]}"
+    staging.mkdir()
+    try:
+        for name, path in files.items():
+            _link_or_copy(path, staging / name)
+        manifest = {k: v for k, v in old.items() if k != "backup"}
+        manifest.setdefault("audio_sha256", audio_sha)
+        write_json(staging / "stems.json", manifest)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging
+
+
+def _install_backup(stem_dir: Path, staging: Path) -> None:
+    """Put a staged backup in the one slot, replacing the one there."""
+    slot = stem_dir / BACKUP
+    retired = None
+    if slot.exists() or slot.is_symlink():
+        retired = stem_dir / f"{BACKUP}-old-{uuid.uuid4().hex[:8]}"
+        _os.rename(slot, retired)
+    try:
+        _os.rename(staging, slot)
+    except BaseException:
+        if retired is not None:
+            _os.rename(retired, slot)
+        raise
+    if retired is not None:
+        shutil.rmtree(retired, ignore_errors=True)
+
+
+def _read_backup(project: Project) -> dict | None:
+    slot = safe_project_path(project.root, "stems") / BACKUP
+    if _os.is_link(slot) or not slot.is_dir():
+        return None
+    try:
+        data = read_json(slot / "stems.json")
+    except (ValueError, OSError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("parts"), list) else None
+
+
+def _replace_midi(project: Project, midi_dir: Path, replace_midi: bool | str) -> None:
+    from . import melody
+
+    if replace_midi == "stem":
+        manifest = melody._read_midi_manifest(project)
+        files_map = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
+        for path in midi_dir.glob("*.mid"):
+            meta_entry = files_map.get(path.name)
+            if isinstance(meta_entry, dict) and meta_entry.get("clock") == "song":
+                continue
+            if path.is_file() or path.is_symlink():
+                path.unlink(missing_ok=True)
+            files_map.pop(path.name, None)
+        if files_map:
+            melody._write_midi_manifest(project, manifest)
+        else:
+            (midi_dir / "manifest.json").unlink(missing_ok=True)
+    else:
+        for path in midi_dir.glob("*.mid"):
+            if path.is_file() or path.is_symlink():
+                path.unlink(missing_ok=True)
+        (midi_dir / "manifest.json").unlink(missing_ok=True)
+
+
+def _part_wavs(stem_dir: Path) -> list[Path]:
+    """stems/*.wav named for a part (a generation's `<part>-<6 hex>.wav` or an older `<part>.wav`)."""
+    out = []
+    for path in stem_dir.glob("*.wav"):
+        generated = _GENERATION_NAME.fullmatch(path.stem)
+        if _canonical_part(generated[1] if generated else path.stem) in PARTS:
+            out.append(path)
+    return out
+
+
 def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray], source_version: tuple, *,
              replace_midi: bool | str, log) -> None:
-    """Publish a complete generation before retiring its predecessor."""
+    """Publish a complete generation before retiring its predecessor. When the predecessor is worth keeping
+    (`_needs_backup`), it goes to stems/.backup/ first, and the new stems.json says so in `backup`."""
     from . import melody
 
     with project.lock():
         stem_dir = safe_project_path(project.root, "stems")
+        stem_dir.mkdir(exist_ok=True)
+        for left in stem_dir.glob(f"{BACKUP}-*"):        # a backup staged by a run that was stopped
+            if left.is_dir() and not _os.is_link(left):
+                shutil.rmtree(left, ignore_errors=True)
         midi_dir = safe_project_path(project.root, "midi") if replace_midi else None
-        old_wavs = []
-        for path in stem_dir.glob("*.wav"):
-            generated = _GENERATION_NAME.fullmatch(path.stem)
-            if _canonical_part(generated[1] if generated else path.stem) in PARTS:
-                old_wavs.append(path)
+        old_wavs = _part_wavs(stem_dir)
+        try:
+            old = read_json(project.root / "stems.json")
+        except (ValueError, OSError):
+            old = None
+        old = old if isinstance(old, dict) and isinstance(old.get("parts"), list) else None
+        audio_sha = _audio_sha256(source_version[0])
+        staging = None
+        data.pop("backup", None)
+        if old is not None and stems_match_audio(project, old):
+            playable = _present_files(project, old)
+            if _needs_backup(old, len(playable), data.get("source"), len(audio)):
+                files = _present_files(project, old, playable_only=False)
+                staging = _stage_backup(project, stem_dir, old, files, audio_sha)
+                data["backup"] = _backup_summary(old, len(playable))
+            elif isinstance(old.get("backup"), dict) and (kept := _read_backup(project)) is not None \
+                    and kept.get("audio_sha256") == audio_sha:
+                data["backup"] = old["backup"]          # the slot still holds stems for this audio
         paths = {}
         while audio and not paths:
             generation = uuid.uuid4().hex[:6]
@@ -443,37 +604,91 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
                     entry["file"] = f"stems/{path.name}"
             if _source_version(project) != source_version:
                 raise ProjectError(tr("스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요."))
-            data["audio_sha256"] = _audio_sha256(source_version[0])
+            data["audio_sha256"] = audio_sha
             data["at"] = now_iso()
+            if staging is not None:
+                _install_backup(stem_dir, staging)
+                staging = None
             write_json(project.root / "stems.json", data)
         except BaseException:
             for path in written:
                 path.unlink(missing_ok=True)
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
             raise
         for path in old_wavs:
             if path.is_file() or path.is_symlink():
                 path.unlink(missing_ok=True)
+        if "backup" in data:
+            log(tr("이전 스템 {count}개를 stems/.backup에 보관했어요. 되돌릴 수 있어요.",
+                   count=data["backup"]["part_count"]))
         if midi_dir is not None:
-            if replace_midi == "stem":
-                manifest = melody._read_midi_manifest(project)
-                files_map = manifest.get("files") if isinstance(manifest.get("files"), dict) else {}
-                for path in midi_dir.glob("*.mid"):
-                    meta_entry = files_map.get(path.name)
-                    if isinstance(meta_entry, dict) and meta_entry.get("clock") == "song":
-                        continue
-                    if path.is_file() or path.is_symlink():
-                        path.unlink(missing_ok=True)
-                    files_map.pop(path.name, None)
-                if files_map:
-                    melody._write_midi_manifest(project, manifest)
-                else:
-                    (midi_dir / "manifest.json").unlink(missing_ok=True)
-            else:
-                for path in midi_dir.glob("*.mid"):
-                    if path.is_file() or path.is_symlink():
-                        path.unlink(missing_ok=True)
-                (midi_dir / "manifest.json").unlink(missing_ok=True)
+            _replace_midi(project, midi_dir, replace_midi)
         melody.build(project, log)
+
+
+def restore_stems_backup(project: Project, *, replace_midi: bool | str = False, log=print) -> dict:
+    """Put the stems kept in stems/.backup/ back: its stems.json becomes the project's, its WAVs go back to
+    stems/, and the stems they replace are removed only after that is written. Refused when the backup is
+    missing or damaged, names a file outside stems/, or was made from other audio than the project's now."""
+    from . import melody
+
+    with project.lock():
+        stem_dir = safe_project_path(project.root, "stems")
+        slot = stem_dir / BACKUP
+        if _os.is_link(slot) or not slot.is_dir():
+            raise ProjectError(tr("되돌릴 이전 스템이 없어요."))
+        try:
+            data = read_json(slot / "stems.json")
+        except (ValueError, OSError) as exc:
+            raise ProjectError(tr("이전 스템 백업을 읽을 수 없어요: {error}", error=exc)) from exc
+        if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
+            raise ProjectError(tr("이전 스템 백업을 읽을 수 없어요: {error}", error="stems.json"))
+        audio = project.audio_path
+        if not audio.is_file() or data.get("audio_sha256") != _audio_sha256(audio):
+            raise ProjectError(tr("이전 스템은 지금과 다른 원곡에서 만든 것이라 되돌릴 수 없어요."))
+        restore: dict[str, Path] = {}
+        for entry in data["parts"]:
+            rel = entry.get("file") if isinstance(entry, dict) else None
+            if rel is None:
+                continue
+            match = _STEM_FILE.fullmatch(rel) if isinstance(rel, str) else None
+            if match is None or PurePosixPath(rel).name != match[1]:
+                raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
+            safe_project_path(project.root, rel, allowed_subdirs=("stems",))
+            kept = slot / match[1]
+            if _os.is_link(kept) or not kept.is_file():
+                if not _playable(entry):
+                    continue                    # a part that could not be played then: nothing to bring back
+                raise ProjectError(tr("이전 스템 백업에 파일이 없어요: {name}", name=match[1]))
+            restore[match[1]] = kept
+        if not restore:
+            raise ProjectError(tr("되돌릴 이전 스템이 없어요."))
+        current = _part_wavs(stem_dir)
+        placed = []
+        try:
+            for name, kept in restore.items():
+                target = stem_dir / name
+                if target.exists() or target.is_symlink():
+                    if target.is_file() and not _os.is_link(target) and os.path.samefile(target, kept):
+                        continue
+                    raise ProjectError(tr("되돌릴 스템과 같은 이름의 파일이 이미 있어요: {name}", name=name))
+                _link_or_copy(kept, target)
+                placed.append(target)
+            write_json(project.root / "stems.json", data)
+        except BaseException:
+            for path in placed:
+                path.unlink(missing_ok=True)
+            raise
+        for path in current:
+            if path.name not in restore and (path.is_file() or path.is_symlink()):
+                path.unlink(missing_ok=True)
+        shutil.rmtree(slot, ignore_errors=True)
+        if replace_midi:
+            _replace_midi(project, safe_project_path(project.root, "midi"), replace_midi)
+        log(tr("이전 스템 {count}개를 되돌렸어요.", count=len(restore)))
+        melody.build(project, log)
+    return data
 
 
 def import_stems(project: Project, folder: str | Path | list[Path], source: dict | None = None, log=print) -> dict:
