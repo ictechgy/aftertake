@@ -20,6 +20,9 @@ cp "$BIN" "$APP/Contents/MacOS/AfterTake"
 # the app icon is drawn in code (scripts/make-icon.swift); draw it if it is missing
 [ -f "$ROOT/app/Resources/AppIcon.icns" ] || swift "$ROOT/scripts/make-icon.swift" >/dev/null
 [ -d "$ROOT/app/Resources" ] && cp -R "$ROOT/app/Resources/." "$APP/Contents/Resources/"
+for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+    [ -f "$ROOT/$doc" ] && cp "$ROOT/$doc" "$APP/Contents/Resources/$doc"
+done
 # translations: collect the text the code uses into the String Catalog, warn about anything not translated yet,
 # then compile one .lproj per language (Korean, the source, needs only the folder)
 xcrun --find xcstringstool >/dev/null 2>&1 || { echo "xcstringstool not found: install Xcode" >&2; exit 1; }

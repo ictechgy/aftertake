@@ -121,6 +121,7 @@ final class AppModel: ObservableObject {
     @Published var showReleaseChecklist = false
     @Published var showShortcuts = false
     @Published var showLinkSheet = false
+    @Published var showNoticesSheet = false
     @Published var showingImportStemsSheet = false
     @Published var importStemsPresetSampleLocked = false
     @Published var linkRunning = false

@@ -2301,4 +2301,12 @@ final class ModelStateTests: XCTestCase {
             "--", "/tmp/-vocals.wav", "/tmp/instrumental.wav",
         ])
     }
+
+    func testNoticeDocumentsReadableFromRepoFallback() throws {
+        let notices = try XCTUnwrap(Paths.loadNoticeText("THIRD_PARTY_NOTICES.md"))
+        XCTAssertTrue(notices.contains("Kim MelBand RoFormer"))
+        XCTAssertTrue(notices.contains("dataset_notice"))
+        let license = try XCTUnwrap(Paths.loadNoticeText("LICENSE"))
+        XCTAssertTrue(license.contains("MIT License"))
+    }
 }

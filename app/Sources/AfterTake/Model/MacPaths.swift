@@ -30,18 +30,41 @@ enum Paths {
         if let saved = UserDefaults.standard.string(forKey: "repoRoot") {
             return URL(fileURLWithPath: saved)
         }
-        // The built app lives in <repo>/build/AfterTake.app; a `swift run` binary in <repo>/app/.build/...
-        var url = Bundle.main.bundleURL
-        for _ in 0..<8 {
-            url.deleteLastPathComponent()
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("engine/pyproject.toml").path) {
-                return url
+        // The built app lives in <repo>/build/AfterTake.app; a `swift run` binary in <repo>/app/.build/...;
+        // `swift test` runs inside Xcode's xctest host while the test/app bundle sits in <repo>/app/.build/...
+        var anchors = [Bundle.main.bundleURL, Bundle(for: AppModel.self).bundleURL]
+        #if DEBUG
+        anchors.append(URL(fileURLWithPath: #filePath))
+        #endif
+        for anchor in anchors {
+            var url = anchor
+            for _ in 0..<8 {
+                url.deleteLastPathComponent()
+                if FileManager.default.fileExists(atPath: url.appendingPathComponent("engine/pyproject.toml").path) {
+                    return url
+                }
             }
         }
         return Bundle.main.bundleURL.deletingLastPathComponent()
     }
 
     static var engineDir: URL { repoRoot.appendingPathComponent("engine") }
+
+    /// Locate a bundled or repo-root documentation file (`LICENSE`, `THIRD_PARTY_NOTICES.md`).
+    static func noticeFileURL(_ name: String) -> URL? {
+        for base in [Bundle.main.resourceURL, Bundle(for: AppModel.self).resourceURL, Optional(repoRoot)] {
+            if let candidate = base?.appendingPathComponent(name),
+               FileManager.default.isReadableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    static func loadNoticeText(_ name: String) -> String? {
+        guard let url = noticeFileURL(name) else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
 
     static var engineReady: Bool {
         uv != nil && FileManager.default.fileExists(atPath: engineDir.appendingPathComponent("pyproject.toml").path)

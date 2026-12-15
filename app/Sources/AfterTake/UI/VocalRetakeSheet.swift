@@ -23,6 +23,7 @@ struct VocalRetakeSheet: View {
     @State private var failed = false
     @State private var attemptedSplit = false
     @State private var confirmingVocalSplit = false
+    @State private var showNotices = false
 
     private var split: SongVocalRetake.Split? {
         SongVocalRetake.Split(model.stems, audioHash: model.meta?.audio_sha256)
@@ -69,14 +70,16 @@ struct VocalRetakeSheet: View {
             }
         }
         .onDisappear { deck?.close(); deck = nil }
+        .sheet(isPresented: $showNotices) { TermsAndNoticesSheet(model: model) }
         .confirmationDialog(String(localized: "로컬 보컬 분리 안내 확인"), isPresented: $confirmingVocalSplit, titleVisibility: .visible) {
             Button("안내 확인하고 분리") {
                 attemptedSplit = true
                 model.separateLocalStems(mode: "vocals", acceptResearchWeights: true)
             }
+            Button("이용 안내 · 모델 고지 보기…") { showNotices = true }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.")
+            Text("Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.")
         }
     }
 

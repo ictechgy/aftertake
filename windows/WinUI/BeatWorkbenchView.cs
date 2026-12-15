@@ -148,6 +148,7 @@ public sealed partial class MainWindow
         var room = new Slider { Width = 140, Minimum = 0, Maximum = 1, Value = beat["room"]?.GetValue<double>() ?? 0 };
         room.ValueChanged += (_, e) => _ = BeatEditAsync(() => _core.BeatSetRoom(e.NewValue));
         footer.Children.Add(room);
+        footer.Children.Add(Button(T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
         if (_engineBusy)
         {
             _progressLabel = new TextBlock { Text = _progress, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };

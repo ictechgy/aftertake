@@ -100,6 +100,8 @@ struct AfterTakeApp: App {
                 Button("iPhone 연결 (AfterTake Link)…") { model.showLinkSheet = true }
                 Divider()
                 Button("엔진 및 AI 연결 안내…") { model.showSetupGuide = true }
+                Divider()
+                Button("이용 안내 · 라이선스 및 모델 고지…") { model.showNoticesSheet = true }
             }
         }
     }

@@ -41187,6 +41187,673 @@
           }
         }
       }
+    },
+    "이용 안내 · 라이선스 및 모델 고지…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terms, Licenses & Model Notices…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用案内・ライセンス・モデル告知…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用须知、许可证与模型声明…"
+          }
+        }
+      }
+    },
+    "이용 안내 · 라이선스 및 모델 고지": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terms, Licenses & Model Notices"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用案内・ライセンス・モデル告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用须知、许可证与模型声明"
+          }
+        }
+      }
+    },
+    "이용 안내 · 고지": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terms & Notices"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用案内・告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用须知与声明"
+          }
+        }
+      }
+    },
+    "이용 안내 · 면책": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terms & Disclaimer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用案内・免責事項"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用须知与免责声明"
+          }
+        }
+      }
+    },
+    "오픈소스 · 서드파티 고지": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-Source & Third-Party Notices"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オープンソース・サードパーティ告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开源与第三方声明"
+          }
+        }
+      }
+    },
+    "AfterTake 라이선스": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake License"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake ライセンス"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 许可证"
+          }
+        }
+      }
+    },
+    "이용 안내 · 모델 고지 보기…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Terms & Model Notices…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用案内・モデル告知を表示…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看使用须知与模型声明…"
+          }
+        }
+      }
+    },
+    "1. 소프트웨어 라이선스 및 무보증(AS IS)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. Software License & Warranty Disclaimer (AS IS)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. ソフトウェアライセンスおよび無保証（AS IS）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. 软件许可与免责声明（AS IS）"
+          }
+        }
+      }
+    },
+    "AfterTake 앱과 오디오 엔진은 MIT 라이선스 오픈소스로 제공되며, 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake and its audio engine are open-source software under the MIT License and are provided 'AS IS' without warranty of any kind, to the extent permitted by law."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTakeアプリおよびオーディオエンジンはMITライセンスのオープンソースとして、法令で認められる範囲において明示または黙示の保証なく現状有姿（AS IS）で提供されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 应用及音频引擎依据 MIT 许可证开源，在法律允许范围内按“原样”（AS IS）提供，不附带任何明示或默示担保。"
+          }
+        }
+      }
+    },
+    "2. AI 모델 온디맨드 다운로드 고지": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. On-Demand AI Model Download Notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. AIモデル・オンデマンドダウンロードに関する告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. AI 模型按需下载说明"
+          }
+        }
+      }
+    },
+    "AfterTake 설치 파일 안에는 AI 모델 가중치가 들어 있지 않습니다. 로컬 AI 기능을 처음 실행할 때 제3자 저장소(Hugging Face 등)에서 SHA-256 검증을 거쳐 사용자 캐시 폴더(~/Library/Caches/AfterTake/models/)로 직접 내려받습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI model weights are not bundled inside AfterTake installers. When you first run a local AI feature, weights are downloaded directly from third-party repositories (such as Hugging Face), verified by SHA-256, and cached under ~/Library/Caches/AfterTake/models/."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTakeのインストーラーにはAIモデルの重みファイルは同梱されていません。ローカルAI機能を初めて実行する際、サードパーティリポジトリ（Hugging Faceなど）からSHA-256検証付きでダウンロードされ、~/Library/Caches/AfterTake/models/ に保存されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 安装包内不包含 AI 模型权重文件。首次运行本地 AI 功能时，系统会直接从第三方仓库（如 Hugging Face）下载并校验 SHA-256，缓存在 ~/Library/Caches/AfterTake/models/ 中。"
+          }
+        }
+      }
+    },
+    "• Kim MelBand RoFormer (보컬 분리 · 약 435 MB MLX / 464 MB ONNX): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Kim MelBand RoFormer (Vocal split · ~435 MB MLX / ~464 MB ONNX): Weights were relicensed to MIT on 2026-04-22 (#18), though the author disclosed training includes MUSDB18 and MoisesDB (non-commercial/research) (#3). Explicit confirmation is required before first use."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Kim MelBand RoFormer（ボーカル分離・約435 MB MLX / 464 MB ONNX）：重みは2026-04-22にMITへ再ライセンスされましたが（#18）、原著者がMUSDB18・MoisesDB（非商用・研究用）を含む学習を公表しています（#3）。初回実行前の同意が必要です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Kim MelBand RoFormer（人声分离 · 约 435 MB MLX / 464 MB ONNX）：权重已于 2026-04-22 重新采用 MIT 许可（#18），但原作者说明训练数据包含 MUSDB18 与 MoisesDB（非商业/研究用）（#3）。首次运行前需用户确认。"
+          }
+        }
+      }
+    },
+    "• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)입니다. 상업 음원 제작에는 권장하지 않습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• HTDemucs / HTDemucs-6s (macOS 4/6-stem · ~160 MB / 105 MB): Code is MIT, but weights are restricted to research/scientific purposes (#327, sigsep#87). Not recommended for commercial releases."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• HTDemucs / HTDemucs-6s（macOS 4/6ステム・約160 MB / 105 MB）：コードはMITですが、重みは研究・科学目的専用（#327, sigsep#87）です。商用制作には推奨されません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• HTDemucs / HTDemucs-6s（macOS 4/6 音轨 · 约 160 MB / 105 MB）：代码为 MIT，但权重仅限研究与科研用途（#327, sigsep#87）。不建议用于商业发行。"
+          }
+        }
+      }
+    },
+    "• SCNet-large ONNX (Windows 하이브리드 4스템 · 약 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• SCNet-large ONNX (Windows hybrid 4-stem · ~45 MB): Weights are MIT (#35), trained on MUSDB18-HQ (educational/non-commercial dataset)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• SCNet-large ONNX（Windows ハイブリッド4ステム・約45 MB）：重みはMIT（#35）ですが、MUSDB18-HQ（教育・非商用データセット）で学習されています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• SCNet-large ONNX（Windows 混合 4 音轨 · 约 45 MB）：权重为 MIT（#35），但基于 MUSDB18-HQ（教育/非商业数据集）训练。"
+          }
+        }
+      }
+    },
+    "• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Other on-demand models: RMVPE (MIT · ~177 MB), Basic Pitch (Apache-2.0 · ~0.23 MB), Beat This! (MIT · ~182 MB), LAION CLAP (Apache-2.0 · ~590 MB) — downloaded on demand when those analysis/search features run."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• その他のオンデマンドモデル：RMVPE（MIT・約177 MB）、Basic Pitch（Apache-2.0・約0.23 MB）、Beat This!（MIT・約182 MB）、LAION CLAP（Apache-2.0・約590 MB）— 対応機能の実行時に自動ダウンロードされます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• 其他按需模型：RMVPE（MIT · 约 177 MB）、Basic Pitch（Apache-2.0 · 约 0.23 MB）、Beat This!（MIT · 约 182 MB）、LAION CLAP（Apache-2.0 · 约 590 MB）— 仅在运行对应分析或检索功能时按需下载。"
+          }
+        }
+      }
+    },
+    "Kim 모델 카드": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim Model Card"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim モデルカード"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim 模型卡片"
+          }
+        }
+      }
+    },
+    "Kim #3 데이터셋 공지": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim #3 Dataset Notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim #3 データセット告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim #3 数据集说明"
+          }
+        }
+      }
+    },
+    "Demucs #327 제한": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demucs #327 Restriction"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demucs #327 制限"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demucs #327 限制说明"
+          }
+        }
+      }
+    },
+    "SCNet #35 라이선스": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SCNet #35 License"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SCNet #35 ライセンス"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SCNet #35 许可说明"
+          }
+        }
+      }
+    },
+    "3. 사용자 책임 및 상업 발매 안내": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. User Responsibility & Commercial Release Guidance"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. ユーザーの責任および商用リリースに関する案内"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. 用户责任与商业发行指引"
+          }
+        }
+      }
+    },
+    "원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘외부 무손실 WAV 가져오기…’) 사용을 권장합니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are responsible for verifying copyrights on your songs, stems, lyrics, and MIDI, complying with third-party AI service terms and downloaded model weight terms, and confirming lawful commercial release. For commercial releases, we recommend importing lossless WAV stems created in your DAW or a licensed commercial stem tool."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原曲・ステム・歌詞・MIDIの著作権、外部AIサービスの利用規約、ダウンロードしたモデル重みの条件遵守、および成果物の商用利用における適法性の確認責任はユーザーにあります。商用リリースにはDAWや商用ステムツールで書き出したロスレスWAVの取り込みをおすすめします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户需自行确认原曲、分轨、歌词及 MIDI 的版权，遵守第三方 AI 服务条款与所下载模型权重的使用条件，并确保作品商业发行的合法性。用于商业发行时，建议通过 DAW 或已获商业授权的工具导入无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "THIRD_PARTY_NOTICES.md 파일을 찾지 못했어요. 배포 패키지의 안내 문서를 확인해 주세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't find THIRD_PARTY_NOTICES.md. Please check the notice document in the distribution package."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "THIRD_PARTY_NOTICES.md が見つかりませんでした。配布パッケージ内のドキュメントをご確認ください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 THIRD_PARTY_NOTICES.md。请查看分发包中的说明文档。"
+          }
+        }
+      }
+    },
+    "LICENSE 파일을 찾지 못했어요. AfterTake는 MIT 라이선스로 배포됩니다.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't find LICENSE. AfterTake is distributed under the MIT License."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LICENSE ファイルが見つかりませんでした。AfterTake は MIT ライセンスで配布されています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到 LICENSE 文件。AfterTake 依据 MIT 许可证分发。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 지금 스템(%@ %lld개)은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer (relicensed to MIT on 2026-04-22) was trained on datasets including MUSDB18 and MoisesDB (non-commercial/research), so review is needed before release. Model weights are downloaded by your choice from a third-party repository (Hugging Face), and you remain responsible for verifying commercial-use compliance of outputs. Your current stems (%1$@ · %2$lld parts) will be backed up and can be restored later."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 MIT再ライセンス）は学習データにMUSDB18・MoisesDB（非商用・研究用）を含むため、リリース前の確認が必要です。モデルの重みはユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。現在のステム（%1$@・%2$lld本）は保管され、後から元に戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 重新采用 MIT 许可）的训练数据包含 MUSDB18 和 MoisesDB（非商业/研究用），发行前请先核对条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。当前分轨（%1$@ · %2$lld 个）将被备份，可随时还原。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 상업 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 또는 DAW에서 뽑은 무손실 WAV 스템을 가져와 쓸 수도 있어요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer (relicensed to MIT on 2026-04-22) was trained on datasets including MUSDB18 and MoisesDB (non-commercial/research), so review is needed before commercial release. Model weights are downloaded by your choice from a third-party repository (Hugging Face), and you remain responsible for verifying commercial-use compliance of outputs. You can also import lossless WAV stems exported from a DAW."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 MIT再ライセンス）は学習データにMUSDB18・MoisesDB（非商用・研究用）を含むため、商用リリース前の確認が必要です。モデルの重みはユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。DAWから書き出したロスレスWAVステムを取り込んで使うこともできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 重新采用 MIT 许可）的训练数据包含 MUSDB18 和 MoisesDB（非商业/研究用），商业发行前请先核对条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。您也可以从 DAW 导入无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer 가중치는 2026-04-22에 MIT로 재라이선스되었으나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face, 약 435 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 발매곡은 필요 시 DAW/상용 도구의 무손실 WAV 스템 가져오기를 사용하세요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer weights were relicensed to MIT on 2026-04-22, but the author disclosed ~1,400 training tracks including MUSDB18 and MoisesDB (non-commercial/research). Model weights (~435 MB) are downloaded by your choice from a third-party repository (Hugging Face), and you are responsible for verifying commercial-use compliance of outputs. For commercial releases, use lossless WAV stem import from a DAW or commercial tool if needed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormerの重みは2026-04-22にMITへ再ライセンスされましたが、原著者はMUSDB18・MoisesDB（非商用・研究用）を含む約1,400曲での学習を公表しています。重みファイル（約435 MB）はユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。商用リリースには必要に応じてDAW／商用ツールのロスレスWAV取り込みをご利用ください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer 权重已于 2026-04-22 重新采用 MIT 许可，但原作者公开说明其约 1,400 首训练曲目包含 MUSDB18 与 MoisesDB（非商业/研究用）。模型权重（约 435 MB）由您自行选择从第三方仓库（Hugging Face）下载，且由您负责确认生成结果用于商业发行的合法性。商业发行歌曲请按需从 DAW 或商用工具导入无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "지금 쓰던 스템(%@)을 이 Mac에서 나눈 보컬·반주로 바꿔요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This replaces your current stems (%@) with vocals and accompaniment split on this Mac. Kim MelBand RoFormer (MIT) includes MUSDB18 and MoisesDB in training, so review is needed before release. Model weights are downloaded by your choice from a third-party repository (Hugging Face), and you remain responsible for verifying commercial-use compliance of outputs. Your current stems are backed up and can be restored anytime."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のステム（%@）をこのMacで分離したボーカル・伴奏に置き換えます。Kim MelBand RoFormer（MIT）は学習データにMUSDB18・MoisesDBを含むため、リリース前の確認が必要です。モデルの重みはユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。現在のステムは保管されるため後から戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将使用此 Mac 分离的人声和伴奏替换当前分轨（%@）。Kim MelBand RoFormer（MIT）的训练包含 MUSDB18 和 MoisesDB，发行前请先核对条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。当前分轨将被备份，随时可还原。"
+          }
+        }
+      }
+    },
+    "4스템(보컬·드럼·베이스·그 밖)에 쓰는 가중치(Demucs #327, SCNet-large, Kim)는 연구 전용 제한 또는 MUSDB18·MoisesDB 등 비상업·교육용 학습 데이터 조건이 있어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 발매곡에는 청취·참고용이나 DAW 등 권리가 정리된 외부 무손실 WAV 스템 사용을 권장해요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weights used for 4-stem splits (Demucs #327, SCNet-large, Kim) carry research-only restrictions or non-commercial/educational training-dataset terms such as MUSDB18 and MoisesDB. Model weights are downloaded by your choice from a third-party repository (Hugging Face), and you remain responsible for verifying commercial-use compliance of outputs. For commercial releases, use them for reference/listening only or import lossless WAV stems from a DAW or licensed tool."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4ステム分離（ボーカル・ドラム・ベース・その他）に用いる重み（Demucs #327, SCNet-large, Kim）には研究専用制限またはMUSDB18・MoisesDB等の非商用・教育用データセット条件があります。モデルの重みはユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。商用リリースには試聴・参考用途にとどめるか、DAW等の権利が整理された外部ロスレスWAVの取り込みを推奨します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用于 4 音轨分离（人声、鼓组、贝斯、其他）的权重（Demucs #327、SCNet-large、Kim）附带仅限研究限制或 MUSDB18、MoisesDB 等非商业/教育训练数据条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。商业发行歌曲建议仅作试听参考，或从 DAW 等版权清晰的外部工具导入无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer weights are MIT, though the author disclosed training includes MUSDB18 and MoisesDB (non-commercial/research). Model weights are downloaded by your choice from a third-party repository (Hugging Face), and you remain responsible for verifying commercial-use compliance of outputs. Existing stems are backed up, and you can also import lossless external WAV stems from a DAW for commercial releases."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormerの重みはMITですが、原著者はMUSDB18・MoisesDB（非商用・研究用）を含む学習を公表しています。モデルの重みはユーザーの選択によりサードパーティリポジトリ（Hugging Face）からダウンロードされ、成果物の商用利用に関する適法性確認の責任はユーザーにあります。既存ステムは保管され、商用リリース向けにDAW等の外部ロスレスWAV取り込みも利用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer 权重为 MIT，但原作者说明训练包含 MUSDB18 和 MoisesDB（非商业/研究用）。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。原有分轨会被备份，商业发行也可从 DAW 导入外部无损 WAV 分轨。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
