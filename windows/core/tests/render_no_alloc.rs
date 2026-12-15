@@ -14,7 +14,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use aftertake_core::audio::{removed, LoopRange, OutputFormat, OutputKind, Pcm, Player, RenderState, MASTER_SLOT, STEM_COUNT};
+use aftertake_core::audio::{removed, LoopRange, OutputFormat, OutputKind, Pcm, Player, RenderState, MASTER_SLOT};
 
 struct Counting;
 
@@ -83,8 +83,8 @@ fn render_makes_0_allocations_with_everything_going_on() {
         s.sources[2] = sound(0.3, n - 20000); // one that ends early
         s.sources[MASTER_SLOT] = sound(0.45, n);
         s.sources[13] = sound(0.44, n);
-        for i in 0..STEM_COUNT {
-            s.stems[i] = sound(0.03, n);
+        for stem in &mut s.stems {
+            *stem = sound(0.03, n);
         }
         s.recompute_length();
         s.fade_frames = 240;

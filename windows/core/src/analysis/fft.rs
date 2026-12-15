@@ -31,8 +31,8 @@ impl Fft {
     pub(crate) fn forward(&self, re: &mut [f32], im: &mut [f32]) {
         let n = self.n;
         debug_assert!(re.len() == n && im.len() == n);
-        for i in 0..n {
-            let j = self.rev[i] as usize;
+        for (i, &rev) in self.rev.iter().enumerate().take(n) {
+            let j = rev as usize;
             if i < j {
                 re.swap(i, j);
                 im.swap(i, j);

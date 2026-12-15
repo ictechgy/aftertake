@@ -78,7 +78,9 @@ jobs:
         run: uv sync --project engine --python 3.12
 
       - name: Test
-        run: cargo test --manifest-path windows/Cargo.toml --locked
+        run: |
+          cargo build --manifest-path windows/Cargo.toml --locked --lib
+          cargo test --manifest-path windows/Cargo.toml --locked
         env:
           AFTERTAKE_REQUIRE_ENGINE: "1"      # tests/real_engine.rs fails, not skips, if the engine is not found
 

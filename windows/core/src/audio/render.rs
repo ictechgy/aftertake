@@ -309,8 +309,8 @@ impl S {
     /// and a glide left for the first frames would let the old mix through as playback rises.
     pub fn set_stem_mix(&mut self, base: f32, coefs: &[f32]) {
         self.base_target = base;
-        for i in 0..STEM_COUNT {
-            self.coef_target[i] = coefs.get(i).copied().unwrap_or(0.0);
+        for (i, slot) in self.coef_target.iter_mut().enumerate() {
+            *slot = coefs.get(i).copied().unwrap_or(0.0);
         }
         if !self.playing || self.start_pending {
             self.snap_stem_mix();

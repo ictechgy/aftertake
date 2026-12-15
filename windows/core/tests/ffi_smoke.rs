@@ -669,6 +669,35 @@ fn local_stems_through_the_c_abi() {
     unsafe { aftertake_core_destroy(handle) };
 }
 
+#[cfg(unix)]
+fn built_cdylib() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    // Cargo <= 1.99 places tests in target/<profile>/deps/<bin>; Cargo >= 1.100 places them in
+    // target/<profile>/build/<pkg>/<hash>/out/<bin>. Walk up past "deps" or "build" to target/<profile>.
+    let profile = exe
+        .ancestors()
+        .skip(1)
+        .find(|d| d.file_name().is_some_and(|n| n == "deps" || n == "build"))
+        .and_then(Path::parent)
+        .unwrap_or_else(|| exe.parent().and_then(Path::parent).expect("target/<profile>"));
+    let name = if cfg!(target_os = "macos") { "libaftertake_core.dylib" } else { "libaftertake_core.so" };
+    for candidate in [profile.join(name), profile.join("deps").join(name)] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    // Cargo >= 1.100 intermediate cdylib under target/<profile>/build/aftertake-core/<hash>/out/<name>
+    if let Ok(entries) = std::fs::read_dir(profile.join("build").join("aftertake-core")) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join("out").join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    panic!("{name} was not built into {}", profile.display());
+}
+
 /// The built library, opened as the app opens the DLL: its functions found by name, and called.
 #[cfg(unix)]
 #[test]
@@ -680,11 +709,7 @@ fn the_built_library_exports_the_functions_and_they_answer() {
         fn dlclose(handle: *mut c_void) -> i32;
     }
     const RTLD_NOW: i32 = 2;
-    // target/<profile>/deps/ffi_smoke-… -> target/<profile>/libaftertake_core.{dylib,so}
-    let exe = std::env::current_exe().unwrap();
-    let profile = exe.parent().and_then(Path::parent).expect("target/<profile>");
-    let name = if cfg!(target_os = "macos") { "libaftertake_core.dylib" } else { "libaftertake_core.so" };
-    let library = [profile.join(name), profile.join("deps").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{name} was not built into {}", profile.display()));
+    let library = built_cdylib();
     let path = CString::new(library.to_string_lossy().as_bytes()).unwrap();
     // SAFETY: a NUL-terminated path; the handle is checked before it is used and closed at the end
     let lib = unsafe { dlopen(path.as_ptr(), RTLD_NOW) };
@@ -751,10 +776,7 @@ fn a_c_program_built_against_the_header_runs() {
         return;
     }
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let exe = std::env::current_exe().unwrap();
-    let profile = exe.parent().and_then(Path::parent).expect("target/<profile>");
-    let name = if cfg!(target_os = "macos") { "libaftertake_core.dylib" } else { "libaftertake_core.so" };
-    let library = [profile.join(name), profile.join("deps").join(name)].into_iter().find(|p| p.is_file()).unwrap_or_else(|| panic!("{name} was not built into {}", profile.display()));
+    let library = built_cdylib();
 
     let dir = TempDir::new("c");
     let root = dir.0.join("가상의-노래");
