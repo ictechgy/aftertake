@@ -159,7 +159,7 @@ def test_subroformer_onnx_builder_and_mlx_parity(tmp_path):
     synth = dsp.synthesize(spec, m_ort)
     assert np.isfinite(synth).all() and np.max(np.abs(synth)) > 0
 
-    if importlib.util.find_spec("mlx.core") is not None:
+    if importlib.util.find_spec("mlx") is not None and importlib.util.find_spec("mlx.core") is not None:
         mlx_net = subroformer.SubRoformerMlxNet(sf, cfg=cfg)
         m_mlx = mlx_net.predict_mask(feat)
         rel = float(np.linalg.norm(m_mlx - m_ort) / max(float(np.linalg.norm(m_ort)), 1e-8))

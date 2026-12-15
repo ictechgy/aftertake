@@ -300,7 +300,7 @@ internal static class Program
                 JsonObject stems = core.GetAppState()["stems"]!.AsObject();
                 Check(stems["is_local_split"]!.GetValue<bool>() == false && stems["can_restore_backup"]!.GetValue<bool>() == false
                       && stems["running"] is null && stems["backup"] is null, "GetAppState: stems, none local, none kept");
-                foreach ((string mode, string quality, bool accept, string why) in new[]
+                foreach ((string mode, string quality, bool accept, string? model, string why) in new (string, string, bool, string?, string)[]
                 {
                     ("vocals", "fast", false, null, "vocals without the dataset notice"),
                     ("4stems", "fast", false, null, "4stems without the research notice"),
