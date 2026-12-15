@@ -509,6 +509,15 @@ fn the_song_screen_through_the_c_abi() {
     ok(handle, json!({"type": "SetEasyLevel", "mark": added, "level": "hard"}));
     let state = ok(handle, json!({"type": "GetAppState"}));
     assert_eq!(state["marks"][1]["amount"], "hard");
+    // a new strength makes the fixed version again: a render, which the stand-in fails. Its end is waited for
+    // here: on Windows a Python process starts slower than the steps below take, and the render's
+    // engine_done would come after 곡 점검 has started and be read as the checkup's.
+    if py.is_some() {
+        let done = wait_for(handle, 60, |e| e["type"] == "engine_done");
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!((done[0]["ok"].as_bool(), done[0]["app"].as_str(), done[0]["mark_id"].as_str()), (Some(false), Some("render"), Some(added.as_str())));
+        assert_eq!(ok(handle, json!({"type": "GetAppState"}))["rendering_mark"], Value::Null);
+    }
 
     // the folds: one fix, nothing to fold
     ok(handle, json!({"type": "SelectMark", "id": "m1"}));

@@ -94,14 +94,17 @@ public sealed class SpectrogramTilePixels : IDisposable
 
 /// <summary>The core, for the app: commands, the transport snapshot, events, peaks and spectrogram tiles.
 /// Safe to use from the UI thread and worker threads at once.</summary>
-public sealed unsafe class AfterTakeCoreClient : IDisposable
+// `unsafe` is on the members that touch pointers, not on the class: an unsafe class makes every member an
+// unsafe context, and an `await` there (SelectMarkAsync, ListenToAsync) does not compile: CS4004 "Cannot await
+// in an unsafe context" (.NET 8 and 10 SDKs), CS8652 asking for the preview memory-safety rules on newer ones.
+public sealed class AfterTakeCoreClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = null };
     private readonly CoreSafeHandle _handle;
 
     /// <param name="config">An object serialised to the configuration JSON (see aftertake_core.h), or null for
     /// the defaults: <c>new { output = "device", lang = "ko", playhead_offset_ms = 0 }</c>.</param>
-    public AfterTakeCoreClient(object? config = null)
+    public unsafe AfterTakeCoreClient(object? config = null)
     {
         NativeCore.CheckLayout();
         byte[] utf8 = config is null ? new byte[] { 0 } : Utf8Z(JsonSerializer.Serialize(config, Json));
@@ -124,7 +127,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     public JsonObject Command(object command) => CommandJson(JsonSerializer.Serialize(command, Json));
 
     /// <summary>The same with the command already as JSON text.</summary>
-    public JsonObject CommandJson(string commandJson)
+    public unsafe JsonObject CommandJson(string commandJson)
     {
         byte[] utf8 = Utf8Z(commandJson);
         string? reply = Call(handle =>
@@ -151,7 +154,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     }
 
     /// <summary>The transport as it is now. Call it every frame. False when the handle is gone.</summary>
-    public bool TrySnapshot(out TransportSnapshot snapshot)
+    public unsafe bool TrySnapshot(out TransportSnapshot snapshot)
     {
         TransportSnapshot value = default;
         bool taken = false;
@@ -177,7 +180,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
 
     /// <summary>What happened since the last call, oldest first. Each has a <c>type</c>: files_changed,
     /// engine_progress, engine_done, playing_changed.</summary>
-    public IReadOnlyList<JsonObject> PollEvents()
+    public unsafe IReadOnlyList<JsonObject> PollEvents()
     {
         string? text = Call(handle => (nint)NativeCore.aftertake_core_poll_events(handle));
         var events = new List<JsonObject>();
@@ -200,7 +203,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
 
     /// <summary>Waveform peaks of a slot (after a <c>ComputePeaks</c> command), from block
     /// <paramref name="first"/>. Returns how many blocks were written to both spans.</summary>
-    public int CopyPeaks(int slot, long first, Span<float> min, Span<float> max)
+    public unsafe int CopyPeaks(int slot, long first, Span<float> min, Span<float> max)
     {
         int count = Math.Min(min.Length, max.Length);
         int copied;
@@ -231,7 +234,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     /// <summary>The same as RGBA (for a WriteableBitmap-free path or a test).</summary>
     public SpectrogramTilePixels CopySpectrogramTileRgba(int slot, int tile, bool dark) => CopyTile(slot, tile, dark, NativeCore.PixelRgba8);
 
-    private SpectrogramTilePixels CopyTile(int slot, int tile, bool dark, int format)
+    private unsafe SpectrogramTilePixels CopyTile(int slot, int tile, bool dark, int format)
     {
         bool taken = false;
         try
@@ -541,7 +544,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     // MARK: strings across the boundary
 
     /// <summary>Runs a native call that returns a string of the core's, and gives the string back to it.</summary>
-    private string? Call(Func<nint, nint> native)
+    private unsafe string? Call(Func<nint, nint> native)
     {
         bool taken = false;
         try
@@ -559,7 +562,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
     }
 
     /// <summary>Copies a string the core returned, then frees it there.</summary>
-    private static string? Take(byte* text)
+    private static unsafe string? Take(byte* text)
     {
         if (text is null)
         {
@@ -582,7 +585,7 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
         return bytes;
     }
 
-    private static CoreException LastError(string fallback) => Failure(Take(NativeCore.aftertake_core_last_error()), fallback);
+    private static unsafe CoreException LastError(string fallback) => Failure(Take(NativeCore.aftertake_core_last_error()), fallback);
 
     private static CoreException Failure(string? errorJson, string fallback)
     {

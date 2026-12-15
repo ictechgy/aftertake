@@ -861,6 +861,10 @@ print("SMOKE " + json.dumps(report, ensure_ascii=False))
 def run_smoke(out: Path) -> list[str]:
     if os.name != "nt":
         return ["--run-smoke runs the bundle's python.exe: only on Windows"]
+    # every check runs in a folder of its own (cwd=work): a relative --verify DIR would be looked for there, by
+    # the smoke script (whose sys.prefix then is not under it) and by cmd.exe for the launchers ("The system
+    # cannot find the path specified"). Windows finds a relative python.exe from this process's folder instead.
+    out = out.resolve()
     python = out / PY / "python.exe"
     has_stretch = bool(list((out / STRETCH_DIR).glob("aftertake_stretch-*.dll"))) if (out / STRETCH_DIR).is_dir() else False
     work = Path(tempfile.mkdtemp(prefix="aftertake-smoke-"))
