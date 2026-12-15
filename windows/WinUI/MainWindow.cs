@@ -571,34 +571,86 @@ public sealed partial class MainWindow : Window, IDisposable
         var panel = new StackPanel { Spacing = 10 };
         var mode = new ComboBox { ItemsSource = new[] { "vocals", "4stems" }, SelectedIndex = 0 };
         var quality = new ComboBox { ItemsSource = new[] { "fast", "precise" }, SelectedIndex = 0 };
+        var fourModel = new ComboBox
+        {
+            ItemsSource = new[]
+            {
+                "SubRoformer 48k (고품질 · 207 MB)",
+                "SCNet Base (빠름 · 13 MB)",
+                "Kim + SCNet-large (하이브리드 · 509 MB)",
+            },
+            SelectedIndex = 0,
+            IsEnabled = false,
+        };
+        var fourModelLabel = new TextBlock { Text = "4스템 모델", Visibility = Visibility.Collapsed };
+        fourModel.Visibility = Visibility.Collapsed;
+        mode.SelectionChanged += (_, _) =>
+        {
+            bool showFour = mode.SelectedIndex == 1;
+            fourModel.IsEnabled = showFour;
+            fourModel.Visibility = showFour ? Visibility.Visible : Visibility.Collapsed;
+            fourModelLabel.Visibility = showFour ? Visibility.Visible : Visibility.Collapsed;
+        };
         panel.Children.Add(new TextBlock { Text = "분리 방식" }); panel.Children.Add(mode);
         panel.Children.Add(new TextBlock { Text = "품질" }); panel.Children.Add(quality);
+        panel.Children.Add(fourModelLabel); panel.Children.Add(fourModel);
         var choose = new ContentDialog { Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
         if (await choose.ShowAsync() != ContentDialogResult.Primary) return;
         bool isFour = mode.SelectedIndex == 1;
-        var notice = new StackPanel { Spacing = 8 };
-        notice.Children.Add(new TextBlock
+        string? chosenModel = !isFour ? null : fourModel.SelectedIndex switch
         {
-            Text = isFour
-                ? "4개 스템(Kim + SCNet-large)은 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요."
-                : "로컬 보컬 분리(Kim MelBand RoFormer)는 MIT 가중치(2026-04-22 재라이선스)이지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다. 상업 발매 전 이용 조건을 확인하세요.",
-            TextWrapping = TextWrapping.Wrap
-        });
+            0 => "subroformer",
+            1 => "scnet",
+            _ => "hybrid",
+        };
+        var notice = new StackPanel { Spacing = 8 };
+        string consentLead = !isFour
+            ? "로컬 보컬 분리(Kim MelBand RoFormer)는 MIT 가중치(2026-04-22 재라이선스)이지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다. 상업 발매 전 이용 조건을 확인하세요."
+            : chosenModel switch
+            {
+                "subroformer" => "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, 학습 데이터에 MUSDB18-HQ 100곡과 내부 500곡이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요.",
+                "scnet" => "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었습니다. 상업 발매 전 이용 조건을 확인하세요.",
+                _ => "4개 스템(Kim + SCNet-large)은 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요.",
+            };
+        string downloadNote = !isFour
+            ? "모델 가중치는 제3자 저장소(Hugging Face, 약 464 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다."
+            : chosenModel switch
+            {
+                "subroformer" => "모델 가중치는 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+                "scnet" => "모델 가중치는 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+                _ => "모델 가중치는 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+            };
+        notice.Children.Add(new TextBlock { Text = consentLead, TextWrapping = TextWrapping.Wrap });
         var check = new CheckBox { Content = "안내를 확인했고 계속합니다" };
         notice.Children.Add(check);
         notice.Children.Add(new TextBlock
         {
-            Text = isFour
-                ? "모델 가중치는 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다."
-                : "모델 가중치는 제3자 저장소(Hugging Face, 약 464 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+            Text = downloadNote,
             TextWrapping = TextWrapping.Wrap,
             Foreground = Brush("AfterTakeSubBrush", 105, 105, 110),
         });
         var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        links.Children.Add(new HyperlinkButton { Content = "Kim #18 (MIT)", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
-        links.Children.Add(new HyperlinkButton { Content = "Kim #3 (데이터셋 공지)", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
-        if (isFour)
+        if (!isFour)
+        {
+            links.Children.Add(new HyperlinkButton { Content = "Kim #18 (MIT)", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
+            links.Children.Add(new HyperlinkButton { Content = "Kim #3 (데이터셋 공지)", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
+        }
+        else if (chosenModel == "subroformer")
+        {
+            links.Children.Add(new HyperlinkButton { Content = "SubRoformer 카드", NavigateUri = new Uri("https://huggingface.co/archimickey/SubRoformer"), Padding = new Thickness(0) });
+            links.Children.Add(new HyperlinkButton { Content = "라이선스 · 체크포인트 고지", NavigateUri = new Uri("https://github.com/ArchiMickey/SubRoformer/blob/main/docs/checkpoints.md"), Padding = new Thickness(0) });
+        }
+        else if (chosenModel == "scnet")
+        {
+            links.Children.Add(new HyperlinkButton { Content = "SCNet Base 카드", NavigateUri = new Uri("https://huggingface.co/audiojs/scnet"), Padding = new Thickness(0) });
             links.Children.Add(new HyperlinkButton { Content = "SCNet #35 (라이선스)", NavigateUri = new Uri("https://github.com/starrytong/SCNet/issues/35"), Padding = new Thickness(0) });
+        }
+        else
+        {
+            links.Children.Add(new HyperlinkButton { Content = "Kim #18 (MIT)", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
+            links.Children.Add(new HyperlinkButton { Content = "Kim #3 (데이터셋 공지)", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
+            links.Children.Add(new HyperlinkButton { Content = "SCNet #35 (라이선스)", NavigateUri = new Uri("https://github.com/starrytong/SCNet/issues/35"), Padding = new Thickness(0) });
+        }
         notice.Children.Add(links);
         bool accept = false;
         while (true)
@@ -625,7 +677,9 @@ public sealed partial class MainWindow : Window, IDisposable
         await Safe(async () =>
         {
             string modeValue = isFour ? "4stems" : "vocals";
-            JsonObject job = _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept });
+            JsonObject job = chosenModel is null
+                ? _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept })
+                : _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", model = chosenModel, accept_research_weights = accept });
             _engineJob = job["job"]?.GetValue<long>();
             await RefreshStateAsync();
         });
@@ -842,13 +896,15 @@ public sealed partial class MainWindow : Window, IDisposable
                 });
                 bodyPanel.Children.Add(new TextBlock
                 {
-                    Text = "• Kim MelBand RoFormer (ONNX 보컬 분리 · 약 464 MB): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.\n• SCNet-large (ONNX 4스템 추가 · 약 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.\n• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 기능 실행 시 자동 다운로드됩니다.",
+                    Text = "• Kim MelBand RoFormer (ONNX 보컬 분리 · 약 464 MB): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.\n• SubRoformer 48k (DirectML / CPU 4스템 · 약 207 MB): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 안내 동의가 필요합니다.\n• SCNet Base / SCNet-large (ONNX 4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.\n• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 기능 실행 시 자동 다운로드됩니다.",
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = Brush("AfterTakeSubBrush", 105, 105, 110),
                 });
                 var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 links.Children.Add(new HyperlinkButton { Content = "Kim 모델 카드", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
-                links.Children.Add(new HyperlinkButton { Content = "Kim #3 데이터셋 공지", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
+                links.Children.Add(new HyperlinkButton { Content = "Kim #3 공지", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
+                links.Children.Add(new HyperlinkButton { Content = "SubRoformer 카드", NavigateUri = new Uri("https://huggingface.co/archimickey/SubRoformer"), Padding = new Thickness(0) });
+                links.Children.Add(new HyperlinkButton { Content = "SCNet Base 카드", NavigateUri = new Uri("https://huggingface.co/audiojs/scnet"), Padding = new Thickness(0) });
                 links.Children.Add(new HyperlinkButton { Content = "SCNet #35 라이선스", NavigateUri = new Uri("https://github.com/starrytong/SCNet/issues/35"), Padding = new Thickness(0) });
                 bodyPanel.Children.Add(links);
                 bodyPanel.Children.Add(new TextBlock { Text = "3. 사용자 책임 및 상업 발매 안내", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) });

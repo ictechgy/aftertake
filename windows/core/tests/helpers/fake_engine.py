@@ -132,7 +132,17 @@ def main(argv):
     if mode == "stems-local":
         project = argv[1]
         write_json(os.path.join(project, "stems-local-args.json"), argv)
-        opts = dict(zip(argv[2::2], argv[3::2]))
+        opts = {}
+        i = 2
+        while i < len(argv):
+            if argv[i] == "--accept-research-weights":
+                opts[argv[i]] = "1"
+                i += 1
+            elif i + 1 < len(argv):
+                opts[argv[i]] = argv[i + 1]
+                i += 2
+            else:
+                i += 1
         if opts.get("--mode") == "6stems":
             print("✗ 이 컴퓨터의 로컬 스템 분리(ONNX)는 6stems를 지원하지 않아요.", file=sys.stderr, flush=True)
             return 2
@@ -156,17 +166,36 @@ def main(argv):
             src = kept.get("source") or {}
             backup = {"provider": src.get("provider", "suno"), "mode": src.get("mode"),
                       "part_count": len(kept.get("parts", [])), "at": kept.get("at", "")}
-        hybrid = opts.get("--mode") == "4stems"
+        four = opts.get("--mode") == "4stems"
+        req_model = opts.get("--model")
+        if four and req_model in ("subroformer", "scnet", "htdemucs"):
+            model_name = req_model
+        elif four:
+            model_name = "kim-melband-roformer+scnet-large"
+        else:
+            model_name = "kim-melband-roformer"
+        if model_name == "subroformer":
+            weights_lic = "MIT (ArchiMickey/SubRoformer) / MUSDB18-HQ + 500 internal songs trained"
+            tier = "dataset_notice"
+        elif model_name == "scnet":
+            weights_lic = "MIT (starrytong/SCNet#35) / MUSDB18-HQ trained"
+            tier = "dataset_notice"
+        elif model_name == "htdemucs":
+            weights_lic = "Research / MUSDB18 (#327)"
+            tier = "author_restricted"
+        elif four:
+            weights_lic = "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
+            tier = "dataset_notice"
+        else:
+            weights_lic = "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB trained (#3)"
+            tier = "dataset_notice"
         made = {"schema_version": 1, "generation": "fake01", "at": "2026-12-14T10:00:00Z", "leftover_db": -160.0,
                 "parts": [{"part": p, "name": p, "file": "stems/" + p + ".wav", "fix": True, "pitch_ok": True,
                            "alignment": "aligned", "drift_ms": 0.0, "level_db": -6.0, "silent": False} for p in parts],
                 "source": {"provider": "local-onnx", "mode": opts.get("--mode"),
-                           "model": "kim-melband-roformer+scnet-large" if hybrid else "kim-melband-roformer",
-                           "weights_license": (
-                               "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
-                               if hybrid else "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB trained (#3)"
-                           ),
-                           "license_tier": "dataset_notice", "commercial_safe": False,
+                           "model": model_name,
+                           "weights_license": weights_lic,
+                           "license_tier": tier, "commercial_safe": False,
                            "sample_locked": True, "residual_rms_db": -160.0, "quality": opts.get("--quality")}}
         if backup:
             made["backup"] = backup

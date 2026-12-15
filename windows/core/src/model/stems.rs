@@ -100,13 +100,16 @@ pub const RESTRICTED_MARKERS: [&str; 8] = [
 /// Non-commercial training dataset markers (`dataset_notice`).
 pub const DATASET_NOTICE_MARKERS: [&str; 3] = ["musdb18", "moisesdb", "dataset_notice"];
 pub const RESTRICTED_MODEL_IDS: [&str; 2] = ["htdemucs", "htdemucs_6s"];
-pub const DATASET_NOTICE_MODEL_IDS: [&str; 6] = [
+pub const DATASET_NOTICE_MODEL_IDS: [&str; 9] = [
     "kim-melband-roformer",
     "kim-melband-roformer-onnx",
     "mel-roformer-kim-vocal-2",
+    "scnet",
+    "scnet-onnx",
     "scnet-large",
     "scnet-large-onnx",
     "kim-melband-roformer+scnet-large",
+    "subroformer",
 ];
 /// Combined markers for legacy standalone `is_research_weights(Option<&str>)` callers.
 pub const RESEARCH_MARKERS: [&str; 11] = [

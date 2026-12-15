@@ -198,14 +198,15 @@ pub enum SongCommand {
 
     // stems
     /// 로컬 스템 분리 (engine `stems-local`): `mode` vocals (the default), 4stems or 6stems; `quality` fast (the
-    /// default) or precise; 4 and 6 stems only with `accept_research_weights` true (the person agreed to the
-    /// research-weights notice: Demucs #327, SCNet-large MUSDB18-HQ). One stem job at a time; its end is an
-    /// engine_done with "app": "stems", after which the stems and the notes are read again.
+    /// default) or precise; optional 4stems `model` (`subroformer`, `scnet`, `hybrid`, `htdemucs`);
+    /// requires `accept_research_weights` true. One stem job at a time.
     SeparateLocalStems {
         #[serde(default)]
         mode: Option<String>,
         #[serde(default)]
         quality: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
         #[serde(default)]
         accept_research_weights: Option<bool>,
     },
@@ -565,12 +566,13 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.reset_dismissed_findings();
             json!({})
         }
-        C::SeparateLocalStems { mode, quality, accept_research_weights } => {
+        C::SeparateLocalStems { mode, quality, model, accept_research_weights } => {
             let mode = mode.as_deref().unwrap_or("vocals");
             let quality = quality.as_deref().unwrap_or("fast");
-            app.separate_local_stems(mode, quality, accept_research_weights.unwrap_or(false)).map_err(|why| match why {
+            app.separate_local_stems_with_model(mode, quality, model.as_deref(), accept_research_weights.unwrap_or(false)).map_err(|why| match why {
                 StemRefusal::Mode => invalid(format!("mode {mode:?} (vocals, 4stems or 6stems)")),
                 StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
+                StemRefusal::Model => invalid(format!("model {model:?} (4stems: subroformer, scnet, hybrid, htdemucs)")),
                 StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
                 StemRefusal::Busy | StemRefusal::NoBackup | StemRefusal::EmptyPaths => invalid("a stem split, restore or import is running"),
             })?;

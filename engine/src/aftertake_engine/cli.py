@@ -115,9 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     sl = sub.add_parser("stems-local", help="이 컴퓨터의 로컬 모델(MLX 또는 ONNX)로 스템 분리 (0 크레딧)")
     sl.add_argument("project")
     sl.add_argument("--mode", choices=["vocals", "4stems", "6stems"], default="vocals",
-                    help="4stems: MLX에서는 HTDemucs(AFTERTAKE_4STEM_BACKEND=hybrid면 Kim+SCNet-large), ONNX에서는 "
-                         "Kim+SCNet-large 하이브리드. 6stems는 Apple Silicon Mac의 MLX에서만 "
-                         "(AFTERTAKE_STEM_BACKEND=mlx|onnx로 고정)")
+                    help="4stems: 기본값은 MLX에서 HTDemucs, ONNX에서 Kim+SCNet-large; --model로 subroformer(48k), scnet, hybrid 지정 가능. 6stems는 Apple Silicon Mac의 MLX에서만 (AFTERTAKE_STEM_BACKEND=mlx|onnx로 고정)")
+    sl.add_argument("--model", choices=["auto", "subroformer", "scnet", "hybrid", "htdemucs"], default="auto",
+                    help="4stems에서 사용할 모델 선택 (auto: 환경 기본값, subroformer: 48kHz 고품질, scnet: 12.9MB 빠른 모드, hybrid: Kim+SCNet-large, htdemucs: MLX 전용)")
     sl.add_argument("--quality", choices=["fast", "precise"], default="fast",
                     help="fast(빠르게) 또는 precise(정밀하게: 겹쳐 돌리는 횟수를 늘려 약 두 배 걸림)")
     sl.add_argument("--accept-research-weights", action="store_true",
@@ -306,6 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                     _song(args.project),
                     mode=args.mode,
                     quality=args.quality,
+                    model=None if args.model == "auto" else args.model,
                     accept_research_weights=args.accept_research_weights,
                     replace_midi=args.replace_midi,
                     allow_download=args.allow_download,

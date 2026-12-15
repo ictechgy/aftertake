@@ -39,9 +39,12 @@ _DATASET_NOTICE_MODEL_IDS: frozenset[str] = frozenset(
         "kim-melband-roformer",
         "kim-melband-roformer-onnx",
         "mel-roformer-kim-vocal-2",
+        "scnet",
+        "scnet-onnx",
         "scnet-large",
         "scnet-large-onnx",
         "kim-melband-roformer+scnet-large",
+        "subroformer",
     }
 )
 
@@ -286,6 +289,73 @@ MODELS: dict[str, dict] = {
             # ~3.0 s on the CPU (2026-12-14, agreeing to 52.5 dB): the CPU is faster from the first segment.
             "ort_exclude": ["CoreMLExecutionProvider"],
         },
+    },
+    # SCNet Base (starrytong/SCNet, ICASSP 2024) as audiojs exported it to int8 ONNX: same STFT/iSTFT and tensor
+    # shapes ([1, 4, 2049, 476] -> [1, 16, 2049, 476]) as SCNet-large at ~1/3 the size and ~3x the speed.
+    # Weights are MIT per starrytong/SCNet#35 (2026-07-17) and trained on MUSDB18-HQ alone (dataset_notice).
+    "scnet-onnx": {
+        "name": "SCNet Base 4-Stem (ONNX)",
+        "repo_id": "audiojs/scnet",
+        "filename": "scnet.int8.onnx",
+        "extra_files": ["LICENSE"],
+        "extra_sha256": {
+            "LICENSE": "0bdf1b69335198118ab16cfc50d337b496b8c6d90e83beeaba4643781ab62513",
+        },
+        "revision": "e71bcdb42bce1d62b7fae25ba90fcbcf90f73f46",
+        "sha256": "98228931494151762a1c4ab1ec7899a894b1f81fd4a509921a9d2f9bacc50845",
+        "code_license": "MIT",
+        "weights_license": "MIT (starrytong/SCNet#35) / MUSDB18-HQ trained",
+        "license_tier": "dataset_notice",
+        "commercial_safe": False,
+        "runtime": "ml-onnx",
+        "size_mb": 13,
+        "notice": (
+            "starrytong/SCNet Base (MIT; weights MIT per the author, starrytong/SCNet#35) / audiojs/scnet "
+            "ONNX export (MIT). 가중치는 MUSDB18-HQ(교육·비상업 조건)로만 학습해 상업 발매곡 기본 사용 전 안내 확인이 필요합니다."
+        ),
+        "onnx": {
+            "stft": "outside",
+            "input": "mix_spec",
+            "output": "stems_spec",
+            "stems": ["drums", "bass", "other", "vocals"],
+            "sample_rate": 44100,
+            "channels": 2,
+            "chunk_size": 485100,
+            "frames": 476,
+            "num_overlap": 4,
+            "n_fft": 4096,
+            "hop_length": 1024,
+            "win_length": 4096,
+            "window": "ones",
+            "normalized": True,
+            "standardize": True,
+            "ort_exclude": ["CoreMLExecutionProvider"],
+        },
+    },
+    # SubRoformer (ArchiMickey/SubRoformer, arXiv:2611.08130): 48 kHz native subband time-domain 4-stem model.
+    # Upstream releases code and FP16 checkpoint under MIT (docs/checkpoints.md), trained on 100 MUSDB18-HQ
+    # songs + 500 internal songs (dataset_notice). Runs natively via MLX on Apple silicon and via a pure-Python
+    # opset-17 ONNX builder referencing the safetensors weights externally on ONNX Runtime / DirectML.
+    "subroformer": {
+        "name": "SubRoformer 4-Stem 48kHz",
+        "repo_id": "archimickey/SubRoformer",
+        "filename": "checkpoints/subroformer_base_4stem_1400000_ema_perceptual_finetuned_200000_fp16.safetensors",
+        "extra_files": ["LICENSE"],
+        "extra_sha256": {
+            "LICENSE": "97701d1f07fe51066881d92e0e79b93aa547768387c8389b82b53ec5f1468366",
+        },
+        "revision": "52aec5eb034f06b897421de603b09622d83a9548",
+        "sha256": "c0ac06e4a16ce7e765ea6622b7d58bfa58957a03cab0fc42b15387a399c6c177",
+        "code_license": "MIT",
+        "weights_license": "MIT (ArchiMickey/SubRoformer) / MUSDB18-HQ + 500 internal songs trained",
+        "license_tier": "dataset_notice",
+        "commercial_safe": False,
+        "runtime": "ml-onnx",
+        "size_mb": 207,
+        "notice": (
+            "ArchiMickey/SubRoformer Perceptual EMA FP16 (arXiv:2611.08130, 48 kHz 네이티브, 코드·가중치 MIT). "
+            "MUSDB18-HQ 100곡과 내부 500곡으로 학습되어 상업 발매곡 사용 전 데이터셋 안내 확인이 필요합니다."
+        ),
     },
     "htdemucs": {
         "name": "HTDemucs 4-Stem (MLX)",

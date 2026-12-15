@@ -3091,6 +3091,7 @@ private struct StemsSection: View {
                         VStack(alignment: .leading, spacing: 6) { localButtons }
                     }
                     qualityPicker
+                    fourStemModelPicker
                     Button("외부 무손실 WAV 가져오기…") { Panels.importStems(model, sampleLocked: true) }
                         .buttonStyle(OutlineButtonStyle())
                         .disabled(!model.canImportMIDI)
@@ -3166,6 +3167,7 @@ private struct StemsSection: View {
                                 .help("보컬·드럼·베이스·그 밖 4개 스템으로 다시 나눠요. 연구용·비상업 학습 데이터 조건이 있어 먼저 안내를 확인해요")
                                 .padding(.top, 4)
                             qualityPicker
+                            fourStemModelPicker
                         }
                         if let backup = model.stems?.backup {
                             Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { confirmingRestore = true }
@@ -3200,7 +3202,20 @@ private struct StemsSection: View {
             Button("이용 안내 · 모델 고지 보기…") { model.showNoticesSheet = true }
             Button("취소", role: .cancel) {}
         } message: {
-            Text("4스템(보컬·드럼·베이스·그 밖)에 쓰는 가중치(Demucs #327, SCNet-large, Kim)는 연구 전용 제한 또는 MUSDB18·MoisesDB 등 비상업·교육용 학습 데이터 조건이 있어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 발매곡에는 청취·참고용이나 DAW 등 권리가 정리된 외부 무손실 WAV 스템 사용을 권장해요.")
+            Text(fourStemNoticeText)
+        }
+    }
+
+    private var fourStemNoticeText: String {
+        switch model.stemFourModel {
+        case "subroformer":
+            return String(localized: "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, MUSDB18-HQ 100곡과 내부 500곡이 학습 데이터에 포함되어 있어요. 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        case "scnet":
+            return String(localized: "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었어요. 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        case "hybrid":
+            return String(localized: "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 480 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        default:
+            return String(localized: "HTDemucs(보컬·드럼·베이스·그 밖)는 코드만 MIT이고 가중치는 연구·과학 목적 전용(#327, MUSDB18)이에요. 제3자 저장소(Hugging Face, 약 160 MB)에서 사용자 선택으로 내려받으며, 상업 음원 발매용으로는 권장하지 않습니다.")
         }
     }
 
@@ -3209,6 +3224,22 @@ private struct StemsSection: View {
     private var isResearch: Bool { isLocal && model.stems?.source?.isResearchWeights == true }
 
     private var provenance: String { stemsProvenance(model.stems?.source) }
+
+    /// 4스템 모델 선택 (SubRoformer 48k / SCNet Base / Hybrid / HTDemucs).
+    private var fourStemModelPicker: some View {
+        HStack(spacing: 8) {
+            Text("4스템 모델").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            Picker("4스템 모델", selection: $model.stemFourModel) {
+                Text("SubRoformer 48k (고품질 · 207 MB)").tag("subroformer")
+                Text("SCNet Base (빠름 · 13 MB)").tag("scnet")
+                Text("Kim + SCNet-large (하이브리드)").tag("hybrid")
+                Text("HTDemucs (연구 전용)").tag("htdemucs")
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize()
+            .disabled(model.splittingStems)
+            .help("SubRoformer는 48 kHz 네이티브 최고 품질(207 MB), SCNet Base는 초경량 빠른 4스템(13 MB), HTDemucs는 연구·과학 목적 전용 모델이에요")
+        }
+    }
 
     /// 품질: 빠르게 or 정밀하게, for every local split from here (AppModel.stemQuality).
     private var qualityPicker: some View {
@@ -3457,8 +3488,9 @@ struct TermsAndNoticesSheet: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("• Kim MelBand RoFormer (보컬 분리 · 약 435 MB MLX / 464 MB ONNX): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.")
+                            Text("• SubRoformer 48k (4스템 고품질 · 약 207 MB MLX / ONNX): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 조건 안내 동의가 필요합니다.")
+                            Text("• SCNet Base / SCNet-large (4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.")
                             Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)입니다. 상업 음원 제작에는 권장하지 않습니다.")
-                            Text("• SCNet-large ONNX (Windows 하이브리드 4스템 · 약 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.")
                             Text("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.")
                         }
                         .font(.system(size: 11.5))
@@ -3467,9 +3499,11 @@ struct TermsAndNoticesSheet: View {
 
                         HStack(spacing: 12) {
                             Link("Kim 모델 카드", destination: URL(string: "https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx")!)
-                            Link("Kim #3 데이터셋 공지", destination: URL(string: "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3")!)
-                            Link("Demucs #327 제한", destination: URL(string: "https://github.com/facebookresearch/demucs/issues/327")!)
-                            Link("SCNet #35 라이선스", destination: URL(string: "https://github.com/starrytong/SCNet/issues/35")!)
+                            Link("Kim #3 공지", destination: URL(string: "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3")!)
+                            Link("SubRoformer 카드", destination: URL(string: "https://huggingface.co/archimickey/SubRoformer")!)
+                            Link("SCNet Base 카드", destination: URL(string: "https://huggingface.co/audiojs/scnet")!)
+                            Link("SCNet #35", destination: URL(string: "https://github.com/starrytong/SCNet/issues/35")!)
+                            Link("Demucs #327", destination: URL(string: "https://github.com/facebookresearch/demucs/issues/327")!)
                         }
                         .font(.system(size: 11.5))
                     }

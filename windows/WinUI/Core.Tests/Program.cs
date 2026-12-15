@@ -302,15 +302,17 @@ internal static class Program
                       && stems["running"] is null && stems["backup"] is null, "GetAppState: stems, none local, none kept");
                 foreach ((string mode, string quality, bool accept, string why) in new[]
                 {
-                    ("vocals", "fast", false, "vocals without the dataset notice"),
-                    ("4stems", "fast", false, "4stems without the research notice"),
-                    ("7stems", "fast", true, "a mode the engine has not"),
-                    ("vocals", "best", true, "a quality the engine has not"),
+                    ("vocals", "fast", false, null, "vocals without the dataset notice"),
+                    ("4stems", "fast", false, null, "4stems without the research notice"),
+                    ("7stems", "fast", true, null, "a mode the engine has not"),
+                    ("vocals", "best", true, null, "a quality the engine has not"),
+                    ("vocals", "fast", true, "subroformer", "model override outside 4stems"),
+                    ("4stems", "fast", true, "bogus", "an unknown 4stems model"),
                 })
                 {
                     try
                     {
-                        core.SeparateLocalStems(mode, quality, accept);
+                        core.SeparateLocalStems(mode, quality, accept, model);
                         Check(false, $"SeparateLocalStems: {why} is refused");
                     }
                     catch (CoreException e)

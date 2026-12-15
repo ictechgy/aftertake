@@ -117,10 +117,10 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   easy       SetSongEasy{on}  EasyFix{mark,sound}  SetEasyLevel{mark,level}  EasyAccept{finding}
  *              EasyNudge{mark,earlier}  EasyOpen{mark}  EasyOpened  SetNoteWords{words}
  *   checkup    RunCheckup  AcceptFinding{id,note?}  DismissFinding{id}  ShowFindingAgain{id}  ResetDismissedFindings
- *   stems      SeparateLocalStems{mode?,quality?,accept_research_weights?}  RestoreStemsBackup
- *              (mode vocals|4stems|6stems, default vocals; quality fast|precise, default fast; 4 and 6 stems need
- *              accept_research_weights true, the research-weights notice agreed to; one stem job at a time;
- *              the state's "stems" has running, is_local_split, is_research_weights, quality,
+ *   stems      SeparateLocalStems{mode?,quality?,model?,accept_research_weights?}  RestoreStemsBackup
+ *              (mode vocals|4stems|6stems, default vocals; quality fast|precise, default fast; optional 4stems
+ *              model subroformer|scnet|hybrid|htdemucs; requires accept_research_weights true; one stem job at a
+ *              time; the state's "stems" has running, is_local_split, is_research_weights, quality,
  *              can_restore_backup and backup)
  *   cards      SetCard{mark,kind,on?,amount?,cents?,shift_ms?,formant?,render?}  ResetCards{mark}
  *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{comparison?}

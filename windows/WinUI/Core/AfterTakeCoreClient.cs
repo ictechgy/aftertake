@@ -531,11 +531,21 @@ public sealed class AfterTakeCoreClient : IDisposable
     // stems (로컬 스템 분리)
 
     /// <summary>Splits the song on this computer (engine <c>stems-local</c>): <paramref name="mode"/> vocals,
-    /// 4stems or 6stems; <paramref name="quality"/> fast or precise. All local split modes need
+    /// 4stems or 6stems; <paramref name="quality"/> fast or precise; optional <paramref name="model"/> for 4stems
+    /// (<c>subroformer</c>, <c>scnet</c>, <c>hybrid</c>, <c>htdemucs</c>). All local split modes need
     /// <paramref name="acceptResearchWeights"/> true, after the person agreed to the weights/dataset notice.
     /// Its progress comes as engine_progress lines, its end as an engine_done event with "app": "stems".</summary>
-    public void SeparateLocalStems(string mode = "vocals", string quality = "fast", bool acceptResearchWeights = false) =>
-        Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });
+    public void SeparateLocalStems(
+        string mode = "vocals",
+        string quality = "fast",
+        bool acceptResearchWeights = false,
+        string? model = null)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+            Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });
+        else
+            Command(new { type = "SeparateLocalStems", mode, quality, model, accept_research_weights = acceptResearchWeights });
+    }
 
     /// <summary>Brings back the stems a local split kept (the state's <c>stems.can_restore_backup</c>); its end is
     /// an engine_done event with "app": "stems_restore".</summary>

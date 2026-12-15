@@ -12,6 +12,8 @@ use crate::model::text::Text;
 pub const STEM_MODES: [&str; 3] = ["vocals", "4stems", "6stems"];
 /// The engine's split qualities (`stems_local.QUALITIES`): fast, or precise (about twice as long).
 pub const STEM_QUALITIES: [&str; 2] = ["fast", "precise"];
+/// Optional 4-stem model overrides accepted by `stems-local --mode 4stems --model <id>`.
+pub const FOUR_STEM_MODELS: [&str; 5] = ["auto", "subroformer", "scnet", "hybrid", "htdemucs"];
 
 /// The stem job that runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,8 @@ pub enum StemRefusal {
     Mode,
     /// not fast or precise
     Quality,
+    /// unknown 4stems model override, or model specified outside 4stems
+    Model,
     /// 4 or 6 stems without the research-weights notice agreed to
     Consent,
     /// no file or folder paths given for external import
@@ -63,15 +67,31 @@ impl SongApp {
         self.stems.as_ref().is_some_and(|s| s.backup.is_some())
     }
 
-    /// 로컬 스템 분리: asks for the engine's `stems-local`. 4 and 6 stems run only with
-    /// `accept_research_weights` (the person agreed to the research-weights notice); the engine records that
-    /// consent. Its progress comes as the job's engine_progress lines.
+    /// 로컬 스템 분리: asks for the engine's `stems-local`. Requires `accept_research_weights` (the person
+    /// agreed to the dataset/research-weights notice); the engine records that consent.
     pub fn separate_local_stems(&mut self, mode: &str, quality: &str, accept_research_weights: bool) -> Result<(), StemRefusal> {
+        self.separate_local_stems_with_model(mode, quality, None, accept_research_weights)
+    }
+
+    /// `separate_local_stems` with an optional 4-stem `--model` (`subroformer`, `scnet`, `hybrid`, `htdemucs`).
+    pub fn separate_local_stems_with_model(
+        &mut self,
+        mode: &str,
+        quality: &str,
+        model: Option<&str>,
+        accept_research_weights: bool,
+    ) -> Result<(), StemRefusal> {
         if !STEM_MODES.contains(&mode) {
             return Err(StemRefusal::Mode);
         }
         if !STEM_QUALITIES.contains(&quality) {
             return Err(StemRefusal::Quality);
+        }
+        let chosen_model = model.map(str::trim).filter(|m| !m.is_empty());
+        if let Some(m) = chosen_model {
+            if !FOUR_STEM_MODELS.contains(&m) || (m != "auto" && mode != "4stems") {
+                return Err(StemRefusal::Model);
+            }
         }
         if self.stem_job.is_some() {
             return Err(StemRefusal::Busy);
@@ -82,6 +102,10 @@ impl SongApp {
         }
         let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
         let mut args = vec!["stems-local".to_string(), root.to_string_lossy().into_owned(), "--mode".into(), mode.into(), "--quality".into(), quality.into()];
+        if let Some(m) = chosen_model.filter(|m| *m != "auto") {
+            args.push("--model".into());
+            args.push(m.into());
+        }
         if accept_research_weights {
             args.push("--accept-research-weights".into());
         }

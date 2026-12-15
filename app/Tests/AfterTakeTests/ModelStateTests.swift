@@ -1769,9 +1769,19 @@ final class ModelStateTests: XCTestCase {
 
         // 4-tier provenance classification & vocal consent gate
         XCTAssertEqual(Source(provider: "local-mlx", model: "kim-melband-roformer", weights_license: "MIT").licenseTier, .datasetNotice)
+        XCTAssertEqual(Source(provider: "local-mlx", model: "subroformer", weights_license: "MIT").licenseTier, .datasetNotice)
+        XCTAssertEqual(Source(provider: "local-onnx", model: "scnet", weights_license: "MIT").licenseTier, .datasetNotice)
+        XCTAssertEqual(Source(provider: "local-onnx", model: "scnet-onnx").licenseTier, .datasetNotice)
+        XCTAssertTrue(SongVocalRetake.Split.releasableWeights(Source(provider: "local-mlx", model: "subroformer", license_tier: "dataset_notice")))
+        XCTAssertTrue(SongVocalRetake.Split.releasableWeights(Source(provider: "local-onnx", model: "scnet", license_tier: "dataset_notice")))
         XCTAssertEqual(Source(provider: "local-mlx", model: "htdemucs").licenseTier, .authorRestricted)
         XCTAssertEqual(Source(provider: "external", commercial_safe: true).licenseTier, .cleared)
         XCTAssertEqual(Source(provider: "external").licenseTier, .unverified)
+        XCTAssertEqual(model.stemFourModel, "subroformer")
+        model.stemFourModel = "bogus"
+        XCTAssertEqual(model.stemFourModel, "subroformer")
+        model.stemFourModel = "scnet"
+        XCTAssertEqual(model.stemFourModel, "scnet")
         model.separateLocalStems(mode: "vocals", acceptResearchWeights: false)
         XCTAssertEqual(model.status, "로컬 스템 분리 안내에 동의해야 분리할 수 있어요")
         XCTAssertFalse(model.splittingStems)

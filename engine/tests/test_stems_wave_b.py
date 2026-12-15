@@ -426,7 +426,13 @@ def test_the_four_stem_backend_switch(monkeypatch):
     monkeypatch.setenv(stems_local.FOUR_STEM_ENV, "htdemucs")
     assert stems_local._hybrid_four("mlx") is False and stems_local._hybrid_four("onnx") is True
     monkeypatch.setenv(stems_local.FOUR_STEM_ENV, "scnet")
-    with pytest.raises(ProjectError, match="htdemucs 또는 hybrid"):
+    assert stems_local._four_stem_backend("mlx") == "scnet"
+    assert stems_local._four_stem_backend("onnx") == "scnet"
+    monkeypatch.setenv(stems_local.FOUR_STEM_ENV, "subroformer")
+    assert stems_local._four_stem_backend("mlx") == "subroformer"
+    assert stems_local._four_stem_backend("onnx") == "subroformer"
+    monkeypatch.setenv(stems_local.FOUR_STEM_ENV, "bogus")
+    with pytest.raises(ProjectError, match="htdemucs, hybrid, scnet 또는 subroformer"):
         stems_local._hybrid_four("mlx")
 
 

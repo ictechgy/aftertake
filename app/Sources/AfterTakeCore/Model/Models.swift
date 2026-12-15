@@ -1279,7 +1279,8 @@ public struct StemsFile: Codable, Equatable, Sendable {
     public static let restrictedModelIds: Set<String> = ["htdemucs", "htdemucs_6s"]
     public static let datasetNoticeModelIds: Set<String> = [
         "kim-melband-roformer", "kim-melband-roformer-onnx", "mel-roformer-kim-vocal-2",
-        "scnet-large", "scnet-large-onnx", "kim-melband-roformer+scnet-large",
+        "scnet", "scnet-onnx", "scnet-large", "scnet-large-onnx",
+        "kim-melband-roformer+scnet-large", "subroformer",
     ]
 
     public static func classifyLicense(

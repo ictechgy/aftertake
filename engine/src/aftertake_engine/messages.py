@@ -450,10 +450,55 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "AFTERTAKE_STEM_BACKEND は mlx または onnx にしてください: {value}",
         "zh-Hans": "AFTERTAKE_STEM_BACKEND 必须是 mlx 或 onnx：{value}",
     },
-    "AFTERTAKE_4STEM_BACKEND는 htdemucs 또는 hybrid여야 해요: {value}": {
-        "en": "AFTERTAKE_4STEM_BACKEND must be htdemucs or hybrid: {value}",
-        "ja": "AFTERTAKE_4STEM_BACKEND は htdemucs または hybrid にしてください: {value}",
-        "zh-Hans": "AFTERTAKE_4STEM_BACKEND 必须是 htdemucs 或 hybrid：{value}",
+    "AFTERTAKE_4STEM_BACKEND는 htdemucs, hybrid, scnet 또는 subroformer여야 해요: {value}": {
+        "en": "AFTERTAKE_4STEM_BACKEND must be htdemucs, hybrid, scnet, or subroformer: {value}",
+        "ja": "AFTERTAKE_4STEM_BACKEND は htdemucs・hybrid・scnet・subroformer のいずれかにしてください: {value}",
+        "zh-Hans": "AFTERTAKE_4STEM_BACKEND 必须是 htdemucs、hybrid、scnet 或 subroformer：{value}",
+    },
+    "4스템 모델은 subroformer, scnet, hybrid 또는 htdemucs여야 해요: {value}": {
+        "en": "4-stem model must be subroformer, scnet, hybrid, or htdemucs: {value}",
+        "ja": "4ステムのモデルは subroformer・scnet・hybrid・htdemucs のいずれかにしてください: {value}",
+        "zh-Hans": "4 分轨模型必须是 subroformer、scnet、hybrid 或 htdemucs：{value}",
+    },
+    "--model 옵션은 4stems 모드에서만 지정할 수 있어요: {value}": {
+        "en": "The --model option can only be used with 4stems mode: {value}",
+        "ja": "--model オプションは 4stems モードでのみ指定できます: {value}",
+        "zh-Hans": "--model 选项只能在 4stems 模式下使用：{value}",
+    },
+    "HTDemucs 모델은 Apple Silicon Mac의 MLX에서만 쓸 수 있어요. ONNX에서는 subroformer, scnet 또는 hybrid를 사용해 주세요.": {
+        "en": "HTDemucs is only available with MLX on Apple silicon Mac. Use subroformer, scnet, or hybrid on ONNX Runtime.",
+        "ja": "HTDemucs は Apple シリコン搭載 Mac の MLX でのみ利用できます。ONNX Runtime では subroformer・scnet・hybrid をお使いください。",
+        "zh-Hans": "HTDemucs 仅可在 Apple 芯片 Mac 上通过 MLX 使用。ONNX Runtime 请改用 subroformer、scnet 或 hybrid。",
+    },
+    "4스템 분리 중…": {
+        "en": "Separating 4 stems…",
+        "ja": "4ステムを分離中…",
+        "zh-Hans": "正在分离 4 分轨…",
+    },
+    "SubRoformer 가중치 파일 헤더를 읽을 수 없어요: {path}": {
+        "en": "Could not read SubRoformer safetensors header: {path}",
+        "ja": "SubRoformer の重みファイルヘッダーを読み取れません: {path}",
+        "zh-Hans": "无法读取 SubRoformer 权重文件头：{path}",
+    },
+    "SubRoformer 가중치 파일이 손상되었어요: {path}": {
+        "en": "SubRoformer weights file appears truncated or corrupt: {path}",
+        "ja": "SubRoformer の重みファイルが破損しています: {path}",
+        "zh-Hans": "SubRoformer 权重文件已损坏或不完整：{path}",
+    },
+    "지원하지 않는 safetensors 텐서 형식입니다: {dtype}": {
+        "en": "Unsupported safetensors tensor dtype: {dtype}",
+        "ja": "未対応の safetensors テンソル形式です: {dtype}",
+        "zh-Hans": "不支持的 safetensors 张量数据类型：{dtype}",
+    },
+    "SubRoformer DSP 버퍼가 파일에 없어요: {keys}": {
+        "en": "SubRoformer checkpoint is missing DSP filter buffers: {keys}",
+        "ja": "SubRoformer チェックポイントに DSP フィルターが見つかりません: {keys}",
+        "zh-Hans": "SubRoformer 检查点缺少 DSP 滤波器缓冲区：{keys}",
+    },
+    "SubRoformer 가중치 텐서가 누락되었어요: {key}": {
+        "en": "SubRoformer checkpoint is missing weight tensor: {key}",
+        "ja": "SubRoformer チェックポイントに重みテンソルが見つかりません: {key}",
+        "zh-Hans": "SubRoformer 检查点缺少权重张量：{key}",
     },
     "ONNX 스템 분리 모델의 입출력이 설정과 맞지 않아요: {detail}": {
         "en": "The ONNX stem separation model's inputs and outputs do not match its config: {detail}",

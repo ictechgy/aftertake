@@ -60,9 +60,10 @@ ONNX_EXTRA = ("로컬 스템 분리(ONNX)를 쓰려면 [ml-onnx] 선택 패키�
 
 BACKEND_ENV = "AFTERTAKE_STEM_BACKEND"
 BACKENDS = ("mlx", "onnx")
-# 4 stems on MLX: HTDemucs (the default) or the hybrid ONNX Runtime always runs. Read on MLX only.
+# 4 stems on MLX: HTDemucs (the default), hybrid (Kim+SCNet-large), scnet (SCNet Base ONNX), or subroformer
+# (48 kHz native MLX). On ONNX Runtime: hybrid (the default), scnet (SCNet Base), or subroformer.
 FOUR_STEM_ENV = "AFTERTAKE_4STEM_BACKEND"
-FOUR_STEM_BACKENDS = ("htdemucs", "hybrid")
+FOUR_STEM_BACKENDS = ("htdemucs", "hybrid", "scnet", "subroformer")
 # stems.json source.provider per runtime. source.model stays the checkpoint (KIM) for both: the app's direct
 # re-sing split checks it, and model_sha names the exact file that ran.
 PROVIDERS = {"mlx": "local-mlx", "onnx": "local-onnx"}
@@ -72,6 +73,10 @@ ONNX_MODELS = {KIM: "kim-melband-roformer-onnx"}
 # The hybrid 4-stem split: Kim's vocals, then SCNet-large's drums and bass from what Kim left.
 SCNET = "scnet-large"
 SCNET_ONNX = "scnet-large-onnx"
+SCNET_BASE = "scnet"
+SCNET_BASE_ONNX = "scnet-onnx"
+SUBROFORMER = "subroformer"
+SUBROFORMER_RATE = 48000
 HYBRID = f"{KIM}+{SCNET}"
 HYBRID_LICENSE = "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
 HYBRID_STAGE2 = ("drums", "bass")
@@ -98,13 +103,38 @@ def _backend() -> str:
     return "mlx" if _mlx_importable() else "onnx"
 
 
-def _hybrid_four(backend: str) -> bool:
-    """Whether 4 stems run as the hybrid (Kim + SCNet-large): always on ONNX Runtime, which has no HTDemucs; on
-    MLX when `AFTERTAKE_4STEM_BACKEND=hybrid` (default `htdemucs`)."""
+def _four_stem_backend(backend: str, model: str | None = None) -> str:
+    """Resolve the 4-stem backend (`htdemucs`, `hybrid`, `scnet`, `subroformer`).
+
+    Explicit `model` overrides `AFTERTAKE_4STEM_BACKEND`. When unset, defaults to `hybrid` on ONNX Runtime
+    and `htdemucs` on Apple Silicon MLX; `AFTERTAKE_4STEM_BACKEND=htdemucs` on ONNX Runtime still maps to
+    `hybrid` for backwards compatibility unless `model="htdemucs"` is explicitly requested.
+    """
+    explicit = (model or "").strip().lower()
+    if explicit == "auto":
+        explicit = ""
+    if explicit:
+        if explicit not in FOUR_STEM_BACKENDS:
+            raise ProjectError(
+                tr("4스템 모델은 subroformer, scnet, hybrid 또는 htdemucs여야 해요: {value}", value=explicit)
+            )
+        return explicit
     want = os.environ.get(FOUR_STEM_ENV, "").strip().lower()
-    if want and want not in FOUR_STEM_BACKENDS:
-        raise ProjectError(tr("AFTERTAKE_4STEM_BACKEND는 htdemucs 또는 hybrid여야 해요: {value}", value=want))
-    return backend == "onnx" or want == "hybrid"
+    if want:
+        if want not in FOUR_STEM_BACKENDS:
+            raise ProjectError(
+                tr(
+                    "AFTERTAKE_4STEM_BACKEND는 htdemucs, hybrid, scnet 또는 subroformer여야 해요: {value}",
+                    value=want,
+                )
+            )
+        return "hybrid" if backend == "onnx" and want == "htdemucs" else want
+    return "hybrid" if backend == "onnx" else "htdemucs"
+
+
+def _hybrid_four(backend: str) -> bool:
+    """Whether 4 stems resolve to the Kim + SCNet-large hybrid for `backend`."""
+    return _four_stem_backend(backend) == "hybrid"
 
 
 def _require(package: str, message: str = EXTRA) -> None:
@@ -133,9 +163,9 @@ class _Progress:
     50-100: `drums` names the second)."""
 
     def __init__(self, log, total: int, *, clock=time.monotonic, start: int = 0, span: int = 100,
-                 drums: bool = False) -> None:
+                 drums: bool = False, label: str | None = None) -> None:
         self.log, self.total, self.clock = log, max(1, int(total)), clock
-        self.start, self.span, self.drums = int(start), int(span), drums
+        self.start, self.span, self.drums, self.label = int(start), int(span), drums, label
         self.done, self.last = 0, None
 
     def step(self) -> None:
@@ -147,7 +177,9 @@ class _Progress:
             self.last = now
             done = min(self.done, self.total)
             pct = self.start + self.span * done // self.total
-            if self.drums:
+            if self.label:
+                self.log(f"{self.label} {pct}% ({done}/{self.total})")
+            elif self.drums:
                 self.log(tr("드럼·베이스 분리 중… {pct}% ({done}/{total})", pct=pct, done=done, total=self.total))
             else:
                 self.log(tr("보컬 분리 중… {pct}% ({done}/{total})", pct=pct, done=done, total=self.total))
@@ -439,7 +471,8 @@ def _run_onnx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=
     overlap = int(num_overlap or net.cfg["num_overlap"])
     pairs = _pairs(mix.shape[1], net.channels)
     n_rate = int(round(len(mix) * net.rate / sr))
-    progress = _Progress(log, len(pairs) * net.chunks(n_rate, overlap)) if log else None
+    label = tr("4스템 분리 중…") if len(net.stems) > 1 else None
+    progress = _Progress(log, len(pairs) * net.chunks(n_rate, overlap), label=label) if log else None
     tracks: dict[str, list[np.ndarray]] = {}
     for start in pairs:
         pair = mix[:, start:start + net.channels]
@@ -748,36 +781,54 @@ def _share_air(mix: np.ndarray, audio: dict[str, np.ndarray], remainder: str, sr
 
 
 def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str = "fast",
+                         model: str | None = None,
                          accept_research_weights: bool = False, replace_midi: bool = False,
                          allow_download: bool = True, require_stored_consent: bool = False,
                          cancel_check: Callable[[], bool] | None = None, _runner=None,
                          _runner_rate: int | None = None, log=print) -> dict:
     """Publish float WAVs whose sum reconstructs the decoded mix on its original sample clock.
 
-    The runtime is `_backend()`'s: MLX (`source.provider` "local-mlx") or ONNX Runtime ("local-onnx"). On ONNX
-    Runtime "4stems" is the hybrid (Kim's vocals, then SCNet-large's drums and bass from what Kim left; see the
-    module) and "6stems" is refused; on MLX "4stems" is HTDemucs unless `AFTERTAKE_4STEM_BACKEND=hybrid`.
-    The research notice (accept_research_weights, and the stored consent when asked) is checked before any
-    weights are fetched or run: Demucs's #327, SCNet's MUSDB18-HQ. `quality` is "fast" or "precise"
-    (QUALITIES). `cancel_check` is asked between chunks (and between the hybrid's stages); when it says yes the
-    split stops with StemsCancelled and nothing is published. An injected runner receives (mix, sample_rate,
-    model_path) and returns time-major stems at that rate; `_runner_rate` says the rate it separated at (the
-    model's 44.1 kHz brings in the top-band sharing; default: the project's own).
+    The runtime is `_backend()`'s: MLX (`source.provider` "local-mlx") or ONNX Runtime ("local-onnx").
+    For `mode="4stems"`, `model` (or `AFTERTAKE_4STEM_BACKEND`) selects among `"subroformer"` (48 kHz native
+    MLX/ONNX), `"scnet"` (`scnet-onnx` 12.9 MB single-stage ONNX), `"hybrid"` (Kim vocals + SCNet-large drums
+    and bass), or `"htdemucs"` (MLX only). Default without override matches prior behavior (`htdemucs` on MLX,
+    `hybrid` on ONNX Runtime).
     """
     if mode not in MODES:
         raise ProjectError(tr("로컬 스템 모드는 vocals, 4stems, 6stems 중 하나여야 해요."))
     if quality not in QUALITIES:
         raise ProjectError(tr("스템 분리 품질은 fast(빠르게) 또는 precise(정밀하게) 중 하나여야 해요."))
+    explicit_model = (model or "").strip().lower()
+    if explicit_model and explicit_model != "auto" and mode != "4stems":
+        raise ProjectError(tr("--model 옵션은 4stems 모드에서만 지정할 수 있어요: {value}", value=explicit_model))
     backend = _backend()
     if backend == "onnx" and mode == "6stems":
         # Before the #327 notice: no consent is asked for weights this runtime cannot run.
         raise ProjectError(tr(
             "이 컴퓨터의 로컬 스템 분리(ONNX)는 6stems를 지원하지 않아요. 6stems는 Apple Silicon Mac의 MLX에서만 쓸 수 있어요."
         ))
-    hybrid = mode == "4stems" and _hybrid_four(backend)
-    if hybrid:
-        model_id, expected, weights_id = HYBRID, stems.FOUR_STEM_SPLIT, SCNET_ONNX
-        vocal_id = ONNX_MODELS[KIM] if backend == "onnx" else KIM
+    four_backend = _four_stem_backend(backend, model) if mode == "4stems" else None
+    if mode == "4stems" and four_backend == "htdemucs" and backend == "onnx":
+        raise ProjectError(tr(
+            "HTDemucs 모델은 Apple Silicon Mac의 MLX에서만 쓸 수 있어요. ONNX에서는 subroformer, scnet 또는 hybrid를 사용해 주세요."
+        ))
+    hybrid = mode == "4stems" and four_backend == "hybrid"
+    effective_backend = backend
+    model_rate = MODEL_RATE
+    if mode == "4stems":
+        expected = stems.FOUR_STEM_SPLIT
+        if four_backend == "hybrid":
+            model_id, weights_id = HYBRID, SCNET_ONNX
+            vocal_id = ONNX_MODELS[KIM] if backend == "onnx" else KIM
+        elif four_backend == "scnet":
+            model_id, weights_id, vocal_id = SCNET_BASE, SCNET_BASE_ONNX, None
+            effective_backend = "onnx"
+        elif four_backend == "subroformer":
+            model_id, weights_id, vocal_id = SUBROFORMER, SUBROFORMER, None
+            model_rate = SUBROFORMER_RATE
+        else:
+            model_id, weights_id, vocal_id = "htdemucs", "htdemucs", None
+            effective_backend = "mlx"
     else:
         model_id, expected = MODES[mode]
         weights_id = ONNX_MODELS[model_id] if backend == "onnx" else model_id
@@ -791,10 +842,15 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
             require_stored_consent=require_stored_consent,
         )
     if _runner is None:
-        if backend == "onnx" or hybrid:
+        if effective_backend == "onnx" or hybrid:
             _require("onnxruntime", ONNX_EXTRA)
-        if backend == "mlx":
-            _require("mlx_audio_separator" if mode == "vocals" or hybrid else "demucs_mlx")
+        if effective_backend == "mlx":
+            if model_id == SUBROFORMER:
+                _require("mlx.core", EXTRA)
+            elif mode == "vocals" or hybrid:
+                _require("mlx_audio_separator", EXTRA)
+            else:
+                _require("demucs_mlx", EXTRA)
     spec = models.get_spec(weights_id)
     pipeline: list[dict] = []
     vocal_path = None
@@ -851,7 +907,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
         log("이 컴퓨터에서 오디오 분리 중…")
         # onnxruntime's own errors (Fail, InvalidArgument, ...) and ffmpeg's CalledProcessError derive from
         # Exception only, so the ONNX side catches that. ffmpeg's resampler runs on both sides.
-        failures = Exception if backend == "onnx" or hybrid else (
+        failures = Exception if effective_backend == "onnx" or hybrid else (
             OSError, RuntimeError, ValueError, KeyError, ImportError, TypeError, AttributeError,
             subprocess.CalledProcessError)
         try:
@@ -859,14 +915,20 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
                 overlap = int(options["num_overlap"])
 
                 def open_vocal():
-                    if backend == "mlx":
+                    if effective_backend == "mlx":
                         return _kim_mlx(vocal_path, overlap)
                     kim = _OnnxNet(vocal_path, vocal_id, log=log)
                     return {**kim.cfg, "num_overlap": overlap}, kim
                 # SCNet's graph is checked before Kim's minutes; its memory comes when it runs
                 raw = _run_hybrid(mix, sr, open_vocal, _OnnxNet(path, SCNET_ONNX, log=log), log=log,
                                   num_overlap=overlap, cancel_check=cancel_check)
-            elif backend == "onnx":
+            elif model_id == SUBROFORMER:
+                from .subroformer import run_subroformer
+
+                raw = run_subroformer(mix, sr, path, backend=effective_backend,
+                                      num_overlap=int(options["num_overlap"]), log=log,
+                                      cancel_check=cancel_check, sha_hint=model_sha)
+            elif effective_backend == "onnx":
                 raw = _run_onnx(mix, sr, path, weights_id, log=log, num_overlap=options["num_overlap"],
                                 cancel_check=cancel_check)
             else:
@@ -875,7 +937,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
             if isinstance(exc, ProjectError):
                 raise
             raise ProjectError(tr("로컬 스템 분리에 실패했어요: {error}", error=exc)) from exc
-        rate = MODEL_RATE
+        rate = model_rate
     else:
         raw = _runner(mix, sr, path)
         rate = int(_runner_rate or sr)
@@ -1005,13 +1067,13 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     license_tier = models.most_restrictive_tier(stage_tiers)
     commercial_safe = all(stage["commercial_safe"] for stage in pipeline) if pipeline else bool(spec["commercial_safe"])
     source = {
-        "provider": PROVIDERS[backend], "mode": mode, "model": model_id, "model_sha": model_sha,
+        "provider": PROVIDERS[effective_backend], "mode": mode, "model": model_id, "model_sha": model_sha,
         "weights_license": HYBRID_LICENSE if hybrid else spec["weights_license"],
         "license_tier": license_tier, "commercial_safe": commercial_safe,
         "sample_locked": sample_locked, "remainder_folded": True,
         "raw_residual_rms_db": raw_db, "residual_rms_db": residual_db, "quality": quality,
     }
-    if model_id in (KIM, HYBRID):
+    if model_id in (KIM, HYBRID, SCNET_BASE, SUBROFORMER):
         source["num_overlap"] = int(options["num_overlap"])
     else:
         source["shifts"] = int(options["shifts"])

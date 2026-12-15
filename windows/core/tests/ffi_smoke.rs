@@ -615,6 +615,8 @@ fn local_stems_through_the_c_abi() {
     // the arguments, and the license/dataset-notice consent for all local split modes
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "7stems"}), "invalid_argument");
     refused(handle, json!({"type": "SeparateLocalStems", "quality": "best"}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "vocals", "model": "subroformer", "accept_research_weights": true}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "model": "bogus", "accept_research_weights": true}), "invalid_argument");
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "vocals"}), "invalid_argument");
     assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "로컬 스템 분리 안내에 동의해야 분리할 수 있어요");
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "accept_research_weights": "yes"}), "invalid_argument");
@@ -656,6 +658,17 @@ fn local_stems_through_the_c_abi() {
     let back = stems(handle);
     assert_eq!((back["provider"].as_str(), back["is_local_split"].as_bool(), back["can_restore_backup"].as_bool()), (Some("suno"), Some(false), Some(false)));
     assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "이전 스템을 되돌렸어요");
+
+    // 4 stems with explicit model override (`subroformer`), then restore back to suno
+    assert_eq!(ok(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "quality": "fast", "model": "subroformer", "accept_research_weights": true}))["started"], true);
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done.len(), done[0]["ok"].as_bool()), (1, Some(true)), "{seen:?}");
+    let sub_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-local-args.json")).unwrap()).unwrap();
+    assert_eq!(&sub_args[2..], ["--mode", "4stems", "--quality", "fast", "--model", "subroformer", "--accept-research-weights"]);
+    assert_eq!(stems(handle)["model"].as_str(), Some("subroformer"));
+    assert_eq!(ok(handle, json!({"type": "RestoreStemsBackup"}))["started"], true);
+    let _ = until_done(handle, 60);
 
     // a split the engine refuses (6 stems on ONNX Runtime) says why and leaves the stems as they were
     ok(handle, json!({"type": "SeparateLocalStems", "mode": "6stems", "accept_research_weights": true}));

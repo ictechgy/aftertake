@@ -51,6 +51,10 @@ def test_models_registry_has_pinned_revisions_and_shas():
     assert models.MODELS["kim-melband-roformer-onnx"]["commercial_safe"] is False
     assert models.MODELS["kim-melband-roformer-onnx"]["license_tier"] == "dataset_notice"
     assert models.MODELS["scnet-large-onnx"]["license_tier"] == "dataset_notice"
+    assert models.MODELS["scnet-onnx"]["commercial_safe"] is False
+    assert models.MODELS["scnet-onnx"]["license_tier"] == "dataset_notice"
+    assert models.MODELS["subroformer"]["commercial_safe"] is False
+    assert models.MODELS["subroformer"]["license_tier"] == "dataset_notice"
     assert models.MODELS["basic-pitch-onnx"]["commercial_safe"] is True
     assert models.MODELS["basic-pitch-onnx"]["license_tier"] == "cleared"
 

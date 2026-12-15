@@ -194,7 +194,7 @@ final class AppModel: ObservableObject {
             case retryImport([URL], SongImportMode, slug: String?, stemOptions: StemImportOptions? = nil)
             case openExistingProject(URL)
             case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
-            case retryLocalStems(mode: String, quality: String, acceptResearch: Bool)
+            case retryLocalStems(mode: String, quality: String, model: String? = nil, acceptResearch: Bool)
             case retryMIDI([URL])
             case retryBeats(force: Bool)
             case retryCheckup
@@ -416,6 +416,21 @@ final class AppModel: ObservableObject {
     static var savedStemQuality: String {
         guard !underTest, let saved = UserDefaults.standard.string(forKey: "stemQuality"),
               stemQualities.contains(saved) else { return "fast" }
+        return saved
+    }
+    /// 4-stem model choice when running `stems-local --mode 4stems`:
+    /// "subroformer" (48 kHz native), "scnet" (13 MB fast ONNX), "hybrid" (Kim+SCNet-large), "htdemucs" (research-only MLX).
+    @Published var stemFourModel: String = AppModel.savedStemFourModel {
+        didSet {
+            guard stemFourModel != oldValue else { return }
+            if !Self.stemFourModels.contains(stemFourModel) { stemFourModel = "subroformer"; return }
+            if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(stemFourModel, forKey: "stemFourModel") }
+        }
+    }
+    static let stemFourModels = ["subroformer", "scnet", "hybrid", "htdemucs"]
+    static var savedStemFourModel: String {
+        guard !underTest, let saved = UserDefaults.standard.string(forKey: "stemFourModel"),
+              stemFourModels.contains(saved) else { return "subroformer" }
         return saved
     }
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
@@ -696,8 +711,8 @@ final class AppModel: ObservableObject {
             open(url)
         case .retryNewBeat(let title, let template, let showVibePicker):
             newBeat(title: title, template: template, showVibePicker: showVibePicker)
-        case .retryLocalStems(let mode, let quality, let acceptResearch):
-            separateLocalStems(mode: mode, quality: quality, acceptResearchWeights: acceptResearch)
+        case .retryLocalStems(let mode, let quality, let model, let acceptResearch):
+            separateLocalStems(mode: mode, quality: quality, fourStemModel: model, acceptResearchWeights: acceptResearch)
         case .retryMIDI(let url):
             importMIDI(url)
         case .retryBeats(let force):
@@ -1247,12 +1262,10 @@ final class AppModel: ObservableObject {
         status = String(localized: "요청문 복사됨. Claude Code 같은 AI 창에 붙여 넣으세요")
     }
 
-    /// 로컬 분리 (engine `stems-local`, no credits): "vocals" (MIT weights) splits vocal and the rest; "4stems" and
-    /// "6stems" use weights trained on the research set MUSDB18 (Demucs, #327; on ONNX Runtime, or with
-    /// AFTERTAKE_4STEM_BACKEND=hybrid, Kim's vocals plus SCNet-large's drums and bass), so they run only with
-    /// `acceptResearchWeights`, which the UI passes after the user agreed to that notice. `quality` is "fast" or "precise" (nil: the
-    /// 품질 setting). Replacing Suno stems or a larger split keeps the old set (`restorePreviousStems`).
-    func separateLocalStems(mode: String = "vocals", quality: String? = nil, acceptResearchWeights: Bool = false) {
+    /// 로컬 분리 (engine `stems-local`, no credits): "vocals" splits vocal and the rest; "4stems" picks among
+    /// SubRoformer (`48 kHz`), SCNet Base (`13 MB`), Hybrid (`Kim+SCNet-large`), or HTDemucs (`research-only`);
+    /// "6stems" uses HTDemucs-6s. Requires `acceptResearchWeights`.
+    func separateLocalStems(mode: String = "vocals", quality: String? = nil, fourStemModel: String? = nil, acceptResearchWeights: Bool = false) {
         guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
         guard acceptResearchWeights else {
             status = String(localized: "로컬 스템 분리 안내에 동의해야 분리할 수 있어요")
@@ -1261,8 +1274,16 @@ final class AppModel: ObservableObject {
         splittingStems = true
         status = String(localized: "로컬에서 스템 나누는 중… (처음엔 모델을 내려받아요)")
         let quality = quality.flatMap { Self.stemQualities.contains($0) ? $0 : nil } ?? stemQuality
-        let args = ["stems-local", f.root.path, "--mode", mode, "--quality", quality]
-            + (acceptResearchWeights ? ["--accept-research-weights"] : [])
+        let chosenFour = mode == "4stems"
+            ? (fourStemModel.flatMap { Self.stemFourModels.contains($0) ? $0 : nil } ?? stemFourModel)
+            : nil
+        var args = ["stems-local", f.root.path, "--mode", mode, "--quality", quality]
+        if let chosenFour {
+            args.append(contentsOf: ["--model", chosenFour])
+        }
+        if acceptResearchWeights {
+            args.append("--accept-research-weights")
+        }
         let jobTitle = mode == "vocals"
             ? String(localized: "목소리와 반주 나누는 중…")
             : String(localized: "로컬 4·6스템 나누는 중…")
@@ -1287,7 +1308,7 @@ final class AppModel: ObservableObject {
                     summary: msg,
                     detail: text,
                     actions: [
-                        AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, acceptResearch: acceptResearchWeights)),
+                        AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, model: chosenFour, acceptResearch: acceptResearchWeights)),
                         AppError.Action(label: String(localized: "설치 안내"), primary: false, kind: .openSetupGuide),
                     ]
                 )
@@ -1298,7 +1319,7 @@ final class AppModel: ObservableObject {
                     title: String(localized: "로컬 스템을 나누지 못했어요"),
                     summary: summary,
                     detail: text,
-                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, acceptResearch: acceptResearchWeights))]
+                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryLocalStems(mode: mode, quality: quality, model: chosenFour, acceptResearch: acceptResearchWeights))]
                 )
             }
         }

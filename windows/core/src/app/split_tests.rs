@@ -49,9 +49,22 @@ fn four_and_six_stems_wait_for_the_research_notice_and_bad_arguments_start_nothi
     }
     assert_eq!(m.app.separate_local_stems("2stems", "fast", true), Err(StemRefusal::Mode));
     assert_eq!(m.app.separate_local_stems("vocals", "best", false), Err(StemRefusal::Quality));
+    assert_eq!(m.app.separate_local_stems_with_model("vocals", "fast", Some("subroformer"), true), Err(StemRefusal::Model));
+    assert_eq!(m.app.separate_local_stems_with_model("4stems", "fast", Some("unknown"), true), Err(StemRefusal::Model));
     assert_eq!(m.app.restore_stems_backup(), Err(StemRefusal::NoBackup));
     assert_eq!(m.app.stem_job(), None);
     assert!(requests(&mut m).is_empty());
+    assert_eq!(m.app.separate_local_stems_with_model("4stems", "precise", Some("subroformer"), true), Ok(()));
+    assert_eq!(
+        requests(&mut m),
+        [EngineRequest::Stems { args: vec!["stems-local".into(), p.path().to_string_lossy().into_owned(), "--mode".into(), "4stems".into(), "--quality".into(), "precise".into(), "--model".into(), "subroformer".into(), "--accept-research-weights".into()] }]
+    );
+    m.app.stems_finished(true, false, "", &mut m.deck);
+    assert_eq!(m.app.separate_local_stems_with_model("4stems", "fast", Some("scnet"), true), Ok(()));
+    assert_eq!(
+        requests(&mut m),
+        [EngineRequest::Stems { args: vec!["stems-local".into(), p.path().to_string_lossy().into_owned(), "--mode".into(), "4stems".into(), "--quality".into(), "fast".into(), "--model".into(), "scnet".into(), "--accept-research-weights".into()] }]
+    );
 }
 
 #[test]

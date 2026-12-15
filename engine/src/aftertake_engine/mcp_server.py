@@ -853,19 +853,24 @@ def import_midi(project: str, folder: str) -> dict:
 
 @mcp.tool()
 def separate_local_stems(project: str, mode: str = "vocals", accept_research_weights: bool = False,
-                         replace_midi: bool = False, allow_download: bool = False, quality: str = "fast") -> dict:
+                         replace_midi: bool = False, allow_download: bool = False, quality: str = "fast",
+                         model: str | None = None) -> dict:
     """Separate the project mix on this computer (MLX on a Mac with Apple silicon, `[ml-mlx]`; elsewhere ONNX
     Runtime, `[ml-onnx]` / `[ml-win]`), sample-locked (`pitch_ok: true`, residual < -100 dB) so the `pitch` card
     works cleanly without doubling. Free (0 Suno credits).
     - mode: "vocals" (Kim MelBand RoFormer, MIT weights since 2026-04-22 #18, trained on ~1,400 tracks incl.
       MUSDB18 & MoisesDB per author #3 -> `dataset_notice`; both runtimes),
-      "4stems" (both runtimes: HTDemucs on MLX; on ONNX Runtime — or MLX with AFTERTAKE_4STEM_BACKEND=hybrid —
+      "4stems" (defaults: HTDemucs on MLX; on ONNX Runtime — or MLX with AFTERTAKE_4STEM_BACKEND=hybrid —
       Kim's vocals plus SCNet-large's drums and bass from the rest, `model` "kim-melband-roformer+scnet-large",
-      `dataset_notice`) or "6stems" (HTDemucs-6s, MLX only, `author_restricted` #327 + Meta internal CC-BY-NC).
+      `dataset_notice`; or specify `model`: `"subroformer"` for 48 kHz native 207 MB MIT / MUSDB18-HQ+500-song
+      `dataset_notice` SOTA on MLX or ONNX, `"scnet"` for 12.9 MB `scnet-onnx` fast single-stage 4-stem
+      `dataset_notice`, `"hybrid"`, or `"htdemucs"`),
+      or "6stems" (HTDemucs-6s, MLX only, `author_restricted` #327 + Meta internal CC-BY-NC).
       All local split modes (`vocals`, `4stems`, `6stems`) require prior stored user consent in the app's
       license/dataset notice or via `aftertake-engine models --download <id> --accept-non-commercial-notice`
-      (<id>: `kim-melband-roformer`, `kim-melband-roformer-onnx`, `scnet-large-onnx`, `htdemucs`, `htdemucs_6s`)
+      (<id>: `kim-melband-roformer`, `kim-melband-roformer-onnx`, `scnet-large-onnx`, `scnet-onnx`, `subroformer`, `htdemucs`, `htdemucs_6s`)
       for every stage model that runs, plus `accept_research_weights=True`. Ask the user before running.
+    - model: optional 4stems model override (`"subroformer"`, `"scnet"`, `"hybrid"`, `"htdemucs"`).
     - quality: "fast" (default) or "precise" (more overlap / Demucs shifts, about twice the time).
     - replace_midi: set True to remove stale stem MIDI files from earlier splits.
     - allow_download: False by default; ask before downloading large weights.
@@ -878,6 +883,7 @@ def separate_local_stems(project: str, mode: str = "vocals", accept_research_wei
         _song(project),
         mode=mode,
         quality=quality,
+        model=model,
         accept_research_weights=accept_research_weights,
         replace_midi=replace_midi,
         allow_download=allow_download,
