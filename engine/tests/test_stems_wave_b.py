@@ -6,7 +6,7 @@ import pytest
 from pathlib import Path
 
 from aftertake_engine import master, models, stems, stems_local
-from aftertake_engine.project import ProjectError, read_json, write_json
+from aftertake_engine.project import ProjectError, decode, encode, read_json, write_json
 from test_engine import SR, _stem_project
 from test_master import song  # noqa: F401 - the fixture
 from test_stems_local import ONNX_ID, ONNX_NO_SIX, _Node, _tracks, model_file  # noqa: F401 - the fixture
@@ -128,7 +128,7 @@ def test_scnet_is_registered_pinned_and_gated():
     assert stems_local._stem_names(_kim_cfg()) == ["vocals"]
     assert "CoreMLExecutionProvider" in cfg["ort_exclude"]
     assert stems_local.HYBRID == "kim-melband-roformer+scnet-large"
-    assert stems_local.HYBRID_LICENSE == "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
+    assert stems_local.HYBRID_LICENSE == "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
 
 
 def test_a_multi_stem_graph_must_give_every_stem_of_one_chunk():
@@ -213,11 +213,12 @@ def test_onnx_four_stems_is_the_hybrid_and_nulls(tmp_path, hybrid):
     src_ = data["source"]
     assert src_["provider"] == "local-onnx" and src_["mode"] == "4stems"
     assert src_["model"] == "kim-melband-roformer+scnet-large"
-    assert src_["weights_license"] == "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
+    assert src_["weights_license"] == stems_local.HYBRID_LICENSE
+    assert src_["license_tier"] == "dataset_notice" and src_["commercial_safe"] is False
     assert src_["model_sha"] == src_["pipeline"][0]["model_sha"] and src_["num_overlap"] == 2
     assert "shifts" not in src_
-    assert [(p["stage"], p["model_id"], p["parts"], p["commercial_safe"]) for p in src_["pipeline"]] == [
-        (1, ONNX_ID, ["vocals"], True), (2, SCNET_ID, ["drums", "bass"], False)]
+    assert [(p["stage"], p["model_id"], p["parts"], p["commercial_safe"], p["license_tier"]) for p in src_["pipeline"]] == [
+        (1, ONNX_ID, ["vocals"], False, "dataset_notice"), (2, SCNET_ID, ["drums", "bass"], False, "dataset_notice")]
     assert src_["pipeline"][1]["weights_license"] == models.get_spec(SCNET_ID)["weights_license"]
     # one Kim session, one SCNet session, one chunk each (2 s), Kim first
     assert [len(hybrid["kim"]), len(hybrid["scnet"])] == [1, 1]
@@ -381,15 +382,21 @@ def test_the_musdb18_notice_gates_before_any_model_is_fetched_or_run(tmp_path, h
         resolved.append(model_id)
         return real_resolve(model_id, **kwargs)
     monkeypatch.setattr(models, "resolve_model", resolve)
-    with pytest.raises(ProjectError, match="MUSDB18-HQ"):
+    with pytest.raises(ProjectError, match="MUSDB18"):
         stems_local.separate_local_stems(project, "4stems", allow_download=False, log=_quiet)
-    # MCP: even with the flag, only a consent the user gave in the app or the CLI counts
-    with pytest.raises(ProjectError, match="MCP에서 실행할 수 있어요") as mcp:
+    # MCP: even with the flag, BOTH Kim stage 1 and SCNet stage 2 require stored user consent
+    with pytest.raises(ProjectError, match="MCP에서 실행할 수 있어요") as mcp_kim:
         stems_local.separate_local_stems(project, "4stems", accept_research_weights=True, allow_download=False,
                                          require_stored_consent=True, log=_quiet)
-    assert "scnet-large-onnx" in str(mcp.value) and "MUSDB18" in str(mcp.value)
+    assert ONNX_ID in str(mcp_kim.value)
     assert resolved == [] and hybrid["kim"] == [] and hybrid["scnet"] == []
-    assert not models.has_consent(SCNET_ID) and not (project.root / "stems.json").exists()
+
+    # Recording SCNet alone still refuses when Kim stage 1 lacks consent; recording Kim alone still refuses SCNet
+    models.record_consent(SCNET_ID)
+    with pytest.raises(ProjectError, match=ONNX_ID):
+        stems_local.separate_local_stems(project, "4stems", accept_research_weights=True, allow_download=False,
+                                         require_stored_consent=True, log=_quiet)
+    assert resolved == [] and not (project.root / "stems.json").exists()
 
 
 def test_mcp_runs_the_hybrid_once_the_user_consented(tmp_path, hybrid):
@@ -398,13 +405,15 @@ def test_mcp_runs_the_hybrid_once_the_user_consented(tmp_path, hybrid):
     from aftertake_engine import mcp_server
 
     project, _ = _stem_project(tmp_path, sum(_music(0.5).values()), {})
+    models.record_consent(ONNX_ID)
     models.record_consent(SCNET_ID)                           # the app's notice, or the CLI's
     data = stems_local.separate_local_stems(project, "4stems", accept_research_weights=True, allow_download=False,
                                             require_stored_consent=True, log=_quiet)
     assert data["source"]["model"] == stems_local.HYBRID
     tool = getattr(mcp_server.separate_local_stems, "fn", mcp_server.separate_local_stems)
     assert "require_stored_consent=True" in inspect.getsource(inspect.unwrap(tool))
-    assert "scnet-large-onnx" in inspect.getdoc(tool) and "MUSDB18-HQ" in inspect.getdoc(tool)
+    assert "scnet-large-onnx" in inspect.getdoc(tool) and ONNX_ID in inspect.getdoc(tool)
+    assert "MUSDB18" in inspect.getdoc(tool)
 
 
 # -- the switch on MLX ------------------------------------------------------------------------------------------
@@ -477,5 +486,118 @@ def test_musdb18_weights_count_as_research_in_the_master_provenance(song, tmp_pa
     exported = master.export(song, out_dir)
     prov = exported["master"]["stem_provenance"]
     assert prov["commercial_safe"] is False and prov["model"] == stems_local.HYBRID
+    assert prov["license_tier"] == "dataset_notice" and prov["used_in_master"] is False
     readme = (Path(exported["folder"]) / "README.md").read_text(encoding="utf-8")
     assert "## Stems" in readme and "MUSDB18" in readme
+
+
+def test_dual_guitar_merge_and_sample_locked_external_wav_import(tmp_path):
+    from aftertake_engine import candidates as cand_mod, chain
+    from test_pitch_fix import NOTES, _band, _mark, _pitch, _sung
+
+    vocals, band = _sung(NOTES), _band()
+    t = np.arange(len(vocals)) / SR
+    elec = np.stack([0.04 * np.sin(2 * np.pi * 330 * t)] * 2, axis=1).astype(np.float32)
+    acoust = np.stack([0.04 * np.sin(2 * np.pi * 440 * t)] * 2, axis=1).astype(np.float32)
+    drums = 0.4 * band
+    bass = 0.3 * band
+    other = 0.3 * band
+    mix = vocals + drums + bass + elec + acoust + other
+
+    # 1. Dual-guitar standard import keeps both electric and acoustic guitar summed into canonical guitar
+    raw_dir = tmp_path / "dual_std"
+    project, _ = _stem_project(tmp_path / "proj_std", mix, {})
+    for name, arr in (("vocals", vocals), ("drums", drums), ("bass", bass),
+                      ("electric_guitar", elec), ("acoustic_guitar", acoust), ("other", other)):
+        encode(arr, raw_dir / f"{name}.wav", SR, float32=True)
+    res_std = stems.import_stems(project, raw_dir, log=_quiet)
+    guitar_entry = next(p for p in res_std["parts"] if p["part"] == "guitar")
+    assert len(guitar_entry["takes"]) == 2
+    assert "electric_guitar" in guitar_entry["source_file"] and "acoustic_guitar" in guitar_entry["source_file"]
+    g_wav = decode(project.root / guitar_entry["file"], SR, 2)
+    spec = np.abs(np.fft.rfft(g_wav[:, 0]))
+    freqs = np.fft.rfftfreq(len(g_wav), 1 / SR)
+    assert spec[np.argmin(np.abs(freqs - 330.0))] > spec.mean() * 20
+    assert spec[np.argmin(np.abs(freqs - 440.0))] > spec.mean() * 20
+
+    # Also test dual-guitar complementary merge under lossless 6-stem sample_locked=True verification
+    src6 = _music(seconds=6.0, sr=SR, seed=12)
+    keyboard_6 = np.stack([0.03 * np.sin(2 * np.pi * 523.25 * t)] * 2, axis=1).astype(np.float32)
+    other_6 = (0.5 * band).astype(np.float32)
+    mix_6 = src6["vocals"] + src6["drums"] + src6["bass"] + elec + acoust + keyboard_6 + other_6
+    proj_6, _ = _stem_project(tmp_path / "proj_6", mix_6, {})
+    dir_6 = tmp_path / "ext_6"
+    for name, arr in (("vocals", src6["vocals"]), ("drums", src6["drums"]), ("bass", src6["bass"]),
+                      ("electric_guitar", elec), ("acoustic_guitar", acoust),
+                      ("keyboard", keyboard_6), ("other", other_6)):
+        encode(arr, dir_6 / f"{name}.wav", SR, float32=True)
+    res_6 = stems.import_stems(proj_6, dir_6, source={"provider": "external", "tool": "DAW", "commercial_safe": True}, sample_locked=True, log=_quiet)
+    assert res_6["source"]["mode"] == "6stems" and res_6["source"]["sample_locked"] is True and res_6["source"]["remainder_folded"] is False
+    g_6 = decode(proj_6.root / next(p for p in res_6["parts"] if p["part"] == "guitar")["file"], SR, 2)
+    np.testing.assert_allclose(g_6, elec + acoust, atol=1e-5)
+
+    # 2. Sample-locked external cleared 4-stem lossless WAV import (exact sum, no folding)
+    project_ext, _ = _stem_project(tmp_path / "proj_ext", mix, {})
+    ext_dir = tmp_path / "ext_wav"
+    ext_parts = {"vocals": vocals, "drums": drums, "bass": bass, "other": elec + acoust + other}
+    for name, arr in ext_parts.items():
+        encode(arr, ext_dir / f"{name}.wav", SR, float32=True)
+    res_ext = stems.import_stems(
+        project_ext,
+        ext_dir,
+        source={"provider": "external", "tool": "Logic Pro", "commercial_safe": True},
+        sample_locked=True,
+        log=_quiet,
+    )
+    src_ext = res_ext["source"]
+    assert src_ext["provider"] == "external" and src_ext["tool"] == "Logic Pro"
+    assert src_ext["license_tier"] == "cleared" and src_ext["commercial_safe"] is True
+    assert src_ext["sample_locked"] is True and src_ext["remainder_folded"] is False
+    assert src_ext["residual_rms_db"] < -100 and res_ext["generation"]
+    assert all(p["pitch_ok"] is True for p in res_ext["parts"])
+    assert chain.stem_pitchable(project_ext, "vocals")
+    mark = _mark(project_ext, [_pitch(-40)])
+    cand = chain.render(project_ext, mark["id"])
+    assert cand["stem"]["generation"] == res_ext["generation"]
+    assert cand["stem_provenance"]["license_tier"] == "cleared"
+
+    # Vocal retake generation check rejects mismatched generation
+    with pytest.raises(ProjectError, match="스템 세대"):
+        stems.provenance_snapshot(project_ext, expected_generation="000000")
+    retake_wav = tmp_path / "retake.wav"
+    encode(np.zeros((SR, 2), np.float32), retake_wav, SR)
+    with pytest.raises(ProjectError, match="스템 세대"):
+        cand_mod.add_candidate(
+            project_ext, retake_wav, "리테이크", mark["id"],
+            offset=mark["start"], align=False, retake_range=(mark["start"], mark["end"]),
+            stem_generation="000000",
+        )
+
+    # 3. Uniform lag + small ~-40 dB difference folds remainder and still qualifies under sample_locked=True
+    v_pad = vocals.copy(); v_pad[:50] = 0; v_pad[-50:] = 0
+    b_pad = band.copy(); b_pad[:50] = 0; b_pad[-50:] = 0
+    lag_samples = 12
+    project_fold, _ = _stem_project(tmp_path / "proj_fold", v_pad + b_pad, {})
+    fold_dir = tmp_path / "ext_fold"
+    tiny_noise = (0.01 * v_pad).astype(np.float32)
+    encode(stems.shift(v_pad, -lag_samples, len(vocals)), fold_dir / "vocals.wav", SR, float32=True)
+    encode(stems.shift((b_pad + tiny_noise).astype(np.float32), -lag_samples, len(vocals)), fold_dir / "instrumental.wav", SR, float32=True)
+    res_fold = stems.import_stems(project_fold, fold_dir, sample_locked=True, log=_quiet)
+    assert res_fold["source"]["sample_locked"] is True
+    assert res_fold["source"]["remainder_folded"] is True
+    assert res_fold["source"]["residual_rms_db"] < -100
+
+    # 4. Lossy .mp3, incomplete set, Suno clip_id, or high-residual mismatch are refused
+    mp3_dir = tmp_path / "bad_mp3"
+    mp3_dir.mkdir()
+    (mp3_dir / "vocals.mp3").write_bytes(b"not-lossless")
+    encode(band, mp3_dir / "instrumental.wav", SR, float32=True)
+    with pytest.raises(ProjectError):
+        stems.import_stems(project_ext, mp3_dir, sample_locked=True, log=_quiet)
+    with pytest.raises(ProjectError, match="일치하지 않아"):
+        stems.import_stems(project_ext, ext_dir, source={"clip_id": "suno-1"}, sample_locked=True, log=_quiet)
+    bad_dir = tmp_path / "bad_res"
+    encode(-vocals, bad_dir / "vocals.wav", SR, float32=True)
+    encode(drums + bass + elec + acoust + other, bad_dir / "other.wav", SR, float32=True)
+    with pytest.raises(ProjectError, match="일치하지 않아"):
+        stems.import_stems(project_ext, bad_dir, sample_locked=True, log=_quiet)

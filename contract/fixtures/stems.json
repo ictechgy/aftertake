@@ -1,12 +1,16 @@
 {
   "schema_version": 1,
+  "generation": "d8a58a",
   "source": {
     "provider": "local-mlx",
     "mode": "vocals",
     "model": "mel-band-roformer-vocals",
     "model_sha": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a",
     "weights_license": "MIT",
+    "license_tier": "cleared",
+    "commercial_safe": true,
     "sample_locked": true,
+    "remainder_folded": true,
     "raw_residual_rms_db": -92.4,
     "residual_rms_db": -180.2,
     "quality": "fast",
@@ -161,6 +165,7 @@
     "provider": "suno",
     "mode": "twelve",
     "part_count": 12,
+    "license_tier": "unverified",
     "at": "2026-11-30T21:04:55.002+09:00"
   }
 }

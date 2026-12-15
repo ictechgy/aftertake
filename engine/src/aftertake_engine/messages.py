@@ -670,10 +670,10 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "シンボリックリンクには保存できません: {path}",
         "zh-Hans": "无法保存到符号链接路径：{path}",
     },
-    "{name} 모델({license})은 앱의 연구용 가중치 안내(#327 · MUSDB18) 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.": {
-        "en": "The {name} weights ({license}) require prior user consent in the app's research-weights notice (#327 · MUSDB18) or CLI (`aftertake-engine models --download {id} --accept-non-commercial-notice`) before running via MCP.",
-        "ja": "{name}（{license}）を MCP から実行するには、先にアプリの研究用ウェイト案内（#327・MUSDB18）または CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）で同意が必要です。",
-        "zh-Hans": "在通过 MCP 运行 {name}（{license}）之前，需先在应用的研究用权重提示（#327 · MUSDB18）或 CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）中由用户确认同意。",
+    "{name} 모델({license})은 앱의 스템/가중치 라이선스 안내 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.": {
+        "en": "The {name} weights ({license}) require prior user consent in the app's stem/weights notice or CLI (`aftertake-engine models --download {id} --accept-non-commercial-notice`) before running via MCP.",
+        "ja": "{name}（{license}）を MCP から実行するには、先にアプリのステム／ウェイト案内または CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）で同意が必要です。",
+        "zh-Hans": "通过 MCP 运行 {name}（{license}）前，需先在应用的分轨／权重提示或 CLI（aftertake-engine models --download {id} --accept-non-commercial-notice）中由用户确认同意。",
     },
     "ZIP 안의 파일이 너무 많아요(최대 {n}개): {path}": {
         "en": "Too many entries in ZIP archive (max {n}): {path}",
@@ -744,6 +744,16 @@ TABLE: dict[str, dict[str, str]] = {
         "en": "Unsupported file type: {path}",
         "ja": "対応していないファイル形式です: {path}",
         "zh-Hans": "不支持的文件类型：{path}",
+    },
+    "가져온 스템이 원곡과 샘플 단위로 일치하지 않아 리테이크/음정 수정에 쓸 수 없어요.": {
+        "en": "Imported stems do not match the original song sample-for-sample and cannot be used for vocal retake or pitch edits.",
+        "ja": "取り込んだステムが原曲とサンプル単位で一致しないため、リテイクや音程修正に使えません。",
+        "zh-Hans": "导入的分轨与原曲未按采样精确对齐，无法用于重录或音高修正。",
+    },
+    "녹음에 쓴 스템 세대가 바뀌었어요. 스템을 다시 확인해 주세요.": {
+        "en": "The stem generation used for this recording has changed. Please check your stems again.",
+        "ja": "録音に使ったステムの世代が変わりました。ステムをもう一度確認してください。",
+        "zh-Hans": "用于此录音的分轨代次已变更。请重新检查分轨。",
     },
 }
 

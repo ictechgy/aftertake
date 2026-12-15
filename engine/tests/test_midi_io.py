@@ -112,11 +112,17 @@ def test_write_beat_midi_roundtrip(tmp_path, monkeypatch):
 def test_models_registry_and_non_commercial_gate(tmp_path, monkeypatch):
     monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "cache"))
     listed = {m["id"]: m for m in models.list_models()}
-    assert listed["kim-melband-roformer"]["commercial_safe"] is True
+    assert listed["kim-melband-roformer"]["commercial_safe"] is False
+    assert listed["kim-melband-roformer"]["license_tier"] == "dataset_notice"
     assert listed["htdemucs"]["commercial_safe"] is False
+    assert listed["htdemucs"]["license_tier"] == "author_restricted"
+    assert listed["basic-pitch-onnx"]["commercial_safe"] is True
+    assert listed["basic-pitch-onnx"]["license_tier"] == "cleared"
     assert listed["basic-pitch-onnx"]["code_license"] == "Apache-2.0"
 
-    # Demucs research weights are blocked before any download/load without explicit consent
+    # Both dataset_notice (Kim) and author_restricted (Demucs) weights are blocked without notice consent
+    with pytest.raises(ProjectError, match="상업 사용 주의"):
+        models.resolve_model("kim-melband-roformer", allow_download=False, accept_non_commercial_notice=False)
     with pytest.raises(ProjectError, match="상업 사용 주의"):
         models.resolve_model("htdemucs", allow_download=False, accept_non_commercial_notice=False)
 

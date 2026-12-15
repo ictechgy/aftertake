@@ -291,6 +291,8 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
     public var cards: Bool? = nil
     /// Made on one instrument's stem: which, how much of the song there it is, and a warning when too little.
     public var stem: StemFit? = nil
+    /// Provenance snapshot captured when this candidate rendered or recorded from stems.
+    public var stem_provenance: MasterFile.StemProvenance? = nil
     /// 기준만큼 줄이기 with 다른 반복: the repetition it was compared with (the engine's pick when the card had none).
     public var donor: DonorUse? = nil
     /// The mark's 배음 제한 the effects were made with.
@@ -311,12 +313,14 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
                 note: String? = nil, base: String? = nil, region: [Double]? = nil, changed: [[Double]]? = nil,
                 duration: Double? = nil, created: String? = nil, group: String? = nil, strength: String? = nil,
                 melody: MelodyCheck? = nil, band: [Double]? = nil, chain: [ChainCard]? = nil, cards: Bool? = nil,
-                stem: StemFit? = nil, donor: DonorUse? = nil, harmonics: String? = nil, tones: ToneReport? = nil,
+                stem: StemFit? = nil, stem_provenance: MasterFile.StemProvenance? = nil, donor: DonorUse? = nil,
+                harmonics: String? = nil, tones: ToneReport? = nil,
                 intended: [IntendedPitch]? = nil, number: Int? = nil) {
         self.id = id; self.slot = slot; self.label = label; self.file = file; self.mark_id = mark_id
         self.note = note; self.base = base; self.region = region; self.changed = changed
         self.duration = duration; self.created = created; self.group = group; self.strength = strength
         self.melody = melody; self.band = band; self.chain = chain; self.cards = cards; self.stem = stem
+        self.stem_provenance = stem_provenance
         self.donor = donor; self.harmonics = harmonics; self.tones = tones; self.intended = intended
         self.number = number
     }
@@ -794,8 +798,28 @@ public struct MasterFile: Codable, Equatable, Sendable {
         public var provider: String?
         public var model: String?
         public var weights_license: String?
+        public var license_tier: String?
         public var commercial_safe: Bool?
         public var used_stems: [String]?
+        public var used_in_master: Bool?
+
+        public init(provider: String? = nil, model: String? = nil, weights_license: String? = nil,
+                    license_tier: String? = nil, commercial_safe: Bool? = nil,
+                    used_stems: [String]? = nil, used_in_master: Bool? = nil) {
+            self.provider = provider; self.model = model; self.weights_license = weights_license
+            self.license_tier = license_tier; self.commercial_safe = commercial_safe
+            self.used_stems = used_stems; self.used_in_master = used_in_master
+        }
+
+        public var licenseTier: StemsFile.LicenseTier {
+            StemsFile.classifyLicense(
+                licenseTier: license_tier,
+                weightsLicense: weights_license,
+                model: model,
+                provider: provider,
+                commercialSafe: commercial_safe
+            )
+        }
     }
     public var stem_provenance: StemProvenance? = nil
     public var diagnostics: MasterDiagnostics? = nil
@@ -1239,18 +1263,72 @@ public enum ISO {
 
 /// stems.json (engine): per-instrument copies of the song, lined up and level-matched with the original.
 public struct StemsFile: Codable, Equatable, Sendable {
+    public enum LicenseTier: String, Codable, Sendable, CaseIterable {
+        case cleared
+        case unverified
+        case datasetNotice = "dataset_notice"
+        case authorRestricted = "author_restricted"
+
+        public var requiresReview: Bool { self == .datasetNotice || self == .authorRestricted }
+    }
+
+    /// Canonical markers aligned with Python `models.py` and Rust `stems.rs`.
+    public static let restrictedMarkers = ["#327", "research", "non-commercial", "noncommercial",
+                                           "non commercial", "cc-by-nc", "연구용", "비상업"]
+    public static let datasetNoticeMarkers = ["musdb18", "moisesdb", "dataset_notice"]
+    public static let restrictedModelIds: Set<String> = ["htdemucs", "htdemucs_6s"]
+    public static let datasetNoticeModelIds: Set<String> = [
+        "kim-melband-roformer", "kim-melband-roformer-onnx", "mel-roformer-kim-vocal-2",
+        "scnet-large", "scnet-large-onnx", "kim-melband-roformer+scnet-large",
+    ]
+
+    public static func classifyLicense(
+        licenseTier: String? = nil,
+        weightsLicense: String? = nil,
+        model: String? = nil,
+        provider: String? = nil,
+        commercialSafe: Bool? = nil
+    ) -> LicenseTier {
+        if let raw = licenseTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           let parsed = LicenseTier(rawValue: raw) {
+            return parsed
+        }
+        let text = (weightsLicense ?? "").lowercased()
+        let modelName = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tokens = Set(modelName.split(whereSeparator: { $0 == "+" || $0 == "," }).map { $0.trimmingCharacters(in: .whitespaces) })
+        if restrictedMarkers.contains(where: text.contains)
+            || !tokens.isDisjoint(with: restrictedModelIds)
+            || modelName.contains("htdemucs") {
+            return .authorRestricted
+        }
+        if datasetNoticeMarkers.contains(where: text.contains)
+            || !tokens.isDisjoint(with: datasetNoticeModelIds) {
+            return .datasetNotice
+        }
+        if provider?.lowercased() == "aftertake-beat" || commercialSafe == true {
+            return .cleared
+        }
+        return .unverified
+    }
+
     /// Where the stems came from. Every field is optional: older files write `"source": {}`, Suno imports
     /// `clip_id` and `mode`, a local split `provider: "local-mlx"` or `"local-onnx"` with its model, weights
     /// licence and how it ran (`quality`, `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`),
-    /// a song made from a beat `"aftertake-beat"`.
+    /// external lossless DAW/tool WAVs `provider: "external"` or `"import"`, a song made from a beat `"aftertake-beat"`.
     public struct Source: Codable, Equatable, Sendable {
         public var provider: String? = nil
         public var mode: String? = nil
         public var model: String? = nil
         public var model_sha: String? = nil
         public var weights_license: String? = nil
-        /// the stems add up to the original sample for sample (a local split)
+        public var license_tier: String? = nil
+        public var commercial_safe: Bool? = nil
+        public var tool: String? = nil
+        public var terms_url: String? = nil
+        public var confirmed_at: String? = nil
+        /// the stems add up to the original sample for sample (a local split or verified lossless external WAVs)
         public var sample_locked: Bool? = nil
+        public var remainder_folded: Bool? = nil
         public var raw_residual_rms_db: Double? = nil
         public var residual_rms_db: Double? = nil
         public var clip_id: String? = nil
@@ -1261,11 +1339,17 @@ public struct StemsFile: Codable, Equatable, Sendable {
         public var resampler: String? = nil
 
         public init(provider: String? = nil, mode: String? = nil, model: String? = nil, model_sha: String? = nil,
-                    weights_license: String? = nil, sample_locked: Bool? = nil, raw_residual_rms_db: Double? = nil,
+                    weights_license: String? = nil, license_tier: String? = nil, commercial_safe: Bool? = nil,
+                    tool: String? = nil, terms_url: String? = nil, confirmed_at: String? = nil,
+                    sample_locked: Bool? = nil, remainder_folded: Bool? = nil,
+                    raw_residual_rms_db: Double? = nil,
                     residual_rms_db: Double? = nil, clip_id: String? = nil, quality: String? = nil,
                     num_overlap: Int? = nil, shifts: Int? = nil, resampler: String? = nil) {
             self.provider = provider; self.mode = mode; self.model = model; self.model_sha = model_sha
-            self.weights_license = weights_license; self.sample_locked = sample_locked
+            self.weights_license = weights_license; self.license_tier = license_tier
+            self.commercial_safe = commercial_safe; self.tool = tool; self.terms_url = terms_url
+            self.confirmed_at = confirmed_at
+            self.sample_locked = sample_locked; self.remainder_folded = remainder_folded
             self.raw_residual_rms_db = raw_residual_rms_db; self.residual_rms_db = residual_rms_db; self.clip_id = clip_id
             self.quality = quality; self.num_overlap = num_overlap; self.shifts = shifts; self.resampler = resampler
         }
@@ -1273,12 +1357,21 @@ public struct StemsFile: Codable, Equatable, Sendable {
         /// The engine's `LOCAL_PROVIDERS`: a split made on this computer, whichever runtime ran it.
         public static let localProviders: Set<String> = ["local-mlx", "local-onnx"]
         public var isLocalSplit: Bool { provider.map(Self.localProviders.contains) ?? false }
-        /// Weights a released song should not carry (research / MUSDB18 #327, or a non-commercial licence).
-        public var isResearchWeights: Bool { Self.isResearchWeights(weights_license) }
+        public var isExternalSplit: Bool { provider == "external" || provider == "import" }
+        public var licenseTier: StemsFile.LicenseTier {
+            StemsFile.classifyLicense(
+                licenseTier: license_tier,
+                weightsLicense: weights_license,
+                model: model,
+                provider: provider,
+                commercialSafe: commercial_safe
+            )
+        }
+        /// Weights requiring license/dataset review before commercial release (`dataset_notice` or `author_restricted`).
+        public var isResearchWeights: Bool { licenseTier.requiresReview }
 
-        /// The same words as ReleaseChecklist's restricted terms and the Windows core's `is_research_weights`.
-        public static let researchMarkers = ["#327", "musdb18", "research", "non-commercial", "noncommercial",
-                                             "non commercial", "cc-by-nc"]
+        /// Markers covering both restricted and non-commercial training-dataset weights.
+        public static let researchMarkers = StemsFile.restrictedMarkers + StemsFile.datasetNoticeMarkers
         public static func isResearchWeights(_ license: String?) -> Bool {
             guard let license = license?.lowercased(), !license.isEmpty else { return false }
             return researchMarkers.contains { license.contains($0) }
@@ -1292,15 +1385,25 @@ public struct StemsFile: Codable, Equatable, Sendable {
         public var part_count: Int? = nil
         public var at: String? = nil
         public var weights_license: String? = nil
+        public var license_tier: String? = nil
+
+        public var licenseTier: StemsFile.LicenseTier {
+            StemsFile.classifyLicense(
+                licenseTier: license_tier,
+                weightsLicense: weights_license,
+                provider: provider
+            )
+        }
 
         public init(provider: String? = nil, mode: String? = nil, part_count: Int? = nil, at: String? = nil,
-                    weights_license: String? = nil) {
+                    weights_license: String? = nil, license_tier: String? = nil) {
             self.provider = provider; self.mode = mode; self.part_count = part_count; self.at = at
-            self.weights_license = weights_license
+            self.weights_license = weights_license; self.license_tier = license_tier
         }
     }
     /// When the engine wrote it: a new import may reuse the same file names with new sound.
     public var at: String? = nil
+    public var generation: String? = nil
     public var audio_sha256: String? = nil
     public var parts: [StemPart]
     public var leftover_db: Double? = nil
@@ -1311,10 +1414,10 @@ public struct StemsFile: Codable, Equatable, Sendable {
     /// The parts that have audio, in the engine's order.
     public var present: [StemPart] { parts.filter { $0.file != nil && $0.stale != true && $0.present != false } }
 
-    public init(at: String? = nil, parts: [StemPart], leftover_db: Double? = nil, source: Source? = nil,
-                schema_version: Int? = nil, backup: Backup? = nil) {
-        self.at = at; self.parts = parts; self.leftover_db = leftover_db; self.source = source
-        self.schema_version = schema_version; self.backup = backup
+    public init(at: String? = nil, generation: String? = nil, parts: [StemPart], leftover_db: Double? = nil,
+                source: Source? = nil, schema_version: Int? = nil, backup: Backup? = nil) {
+        self.at = at; self.generation = generation; self.parts = parts; self.leftover_db = leftover_db
+        self.source = source; self.schema_version = schema_version; self.backup = backup
     }
 }
 
@@ -1412,6 +1515,7 @@ public struct MelodyTrack: Codable, Equatable, Identifiable, Sendable {
 public struct StemFit: Codable, Equatable, Sendable {
     public var part: String
     public var name: String
+    public var generation: String? = nil
     public var mag_r: Double? = nil
     public var ok: Bool? = nil
     public var warn: Bool? = nil
@@ -1430,9 +1534,9 @@ public struct StemFit: Codable, Equatable, Sendable {
         }
     }
 
-    public init(part: String, name: String, mag_r: Double? = nil, ok: Bool? = nil, warn: Bool? = nil,
-                why: String? = nil, pitch_ok: Bool? = nil, why_key: String? = nil) {
-        self.part = part; self.name = name; self.mag_r = mag_r; self.ok = ok
+    public init(part: String, name: String, generation: String? = nil, mag_r: Double? = nil, ok: Bool? = nil,
+                warn: Bool? = nil, why: String? = nil, pitch_ok: Bool? = nil, why_key: String? = nil) {
+        self.part = part; self.name = name; self.generation = generation; self.mag_r = mag_r; self.ok = ok
         self.warn = warn; self.why = why; self.pitch_ok = pitch_ok; self.why_key = why_key
     }
 }

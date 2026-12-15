@@ -1243,8 +1243,8 @@ final class AppModel: ObservableObject {
     /// 품질 setting). Replacing Suno stems or a larger split keeps the old set (`restorePreviousStems`).
     func separateLocalStems(mode: String = "vocals", quality: String? = nil, acceptResearchWeights: Bool = false) {
         guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
-        guard mode == "vocals" || acceptResearchWeights else {
-            status = String(localized: "연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요")
+        guard acceptResearchWeights else {
+            status = String(localized: "로컬 스템 분리 안내에 동의해야 분리할 수 있어요")
             return
         }
         splittingStems = true
@@ -1639,9 +1639,13 @@ final class AppModel: ObservableObject {
             completion(status)
             return
         }
-        let args = ["add-candidate", f.root.path, wav.path, "--label", String(localized: "직접 부른 목소리"),
+        var args = ["add-candidate", f.root.path, wav.path, "--label", String(localized: "직접 부른 목소리"),
                     "--mark", mark.id, "--offset", String(session.window.offset), "--no-align", "--xfade-ms", "0",
-                    "--retake-range", String(mark.start), String(mark.end), "--json"]
+                    "--retake-range", String(mark.start), String(mark.end)]
+        if let gen = session.split.generation {
+            args += ["--stem-generation", gen]
+        }
+        args.append("--json")
         launchEngineJob(kind: .retake, title: String(localized: "수정본 만드는 중…"),
                         args: args, cancellable: false, in: f) { [weak self] ok, _, text in
             // Hold the private staging directory until after the subprocess stopped reading.

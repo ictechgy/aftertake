@@ -98,7 +98,23 @@ fn research_weights_and_fix_warnings() {
         p.weights_license = Some("MIT (KimberleyJSN)".into());
         p.commercial_safe = Some(true);
     }
+    let kim = summary(Some(&m), Some(&c), None, false, None);
+    assert_eq!(kim.license, CheckState::Review);
+    assert_eq!(kim.license_tier, Some(crate::model::stems::LicenseTier::DatasetNotice));
+
+    if let Some(p) = m.stem_provenance.as_mut() {
+        p.provider = Some("external".into());
+        p.model = None;
+        p.weights_license = None;
+        p.license_tier = Some("cleared".into());
+        p.commercial_safe = Some(true);
+    }
     assert_eq!(summary(Some(&m), Some(&c), None, false, None).license, CheckState::Checked);
+    if let Some(p) = m.stem_provenance.as_mut() {
+        p.license_tier = Some("unverified".into());
+        p.commercial_safe = Some(false);
+    }
+    assert_eq!(summary(Some(&m), Some(&c), None, false, None).license, CheckState::Pending);
 }
 
 #[test]

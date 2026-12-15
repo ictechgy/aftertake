@@ -7,6 +7,7 @@ import os
 import shutil
 import tempfile
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import _os
@@ -14,6 +15,88 @@ from .messages import t as tr
 from .project import ProjectError, file_lock, now_iso, read_json, write_json
 
 SCHEMA_VERSION = 1
+
+LICENSE_TIERS: tuple[str, ...] = ("cleared", "unverified", "dataset_notice", "author_restricted")
+_TIER_SEVERITY: dict[str, int] = {tier: idx for idx, tier in enumerate(LICENSE_TIERS)}
+_RESTRICTED_MARKERS: tuple[str, ...] = (
+    "#327",
+    "research",
+    "non-commercial",
+    "noncommercial",
+    "non commercial",
+    "cc-by-nc",
+    "연구용",
+    "비상업",
+)
+_DATASET_NOTICE_MARKERS: tuple[str, ...] = (
+    "musdb18",
+    "moisesdb",
+    "dataset_notice",
+)
+_RESTRICTED_MODEL_IDS: frozenset[str] = frozenset({"htdemucs", "htdemucs_6s"})
+_DATASET_NOTICE_MODEL_IDS: frozenset[str] = frozenset(
+    {
+        "kim-melband-roformer",
+        "kim-melband-roformer-onnx",
+        "mel-roformer-kim-vocal-2",
+        "scnet-large",
+        "scnet-large-onnx",
+        "kim-melband-roformer+scnet-large",
+    }
+)
+
+
+def most_restrictive_tier(tiers: Iterable[str], *, default: str = "cleared") -> str:
+    """Return the strictest canonical license tier among `tiers`."""
+    best: str | None = None
+    for tier in tiers:
+        if tier in _TIER_SEVERITY and (best is None or _TIER_SEVERITY[tier] > _TIER_SEVERITY[best]):
+            best = tier
+    return best if best is not None else default
+
+
+def classify_license(source: dict | str | None) -> str:
+    """Classify a stem source dict, model spec, or license string into a canonical 4-state tier."""
+    if isinstance(source, str):
+        text = source.strip().lower()
+        if any(m in text for m in _RESTRICTED_MARKERS) or any(m in text for m in _RESTRICTED_MODEL_IDS) or "htdemucs" in text:
+            return "author_restricted"
+        if any(m in text for m in _DATASET_NOTICE_MARKERS) or any(m in text for m in _DATASET_NOTICE_MODEL_IDS):
+            return "dataset_notice"
+        return "unverified"
+    if not isinstance(source, dict):
+        return "unverified"
+
+    explicit = str(source.get("license_tier") or "").strip().lower()
+    if explicit in _TIER_SEVERITY:
+        return explicit
+
+    text = " ".join(
+        (
+            str(source.get("weights_license") or ""),
+            str(source.get("license") or ""),
+            str(source.get("notice") or ""),
+        )
+    ).lower()
+    model_name = str(source.get("model") or source.get("model_id") or "").strip().lower()
+    model_tokens = {tok.strip() for tok in model_name.replace("+", ",").split(",") if tok.strip()}
+
+    tiers: list[str] = []
+    if isinstance(source.get("pipeline"), list):
+        tiers.extend(classify_license(stage) for stage in source["pipeline"] if isinstance(stage, dict))
+
+    if any(m in text for m in _RESTRICTED_MARKERS) or bool(model_tokens & _RESTRICTED_MODEL_IDS) or "htdemucs" in model_name:
+        tiers.append("author_restricted")
+    elif any(m in text for m in _DATASET_NOTICE_MARKERS) or bool(model_tokens & _DATASET_NOTICE_MODEL_IDS):
+        tiers.append("dataset_notice")
+
+    if tiers:
+        return most_restrictive_tier(tiers, default="unverified")
+
+    provider = str(source.get("provider") or "").strip().lower()
+    if provider == "aftertake-beat" or source.get("commercial_safe") is True:
+        return "cleared"
+    return "unverified"
 
 MODELS: dict[str, dict] = {
     "rmvpe-onnx": {
@@ -24,6 +107,7 @@ MODELS: dict[str, dict] = {
         "sha256": "648e1a7bf3795f39498841d35c2a100ab4997c045e7d5ed555b02aef0f3dfa32",
         "code_license": "Apache-2.0",
         "weights_license": "MIT",
+        "license_tier": "cleared",
         "commercial_safe": True,
         "runtime": "ml-onnx",
         "size_mb": 177,
@@ -38,6 +122,7 @@ MODELS: dict[str, dict] = {
         "sha256": "2c3c1d144bfa61ad236e92e169c13535c880469a12a047d4e73451f2c059a0ec",
         "code_license": "Apache-2.0",
         "weights_license": "Apache-2.0",
+        "license_tier": "cleared",
         "commercial_safe": True,
         "runtime": "ml-onnx",
         "size_mb": 0.23,
@@ -56,6 +141,7 @@ MODELS: dict[str, dict] = {
         "sha256": "1337dc6c21257ed6b803418efc320df42b5d8eb296ef16648ef60457cd4b9e55",
         "code_license": "MIT",
         "weights_license": "MIT",
+        "license_tier": "cleared",
         "commercial_safe": True,
         "runtime": "ml-onnx",
         "size_mb": 182,
@@ -74,11 +160,15 @@ MODELS: dict[str, dict] = {
         "sha256": "a8cbfb96dda10259964e678c1557466f925001f66b8cd1b24c84bd88b0f84345",
         "code_license": "CC0-1.0 / MIT",
         "weights_license": "Apache-2.0",
+        "license_tier": "cleared",
         "commercial_safe": True,
         "runtime": "ml-onnx",
         "size_mb": 590,
         "notice": "LAION-AI/CLAP weights (Apache-2.0)",
     },
+    # KimberleyJSN/melbandroformer @ac9b061 was GPL-3.0 originally and relicensed to MIT on 2026-04-22 (#18),
+    # while on 2024-08-17 (#3) the author disclosed ~1,400 training tracks including MUSDB18 and MoisesDB
+    # (academic/non-commercial datasets). Keep dataset_notice and commercial_safe=False until clean-trained weights exist.
     "kim-melband-roformer": {
         "name": "Kim MelBand RoFormer Vocal 2 (MLX)",
         "repo_id": "mlx-community/mel-roformer-kim-vocal-2-mlx",
@@ -90,11 +180,16 @@ MODELS: dict[str, dict] = {
         "revision": "64cbfcb004e39430e5f584552c05949440ec39ce",
         "sha256": "312c38e5b698f8dfaa4d6064e8f79010744825828917871a9d22673a43eb7fe5",
         "code_license": "MIT",
-        "weights_license": "MIT (KimberleyJSN)",
-        "commercial_safe": True,
+        "weights_license": "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB trained (#3)",
+        "license_tier": "dataset_notice",
+        "commercial_safe": False,
         "runtime": "ml-mlx",
         "size_mb": 435,
-        "notice": "KimberleyJSN/melbandroformer @ac9b061 (MIT, relicensed by the author 2026-04-22)",
+        "notice": (
+            "KimberleyJSN/melbandroformer @ac9b061 (가중치 2026-04-22 MIT 재라이선스, #18). "
+            "단, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 ~1,400곡 학습을 밝혀(#3, 2024-08-17) "
+            "상업 발매곡 기본 사용 전 안내 확인이 필요합니다."
+        ),
     },
     # The same checkpoint (MelBandRoformer.ckpt, SHA-256 87201f4d…, KimberleyJSN/melbandroformer at ac9b061) as
     # audiojs exported it to ONNX: the network between the STFT and the iSTFT, float16 weights computed in
@@ -111,12 +206,16 @@ MODELS: dict[str, dict] = {
         "revision": "c1aba02c00a0bee852d6754fe6ede8164f90a4b3",
         "sha256": "adcbbb826f12453fbb86652b503242d565a9c81cdef1bca2fe0e54752eba91ef",
         "code_license": "MIT",
-        "weights_license": "MIT (KimberleyJSN)",
-        "commercial_safe": True,
+        "weights_license": "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB trained (#3)",
+        "license_tier": "dataset_notice",
+        "commercial_safe": False,
         "runtime": "ml-onnx",
         "size_mb": 464,
-        "notice": "KimberleyJSN/melbandroformer @ac9b061 (MIT, relicensed by the author 2026-04-22) / "
-                  "audiojs/mel-roformer ONNX export (MIT)",
+        "notice": (
+            "KimberleyJSN/melbandroformer @ac9b061 (가중치 2026-04-22 MIT 재라이선스, #18) / "
+            "audiojs/mel-roformer ONNX export (MIT). 단, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 "
+            "학습을 밝혀(#3, 2024-08-17) 상업 발매곡 기본 사용 전 안내 확인이 필요합니다."
+        ),
         "onnx": {
             "stft": "outside",
             "input": "mix_spec",
@@ -152,6 +251,7 @@ MODELS: dict[str, dict] = {
         "sha256": "b2dc586a1e0e6c0afe4915e9057ea29111397b7bbf589edc3d85de91de79cd72",
         "code_license": "MIT",
         "weights_license": "MIT (starrytong/SCNet#35) / MUSDB18-HQ trained",
+        "license_tier": "dataset_notice",
         "commercial_safe": False,
         "runtime": "ml-onnx",
         "size_mb": 45,
@@ -199,12 +299,13 @@ MODELS: dict[str, dict] = {
         "sha256": "339d267a7a6983a11eedbdc00413c602a65e9b9103f695fb5c2b2a481cd9d297",
         "code_license": "MIT",
         "weights_license": "Research / MUSDB18 (#327)",
+        "license_tier": "author_restricted",
         "commercial_safe": False,
         "runtime": "ml-mlx",
         "size_mb": 160,
         "notice": (
-            "demucs-mlx 코드는 MIT이지만, Meta HTDemucs 가중치는 MUSDB18 등 연구용 데이터셋 제약(#327)으로 "
-            "상업 발매곡 기본 사용에 주의가 필요합니다."
+            "demucs-mlx 코드는 MIT이지만, Meta HTDemucs 가중치는 연구·과학 목적 전용(#327 · MUSDB18 · sigsep#87)이라 "
+            "상업 발매곡 기본 사용이 제한됩니다."
         ),
     },
     "htdemucs_6s": {
@@ -218,13 +319,14 @@ MODELS: dict[str, dict] = {
         "revision": "35ecb1a906ec420b1a28069db575ad070d35860e",
         "sha256": "d298f7f746bf53c21baad44fb08e88807ef47feb551dd22f1601a546c85b8e02",
         "code_license": "MIT",
-        "weights_license": "Research / MUSDB18 (#327)",
+        "weights_license": "Research / MUSDB18 + CC-BY-NC (#327)",
+        "license_tier": "author_restricted",
         "commercial_safe": False,
         "runtime": "ml-mlx",
         "size_mb": 105,
         "notice": (
-            "demucs-mlx 코드는 MIT이지만, Meta HTDemucs 가중치는 MUSDB18 등 연구용 데이터셋 제약(#327)으로 "
-            "상업 발매곡 기본 사용에 주의가 필요합니다."
+            "demucs-mlx 코드는 MIT이지만, HTDemucs 6-stem 가중치는 연구·과학 목적 전용(#327 · MUSDB18)이며 "
+            "기타·피아노 학습에 Meta 내부 CC-BY-NC 데이터가 포함되어 상업 발매곡 사용이 제한됩니다."
         ),
     },
 }
@@ -280,10 +382,39 @@ def record_consent(model_id: str) -> dict:
     spec = get_spec(model_id)
     with _manifest_lock():
         man = _load_manifest()
-        entry = {"consent_at": now_iso(), "weights_license": spec["weights_license"]}
+        entry = {
+            "consent_at": now_iso(),
+            "weights_license": spec["weights_license"],
+            "license_tier": classify_license(spec),
+        }
         man["consents"][model_id] = entry
         write_json(manifest_path(), man)
         return dict(entry)
+
+
+def _record_manifest_entry(
+    man: dict,
+    model_id: str,
+    spec: dict,
+    *,
+    repo_id: str,
+    revision: str,
+    target: Path,
+    actual_sha: str,
+) -> None:
+    """Populate a verified model's manifest entry in-place."""
+    man["models"][model_id] = {
+        "repo_id": repo_id,
+        "revision": revision,
+        "filename": spec["filename"],
+        "file": str(target),
+        "sha256": actual_sha,
+        "code_license": spec["code_license"],
+        "weights_license": spec["weights_license"],
+        "license_tier": classify_license(spec),
+        "commercial_safe": spec["commercial_safe"],
+        "recorded_at": now_iso(),
+    }
 
 
 def check_commercial_gate(
@@ -308,7 +439,7 @@ def check_commercial_gate(
         if not has_consent(model_id):
             raise ProjectError(
                 tr(
-                    "{name} 모델({license})은 앱의 연구용 가중치 안내(#327 · MUSDB18) 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.",
+                    "{name} 모델({license})은 앱의 스템/가중치 라이선스 안내 또는 CLI(aftertake-engine models --download {id} --accept-non-commercial-notice)에서 사용자가 먼저 동의해야 MCP에서 실행할 수 있어요.",
                     name=spec["name"],
                     license=spec["weights_license"],
                     id=model_id,
@@ -464,17 +595,15 @@ def resolve_model(
                 if allow_download:
                     _drop_hub_copy(repo_for_extra or spec["repo_id"])
             if not entry:
-                man["models"][model_id] = {
-                    "repo_id": spec["repo_id"],
-                    "revision": revision,
-                    "filename": spec["filename"],
-                    "file": str(target),
-                    "sha256": actual,
-                    "code_license": spec["code_license"],
-                    "weights_license": spec["weights_license"],
-                    "commercial_safe": spec["commercial_safe"],
-                    "recorded_at": now_iso(),
-                }
+                _record_manifest_entry(
+                    man,
+                    model_id,
+                    spec,
+                    repo_id=spec["repo_id"],
+                    revision=revision,
+                    target=target,
+                    actual_sha=actual,
+                )
                 write_json(manifest_path(), man)
             return target
     if not allow_download:
@@ -542,17 +671,15 @@ def resolve_model(
 
     with _manifest_lock():
         man = _load_manifest()
-        man["models"][model_id] = {
-            "repo_id": used_repo,
-            "revision": revision,
-            "filename": spec["filename"],
-            "file": str(target),
-            "sha256": actual,
-            "code_license": spec["code_license"],
-            "weights_license": spec["weights_license"],
-            "commercial_safe": spec["commercial_safe"],
-            "recorded_at": now_iso(),
-        }
+        _record_manifest_entry(
+            man,
+            model_id,
+            spec,
+            repo_id=used_repo,
+            revision=revision,
+            target=target,
+            actual_sha=actual,
+        )
         write_json(manifest_path(), man)
     return target
 
@@ -569,6 +696,7 @@ def list_models() -> list[dict]:
         ready = local.exists() and extras_ok
         entry = models_map.get(mid) if isinstance(models_map.get(mid), dict) else None
         consent = consents.get(mid) if isinstance(consents, dict) else None
+        tier = classify_license(spec)
         out.append({
             "id": mid,
             "name": spec["name"],
@@ -576,6 +704,7 @@ def list_models() -> list[dict]:
             "revision": spec["revision"],
             "code_license": spec["code_license"],
             "weights_license": spec["weights_license"],
+            "license_tier": tier,
             "commercial_safe": spec["commercial_safe"],
             "consented": True if spec.get("commercial_safe", True) else bool(isinstance(consent, dict) and consent.get("consent_at")),
             "runtime": spec["runtime"],

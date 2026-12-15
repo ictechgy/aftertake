@@ -194,7 +194,8 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
                   group: str | None = None, strength: str | None = None, band_only: bool = False,
                   extra: dict | None = None, replace: str | None = None,
                   candidate_id: str | None = None, intended: list[dict] | None = None,
-                  retake_range: tuple[float, float] | None = None) -> dict:
+                  retake_range: tuple[float, float] | None = None,
+                  stem_generation: str | None = None) -> dict:
     """Register a processed take. A full-length file (offset None) must share the original's timeline. With
     `offset` (seconds), the file is a region whose first sample sits at that time in the original, and it is
     laid into a copy of the base (the original, or `base_candidate_id` to stack fixes). `align` measures and
@@ -217,6 +218,9 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
                 or replace or candidate_id or base_candidate_id or band_only):
             raise ProjectError("Expected an unaligned retake window covering the marker.")
         _check_retake(project, mark_id, retake_range)
+    if stem_generation is not None:
+        from . import stems
+        stems.provenance_snapshot(project, expected_generation=stem_generation, part="vocals")
     if strength is not None and strength not in STRENGTHS:
         raise ProjectError(f"strength는 {', '.join(STRENGTHS)} 중 하나여야 합니다: {strength}")
     if strength is not None and not group:
@@ -338,6 +342,20 @@ def add_candidate(project: Project, file: str | Path, label: str, mark_id: str |
                 item["base_file"] = base["file"]   # the base's audio it was built on (a card render gets new files)
             if extra:
                 item.update(extra)
+            if stem_generation is not None or (retake_range is not None and "stem_provenance" not in item):
+                from . import stems
+                if stem_generation is not None:
+                    prov = stems.provenance_snapshot(project, expected_generation=stem_generation, part="vocals")
+                    item.setdefault("stem", {"part": "vocals", "name": stems.PARTS["vocals"], "generation": stem_generation, "pitch_ok": True})
+                    item["stem_provenance"] = prov
+                else:
+                    sdata = stems.read(project)
+                    if isinstance(sdata, dict) and sdata.get("parts") and stems.stems_match_audio(project, sdata):
+                        item["stem_provenance"] = stems.provenance_snapshot(project, data=sdata, part="vocals")
+                        if "stem" not in item:
+                            gen = stems.stem_generation(sdata)
+                            item["stem"] = {"part": "vocals", "name": stems.PARTS["vocals"], "pitch_ok": True,
+                                            **({"generation": gen} if gen else {})}
             if intended:
                 item["intended"] = intended    # stored: every recheck measures the same moves
             else:

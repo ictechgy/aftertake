@@ -73,7 +73,7 @@ ONNX_MODELS = {KIM: "kim-melband-roformer-onnx"}
 SCNET = "scnet-large"
 SCNET_ONNX = "scnet-large-onnx"
 HYBRID = f"{KIM}+{SCNET}"
-HYBRID_LICENSE = "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
+HYBRID_LICENSE = "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
 HYBRID_STAGE2 = ("drums", "bass")
 
 
@@ -782,12 +782,14 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
         model_id, expected = MODES[mode]
         weights_id = ONNX_MODELS[model_id] if backend == "onnx" else model_id
         vocal_id = None
-    # The notice gates SCNet-large (the hybrid) or Demucs before either stage is fetched or runs.
-    models.check_commercial_gate(
-        weights_id,
-        accept_non_commercial_notice=accept_research_weights,
-        require_stored_consent=require_stored_consent,
-    )
+    # Gate every stage model (both Kim and SCNet in hybrid, or the single model otherwise) before resolving/downloading.
+    stage_ids = (vocal_id, weights_id) if vocal_id is not None else (weights_id,)
+    for mid in stage_ids:
+        models.check_commercial_gate(
+            mid,
+            accept_non_commercial_notice=accept_research_weights,
+            require_stored_consent=require_stored_consent,
+        )
     if _runner is None:
         if backend == "onnx" or hybrid:
             _require("onnxruntime", ONNX_EXTRA)
@@ -799,23 +801,42 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     if vocal_id is not None:
         vocal_spec = models.get_spec(vocal_id)
         log(f"모델 확인 중: {vocal_spec['name']} (최초 실행 시 약 {vocal_spec['size_mb']} MB)")
-        vocal_path = models.resolve_model(vocal_id, allow_download=allow_download)
-        pipeline.append({"stage": 1, "model": KIM, "model_id": vocal_id, "model_sha": models.sha256_file(vocal_path),
-                         "weights_license": vocal_spec["weights_license"],
-                         "commercial_safe": bool(vocal_spec["commercial_safe"]), "runtime": backend,
-                         "parts": ["vocals"], "input": "mix"})
-    log(f"모델 확인 중: {spec['name']} (최초 실행 시 약 {spec['size_mb']} MB)")
-    path = (
-        models.resolve_model(weights_id, allow_download=allow_download)
-        if mode == "vocals"
-        else models.resolve_model(
-            weights_id, allow_download=allow_download, accept_non_commercial_notice=accept_research_weights,
+        vocal_path = models.resolve_model(
+            vocal_id,
+            allow_download=allow_download,
+            accept_non_commercial_notice=accept_research_weights,
         )
+        pipeline.append({
+            "stage": 1,
+            "model": KIM,
+            "model_id": vocal_id,
+            "model_sha": models.sha256_file(vocal_path),
+            "weights_license": vocal_spec["weights_license"],
+            "license_tier": models.classify_license(vocal_spec),
+            "commercial_safe": bool(vocal_spec["commercial_safe"]),
+            "runtime": backend,
+            "parts": ["vocals"],
+            "input": "mix",
+        })
+    log(f"모델 확인 중: {spec['name']} (최초 실행 시 약 {spec['size_mb']} MB)")
+    path = models.resolve_model(
+        weights_id,
+        allow_download=allow_download,
+        accept_non_commercial_notice=accept_research_weights,
     )
     if hybrid:
-        pipeline.append({"stage": 2, "model": SCNET, "model_id": SCNET_ONNX, "model_sha": models.sha256_file(path),
-                         "weights_license": spec["weights_license"], "commercial_safe": bool(spec["commercial_safe"]),
-                         "runtime": "onnx", "parts": list(HYBRID_STAGE2), "input": "mix - vocals"})
+        pipeline.append({
+            "stage": 2,
+            "model": SCNET,
+            "model_id": SCNET_ONNX,
+            "model_sha": models.sha256_file(path),
+            "weights_license": spec["weights_license"],
+            "license_tier": models.classify_license(spec),
+            "commercial_safe": bool(spec["commercial_safe"]),
+            "runtime": "onnx",
+            "parts": list(HYBRID_STAGE2),
+            "input": "mix - vocals",
+        })
     # the vocal stem's file (the hybrid's stage 1); `pipeline` names every file that ran
     model_sha = pipeline[0]["model_sha"] if pipeline else models.sha256_file(path)
     meta = project.meta
@@ -980,9 +1001,14 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
         parts.append({"part": part, "name": stems.PARTS[part], "fix": not silent, "pitch_ok": p_ok,
                       "alignment": p_align, "mag_r": None if shape is None else round(shape, 3),
                       "drift_ms": p_drift, "level_db": round(level, 1), "silent": silent})
+    stage_tiers = [stage["license_tier"] for stage in pipeline] if pipeline else [models.classify_license(spec)]
+    license_tier = models.most_restrictive_tier(stage_tiers)
+    commercial_safe = all(stage["commercial_safe"] for stage in pipeline) if pipeline else bool(spec["commercial_safe"])
     source = {
         "provider": PROVIDERS[backend], "mode": mode, "model": model_id, "model_sha": model_sha,
-        "weights_license": HYBRID_LICENSE if hybrid else spec["weights_license"], "sample_locked": sample_locked,
+        "weights_license": HYBRID_LICENSE if hybrid else spec["weights_license"],
+        "license_tier": license_tier, "commercial_safe": commercial_safe,
+        "sample_locked": sample_locked, "remainder_folded": True,
         "raw_residual_rms_db": raw_db, "residual_rms_db": residual_db, "quality": quality,
     }
     if model_id in (KIM, HYBRID):

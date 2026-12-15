@@ -76,10 +76,23 @@ final class ReleaseChecklistTests: XCTestCase {
         m.stem_provenance?.model = "kim-melband-roformer+scnet-large"
         m.stem_provenance?.weights_license = "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)"
         XCTAssertEqual(summary(m, codec).license, .review)
+        // Legacy Kim provenance without license_tier still classifies as dataset_notice (.review)
         m.stem_provenance?.weights_license = "MIT (KimberleyJSN)"
         m.stem_provenance?.model = "kim-melband-roformer"
         m.stem_provenance?.commercial_safe = true
+        let kimSummary = summary(m, codec)
+        XCTAssertEqual(kimSummary.license, .review)
+        XCTAssertEqual(kimSummary.licenseTier, .datasetNotice)
+
+        // Cleared external stems classify as .checked; unverified external classify as .pending
+        m.stem_provenance = MasterFile.StemProvenance(
+            provider: "external", model: nil, weights_license: nil,
+            license_tier: "cleared", commercial_safe: true, used_stems: ["vocals"], used_in_master: true
+        )
         XCTAssertEqual(summary(m, codec).license, .checked)
+        m.stem_provenance?.license_tier = "unverified"
+        m.stem_provenance?.commercial_safe = false
+        XCTAssertEqual(summary(m, codec).license, .pending)
     }
 
     func testCodecOverAndMissedCeiling() {

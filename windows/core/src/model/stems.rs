@@ -24,9 +24,21 @@ pub struct StemsSource {
     pub model_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weights_license: Option<String>,
-    /// the stems add up to the original sample for sample (a local split)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_safe: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<String>,
+    /// the stems add up to the original sample for sample (a local split or verified lossless external WAVs)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remainder_folded: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_residual_rms_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,14 +57,96 @@ pub struct StemsSource {
     pub extra: Extra,
 }
 
+/// Canonical 4-state stem provenance tier aligned with Python `models.py` and Swift `StemsFile.LicenseTier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LicenseTier {
+    Cleared,
+    Unverified,
+    DatasetNotice,
+    AuthorRestricted,
+}
+
+impl LicenseTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LicenseTier::Cleared => "cleared",
+            LicenseTier::Unverified => "unverified",
+            LicenseTier::DatasetNotice => "dataset_notice",
+            LicenseTier::AuthorRestricted => "author_restricted",
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<LicenseTier> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cleared" => Some(LicenseTier::Cleared),
+            "unverified" => Some(LicenseTier::Unverified),
+            "dataset_notice" => Some(LicenseTier::DatasetNotice),
+            "author_restricted" => Some(LicenseTier::AuthorRestricted),
+            _ => None,
+        }
+    }
+
+    pub fn requires_review(self) -> bool {
+        matches!(self, LicenseTier::DatasetNotice | LicenseTier::AuthorRestricted)
+    }
+}
+
 /// The engine's `LOCAL_PROVIDERS`.
 pub const LOCAL_PROVIDERS: [&str; 2] = ["local-mlx", "local-onnx"];
-/// The words that mark weights a released song should not carry: the Mac's `StemsFile.Source.researchMarkers`
-/// and the release checklist's restricted terms.
-pub const RESEARCH_MARKERS: [&str; 7] =
-    ["#327", "musdb18", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc"];
+/// Author-restricted markers (`author_restricted`).
+pub const RESTRICTED_MARKERS: [&str; 8] = [
+    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc", "연구용", "비상업",
+];
+/// Non-commercial training dataset markers (`dataset_notice`).
+pub const DATASET_NOTICE_MARKERS: [&str; 3] = ["musdb18", "moisesdb", "dataset_notice"];
+pub const RESTRICTED_MODEL_IDS: [&str; 2] = ["htdemucs", "htdemucs_6s"];
+pub const DATASET_NOTICE_MODEL_IDS: [&str; 6] = [
+    "kim-melband-roformer",
+    "kim-melband-roformer-onnx",
+    "mel-roformer-kim-vocal-2",
+    "scnet-large",
+    "scnet-large-onnx",
+    "kim-melband-roformer+scnet-large",
+];
+/// Combined markers for legacy standalone `is_research_weights(Option<&str>)` callers.
+pub const RESEARCH_MARKERS: [&str; 11] = [
+    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc",
+    "연구용", "비상업", "musdb18", "moisesdb", "dataset_notice",
+];
 
-/// Whether a weights licence is research-only or non-commercial (case ignored).
+/// Classify stem source/provenance into the canonical 4-state tier.
+pub fn classify_license(
+    license_tier: Option<&str>,
+    weights_license: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
+    commercial_safe: Option<bool>,
+) -> LicenseTier {
+    if let Some(parsed) = license_tier.and_then(LicenseTier::from_str_opt) {
+        return parsed;
+    }
+    let text = weights_license.unwrap_or("").to_lowercase();
+    let model_name = model.unwrap_or("").trim().to_lowercase();
+    let mut tokens = model_name.split(['+', ',']).map(str::trim);
+    if RESTRICTED_MARKERS.iter().any(|m| text.contains(m))
+        || tokens.any(|t| RESTRICTED_MODEL_IDS.contains(&t))
+        || model_name.contains("htdemucs")
+    {
+        return LicenseTier::AuthorRestricted;
+    }
+    let mut tokens = model_name.split(['+', ',']).map(str::trim);
+    if DATASET_NOTICE_MARKERS.iter().any(|m| text.contains(m))
+        || tokens.any(|t| DATASET_NOTICE_MODEL_IDS.contains(&t))
+    {
+        return LicenseTier::DatasetNotice;
+    }
+    if provider.is_some_and(|p| p.eq_ignore_ascii_case("aftertake-beat")) || commercial_safe == Some(true) {
+        return LicenseTier::Cleared;
+    }
+    LicenseTier::Unverified
+}
+
+/// Whether a weights licence text carries research or dataset-notice markers (case ignored).
 pub fn is_research_weights(license: Option<&str>) -> bool {
     match license {
         Some(text) if !text.is_empty() => {
@@ -69,9 +163,19 @@ impl StemsSource {
         self.provider.as_deref().is_some_and(|p| LOCAL_PROVIDERS.contains(&p))
     }
 
-    /// Its weights may not go into a released song (research / MUSDB18 #327, or a non-commercial licence).
+    pub fn license_tier(&self) -> LicenseTier {
+        classify_license(
+            self.license_tier.as_deref(),
+            self.weights_license.as_deref(),
+            self.model.as_deref(),
+            self.provider.as_deref(),
+            self.commercial_safe,
+        )
+    }
+
+    /// Its weights require review before commercial release (`dataset_notice` or `author_restricted`).
     pub fn is_research_weights(&self) -> bool {
-        is_research_weights(self.weights_license.as_deref())
+        self.license_tier().requires_review()
     }
 }
 
@@ -88,8 +192,22 @@ pub struct StemsBackup {
     pub at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weights_license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_tier: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl StemsBackup {
+    pub fn license_tier(&self) -> LicenseTier {
+        classify_license(
+            self.license_tier.as_deref(),
+            self.weights_license.as_deref(),
+            None,
+            self.provider.as_deref(),
+            None,
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -147,6 +265,8 @@ pub struct StemsFile {
     /// When the engine wrote it: a new import may reuse the same file names with new sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_sha256: Option<String>,
     pub parts: Vec<StemPart>,
@@ -365,11 +485,16 @@ mod tests {
         assert!(source("local-mlx", "").is_local_split() && source("local-onnx", "").is_local_split());
         assert!(!source("suno", "").is_local_split() && !source("aftertake-beat", "").is_local_split());
         assert!(!StemsSource::default().is_local_split());
-        for license in ["Research / MUSDB18 (#327)", "musdb18", "RESEARCH only", "CC-BY-NC-SA-4.0", "Non-Commercial"] {
+        for license in ["Research / MUSDB18 (#327)", "musdb18", "MoisesDB", "RESEARCH only", "CC-BY-NC-SA-4.0", "Non-Commercial"] {
             assert!(source("local-mlx", license).is_research_weights(), "{license}");
         }
         for license in ["", "MIT", "MIT (KimberleyJSN)", "Apache-2.0"] {
             assert!(!source("local-mlx", license).is_research_weights(), "{license}");
         }
+        assert_eq!(classify_license(None, Some("MIT"), Some("kim-melband-roformer"), Some("local-mlx"), Some(true)), LicenseTier::DatasetNotice);
+        assert_eq!(classify_license(None, None, Some("htdemucs"), Some("local-mlx"), None), LicenseTier::AuthorRestricted);
+        assert_eq!(classify_license(None, None, None, Some("aftertake-beat"), None), LicenseTier::Cleared);
+        assert_eq!(classify_license(None, None, None, Some("external"), Some(true)), LicenseTier::Cleared);
+        assert_eq!(classify_license(None, None, None, Some("external"), None), LicenseTier::Unverified);
     }
 }

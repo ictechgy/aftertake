@@ -417,6 +417,28 @@
         }
       }
     },
+    "%@ 분리 모델은 오픈 가중치지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB 등)이 포함되어 있어요. 상업 발매 전 확인하세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The %@ model has open weights, but its training data includes research/noncommercial audio (such as MUSDB18 and MoisesDB). Review before commercial release."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 分離モデルはオープンウェイトですが、学習データに研究用・非商用音源（MUSDB18・MoisesDB 等）が含まれています。商用リリース前にご確認ください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 分离模型虽采用开放权重，但其训练数据包含研究或非商业音频（如 MUSDB18、MoisesDB 等）。商业发行前请先核对。"
+          }
+        }
+      }
+    },
     "%@ 스케일 음을 밝게 표시해요": {
       "localizations": {
         "en": {
@@ -2524,6 +2546,28 @@
         }
       }
     },
+    "4스템(보컬·드럼·베이스·그 밖)에 쓰는 가중치(Demucs #327, SCNet-large, Kim)는 연구 전용 제한 또는 MUSDB18·MoisesDB 등 비상업·교육용 학습 데이터 조건이 있어요. 상업 발매곡에는 청취·참고용이나 DAW 등 권리가 정리된 외부 무손실 WAV 스템 사용을 권장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The 4-stem weights (Demucs #327, SCNet-large, Kim) carry author research restrictions or noncommercial/educational dataset terms (such as MUSDB18 and MoisesDB). For commercial releases, use them only for auditioning or import cleared lossless WAV stems from your DAW."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4ステム（ボーカル・ドラム・ベース・その他）で使うウェイト（Demucs #327、SCNet-large、Kim）には、研究専用制限や MUSDB18・MoisesDB などの非商用・教育用データセット条件があります。商用リリース曲では試聴・確認用にとどめ、DAW 等で権利を整理した外部ロスレス WAV ステムのご利用をおすすめします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 分轨（人声、鼓、贝斯、其他）所用权重（Demucs #327、SCNet-large、Kim）包含作者研究限制或 MUSDB18、MoisesDB 等非商业／教育数据集条件。商业发行歌曲建议仅作试听参考，或从 DAW 等导出权利清晰的外部无损 WAV 分轨。"
+          }
+        }
+      }
+    },
     "7.5kHz 위 자극적인 고음을 살짝 낮춰 귀를 편하게 해요": {
       "localizations": {
         "en": {
@@ -4043,6 +4087,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "GM 铺底"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer 가중치는 2026-04-22에 MIT로 재라이선스되었으나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습을 밝혔어요. 상업 발매곡은 이용 조건을 확인하고, 필요 시 DAW/상용 도구의 무손실 WAV 스템 가져오기를 사용하세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer weights were relicensed to MIT on 2026-04-22, but the author disclosed ~1,400 training tracks including MUSDB18 and MoisesDB (noncommercial/research). Check terms before commercial release, or import lossless WAV stems from your DAW or commercial tool."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer のウェイトは 2026-04-22 に MIT へ再ライセンスされましたが、原著者は MUSDB18・MoisesDB（非商用・研究用）を含む約 1,400 曲での学習を公表しています。商用リリース前に条件をご確認のうえ、必要に応じて DAW や商用ツールのロスレス WAV ステム取り込みをご利用ください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer 权重已于 2026-04-22 变更为 MIT 许可，但原作者披露其训练使用了包含 MUSDB18 与 MoisesDB（非商业／研究用）在内的约 1,400 首曲目。商业发行前请核对使用条件，必要时可导入 DAW 或商业工具的无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer uses MIT weights, but the author disclosed training on MUSDB18 and MoisesDB (noncommercial/research). Your existing stems will be backed up; for commercial releases, you can also import lossless external WAV stems from your DAW."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer のウェイトは MIT ですが、原著者は MUSDB18・MoisesDB（非商用・研究用）を含む学習を公表しています。既存のステムは保管され、商用リリースには DAW 等のロスレス外部 WAV ステム取り込みも利用できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer 权重虽为 MIT 许可，但原作者披露训练数据包含 MUSDB18 与 MoisesDB（非商业／研究用）。原有分轨会被备份保留；如需商业发行，也可导入 DAW 等外部无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 발매 전 확인이 필요해요. 지금 스템(%@ %lld개)은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer (relicensed to MIT on 2026-04-22) was trained with datasets including MUSDB18 and MoisesDB (noncommercial/research), so review before release. Your current %@ stems (%lld) will be kept so you can restore them later."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 MIT 再ライセンス）は学習データに MUSDB18・MoisesDB（非商用・研究用）を含むため、公開前の確認が必要です。現在の %@ ステム（%lld 個）は保管され、「以前のステムに戻す」で復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 改用 MIT 许可）的训练数据包含 MUSDB18 与 MoisesDB（非商业／研究用），发行前需确认。当前的 %@ 分轨（%lld 个）将被备份，可随时还原。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 상업 발매 전 확인이 필요해요. 또는 DAW에서 뽑은 무손실 WAV 스템을 가져와 쓸 수도 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer (relicensed to MIT on 2026-04-22) was trained with datasets including MUSDB18 and MoisesDB (noncommercial/research), so review before commercial release. You can also import lossless WAV stems exported from your DAW."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 MIT 再ライセンス）は学習データに MUSDB18・MoisesDB（非商用・研究用）を含むため、商用リリース前の確認が必要です。DAW から書き出したロスレス WAV ステムを取り込んで使うこともできます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（2026-04-22 改用 MIT 许可）的训练数据包含 MUSDB18 与 MoisesDB（非商业／研究用），商业发行前需确认。您也可以导入从 DAW 导出的无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer (MIT) includes MUSDB18 and MoisesDB in training; review before release."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（MIT）は学習に MUSDB18・MoisesDB を含むため、公開前の確認が必要です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（MIT）训练中包含 MUSDB18 与 MoisesDB，发行前请核对。"
           }
         }
       }
@@ -13782,6 +13936,28 @@
         }
       }
     },
+    "로컬 4스템 (데이터셋·연구용 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local 4 stems (dataset & research notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル4ステム（データセット・研究案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 4 分轨（数据集与研究说明）"
+          }
+        }
+      }
+    },
     "로컬 4스템 (연구용 가중치)": {
       "localizations": {
         "en": {
@@ -13800,6 +13976,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地 4 分轨（研究权重）"
+          }
+        }
+      }
+    },
+    "로컬 4스템으로 바꾸기 (데이터셋·연구용 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to local 4 stems (dataset & research notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル4ステムへ変更（データセット・研究案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用本地 4 分轨（数据集与研究说明）"
           }
         }
       }
@@ -13826,6 +14024,28 @@
         }
       }
     },
+    "로컬 보컬 분리 (Kim · 데이터셋 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local vocal split (Kim · dataset notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離（Kim・データセット案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地人声分离（Kim · 数据集说明）"
+          }
+        }
+      }
+    },
     "로컬 보컬 분리 (MIT · 무료)": {
       "localizations": {
         "en": {
@@ -13848,6 +14068,28 @@
         }
       }
     },
+    "로컬 보컬 분리 (데이터셋 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local vocal split (dataset notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離（データセット案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地人声分离（数据集说明）"
+          }
+        }
+      }
+    },
     "로컬 보컬 분리 시작": {
       "localizations": {
         "en": {
@@ -13866,6 +14108,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "开始本地人声分离"
+          }
+        }
+      }
+    },
+    "로컬 보컬 분리 시작…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start local vocal split…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離を開始…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始本地人声分离…"
+          }
+        }
+      }
+    },
+    "로컬 보컬 분리 안내 확인": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm local vocal split notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離の案内確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认本地人声分离提示"
+          }
+        }
+      }
+    },
+    "로컬 보컬 분리(Kim MelBand RoFormer · MIT, 학습 데이터에 MUSDB18·MoisesDB 포함)로 나누거나, 외부 DAW 무손실 WAV 스템을 가져와 쓸 수 있어요. 기존 스템은 보관해 두어 되돌릴 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can split locally with Kim MelBand RoFormer (MIT weights, trained with MUSDB18 and MoisesDB) or import verified lossless WAV stems from an external DAW. Existing stems are backed up so you can restore them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kim MelBand RoFormer（MIT ウェイト、学習データに MUSDB18・MoisesDB を含む）でローカル分離するか、外部 DAW のロスレス WAV ステムを取り込んで使えます。既存のステムは保管され元に戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可通过本地人声分离（Kim MelBand RoFormer · MIT，训练数据含 MUSDB18·MoisesDB）拆分，或导入外部 DAW 无损 WAV 分轨。原有分轨会被保留以便还原。"
           }
         }
       }
@@ -13914,6 +14222,50 @@
         }
       }
     },
+    "로컬 보컬 분리로 바꾸기 (데이터셋 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to local vocal split (dataset notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離へ変更（データセット案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "改用本地人声分离（数据集说明）"
+          }
+        }
+      }
+    },
+    "로컬 보컬 분리를 시작할까요?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start local vocal split?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルボーカル分離を開始しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要开始本地人声分离吗？"
+          }
+        }
+      }
+    },
     "로컬 분리": {
       "localizations": {
         "en": {
@@ -13954,6 +14306,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 条本地分离分轨"
+          }
+        }
+      }
+    },
+    "로컬 분리 %lld개 (데이터셋 안내)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local split, %lld stems (dataset notice)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離 %lld個（データセット案内）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地分离 %lld 个分轨（数据集提示）"
           }
         }
       }
@@ -14020,6 +14394,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地分离（MIT）"
+          }
+        }
+      }
+    },
+    "로컬 분리 (데이터셋 안내 · MIT)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local split (dataset notice · MIT)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離（データセット案内・MIT）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地分离（数据集提示 · MIT）"
           }
         }
       }
@@ -14134,6 +14530,28 @@
         }
       }
     },
+    "로컬 스템 분리 안내에 동의해야 분리할 수 있어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree to the local stem separation notice before splitting"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカルステム分離の案内に同意してから分離を実行してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先同意本地分轨提示后再执行分离"
+          }
+        }
+      }
+    },
     "로컬 스템 분리 환경이 아직 준비되지 않았어요": {
       "localizations": {
         "en": {
@@ -14240,6 +14658,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已完成本地分轨"
+          }
+        }
+      }
+    },
+    "로컬로 나눈 스템(데이터셋 안내 확인 필요)이나 검증된 외부 무손실 WAV는 합치면 원곡과 같아서, 음정/박자 카드로 한 음을 옮길 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Locally split stems (dataset notice applies) and verified external lossless WAV stems sum back to the original, letting you shift notes with the Pitch/Timing card."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離したステム（データセット案内あり）や検証済みの外部ロスレス WAV は合計すると原曲と一致するため、音程／タイミングカードで1音単位の調整ができます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地分离的分轨（需确认数据集说明）与经验证的外部无损 WAV 分轨可精确相加还原原曲，因此可使用音高／节奏卡片移动单个音符。"
           }
         }
       }
@@ -19156,6 +19596,28 @@
         }
       }
     },
+    "보컬·드럼·베이스·그 밖 4개 스템으로 다시 나눠요. 연구용·비상업 학습 데이터 조건이 있어 먼저 안내를 확인해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Splits again into vocals, drums, bass, and other. Review the research/noncommercial training-data notice first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカル・ドラム・ベース・その他の4ステムに分け直します。研究用・非商用学習データの条件があるため、先に案内を確認します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新拆分为人声、鼓、贝斯和其他 4 个分轨。因涉及研究或非商业训练数据条件，将先请您确认说明。"
+          }
+        }
+      }
+    },
     "보컬·드럼·베이스·그 밖으로 나눠요. 연구용 가중치라 먼저 안내를 확인해요": {
       "localizations": {
         "en": {
@@ -19174,6 +19636,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "拆分为人声、鼓、贝斯与其他四轨。使用研究权重，需先确认提示。"
+          }
+        }
+      }
+    },
+    "보컬·드럼·베이스·그 밖으로 나눠요. 연구용·비상업 데이터셋 조건이 있어 먼저 안내를 확인해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Splits into vocals, drums, bass, and other. Review the research/noncommercial dataset notice first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカル・ドラム・ベース・その他に分けます。研究用・非商用データセット条件があるため、先に案内を確認します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拆分为人声、鼓、贝斯和其他分轨。因包含研究或非商业数据集条件，将先请您确认说明。"
           }
         }
       }
@@ -25180,6 +25664,28 @@
         }
       }
     },
+    "안내 확인하고 분리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirm notice & split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "案内を確認して分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认说明并分离"
+          }
+        }
+      }
+    },
     "알맞게": {
       "localizations": {
         "en": {
@@ -26474,6 +26980,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用研究权重拆分 4 分轨"
+          }
+        }
+      }
+    },
+    "연구용·데이터셋 안내 확인 후 4스템 나누기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review research & dataset notice for 4-stem split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究・データセット案内を確認して4ステム分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认研究与数据集说明后拆分 4 分轨"
           }
         }
       }
@@ -27930,6 +28458,94 @@
         }
       }
     },
+    "외부 스템": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ステム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分轨"
+          }
+        }
+      }
+    },
+    "외부 스템 (샘플 동기화)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External stems (sample-locked)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ステム（サンプル同期）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分轨（采样对齐）"
+          }
+        }
+      }
+    },
+    "외부 스템 (확인됨)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External stems (cleared)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ステム（確認済み）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分轨（已确认）"
+          }
+        }
+      }
+    },
+    "외부에서 새로 만든 스템이라 원곡과 똑같지는 않아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들어요. 흐린 이름은 듣기 전용이에요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External generative stems do not sum identically to the original. Fixes on one stem are still applied on top of the original mix. Dimmed stems are listen-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部で生成されたステムは原曲と完全には一致しません。特定のステムを修正しても仕上げは原曲をベースに行われます。薄い名前のステムは試聴専用です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部生成的分轨不会与原曲完全逐采样一致。针对单个分轨所做的修复仍会叠加在原曲之上。浅色名称仅支持试听。"
+          }
+        }
+      }
+    },
     "왼쪽": {
       "localizations": {
         "en": {
@@ -28322,6 +28938,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "保持原音量"
+          }
+        }
+      }
+    },
+    "원곡과 샘플 단위로 일치하는 스템이라 합치면 원곡과 같아요. 한 스템에서 수정해도 수정본은 원곡 위에 만들고, 음정/박자 카드로 한 음을 옮길 수 있어요. 흐린 이름은 듣기 전용이에요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These sample-locked stems sum back to the original mix. Fixes on one stem are rendered over the original, and notes can be moved with the Pitch/Timing card. Dimmed stems are listen-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原曲とサンプル単位で一致するステムのため、合計すると原曲に戻ります。1つのステムで修正しても仕上がりは原曲上に反映され、音程／タイミングカードで音を動かせます。薄い名前は試聴専用です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些分轨与原曲按采样精确对齐，相加即可还原原曲。单个分轨的修复会写回原曲，并可使用音高／节奏卡片移动音符。浅色名称仅支持试听。"
           }
         }
       }
@@ -29604,6 +30242,28 @@
         }
       }
     },
+    "음정/박자 편집이나 직접 다시 부르기가 필요하면 이 Mac에서 다시 나누거나 무손실 외부 WAV를 가져와 쓸 수 있어요. 지금 스템은 보관해 두어 되돌릴 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If you need Pitch/Timing edits or vocal retakes, you can split on this Mac or import verified lossless WAV stems. Your current stems are backed up so you can restore them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音程／タイミング編集やボーカルの再録音が必要な場合は、この Mac で分け直すか、ロスレスの外部 WAV を取り込んで使えます。現在のステムは保管され元に戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果需要进行音高／节奏编辑或人声重录，可在此 Mac 上重新分离或导入外部无损 WAV 分轨。当前分轨会保留以便随时还原。"
+          }
+        }
+      }
+    },
     "음정이 조금 낮음": {
       "localizations": {
         "en": {
@@ -30110,6 +30770,28 @@
         }
       }
     },
+    "이 Mac에서 보컬과 반주로 나눠요. Kim(MIT) 가중치는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Splits into vocals and accompaniment on this Mac. Kim (MIT) weights include MUSDB18 and MoisesDB in training, so a notice appears first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac でボーカルと伴奏に分けます。Kim（MIT）ウェイトは学習に MUSDB18・MoisesDB を含むため、先に案内を表示します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此 Mac 上拆分为人声与伴奏。Kim（MIT）权重训练包含 MUSDB18·MoisesDB，将先显示提示说明。"
+          }
+        }
+      }
+    },
     "이 Mac에서 보컬과 반주로 나눠요. 크레딧이 들지 않고, 가중치는 MIT 라이선스예요. 처음엔 모델을 내려받아요": {
       "localizations": {
         "en": {
@@ -30128,6 +30810,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在本 Mac 上本地分离人声与伴奏。不消耗积分，权重采用 MIT 协议（首次使用将下载模型）。"
+          }
+        }
+      }
+    },
+    "이 Mac에서 보컬과 반주를 다시 나눠요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Splits vocals and accompaniment again on this Mac. Kim MelBand RoFormer (MIT) includes MUSDB18 and MoisesDB in training, so a notice appears first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac でボーカルと伴奏を分け直します。Kim MelBand RoFormer（MIT）は学習に MUSDB18・MoisesDB を含むため、先に案内を表示します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此 Mac 上重新分离人声与伴奏。Kim MelBand RoFormer（MIT）训练中包含 MUSDB18·MoisesDB，将先显示确认提示。"
           }
         }
       }
@@ -34304,6 +35008,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "要用本地人声分离替换当前分轨吗？"
+          }
+        }
+      }
+    },
+    "지금 쓰던 스템(%@)을 이 Mac에서 나눈 보컬·반주로 바꿔요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replaces your current stems (%@) with a local vocal/accompaniment split on this Mac. Kim MelBand RoFormer (MIT) includes MUSDB18 and MoisesDB in training, so check before release. Your existing stems will be backed up so you can restore them."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のステム（%@）をこの Mac で分離したボーカル／伴奏に置き換えます。Kim MelBand RoFormer（MIT）は学習に MUSDB18・MoisesDB を含むため、公開前の確認が必要です。既存のステムは保管され、「以前のステムに戻す」で復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将当前分轨（%@）替换为此 Mac 本地分离的人声与伴奏。Kim MelBand RoFormer（MIT）训练包含 MUSDB18·MoisesDB，发行前请核对。原有分轨会被备份，可随时还原。"
           }
         }
       }

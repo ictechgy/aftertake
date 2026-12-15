@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::SongApp;
+use crate::model::stems::LicenseTier;
 use crate::model::text::{Arg, Text};
 use crate::model::{Candidate, CheckupFile, CodecFile, CodecVersion, MasterFile};
 
@@ -46,6 +47,7 @@ pub struct ReleaseChecklist {
     pub loudness: CheckState,
     pub codec: CheckState,
     pub license: CheckState,
+    pub license_tier: Option<LicenseTier>,
     pub comparison: CheckState,
     pub melody_warnings: usize,
     pub seam_warnings: usize,
@@ -102,34 +104,31 @@ impl ReleaseChecklist {
             }
             _ => CheckState::Pending,
         };
-        let license = match current.and_then(|m| m.stem_provenance.as_ref()) {
+        let (license, license_tier) = match current.and_then(|m| m.stem_provenance.as_ref()) {
             Some(p) => {
-                let terms = p.weights_license.as_deref().unwrap_or("").to_lowercase();
-                let restricted = p.commercial_safe == Some(false)
-                    || (p.commercial_safe.is_none() && p.model.as_deref().is_some_and(|m| m.to_lowercase().contains("demucs")))
-                    || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc", "musdb18"].iter().any(|t| terms.contains(t));
-                if restricted {
-                    CheckState::Review
-                } else if p.commercial_safe == Some(true) {
-                    CheckState::Checked
-                } else {
-                    CheckState::Pending
-                }
+                let tier = p.license_tier();
+                let state = match tier {
+                    LicenseTier::AuthorRestricted | LicenseTier::DatasetNotice => CheckState::Review,
+                    LicenseTier::Cleared => CheckState::Checked,
+                    LicenseTier::Unverified => CheckState::Pending,
+                };
+                (state, Some(tier))
             }
             // older exports can lack the provenance record even when a fix used a stem
             None => {
-                if current.is_none() || chosen.iter().any(|c| c.is_none_or(|c| c.stem.is_some())) {
+                let state = if current.is_none() || chosen.iter().any(|c| c.is_none_or(|c| c.stem.is_some())) {
                     CheckState::Pending
                 } else {
                     CheckState::Checked
-                }
+                };
+                (state, None)
             }
         };
         let comparison = match comparison {
             None | Some(0) => CheckState::Pending,
             Some(_) => CheckState::Review,
         };
-        ReleaseChecklist { checkup: checkup_state, quality, loudness, codec: codec_state, license, comparison, melody_warnings, seam_warnings, unchecked }
+        ReleaseChecklist { checkup: checkup_state, quality, loudness, codec: codec_state, license, license_tier, comparison, melody_warnings, seam_warnings, unchecked }
     }
 }
 
@@ -290,7 +289,11 @@ impl SongApp {
         let license_detail = match s.license {
             CheckState::Review => {
                 let name = self.master.as_ref().and_then(|m| m.stem_provenance.as_ref()).and_then(|p| p.model.clone()).map_or_else(|| Text::key("스템"), Text::plain);
-                Text::with("%@ 분리 모델에 연구용 또는 비상업용 조건이 있어요. 사용 범위를 확인하세요.", vec![Arg::Text(name)])
+                if s.license_tier == Some(LicenseTier::DatasetNotice) {
+                    Text::with("%@ 분리 모델은 오픈 가중치지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB 등)이 포함되어 있어요. 상업 발매 전 확인하세요.", vec![Arg::Text(name)])
+                } else {
+                    Text::with("%@ 분리 모델에 연구용 또는 비상업용 조건이 있어요. 사용 범위를 확인하세요.", vec![Arg::Text(name)])
+                }
             }
             CheckState::Checked => Text::key("기록된 스템 제한이 없어요. 원곡과 음원의 권리는 별도로 확인하세요."),
             CheckState::Pending => Text::key("완성본의 스템 출처와 모델 이용 조건을 확인하세요."),

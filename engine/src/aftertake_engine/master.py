@@ -31,7 +31,7 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
-from . import _os
+from . import _os, models, stems
 from .candidates import MAX_LAG, measure_lag
 from .checks import master_diagnostics, melody_check, seam_check
 from .limiter import true_peak_limit
@@ -599,6 +599,16 @@ def build(project: Project) -> dict:
         return _build(project)
 
 
+def _stem_part_of(c: dict) -> str | None:
+    stem = c.get("stem")
+    if isinstance(stem, dict):
+        part = stem.get("part")
+        return str(part) if part else None
+    if isinstance(stem, str) and stem:
+        return stem
+    return None
+
+
 def _build(live: Project) -> dict:
     """build() under the lock."""
     project = _Frozen(live)
@@ -679,23 +689,64 @@ def _build(live: Project) -> dict:
         diagnostics = master_diagnostics(y_release, sr, after=after)
         del y_release
         stems_data = read_json(project.root / "stems.json") or {}
-        used_stems = sorted({str(c["stem"]) for c in members if c.get("stem")})
+        has_stems = isinstance(stems_data, dict) and bool(stems_data.get("parts"))
+        closure_ids: set[str] = set()
+        closure: list[dict] = []
+        for c in members:
+            for cid in [c["id"], *_ancestors(c, by_id)]:
+                if cid not in closure_ids and cid in by_id:
+                    closure_ids.add(cid)
+                    closure.append(by_id[cid])
+        used_stems = sorted({p for c in closure if (p := _stem_part_of(c))})
+        cand_provs: list[dict] = []
+        for c in closure:
+            if isinstance(c.get("stem_provenance"), dict):
+                cand_provs.append(c["stem_provenance"])
+            elif _stem_part_of(c) is not None and has_stems:
+                cand_provs.append(stems.provenance_snapshot(project, data=stems_data))
+
         stem_provenance = None
-        if isinstance(stems_data, dict) and stems_data.get("parts"):
+        if cand_provs:
+            tier = models.most_restrictive_tier(models.classify_license(p) for p in cand_provs)
+            primary = max(cand_provs, key=lambda p: models._TIER_SEVERITY.get(models.classify_license(p), 1))
+            distinct_sources: list[dict] = []
+            seen_sources: set[tuple] = set()
+            for p in cand_provs:
+                p_tier = models.classify_license(p)
+                key = (p.get("provider"), p.get("model"), p.get("weights_license"), p_tier, p.get("generation"))
+                if key not in seen_sources:
+                    seen_sources.add(key)
+                    src_entry = {
+                        "provider": p.get("provider") or "import",
+                        "license_tier": p_tier,
+                        "commercial_safe": p_tier == "cleared",
+                    }
+                    for fk in ("model", "weights_license", "generation", "part", "tool", "terms_url"):
+                        if (val := p.get(fk)) is not None:
+                            src_entry[fk] = val
+                    distinct_sources.append(src_entry)
+            stem_provenance = {
+                "provider": primary.get("provider") or "import",
+                "model": primary.get("model"),
+                "weights_license": primary.get("weights_license"),
+                "license_tier": tier,
+                "commercial_safe": tier == "cleared",
+                "used_stems": used_stems,
+                "used_in_master": True,
+                **({"sources": distinct_sources} if len(distinct_sources) > 1 else {}),
+            }
+        elif has_stems:
             s_src = stems_data.get("source") if isinstance(stems_data.get("source"), dict) else {}
-            w_lic = s_src.get("weights_license")
-            # MUSDB18 counts too: SCNet-large's MIT weights (the hybrid 4-stem split) were trained on it alone
-            non_comm = isinstance(w_lic, str) and (
-                "#327" in w_lic or "research" in w_lic.lower() or "non-commercial" in w_lic.lower()
-                or "musdb18" in w_lic.lower()
-            )
-            if used_stems or non_comm:
+            current_tier = models.classify_license(s_src)
+            if current_tier in ("author_restricted", "dataset_notice"):
                 stem_provenance = {
-                    "provider": s_src.get("provider") or "suno",
+                    "provider": stems._provider_of(s_src),
                     "model": s_src.get("model"),
-                    "weights_license": w_lic,
-                    "commercial_safe": not non_comm,
-                    "used_stems": used_stems,
+                    "weights_license": s_src.get("weights_license"),
+                    "license_tier": current_tier,
+                    "commercial_safe": False,
+                    "used_stems": [],
+                    "used_in_master": False,
                 }
         out = {
             "schema_version": SCHEMA_VERSION, "created": now_iso(), "file": rel,
@@ -1137,7 +1188,14 @@ def readme(r: dict) -> str:
         used = ", ".join(spv.get("used_stems") or []) or "none directly in fixes"
         lic = f" ({spv['weights_license']})" if spv.get("weights_license") else ""
         model_info = f" `{spv['model']}`" if spv.get("model") else ""
-        notice = " — research/non-commercial weights notice (#327 / MUSDB18) applies." if not spv.get("commercial_safe", True) else ""
+        tier = models.classify_license(spv)
+        notice_map = {
+            "author_restricted": " — research/non-commercial weights notice (#327 / MUSDB18) applies.",
+            "dataset_notice": " — open weights trained on non-commercial dataset(s) (MUSDB18 / MoisesDB); review before commercial release.",
+            "unverified": " — unverified external stem provenance; confirm commercial rights independently.",
+            "cleared": "",
+        }
+        notice = notice_map.get(tier, "")
         rows += ["", "## Stems", "",
                  f"- Source `{spv.get('provider')}`{model_info}{lic}; stems used: {used}{notice}"]
     cp = r.get("codec_preview")

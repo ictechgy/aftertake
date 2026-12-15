@@ -674,3 +674,58 @@ def test_master_diagnostics_chunked_matches_boundaries():
     assert d["clip_runs"] == 1
     assert d["plr_db"] == 13.5
     assert d["true_peak_4x_db"] == pytest.approx(true_peak_4x_db(y), abs=0.01)
+
+
+def test_master_tracks_historical_and_ancestor_stem_provenance_without_faking_suno(song):
+    # Render/add candidate on htdemucs + derived base candidate, then replace stems.json with cleared external
+    write_json(song.root / "stems.json", {
+        "schema_version": 1, "generation": "aaa111",
+        "source": {"provider": "local-mlx", "model": "htdemucs", "weights_license": "Research / MUSDB18 (#327)",
+                   "license_tier": "author_restricted", "commercial_safe": False, "sample_locked": True},
+        "parts": [{"part": "vocals", "name": "보컬", "file": "stems/vocals-aaa111.wav", "fix": True, "pitch_ok": True}],
+    })
+    cand1 = song.root / "cand1.wav"
+    encode(_noise(6.0, seed=1), cand1, SR)
+    c1 = C.add_candidate(
+        song, cand1, "스템 수정본", "m1",
+        extra={
+            "stem": {"part": "vocals", "name": "보컬", "generation": "aaa111", "pitch_ok": True},
+            "stem_provenance": {
+                "provider": "local-mlx", "model": "htdemucs",
+                "weights_license": "Research / MUSDB18 (#327)",
+                "license_tier": "author_restricted", "commercial_safe": False, "generation": "aaa111",
+            },
+        },
+    )
+    cand2 = song.root / "cand2.wav"
+    encode(_noise(6.0, seed=2), cand2, SR)
+    c2 = C.add_candidate(song, cand2, "후속 수정본", "m1", base_candidate_id=c1["id"])
+    _choose(song, m1=c2["id"])
+
+    # Overwrite stems.json later with cleared external WAVs: master must still carry ancestor htdemucs provenance!
+    write_json(song.root / "stems.json", {
+        "schema_version": 1, "generation": "bbb222",
+        "source": {"provider": "external", "tool": "DAW", "license_tier": "cleared", "commercial_safe": True, "sample_locked": True},
+        "parts": [{"part": "vocals", "name": "보컬", "file": "stems/vocals-bbb222.wav", "fix": True, "pitch_ok": True}],
+    })
+    res = M.build(song)
+    spv = res["stem_provenance"]
+    assert spv["license_tier"] == "author_restricted" and spv["commercial_safe"] is False
+    assert spv["used_in_master"] is True and spv["used_stems"] == ["vocals"]
+
+    # Plain unverified import used in master never pretends provider="suno" or commercial_safe=True
+    write_json(song.root / "stems.json", {
+        "schema_version": 1, "generation": "ccc333",
+        "source": {},
+        "parts": [{"part": "vocals", "name": "보컬", "file": "stems/vocals-ccc333.wav", "fix": True, "pitch_ok": False}],
+    })
+    cand3 = song.root / "cand3.wav"
+    encode(_noise(6.0, seed=3), cand3, SR)
+    c3 = C.add_candidate(song, cand3, "외부 스템 수정본", "m2", extra={"stem": {"part": "vocals", "name": "보컬"}})
+    _choose(song, m1="original", m2=c3["id"])
+    res2 = M.build(song)
+    spv2 = res2["stem_provenance"]
+    assert spv2["provider"] == "import"
+    assert spv2["license_tier"] == "unverified"
+    assert spv2["commercial_safe"] is False
+    assert spv2["used_in_master"] is True and spv2["used_stems"] == ["vocals"]

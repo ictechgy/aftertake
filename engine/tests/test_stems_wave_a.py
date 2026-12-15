@@ -190,17 +190,17 @@ def test_precise_quality_runs_more_chunks_and_is_recorded(tmp_path, model_file, 
     vocals, band = _sung(NOTES), _band()
     mix = vocals + band
     project, _ = _stem_project(tmp_path, mix, {})
-    fast = stems_local.separate_local_stems(project, allow_download=False, log=_quiet)
+    fast = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False, log=_quiet)
     n_rate = int(round(len(mix) * 44100 / SR))
     assert onnx_backend[-1].calls == stems_local._chunks(n_rate, 352800, 2)
     assert {k: fast["source"][k] for k in ("quality", "num_overlap", "resampler")} == {
         "quality": "fast", "num_overlap": 2, "resampler": "ffmpeg-swr"}
-    precise = stems_local.separate_local_stems(project, quality="precise", allow_download=False, log=_quiet)
+    precise = stems_local.separate_local_stems(project, quality="precise", accept_research_weights=True, allow_download=False, log=_quiet)
     assert onnx_backend[-1].calls == stems_local._chunks(n_rate, 352800, 4) > stems_local._chunks(n_rate, 352800, 2)
     assert precise["source"]["quality"] == "precise" and precise["source"]["num_overlap"] == 4
     assert "shifts" not in precise["source"] and precise["leftover_db"] < -100
     with pytest.raises(ProjectError, match="fast"):
-        stems_local.separate_local_stems(project, quality="best", allow_download=False, log=_quiet)
+        stems_local.separate_local_stems(project, quality="best", accept_research_weights=True, allow_download=False, log=_quiet)
 
 
 def test_demucs_split_records_its_shifts(tmp_path, model_file, monkeypatch):
@@ -218,7 +218,7 @@ def test_a_cancelled_split_publishes_nothing(tmp_path, model_file, onnx_backend)
     vocals, band = _sung(NOTES), _band()
     project, _ = _stem_project(tmp_path, vocals + band, {})
     with pytest.raises(stems_local.StemsCancelled, match="취소"):
-        stems_local.separate_local_stems(project, allow_download=False, log=_quiet,
+        stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False, log=_quiet,
                                          cancel_check=lambda: bool(onnx_backend) and onnx_backend[-1].calls >= 1)
     assert onnx_backend[-1].calls == 1
     assert not (project.root / "stems.json").exists()
@@ -269,8 +269,8 @@ def test_the_top_band_goes_to_the_part_that_holds_the_band_below_it(tmp_path, mo
     project, _ = _stem_project(tmp_path, mix, {})
     # what a 44.1 kHz model gives at best: the true voice, through the round trip
     heard = stems_local._resample_ffmpeg(stems_local._resample_ffmpeg(vocals, SR, 44100), 44100, SR)
-    data = stems_local.separate_local_stems(project, allow_download=False, _runner=lambda *_: {"vocals": heard},
-                                            _runner_rate=44100, log=_quiet)
+    data = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False,
+                                            _runner=lambda *_: {"vocals": heard}, _runner_rate=44100, log=_quiet)
     tracks = _tracks(project, data)
     assert data["leftover_db"] < -120
     np.testing.assert_allclose(tracks["vocals"] + tracks["instrumental"], mix, atol=3e-8)
@@ -281,8 +281,8 @@ def test_the_top_band_goes_to_the_part_that_holds_the_band_below_it(tmp_path, mo
     assert air(tracks["vocals"][hat]) < 1e-3 * air(band[hat])
     assert abs(10 * np.log10(air(tracks["instrumental"][hat]) / air(band[hat]))) < 1.0
     # an injected runner at the project's rate is left alone
-    plain = stems_local.separate_local_stems(project, allow_download=False, _runner=lambda *_: {"vocals": heard},
-                                             log=_quiet)
+    plain = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False,
+                                             _runner=lambda *_: {"vocals": heard}, log=_quiet)
     assert air(_tracks(project, plain)["vocals"][sib]) < 1e-3 * air(vocals[sib])
 
 
@@ -308,6 +308,7 @@ def _suno(tmp_path):
 
 
 def _local(project, vocals, **kwargs):
+    kwargs.setdefault("accept_research_weights", True)
     return stems_local.separate_local_stems(project, allow_download=False, _runner=lambda *_: {"vocals": vocals},
                                             log=_quiet, **kwargs)
 
@@ -318,9 +319,9 @@ def test_a_local_split_keeps_the_suno_stems_and_restore_brings_them_back(tmp_pat
     hashes = {p["file"]: _sha(project.root / p["file"]) for p in suno["parts"] if p.get("file")}
     assert len(hashes) == 2 and "backup" not in suno
     lines = []
-    data = stems_local.separate_local_stems(project, allow_download=False, _runner=lambda *_: {"vocals": vocals},
-                                            log=lines.append)
-    assert data["backup"] == {"provider": "suno", "mode": "two", "part_count": 2, "at": suno["at"]}
+    data = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False,
+                                            _runner=lambda *_: {"vocals": vocals}, log=lines.append)
+    assert data["backup"] == {"provider": "suno", "mode": "two", "part_count": 2, "license_tier": "unverified", "at": suno["at"]}
     assert read_json(project.root / "stems.json")["backup"] == data["backup"]
     assert any("stems/.backup" in line for line in lines)
     slot = project.root / "stems" / ".backup"
@@ -356,6 +357,7 @@ def test_a_split_with_fewer_parts_keeps_the_local_set_it_replaces(tmp_path, mode
     stems._publish(project, SR, data, four, stems._source_version(project), replace_midi=False, log=_quiet)
     split = _local(project, vocals)
     assert split["backup"] == {"provider": "local-mlx", "mode": "4stems", "part_count": 4,
+                               "license_tier": "author_restricted",
                                "at": data["at"], "weights_license": "Research / MUSDB18 (#327)"}
     # the same count from the same runtime keeps nothing new
     project2, _ = _stem_project(tmp_path / "b", mix, {})

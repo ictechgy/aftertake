@@ -209,6 +209,8 @@ pub struct MasterWarning {
     pub extra: Extra,
 }
 
+use crate::model::stems::{classify_license, LicenseTier};
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StemProvenance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,11 +220,27 @@ pub struct StemProvenance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weights_license: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commercial_safe: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_stems: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_in_master: Option<bool>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+impl StemProvenance {
+    pub fn license_tier(&self) -> LicenseTier {
+        classify_license(
+            self.license_tier.as_deref(),
+            self.weights_license.as_deref(),
+            self.model.as_deref(),
+            self.provider.as_deref(),
+            self.commercial_safe,
+        )
+    }
 }
 
 /// master.json, written by the engine: the 완성본 and what went into it.

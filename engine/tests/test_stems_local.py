@@ -29,7 +29,7 @@ def model_file(tmp_path, monkeypatch):
     resolve = models.resolve_model
 
     def resolve_fixture(model_id, *, allow_download=True, accept_non_commercial_notice=False):
-        if model_id.startswith("htdemucs") and not accept_non_commercial_notice:
+        if not models.get_spec(model_id).get("commercial_safe", True) and not accept_non_commercial_notice:
             return resolve(model_id, allow_download=allow_download,
                            accept_non_commercial_notice=accept_non_commercial_notice)
         return path
@@ -39,6 +39,7 @@ def model_file(tmp_path, monkeypatch):
 
 
 def _split(project, vocals, **kwargs):
+    kwargs.setdefault("accept_research_weights", True)
     return stems_local.separate_local_stems(project, allow_download=False,
                                             _runner=lambda *_: {"vocals": vocals}, log=lambda _: None, **kwargs)
 
@@ -53,12 +54,17 @@ def test_kim_vocals_and_residual_are_sample_locked(tmp_path, model_file):
     vocals, band = _sung(NOTES), _band()
     mix = vocals + band
     project, _ = _stem_project(tmp_path, mix, {})
+    with pytest.raises(ProjectError, match="상업 사용 주의"):
+        _split(project, vocals, accept_research_weights=False)
     result = _split(project, vocals)
     tracks = _tracks(project, result)
     assert result == read_json(project.root / "stems.json")
     assert result["source"]["provider"] == "local-mlx"
     assert result["source"]["model_sha"] == models.sha256_file(model_file)
     assert "MIT" in result["source"]["weights_license"]
+    assert result["source"]["license_tier"] == "dataset_notice"
+    assert result["source"]["commercial_safe"] is False
+    assert result["source"]["remainder_folded"] is True
     assert result["source"]["sample_locked"] is True
     assert result["source"]["raw_residual_rms_db"] == round(stems.db(mix - vocals) - stems.db(mix), 2)
     assert result["leftover_db"] == result["source"]["residual_rms_db"] < -100
@@ -126,7 +132,8 @@ def test_generations_preserve_midi_and_old_manifest_on_failure(tmp_path, model_f
         return {"vocals": vocals}
 
     with pytest.raises(ProjectError, match="원곡 파일이 바뀌었어요"):
-        stems_local.separate_local_stems(project, _runner=replace_audio, allow_download=False, log=lambda _: None)
+        stems_local.separate_local_stems(project, _runner=replace_audio, accept_research_weights=True,
+                                         allow_download=False, log=lambda _: None)
     assert old == read_json(project.root / "stems.json")
 
     def broken_encode(audio, path, sr, **kwargs):
@@ -426,12 +433,13 @@ def test_onnx_split_is_local_onnx_sample_locked_and_nulls(tmp_path, model_file, 
     mix = vocals + band
     project, _ = _stem_project(tmp_path, mix, {})
     logs = []
-    result = stems_local.separate_local_stems(project, allow_download=False, log=logs.append)
+    result = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False, log=logs.append)
     src = result["source"]
     assert result == read_json(project.root / "stems.json")
     assert src["provider"] == "local-onnx" and src["model"] == stems_local.KIM and src["mode"] == "vocals"
     assert src["model_sha"] == models.sha256_file(model_file)
     assert src["weights_license"].startswith("MIT") and src["sample_locked"] is True
+    assert src["license_tier"] == "dataset_notice" and src["commercial_safe"] is False
     assert result["leftover_db"] == src["residual_rms_db"] < -100
     assert all(p["pitch_ok"] and p["alignment"] == "aligned" and p["drift_ms"] == 0.0 for p in result["parts"])
     tracks = _tracks(project, result)
@@ -448,7 +456,7 @@ def test_chain_moves_a_note_on_local_onnx_stems(tmp_path, model_file, onnx_backe
     vocals, band = _sung(NOTES), _band()
     project, _ = _stem_project(tmp_path, vocals + band, {})
     mark = _mark(project, [_pitch(-50)])
-    stems_local.separate_local_stems(project, allow_download=False, log=lambda _: None)
+    stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False, log=lambda _: None)
     assert chain.stem_pitchable(project, "vocals")
     result = chain.render(project, mark["id"])
     assert result["stem"]["pitch_ok"] and result["intended"][0]["cents"] == -50
@@ -485,7 +493,7 @@ def test_onnx_without_the_runtime_names_the_extra(tmp_path, model_file, monkeypa
     monkeypatch.setitem(sys.modules, "onnxruntime", None)
     project, _ = _stem_project(tmp_path, np.zeros((SR // 4, 2), np.float32), {})
     with pytest.raises(ProjectError, match=r"\[ml-onnx\].*ml-win"):
-        stems_local.separate_local_stems(project, allow_download=False, log=lambda _: None)
+        stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False, log=lambda _: None)
 
 
 @pytest.mark.parametrize("fail", ["raise", "nan"])
@@ -543,4 +551,6 @@ def test_the_onnx_export_is_pinned_and_described(tmp_path, monkeypatch):
     assert cfg["stft"] == "outside" and cfg["chunk_size"] // cfg["hop_length"] + 1 == 801
     assert cfg["n_fft"] // 2 + 1 == 1025 and cfg["sample_rate"] == 44100 and cfg["num_overlap"] == 2
     status = models.model_status(ONNX_ID)
-    assert status["commercial_safe"] is True and status["consented"] is True
+    assert status["commercial_safe"] is False and status["license_tier"] == "dataset_notice" and status["consented"] is False
+    models.record_consent(ONNX_ID)
+    assert models.model_status(ONNX_ID)["consented"] is True

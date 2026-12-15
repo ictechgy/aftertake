@@ -43,9 +43,16 @@ def test_models_registry_has_pinned_revisions_and_shas():
         assert isinstance(spec["sha256"], str) and len(spec["sha256"]) == 64, mid
         assert spec["code_license"] and spec["weights_license"]
     assert models.MODELS["htdemucs"]["commercial_safe"] is False
+    assert models.MODELS["htdemucs"]["license_tier"] == "author_restricted"
     assert models.MODELS["htdemucs_6s"]["commercial_safe"] is False
-    assert models.MODELS["kim-melband-roformer"]["commercial_safe"] is True
+    assert models.MODELS["htdemucs_6s"]["license_tier"] == "author_restricted"
+    assert models.MODELS["kim-melband-roformer"]["commercial_safe"] is False
+    assert models.MODELS["kim-melband-roformer"]["license_tier"] == "dataset_notice"
+    assert models.MODELS["kim-melband-roformer-onnx"]["commercial_safe"] is False
+    assert models.MODELS["kim-melband-roformer-onnx"]["license_tier"] == "dataset_notice"
+    assert models.MODELS["scnet-large-onnx"]["license_tier"] == "dataset_notice"
     assert models.MODELS["basic-pitch-onnx"]["commercial_safe"] is True
+    assert models.MODELS["basic-pitch-onnx"]["license_tier"] == "cleared"
 
 
 def test_models_direct_url_download_verifies_sha_and_persists_manifest(tmp_path, monkeypatch):
@@ -244,8 +251,10 @@ def test_mcp_wave4_security_consent_and_extra_files(tmp_path, monkeypatch):
     good = M.export_beat_midi(b["slug"], out_path="custom.mid")
     assert Path(good["file"]).resolve() == (beat_dir / "bases" / "custom.mid").resolve()
 
-    # 3. #327 Demucs in MCP requires persisted user consent even when agent passes accept_research_weights=True
-    # (Demucs runs on MLX only: ONNX refuses 4stems before any consent is asked)
+    # 3. MCP requires persisted user consent for dataset_notice (Kim) and author_restricted (Demucs)
+    # even when the caller passes accept_research_weights=True
+    with pytest.raises(ToolError, match="동의해야 MCP"):
+        M.separate_local_stems("sec", mode="vocals", accept_research_weights=True)
     monkeypatch.setenv("AFTERTAKE_STEM_BACKEND", "mlx")
     with pytest.raises(ToolError, match="동의해야 MCP"):
         M.separate_local_stems("sec", mode="4stems", accept_research_weights=True)
@@ -261,8 +270,10 @@ def test_mcp_wave4_security_consent_and_extra_files(tmp_path, monkeypatch):
     kim_weights.parent.mkdir(parents=True, exist_ok=True)
     kim_weights.write_bytes(b"weights-without-config")
     assert models.model_status("kim-melband-roformer")["cached"] is False
-    with pytest.raises(ProjectError, match="모델 부속 파일"):
+    with pytest.raises(ProjectError, match="상업 사용 주의"):
         models.resolve_model("kim-melband-roformer", allow_download=False)
+    with pytest.raises(ProjectError, match="모델 부속 파일"):
+        models.resolve_model("kim-melband-roformer", allow_download=False, accept_non_commercial_notice=True)
     assert song.root.is_dir()
 
 

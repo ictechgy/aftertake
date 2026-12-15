@@ -157,12 +157,16 @@ def main(argv):
             backup = {"provider": src.get("provider", "suno"), "mode": src.get("mode"),
                       "part_count": len(kept.get("parts", [])), "at": kept.get("at", "")}
         hybrid = opts.get("--mode") == "4stems"
-        made = {"schema_version": 1, "at": "2026-12-14T10:00:00Z", "leftover_db": -160.0,
+        made = {"schema_version": 1, "generation": "fake01", "at": "2026-12-14T10:00:00Z", "leftover_db": -160.0,
                 "parts": [{"part": p, "name": p, "file": "stems/" + p + ".wav", "fix": True, "pitch_ok": True,
                            "alignment": "aligned", "drift_ms": 0.0, "level_db": -6.0, "silent": False} for p in parts],
                 "source": {"provider": "local-onnx", "mode": opts.get("--mode"),
                            "model": "kim-melband-roformer+scnet-large" if hybrid else "kim-melband-roformer",
-                           "weights_license": "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)" if hybrid else "MIT (KimberleyJSN)",
+                           "weights_license": (
+                               "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)"
+                               if hybrid else "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB trained (#3)"
+                           ),
+                           "license_tier": "dataset_notice", "commercial_safe": False,
                            "sample_locked": True, "residual_rms_db": -160.0, "quality": opts.get("--quality")}}
         if backup:
             made["backup"] = backup

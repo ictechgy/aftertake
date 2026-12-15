@@ -805,23 +805,34 @@ def checkup(project: str) -> dict:
 
 @mcp.tool()
 def import_stems(project: str, folder: str, clip_id: str | None = None, mode: str | None = None,
-                 clips: dict[str, str] | None = None) -> dict:
-    """Bring Suno stems from a folder or ZIP into a project, including any MIDI. Match title suffixes or <part>[-<take>].wav|mp3 (parts: vocals,
-    backing_vocals, instrumental, drums, bass, guitar, keyboard, percussion, strings, synth, fx, brass,
+                 clips: dict[str, str] | None = None, provider: str | None = None,
+                 tool: str | None = None, terms_url: str | None = None,
+                 commercial_cleared: bool = False, sample_locked: bool = False) -> dict:
+    """Bring stems from a folder or ZIP into a project (Suno stems, external DAW/commercial WAVs, and MIDI). Match title suffixes or <part>[-<take>].wav|mp3 (parts: vocals,
+    backing_vocals, instrumental, drums, bass, guitar [merges complementary electric_guitar + acoustic_guitar], keyboard, percussion, strings, synth, fx, brass,
     woodwinds, other). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
-    near-silent parts are dropped. Writes stems/ and stems.json; the app shows them as lanes the user can
-    hear alone or leave out, and marks can then be fixed on one instrument. Returns, per part, the delay,
-    level, whether its loudness follows the song well enough to fix on (`fix`, from `mag_r`), and how much of the mix the kept stems leave
-    unexplained (`leftover_db`). Also measures the vocal and bass notes (melody.json, shown as a piano roll).
-    clips: each file's Suno clip id ({"vocals-1.wav": "<audio_id>", ...}, from audio-stems-create), so the
-    kept take's clip can later be transcribed with audio-midi (see import_midi). After a twelve split, adding
-    the vocals take of an earlier two split as another take (vocals-3.wav ...) lets the take picker keep the
-    one that follows the song best."""
+    near-silent parts are dropped. Set sample_locked=True for lossless external WAV stems that sum cleanly to the mix (verifies uniform lag and residual). Writes stems/ and stems.json; the app shows them as lanes the user can
+    hear alone or leave out, and marks can then be fixed on one instrument. Also measures the vocal and bass notes (melody.json, shown as a piano roll)."""
     from .stems import import_stems as _import
 
     logs: list[str] = []
-    source = {"clip_id": clip_id, "mode": mode, **({"clips": clips} if clips else {})}
-    data = _import(_song(project), folder, source, log=logs.append)
+    source = {k: v for k, v in (
+        ("clip_id", clip_id),
+        ("mode", mode),
+        ("provider", provider),
+        ("tool", tool),
+        ("terms_url", terms_url),
+        ("clips", clips),
+    ) if v is not None}
+    if commercial_cleared:
+        source["commercial_safe"] = True
+    data = _import(
+        _song(project),
+        folder,
+        source or None,
+        sample_locked=True if sample_locked else None,
+        log=logs.append,
+    )
     data = {**data, "parts": [{k: v for k, v in q.items() if k != "pieces"} for q in data["parts"]]}
     return {**data, "log": logs}
 
@@ -846,13 +857,15 @@ def separate_local_stems(project: str, mode: str = "vocals", accept_research_wei
     """Separate the project mix on this computer (MLX on a Mac with Apple silicon, `[ml-mlx]`; elsewhere ONNX
     Runtime, `[ml-onnx]` / `[ml-win]`), sample-locked (`pitch_ok: true`, residual < -100 dB) so the `pitch` card
     works cleanly without doubling. Free (0 Suno credits).
-    - mode: "vocals" (Kim MelBand RoFormer, MIT weights, default — safe for commercial release; both runtimes),
+    - mode: "vocals" (Kim MelBand RoFormer, MIT weights since 2026-04-22 #18, trained on ~1,400 tracks incl.
+      MUSDB18 & MoisesDB per author #3 -> `dataset_notice`; both runtimes),
       "4stems" (both runtimes: HTDemucs on MLX; on ONNX Runtime — or MLX with AFTERTAKE_4STEM_BACKEND=hybrid —
-      Kim's vocals plus SCNet-large's drums and bass from the rest, `model` "kim-melband-roformer+scnet-large")
-      or "6stems" (HTDemucs-6s, MLX only). 4stems / 6stems use research-notice weights (Demucs #327, SCNet
-      MUSDB18-HQ): they need prior user consent recorded in the app's research notice or via
-      `aftertake-engine models --download <id> --accept-non-commercial-notice` (<id> htdemucs, htdemucs_6s or
-      scnet-large-onnx), plus `accept_research_weights=True`. Ask the user before either.
+      Kim's vocals plus SCNet-large's drums and bass from the rest, `model` "kim-melband-roformer+scnet-large",
+      `dataset_notice`) or "6stems" (HTDemucs-6s, MLX only, `author_restricted` #327 + Meta internal CC-BY-NC).
+      All local split modes (`vocals`, `4stems`, `6stems`) require prior stored user consent in the app's
+      license/dataset notice or via `aftertake-engine models --download <id> --accept-non-commercial-notice`
+      (<id>: `kim-melband-roformer`, `kim-melband-roformer-onnx`, `scnet-large-onnx`, `htdemucs`, `htdemucs_6s`)
+      for every stage model that runs, plus `accept_research_weights=True`. Ask the user before running.
     - quality: "fast" (default) or "precise" (more overlap / Demucs shifts, about twice the time).
     - replace_midi: set True to remove stale stem MIDI files from earlier splits.
     - allow_download: False by default; ask before downloading large weights.

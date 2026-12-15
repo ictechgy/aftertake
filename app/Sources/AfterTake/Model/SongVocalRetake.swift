@@ -8,35 +8,58 @@ final class SongVocalRetake: Sendable {
     static let track = "retake"
     static let splitHint = String(localized: "깨끗하게 목소리만 갈아 끼우려면 먼저 로컬 보컬 분리가 필요해요")
 
-    /// The local split the new voice goes into. Any split made on this computer qualifies when it adds up to
-    /// the original (sample-locked, residual under -100 dB), was made from this audio and its weights may be
-    /// released; the runtime and the model's name do not matter. Under the new voice plays everything but the
-    /// vocals: a two-way split's instrumental, or the sum of a larger split's other parts.
-    ///
-    /// Whether the weights may be released is read from `weights_license`: research or non-commercial terms
-    /// (`isResearchWeights`: Demucs #327, SCNet-large's MUSDB18-HQ, CC-BY-NC, …) never qualify. Every engine
-    /// version writes a licence with a local split, so one without (or with an empty one) was not written by
-    /// it, and its weights are unknown: it qualifies only as the split this gate took before it read licences,
-    /// Kim MelBand RoFormer's (MIT), and never for another model or none named (`releasableWeights`).
+    /// The sample-locked split the new voice goes into: either a local split (cleared or dataset_notice weights),
+    /// a beat bounce (`aftertake-beat`), or verified lossless external WAV stems (`external` / `import`).
+    /// Author-restricted weights (`htdemucs`, `#327`, `CC-BY-NC`, `research`) and unverified/generative splits
+    /// are excluded.
     struct Split: Equatable, Sendable {
         /// stems/ file names that sum to the backing (one for a two-way split).
         let backing: [String]
         let vocals: String
+        let generation: String?
+        let licenseTier: StemsFile.LicenseTier
         /// The two-way split's instrumental: the backing in one file.
         var instrumental: String? { backing.count == 1 ? backing[0] : nil }
 
-        /// The weights a split names may go into a released song (see `Split`).
+        static func generationFromFilename(_ name: String) -> String? {
+            guard name.hasSuffix(".wav") else { return nil }
+            let stem = String(name.dropLast(4))
+            guard let dash = stem.lastIndex(of: "-") else { return nil }
+            let tag = String(stem[stem.index(after: dash)...])
+            return tag.count == 6 && tag.allSatisfy(\.isHexDigit) ? tag : nil
+        }
+
+        /// Whether the stems source's weights and provenance permit VocalRetake.
         static func releasableWeights(_ source: StemsFile.Source) -> Bool {
-            guard let license = source.weights_license, !license.trimmingCharacters(in: .whitespaces).isEmpty else {
-                return source.model == "kim-melband-roformer"
+            let tier = source.licenseTier
+            if tier == .authorRestricted { return false }
+            if source.isLocalSplit {
+                return tier == .cleared || tier == .datasetNotice
             }
-            return !source.isResearchWeights
+            if source.provider == "aftertake-beat" {
+                return tier == .cleared
+            }
+            if source.isExternalSplit && source.clip_id == nil {
+                return true
+            }
+            return false
         }
 
         init?(_ stems: StemsFile?, audioHash: String?) {
-            guard let stems, let source = stems.source, source.isLocalSplit, Self.releasableWeights(source),
-                  source.sample_locked == true, (source.residual_rms_db ?? -120) < -100,
-                  stems.audio_sha256 == nil || audioHash == nil || stems.audio_sha256 == audioHash else { return nil }
+            guard let stems, let source = stems.source, Self.releasableWeights(source),
+                  source.sample_locked == true else { return nil }
+            let tier = source.licenseTier
+            if source.isLocalSplit || source.provider == "aftertake-beat" {
+                guard (source.residual_rms_db ?? -120) < -100,
+                      stems.audio_sha256 == nil || audioHash == nil || stems.audio_sha256 == audioHash else { return nil }
+            } else if source.isExternalSplit {
+                guard source.clip_id == nil, let res = source.residual_rms_db, res < -100 else { return nil }
+                if let expectedHash = audioHash {
+                    guard stems.audio_sha256 == expectedHash else { return nil }
+                }
+            } else {
+                return nil
+            }
             func filename(_ part: StemPart) -> String? {
                 guard let path = part.file, path.hasPrefix("stems/"), path.hasSuffix(".wav") else { return nil }
                 return BeatDocument.safeSlug(String(path.dropFirst("stems/".count)))
@@ -54,6 +77,8 @@ final class SongVocalRetake: Sendable {
             guard !backing.isEmpty, !backing.contains(vocals), Set(backing).count == backing.count else { return nil }
             self.backing = backing
             self.vocals = vocals
+            self.generation = stems.generation ?? Self.generationFromFilename(vocals)
+            self.licenseTier = tier
         }
     }
 

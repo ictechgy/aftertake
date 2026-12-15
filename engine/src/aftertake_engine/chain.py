@@ -1361,6 +1361,12 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
         ramp = (np.sin(np.linspace(0, np.pi / 2, k)) ** 2).astype(np.float32)
         w[:k], w[-k:] = ramp, ramp[::-1]
     y = x + (y - x) * w[:, None]
+    stem_prov = None
+    if fit is not None:
+        from . import stems
+        stem_prov = stems.provenance_snapshot(project, part=fit["part"])
+        if gen := stem_prov.get("generation"):
+            fit["generation"] = gen
     f = project.root / "work" / f"cards-{mark_id}-{uuid.uuid4().hex[:8]}.wav"   # parallel renders never share it
     encode(y, f, sr, float32=True)
     cid = None if draft else f"cards-{mark_id}"
@@ -1370,6 +1376,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
                              note=(f"{fit['name']}에만: " if fit else "") + describe(chain), offset=a / sr,
                              align=False,
                              extra={"chain": chain, "cards": not draft, **({"stem": fit} if fit else {}),
+                                    **({"stem_provenance": stem_prov} if stem_prov else {}),
                                     **({"donor": donor_info} if donor_info else {}),
                                     **({"tones": tones} if tones else {}),
                                     **({"harmonics": mode} if mode in ("partials", "gaps") else {})},

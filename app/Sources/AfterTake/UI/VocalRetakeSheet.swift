@@ -22,6 +22,7 @@ struct VocalRetakeSheet: View {
     @State private var deck: VocalRetakeDeck?
     @State private var failed = false
     @State private var attemptedSplit = false
+    @State private var confirmingVocalSplit = false
 
     private var split: SongVocalRetake.Split? {
         SongVocalRetake.Split(model.stems, audioHash: model.meta?.audio_sha256)
@@ -39,6 +40,10 @@ struct VocalRetakeSheet: View {
             Rectangle().fill(Color(Theme.hairline)).frame(height: 1)
             let lines = model.lineSpans.filter { $0.s < mark.end && $0.e > mark.start }
             if let deck {
+                if split?.licenseTier == .datasetNotice {
+                    Text("Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요.")
+                        .font(.caption).foregroundStyle(Color(Theme.sub))
+                }
                 VocalRetakeControls(model: model, deck: deck, lines: lines)
             } else {
                 if let first = lines.first { Text(first.text).font(.title3).lineLimit(2) }
@@ -64,6 +69,15 @@ struct VocalRetakeSheet: View {
             }
         }
         .onDisappear { deck?.close(); deck = nil }
+        .confirmationDialog(String(localized: "로컬 보컬 분리 안내 확인"), isPresented: $confirmingVocalSplit, titleVisibility: .visible) {
+            Button("안내 확인하고 분리") {
+                attemptedSplit = true
+                model.separateLocalStems(mode: "vocals", acceptResearchWeights: true)
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.")
+        }
     }
 
     private var preparation: some View {
@@ -74,7 +88,7 @@ struct VocalRetakeSheet: View {
                 ProgressView("목소리와 반주 나누는 중…").controlSize(.small)
             } else if split == nil || failed {
                 Text(SongVocalRetake.splitHint).font(.body)
-                Text("기존 스템은 새로 분리한 목소리와 반주로 바뀌어요. Suno 스템은 보관해 두어 스템 섹션에서 되돌릴 수 있어요. 처음에는 모델을 내려받아요.")
+                Text("로컬 보컬 분리(Kim MelBand RoFormer · MIT, 학습 데이터에 MUSDB18·MoisesDB 포함)로 나누거나, 외부 DAW 무손실 WAV 스템을 가져와 쓸 수 있어요. 기존 스템은 보관해 두어 되돌릴 수 있어요.")
                     .foregroundStyle(Color(Theme.sub)).fixedSize(horizontal: false, vertical: true)
                 if attemptedSplit {
                     Text(model.activeError?.summary ?? model.status).foregroundStyle(Color(Theme.accentText))
@@ -88,9 +102,8 @@ struct VocalRetakeSheet: View {
                     .buttonStyle(OutlineButtonStyle(tall: true)).keyboardShortcut(.cancelAction)
                 Spacer()
                 if !mark.isPoint, !model.splittingStems, split == nil || failed {
-                    Button("로컬 보컬 분리 시작") {
-                        attemptedSplit = true
-                        model.separateLocalStems(mode: "vocals")
+                    Button("로컬 보컬 분리 시작…") {
+                        confirmingVocalSplit = true
                     }
                     .buttonStyle(PrimaryButtonStyle())
                     .disabled(model.importingMIDI || model.isImportingOrCreating)

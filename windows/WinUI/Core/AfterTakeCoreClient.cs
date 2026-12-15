@@ -476,8 +476,8 @@ public sealed class AfterTakeCoreClient : IDisposable
     // stems (로컬 스템 분리)
 
     /// <summary>Splits the song on this computer (engine <c>stems-local</c>): <paramref name="mode"/> vocals,
-    /// 4stems or 6stems; <paramref name="quality"/> fast or precise. 4 and 6 stems need
-    /// <paramref name="acceptResearchWeights"/> true, after the person agreed to the research-weights notice.
+    /// 4stems or 6stems; <paramref name="quality"/> fast or precise. All local split modes need
+    /// <paramref name="acceptResearchWeights"/> true, after the person agreed to the weights/dataset notice.
     /// Its progress comes as engine_progress lines, its end as an engine_done event with "app": "stems".</summary>
     public void SeparateLocalStems(string mode = "vocals", string quality = "fast", bool acceptResearchWeights = false) =>
         Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });

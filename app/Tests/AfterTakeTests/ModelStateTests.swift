@@ -1766,6 +1766,15 @@ final class ModelStateTests: XCTestCase {
         try write("local-onnx", ["vocals", "drums"])
         model.flush(); model.open(d)
         XCTAssertTrue(model.stemPitchable("vocals"))                                 // and local-onnx the same
+
+        // 4-tier provenance classification & vocal consent gate
+        XCTAssertEqual(Source(provider: "local-mlx", model: "kim-melband-roformer", weights_license: "MIT").licenseTier, .datasetNotice)
+        XCTAssertEqual(Source(provider: "local-mlx", model: "htdemucs").licenseTier, .authorRestricted)
+        XCTAssertEqual(Source(provider: "external", commercial_safe: true).licenseTier, .cleared)
+        XCTAssertEqual(Source(provider: "external").licenseTier, .unverified)
+        model.separateLocalStems(mode: "vocals", acceptResearchWeights: false)
+        XCTAssertEqual(model.status, "로컬 스템 분리 안내에 동의해야 분리할 수 있어요")
+        XCTAssertFalse(model.splittingStems)
     }
 
     func testTempoFileIsReadAndFollowsTheFile() throws {

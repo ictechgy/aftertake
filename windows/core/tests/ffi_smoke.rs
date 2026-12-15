@@ -612,12 +612,14 @@ fn local_stems_through_the_c_abi() {
     assert_eq!((before["provider"].as_str(), before["is_local_split"].as_bool(), before["can_restore_backup"].as_bool()), (Some("suno"), Some(false), Some(false)));
     assert_eq!(before["running"], Value::Null);
 
-    // the arguments, and the research-weights consent for 4 and 6 stems
+    // the arguments, and the license/dataset-notice consent for all local split modes
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "7stems"}), "invalid_argument");
     refused(handle, json!({"type": "SeparateLocalStems", "quality": "best"}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "vocals"}), "invalid_argument");
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "로컬 스템 분리 안내에 동의해야 분리할 수 있어요");
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "accept_research_weights": "yes"}), "invalid_argument");
     refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems"}), "invalid_argument");
-    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요");
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "로컬 스템 분리 안내에 동의해야 분리할 수 있어요");
     refused(handle, json!({"type": "RestoreStemsBackup"}), "invalid_argument"); // nothing kept yet
     assert_eq!(stems(handle)["running"], Value::Null);
 
@@ -639,6 +641,7 @@ fn local_stems_through_the_c_abi() {
     let after = &state["stems"];
     assert_eq!(after["running"], Value::Null);
     assert_eq!((after["is_local_split"].as_bool(), after["is_research_weights"].as_bool()), (Some(true), Some(true)), "{after}");
+    assert_eq!((after["license_tier"].as_str(), after["generation"].as_str()), (Some("dataset_notice"), Some("fake01")), "{after}");
     assert_eq!((after["model"].as_str(), after["quality"].as_str()), (Some("kim-melband-roformer+scnet-large"), Some("precise")));
     assert_eq!((after["can_restore_backup"].as_bool(), after["backup"]["provider"].as_str()), (Some(true), Some("suno")));
     assert_eq!((state["folds"]["has_stems"].as_bool(), state["folds"]["has_notes"].as_bool()), (Some(true), Some(true)));

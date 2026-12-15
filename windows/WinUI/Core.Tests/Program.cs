@@ -294,16 +294,17 @@ internal static class Program
                     Check(e.Code == "invalid_argument", "PressDigit(12) is refused: " + e.Code);
                 }
 
-                // stems: nothing split here, so nothing to bring back; 4 stems only after the research notice
+                // stems: nothing split here, so nothing to bring back; all local split modes require the license/dataset notice
                 // (no split is started: that would run the engine)
                 JsonObject stems = core.GetAppState()["stems"]!.AsObject();
                 Check(stems["is_local_split"]!.GetValue<bool>() == false && stems["can_restore_backup"]!.GetValue<bool>() == false
                       && stems["running"] is null && stems["backup"] is null, "GetAppState: stems, none local, none kept");
                 foreach ((string mode, string quality, bool accept, string why) in new[]
                 {
+                    ("vocals", "fast", false, "vocals without the dataset notice"),
                     ("4stems", "fast", false, "4stems without the research notice"),
                     ("7stems", "fast", true, "a mode the engine has not"),
-                    ("vocals", "best", false, "a quality the engine has not"),
+                    ("vocals", "best", true, "a quality the engine has not"),
                 })
                 {
                     try

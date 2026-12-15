@@ -72,8 +72,8 @@ impl SongApp {
         if self.stem_job.is_some() {
             return Err(StemRefusal::Busy);
         }
-        if mode != "vocals" && !accept_research_weights {
-            self.say_key("연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요");
+        if !accept_research_weights {
+            self.say_key("로컬 스템 분리 안내에 동의해야 분리할 수 있어요");
             return Err(StemRefusal::Consent);
         }
         let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
@@ -144,11 +144,13 @@ impl SongApp {
         let backup = self.stems.as_ref().and_then(|s| s.backup.as_ref());
         json!({
             "has_stems": self.stems.is_some(),
+            "generation": self.stems.as_ref().and_then(|s| s.generation.clone()),
             "running": self.stem_job.map(StemJob::raw),
             "provider": source.and_then(|s| s.provider.clone()),
             "mode": source.and_then(|s| s.mode.clone()),
             "model": source.and_then(|s| s.model.clone()),
             "weights_license": source.and_then(|s| s.weights_license.clone()),
+            "license_tier": source.map(|s| s.license_tier().as_str()),
             "is_local_split": source.is_some_and(|s| s.is_local_split()),
             "is_research_weights": source.is_some_and(|s| s.is_research_weights()),
             "sample_locked": source.and_then(|s| s.sample_locked),
@@ -160,7 +162,8 @@ impl SongApp {
                 "part_count": b.part_count,
                 "at": b.at,
                 "weights_license": b.weights_license,
-                "is_research_weights": crate::model::stems::is_research_weights(b.weights_license.as_deref()),
+                "license_tier": b.license_tier().as_str(),
+                "is_research_weights": b.license_tier().requires_review(),
             })),
         })
     }

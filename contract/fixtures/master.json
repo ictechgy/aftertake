@@ -72,10 +72,12 @@
     "provider": "local-mlx",
     "model": "mel-band-roformer-vocals",
     "weights_license": "MIT",
+    "license_tier": "cleared",
     "commercial_safe": true,
     "used_stems": [
       "vocals"
-    ]
+    ],
+    "used_in_master": true
   },
   "song_pass": {
     "filters": [

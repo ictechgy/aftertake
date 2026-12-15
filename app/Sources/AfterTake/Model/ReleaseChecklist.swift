@@ -20,6 +20,7 @@ struct ReleaseChecklist {
     enum State { case checked, review, pending }
 
     let checkup, quality, loudness, codec, license, comparison: State
+    let licenseTier: StemsFile.LicenseTier?
     let melodyWarnings, seamWarnings, unchecked: Int
 
     init(checkup: CheckupFile?, remaining: Int, chosen: [Candidate?], stale: Bool,
@@ -53,14 +54,16 @@ struct ReleaseChecklist {
             self.codec = .pending
         }
         if let p = current?.stem_provenance {
-            let terms = (p.weights_license ?? "").lowercased()
-            let restricted = p.commercial_safe == false
-                || (p.commercial_safe == nil && p.model?.lowercased().contains("demucs") == true)
-                || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc", "musdb18"]
-                    .contains(where: terms.contains)
-            license = restricted ? .review : p.commercial_safe == true ? .checked : .pending
+            let tier = p.licenseTier
+            licenseTier = tier
+            switch tier {
+            case .authorRestricted, .datasetNotice: license = .review
+            case .cleared: license = .checked
+            case .unverified: license = .pending
+            }
         } else {
             // Older exports can lack the provenance record even when a fix used a stem.
+            licenseTier = nil
             license = current == nil || chosen.contains(where: { $0 == nil || $0?.stem != nil }) ? .pending : .checked
         }
         self.comparison = comparison == nil ? .pending : comparison?.candidates.isEmpty == true ? .pending : .review

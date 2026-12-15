@@ -63,9 +63,12 @@ final class VocalRetakeTests: XCTestCase {
         file.source?.weights_license = "non-commercial"
         XCTAssertNil(Split(file, audioHash: nil))
         file = split
-        file.source?.model = "some-later-vocal-model"                       // the model's name is no gate
+        file.source?.model = "some-later-vocal-model"                       // future cleared local vocal model
         file.source?.mode = nil
+        file.source?.commercial_safe = true
         XCTAssertEqual(Split(file, audioHash: nil)?.backing, ["instrumental-demo.wav"])
+        file.source?.commercial_safe = nil                                  // unverified unknown local model is refused
+        XCTAssertNil(Split(file, audioHash: nil))
         file = split
         file.audio_sha256 = "old"
         XCTAssertNil(Split(file, audioHash: "current"))
@@ -74,9 +77,9 @@ final class VocalRetakeTests: XCTestCase {
         XCTAssertNil(Split(file, audioHash: nil))
     }
 
-    /// Wave B: the weights decide, read from the licence. The hybrid 4-stem split (Kim + SCNet-large, MUSDB18-HQ)
-    /// never qualifies, even sample-locked; a split that names no licence (no engine version writes one so)
-    /// qualifies only as Kim's split did before licences were read, never as another model or none.
+    /// Both Kim (`dataset_notice`) and hybrid Kim+SCNet (`dataset_notice`) qualify for direct Vocal Retake
+    /// when sample-locked, recording `.datasetNotice`; author-restricted (`htdemucs`, `#327`, `CC-BY-NC`,
+    /// `research`) and unverified unknown models are rejected.
     func testGateReadsTheLicenceAndAMissingOneOnlyPassesForKim() {
         typealias Split = SongVocalRetake.Split
         var hybrid = split
@@ -87,27 +90,69 @@ final class VocalRetakeTests: XCTestCase {
             StemPart(part: "other", name: "Other", file: "stems/other-demo.wav", fix: true, pitch_ok: true),
         ]
         hybrid.source = .init(provider: "local-onnx", mode: "4stems", model: "kim-melband-roformer+scnet-large",
-                              weights_license: "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)", sample_locked: true,
+                              weights_license: "MIT (KimberleyJSN #18) / MUSDB18+MoisesDB (#3) + MIT/MUSDB18-HQ (SCNet#35)",
+                              license_tier: "dataset_notice", commercial_safe: false, sample_locked: true,
                               residual_rms_db: -160)
         XCTAssertTrue(hybrid.source!.isResearchWeights)
-        XCTAssertNil(Split(hybrid, audioHash: nil))
+        let hybridSplit = Split(hybrid, audioHash: nil)
+        XCTAssertEqual(hybridSplit?.backing, ["drums-demo.wav", "bass-demo.wav", "other-demo.wav"])
+        XCTAssertEqual(hybridSplit?.licenseTier, .datasetNotice)
+
         var mit = hybrid
-        mit.source?.weights_license = "MIT"                                  // a 4-way split of releasable weights
-        XCTAssertEqual(Split(mit, audioHash: nil)?.backing, ["drums-demo.wav", "bass-demo.wav", "other-demo.wav"])
+        mit.source?.license_tier = "cleared"
+        mit.source?.weights_license = "MIT"
+        mit.source?.commercial_safe = true
+        XCTAssertEqual(Split(mit, audioHash: nil)?.licenseTier, .cleared)
 
         for license in [nil, "", "  "] as [String?] {
             var kim = split
             kim.source?.weights_license = license
-            XCTAssertEqual(Split(kim, audioHash: nil)?.instrumental, "instrumental-demo.wav", "Kim, licence \(license ?? "nil")")
+            let kimSplit = Split(kim, audioHash: nil)
+            XCTAssertEqual(kimSplit?.instrumental, "instrumental-demo.wav", "Kim, licence \(license ?? "nil")")
+            XCTAssertEqual(kimSplit?.licenseTier, .datasetNotice)
             var file = kim
             file.source?.model = "htdemucs"
             XCTAssertNil(Split(file, audioHash: nil), "Demucs with no licence")
             file.source?.model = nil
             XCTAssertNil(Split(file, audioHash: nil), "no model, no licence")
-            file = hybrid
-            file.source?.weights_license = license
-            XCTAssertNil(Split(file, audioHash: nil), "the hybrid with no licence")
         }
+    }
+
+    func testGateAcceptsVerifiedLosslessExternalAndBeatStems() {
+        typealias Split = SongVocalRetake.Split
+        var ext = split
+        ext.generation = "ab12cd"
+        ext.audio_sha256 = "hash-song"
+        ext.parts = [
+            StemPart(part: "vocals", name: "보컬", file: "stems/vocals-ab12cd.wav", fix: true, pitch_ok: true),
+            StemPart(part: "instrumental", name: "반주", file: "stems/instrumental-ab12cd.wav", fix: true, pitch_ok: true),
+        ]
+        ext.source = .init(provider: "external", mode: "vocals", license_tier: "cleared", commercial_safe: true,
+                           tool: "Logic Pro", sample_locked: true, remainder_folded: false, residual_rms_db: -140.0)
+        let clearedSplit = Split(ext, audioHash: "hash-song")
+        XCTAssertEqual(clearedSplit?.licenseTier, .cleared)
+        XCTAssertEqual(clearedSplit?.generation, "ab12cd")
+
+        // Unverified external sample-locked lossless WAV also unlocks retake if hash & residual verify
+        ext.source?.license_tier = "unverified"
+        ext.source?.commercial_safe = false
+        XCTAssertEqual(Split(ext, audioHash: "hash-song")?.licenseTier, .unverified)
+
+        // Mismatched hash, missing residual, clip_id (generative), or author_restricted are rejected
+        XCTAssertNil(Split(ext, audioHash: "wrong-hash"))
+        var noRes = ext; noRes.source?.residual_rms_db = nil
+        XCTAssertNil(Split(noRes, audioHash: "hash-song"))
+        var clip = ext; clip.source?.clip_id = "suno-1"
+        XCTAssertNil(Split(clip, audioHash: "hash-song"))
+        var restricted = ext; restricted.source?.license_tier = "author_restricted"
+        XCTAssertNil(Split(restricted, audioHash: "hash-song"))
+        var badRes = ext; badRes.source?.residual_rms_db = -80.0
+        XCTAssertNil(Split(badRes, audioHash: "hash-song"))
+
+        // aftertake-beat sample-locked stems qualify
+        var beat = ext
+        beat.source = .init(provider: "aftertake-beat", sample_locked: true, residual_rms_db: -150.0)
+        XCTAssertEqual(Split(beat, audioHash: "hash-song")?.licenseTier, .cleared)
     }
 
     /// The engine's ONNX Runtime backend (Windows, a Mac without MLX) writes `local-onnx` for the same Kim
@@ -155,7 +200,8 @@ final class VocalRetakeTests: XCTestCase {
             StemPart(part: "bass", name: "Bass", file: "stems/bass-demo.wav", fix: true, pitch_ok: true),
             StemPart(part: "other", name: "Other", file: "stems/other-demo.wav", silent: true, fix: false, pitch_ok: false)
         ], source: .init(provider: "local-onnx", mode: "4stems", model: "a-future-mit-model",
-                         weights_license: "MIT", sample_locked: true, residual_rms_db: -140))
+                         weights_license: "MIT", commercial_safe: true,
+                         sample_locked: true, residual_rms_db: -140))
         let gate = try XCTUnwrap(Split(four, audioHash: nil))
         XCTAssertEqual(gate.backing, ["drums-demo.wav", "bass-demo.wav", "other-demo.wav"])
         XCTAssertNil(gate.instrumental)

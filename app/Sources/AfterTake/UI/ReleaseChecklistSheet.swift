@@ -52,7 +52,7 @@ struct ReleaseChecklistSheet: View {
                                    disabled: model.masterWork != nil || model.master == nil || stale) { model.buildCodec() }
                         }
                         rule
-                        row("상업 사용 라이선스 점검", s.license, licenseDetail(s.license)) { EmptyView() }
+                        row("상업 사용 라이선스 점검", s.license, licenseDetail(s)) { EmptyView() }
                     }
                     .studioCard()
                     comparison(s.comparison)
@@ -135,10 +135,13 @@ struct ReleaseChecklistSheet: View {
         }.joined(separator: " · ")
     }
 
-    private func licenseDetail(_ state: ReleaseChecklist.State) -> String {
-        switch state {
+    private func licenseDetail(_ checklist: ReleaseChecklist) -> String {
+        switch checklist.license {
         case .review:
             let name = model.master?.stem_provenance?.model ?? String(localized: "스템")
+            if checklist.licenseTier == .datasetNotice {
+                return String(localized: "\(name) 분리 모델은 오픈 가중치지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB 등)이 포함되어 있어요. 상업 발매 전 확인하세요.")
+            }
             return String(localized: "\(name) 분리 모델에 연구용 또는 비상업용 조건이 있어요. 사용 범위를 확인하세요.")
         case .checked: return String(localized: "기록된 스템 제한이 없어요. 원곡과 음원의 권리는 별도로 확인하세요.")
         case .pending: return String(localized: "완성본의 스템 출처와 모델 이용 조건을 확인하세요.")

@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
-from . import _os
+from . import _os, models
 from .messages import t as tr
 from .project import Project, ProjectError, decode, encode, now_iso, read_json, safe_project_path, write_json
 
@@ -76,11 +76,13 @@ _ALIASES = {
     "electric_guitar": "guitar", "acoustic_guitar": "guitar", "string": "strings", "synthesizer": "synth",
     "synths": "synth", "woodwind": "woodwinds", "sound_effects": "fx", "sfx": "fx", "perc": "percussion",
 }
+_SUBPART_ALIASES = {"electric_guitar": "electric_guitar", "acoustic_guitar": "acoustic_guitar"}
 STEM_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aiff", ".aif"}
+LOSSLESS_STEM_EXTENSIONS = {".wav", ".flac", ".aiff", ".aif"}
 
 
-def _split_stem_part(name: str) -> tuple[str, str, int] | None:
-    """Return title, canonical part and take. Only a whole label or a delimited suffix is a part."""
+def _split_stem_part_detail(name: str) -> tuple[str, str, int, str | None] | None:
+    """Return title, canonical part, take, and distinguishing subpart when complementary."""
     stem = Path(name).stem.strip()
     take = 1
     if match := re.search(r"(?:[\s_-]*\(\s*(?:take\s*)?(\d+)\s*\)|[\s_-]*(?:take[\s_-]*)?(\d+))$", stem, re.I):
@@ -91,11 +93,18 @@ def _split_stem_part(name: str) -> tuple[str, str, int] | None:
         labels.append((paren[1].rstrip(" -_"), paren[2]))
     labels.extend((stem[:m.start()], stem[m.end():]) for m in re.finditer(r"\s*[_–—-]\s*", stem))
     for title, label in labels:
-        key = _canonical_part(re.sub(r"[\s_-]+", "_", label.strip().casefold()))
-        key = _ALIASES.get(key, key)
-        if key in PARTS:
-            return title, key, take
+        raw_key = re.sub(r"[\s_-]+", "_", label.strip().casefold())
+        key = _canonical_part(raw_key)
+        canonical = _ALIASES.get(key, key)
+        if canonical in PARTS:
+            return title, canonical, take, _SUBPART_ALIASES.get(raw_key)
     return None
+
+
+def _split_stem_part(name: str) -> tuple[str, str, int] | None:
+    """Return title, canonical part and take. Only a whole label or a delimited suffix is a part."""
+    detail = _split_stem_part_detail(name)
+    return detail[:3] if detail is not None else None
 
 
 def _part_of(name: str) -> tuple[str, int]:
@@ -453,11 +462,58 @@ def _provider_of(source: dict | None) -> str:
     return str(source.get("provider") or ("suno" if source.get("clip_id") else "import"))
 
 
+def stem_generation(data: dict | None) -> str | None:
+    """Return the active stem generation tag from `stems.json` or its stored filenames."""
+    if not isinstance(data, dict):
+        return None
+    if isinstance(gen := data.get("generation"), str) and gen:
+        return gen
+    for entry in data.get("parts") or []:
+        rel = entry.get("file") if isinstance(entry, dict) else None
+        if isinstance(rel, str) and (match := _GENERATION_NAME.fullmatch(Path(rel).stem)):
+            return match[2]
+    return None
+
+
+def provenance_snapshot(
+    project: Project,
+    *,
+    data: dict | None = None,
+    expected_generation: str | None = None,
+    part: str | None = None,
+) -> dict:
+    """Build an immutable provenance snapshot from the current stems manifest, validating generation if given."""
+    data = read(project) if data is None else data
+    if expected_generation is not None:
+        if not isinstance(data, dict) or not stems_match_audio(project, data) or stem_generation(data) != expected_generation:
+            raise ProjectError(tr("녹음에 쓴 스템 세대가 바뀌었어요. 스템을 다시 확인해 주세요."))
+    src = data.get("source") if isinstance(data, dict) and isinstance(data.get("source"), dict) else {}
+    tier = models.classify_license(src)
+    out: dict = {
+        "provider": _provider_of(src),
+        "license_tier": tier,
+        "commercial_safe": tier == "cleared",
+    }
+    if gen := stem_generation(data):
+        out["generation"] = gen
+    if part:
+        out["part"] = part
+    for key in ("model", "model_sha", "weights_license", "tool", "terms_url", "confirmed_at", "sample_locked", "remainder_folded"):
+        if (val := src.get(key)) is not None:
+            out[key] = val
+    return out
+
+
 def _backup_summary(data: dict, part_count: int) -> dict:
     """What stems.json says about the backup: enough for the app's 이전 스템 되돌리기 button."""
     source = data.get("source") if isinstance(data.get("source"), dict) else {}
-    out = {"provider": _provider_of(source), "mode": source.get("mode"), "part_count": int(part_count),
-           "at": data.get("at")}
+    out = {
+        "provider": _provider_of(source),
+        "mode": source.get("mode"),
+        "part_count": int(part_count),
+        "at": data.get("at"),
+        "license_tier": models.classify_license(source),
+    }
     if source.get("weights_license"):
         out["weights_license"] = source["weights_license"]
     return out
@@ -590,6 +646,7 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
                     and kept.get("audio_sha256") == audio_sha:
                 data["backup"] = old["backup"]          # the slot still holds stems for this audio
         paths = {}
+        generation = ""
         while audio and not paths:
             generation = uuid.uuid4().hex[:6]
             candidate = {part: stem_dir / f"{part}-{generation}.wav" for part in audio}
@@ -604,6 +661,8 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
                     entry["file"] = f"stems/{path.name}"
             if _source_version(project) != source_version:
                 raise ProjectError(tr("스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요."))
+            if generation:
+                data["generation"] = generation
             data["audio_sha256"] = audio_sha
             data["at"] = now_iso()
             if staging is not None:
@@ -691,66 +750,328 @@ def restore_stems_backup(project: Project, *, replace_midi: bool | str = False, 
     return data
 
 
-def import_stems(project: Project, folder: str | Path | list[Path], source: dict | None = None, log=print) -> dict:
+def _normalize_import_source(source: dict | None) -> dict:
+    """Normalize import source metadata with honest 4-tier provenance classification."""
+    src = dict(source) if isinstance(source, dict) else {}
+    out: dict = {"provider": _provider_of(src)}
+    for key in ("clip_id", "mode", "tool", "terms_url", "confirmed_at", "weights_license", "model"):
+        if (val := src.get(key)) is not None and val != "":
+            out[key] = val
+    base_tier = models.classify_license({k: v for k, v in src.items() if k != "commercial_safe"})
+    tier = "cleared" if (src.get("commercial_safe") is True and base_tier == "unverified") else models.classify_license(src)
+    out["license_tier"] = tier
+    out["commercial_safe"] = tier == "cleared"
+    if tier == "cleared" and "confirmed_at" not in out and src.get("commercial_safe") is True:
+        out["confirmed_at"] = now_iso()
+    return out
+
+
+def _group_matched_parts(
+    parsed_files: list[tuple[Path, str, int, str | None]],
+) -> dict[str, tuple[bool, list[tuple[Path, int, str | None]]]]:
+    """Group matched stem files by canonical part, detecting complementary subparts (e.g. dual guitar)."""
+    raw_groups: dict[str, list[tuple[Path, int, str | None]]] = {}
+    for f, part, take, subpart in parsed_files:
+        raw_groups.setdefault(part, []).append((f, take, subpart))
+
+    out: dict[str, tuple[bool, list[tuple[Path, int, str | None]]]] = {}
+    for part, items in raw_groups.items():
+        distinct_subparts = {sp for _, _, sp in items if sp is not None}
+        complementary = len(distinct_subparts) >= 2
+        resolved: list[tuple[Path, int, str | None]] = []
+        if complementary:
+            used_sub: set[tuple[str | None, int]] = set()
+            for f, take, subpart in items:
+                while (subpart, take) in used_sub:
+                    take += 1
+                used_sub.add((subpart, take))
+                resolved.append((f, take, subpart))
+        else:
+            used_takes: set[int] = set()
+            for f, take, subpart in items:
+                while take in used_takes:
+                    take += 1
+                used_takes.add(take)
+                resolved.append((f, take, subpart))
+        out[part] = (complementary, resolved)
+    return out
+
+
+def _try_sample_locked_import(
+    project: Project,
+    mix: np.ndarray,
+    mix_db: float,
+    sr: int,
+    ch: int,
+    part_groups: dict[str, tuple[bool, list[tuple[Path, int, str | None]]]],
+    normalized_source: dict,
+    source_version: tuple[Path, int, int, int, int],
+    skipped: list[str],
+    log,
+) -> dict:
+    """Verify and publish lossless sample-locked external WAV stems without altering source audio unless within threshold."""
+    from . import stems_local
+
+    refuse = lambda: ProjectError(tr("가져온 스템이 원곡과 샘플 단위로 일치하지 않아 리테이크/음정 수정에 쓸 수 없어요."))
+    if normalized_source.get("clip_id"):
+        raise refuse()
+    if frozenset(part_groups) not in COMPLETE_SETS:
+        raise refuse()
+
+    max_len_delta = int(0.02 * sr)
+    part_raws: dict[str, np.ndarray] = {}
+    source_files_by_part: dict[str, list[str]] = {}
+    source_names: dict[str, str] = {}
+    for part, (complementary, items) in part_groups.items():
+        if not complementary and len(items) != 1:
+            raise refuse()
+        by_sub: dict[str | None, list[Path]] = {}
+        for f, _, subpart in items:
+            if f.suffix.lower() not in LOSSLESS_STEM_EXTENSIONS:
+                raise refuse()
+            by_sub.setdefault(subpart, []).append(f)
+        if any(len(paths) != 1 for paths in by_sub.values()):
+            raise refuse()
+        raws: list[np.ndarray] = []
+        sub_names: list[str] = []
+        for f, _, _ in items:
+            raw = decode(f, sr, ch)
+            if abs(len(raw) - len(mix)) > max_len_delta:
+                raise refuse()
+            raws.append(raw)
+            sub_names.append(f.name)
+        if len(raws) > 1 and len({len(r) for r in raws}) != 1:
+            raise refuse()
+        combined = sum((r.astype(np.float64) for r in raws[1:]), raws[0].astype(np.float64)).astype(np.float32) if len(raws) > 1 else raws[0]
+        part_raws[part] = combined
+        source_files_by_part[part] = sub_names
+        source_names[part] = " + ".join(sub_names)
+
+    lags: list[int] = []
+    periodic_parts: list[str] = []
+    lag_r_by_part: dict[str, float] = {}
+    lag_rival_by_part: dict[str, float] = {}
+    for part, raw in part_raws.items():
+        track_db = db(raw)
+        if track_db <= -100 or (track_db - mix_db) < SILENT_DB:
+            continue
+        m_lag = stems_local._measure_part_lag(mix, shift(raw, 0, len(mix)), sr, BANDS.get(part, DEFAULT_BAND))
+        if m_lag["flip"]:
+            raise refuse()
+        if m_lag["locked"]:
+            if abs(int(m_lag["lag"])) > max_len_delta:
+                raise refuse()
+            lags.append(int(m_lag["lag"]))
+        else:
+            # Periodic or quiet-share parts don't meet global_lag's 1.5x rival ratio; verify via fit_gain at common_lag.
+            periodic_parts.append(part)
+        lag_r_by_part[part] = float(m_lag["r"])
+        lag_rival_by_part[part] = float(m_lag["rival"])
+
+    if not lags or (max(lags) - min(lags)) > 1:
+        raise refuse()
+    common_lag = int(round(float(np.median(lags))))
+    aligned = {part: shift(raw, common_lag, len(mix)) for part, raw in part_raws.items()}
+    for part in periodic_parts:
+        band = BANDS.get(part, DEFAULT_BAND)
+        g = fit_gain(_bandpass(_mid(mix), sr, band)[:, None], _bandpass(_mid(aligned[part]), sr, band)[:, None])
+        if g < 0.25:
+            raise refuse()
+    res = mix.astype(np.float64) - sum((t.astype(np.float64) for t in aligned.values()), np.zeros_like(mix, dtype=np.float64))
+    raw_db = round(db(res) - mix_db, 2)
+    if not np.isfinite(raw_db) or raw_db > -25.0:
+        raise refuse()
+
+    remainder = "instrumental" if set(aligned) == VOCAL_SPLIT else "other"
+    if raw_db < -100.0:
+        remainder_folded = False
+        residual_db = raw_db
+    else:
+        aligned[remainder] = (aligned[remainder].astype(np.float64) + res).astype(np.float32)
+        res_after = mix.astype(np.float64) - sum((t.astype(np.float64) for t in aligned.values()), np.zeros_like(mix, dtype=np.float64))
+        rms = np.sqrt(np.einsum("ij,ij->", mix, mix, dtype=np.float64) / mix.size)
+        if rms:
+            res_after /= rms
+        residual_db = round(db(res_after), 2)
+        remainder_folded = True
+    if not np.isfinite(residual_db) or residual_db >= -100.0:
+        raise refuse()
+
+    parts = []
+    for part in sorted(aligned, key=ORDER.index):
+        track = aligned[part]
+        track_db = db(track)
+        level = round(track_db - mix_db, 1)
+        silent = track_db <= -100 or (track_db - mix_db) < SILENT_DB
+        shape = None if silent else mag_r(mix, track, sr, BANDS.get(part, DEFAULT_BAND))
+        mag_val = None if shape is None else round(shape, 3)
+        r_val = round(lag_r_by_part.get(part, 1.0), 4)
+        pieces = [{"start": 0.0, "end": round(len(mix) / sr, 3), "lag": common_lag}]
+        parts.append({
+            "part": part,
+            "name": PARTS[part],
+            "take": 1,
+            "source_file": source_names[part],
+            "lag": common_lag,
+            "r": r_val,
+            "rival": round(lag_rival_by_part.get(part, 0.0), 4),
+            "locked": True,
+            "flip": False,
+            "pieces": pieces,
+            "gain": 1.0,
+            "mag_r": mag_val,
+            "drift_ms": 0.0,
+            "fix": not silent,
+            "pitch_ok": not silent,
+            "alignment": "silent" if silent else "aligned",
+            "level_db": level,
+            "silent": silent,
+            "takes": [
+                {"take": 1, "source_file": sf, "gain": 1.0, "mag_r": mag_val, "r": r_val, "fix": not silent}
+                for sf in source_files_by_part[part]
+            ],
+        })
+
+    if "mode" not in normalized_source:
+        normalized_source["mode"] = (
+            "vocals" if set(aligned) == VOCAL_SPLIT
+            else ("4stems" if set(aligned) == FOUR_STEM_SPLIT else "6stems")
+        )
+    normalized_source.update({
+        "sample_locked": True,
+        "remainder_folded": remainder_folded,
+        "raw_residual_rms_db": raw_db,
+        "residual_rms_db": residual_db,
+    })
+    data = {"schema_version": 1, "source": normalized_source, "parts": parts, "leftover_db": residual_db}
+    _publish(project, sr, data, aligned, source_version, replace_midi="stem", log=log)
+    log(f"외부 무손실 스템 {len(aligned)}개 검증 완료, 합친 것과 원본의 차이 {residual_db}dB")
+    return {**data, "skipped": skipped}
+
+
+def import_stems(
+    project: Project,
+    folder: str | Path | list[Path],
+    source: dict | None = None,
+    *,
+    sample_locked: bool | None = None,
+    log=print,
+) -> dict:
     """Read stem files (`<part>[-<take>].wav|mp3`, e.g. vocals-1.wav, instrumental-2.wav) from `folder`, line
     each up with the original, keep the better-matching take of each part, drop parts the song doesn't have,
     and write generation-tagged WAVs (shifted and level-matched, float) and stems.json."""
     if isinstance(folder, list):
-        return _import_stem_files(project, folder, source, log)
+        return _import_stem_files(project, folder, source, log, sample_locked=sample_locked)
     from . import importer, melody
     with tempfile.TemporaryDirectory(prefix="aftertake-stems-", ignore_cleanup_errors=True) as tmp:
         files = importer._bundle_files([Path(folder).expanduser().absolute()], Path(tmp))
         midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
-        result = _import_stem_files(project, [p for p in files if p not in midis], source, log)
+        result = _import_stem_files(project, [p for p in files if p not in midis], source, log, sample_locked=sample_locked)
         if midis:
             melody.import_midi(project, midis, log=log, skipped=result["skipped"])
         return result
 
 
-def _import_stem_files(project: Project, files: list[Path], source: dict | None, log) -> dict:
-    matched, skipped = {}, []
-    used = set()
+def _import_stem_files(
+    project: Project,
+    files: list[Path],
+    source: dict | None,
+    log,
+    *,
+    sample_locked: bool | None = None,
+) -> dict:
+    parsed_files: list[tuple[Path, str, int, str | None]] = []
+    skipped: list[str] = []
     for f in files:
-        if f.is_symlink() or not f.is_file() or f.suffix.lower() not in STEM_EXTENSIONS or not (parsed := _split_stem_part(f.name)):
+        if f.is_symlink() or not f.is_file() or f.suffix.lower() not in STEM_EXTENSIONS or not (
+            parsed := _split_stem_part_detail(f.name)
+        ):
             skipped.append(f.name)
             continue
-        _, part, take = parsed
-        while (part, take) in used:
-            take += 1
-        used.add((part, take))
-        matched[f] = part, take
+        _, part, take, subpart = parsed
+        parsed_files.append((f, part, take, subpart))
     if skipped:
         log(tr("건너뛴 파일: {names}", names=", ".join(skipped)))
-    if not matched:
+    if not parsed_files:
         raise ProjectError(tr("이름을 알아볼 수 있는 스템이 없어요: {names}", names=", ".join(skipped)))
+
+    part_groups = _group_matched_parts(parsed_files)
+    normalized_source = _normalize_import_source(source)
+    want_sample_locked = sample_locked if sample_locked is not None else (isinstance(source, dict) and source.get("sample_locked") is True)
+
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
     source_version = _source_version(project)
     mix = decode(source_version[0], sr, ch)
     mix_db = db(mix)
-    takes: dict[str, list[dict]] = {}
-    for f, (part, take) in matched.items():
-        raw = decode(f, sr, ch)
-        m = measure(mix, raw, sr, part)
-        # silence is judged on the file as Suno made it (the level match would lift a near-silent part)
-        m.update(part=part, take=take, source_file=f.name, level_db=round(db(raw) - mix_db, 1))
-        takes.setdefault(part, []).append(m)
-        moved = ", ".join(f"{p['start']:.0f}-{p['end']:.0f}초 {p['lag']}샘플" for p in m["pieces"] if p["lag"])
-        log(f"  {PARTS[part]} {take}: 지연 {m['lag']}샘플, 따로 맞춘 구간 {moved or '없음'}, "
-            f"크기 ×{m['gain']}, 모양 일치 {m['mag_r']}, 흔들림 {m['drift_ms']}ms, 곡 대비 {m['level_db']}dB, "
-            f"{'고치기 가능' if m['fix'] else '듣기만'}")
+
+    if want_sample_locked:
+        return _try_sample_locked_import(
+            project, mix, mix_db, sr, ch, part_groups, normalized_source, source_version, skipped, log
+        )
+
     keys = ("part", "take", "source_file", "lag", "r", "rival", "locked", "flip", "pieces", "gain", "mag_r",
             "drift_ms", "fix", "level_db")
     parts, audio = [], {}
-    for part in sorted(takes, key=ORDER.index):
-        cands = takes[part]
-        # the take whose loudness follows the song best, then the one that lines up in phase
-        best = max(cands, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
+    for part in sorted(part_groups, key=ORDER.index):
+        complementary, items = part_groups[part]
+        by_sub: dict[str | None, list[dict]] = {}
+        all_measured: list[dict] = []
+        for f, take, subpart in items:
+            raw = decode(f, sr, ch)
+            m = measure(mix, raw, sr, part)
+            m.update(part=part, take=take, source_file=f.name, level_db=round(db(raw) - mix_db, 1))
+            by_sub.setdefault(subpart if complementary else None, []).append(m)
+            all_measured.append(m)
+            moved = ", ".join(f"{p['start']:.0f}-{p['end']:.0f}초 {p['lag']}샘플" for p in m["pieces"] if p["lag"])
+            log(f"  {PARTS[part]} {take}: 지연 {m['lag']}샘플, 따로 맞춘 구간 {moved or '없음'}, "
+                f"크기 ×{m['gain']}, 모양 일치 {m['mag_r']}, 흔들림 {m['drift_ms']}ms, 곡 대비 {m['level_db']}dB, "
+                f"{'고치기 가능' if m['fix'] else '듣기만'}")
+
+        if complementary:
+            best_subs = [
+                max(cands, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
+                for cands in by_sub.values()
+            ]
+            active_subs = [m for m in best_subs if m["level_db"] >= SILENT_DB]
+            if len(active_subs) >= 2:
+                merged_audio = sum(
+                    (m["audio"].astype(np.float64) for m in active_subs),
+                    np.zeros_like(mix, dtype=np.float64),
+                ).astype(np.float32)
+                band = BANDS.get(part, DEFAULT_BAND)
+                shape = mag_r(mix, merged_audio, sr, band)
+                drift = block_drift_ms(mix, merged_audio, sr, band)
+                fix = shape is not None and shape >= FIX_MAG_R and (drift is None or drift <= DRIFT_MS)
+                best = {
+                    **active_subs[0],
+                    "audio": merged_audio,
+                    "source_file": " + ".join(m["source_file"] for m in active_subs),
+                    "mag_r": None if shape is None else round(shape, 3),
+                    "drift_ms": drift,
+                    "fix": bool(fix),
+                    "level_db": round(db(merged_audio) - mix_db, 1),
+                }
+            elif len(active_subs) == 1:
+                best = active_subs[0]
+            else:
+                best = max(best_subs, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
+            takes_summary = [
+                {k: m[k] for k in ("take", "source_file", "gain", "mag_r", "r", "fix")}
+                for m in all_measured
+            ]
+        else:
+            cands = all_measured
+            best = max(cands, key=lambda m: (m["fix"], m["mag_r"] if m["mag_r"] is not None else -1, abs(m["r"])))
+            takes_summary = [
+                {k: m[k] for k in ("take", "source_file", "gain", "mag_r", "r", "fix")}
+                for m in sorted(cands, key=lambda m: m["take"])
+            ]
+
         entry = {k: best[k] for k in keys}
         entry["name"] = PARTS[part]
         entry["pitch_ok"] = False
-        entry["takes"] = [{k: m[k] for k in ("take", "source_file", "gain", "mag_r", "r", "fix")}
-                          for m in sorted(cands, key=lambda m: m["take"])]
+        entry["takes"] = takes_summary
         if best["level_db"] < SILENT_DB:
             entry["silent"] = True
             entry["fix"] = False
@@ -761,7 +1082,7 @@ def _import_stem_files(project: Project, files: list[Path], source: dict | None,
     total = np.zeros_like(mix)
     for samples in audio.values():
         total += samples
-    data = {"schema_version": 1, "source": source or {}, "parts": parts,
+    data = {"schema_version": 1, "source": normalized_source, "parts": parts,
             # how much of the mix the kept stems leave unexplained (dB under the mix; lower is a closer sum)
             "leftover_db": round(db(mix - total) - mix_db, 1)}
     # MIDI transcriptions from stem-clock splits become stale on new stems; song-clock MIDI stays usable

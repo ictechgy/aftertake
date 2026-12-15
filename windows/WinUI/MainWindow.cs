@@ -544,22 +544,32 @@ public sealed class MainWindow : Window, IDisposable
         var quality = new ComboBox { ItemsSource = new[] { "fast", "precise" }, SelectedIndex = 0 };
         panel.Children.Add(new TextBlock { Text = "분리 방식" }); panel.Children.Add(mode);
         panel.Children.Add(new TextBlock { Text = "품질" }); panel.Children.Add(quality);
-        bool accept = false;
         var choose = new ContentDialog { Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
         if (await choose.ShowAsync() != ContentDialogResult.Primary) return;
-        if (mode.SelectedIndex == 1)
+        bool isFour = mode.SelectedIndex == 1;
+        var notice = new StackPanel { Spacing = 8 };
+        notice.Children.Add(new TextBlock
         {
-            var notice = new StackPanel { Spacing = 8 };
-            notice.Children.Add(new TextBlock { Text = "4개 스템은 연구용 또는 비상업용 조건이 있는 모델 가중치를 사용합니다. 사용 범위를 확인하세요.", TextWrapping = TextWrapping.Wrap });
-            var check = new CheckBox { Content = "조건을 확인했고 계속합니다" };
-            notice.Children.Add(check);
-            var confirm = new ContentDialog { Title = "연구용 가중치 안내", Content = notice, PrimaryButtonText = "확인하고 분리", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
-            accept = await confirm.ShowAsync() == ContentDialogResult.Primary && check.IsChecked == true;
-            if (!accept) return;
-        }
+            Text = isFour
+                ? "4개 스템(Kim + SCNet-large)은 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요."
+                : "로컬 보컬 분리(Kim MelBand RoFormer)는 MIT 가중치(2026-04-22 재라이선스)이지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다. 상업 발매 전 이용 조건을 확인하세요.",
+            TextWrapping = TextWrapping.Wrap
+        });
+        var check = new CheckBox { Content = "안내를 확인했고 계속합니다" };
+        notice.Children.Add(check);
+        var confirm = new ContentDialog
+        {
+            Title = isFour ? "연구용·데이터셋 안내" : "데이터셋 라이선스 안내",
+            Content = notice,
+            PrimaryButtonText = "확인하고 분리",
+            CloseButtonText = "취소",
+            XamlRoot = _root.XamlRoot
+        };
+        bool accept = await confirm.ShowAsync() == ContentDialogResult.Primary && check.IsChecked == true;
+        if (!accept) return;
         await Safe(async () =>
         {
-            string modeValue = mode.SelectedIndex == 1 ? "4stems" : "vocals";
+            string modeValue = isFour ? "4stems" : "vocals";
             JsonObject job = _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept });
             _engineJob = job["job"]?.GetValue<long>();
             await RefreshStateAsync();

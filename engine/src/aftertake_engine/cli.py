@@ -54,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--xfade-ms", type=float, default=10.0)
     c.add_argument("--retake-range", nargs=2, type=float, metavar=("START", "END"),
                    help="Require this exact marker range and keep the original outside it.")
+    c.add_argument("--stem-generation", help="Expected stems generation tag for vocal retake verification.")
     c.add_argument("--json", action="store_true", help="Print the result on one line.")
 
     f = sub.add_parser("similar", help="짚은 곳과 비슷한 곳 찾기 (suggestions.json에 저장)")
@@ -85,11 +86,16 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("project")
     t.add_argument("--suno", required=True, help="정렬 결과 JSON 파일 (또는 '시작 끝 단어' 줄)")
 
-    st = sub.add_parser("stems", help="Suno 스템 파일(<악기>-<테이크>.wav)을 원곡에 맞춰 가져오기")
+    st = sub.add_parser("stems", help="외부 스템 파일(<악기>-<테이크>.wav 등)을 원곡에 맞춰 가져오기")
     st.add_argument("project")
     st.add_argument("folder")
     st.add_argument("--clip-id")
-    st.add_argument("--mode", choices=["two", "twelve"])
+    st.add_argument("--mode", choices=["two", "twelve", "vocals", "4stems", "6stems"])
+    st.add_argument("--provider", help="스템 출처(예: external, suno, import)")
+    st.add_argument("--tool", help="외부 분리 도구/DAW 이름(예: Logic Pro, Moises, LALAL.AI)")
+    st.add_argument("--terms-url", help="외부 도구·음원 이용 약관 URL")
+    st.add_argument("--commercial-cleared", action="store_true", help="상업 사용 조건이 확인된 외부 스템으로 표시")
+    st.add_argument("--sample-locked", action="store_true", help="무손실 WAV 합산·지연 검증 후 샘플 동기화 허용")
 
     mi = sub.add_parser("midi", help="스템의 Suno MIDI(<악기>.mid) 또는 다트랙 .mid를 가져와 음표 만들기")
     mi.add_argument("project")
@@ -109,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     sl.add_argument("--quality", choices=["fast", "precise"], default="fast",
                     help="fast(빠르게) 또는 precise(정밀하게: 겹쳐 돌리는 횟수를 늘려 약 두 배 걸림)")
     sl.add_argument("--accept-research-weights", action="store_true",
-                    help="연구용 가중치 안내 동의: Demucs(#327) 또는 SCNet-large(MUSDB18-HQ 학습)")
+                    help="로컬 스템 가중치·학습 데이터셋 안내 동의 (Kim/SCNet MUSDB18·MoisesDB, Demucs #327)")
     sl.add_argument("--replace-midi", action="store_true")
     sl.add_argument("--no-download", action="store_false", dest="allow_download", default=True)
     sr_ = sub.add_parser("stems-restore", help="로컬 분리 전에 보관해 둔 이전 스템(stems/.backup) 되돌리기")
@@ -212,7 +218,8 @@ def main(argv: list[str] | None = None) -> int:
 
             item = add_candidate(_song(args.project), args.file, args.label, args.mark, args.note, args.offset,
                                  align=args.align, xfade_ms=args.xfade_ms,
-                                 retake_range=tuple(args.retake_range) if args.retake_range else None)
+                                 retake_range=tuple(args.retake_range) if args.retake_range else None,
+                                 stem_generation=args.stem_generation)
             print(json.dumps(item, ensure_ascii=False, indent=None if args.json else 2))
         elif args.cmd == "compare-similar":
             from .similarity import compare_similarity
@@ -255,7 +262,21 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "stems":
             from .stems import import_stems
 
-            import_stems(_song(args.project), args.folder, {"clip_id": args.clip_id, "mode": args.mode})
+            src = {k: v for k, v in (
+                ("clip_id", args.clip_id),
+                ("mode", args.mode),
+                ("provider", args.provider),
+                ("tool", args.tool),
+                ("terms_url", args.terms_url),
+            ) if v is not None}
+            if args.commercial_cleared:
+                src["commercial_safe"] = True
+            import_stems(
+                _song(args.project),
+                args.folder,
+                src or None,
+                sample_locked=True if args.sample_locked else None,
+            )
         elif args.cmd == "midi":
             from .melody import import_midi
 
