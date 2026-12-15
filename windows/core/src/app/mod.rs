@@ -25,6 +25,7 @@ pub mod easy;
 pub mod folds;
 pub mod marks;
 pub mod slots;
+pub mod split;
 pub mod state;
 pub mod undo;
 
@@ -38,6 +39,8 @@ mod easy_tests;
 mod fold_tests;
 #[cfg(test)]
 mod model_state_tests;
+#[cfg(test)]
+mod split_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -114,6 +117,10 @@ pub enum EngineRequest {
     Render { mark_id: String, args: Vec<String> },
     /// `checkup <project>`: 곡 점검.
     Checkup { args: Vec<String> },
+    /// `stems-local <project> --mode <m> --quality <q> [--accept-research-weights]`: 로컬 스템 분리.
+    Stems { args: Vec<String> },
+    /// `stems-restore <project> --json`: 이전 스템 되돌리기.
+    StemsRestore { args: Vec<String> },
 }
 
 /// A fix whose audio is being read, to be switched to once it is in (when nothing else was chosen meanwhile).
@@ -217,6 +224,8 @@ pub struct SongApp {
     pub(crate) render_again: Vec<String>,
     pub(crate) render_after_stop: BTreeSet<String>,
     pub(crate) checking_up: bool,
+    /// a local split or a restore of the kept stems, one at a time
+    pub(crate) stem_job: Option<split::StemJob>,
 
     pub(crate) status: Option<Text>,
     pub(crate) status_serial: u64,
@@ -303,6 +312,7 @@ impl SongApp {
             render_again: Vec::new(),
             render_after_stop: BTreeSet::new(),
             checking_up: false,
+            stem_job: None,
             status: None,
             status_serial: 0,
             deleted_mark: None,
@@ -493,6 +503,7 @@ impl SongApp {
         self.checkup = None;
         self.dismissed_findings.clear();
         self.checking_up = false;
+        self.stem_job = None;
         self.settings = AppSettingsFile::default();
         self.stems = None;
         self.melody = None;

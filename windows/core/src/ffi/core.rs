@@ -276,6 +276,10 @@ pub enum Command {
 enum AppJob {
     Render { mark_id: String },
     Checkup,
+    /// 로컬 스템 분리 (engine `stems-local`)
+    Stems,
+    /// 이전 스템 되돌리기 (engine `stems-restore`)
+    StemsRestore,
     /// 완성본 (engine `master`), asked for by the phone (`trigger_master`)
     Master,
 }
@@ -1028,6 +1032,8 @@ impl Core {
             let (args, job) = match request {
                 EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
                 EngineRequest::Checkup { args } => (args, AppJob::Checkup),
+                EngineRequest::Stems { args } => (args, AppJob::Stems),
+                EngineRequest::StemsRestore { args } => (args, AppJob::StemsRestore),
             };
             let started = self.run_engine(args, None, None);
             let mut inner = self.lock();
@@ -1048,6 +1054,8 @@ impl Core {
         match job {
             AppJob::Render { mark_id } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::Stems => s.app.stems_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::StemsRestore => s.app.stems_restore_finished(ok, output, &mut s.transport),
             AppJob::Master => {
                 s.app.say_key(if cancelled {
                     "완성본 만들기를 취소했어요"
@@ -1082,6 +1090,12 @@ impl Core {
                 }
                 AppJob::Checkup => {
                     map.insert("app".into(), json!("checkup"));
+                }
+                AppJob::Stems => {
+                    map.insert("app".into(), json!("stems"));
+                }
+                AppJob::StemsRestore => {
+                    map.insert("app".into(), json!("stems_restore"));
                 }
                 AppJob::Master => {
                     map.insert("app".into(), json!("master"));

@@ -117,11 +117,17 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   easy       SetSongEasy{on}  EasyFix{mark,sound}  SetEasyLevel{mark,level}  EasyAccept{finding}
  *              EasyNudge{mark,earlier}  EasyOpen{mark}  EasyOpened  SetNoteWords{words}
  *   checkup    RunCheckup  AcceptFinding{id,note?}  DismissFinding{id}  ShowFindingAgain{id}  ResetDismissedFindings
+ *   stems      SeparateLocalStems{mode?,quality?,accept_research_weights?}  RestoreStemsBackup
+ *              (mode vocals|4stems|6stems, default vocals; quality fast|precise, default fast; 4 and 6 stems need
+ *              accept_research_weights true, the research-weights notice agreed to; one stem job at a time;
+ *              the state's "stems" has running, is_local_split, is_research_weights, quality,
+ *              can_restore_backup and backup)
  *   cards      SetCard{mark,kind,on?,amount?,cents?,shift_ms?,formant?,render?}  ResetCards{mark}
  *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{comparison?}
  *              RefreshMcp
  * The audio a song command asks for (a marker's fixes, the finished song) is read before its reply; the engine
- * commands it asks for (a card render, the song checkup) start then, and their engine_done says "app".
+ * commands it asks for (a card render, the song checkup, a local stem split or restore) start then, and their
+ * engine_done says "app".
  *
  * Paths are project file names with forward slashes ("candidates/c1.wav"). A command that decodes audio or
  * computes a spectrogram takes as long as that takes: send it from a worker thread. */
@@ -135,8 +141,8 @@ int32_t aftertake_core_transport_snapshot(const AfterTakeCoreHandle *handle, Aft
  *   {"type":"engine_progress","job":n,"line":"..."}
  *   {"type":"engine_done","job":n,"ok":true,"stdout":"...","stderr":"..."}
  *   {"type":"engine_done","job":n,"ok":false,"error":{"code","message"}}
- *     (one the song screen asked for also has "app":"render" with "mark_id", "app":"checkup", or "app":"master"
- *     for a 완성본 the phone asked for)
+ *     (one the song screen asked for also has "app":"render" with "mark_id", "app":"checkup", "app":"stems",
+ *     "app":"stems_restore", or "app":"master" for a 완성본 the phone asked for)
  *   {"type":"playing_changed","playing":false,"time":s}
  *   {"type":"link_changed","what":"started|stopped|clients|pin|devices|pairing",...}  read GetLinkStatus
  *   {"type":"mobile_ops_applied","slug":"...","dir":"...","open":bool,"applied":n,"receipts":[...],"revision":"..."}

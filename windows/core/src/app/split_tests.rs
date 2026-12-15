@@ -1,0 +1,117 @@
+//! 로컬 스템 분리 and 이전 스템 되돌리기 on the song screen (`AppModel.separateLocalStems` /
+//! `restorePreviousStems` on the Mac): the engine request each makes, the research-weights consent, one stem
+//! job at a time, the stems and notes read again when it ends, and the state's "stems".
+
+use super::split::{StemJob, StemRefusal};
+use super::test_support::*;
+use super::EngineRequest;
+use crate::model::text::Text;
+
+const HYBRID: &str = r#"{"schema_version":1,"at":"2026-12-14T10:00:00Z","parts":[{"part":"drums","name":"드럼","file":"stems/drums.wav","fix":true,"pitch_ok":true}],
+"source":{"provider":"local-onnx","mode":"4stems","model":"kim-melband-roformer+scnet-large","weights_license":"MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)","sample_locked":true,"quality":"precise"},
+"backup":{"provider":"suno","mode":"two","part_count":2,"at":"2026-12-01T00:00:00Z"}}"#;
+
+fn requests(m: &mut Model) -> Vec<EngineRequest> {
+    m.app.take_engine_requests()
+}
+
+#[test]
+fn a_split_asks_the_engine_once_with_its_mode_quality_and_consent() {
+    let p = make_project("stems-ask");
+    let mut m = Model::new();
+    m.open(&p);
+    assert_eq!(m.app.separate_local_stems("vocals", "fast", false), Ok(()));
+    assert_eq!(m.app.stem_job(), Some(StemJob::Split));
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("로컬에서 스템 나누는 중… (처음엔 모델을 내려받아요)"));
+    let root = p.path().to_string_lossy().into_owned();
+    assert_eq!(requests(&mut m), [EngineRequest::Stems { args: vec!["stems-local".into(), root.clone(), "--mode".into(), "vocals".into(), "--quality".into(), "fast".into()] }]);
+    // one stem job at a time
+    assert_eq!(m.app.separate_local_stems("4stems", "precise", true), Err(StemRefusal::Busy));
+    assert_eq!(m.app.restore_stems_backup(), Err(StemRefusal::Busy));
+    assert!(requests(&mut m).is_empty());
+    m.app.stems_finished(true, false, "", &mut m.deck);
+    assert_eq!(m.app.stem_job(), None);
+    assert_eq!(m.app.separate_local_stems("4stems", "precise", true), Ok(()));
+    assert_eq!(
+        requests(&mut m),
+        [EngineRequest::Stems { args: vec!["stems-local".into(), root, "--mode".into(), "4stems".into(), "--quality".into(), "precise".into(), "--accept-research-weights".into()] }]
+    );
+}
+
+#[test]
+fn four_and_six_stems_wait_for_the_research_notice_and_bad_arguments_start_nothing() {
+    let p = make_project("stems-consent");
+    let mut m = Model::new();
+    m.open(&p);
+    for mode in ["4stems", "6stems"] {
+        assert_eq!(m.app.separate_local_stems(mode, "fast", false), Err(StemRefusal::Consent));
+        assert_eq!(m.app.status.as_ref().map(Text::keys), Some(vec!["연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요"]));
+    }
+    assert_eq!(m.app.separate_local_stems("2stems", "fast", true), Err(StemRefusal::Mode));
+    assert_eq!(m.app.separate_local_stems("vocals", "best", false), Err(StemRefusal::Quality));
+    assert_eq!(m.app.restore_stems_backup(), Err(StemRefusal::NoBackup));
+    assert_eq!(m.app.stem_job(), None);
+    assert!(requests(&mut m).is_empty());
+}
+
+#[test]
+fn its_end_reads_the_stems_and_notes_again_and_says_how_it_went() {
+    let p = make_project("stems-end");
+    let mut m = Model::new();
+    m.open(&p);
+    m.app.separate_local_stems("4stems", "precise", true).unwrap();
+    p.write("stems.json", HYBRID);
+    p.write("melody.json", r#"{"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"pitch","notes":[{"s":0.1,"e":0.4,"pitch":69}]}]}"#);
+    m.app.stems_finished(true, false, "로컬 스템 4개", &mut m.deck);
+    assert!(m.app.has_notes() && m.app.stems.is_some());
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("로컬 스템을 나눴어요"));
+    let s = m.app.stems_state();
+    assert_eq!((s["is_local_split"].as_bool(), s["is_research_weights"].as_bool()), (Some(true), Some(true)), "MUSDB18-HQ: research weights");
+    assert_eq!((s["quality"].as_str(), s["model"].as_str(), s["running"].as_str()), (Some("precise"), Some("kim-melband-roformer+scnet-large"), None));
+    assert_eq!((s["can_restore_backup"].as_bool(), s["backup"]["provider"].as_str(), s["backup"]["part_count"].as_i64()), (Some(true), Some("suno"), Some(2)));
+    assert_eq!(s["backup"]["is_research_weights"], false);
+
+    // cancelled, failed: said so
+    m.app.separate_local_stems("vocals", "fast", false).unwrap();
+    m.app.stems_finished(false, true, "", &mut m.deck);
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("스템 분리를 취소했어요"));
+    m.app.separate_local_stems("vocals", "fast", false).unwrap();
+    m.app.stems_finished(false, false, "로그\n✗ 로컬 스템 분리에 실패했어요: 메모리 부족\n", &mut m.deck);
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("스템을 나누지 못했어요: ✗ 로컬 스템 분리에 실패했어요: 메모리 부족"));
+    m.app.separate_local_stems("vocals", "fast", false).unwrap();
+    m.app.stems_finished(false, false, "", &mut m.deck);
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("로컬 스템을 나누지 못했어요"));
+    assert_eq!(m.app.stem_job(), None);
+}
+
+#[test]
+fn the_kept_set_comes_back_through_the_engine() {
+    let p = make_project("stems-restore");
+    p.write("stems.json", HYBRID);
+    let mut m = Model::new();
+    m.open(&p);
+    assert!(m.app.has_stems_backup());
+    assert_eq!(m.app.restore_stems_backup(), Ok(()));
+    assert_eq!(m.app.stems_state()["running"], "restore");
+    assert_eq!(m.app.stems_state()["can_restore_backup"], false);
+    let root = p.path().to_string_lossy().into_owned();
+    assert_eq!(requests(&mut m), [EngineRequest::StemsRestore { args: vec!["stems-restore".into(), root, "--json".into()] }]);
+    assert_eq!(m.app.separate_local_stems("vocals", "fast", false), Err(StemRefusal::Busy));
+    p.write("stems.json", r#"{"schema_version":1,"parts":[],"source":{"provider":"suno","mode":"two"}}"#);
+    m.app.stems_restore_finished(true, "{}", &mut m.deck);
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("이전 스템을 되돌렸어요"));
+    let s = m.app.stems_state();
+    assert_eq!((s["provider"].as_str(), s["is_local_split"].as_bool(), s["can_restore_backup"].as_bool()), (Some("suno"), Some(false), Some(false)));
+    m.app.stems_restore_finished(false, "✗ 되돌릴 이전 스템이 없어요.", &mut m.deck);
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("이전 스템을 되돌리지 못했어요: ✗ 되돌릴 이전 스템이 없어요."));
+}
+
+#[test]
+fn closing_the_song_forgets_the_running_job() {
+    let p = make_project("stems-close");
+    let mut m = Model::new();
+    m.open(&p);
+    m.app.separate_local_stems("vocals", "fast", false).unwrap();
+    m.app.close_project(&mut m.deck);
+    assert_eq!(m.app.stem_job(), None);
+}

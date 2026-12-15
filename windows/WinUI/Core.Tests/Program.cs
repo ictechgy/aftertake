@@ -294,6 +294,39 @@ internal static class Program
                     Check(e.Code == "invalid_argument", "PressDigit(12) is refused: " + e.Code);
                 }
 
+                // stems: nothing split here, so nothing to bring back; 4 stems only after the research notice
+                // (no split is started: that would run the engine)
+                JsonObject stems = core.GetAppState()["stems"]!.AsObject();
+                Check(stems["is_local_split"]!.GetValue<bool>() == false && stems["can_restore_backup"]!.GetValue<bool>() == false
+                      && stems["running"] is null && stems["backup"] is null, "GetAppState: stems, none local, none kept");
+                foreach ((string mode, string quality, bool accept, string why) in new[]
+                {
+                    ("4stems", "fast", false, "4stems without the research notice"),
+                    ("7stems", "fast", true, "a mode the engine has not"),
+                    ("vocals", "best", false, "a quality the engine has not"),
+                })
+                {
+                    try
+                    {
+                        core.SeparateLocalStems(mode, quality, accept);
+                        Check(false, $"SeparateLocalStems: {why} is refused");
+                    }
+                    catch (CoreException e)
+                    {
+                        Check(e.Code == "invalid_argument", $"SeparateLocalStems: {why} is refused: {e.Code}");
+                    }
+                }
+                Check(core.GetAppState()["stems"]!["running"] is null, "a refused split starts nothing");
+                try
+                {
+                    core.RestoreStemsBackup();
+                    Check(false, "RestoreStemsBackup without a kept set is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "RestoreStemsBackup without a kept set is refused: " + e.Code);
+                }
+
                 // events: the screen's own writes are no news
                 System.Threading.Thread.Sleep(20);
                 IReadOnlyList<JsonObject> events = core.PollEvents();

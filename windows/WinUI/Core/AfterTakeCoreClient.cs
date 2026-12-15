@@ -470,6 +470,19 @@ public sealed unsafe class AfterTakeCoreClient : IDisposable
 
     public void ResetDismissedFindings() => Command(new { type = "ResetDismissedFindings" });
 
+    // stems (로컬 스템 분리)
+
+    /// <summary>Splits the song on this computer (engine <c>stems-local</c>): <paramref name="mode"/> vocals,
+    /// 4stems or 6stems; <paramref name="quality"/> fast or precise. 4 and 6 stems need
+    /// <paramref name="acceptResearchWeights"/> true, after the person agreed to the research-weights notice.
+    /// Its progress comes as engine_progress lines, its end as an engine_done event with "app": "stems".</summary>
+    public void SeparateLocalStems(string mode = "vocals", string quality = "fast", bool acceptResearchWeights = false) =>
+        Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });
+
+    /// <summary>Brings back the stems a local split kept (the state's <c>stems.can_restore_backup</c>); its end is
+    /// an engine_done event with "app": "stems_restore".</summary>
+    public void RestoreStemsBackup() => Command(new { type = "RestoreStemsBackup" });
+
     // cards
 
     /// <summary>One card of a marker (<paramref name="kind"/>: declick, denoise, deess, deshimmer, eq, …);

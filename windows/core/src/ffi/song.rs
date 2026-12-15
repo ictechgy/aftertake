@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::app::easy::EasySound;
 use crate::app::marks::CardChange;
+use crate::app::split::StemRefusal;
 use crate::app::state::text_json;
 use crate::app::{Deck, SongApp};
 use crate::audio::SLOT_COUNT;
@@ -194,6 +195,23 @@ pub enum SongCommand {
     DismissFinding { id: String },
     ShowFindingAgain { id: String },
     ResetDismissedFindings,
+
+    // stems
+    /// 로컬 스템 분리 (engine `stems-local`): `mode` vocals (the default), 4stems or 6stems; `quality` fast (the
+    /// default) or precise; 4 and 6 stems only with `accept_research_weights` true (the person agreed to the
+    /// research-weights notice: Demucs #327, SCNet-large MUSDB18-HQ). One stem job at a time; its end is an
+    /// engine_done with "app": "stems", after which the stems and the notes are read again.
+    SeparateLocalStems {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        quality: Option<String>,
+        #[serde(default)]
+        accept_research_weights: Option<bool>,
+    },
+    /// 이전 스템 되돌리기 (engine `stems-restore`): the set a local split kept in stems/.backup (the state's
+    /// `stems.can_restore_backup`); its end is an engine_done with "app": "stems_restore".
+    RestoreStemsBackup,
 
     // cards
     /// One card of a marker (`kind`: declick, denoise, deess, …); `render` false waits for more changes.
@@ -530,6 +548,24 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         C::ResetDismissedFindings => {
             app.reset_dismissed_findings();
             json!({})
+        }
+        C::SeparateLocalStems { mode, quality, accept_research_weights } => {
+            let mode = mode.as_deref().unwrap_or("vocals");
+            let quality = quality.as_deref().unwrap_or("fast");
+            app.separate_local_stems(mode, quality, accept_research_weights.unwrap_or(false)).map_err(|why| match why {
+                StemRefusal::Mode => invalid(format!("mode {mode:?} (vocals, 4stems or 6stems)")),
+                StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
+                StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
+                StemRefusal::Busy | StemRefusal::NoBackup => invalid("a stem split or restore is running"),
+            })?;
+            json!({"started": true})
+        }
+        C::RestoreStemsBackup => {
+            app.restore_stems_backup().map_err(|why| match why {
+                StemRefusal::NoBackup => invalid("no stems kept in stems/.backup"),
+                _ => invalid("a stem split or restore is running"),
+            })?;
+            json!({"started": true})
         }
         C::SetCard { mark, kind, on, amount, cents, shift_ms, formant, render } => {
             let kind = CardKind::from_raw(&kind).ok_or_else(|| invalid(format!("card {kind:?}")))?;

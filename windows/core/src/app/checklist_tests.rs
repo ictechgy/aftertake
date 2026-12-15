@@ -86,6 +86,19 @@ fn research_weights_and_fix_warnings() {
         p.commercial_safe = None;
     }
     assert_eq!(summary(Some(&m), Some(&c), None, false, None).license, CheckState::Review);
+    // Wave B: the hybrid 4-stem split's SCNet-large (MIT weights, trained on MUSDB18-HQ) is named by its licence
+    // alone, even when the record says nothing of commercial use
+    if let Some(p) = m.stem_provenance.as_mut() {
+        p.model = Some("kim-melband-roformer+scnet-large".into());
+        p.weights_license = Some("MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)".into());
+    }
+    assert_eq!(summary(Some(&m), Some(&c), None, false, None).license, CheckState::Review);
+    if let Some(p) = m.stem_provenance.as_mut() {
+        p.model = Some("kim-melband-roformer".into());
+        p.weights_license = Some("MIT (KimberleyJSN)".into());
+        p.commercial_safe = Some(true);
+    }
+    assert_eq!(summary(Some(&m), Some(&c), None, false, None).license, CheckState::Checked);
 }
 
 #[test]

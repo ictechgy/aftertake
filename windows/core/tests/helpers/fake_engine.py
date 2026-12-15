@@ -11,6 +11,13 @@ way the real one does, and nothing else. Standard library only; runs on Python 3
     fake_engine.py sleep <file>        starts a helper of its own that keeps writing to <file>, then waits
     fake_engine.py checkup <project>   곡 점검: writes the project's checkup.json with one place found
     fake_engine.py master <project>    완성본: the song copied as master-fake.wav, and its master.json
+    fake_engine.py stems-local <project> --mode <m> --quality <q> [--accept-research-weights]
+                                       로컬 스템 분리: progress lines as the hybrid prints them, then the song copied
+                                       as each part, stems.json (the old one kept as stems.backup.json and named in
+                                       its "backup") and melody.json; its arguments in stems-local-args.json;
+                                       6stems fails as ONNX Runtime refuses it
+    fake_engine.py stems-restore <project> --json
+                                       이전 스템 되돌리기: stems.backup.json becomes stems.json again
 """
 import json
 import os
@@ -22,6 +29,12 @@ import time
 # flood_utf8: one line of 1-, 2-, 3- and 4-byte characters, written this many times (engine_process.rs knows both)
 FLOOD_UTF8_LINE = "가나다 é ü 日本語 🎵🎸 한글-ㅅㅆ 끝\n"
 FLOOD_UTF8_LINES = 6000
+
+
+def write_json(path, data):
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
 
 
 def main(argv):
@@ -115,6 +128,60 @@ def main(argv):
             json.dump(made, f, ensure_ascii=False)
         os.replace(path + ".tmp", path)
         print("완성본: master-fake.wav", flush=True)
+        return 0
+    if mode == "stems-local":
+        project = argv[1]
+        write_json(os.path.join(project, "stems-local-args.json"), argv)
+        opts = dict(zip(argv[2::2], argv[3::2]))
+        if opts.get("--mode") == "6stems":
+            print("✗ 이 컴퓨터의 로컬 스템 분리(ONNX)는 6stems를 지원하지 않아요.", file=sys.stderr, flush=True)
+            return 2
+        for line in ("보컬 분리 중… 50% (1/1)", "드럼·베이스 분리 중… 100% (1/1)"):
+            print(line, flush=True)
+        with open(os.path.join(project, "project.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        with open(os.path.join(project, meta["audio"]), "rb") as f:
+            audio = f.read()
+        parts = ["vocals", "drums", "bass", "other"] if opts.get("--mode") == "4stems" else ["vocals", "instrumental"]
+        os.makedirs(os.path.join(project, "stems"), exist_ok=True)
+        for part in parts:
+            with open(os.path.join(project, "stems", part + ".wav"), "wb") as f:
+                f.write(audio)
+        old = os.path.join(project, "stems.json")
+        backup = None
+        if os.path.exists(old):
+            with open(old, encoding="utf-8") as f:
+                kept = json.load(f)
+            write_json(os.path.join(project, "stems.backup.json"), kept)
+            src = kept.get("source") or {}
+            backup = {"provider": src.get("provider", "suno"), "mode": src.get("mode"),
+                      "part_count": len(kept.get("parts", [])), "at": kept.get("at", "")}
+        hybrid = opts.get("--mode") == "4stems"
+        made = {"schema_version": 1, "at": "2026-12-14T10:00:00Z", "leftover_db": -160.0,
+                "parts": [{"part": p, "name": p, "file": "stems/" + p + ".wav", "fix": True, "pitch_ok": True,
+                           "alignment": "aligned", "drift_ms": 0.0, "level_db": -6.0, "silent": False} for p in parts],
+                "source": {"provider": "local-onnx", "mode": opts.get("--mode"),
+                           "model": "kim-melband-roformer+scnet-large" if hybrid else "kim-melband-roformer",
+                           "weights_license": "MIT (KimberleyJSN) + MIT/MUSDB18-HQ (SCNet)" if hybrid else "MIT (KimberleyJSN)",
+                           "sample_locked": True, "residual_rms_db": -160.0, "quality": opts.get("--quality")}}
+        if backup:
+            made["backup"] = backup
+        write_json(os.path.join(project, "melody.json"), {"hop": 0.01, "tracks": [
+            {"part": "vocals", "name": "보컬", "source": "pitch", "notes": [{"s": 0.5, "e": 0.9, "pitch": 69}]}]})
+        write_json(old, made)
+        print("로컬 스템 " + str(len(parts)) + "개, 합친 것과 원본의 차이 -160.0dB", flush=True)
+        return 0
+    if mode == "stems-restore":
+        project = argv[1]
+        kept = os.path.join(project, "stems.backup.json")
+        if not os.path.exists(kept):
+            print("✗ 되돌릴 이전 스템이 없어요.", file=sys.stderr, flush=True)
+            return 2
+        with open(kept, encoding="utf-8") as f:
+            data = json.load(f)
+        write_json(os.path.join(project, "stems.json"), data)
+        os.remove(kept)
+        print(json.dumps({"restored": True, "parts": len(data.get("parts", []))}), flush=True)
         return 0
     if mode == "heartbeat":
         n = 0

@@ -107,7 +107,7 @@ impl ReleaseChecklist {
                 let terms = p.weights_license.as_deref().unwrap_or("").to_lowercase();
                 let restricted = p.commercial_safe == Some(false)
                     || (p.commercial_safe.is_none() && p.model.as_deref().is_some_and(|m| m.to_lowercase().contains("demucs")))
-                    || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc"].iter().any(|t| terms.contains(t));
+                    || ["research", "non-commercial", "noncommercial", "non commercial", "#327", "cc-by-nc", "musdb18"].iter().any(|t| terms.contains(t));
                 if restricted {
                     CheckState::Review
                 } else if p.commercial_safe == Some(true) {

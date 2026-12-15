@@ -566,6 +566,100 @@ fn the_song_screen_through_the_c_abi() {
     unsafe { aftertake_core_destroy(handle) };
 }
 
+/// Every event until the first engine_done (and it), polling as a UI does.
+fn until_done(handle: *mut AfterTakeCoreHandle, seconds: u64) -> Vec<Value> {
+    let began = Instant::now();
+    let mut seen = Vec::new();
+    while !seen.iter().any(|e: &Value| e["type"] == "engine_done") && began.elapsed() < Duration::from_secs(seconds) {
+        std::thread::sleep(Duration::from_millis(10));
+        seen.extend(events(handle));
+    }
+    seen
+}
+
+/// 로컬 스템 분리 and 이전 스템 되돌리기 through the song screen: the commands check their arguments and the
+/// research-weights consent, one stem job runs at a time, its progress streams, its end comes back into the
+/// screen with "app" (the stems and the notes read again), and the kept Suno set comes back.
+#[test]
+fn local_stems_through_the_c_abi() {
+    let dir = TempDir::new("stems");
+    let root = dir.0.join("가상의-노래");
+    make_project(&root);
+    std::fs::write(root.join("stems.json"), r#"{"schema_version":1,"at":"2026-12-01T00:00:00Z","parts":[],"source":{"provider":"suno","mode":"two"}}"#).unwrap();
+    let Some(py) = python() else {
+        assert!(std::env::var_os("AFTERTAKE_REQUIRE_ENGINE").is_none(), "AFTERTAKE_REQUIRE_ENGINE is set, and there is no Python to stand in for the engine");
+        return;
+    };
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let config = CString::new(config.to_string()).unwrap();
+    // SAFETY: a NUL-terminated string; no error wanted
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+    refused(handle, json!({"type": "SeparateLocalStems"}), "no_project");
+    ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+    let stems = |h| ok(h, json!({"type": "GetAppState"}))["stems"].clone();
+    let before = stems(handle);
+    assert_eq!((before["provider"].as_str(), before["is_local_split"].as_bool(), before["can_restore_backup"].as_bool()), (Some("suno"), Some(false), Some(false)));
+    assert_eq!(before["running"], Value::Null);
+
+    // the arguments, and the research-weights consent for 4 and 6 stems
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "7stems"}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "quality": "best"}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "accept_research_weights": "yes"}), "invalid_argument");
+    refused(handle, json!({"type": "SeparateLocalStems", "mode": "4stems"}), "invalid_argument");
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "연구용 가중치 안내에 동의해야 4·6스템으로 나눌 수 있어요");
+    refused(handle, json!({"type": "RestoreStemsBackup"}), "invalid_argument"); // nothing kept yet
+    assert_eq!(stems(handle)["running"], Value::Null);
+
+    // 4 stems, consented: one job at a time, its progress streamed, its end back in the screen
+    assert_eq!(ok(handle, json!({"type": "SeparateLocalStems", "mode": "4stems", "quality": "precise", "accept_research_weights": true}))["started"], true);
+    assert_eq!(stems(handle)["running"], "split");
+    refused(handle, json!({"type": "SeparateLocalStems"}), "invalid_argument");
+    refused(handle, json!({"type": "RestoreStemsBackup"}), "invalid_argument");
+    let seen = until_done(handle, 60);
+    let lines: Vec<&str> = seen.iter().filter(|e| e["type"] == "engine_progress").filter_map(|e| e["line"].as_str()).collect();
+    assert!(lines.contains(&"보컬 분리 중… 50% (1/1)") && lines.contains(&"드럼·베이스 분리 중… 100% (1/1)"), "{lines:?}");
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("stems")), "{seen:?}");
+    let args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-local-args.json")).unwrap()).unwrap();
+    assert_eq!(args[0], "stems-local");
+    assert_eq!(Path::new(&args[1]).file_name(), root.file_name());
+    assert_eq!(&args[2..], ["--mode", "4stems", "--quality", "precise", "--accept-research-weights"]);
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    let after = &state["stems"];
+    assert_eq!(after["running"], Value::Null);
+    assert_eq!((after["is_local_split"].as_bool(), after["is_research_weights"].as_bool()), (Some(true), Some(true)), "{after}");
+    assert_eq!((after["model"].as_str(), after["quality"].as_str()), (Some("kim-melband-roformer+scnet-large"), Some("precise")));
+    assert_eq!((after["can_restore_backup"].as_bool(), after["backup"]["provider"].as_str()), (Some(true), Some("suno")));
+    assert_eq!((state["folds"]["has_stems"].as_bool(), state["folds"]["has_notes"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(state["status"]["key"], "로컬 스템을 나눴어요");
+
+    // the kept Suno set comes back
+    assert_eq!(ok(handle, json!({"type": "RestoreStemsBackup"}))["started"], true);
+    assert_eq!(stems(handle)["running"], "restore");
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done[0]["ok"].as_bool(), done[0]["app"].as_str()), (Some(true), Some("stems_restore")), "{seen:?}");
+    let back = stems(handle);
+    assert_eq!((back["provider"].as_str(), back["is_local_split"].as_bool(), back["can_restore_backup"].as_bool()), (Some("suno"), Some(false), Some(false)));
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "이전 스템을 되돌렸어요");
+
+    // a split the engine refuses (6 stems on ONNX Runtime) says why and leaves the stems as they were
+    ok(handle, json!({"type": "SeparateLocalStems", "mode": "6stems", "accept_research_weights": true}));
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done[0]["ok"].as_bool(), done[0]["app"].as_str()), (Some(false), Some("stems")), "{seen:?}");
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(state["stems"]["running"], Value::Null);
+    assert_eq!(state["stems"]["provider"], "suno");
+    let said = &state["status"];
+    assert_eq!(said["parts"][0]["key"], "스템을 나누지 못했어요: ", "{said}");
+    assert!(said["ko"].as_str().unwrap().contains("6stems"), "{said}");
+    // SAFETY: ended once
+    unsafe { aftertake_core_destroy(handle) };
+}
+
 /// The built library, opened as the app opens the DLL: its functions found by name, and called.
 #[cfg(unix)]
 #[test]

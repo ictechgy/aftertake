@@ -243,6 +243,7 @@ impl SongApp {
                 "has_sections": self.has_sections(),
                 "has_lyrics": self.has_lyrics(),
             },
+            "stems": self.stems_state(),
             "checkup": {
                 "ran": self.checkup.is_some(),
                 "running": self.checking_up,

@@ -9,7 +9,9 @@ use super::Extra;
 /// Where the stems came from. Every field is optional: older files write `"source": {}`; a Suno import
 /// writes `clip_id` and `mode`; a local split writes `provider` (`"local-mlx"` on a Mac with MLX,
 /// `"local-onnx"` elsewhere, Windows among them), `model` (`"kim-melband-roformer"`), the `model_sha` of the
-/// file that ran, its `weights_license`, `sample_locked` and the residuals.
+/// file that ran, its `weights_license`, `sample_locked`, the residuals and how it ran (`quality` "fast" or
+/// "precise", `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`); a song made from a beat
+/// writes `"aftertake-beat"`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StemsSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,6 +33,61 @@ pub struct StemsSource {
     pub residual_rms_db: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub num_overlap: Option<i64>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub shifts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resampler: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// The engine's `LOCAL_PROVIDERS`.
+pub const LOCAL_PROVIDERS: [&str; 2] = ["local-mlx", "local-onnx"];
+/// The words that mark weights a released song should not carry: the Mac's `StemsFile.Source.researchMarkers`
+/// and the release checklist's restricted terms.
+pub const RESEARCH_MARKERS: [&str; 7] =
+    ["#327", "musdb18", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc"];
+
+/// Whether a weights licence is research-only or non-commercial (case ignored).
+pub fn is_research_weights(license: Option<&str>) -> bool {
+    match license {
+        Some(text) if !text.is_empty() => {
+            let lower = text.to_lowercase();
+            RESEARCH_MARKERS.iter().any(|m| lower.contains(m))
+        }
+        _ => false,
+    }
+}
+
+impl StemsSource {
+    /// A split made on this computer, whichever runtime ran it.
+    pub fn is_local_split(&self) -> bool {
+        self.provider.as_deref().is_some_and(|p| LOCAL_PROVIDERS.contains(&p))
+    }
+
+    /// Its weights may not go into a released song (research / MUSDB18 #327, or a non-commercial licence).
+    pub fn is_research_weights(&self) -> bool {
+        is_research_weights(self.weights_license.as_deref())
+    }
+}
+
+/// The stems a local split replaced, kept in stems/.backup (`stems-restore` puts them back).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct StemsBackup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
+    pub part_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights_license: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -99,6 +156,9 @@ pub struct StemsFile {
     pub source: Option<StemsSource>,
     #[serde(default, deserialize_with = "opt_int", skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<i64>,
+    /// The set kept in stems/.backup when a local split replaced Suno stems or a larger split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<StemsBackup>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -272,5 +332,44 @@ mod tests {
         assert_eq!(f.parts[0].lag, Some(3));
         assert!(serde_json::from_value::<StemsFile>(json!({"source": {}})).is_err());
         assert!(serde_json::from_value::<MelodyFile>(json!({"tracks": []})).is_err());   // `hop` is required on the Mac
+    }
+
+    #[test]
+    fn a_local_split_says_how_it_ran_and_what_it_kept() {
+        let raw = json!({"parts": [], "source": {"provider": "local-onnx", "weights_license": "MIT",
+            "quality": "precise", "num_overlap": 4.0, "resampler": "ffmpeg-swr", "future": 1},
+            "backup": {"provider": "suno", "mode": "twelve", "part_count": 12, "at": "2026-12-14T10:00:00.000+09:00"}});
+        let f: StemsFile = serde_json::from_value(raw.clone()).unwrap();
+        let source = f.source.as_ref().unwrap();
+        assert_eq!(source.quality.as_deref(), Some("precise"));
+        assert_eq!((source.num_overlap, source.shifts), (Some(4), None));
+        assert_eq!(source.resampler.as_deref(), Some("ffmpeg-swr"));
+        assert!(source.is_local_split() && !source.is_research_weights());
+        let backup = f.backup.as_ref().unwrap();
+        assert_eq!((backup.provider.as_deref(), backup.part_count), (Some("suno"), Some(12)));
+        let mut back = serde_json::to_value(&f).unwrap();
+        back["source"]["num_overlap"] = json!(4.0);
+        assert_eq!(back, raw);                                             // nothing lost, unknown fields kept
+        let none: StemsFile = serde_json::from_value(json!({"parts": []})).unwrap();
+        assert!(none.backup.is_none());
+        assert_eq!(serde_json::to_value(&none).unwrap(), json!({"parts": []}));
+    }
+
+    #[test]
+    fn local_and_research_are_read_as_the_mac_reads_them() {
+        let source = |provider: &str, license: &str| StemsSource {
+            provider: Some(provider.into()),
+            weights_license: if license.is_empty() { None } else { Some(license.into()) },
+            ..Default::default()
+        };
+        assert!(source("local-mlx", "").is_local_split() && source("local-onnx", "").is_local_split());
+        assert!(!source("suno", "").is_local_split() && !source("aftertake-beat", "").is_local_split());
+        assert!(!StemsSource::default().is_local_split());
+        for license in ["Research / MUSDB18 (#327)", "musdb18", "RESEARCH only", "CC-BY-NC-SA-4.0", "Non-Commercial"] {
+            assert!(source("local-mlx", license).is_research_weights(), "{license}");
+        }
+        for license in ["", "MIT", "MIT (KimberleyJSN)", "Apache-2.0"] {
+            assert!(!source("local-mlx", license).is_research_weights(), "{license}");
+        }
     }
 }

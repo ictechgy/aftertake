@@ -108,6 +108,24 @@ are no event. A shell showing the song screen sends these commands, not the tran
 `SetSelection` / `SetActive`, which leave the screen's state behind (`SongSeek`, `SongSetSelection`,
 `SetActiveSlot` are the screen's).
 
+Local stem separation (로컬 스템 분리) is two more of these commands, with no new function either:
+`SeparateLocalStems{mode?,quality?,accept_research_weights?}` runs the engine's `stems-local` and
+`RestoreStemsBackup` its `stems-restore`, one stem job at a time (a second is refused with
+`invalid_argument`, as are a mode other than `vocals` / `4stems` / `6stems`, a quality other than `fast` /
+`precise`, and 4 or 6 stems without `accept_research_weights: true`). The engine picks ONNX Runtime here
+(`[ml-onnx]`, or DirectML with `[ml-win]`): `vocals` is Kim MelBand RoFormer (MIT weights, the default),
+`4stems` the hybrid (Kim's vocals, then SCNet-large's drums and bass from the rest; SCNet-large was trained on
+MUSDB18-HQ, so the shell shows the research-weights notice first and passes `accept_research_weights` once the
+person agrees), and `6stems` is refused (MLX on a Mac only). The split's lines come as `engine_progress`
+(`보컬 분리 중… N% (i/n)` up to 50 %, then `드럼·베이스 분리 중… N% (i/n)`), its end as `engine_done` with
+`"app": "stems"` (or `"stems_restore"`), after which the screen has read stems.json and melody.json again.
+`GetAppState`'s `stems` says where the stems came from and what can be done: `running` (`split` /
+`restore` / null), `provider`, `mode`, `model`, `weights_license`, `is_local_split`,
+`is_research_weights`, `sample_locked`, `quality`, `can_restore_backup`, and `backup` (the set a local
+split kept in `stems/.backup`). On the CPU a 16 s song at 48 kHz took about 32 s for the hybrid (Kim ~14 s,
+SCNet-large ~15 s) with a peak of about 5 GB (Apple silicon, onnxruntime 1.32, 2026-12-14); expect the
+Windows numbers to differ.
+
 A change to a signature or to the snapshot's layout raises `ABI_VERSION` (`core/src/ffi/mod.rs`), the
 header's `AFTERTAKE_CORE_ABI_VERSION` and `NativeCore.AbiVersion` together. A test in `ffi/mod.rs` reads
 the header and `NativeCore.cs` and fails when one of the three says something else.
@@ -417,7 +435,8 @@ library: `NativeCore.CheckLayout()`; the strings in ko-KR, en-US, ja-JP and zh-H
 `Strings.T` formatting, `Strings.Render`); and a made-up song in a temp folder: `OpenProject`,
 `LoadAudioSlot(0)`, `ComputePeaks` + `CopyPeaks`, `ComputeSpectrogram` + `CopySpectrogramTile` (BGRA pixels),
 `Play` / `Pump` / `TrySnapshot`, `MarkRange` / `GetAppState` / `ToggleTakesFold` / `ReleaseChecklist` /
-`Undo`, `PollEvents`, `Dispose`; and AfterTake Link on the loopback: `StartLink` (port 0, a temp token
+`Undo`, the stems state and the refusals of `SeparateLocalStems` / `RestoreStemsBackup` (none starts the
+engine), `PollEvents`, `Dispose`; and AfterTake Link on the loopback: `StartLink` (port 0, a temp token
 file) → `GetLinkStatus` → `/api/v1/info` and a pairing over HTTP → `RotateLinkPin` → `RevokeLinkDevices` →
 `StopLink`. Its project file copies `target\release\aftertake_core.dll` and
 `WinUI\Strings\` beside the program when they are there:
