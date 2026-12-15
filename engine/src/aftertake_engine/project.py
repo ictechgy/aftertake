@@ -192,8 +192,8 @@ def safe_project_path(root: Path, rel: str | Path, *, allowed_subdirs: tuple[str
         cur = cur / part
         if _os.is_link(cur):            # a symlink, or a junction on Windows
             raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=rel))
-    root_res = root.resolve()
-    cand_res = root.joinpath(*rel_p.parts).resolve()
+    root_res = _os.resolve(root)
+    cand_res = _os.resolve(root.joinpath(*rel_p.parts))
     if not cand_res.is_relative_to(root_res) or cand_res == root_res:
         raise ProjectError(tr("프로젝트 밖의 파일은 다룰 수 없어요: {path}", path=rel))
     rel_parts = cand_res.relative_to(root_res).parts

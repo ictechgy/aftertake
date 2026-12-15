@@ -71,7 +71,7 @@ def test_add_region_candidate_splices_and_aligns(project):
     mid = slice(int(2.3 * SR), int(2.7 * SR))
     assert np.allclose(out[mid], orig[mid] * 0.5, atol=1e-4)  # 24-bit rounding
     assert np.allclose(out[:int(1.9 * SR)], orig[:int(1.9 * SR)], atol=1e-4)
-    saved = json.loads((project.root / "candidates.json").read_text())["candidates"]
+    saved = json.loads((project.root / "candidates.json").read_text(encoding="utf-8"))["candidates"]
     assert saved[0]["id"] == item["id"] and saved[0]["region"][0] == 2.0
 
 
@@ -479,7 +479,7 @@ def test_find_similar_saves_suggestions_and_keeps_ids(project):
     assert any(abs(s["start"] - 3.63) < 0.03 for s in first["suggestions"])
     again = mcp_server.find_similar(str(project.root), "m1")
     assert [s["id"] for s in again["suggestions"]] == [s["id"] for s in first["suggestions"]]
-    saved = json.loads((project.root / "suggestions.json").read_text())
+    saved = json.loads((project.root / "suggestions.json").read_text(encoding="utf-8"))
     assert [x["mark_id"] for x in saved["searches"]] == ["m1"]
     with pytest.raises(Exception):
         find_similar(project, "nope")
@@ -508,7 +508,7 @@ def test_find_similar_keeps_marked_places_in_the_file(project):
         {"id": "m2", "start": 3.63, "end": 3.63, "kind": "noise", "note": ""}]})
     shown = find_similar(project, "m1")
     assert not any(abs(s["start"] - 3.63) < 0.06 for s in shown["suggestions"])      # m2 is there already
-    stored = json.loads((project.root / "suggestions.json").read_text())["searches"][0]["suggestions"]
+    stored = json.loads((project.root / "suggestions.json").read_text(encoding="utf-8"))["searches"][0]["suggestions"]
     assert any(abs(s["start"] - 3.63) < 0.03 for s in stored)                        # back if m2 is deleted
 
 
@@ -646,11 +646,11 @@ def test_render_replaces_the_users_card_candidate_and_keeps_drafts(project):
     draft = mcp_server.render_chain(str(project.root), "m1", [{"kind": "declick", "on": True, "amount": 0.5}],
                                     "AI 초안: 칙 줄임")
     assert draft["id"] != "cards-m1" and draft["cards"] is False and draft["label"] == "AI 초안: 칙 줄임"
-    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text())["candidates"]]
+    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text(encoding="utf-8"))["candidates"]]
     assert ids.count("cards-m1") == 1 and len(ids) == 2
     gone = render(project, "m1", [{"kind": "eq", "on": False, "amount": 0.5}])   # all off: the card sound goes
     assert gone["removed"]
-    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text())["candidates"]]
+    ids = [c["id"] for c in json.loads((project.root / "candidates.json").read_text(encoding="utf-8"))["candidates"]]
     assert ids == [draft["id"]] and not (project.root / second["file"]).exists()
     with pytest.raises(Exception):                              # an AI draft with nothing on is an error
         mcp_server.render_chain(str(project.root), "m1", [{"kind": "eq", "on": False, "amount": 0.5}])

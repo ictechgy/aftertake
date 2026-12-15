@@ -1,13 +1,20 @@
 """코덱 미리듣기: the 완성본 through streaming codecs, decoded back on the song's clock."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 
+from aftertake_engine import _os
 from aftertake_engine import codec as C
 from aftertake_engine import master as M
 from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
 from oshelp import needs_immutable_flag
 
 SR = 48000
+# what takes over when afconvert fails: ffmpeg's AudioToolbox AAC, which only a Mac's ffmpeg has; elsewhere
+# (Windows, Linux) ffmpeg's own AAC
+AAC_AT = ("aac_at",) if _os.IS_MAC else ()
+NEXT_AAC = "aac_at" if _os.IS_MAC else "aac"
 
 
 def _tonal(sec, ch=2, seed=0, sr=SR):
@@ -296,7 +303,7 @@ def test_an_export_records_a_preview_of_its_own_master_only(song, tmp_path):
     dest = tmp_path / "out"
     dest.mkdir()
     r = M.export(song, dest)
-    folder = dest / r["folder"].rsplit("/", 1)[1]
+    folder = dest / Path(r["folder"]).name
     rec = json.loads((folder / "aftertake.json").read_text(encoding="utf-8"))
     assert [v["preset"] for v in rec["codec_preview"]["versions"]] == ["apple", "youtube", "spotify"]
     assert "file" not in rec["codec_preview"]["versions"][0]
@@ -304,7 +311,7 @@ def test_an_export_records_a_preview_of_its_own_master_only(song, tmp_path):
     assert not any(p.name.startswith("codec") for p in folder.iterdir())   # no encoded audio in a release folder
     write_json(song.root / "app.json", {"master": {"soften": True}})         # out of date: export makes it again
     r2 = M.export(song, dest)
-    folder2 = dest / r2["folder"].rsplit("/", 1)[1]
+    folder2 = dest / Path(r2["folder"]).name
     rec2 = json.loads((folder2 / "aftertake.json").read_text(encoding="utf-8"))
     assert "codec_preview" not in rec2 and "## Codec preview" not in (folder2 / "README.md").read_text(encoding="utf-8")
 
@@ -375,11 +382,11 @@ def test_offset_checks_both_channels_on_what_both_signals_cover():
 
 def test_an_aac_encoder_that_fails_hands_over_to_the_next(song, monkeypatch):
     monkeypatch.setattr(C, "AFCONVERT", "/usr/bin/false")       # as afconvert refusing a rate
-    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", "aac_at", "aac", "libopus", "libvorbis"}))
+    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", *AAC_AT, "aac", "libopus", "libvorbis"}))
     M.build(song)
     c = C.build(song)
     apple = c["versions"][0]
-    assert apple["preset"] == "apple" and apple["encoder"] == "aac_at"
+    assert apple["preset"] == "apple" and apple["encoder"] == NEXT_AAC
     assert apple["tried"][0]["encoder"] == "afconvert" and apple["tried"][0]["why"] == "failed"
 
 
@@ -417,11 +424,11 @@ def test_an_export_takes_only_a_preview_of_its_own_file_and_keeps_its_recipe(son
     dest = tmp_path / "out"
     dest.mkdir()
     monkeypatch.setattr(C, "RECIPE", C.RECIPE + 1)              # an older recipe: still this file's numbers
-    rec = json.loads((dest / M.export(song, dest)["folder"].rsplit("/", 1)[1] / "aftertake.json").read_text("utf-8"))
+    rec = json.loads((dest / Path(M.export(song, dest)["folder"]).name / "aftertake.json").read_text("utf-8"))
     assert rec["codec_preview"]["recipe"] == C.RECIPE - 1
     cj = read_json(song.root / "codec.json")
     write_json(song.root / "codec.json", {**cj, "master_file": "master-other.wav"})   # another file's preview
-    rec = json.loads((dest / M.export(song, dest)["folder"].rsplit("/", 1)[1] / "aftertake.json").read_text("utf-8"))
+    rec = json.loads((dest / Path(M.export(song, dest)["folder"]).name / "aftertake.json").read_text("utf-8"))
     assert "codec_preview" not in rec
 
 
@@ -554,10 +561,10 @@ def test_a_short_clip_is_still_checked():
 
 def test_an_encoder_that_will_not_start_hands_over_to_the_next(song, monkeypatch):
     monkeypatch.setattr(C, "AFCONVERT", "/nonexistent/afconvert")
-    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", "aac_at", "aac", "libopus", "libvorbis"}))
+    monkeypatch.setattr(C, "encoders", lambda: frozenset({"afconvert", *AAC_AT, "aac", "libopus", "libvorbis"}))
     M.build(song)
     apple = C.build(song)["versions"][0]
-    assert apple["encoder"] == "aac_at" and apple["tried"][0]["encoder"] == "afconvert"
+    assert apple["encoder"] == NEXT_AAC and apple["tried"][0]["encoder"] == "afconvert"
 
 
 @needs_immutable_flag

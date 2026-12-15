@@ -34,7 +34,7 @@ def test_create_audio_units_and_midi_mappings_with_concise_mcp_summary(tmp_path,
                           mixer={"keys": {"au_inserts": [_au(state_b64=opaque)] * 4}},
                           master={"au_inserts": [_au(b"aumf", state_b64=opaque, bypass=True)]},
                           midi_mappings=[_mapping(cc=0), _mapping(id="m2", cc=127, target="master", param="gain_db", channel=15)])
-    saved = json.loads((tmp_path / created["slug"] / "beat.json").read_text())
+    saved = json.loads((tmp_path / created["slug"] / "beat.json").read_text(encoding="utf-8"))
     assert saved["instruments"][0]["au_instrument"]["state_b64"] == opaque
     assert len(saved["mixer"]["keys"]["au_inserts"]) == 4
     assert saved["master"]["au_inserts"][0]["state_b64"] == opaque
@@ -77,7 +77,7 @@ def test_phase4_midi_and_au_limits_deduplicate_and_omit(beat):
     assert clean["midi_mappings"][1]["max_val"] == 500
     legacy = B.create_beat("Legacy omission", root=beat.root.parent, midi_mappings=[], master={"au_inserts": []},
                            mixer={"keys": {"au_inserts": []}}, instruments=[{"id": "plain", "au_instrument": None}])
-    saved = json.loads((beat.root.parent / legacy["slug"] / "beat.json").read_text())
+    saved = json.loads((beat.root.parent / legacy["slug"] / "beat.json").read_text(encoding="utf-8"))
     assert all(key not in saved for key in ("midi_mappings", "mixer", "master"))
     assert "au_instrument" not in saved["instruments"][0]
 
@@ -120,7 +120,7 @@ def test_phase4_proposal_preserves_state_and_edits_bypass_mapping(beat):
         midi_mapping_edits=[{"action": "add", "id": "new", "cc": 74, "target": "master", "param": "pan"}],
     )
     assert path.read_bytes() == before
-    proposal = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][-1]["beat"]
+    proposal = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][-1]["beat"]
     assert proposal["instruments"][0]["au_instrument"]["state_b64"] == opaque
     assert proposal["mixer"]["kick"]["au_inserts"][0]["state_b64"] == opaque
     assert proposal["master"]["au_inserts"][0]["state_b64"] == opaque
@@ -148,7 +148,7 @@ def test_phase4_proposal_preserves_insert_states_by_component_and_occurrence(bea
     patch = {"au_inserts": [inserts[index] for index in order]}
     B.propose_beat(beat, label="Edit inserts", **{field: patch if field == "master" else {"kick": patch}})
 
-    proposed = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][-1]["beat"]
+    proposed = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][-1]["beat"]
     result = proposed["master"] if field == "master" else proposed["mixer"]["kick"]
     assert [(plugin["subtype"], plugin.get("state_b64")) for plugin in result["au_inserts"]] == [
         (inserts[index]["subtype"], states[index] if index < len(states) else None) for index in order
@@ -202,8 +202,8 @@ def test_propose_audio_clip_add_without_id_generates_unique_ids_and_round_trips(
             for bar in (2, 3)
         ],
     )
-    assert json.loads(path.read_text()) == live
-    proposal = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][-1]["beat"]
+    assert json.loads(path.read_text(encoding="utf-8")) == live
+    proposal = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][-1]["beat"]
     clips = proposal["audio_clips"]
     assert clips[0]["id"] == "verse"
     assert len({clip["id"] for clip in clips}) == 3
@@ -243,7 +243,7 @@ def test_get_and_propose_keep_user_recordings_takes_comp_and_song_link(beat):
     assert {key: summary[key] for key in audio} == audio
     assert summary["mixer"]["voice"]["eq"]["hp_hz"] == 90
     propose_beat(beat.root.name, label="Different tempo", tempo=105.0)
-    first = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][0]
+    first = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][0]
     assert {key: first["beat"][key] for key in audio} == audio
     assert "audio_base" not in first
     propose_beat(
@@ -253,7 +253,7 @@ def test_get_and_propose_keep_user_recordings_takes_comp_and_song_link(beat):
         automation_edits=[{"action": "add", "id": "v", "target": "voice", "param": "gain_db",
                            "points": [{"id": "p", "step": 0, "value": -2}]}],
     )
-    last = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][-1]
+    last = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][-1]
     assert last["audio_base"] == {key: audio[key] for key in ("audio_tracks", "audio_clips")}
     assert last["beat"]["audio_tracks"] == [{**audio["audio_tracks"][0], "gain_db": 3, "input_channel": 0}]
     assert last["beat"]["audio_clips"] == [{**audio["audio_clips"][0], "active_take_id": "t2", "offset_s": 0.15}]
@@ -331,7 +331,7 @@ def test_audio_create_and_structured_add_remove_keep_only_explicit_fields(tmp_pa
         audio_clip_edits=[{"action": "remove", "id": "verse"},
                           {"action": "add", "id": "riff", "track_id": "guitar", "file": "samples/guitar.mp3"}],
     )
-    candidate = json.loads((p.root / "beat_proposals.json").read_text())["proposals"][0]["beat"]
+    candidate = json.loads((p.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][0]["beat"]
     assert candidate["audio_tracks"][0]["id"] == "guitar"
     assert candidate["audio_clips"] == [{"id": "riff", "track_id": "guitar", "file": "samples/guitar.mp3",
                                           "length_bars": 1.0, "start_bar": 0.0}]
@@ -894,7 +894,7 @@ def test_beat_daw_instruments_clips_fills_and_ratchets(tmp_path, monkeypatch):
         ],
     )
     assert prop["status"] == "pending"
-    proposals_doc = json.loads((Path(created["folder"]) / "beat_proposals.json").read_text())
+    proposals_doc = json.loads((Path(created["folder"]) / "beat_proposals.json").read_text(encoding="utf-8"))
     prop_beat = proposals_doc["proposals"][0]["beat"]
     assert {i["id"]: i["sound"] for i in prop_beat["instruments"]} == {"lead1": "pluck", "pad1": "pad-synth"}
     by_clip = {c["id"]: c for c in prop_beat["clips"]}
@@ -903,7 +903,7 @@ def test_beat_daw_instruments_clips_fills_and_ratchets(tmp_path, monkeypatch):
 
     # Legacy beats omit optional DAW arrays when empty
     plain = mcp_server.create_beat("기본 비트")
-    plain_raw = json.loads((Path(plain["folder"]) / "beat.json").read_text())
+    plain_raw = json.loads((Path(plain["folder"]) / "beat.json").read_text(encoding="utf-8"))
     assert "instruments" not in plain_raw and "clips" not in plain_raw
     plain_info = mcp_server.get_beat(plain["slug"])
     assert plain_info["instruments"] == [] and plain_info["clips"] == []
@@ -965,7 +965,7 @@ def test_mcp_creates_and_proposes_mixer_automation_without_rewriting_beat(tmp_pa
     )
     assert path.read_bytes() == original
     assert {"믹서", "딜레이", "마스터", "오토메이션"} <= set(result["changes"])
-    stored = json.loads((project.root / "beat_proposals.json").read_text())["proposals"][-1]["beat"]
+    stored = json.loads((project.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][-1]["beat"]
     assert stored["mixer"]["kick"]["eq"] == {"hp_hz": 52, "low_db": 3, "mid_db": 0, "high_db": -3}
     assert stored["mixer"]["kick"]["delay_send"] == 0.2
     assert "lead-1" not in stored["mixer"]
@@ -1089,7 +1089,7 @@ def test_mcp_proposes_keys_and_bass_pan_and_room_sends(beat):
     result = M.propose_beat(beat.root.name, label="Stereo placement", keys_pan=-0.4, bass_pan=0.25,
                             keys_room_send=0.7, bass_room_send=0)
     assert result["changes"] == ["건반 설정", "베이스 설정"]
-    proposal = json.loads((beat.root / "beat_proposals.json").read_text())["proposals"][0]["beat"]
+    proposal = json.loads((beat.root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"][0]["beat"]
     assert (proposal["keys"]["pan"], proposal["keys"]["room_send"]) == (-0.4, 0.7)
     assert (proposal["bass"]["pan"], proposal["bass"]["room_send"]) == (0.25, 0)
     assert path.read_bytes() == original
@@ -1134,7 +1134,7 @@ def test_import_midi_to_beat_cli_and_mcp_keep_single_writer(tmp_path, monkeypatc
     assert mcp.import_midi_to_beat(str(path), project=created["slug"])["status"] == "pending"
     assert mcp.import_midi_to_beat(str(path), title="another")["created"]
     assert (root / "beat.json").read_bytes() == before
-    proposals = json.loads((root / "beat_proposals.json").read_text())["proposals"]
+    proposals = json.loads((root / "beat_proposals.json").read_text(encoding="utf-8"))["proposals"]
     assert len(proposals) == 2
     for proposal in proposals:
         assert proposal["base_updated"] == json.loads(before)["updated"]

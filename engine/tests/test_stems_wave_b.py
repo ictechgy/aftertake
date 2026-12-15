@@ -451,6 +451,8 @@ def test_mlx_hybrid_runs_kim_on_mlx_and_scnet_on_onnx(tmp_path, hybrid, monkeypa
 
 
 def test_mlx_four_stems_stay_htdemucs_by_default(tmp_path, model_file, monkeypatch):  # noqa: F811
+    # about MLX whatever runs the test: elsewhere the default runtime is ONNX Runtime, which always runs the hybrid
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "mlx")
     monkeypatch.delenv(stems_local.FOUR_STEM_ENV, raising=False)
     mix = np.random.default_rng(6).normal(0, 0.02, (SR // 3, 2)).astype(np.float32)
     project, _ = _stem_project(tmp_path, mix, {})

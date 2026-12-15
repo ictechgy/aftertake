@@ -276,7 +276,7 @@ def test_export_writes_audio_lyrics_and_how_it_was_made(song, tmp_path):
     dest = tmp_path / "out"
     dest.mkdir()
     r = M.export(song, dest)
-    folder = dest / r["folder"].rsplit("/", 1)[1]
+    folder = dest / Path(r["folder"]).name
     assert folder.name.startswith("달-밤-") and not any(p.name.startswith(".") for p in dest.iterdir())
     names = sorted(p.name for p in folder.iterdir())
     assert names == sorted(["달-밤.wav", "lyrics.txt", "lyrics.lrc", "lyrics.ttml", "aftertake.json", "README.md"])

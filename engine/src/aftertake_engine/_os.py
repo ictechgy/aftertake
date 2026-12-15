@@ -113,6 +113,22 @@ def is_link(path) -> bool:
         return False
 
 
+def _plain(path: str) -> str:
+    """A Windows path without the `\\\\?\\` (or `\\\\?\\UNC\\`) prefix of its final-path form."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
+
+
+def resolve(path) -> Path:
+    """`Path(path).resolve()`, always as a plain path. Windows' realpath gets a file's final path as
+    `\\\\?\\C:\\...` and takes the prefix off only when the plain form opens to the same file; while another
+    thread replaces that file the second open fails and the prefix stays, and a project file then does not
+    compare as inside its folder (four fixes of one marker added at once)."""
+    p = Path(path).resolve()
+    return Path(_plain(str(p))) if IS_WINDOWS else p
+
+
 def trusted_file(path, *, allow_root: bool = False) -> bool:
     """A regular file, not a link, that others cannot have written: for code the engine is about to load.
     POSIX: owned by this user (or root with `allow_root`) and not group- or world-writable. Windows has no

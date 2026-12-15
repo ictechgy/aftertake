@@ -723,7 +723,7 @@ def _build(live: Project) -> dict:
     if old.get("file") and old["file"] != rel:
         try:
             old_path = safe_project_path(project.root, old["file"])
-            if old_path.parent == project.root.resolve():
+            if old_path.parent == _os.resolve(project.root):
                 old_path.unlink(missing_ok=True)
         except (ProjectError, OSError):      # published already: an old file that won't go or points outside is left
             pass

@@ -234,6 +234,21 @@ def test_a_symlink_inside_a_project_is_refused(tmp_path):
         safe_project_path(root, "stems/a.wav")
 
 
+def test_a_project_file_resolved_with_the_windows_prefix_is_still_inside(tmp_path, monkeypatch):
+    """Windows' realpath keeps the `\\\\?\\` of a final path when the file is being replaced at that moment
+    (test_numbering's four fixes of one marker added at once): the file is still the project's."""
+    assert _os._plain("\\\\?\\C:\\p\\candidates\\a.wav") == "C:\\p\\candidates\\a.wav"
+    assert _os._plain("\\\\?\\UNC\\server\\share\\p") == "\\\\server\\share\\p"
+    assert _os._plain("C:\\p") == "C:\\p" and _os._plain("/Users/a/p") == "/Users/a/p"
+    (tmp_path / "candidates").mkdir()
+    (tmp_path / "candidates" / "a.wav").write_bytes(b"x")
+    real = Path.resolve
+    want = real(tmp_path / "candidates" / "a.wav")
+    monkeypatch.setattr(_os, "IS_WINDOWS", True)
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: type(self)("\\\\?\\" + str(real(self, strict))))
+    assert safe_project_path(tmp_path, "candidates/a.wav") == want
+
+
 # -- locks ------------------------------------------------------------------------------------------
 class FakeMsvcrt:
     LK_NBLCK, LK_UNLCK, LK_LOCK = 2, 0, 1
@@ -536,6 +551,38 @@ def test_every_text_writer_and_temp_folder_is_written_for_windows_too():
                 assert any(k.arg == "newline" for k in call.keywords), f"{path.name}:{call.lineno} needs newline="
         for call in _calls(tree, "TemporaryDirectory"):
             assert any(k.arg == "ignore_cleanup_errors" for k in call.keywords), f"{path.name}:{call.lineno}"
+
+
+def _locale_text_io(source: str) -> list[int]:
+    """Lines that read or write text in the machine's code page: `read_text`, `write_text`, the builtin `open`
+    and `os.fdopen` in text mode, with no encoding given (by keyword or in its place)."""
+    found = []
+    for call in _calls(ast.parse(source), "read_text", "write_text", "open", "fdopen"):
+        name = call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id
+        if name == "open" and isinstance(call.func, ast.Attribute):
+            continue                                    # Path.open, wave.open, os.open: not the builtin
+        at = {"read_text": 0, "write_text": 1}.get(name, 3)
+        if len(call.args) > at or any(k.arg == "encoding" for k in call.keywords):
+            continue
+        if name in ("open", "fdopen"):
+            mode = "r" if len(call.args) < 2 else next((a.value for a in call.args[1:2] if isinstance(a, ast.Constant)), None)
+            mode = next((k.value.value for k in call.keywords if k.arg == "mode" and isinstance(k.value, ast.Constant)),
+                        mode)
+            if not isinstance(mode, str) or "b" in mode:
+                continue
+        found.append(call.lineno)
+    return found
+
+
+def test_every_text_read_and_write_names_its_encoding():
+    """Without one, Python uses the code page (cp1252, cp949) wherever PYTHONUTF8 is not 1, as on a Windows CI
+    runner: the engine's files are UTF-8, so their Hangul comes back as mojibake or a UnicodeDecodeError. The
+    tests are held to it too: they read what the engine wrote."""
+    bad = 'import os\np.read_text()\np.write_text(s)\nopen(p)\nopen(p, "w", newline="\\n")\nos.fdopen(fd, "w")\n'
+    good = 'p.read_text("utf-8")\np.write_text(s, encoding="utf-8")\nopen(p, "rb")\nopen(p, encoding="utf-8")\nwave.open(p)\n'
+    assert _locale_text_io(bad) == [2, 3, 4, 5, 6] and _locale_text_io(good) == []
+    for path in sorted([*SRC.glob("*.py"), *Path(__file__).parent.glob("*.py")]):
+        assert not (lines := _locale_text_io(path.read_text(encoding="utf-8"))), f"{path.name}: lines {lines}"
 
 
 # -- no platform code outside _os.py ----------------------------------------------------------------

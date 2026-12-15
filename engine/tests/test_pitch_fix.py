@@ -1,5 +1,7 @@
 """음정/박자 card (pitch): one note moved on a sample-locked stem, put back by waveform, and the melody check that
 measures an intended move instead of calling it a moved note."""
+import shutil
+
 import numpy as np
 import pytest
 
@@ -480,13 +482,22 @@ def test_native_stretch_uses_verified_cache_only_and_reports_fallback(tmp_path, 
     assert len(dylibs) == 1 and len(shas) == 1
     assert _stretch_native._verify_cached_lib(dylibs[0], shas[0]) is True
 
-    # Tampering with cached dylib fails SHA verification and triggers clean rebuild
-    dylibs[0].write_bytes(b"tampered")
-    assert _stretch_native._verify_cached_lib(dylibs[0], shas[0]) is False
+    # Tampering with cached dylib fails SHA verification and triggers clean rebuild. On a copy in a cache of its
+    # own: Windows keeps the DLL loaded above open, so that file can be neither written nor replaced (a Mac
+    # allows both); the copy was never loaded
+    tampered_cache = tmp_path / "native-cache-tampered"
+    tampered_cache.mkdir()
+    lib_copy, sha_copy = tampered_cache / dylibs[0].name, tampered_cache / shas[0].name
+    shutil.copy2(dylibs[0], lib_copy)
+    shutil.copy2(shas[0], sha_copy)
+    assert _stretch_native._verify_cached_lib(lib_copy, sha_copy) is True
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tampered_cache))
+    lib_copy.write_bytes(b"tampered")
+    assert _stretch_native._verify_cached_lib(lib_copy, sha_copy) is False
     _stretch_native._LOADED.clear()
     rebuilt = _stretch_native._load_lib()
     assert rebuilt is not None
-    assert _stretch_native._verify_cached_lib(dylibs[0], shas[0]) is True
+    assert _stretch_native._verify_cached_lib(lib_copy, sha_copy) is True
 
     # Fallback emits RuntimeWarning and marks stem["formant"] = "unavailable"
     monkeypatch.setattr(_stretch_native, "_load_lib", lambda: None)
