@@ -65,7 +65,7 @@ pub struct LinkStatus {
     pub devices: Vec<LinkPairedDevice>,
     pub tailscale_addresses: Vec<InterfaceAddress>,
     pub local_addresses: Vec<InterfaceAddress>,
-    /// Tailscale is up here (an address inside 100.64.0.0/10): the iPhone pairs only over it
+    /// A Tailscale IPv4 or IPv6 address is available on this machine.
     pub tailscale_connected: bool,
     /// the host in the pairing link, and whether it is a Tailscale one
     pub pairing_host: Option<String>,
@@ -132,6 +132,26 @@ struct Server {
 pub struct LinkServer {
     core: Arc<Server>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+pub(super) fn default_bind_host() -> IpAddr {
+    net::tailscale_addresses().first().map_or(IpAddr::from([127, 0, 0, 1]), |a| a.ip)
+}
+
+/// Filter the actual socket peer independently of the requested HTTP Host.
+pub fn peer_allowed(peer: IpAddr, allow_lan: bool) -> bool {
+    let ip = peer.to_canonical();
+    if ip.is_loopback() { return true; }
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            (a == 100 && (64..=127).contains(&b)) || (allow_lan && (v4.is_private() || v4.is_link_local()))
+        }
+        IpAddr::V6(v6) => {
+            v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]
+                || (allow_lan && (v6.is_unique_local() || v6.is_unicast_link_local()))
+        }
+    }
 }
 
 fn bind(host: IpAddr, port: u16) -> Result<TcpListener> {
@@ -294,12 +314,12 @@ impl LinkServer {
         self.core.broadcast_change(slug);
     }
 
-    /// The pairing link for a host: the one given (it must be this machine, the LAN or a tailnet), else the
-    /// address listened on when it is one, else this machine's Tailscale address, else its first LAN one.
+    /// Offer only a Tailscale address unless LAN pairing was explicitly enabled.
     pub fn pairing_payload(&self, host: Option<&str>) -> Option<LinkPairingPayload> {
         let chosen = match host {
-            Some(h) => is_allowed_local_host(h).then(|| h.trim().to_string())?,
-            None => self.advertised_host(&net::tailscale_ipv4_addresses(), &net::local_ipv4_addresses())?,
+            Some(h) => (is_allowed_local_host(h) && (self.core.options.allow_lan || is_tailscale_host(h)))
+                .then(|| h.trim().to_string())?,
+            None => self.advertised_host(&net::tailscale_addresses(), &net::local_ipv4_addresses())?,
         };
         Some(LinkPairingPayload { host: chosen, port: self.core.port, pin: self.pin(), name: Some(self.core.options.server_name.clone()) })
     }
@@ -307,13 +327,16 @@ impl LinkServer {
     fn advertised_host(&self, tailscale: &[InterfaceAddress], local: &[InterfaceAddress]) -> Option<String> {
         let ip = self.core.bound.ip();
         if !ip.is_unspecified() {
-            return Some(ip.to_string());
+            let on_tailnet = tailscale.iter().any(|a| a.ip == ip);
+            return (on_tailnet || (self.core.options.allow_lan && peer_allowed(ip, true))).then(|| ip.to_string());
         }
-        tailscale.first().or_else(|| local.first()).map(|a| a.ip.to_string())
+        tailscale.iter().find(|a| a.ip.is_ipv4() == ip.is_ipv4())
+            .or_else(|| local.iter().find(|a| self.core.options.allow_lan && peer_allowed(a.ip, true)))
+            .map(|a| a.ip.to_string())
     }
 
     pub fn status(&self) -> LinkStatus {
-        let tailscale = net::tailscale_ipv4_addresses();
+        let tailscale = net::tailscale_addresses();
         let local = net::local_ipv4_addresses();
         let (pin, pairing_open, left, connected) = {
             let st = self.core.lock();
@@ -439,6 +462,12 @@ impl Server {
         // an accepted socket takes the listener's non-blocking mode on Windows
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_nodelay(true);
+        if !peer_allowed(peer.ip(), self.options.allow_lan) {
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+            let _ = http::write_error(&mut &stream, 403, "Peer not permitted", &[]);
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
         let stream = Arc::new(stream);
         let ip = ip_key(peer.ip());
         let id = self.next_conn.fetch_add(1, Ordering::SeqCst);

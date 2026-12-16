@@ -9,13 +9,14 @@ import stat
 import tempfile
 import unicodedata
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import _os
 from . import lyrics as L
 from . import stems
 from .messages import t as tr
-from .project import SCHEMA_VERSION, Project, ProjectError, decode, now_iso, probe, projects_root, read_json, safe_project_path, write_json
+from .project import SCHEMA_VERSION, Project, ProjectError, decode, file_lock, now_iso, probe, projects_root, read_json, safe_project_path, write_json
 from .songfile import Song, parse_song
 
 AUDIO_EXTENSIONS = stems.STEM_EXTENSIONS
@@ -443,6 +444,96 @@ def import_song(song_dir: str | Path | list[str | Path], suno_words: str | Path 
         return dst
 
 
+@contextmanager
+def _rollback_on_failure(dst: Path, paths: list[Path]):
+    """Snapshot only the files this import can replace. Keep recovery copies if restoration itself fails."""
+    backup = Path(tempfile.mkdtemp(prefix=".import-backup-", dir=dst))
+    snapshots = []
+    try:
+        for index, path in enumerate(dict.fromkeys(paths)):
+            saved = backup / str(index)
+            if _os.is_link(path):
+                raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=path))
+            if path.is_dir():
+                shutil.copytree(path, saved, symlinks=True)
+            elif path.exists():
+                shutil.copy2(path, saved)
+            snapshots.append((path, saved))
+    except BaseException:
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+
+    try:
+        yield
+    except BaseException as failure:
+        errors = []
+        for path, saved in snapshots:
+            try:
+                if path.is_dir() and not _os.is_link(path):
+                    _os.rename(path, backup / f"partial-{saved.name}")
+                if saved.exists():
+                    _os.replace(saved, path)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError as error:
+                errors.append(error)
+        if errors:
+            failure.add_note(f"Import rollback incomplete. Recovery files in {backup}: {errors}")
+        else:
+            shutil.rmtree(backup, ignore_errors=True)
+        raise
+    else:
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+@contextmanager
+def _import_destination(dst: Path, force: bool, target: Path, with_stems: bool, with_midi: bool):
+    try:
+        dst.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        if _os.is_link(dst) or _os.is_link(dst / "project.json"):
+            raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst)) from None
+        if not force or not (dst / "project.json").is_file():
+            raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst)) from None
+        created_dir = False
+    else:
+        created_dir = True
+
+    try:
+        # Separate from .engine.lock, which stems and MIDI acquire themselves.
+        with file_lock(dst / ".import.lock"):
+            if created_dir:
+                yield None
+                return
+            paths = [target, dst / "lyrics.json", dst / "suno-alignment.json", dst / "marks.json", dst / "candidates.json"]
+            old_meta = read_json(dst / "project.json")
+            if not isinstance(old_meta, dict):
+                raise ProjectError(tr("프로젝트가 아니에요: {path}", path=dst))
+            if old_meta.get("kind") == "beat":
+                raise ProjectError(tr("이 이름은 비트 프로젝트가 쓰고 있어요: {path} (다른 이름으로 가져오세요)", path=dst))
+            old_audio_sha = None
+            if isinstance(old_meta.get("audio"), str):
+                old_audio = safe_project_path(dst, old_meta["audio"])
+                if old_audio.is_file():
+                    old_audio_sha = stems._audio_sha256(old_audio)
+                    paths.append(old_audio)
+            # Publishing a stem generation retires its predecessor, and either importer
+            # can rebuild melody.json. Restore those payloads before their manifests.
+            if with_stems:
+                paths.append(dst / "stems")
+            if with_midi:
+                paths.append(dst / "midi")
+            if with_stems or with_midi:
+                paths.append(dst / "melody.json")
+            paths.extend([dst / "stems.json", dst / "project.json"])
+            with _rollback_on_failure(dst, paths):
+                yield old_audio_sha
+    except BaseException:
+        if created_dir:
+            shutil.rmtree(dst, ignore_errors=True)
+        raise
+
+
 def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path | None, slug: str | None,
                     force: bool, log, *, archive: Path | None = None, lrc_text: str | None = None,
                     stem_files: list[Path], midis: list[Path], skipped: list[str], allow_untimed: bool = False,
@@ -463,20 +554,12 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
     dst = safe_project_path(root, dir_name)
     if (dst / "project.json").is_symlink():
         raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=dst / "project.json"))
+    # Report a beat name collision before probing audio, including on --force.
     old_meta = read_json(dst / "project.json") or {}
     if isinstance(old_meta, dict) and old_meta.get("kind") == "beat":
         raise ProjectError(tr("이 이름은 비트 프로젝트가 쓰고 있어요: {path} (다른 이름으로 가져오세요)", path=dst))
     if (dst / "project.json").exists() and not force:
         raise ProjectError(tr("이미 있는 프로젝트예요: {path} (다시 가져오려면 --force. 마커와 수정본은 남겨요)", path=dst))
-
-    old_audio_sha = None
-    if isinstance(old_meta, dict) and isinstance(old_meta.get("audio"), str):
-        try:
-            old_audio_path = safe_project_path(dst, old_meta["audio"])
-            if old_audio_path.is_file():
-                old_audio_sha = stems._audio_sha256(old_audio_path)
-        except (ProjectError, OSError):
-            pass
 
     lines = L.lyric_lines(song)
     if archive is None and lrc_text is None and lines and (src / "lyrics.lrc").exists():
@@ -509,9 +592,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if check_p.is_symlink():
             raise ProjectError(tr("심볼릭 링크에는 가져올 수 없어요: {path}", path=check_p))
 
-    created_dir = not dst.exists()
-    dst.mkdir(parents=True, exist_ok=True)
-    try:
+    with _import_destination(dst, force, target, bool(stem_files), bool(midis)) as old_audio_sha:
         fd, tmp_audio = tempfile.mkstemp(prefix=".audio.", suffix=".part", dir=dst)
         os.close(fd)
         try:
@@ -583,11 +664,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         if midis:
             from . import melody
             melody.import_midi(Project(dst), midis, log=log, skipped=skipped)
-    except BaseException:
-        if created_dir:
-            shutil.rmtree(dst, ignore_errors=True)
-        raise
-    log(f"프로젝트: {dst}")
+        log(f"프로젝트: {dst}")
     return dst
 
 

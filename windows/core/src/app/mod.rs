@@ -878,10 +878,30 @@ impl SongApp {
 
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
-        if self.files.is_none() || self.marks_unreadable || self.marks_broke_unseen() {
-            return false;
+        let Some(files) = self.files.as_ref() else { return false };
+        if self.marks_unreadable { return false; }
+        // A polling interval may not have elapsed yet. Read once, even if the stamp and
+        // length are unchanged. Use the same three-way conflict policy as recovery.
+        let disk = match files.read_checked::<MarksFile>("marks.json") {
+            Ok(file) => file,
+            Err(_) => {
+                self.reload_marks();
+                return false;
+            }
+        };
+        let mut extra = Default::default();
+        if let Some(disk) = disk {
+            if disk.marks != self.marks_on_disk {
+                self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                self.after_marks_changed();
+            }
+            for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                self.taken_ai_marks.entry(key).or_insert(value);
+            }
+            extra = disk.extra;
         }
-        let file = self.marks_file();
+        let mut file = self.marks_file();
+        file.extra = extra;
         let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
         if ok {
             self.marks_on_disk = self.marks.clone();

@@ -661,11 +661,12 @@ public sealed class AfterTakeCoreClient : IDisposable
     // MARK: AfterTake Link (the iPhone app, over Tailscale)
 
     /// <summary>Starts the Link server; answers its status (as <see cref="GetLinkStatus"/>). Already running,
-    /// answers the status of the one running. Left null: every address, port 48120 (any free one when taken),
+    /// answers the status of the one running. Defaults to Tailscale or loopback on port 48120.
+    /// Set <paramref name="allowLan"/> to true to permit plaintext private LAN clients. Defaults include
     /// the paired phones in %APPDATA%\AfterTake\link.json, the pairing window open for 300 s. Tests pass
     /// <c>bindHost: "127.0.0.1", port: 0</c> and their own <paramref name="tokenStorePath"/>.</summary>
-    public JsonObject StartLink(string? bindHost = null, int? port = null, string? tokenStorePath = null, double? pairingSeconds = null, string? serverName = null, string? cacheDir = null, string? transcoder = null) =>
-        Command(new { type = "StartLink", bind_host = bindHost, port, token_store_path = tokenStorePath, pairing_seconds = pairingSeconds, server_name = serverName, cache_dir = cacheDir, transcoder });
+    public JsonObject StartLink(string? bindHost = null, int? port = null, string? tokenStorePath = null, double? pairingSeconds = null, string? serverName = null, string? cacheDir = null, string? transcoder = null, bool? allowLan = null) =>
+        Command(new { type = "StartLink", bind_host = bindHost, allow_lan = allowLan, port, token_store_path = tokenStorePath, pairing_seconds = pairingSeconds, server_name = serverName, cache_dir = cacheDir, transcoder });
 
     /// <summary>Stops it: every connection closes. Returns whether one was running.</summary>
     public bool StopLink() => Command(new { type = "StopLink" })["stopped"]?.GetValue<bool>() == true;

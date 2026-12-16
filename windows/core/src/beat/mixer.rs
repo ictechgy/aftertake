@@ -345,11 +345,12 @@ fn make_rows(doc: &BeatDocument, ids: &[String]) -> Vec<RowMix> {
             (t.sound.clone(), t.gain_db, t.pan, t.room_send, t.muted.unwrap_or(false))
         } else { ("lead".into(), 0.0, 0.0, 0.2, false) };
         let strip = doc.mixer.as_ref().and_then(|m| m.get(id));
-        let gain_db = strip.and_then(|s| s.get("gain_db").and_then(Value::as_f64)).unwrap_or(gain).clamp(-24.0, 12.0);
-        let pan = strip.and_then(|s| s.get("pan").and_then(Value::as_f64)).unwrap_or(pan).clamp(-1.0, 1.0) as f32;
+        // sanitized() has already promoted legacy strip values into missing/default fields.
+        let gain_db = gain.clamp(-24.0, 12.0);
+        let pan = pan.clamp(-1.0, 1.0) as f32;
         let mute = strip.and_then(|s| s.get("mute").and_then(Value::as_bool)).unwrap_or(muted);
         let solo = strip.and_then(|s| s.get("solo").and_then(Value::as_bool)).unwrap_or(false);
-        let room_send = strip.and_then(|s| s.get("room_send").and_then(Value::as_f64)).unwrap_or(send).clamp(0.0, 1.0) as f32;
+        let room_send = send.clamp(0.0, 1.0) as f32;
         RowMix { id: id.clone(), kind: VoiceKind::from_sound(&sound), sound, gain_db,
             gain: 10.0f32.powf(gain_db as f32 / 20.0), pan, mute, solo, room_send }
     }).collect()

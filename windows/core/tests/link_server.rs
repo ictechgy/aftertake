@@ -102,9 +102,13 @@ fn ok(core: &Core, cmd: Value) -> Value {
 }
 
 fn start_link(core: &Core, dir: &Path, pairing_seconds: f64) -> (Value, SocketAddr) {
+    start_loopback(core, dir, pairing_seconds, false)
+}
+
+fn start_loopback(core: &Core, dir: &Path, pairing_seconds: f64, allow_lan: bool) -> (Value, SocketAddr) {
     let status = ok(
         core,
-        json!({"type": "StartLink", "bind_host": "127.0.0.1", "port": 0, "token_store_path": dir.join("link.json").to_string_lossy(), "cache_dir": dir.join("cache").to_string_lossy(), "pairing_seconds": pairing_seconds, "keepalive_seconds": 0.2}),
+        json!({"type": "StartLink", "bind_host": "127.0.0.1", "allow_lan": allow_lan, "port": 0, "token_store_path": dir.join("link.json").to_string_lossy(), "cache_dir": dir.join("cache").to_string_lossy(), "pairing_seconds": pairing_seconds, "keepalive_seconds": 0.2}),
     );
     let port = status["port"].as_u64().unwrap() as u16;
     (status, SocketAddr::from(([127, 0, 0, 1], port)))
@@ -142,6 +146,87 @@ fn wait_kept(core: &Core, kept: &mut Vec<Value>, seconds: u64, pick: impl Fn(&Va
 }
 
 #[test]
+fn default_link_binds_only_tailscale_or_loopback_and_omits_unusable_qr() {
+    let dir = TempDir::new("link-default");
+    let core = core(&dir.0, false);
+    let status = ok(&core, json!({"type":"StartLink", "port":0, "pairing_seconds":0,
+        "token_store_path":dir.0.join("link.json"), "cache_dir":dir.0.join("cache")}));
+    if let Some(first) = status["tailscale_addresses"].as_array().unwrap().first() {
+        assert_eq!(status["bind_host"], first["ip"]);
+        assert_eq!(status["pairing_host"], first["ip"]);
+        assert!(status["pairing_uri"].is_string());
+    } else {
+        assert_eq!(status["bind_host"], "127.0.0.1");
+        assert!(status["pairing_uri"].is_null());
+    }
+    ok(&core, json!({"type":"StopLink"}));
+    let (local, _) = start_link(&core, &dir.0, 0.0);
+    assert!(local["pairing_uri"].is_null(), "never offer a phone a loopback QR by default");
+}
+
+#[test]
+fn peer_policy_requires_lan_opt_in_and_never_allows_public_ips() {
+    use aftertake_core::link::server::peer_allowed;
+    for ip in ["127.1.2.3", "::1", "::ffff:127.0.0.1", "100.64.0.0", "100.127.255.255",
+               "::ffff:100.92.1.1", "fd7a:115c:a1e0::ab"] {
+        assert!(peer_allowed(ip.parse().unwrap(), false) && peer_allowed(ip.parse().unwrap(), true), "{ip}");
+    }
+    for ip in ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.1", "169.254.0.1",
+               "::ffff:192.168.1.2", "fc00::1", "fd7a:115c:a1e1::1", "fe80::42", "febf::1"] {
+        assert!(!peer_allowed(ip.parse().unwrap(), false) && peer_allowed(ip.parse().unwrap(), true), "{ip}");
+    }
+    for ip in ["100.63.255.255", "100.128.0.0", "172.32.0.1", "8.8.8.8", "2001:db8::42", "::", "0.0.0.0"] {
+        assert!(!peer_allowed(ip.parse().unwrap(), false) && !peer_allowed(ip.parse().unwrap(), true), "{ip}");
+    }
+}
+
+#[test]
+fn http_11_requires_a_nonempty_host() {
+    let dir = TempDir::new("link-host");
+    let core = core(&dir.0, false);
+    let (_, addr) = start_link(&core, &dir.0, 0.0);
+    for header in ["", "Host:  \t\r\n", "Host: localhost\r\nHost: localhost\r\n"] {
+        let request = format!("GET /api/v1/info HTTP/1.1\r\n{header}\r\n");
+        assert_eq!(raw(addr, request.as_bytes()).unwrap().status, 400);
+    }
+    assert_eq!(raw(addr, b"GET /api/v1/info HTTP/1.0\r\n\r\n").unwrap().status, 200);
+}
+
+#[test]
+fn concurrent_closed_project_batches_keep_all_marks_and_receipts() {
+    let dir = TempDir::new("concurrent-ops");
+    let projects = dir.0.join("projects");
+    let root = projects.join(SLUG);
+    make_project(&root);
+    let core = core(&projects, false);
+    let (_, addr) = start_link(&core, &dir.0, 60.0);
+    let token = paired_token(&core, addr, "phone");
+    let barrier = std::sync::Barrier::new(6);
+    std::thread::scope(|scope| {
+        for i in 0..6 {
+            let (barrier, token) = (&barrier, &token);
+            scope.spawn(move || {
+                let start = 0.6 + f64::from(i) * 0.2;
+                let batch = json!({"client_id":"phone", "ops":[{
+                    "type":"add_mark", "op_id":format!("op-{i}"), "mark_id":format!("phone-{i}"),
+                    "start":start, "end":start + 0.1, "kind":"noise"
+                }]});
+                barrier.wait();
+                let response = post_json(addr, &project_path(SLUG, "ops"), Some(token), &batch);
+                assert_eq!(response.status, 200);
+                assert_eq!(response.json()["receipts"][0]["status"], "applied");
+            });
+        }
+    });
+    let marks: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    let receipts: Value = serde_json::from_slice(&std::fs::read(root.join(".mobile_receipts.json")).unwrap()).unwrap();
+    assert_eq!(marks["marks"].as_array().unwrap().len(), 7);
+    for i in 0..6 {
+        assert_eq!(receipts["applied_ops"][format!("phone:op-{i}")], format!("phone-{i}"));
+    }
+}
+
+#[test]
 fn pairing_pins_tokens_and_revoking_through_the_handle() {
     let dir = TempDir::new("pairing");
     let projects = dir.0.join("projects");
@@ -154,13 +239,13 @@ fn pairing_pins_tokens_and_revoking_through_the_handle() {
     assert!(stopped["pin"].is_null());
     assert!(core.command(&json!({"type": "RotateLinkPin"}).to_string())["ok"] == false);
 
-    let (status, addr) = start_link(&core, &dir.0, 0.0);
+    let (status, addr) = start_loopback(&core, &dir.0, 0.0, true);
     assert_eq!(status["running"], true);
     assert_eq!(status["bind_host"], "127.0.0.1");
     assert_eq!(status["pairing_open"], false);
     let first_pin = status["pin"].as_str().unwrap().to_string();
     assert!(first_pin.len() == 6 && first_pin.bytes().all(|b| b.is_ascii_digit()), "{first_pin}");
-    // the pairing link names the address listened on; on the app's every-address server, Tailscale's first
+    // Explicit opt-in lets the QR round-trip test use its loopback listener.
     let uri = status["pairing_uri"].as_str().expect("a pairing link");
     let payload = LinkPairingPayload::parse(uri).expect("it reads back");
     assert_eq!((payload.host.as_str(), payload.port, payload.pin.as_str()), ("127.0.0.1", addr.port(), first_pin.as_str()));

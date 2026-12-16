@@ -49,7 +49,7 @@ internal static class SelfCheck
             core.Undo();
             JsonObject checklist = core.ReleaseChecklist();
             if (checklist["rows"]?.AsArray().Count != 6) throw new InvalidOperationException("Release checklist did not return six rows.");
-            JsonObject started = core.StartLink(bindHost: "127.0.0.1", port: 0, tokenStorePath: tokenStore,
+            JsonObject started = core.StartLink(bindHost: "127.0.0.1", allowLan: true, port: 0, tokenStorePath: tokenStore,
                 pairingSeconds: 60, cacheDir: Path.Combine(temp, "cache"));
             JsonObject status = core.GetLinkStatus();
             string uri = status["pairing_uri"]?.GetValue<string>() ?? throw new InvalidOperationException("Link status has no pairing URI.");

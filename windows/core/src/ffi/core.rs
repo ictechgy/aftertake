@@ -18,7 +18,7 @@ use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -227,12 +227,14 @@ pub enum Command {
     SimulateDeviceChange { sample_rate: f64, channels: usize },
     // AfterTake Link (the iPhone app)
     /// Starts the Link server (answers with [`link::LinkStatus`]); already running, answers its status.
-    /// Every field may be left out: every address (`0.0.0.0`), port 48120 (any free one when it is taken),
+    /// Defaults to Tailscale or loopback, port 48120 (any free one when it is taken),
     /// the paired phones in `%APPDATA%\AfterTake\link.json`, the `.m4a` copies in the user cache folder, the
     /// pairing window open for 300 s. Tests give `bind_host` "127.0.0.1", `port` 0 and a `token_store_path`.
     StartLink {
         #[serde(default)]
         bind_host: Option<String>,
+        #[serde(default)]
+        allow_lan: Option<bool>,
         #[serde(default)]
         port: Option<u16>,
         #[serde(default)]
@@ -508,13 +510,35 @@ pub struct Snapshot {
     pub device_changes: u32,
 }
 
+/// Lock order: transition, project writer, then Inner. Never wait for a writer while
+/// holding Inner. Different closed projects can still process batches concurrently.
+#[derive(Default)]
+struct ProjectAccess {
+    transition: RwLock<()>,
+    writers: Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>,
+}
+
+impl ProjectAccess {
+    fn writer(&self, dir: &Path) -> Arc<Mutex<()>> {
+        let mut writers = self.writers.lock().unwrap_or_else(|e| e.into_inner());
+        writers.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = writers.get(dir).and_then(Weak::upgrade) { return lock; }
+        let lock = Arc::new(Mutex::new(()));
+        writers.insert(dir.to_path_buf(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
 pub struct Core {
     config: Config,
+    project_access: Arc<ProjectAccess>,
     kind: OutputKind,
     shared: Arc<Shared>,
     /// shared with the Link server's threads ([`CoreLinkHost`])
     inner: Arc<Mutex<Inner>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    // A commit survives both RetakeClose and switching away from its project.
+    retake_jobs: Mutex<HashMap<u64, (PathBuf, AppJob)>>,
     link: Mutex<Option<Arc<LinkServer>>>,
     /// where the paired phones were kept by the last `StartLink` (None: the app's own `link.json`)
     link_store: Mutex<Option<PathBuf>>,
@@ -525,6 +549,7 @@ pub struct Core {
 /// What the Link server reads and changes through the handle: the open project from its song screen, the
 /// others from their files (`linkProjectSummaries`, `linkProjectState`, `applyMobileOps`).
 struct CoreLinkHost {
+    project_access: Arc<ProjectAccess>,
     inner: Arc<Mutex<Inner>>,
     shared: Arc<Shared>,
     projects_dir: Option<PathBuf>,
@@ -593,7 +618,10 @@ impl LinkHost for CoreLinkHost {
     }
 
     fn apply_ops(&self, slug: &str, request: &LinkOpBatchRequest) -> Result<Option<LinkOpBatchResponse>> {
+        let _stable = self.project_access.transition.read().unwrap_or_else(|e| e.into_inner());
         let Some((dir, is_open)) = self.find(slug) else { return Ok(None) };
+        let writer = self.project_access.writer(&dir);
+        let _writing = writer.lock().unwrap_or_else(|e| e.into_inner());
         if is_open {
             let mut inner = self.lock();
             if let Some(s) = inner.session.as_mut().filter(|s| s.root == dir) {
@@ -685,10 +713,12 @@ impl Core {
         });
         Ok(Core {
             config,
+            project_access: Arc::default(),
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
             inner: Arc::new(Mutex::new(Inner { session: None, beat: None, engine, seq: 0 })),
             threads: Mutex::new(Vec::new()),
+            retake_jobs: Mutex::new(HashMap::new()),
             link: Mutex::new(None),
             link_store: Mutex::new(None),
             link_master: Arc::new(Mutex::new(None)),
@@ -910,14 +940,17 @@ impl Core {
                     Ok(json!({"device_changes": s.player().device_changes()}))
                 } else { Err(CoreError::NoProject) }
             }
-            C::StartLink { bind_host, port, token_store_path, cache_dir, server_name, pairing_seconds, keepalive_seconds, transcoder } => {
+            C::StartLink { bind_host, allow_lan, port, token_store_path, cache_dir, server_name, pairing_seconds, keepalive_seconds, transcoder } => {
                 if let Some(server) = self.link_server() {
                     return Ok(status_value(&server.status()));
                 }
                 let host = Host::current();
                 let mut options = LinkOptions::new(&cache_dir.map(PathBuf::from).unwrap_or_else(|| host.user_cache_dir().join("mobile-alac")));
+                options.allow_lan = allow_lan.unwrap_or(false);
                 if let Some(h) = bind_host {
                     options.bind_host = h.trim().parse::<IpAddr>().map_err(|_| invalid(format!("bind_host {h:?} is not an IP address")))?;
+                } else if options.allow_lan {
+                    options.bind_host = IpAddr::from([0, 0, 0, 0]);
                 }
                 options.port = port.unwrap_or(link::DEFAULT_PORT);
                 let store = token_store_path.map(PathBuf::from).unwrap_or_else(|| host.settings_dir().join("link.json"));
@@ -934,6 +967,7 @@ impl Core {
                     None => Tool::find(),
                 };
                 let link_host = CoreLinkHost {
+                    project_access: self.project_access.clone(),
                     inner: self.inner.clone(),
                     shared: self.shared.clone(),
                     projects_dir: Some(self.config.projects_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| host.projects_dir())),
@@ -1060,11 +1094,15 @@ impl Core {
                 })
             }
             C::RetakeCommit => {
-                let (mark_id, wav_path, args) = self.with_session(|s| {
+                let (root, mark_id, wav_path, args) = self.with_session(|s| {
                     let meta_disk: Option<ProjectMeta> = s.files.read("project.json");
                     let stems_disk: Option<StemsFile> = s.files.read("stems.json");
                     let (mark_id, wav, args) = {
                         let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                        // Saving can merge an external timing edit. Validate against the merged marks.
+                        if !s.app.marks_written() {
+                            return Err(invalid("marks.json could not be saved"));
+                        }
                         let mark_matches = s.app.marks().iter().any(|m| {
                             m.id == r.mark.id && (m.start - r.mark.start).abs() <= 1e-6 && (m.end - r.mark.end).abs() <= 1e-6
                         });
@@ -1078,9 +1116,6 @@ impl Core {
                         if !mark_matches || !meta_matches || !stems_matches {
                             return Err(invalid("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."));
                         }
-                        if !s.app.marks_written() {
-                            return Err(invalid("marks.json could not be saved"));
-                        }
                         r.stop_player();
                         let wav = r.export_commit_wav()?;
                         let args = r.commit_args(&wav);
@@ -1088,26 +1123,16 @@ impl Core {
                     };
                     s.app.say_key("수정본 만드는 중…");
                     s.absorb_own_writes();
-                    Ok((mark_id, wav, args))
+                    Ok((s.root.clone(), mark_id, wav, args))
                 })?;
-                let started = self.run_engine(args, None, None);
-                let job = match started {
-                    Ok(reply) => {
-                        let id = reply["job"].as_u64();
-                        if let Some(id) = id {
-                            let mut inner = self.lock();
-                            if let Some(s) = inner.session.as_mut() {
-                                s.app_jobs.insert(id, AppJob::Retake { mark_id, staged_wav: wav_path });
-                            }
-                        }
-                        id
-                    }
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&wav_path);
-                        return Err(e);
-                    }
-                };
-                Ok(json!({"started": true, "job": job}))
+                // Lock before spawning so poll_events cannot consume a fast completion first.
+                let mut jobs = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
+                let reply = self.run_engine(args, None, None).inspect_err(|_| {
+                    let _ = std::fs::remove_file(&wav_path);
+                })?;
+                let id = reply["job"].as_u64().expect("run_engine returns a job id");
+                jobs.insert(id, (root, AppJob::Retake { mark_id, staged_wav: wav_path }));
+                Ok(json!({"started": true, "job": id}))
             }
             C::RetakeClose => self.with_session(|s| {
                 s.retake = None;
@@ -1164,9 +1189,6 @@ impl Core {
                 Ok(json!({"beat": b.doc}))
             }),
             B::BeatSetTrackMix { row_id, gain_db, pan, mute, solo, room_send } => self.with_beat(|b| {
-                if !b.mixer.lock().unwrap_or_else(|e| e.into_inner()).set_row_mix(&row_id, gain_db, pan, mute, solo, room_send) {
-                    return Err(invalid(format!("unknown BeatMixer row {row_id}")));
-                }
                 b.set_track_mix(&row_id, gain_db, pan, mute, solo, room_send)?;
                 Ok(json!({"row_id": row_id, "beat": b.doc}))
             }),
@@ -1238,7 +1260,7 @@ impl Core {
     fn stopped_link_status(&self) -> Value {
         let path = self.link_store_path();
         let devices = if path.is_file() { DeviceStore::open(&path).devices() } else { Vec::new() };
-        let tailscale = link::net::tailscale_ipv4_addresses();
+        let tailscale = link::net::tailscale_addresses();
         json!({
             "running": false,
             "port": null,
@@ -1490,6 +1512,9 @@ impl Core {
         let frames = audio.frames();
         player.set_source(0, Some(audio));
         let mut transport = Transport::new(player, duration);
+        // From the first read until the previous screen finishes saving, Link cannot
+        // decide this directory is closed and start a competing read-modify-write.
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
         // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
         // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
         let mut app = match self.lock().session.as_mut() {
@@ -1554,7 +1579,8 @@ impl Core {
         for name in WATCHED_FILES { beat.files.changed(name); }
         let state = beat.state_json();
         let project = state["project"].clone();
-        self.close_project();
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        self.close_project_locked();
         self.lock().beat = Some(beat);
         self.drain_app();
         self.sync_link();
@@ -1562,6 +1588,11 @@ impl Core {
     }
 
     fn close_project(&self) {
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        self.close_project_locked();
+    }
+
+    fn close_project_locked(&self) {
         let (old, old_beat) = {
             let mut inner = self.lock();
             (inner.session.take(), inner.beat.take())
@@ -1777,11 +1808,25 @@ impl Core {
         }
         let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
         if events.iter().any(|e| e["type"] == "engine_done") {
+            let mut jobs = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
             let mut inner = self.lock();
-            if let Some(s) = inner.session.as_mut() {
-                for event in &mut events {
+            for event in events.iter_mut().filter(|e| e["type"] == "engine_done") {
+                if let Some(id) = event["job"].as_u64() {
+                    if let Some((root, job)) = jobs.remove(&id) {
+                        if let Some(s) = inner.session.as_mut().filter(|s| s.root == root) {
+                            s.app_jobs.insert(id, job);
+                        } else if let AppJob::Retake { mark_id, staged_wav } = job {
+                            let _ = std::fs::remove_file(staged_wav);
+                            event["app"] = json!("retake");
+                            event["mark_id"] = json!(mark_id);
+                        }
+                    }
+                }
+                if let Some(s) = inner.session.as_mut() {
                     Self::take_app_job(s, event);
                 }
+            }
+            if let Some(s) = inner.session.as_mut() {
                 s.absorb_own_writes();
             }
         }
@@ -1853,6 +1898,11 @@ impl Drop for Core {
         }
         for thread in self.threads.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             let _ = thread.join();
+        }
+        for (_, (_, job)) in self.retake_jobs.get_mut().unwrap_or_else(|e| e.into_inner()).drain() {
+            if let AppJob::Retake { staged_wav, .. } = job {
+                let _ = std::fs::remove_file(staged_wav);
+            }
         }
         self.close_project();
     }

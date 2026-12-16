@@ -38,6 +38,10 @@ def write_json(path, data):
 
 
 def main(argv):
+    retake_delay_ms = 0
+    if argv[:1] == ["--retake-delay-ms"]:
+        retake_delay_ms = int(argv[1])
+        argv = argv[2:]
     mode = argv[0] if argv else ""
     if mode == "progress":
         print("프로젝트: /p/가상의-노래", flush=True)
@@ -353,6 +357,7 @@ def main(argv):
         os.makedirs(os.path.join(project, "candidates"), exist_ok=True)
         out_rel = "candidates/retake-fake.wav"
         out_abs = os.path.join(project, out_rel)
+        time.sleep(retake_delay_ms / 1000)
         with open(wav_src, "rb") as src, open(out_abs + ".tmp", "wb") as dst:
             dst.write(src.read())
         os.replace(out_abs + ".tmp", out_abs)

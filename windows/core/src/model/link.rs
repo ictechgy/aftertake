@@ -1,7 +1,7 @@
 //! AfterTake Link: the wire types and helpers shared by the desktop app and the iPhone app
 //! (`Sync/LinkProtocol.swift`). The server itself is the app's; this is what both ends say to each other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -258,13 +258,16 @@ pub struct MobileReceiptsFile {
     #[serde(deserialize_with = "int")]
     pub schema_version: i64,
     pub applied_ops: BTreeMap<String, String>,
+    /// Oldest first. Older clients only wrote the lookup map.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub applied_order: VecDeque<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
 impl Default for MobileReceiptsFile {
     fn default() -> Self {
-        MobileReceiptsFile { schema_version: SCHEMA_VERSION, applied_ops: BTreeMap::new(), extra: Extra::new() }
+        MobileReceiptsFile { schema_version: SCHEMA_VERSION, applied_ops: BTreeMap::new(), applied_order: VecDeque::new(), extra: Extra::new() }
     }
 }
 

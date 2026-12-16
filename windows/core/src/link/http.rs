@@ -98,6 +98,9 @@ pub fn parse(buffer: &[u8]) -> Parse {
         if name == "content-length" && headers.contains_key("content-length") {
             return Parse::Error(400, "Duplicate Content-Length");
         }
+        if name == "host" && headers.contains_key("host") {
+            return Parse::Error(400, "Duplicate Host");
+        }
         headers.insert(name, value);
     }
     if headers.contains_key("transfer-encoding") {
@@ -114,6 +117,9 @@ pub fn parse(buffer: &[u8]) -> Parse {
             // more digits than a usize holds: too large, whatever it says
             Err(_) => return Parse::Error(413, "Payload Too Large"),
         }
+    }
+    if version == "HTTP/1.1" && headers.get("host").is_none_or(String::is_empty) {
+        return Parse::Error(400, "Missing Host");
     }
     let body_start = header_end + 4;
     if buffer.len() - body_start < content_length {
@@ -308,7 +314,7 @@ mod tests {
         assert_eq!(host_without_port("[fd7a:115c:a1e0::1]:48120"), "fd7a:115c:a1e0::1");
         assert_eq!(host_without_port("localhost"), "localhost");
 
-        let post = "POST /api/v1/pair HTTP/1.1\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: 4\r\n\r\n{}";
+        let post = "POST /api/v1/pair HTTP/1.1\r\nHost: localhost\r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: 4\r\n\r\n{}";
         assert_eq!(parse(post.as_bytes()), Parse::Incomplete);                     // two of four body bytes
         let r = complete(&format!("{post}  "));
         assert_eq!((r.body.as_slice(), r.content_type().as_deref()), (&b"{}  "[..], Some("application/json")));
@@ -343,7 +349,7 @@ mod tests {
         bad_utf8.extend([0xff, b'\r', b'\n', b'\r', b'\n']);
         assert_eq!(parse(&bad_utf8), Parse::Error(400, "Invalid header encoding"));
         // a segment that does not decode
-        assert_eq!(complete("GET /a/%E0%A4 HTTP/1.1\r\n\r\n").segments(), None);
+        assert_eq!(complete("GET /a/%E0%A4 HTTP/1.1\r\nHost: localhost\r\n\r\n").segments(), None);
         assert_eq!(complete("GET /x HTTP/1.0\r\nAuthorization: Basic abc\r\n\r\n").bearer_token(), None);
     }
 

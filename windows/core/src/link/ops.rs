@@ -25,7 +25,7 @@ use crate::model::{iso, AppSettingsFile, Candidate, CandidatesFile, Extra, Lyric
 
 /// The receipts file in the project folder.
 pub const RECEIPTS: &str = ".mobile_receipts.json";
-/// The most receipts kept; the oldest names go first.
+/// The most receipts kept, evicted in insertion order across batches.
 const MAX_RECEIPTS: usize = 2000;
 const MAX_NOTE_CHARS: usize = 2000;
 
@@ -74,7 +74,16 @@ struct Receipts<'a> {
     client: &'a str,
 }
 
-impl Receipts<'_> {
+impl<'a> Receipts<'a> {
+    fn new(mut file: MobileReceiptsFile, client: &'a str) -> Self {
+        // Unordered legacy keys predate the tracked queue. Repair gaps, duplicates and
+        // stale keys left by a client that only updates the lookup map.
+        let mut missing: BTreeSet<_> = file.applied_ops.keys().cloned().collect();
+        file.applied_order.retain(|key| missing.remove(key));
+        for key in missing.into_iter().rev() { file.applied_order.push_front(key); }
+        Self { file, client }
+    }
+
     /// The marker an op already applied made ("" for none): looked up under the client's name, then as the
     /// bare op id an older app wrote.
     fn lookup(&self, op_id: &str) -> Option<&String> {
@@ -82,9 +91,13 @@ impl Receipts<'_> {
     }
 
     fn record(&mut self, op_id: &str, mark_id: Option<&str>) {
-        self.file.applied_ops.insert(format!("{}:{op_id}", self.client), mark_id.unwrap_or("").to_string());
+        let key = format!("{}:{op_id}", self.client);
+        if self.file.applied_ops.insert(key.clone(), mark_id.unwrap_or("").to_string()).is_none() {
+            self.file.applied_order.push_back(key);
+        }
         while self.file.applied_ops.len() > MAX_RECEIPTS {
-            self.file.applied_ops.pop_first();
+            let oldest = self.file.applied_order.pop_front().expect("one key per receipt");
+            self.file.applied_ops.remove(&oldest);
         }
     }
 
@@ -129,7 +142,7 @@ pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<L
         return Ok(Some(refuse_all(request, "settings_unreadable", revision())));
     }
 
-    let mut receipts = Receipts { file: receipts_file, client: &request.client_id };
+    let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
     let (mut any_applied, mut marks_changed, mut settings_changed) = (false, false, false);
     for op in &request.ops {
@@ -358,7 +371,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
     let nyquist = app.meta().map_or(48000.0, |m| m.sample_rate as f64) / 2.0;
     let rollback = (app.marks.clone(), app.selected_mark_id.clone(), app.stale_chosen_marks.clone());
 
-    let mut receipts = Receipts { file: receipts_file, client: &request.client_id };
+    let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
     let (mut applied_count, mut needs_flush, mut master_requested) = (0usize, false, false);
     for op in &request.ops {
@@ -507,4 +520,28 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
 /// The ids of the fixes that are put away in a project's app.json (for a test that reads them back).
 pub fn archived_in(dir: &Path) -> BTreeSet<String> {
     ProjectFiles::new(dir).read::<AppSettingsFile>("app.json").and_then(|s| s.archived_candidates).unwrap_or_default().into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receipts_evict_oldest_across_reloads_even_for_reverse_sorted_ids() {
+        let mut receipts = Receipts::new(MobileReceiptsFile::default(), "phone");
+        for i in (5..2005).rev() {
+            receipts.record(&format!("op-{i:04}"), None);
+        }
+        let bytes = serde_json::to_vec(&receipts.file).unwrap();
+        let mut reloaded = Receipts::new(serde_json::from_slice(&bytes).unwrap(), "phone");
+        for i in (0..5).rev() {
+            reloaded.record(&format!("op-{i:04}"), Some("m1"));
+        }
+        assert_eq!(reloaded.file.applied_ops.len(), MAX_RECEIPTS);
+        assert_eq!(reloaded.file.applied_order.len(), MAX_RECEIPTS);
+        for i in 0..2005 {
+            assert_eq!(reloaded.lookup(&format!("op-{i:04}")).is_some(), i < 2000);
+        }
+        assert_eq!(reloaded.lookup("op-0000").unwrap(), "m1");
+    }
 }

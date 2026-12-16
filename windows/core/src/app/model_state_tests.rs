@@ -1088,6 +1088,48 @@ fn cards_start_from_the_mark_and_keep_the_users_changes() {
     assert_eq!(c.cards, Some(true));
 }
 
+#[test]
+fn saving_before_poll_keeps_external_additions_receipts_and_local_edits() {
+    let d = make_project("marks-add");
+    write_marks(&d, &[mark_row("first", 0.1, 0.2)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let mut external = saved_marks(&d);
+    external.marks.push(serde_json::from_str(&mark_row("remote", 0.5, 0.6)).unwrap());
+    external.taken_ai_marks = Some([("ai".into(), "remote".into())].into());
+    external.extra.insert("future".into(), serde_json::json!(true));
+    d.write("marks.json", &serde_json::to_string(&external).unwrap());
+    model.app.marks[0].note = "mine".into();
+    assert!(model.app.write_marks());
+    let saved = saved_marks(&d);
+    assert_eq!(saved.marks[0].note, "mine");
+    assert_eq!(saved.marks[1].id, "remote");
+    assert_eq!(saved.taken_ai_marks, external.taken_ai_marks);
+    assert_eq!(saved.extra, external.extra);
+    assert_eq!(model.app.marks, saved.marks);
+    assert_eq!(model.app.marks_on_disk, saved.marks);
+}
+
+#[test]
+fn saving_before_poll_preserves_external_changes_and_deletions() {
+    let d = make_project("marks-edit");
+    write_marks(&d, &[mark_row("first", 0.1, 0.2), mark_row("second", 0.3, 0.4), mark_row("third", 0.5, 0.6)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let mut external = saved_marks(&d);
+    external.marks[1].note = "external".into();
+    external.marks.pop();
+    d.write("marks.json", &serde_json::to_string(&external).unwrap());
+    model.app.marks[0].note = "local".into();
+    model.app.marks[1].note = "conflicting edit".into();
+    model.app.marks.push(serde_json::from_str(&mark_row("new", 0.7, 0.8)).unwrap());
+    assert!(model.app.write_marks());
+    assert_eq!(mark_ids(&model.app), ["first", "second", "new"]);
+    assert_eq!(saved(&d)[0].note, "local");
+    assert_eq!(saved(&d)[1].note, "external");
+    assert_eq!(model.app.marks_on_disk, saved(&d));
+}
+
 #[cfg(unix)]
 #[test]
 fn marks_write_failure_does_not_pretend_saved() {

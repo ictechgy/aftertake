@@ -400,7 +400,7 @@ public sealed partial class MainWindow
             foreach (JsonObject? proposal in proposals.OfType<JsonObject>())
             {
                 string id = proposal["id"]?.GetValue<string>() ?? "";
-                panel.Children.Add(new TextBlock { Text = proposal["title"]?.GetValue<string>() ?? id, TextWrapping = TextWrapping.Wrap });
+                panel.Children.Add(new TextBlock { Text = proposal["label"]?.GetValue<string>() ?? proposal["title"]?.GetValue<string>() ?? id, TextWrapping = TextWrapping.Wrap });
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 actions.Children.Add(Button("Apply", async () => { _core.BeatApplyProposal(id); await RefreshStateAsync(); }));
                 actions.Children.Add(Button("Dismiss", async () => { _core.BeatDismissProposal(id); await RefreshStateAsync(); }));
@@ -430,8 +430,8 @@ public sealed partial class MainWindow
         }));
         row.Children.Add(actions);
         var values = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        var gain = new NumberBox { Header = "Gain dB", Width = 105, Minimum = -24, Maximum = 12, SmallChange = 1, Value = strip?["gain_db"]?.GetValue<double>() ?? defaultGain };
-        var pan = new NumberBox { Header = "Pan", Width = 90, Minimum = -1, Maximum = 1, SmallChange = 0.1, Value = strip?["pan"]?.GetValue<double>() ?? defaultPan };
+        var gain = new NumberBox { Header = "Gain dB", Width = 105, Minimum = -24, Maximum = 12, SmallChange = 1, Value = defaultGain };
+        var pan = new NumberBox { Header = "Pan", Width = 90, Minimum = -1, Maximum = 1, SmallChange = 0.1, Value = defaultPan };
         values.Children.Add(gain); values.Children.Add(pan);
         values.Children.Add(Button("Set", async () => { _core.BeatSetTrackMix(id, gain.Value, pan.Value); await RefreshStateAsync(); }));
         row.Children.Add(values);

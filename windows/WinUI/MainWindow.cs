@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private string _progress = "";
     private bool _engineBusy;
     private long? _engineJob;
+    private Action<JsonObject>? _retakeDone;
     private HashSet<string>? _projectsBeforeImport;
 
     public MainWindow(AfterTakeCoreClient core)
@@ -144,6 +145,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 if (_progressLabel is not null) _progressLabel.Text = _progress;
                 if (_progressBar is not null) _progressBar.Visibility = Visibility.Collapsed;
                 if (_cancelButton is not null) _cancelButton.Visibility = Visibility.Collapsed;
+                if (ev["app"]?.GetValue<string>() == "retake") _retakeDone?.Invoke(ev);
                 if (_projectDir is null && ev["ok"]?.GetValue<bool>() == true)
                 {
                     if (_projectsBeforeImport is not null) await OpenImportedProjectAsync();
@@ -946,7 +948,7 @@ public sealed partial class MainWindow : Window, IDisposable
         try
         {
             bool updating = false;
-            bool committed = false;
+            long? pendingJob = null;
             double targetStart = rs["target_start_s"]?.GetValue<double>() ?? selected["start"]?.GetValue<double>() ?? 0;
             double targetEnd = rs["target_end_s"]?.GetValue<double>() ?? selected["end"]?.GetValue<double>() ?? targetStart;
             string tier = rs["license_tier"]?.GetValue<string>() ?? "unverified";
@@ -1110,6 +1112,21 @@ public sealed partial class MainWindow : Window, IDisposable
             previewMixBtn.Click += (_, _) => RunInline(() => { _core.RetakePreview(false); RefreshUi(_core.RetakeGetState(), syncNumbers: false); });
             previewSoloBtn.Click += (_, _) => RunInline(() => { _core.RetakePreview(true); RefreshUi(_core.RetakeGetState(), syncNumbers: false); });
 
+            var content = new StackPanel { Spacing = 8, MinWidth = 480 };
+            var editor = new ScrollViewer { Content = content, MaxHeight = 560 };
+            _retakeDone = ev =>
+            {
+                if (pendingJob is null || ev["job"]?.GetValue<long>() != pendingJob) return;
+                pendingJob = null;
+                if (ev["ok"]?.GetValue<bool>() == true) dialog.Hide();
+                else
+                {
+                    // Leave the selected take and settings available for retry.
+                    editor.IsEnabled = true;
+                    RefreshUi(rs, syncNumbers: false);
+                    ShowError(ev["error"]?["message"]?.GetValue<string>() ?? _progress);
+                }
+            };
             commitBtn.Click += (_, _) => RunInline(() =>
             {
                 double gain = double.IsNaN(gainBox.Value) ? 0 : Math.Clamp(gainBox.Value, -12, 12);
@@ -1117,14 +1134,12 @@ public sealed partial class MainWindow : Window, IDisposable
                 double room = double.IsNaN(roomBox.Value) ? 0 : Math.Clamp(roomBox.Value, 0, 0.4);
                 _core.RetakeUpdate(gainDb: gain, latencyCompMs: lat, roomBlend: room);
                 JsonObject started = _core.RetakeCommit();
-                _engineJob = started["job"]?.GetValue<long>();
+                pendingJob = _engineJob = started["job"]!.GetValue<long>();
                 _engineBusy = true;
-                _progress = "수정본 만드는 중…";
-                committed = true;
-                dialog.Hide();
+                _progress = statusLabel.Text = "수정본 만드는 중…";
+                editor.IsEnabled = false;
             });
 
-            var content = new StackPanel { Spacing = 8, MinWidth = 480 };
             content.Children.Add(new TextBlock { Text = $"구간: {Time(targetStart)} ~ {Time(targetEnd)} (앞 2초·뒤 1초 포함 합성)", Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
             if (tier != "cleared")
             {
@@ -1169,7 +1184,7 @@ public sealed partial class MainWindow : Window, IDisposable
             content.Children.Add(bottomRow);
             content.Children.Add(errorLabel);
 
-            dialog.Content = new ScrollViewer { Content = content, MaxHeight = 560 };
+            dialog.Content = editor;
             RefreshUi(rs, syncNumbers: true);
 
             pollTimer = this.DispatcherQueue.CreateTimer();
@@ -1178,6 +1193,7 @@ public sealed partial class MainWindow : Window, IDisposable
             {
                 try
                 {
+                    if (pendingJob is not null) return;
                     JsonObject cur = _core.RetakeGetState();
                     if (cur["active"]?.GetValue<bool>() != true) return;
                     bool recNow = cur["recording"]?.GetValue<bool>() == true;
@@ -1192,10 +1208,11 @@ public sealed partial class MainWindow : Window, IDisposable
             pollTimer.Start();
 
             await dialog.ShowAsync();
-            if (committed) await RefreshStateAsync();
         }
         finally
         {
+            // Closing manually detaches the dialog. OnTick still reports the job on the song screen.
+            _retakeDone = null;
             pollTimer?.Stop();
             try { _core.RetakeClose(); } catch { }
         }
@@ -1404,8 +1421,7 @@ public sealed partial class MainWindow : Window, IDisposable
     }
 
     private static string LinkHost(JsonObject status) =>
-        (status["tailscale_addresses"] as JsonArray)?.FirstOrDefault()?["ip"]?.GetValue<string>() ??
-        (status["local_addresses"] as JsonArray)?.FirstOrDefault()?["ip"]?.GetValue<string>() ?? "No network address";
+        status["pairing_host"]?.GetValue<string>() ?? status["bind_host"]?.GetValue<string>() ?? "No network address";
 
     private async Task CopyRequestAsync(string id)
     {

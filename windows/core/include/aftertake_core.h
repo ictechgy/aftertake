@@ -92,11 +92,15 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   analysis   ComputePeaks{slot,block_size?}  ComputeSpectrogram{slot,fft_size?,hop?,rows?,f_min?,f_max?,floor_db?}
  *   engine     RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
  *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
- *   link       StartLink{bind_host?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,
+ *   link       StartLink{bind_host?,allow_lan?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,
  *              keepalive_seconds?,transcoder?}  StopLink  GetLinkStatus  RotateLinkPin{pairing_seconds?}
  *              OpenLinkPairing{seconds?}  CloseLinkPairing  RevokeLinkDevices{device_id?}
  *              (AfterTake Link, the iPhone app's HTTP server: the status has running, port, pin, pairing_open,
  *              connected, devices, tailscale_addresses, local_addresses, pairing_uri)
+ *              By default bind to the first Tailscale address or 127.0.0.1 and admit only Tailscale
+ *              and loopback peers. Without Tailscale, pairing_uri is null. Explicit allow_lan:true
+ *              also permits plaintext private LAN peers and defaults to an IPv4 wildcard listener.
+ *              An explicit bind_host overrides the listener address only. HTTP/1.1 requires Host.
  *
  * The song screen (markers, fixes, folds, the easy side, undo; AppModel on the Mac), on the same handle. A shell
  * showing the song screen sends these rather than the transport's own, which leave the screen's state behind:

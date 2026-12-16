@@ -116,4 +116,9 @@ fn retake_session_import_render_and_commit_export() {
     assert_eq!(args[0], "add-candidate");
     assert!(args.contains(&"--stem-generation".into()));
     assert!(args.contains(&"aa11bb".into()));
+    let temp_dir = session.temp_dir.clone();
+    drop(session);
+    assert!(!temp_dir.exists());
+    assert!(commit.is_file());
+    std::fs::remove_file(commit).unwrap();
 }

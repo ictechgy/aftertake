@@ -510,7 +510,7 @@ internal static class Program
             using var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "ko", projects_dir = dir });
             Check(core.GetLinkStatus()["running"]?.GetValue<bool>() == false, "GetLinkStatus before StartLink: not running");
 
-            JsonObject started = core.StartLink(bindHost: "127.0.0.1", port: 0, tokenStorePath: store, pairingSeconds: 60, cacheDir: Path.Combine(dir, "cache"));
+            JsonObject started = core.StartLink(bindHost: "127.0.0.1", allowLan: true, port: 0, tokenStorePath: store, pairingSeconds: 60, cacheDir: Path.Combine(dir, "cache"));
             int port = started["port"]!.GetValue<int>();
             string pin = started["pin"]!.GetValue<string>();
             Check(started["running"]?.GetValue<bool>() == true && port > 0, $"StartLink: listening on 127.0.0.1:{port}");

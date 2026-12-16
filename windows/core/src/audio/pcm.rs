@@ -555,8 +555,17 @@ pub mod wav {
 
     /// A float32 WAV of interleaved samples (tests, and a caller that needs a sound on disk).
     pub fn write_f32(path: &Path, channels: usize, sample_rate: u32, samples: &[f32]) -> Result<()> {
-        let body: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
-        write(path, header(3, channels, sample_rate, 32, body.len()), &body)
+        let file = File::create(path).map_err(|e| CoreError::io(path, e))?;
+        write_f32_to(file, channels, sample_rate, samples).map_err(|e| CoreError::io(path, e))
+    }
+
+    pub(crate) fn write_f32_to(mut file: File, channels: usize, sample_rate: u32, samples: &[f32]) -> io::Result<()> {
+        file.write_all(&header(3, channels, sample_rate, 32, std::mem::size_of_val(samples)))?;
+        for chunk in samples.chunks(4096) {
+            let body: Vec<u8> = chunk.iter().flat_map(|v| v.to_le_bytes()).collect();
+            file.write_all(&body)?;
+        }
+        Ok(())
     }
 
     /// A 16-bit WAV of interleaved samples (clipped to full scale).

@@ -12,6 +12,7 @@ use crate::link::crypto::{hex, sha256};
 use crate::model::beat::BeatDocument;
 use crate::model::iso;
 use crate::model::song::{ProjectMeta, ProjectSource};
+use crate::model::stems::{classify_license, LicenseTier, StemPart, StemsFile, StemsSource};
 use crate::model::SCHEMA_VERSION;
 
 use super::app::BeatApp;
@@ -69,7 +70,12 @@ pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option
         for (name, _) in &groups {
             let file = format!("{name}.wav");
             writers.push(Pcm24Writer::create(&stems_dir.join(&file), data_bytes)?);
-            parts.push(json!({"part": name, "file": format!("stems/{file}"), "sample_locked": true}));
+            parts.push(StemPart {
+                part: name.clone(), name: name.clone(), file: Some(format!("stems/{file}")),
+                fix: Some(true), pitch_ok: Some(true),
+                extra: [("sample_locked".into(), json!(true))].into(),
+                ..Default::default()
+            });
         }
         let mut mixers = group_mixers(&app.doc, &groups);
         let mut group_audio = vec![0.0f32; BLOCK_FRAMES * 2];
@@ -94,17 +100,18 @@ pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option
         master_writer.finish()?;
         let audio_sha = file_sha(&target.join("audio.wav"))?;
         let weights = app.doc.stems_weights_license.clone().filter(|s| !s.trim().is_empty());
-        let license_tier = if weights.is_some() { "dataset_notice" } else { "cleared" };
-        write_json_atomic(&target.join("stems.json"), &json!({
-            "schema_version": SCHEMA_VERSION,
-            "generation": source_hash,
-            "source": {"provider": "aftertake-beat", "mode": "beat", "sample_locked": true,
-                "commercial_safe": weights.is_none(), "license_tier": license_tier,
-                "weights_license": weights},
-            "parts": parts,
-            "audio_sha256": audio_sha,
-            "at": iso::now(),
-        }))?;
+        let tier = classify_license(None, weights.as_deref(), None, Some("aftertake-beat"), None);
+        let stems = StemsFile {
+            schema_version: Some(SCHEMA_VERSION), generation: Some(source_hash.clone()),
+            source: Some(StemsSource {
+                provider: Some("aftertake-beat".into()), mode: Some("beat".into()), sample_locked: Some(true),
+                commercial_safe: Some(tier == LicenseTier::Cleared), license_tier: Some(tier.as_str().into()),
+                weights_license: weights, ..Default::default()
+            }),
+            parts, audio_sha256: Some(audio_sha.clone()), at: Some(iso::now()),
+            backup: None, leftover_db: None, extra: Default::default(),
+        };
+        write_json_atomic(&target.join("stems.json"), &stems)?;
         write_json_atomic(&target.join("marks.json"), &json!({"schema_version": SCHEMA_VERSION, "marks": []}))?;
         write_json_atomic(&target.join("candidates.json"), &json!({"schema_version": SCHEMA_VERSION, "numbering": {}, "candidates": []}))?;
         let meta = ProjectMeta {
@@ -292,18 +299,27 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bounce_bytes[40..44].try_into().unwrap()) as usize, bounce_bytes.len() - 44);
         assert_eq!(bounce["frames"].as_u64().unwrap() as usize, (bounce_bytes.len() - 44) / 6);
 
+        app.doc.stems_weights_license = Some("Research / MUSDB18 (#327)".into());
         let target = temp.path().join("exported-song");
         let exported = export_to_song(&mut app, Some("Synthetic Export"), Some(&target)).unwrap();
         assert_eq!(exported["sample_locked"], true);
-        let metadata: Value = serde_json::from_slice(&fs::read(target.join("stems.json")).unwrap()).unwrap();
-        assert_eq!(metadata["source"]["sample_locked"], true);
-        assert!(metadata["parts"].as_array().unwrap().iter().all(|p| p["sample_locked"] == true));
-        assert_eq!(metadata["audio_sha256"].as_str().unwrap().len(), 64);
+        let metadata: StemsFile = serde_json::from_slice(&fs::read(target.join("stems.json")).unwrap()).unwrap();
+        let source = metadata.source.as_ref().unwrap();
+        assert_eq!(source.sample_locked, Some(true));
+        assert_eq!(source.license_tier(), LicenseTier::AuthorRestricted);
+        assert_eq!(source.commercial_safe, Some(false));
+        assert_eq!(metadata.audio_sha256.as_ref().unwrap().len(), 64);
+        assert_eq!(metadata.present().len(), 3);
+        assert!(metadata.parts.iter().all(|p| !p.name.is_empty() && p.extra["sample_locked"] == true
+            && p.fix == Some(true) && p.pitch_ok == Some(true)));
+        let mut song = crate::app::SongApp::new();
+        song.open(&target, &mut crate::app::test_support::deck()).unwrap();
+        assert_eq!(song.stems.as_ref(), Some(&metadata));
 
         let master = read_pcm24(&target.join("audio.wav"));
         let mut sum = vec![0i32; master.len()];
-        for part in metadata["parts"].as_array().unwrap() {
-            let path = target.join(part["file"].as_str().unwrap());
+        for part in &metadata.parts {
+            let path = target.join(part.file.as_deref().unwrap());
             for (total, sample) in sum.iter_mut().zip(read_pcm24(&path)) { *total += sample; }
         }
         assert_eq!(master, sum, "the exported master must be the exact aligned integer sum of its stems");

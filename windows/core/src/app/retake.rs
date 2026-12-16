@@ -425,7 +425,7 @@ impl RetakeSession {
             return Err(audio_err("vocal stem format mismatch"));
         }
         let temp_dir = std::env::temp_dir().join(format!("aftertake-retake-{}", atomic::token()));
-        std::fs::create_dir_all(&temp_dir).map_err(|source| CoreError::Io { path: temp_dir.clone(), source })?;
+        std::fs::create_dir(&temp_dir).map_err(|source| CoreError::Io { path: temp_dir.clone(), source })?;
         Ok(RetakeSession {
             project: project.to_path_buf(),
             meta: meta.clone(),
@@ -652,8 +652,14 @@ impl RetakeSession {
 
     pub fn export_commit_wav(&self) -> Result<PathBuf> {
         let samples = self.render_active(false)?;
-        let out = self.temp_dir.join(format!("retake-commit-{}.wav", atomic::token()));
-        wav::write_f32(&out, self.channels, RETAKE_SAMPLE_RATE as u32, &samples)?;
+        // The engine job outlives the dialog. Write through the exclusively created handle.
+        let out = std::env::temp_dir().join(format!("aftertake-retake-commit-{}.wav", atomic::token()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
+            .map_err(|e| CoreError::io(&out, e))?;
+        if let Err(e) = wav::write_f32_to(file, self.channels, RETAKE_SAMPLE_RATE as u32, &samples) {
+            let _ = std::fs::remove_file(&out);
+            return Err(CoreError::io(&out, e));
+        }
         Ok(out)
     }
 

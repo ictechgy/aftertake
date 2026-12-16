@@ -94,7 +94,8 @@ impl LicenseTier {
 /// The engine's `LOCAL_PROVIDERS`.
 pub const LOCAL_PROVIDERS: [&str; 2] = ["local-mlx", "local-onnx"];
 /// Author-restricted markers (`author_restricted`).
-pub const RESTRICTED_MARKERS: [&str; 8] = [
+pub const RESTRICTED_MARKERS: [&str; 9] = [
+    "author_restricted",
     "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc", "연구용", "비상업",
 ];
 /// Non-commercial training dataset markers (`dataset_notice`).
@@ -112,7 +113,8 @@ pub const DATASET_NOTICE_MODEL_IDS: [&str; 9] = [
     "subroformer",
 ];
 /// Combined markers for legacy standalone `is_research_weights(Option<&str>)` callers.
-pub const RESEARCH_MARKERS: [&str; 11] = [
+pub const RESEARCH_MARKERS: [&str; 12] = [
+    "author_restricted",
     "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc",
     "연구용", "비상업", "musdb18", "moisesdb", "dataset_notice",
 ];
@@ -229,7 +231,7 @@ pub struct StemPiece {
 }
 
 /// One instrument's copy of the song, lined up and level-matched with the original.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StemPart {
     pub part: String,
     pub name: String,
@@ -502,6 +504,8 @@ mod tests {
         assert_eq!(classify_license(None, Some("MIT"), Some("kim-melband-roformer"), Some("local-mlx"), Some(true)), LicenseTier::DatasetNotice);
         assert_eq!(classify_license(None, None, Some("htdemucs"), Some("local-mlx"), None), LicenseTier::AuthorRestricted);
         assert_eq!(classify_license(None, None, None, Some("aftertake-beat"), None), LicenseTier::Cleared);
+        assert_eq!(classify_license(None, Some("author_restricted / MUSDB18"), None, Some("aftertake-beat"), None), LicenseTier::AuthorRestricted);
+        assert_eq!(classify_license(None, Some("MUSDB18-HQ"), None, Some("aftertake-beat"), None), LicenseTier::DatasetNotice);
         assert_eq!(classify_license(None, None, None, Some("external"), Some(true)), LicenseTier::Cleared);
         assert_eq!(classify_license(None, None, None, Some("external"), None), LicenseTier::Unverified);
     }

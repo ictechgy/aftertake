@@ -772,6 +772,23 @@ fn similar_and_donor_search_through_the_c_abi() {
 /// preview, engine commit (`add-candidate`), candidate reload on `engine_done(app="retake")`, take delete, and close.
 #[test]
 fn vocal_retake_through_the_c_abi() {
+    exercise_retake(RetakeEnd::DeleteTake);
+}
+
+#[test]
+fn retake_commit_survives_immediate_close_until_delayed_engine_done() {
+    exercise_retake(RetakeEnd::CloseImmediately);
+}
+
+#[test]
+fn destroying_the_core_cleans_an_unpolled_retake_after_project_close() {
+    exercise_retake(RetakeEnd::Destroy);
+}
+
+enum RetakeEnd { DeleteTake, CloseImmediately, Destroy }
+
+fn exercise_retake(end: RetakeEnd) {
+    let close_immediately = !matches!(end, RetakeEnd::DeleteTake);
     let dir = TempDir::new("retake");
     let root = dir.0.join("가상의-노래");
     make_project(&root);
@@ -796,7 +813,7 @@ fn vocal_retake_through_the_c_abi() {
         return;
     };
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
-    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy(), "--retake-delay-ms", if close_immediately { "150" } else { "0" }]});
     let config = CString::new(config.to_string()).unwrap();
     // SAFETY: a NUL-terminated string; no error wanted
     let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
@@ -829,6 +846,24 @@ fn vocal_retake_through_the_c_abi() {
 
     assert_eq!(ok(handle, json!({"type": "RetakePreview", "solo": false}))["playing"], true);
     assert_eq!(ok(handle, json!({"type": "RetakeCommit"}))["started"], true);
+    if close_immediately {
+        assert_eq!(ok(handle, json!({"type": "RetakeClose"}))["active"], false);
+    }
+    if matches!(end, RetakeEnd::Destroy) {
+        ok(handle, json!({"type": "CloseProject"}));
+        let args = root.join("add-candidate-args.json");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !args.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let commit_args: Vec<String> = serde_json::from_slice(&std::fs::read(args).unwrap()).unwrap();
+        let staged = Path::new(&commit_args[2]);
+        assert!(staged.is_file());
+        // SAFETY: destroyed exactly once, without polling for completion.
+        unsafe { aftertake_core_destroy(handle) };
+        assert!(!staged.exists());
+        return;
+    }
     let seen = until_done(handle, 60);
     let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
     assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("retake")), "{seen:?}");
@@ -843,6 +878,8 @@ fn vocal_retake_through_the_c_abi() {
             && commit_args.contains(&"gen1".to_string()),
         "{commit_args:?}"
     );
+    assert!(!Path::new(&commit_args[2]).exists(), "staged WAV survived engine_done");
+    assert!(root.join("candidates/retake-fake.wav").is_file());
     let after = ok(handle, json!({"type": "GetAppState"}));
     let has_candidate = after["open_mark"]["rows"]
         .as_array()
@@ -852,9 +889,11 @@ fn vocal_retake_through_the_c_abi() {
         .any(|m| m["id"] == "retake-fake");
     assert!(has_candidate, "{after}");
 
-    let after_del = ok(handle, json!({"type": "RetakeDeleteTake", "id": &take_id}));
-    assert_eq!(after_del["takes"].as_array().unwrap().len(), 0);
-    assert_eq!(ok(handle, json!({"type": "RetakeClose"}))["active"], false);
+    if !close_immediately {
+        let after_del = ok(handle, json!({"type": "RetakeDeleteTake", "id": &take_id}));
+        assert_eq!(after_del["takes"].as_array().unwrap().len(), 0);
+        assert_eq!(ok(handle, json!({"type": "RetakeClose"}))["active"], false);
+    }
     assert_eq!(ok(handle, json!({"type": "RetakeGetState"}))["active"], false);
 
     // SAFETY: ended once

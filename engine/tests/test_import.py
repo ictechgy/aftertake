@@ -427,3 +427,124 @@ def test_unknown_stem_is_not_a_mix_when_siblings_are_parts(tmp_path, monkeypatch
     with pytest.raises(ProjectError, match=r"전체 믹스.*Mystery.wav"):
         import_song(tmp_path)
     assert not (tmp_path / "projects").exists()
+
+
+def test_concurrent_import_exclusively_claims_destination(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from aftertake_engine import importer
+
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    source = tmp_path / "mix.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), source, SR)
+    claimed, release = Event(), Event()
+    original_decode = importer.decode
+
+    def paused_decode(*args):
+        claimed.set()
+        assert release.wait(10)
+        return original_decode(*args)
+
+    monkeypatch.setattr(importer, "decode", paused_decode)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        winner = pool.submit(import_song, source, slug="race")
+        try:
+            assert claimed.wait(10)
+            assert not (projects / "race/project.json").exists()
+            with pytest.raises(ProjectError):
+                import_song(source, slug="race")
+        finally:
+            release.set()
+        dst = winner.result(timeout=10)
+    assert (dst / "audio.wav").read_bytes() == source.read_bytes()
+    assert read_json(dst / "project.json")["slug"] == "race"
+
+
+def test_failed_new_import_only_removes_its_own_claim(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    source = tmp_path / "mix.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), source, SR)
+    existing = projects / "busy"
+    existing.mkdir(parents=True)
+    (existing / "owner").write_text("in progress")
+
+    def fail(*args):
+        raise OSError("decode failure")
+
+    monkeypatch.setattr(importer, "decode", fail)
+    with pytest.raises(ProjectError):
+        import_song(source, slug="busy")
+    assert (existing / "owner").read_text() == "in progress"
+    with pytest.raises(OSError, match="decode failure"):
+        import_song(source, slug="new", force=True)
+    assert not (projects / "new").exists()
+
+
+def test_force_restores_audio_metadata_and_replaced_stems_on_interruption(tmp_path, monkeypatch):
+    from aftertake_engine import melody
+    from aftertake_engine.project import write_json
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    source = tmp_path / "original.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), source, SR)
+    dst = import_song(source, slug="existing")
+    (dst / "stems").mkdir()
+    (dst / "stems/vocals-abc123.wav").write_bytes(source.read_bytes())
+    write_json(dst / "stems.json", {"schema_version": 1, "parts": [
+        {"part": "vocals", "name": "vocals", "file": "stems/vocals-abc123.wav"}
+    ]})
+    for name in ("marks.json", "candidates.json", "suno-alignment.json", "melody.json"):
+        write_json(dst / name, {"previous": name})
+    bundle = tmp_path / "bundle"
+    _suno_bundle(bundle)
+    before = {p.relative_to(dst): p.read_bytes() for p in dst.rglob("*") if p.is_file() and not p.name.endswith(".lock")}
+
+    def interrupt(project, *args, **kwargs):
+        assert project.root == dst
+        assert (dst / "audio.wav").read_bytes() != before[Path("audio.wav")]
+        assert read_json(dst / "stems.json").get("generation")
+        for name in ("marks.json", "candidates.json", "suno-alignment.json"):
+            (dst / name).write_bytes(b"replaced")
+        (dst / "midi").mkdir(exist_ok=True)
+        (dst / "midi/manifest.json").write_bytes(b"partial")
+        raise KeyboardInterrupt("interrupted after stems")
+
+    monkeypatch.setattr(melody, "import_midi", interrupt)
+    with pytest.raises(KeyboardInterrupt, match="interrupted after stems"):
+        import_song(bundle, slug="existing", force=True)
+    assert not list(dst.glob(".import-backup-*"))
+    assert {p.relative_to(dst): p.read_bytes() for p in dst.rglob("*")
+            if p.is_file() and not p.name.endswith(".lock")} == before
+
+
+def test_force_rollback_removes_new_audio_extension_and_previously_absent_files(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    src = tmp_path / "song.wav"
+    encode(np.zeros((SR, 2), dtype=np.float32), src, SR)
+    dst = import_song(src, slug="existing")
+    (dst / "audio.wav").rename(dst / "old.wav")
+    meta = read_json(dst / "project.json")
+    meta["audio"] = "old.wav"
+    importer.write_json(dst / "project.json", meta)
+    for name in ("marks.json", "candidates.json", "lyrics.json"):
+        (dst / name).unlink()
+    original_write = importer.write_json
+
+    def fail_after_write(path, data):
+        original_write(path, data)
+        if path.name == "candidates.json":
+            raise OSError("failed after publish")
+
+    monkeypatch.setattr(importer, "write_json", fail_after_write)
+    with pytest.raises(OSError, match="failed after publish"):
+        import_song(src, slug="existing", force=True)
+    assert read_json(dst / "project.json") == meta
+    assert (dst / "old.wav").read_bytes() == src.read_bytes()
+    for name in ("audio.wav", "marks.json", "candidates.json", "lyrics.json"):
+        assert not (dst / name).exists()

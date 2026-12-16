@@ -11,7 +11,7 @@
 //! | [`project`] | what the phone is shown of a project: summaries, state, revision, the asset whitelist |
 //! | [`ops`] | what the phone asks the app to do, op by op, with its receipts |
 //! | [`transcode`] | the `.m4a` the phone plays (`?format=alac`), made once into the app's cache |
-//! | [`net`] | this machine's IPv4 addresses, the Tailscale ones (100.64.0.0/10) first |
+//! | [`net`] | this machine's IPv4 addresses and Tailscale IPv4 and IPv6 addresses |
 //! | [`crypto`] | SHA-256, constant-time compare, the system's random bytes, the PIN |
 //!
 //! The contract, as on the Mac:
@@ -87,8 +87,10 @@ pub enum LinkNotice {
 /// How a server is set up. [`LinkOptions::new`] gives the Mac app's numbers.
 #[derive(Debug, Clone)]
 pub struct LinkOptions {
-    /// the address listened on: every one (`0.0.0.0`) in the app, the loopback in tests
+    /// Defaults to the first Tailscale address, or IPv4 loopback when disconnected.
     pub bind_host: IpAddr,
+    /// Permit plaintext private LAN clients in addition to Tailscale and loopback.
+    pub allow_lan: bool,
     /// 48120; 0 for any free one. A port taken falls back to any free one, as on the Mac.
     pub port: u16,
     pub server_name: String,
@@ -111,7 +113,8 @@ pub struct LinkOptions {
 impl LinkOptions {
     pub fn new(cache_dir: &Path) -> LinkOptions {
         LinkOptions {
-            bind_host: IpAddr::from([0, 0, 0, 0]),
+            bind_host: server::default_bind_host(),
+            allow_lan: false,
             port: DEFAULT_PORT,
             server_name: default_server_name(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),

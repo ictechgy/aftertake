@@ -292,6 +292,19 @@ pub struct BeatProposalsFile {
 pub struct BeatProposal {
     pub id: String,
     #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
+    pub base_updated: Option<String>,
+    // Decode at apply time so a malformed candidate does not hide the other proposals.
+    #[serde(default)]
+    pub beat: Option<Value>,
+    #[serde(default)]
+    pub audio_base: Option<Value>,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub summary: Option<String>,
@@ -325,6 +338,7 @@ fn default_instrument_room() -> f64 { 0.30 }
 impl BeatDocument {
     /// Clamp a valid document into the ranges used by the Mac editor before it is written or scheduled.
     pub fn sanitized(mut self) -> BeatDocument {
+        self.migrate_legacy_mix();
         self.tempo = if self.tempo.is_finite() { self.tempo.clamp(50.0, 200.0) } else { 90.0 };
         self.swing = if self.swing.is_finite() { self.swing.clamp(0.5, 0.75) } else { 0.5 };
         self.key.root = self.key.root.rem_euclid(12);
@@ -349,7 +363,7 @@ impl BeatDocument {
                 section_ids.insert(s.id.clone());
             }
             s.bars = s.bars.clamp(1, 64);
-            s.pattern.bars = [1, 2, 4].into_iter().min_by_key(|n| (s.pattern.bars - n).abs()).unwrap_or(1);
+            s.pattern.bars = [1, 2, 4].into_iter().min_by_key(|n| s.pattern.bars.abs_diff(*n)).unwrap_or(1);
             let max_steps = s.pattern.bars * 16;
             for hits in s.pattern.hits.values_mut() {
                 hits.retain(|h| h.step >= 0 && h.step < max_steps && h.vel.is_finite());
@@ -404,6 +418,41 @@ impl BeatDocument {
         self
     }
 
+    /// Old Windows builds stored controls in mixer strips. Promote only defaults or missing
+    /// values, once, so returning a canonical field to zero cannot revive a stale override.
+    fn migrate_legacy_mix(&mut self) {
+        let Some(mixer) = &mut self.mixer else { return };
+        for (id, value) in mixer {
+            let Some(strip) = value.as_object_mut() else { continue };
+            let legacy = |key: &str| strip.get(key).and_then(Value::as_f64);
+            let gain = legacy("gain_db");
+            let pan = legacy("pan");
+            let send = legacy("room_send");
+            if let Some(t) = self.tracks.iter_mut().find(|t| t.id == *id) {
+                if t.gain_db == 0.0 { t.gain_db = gain.unwrap_or(t.gain_db); }
+                let default_pan = DEFAULT_TRACKS.iter().find(|track| track.0 == id).map_or(0.0, |track| track.3);
+                if t.pan == default_pan { t.pan = pan.unwrap_or(t.pan); }
+                t.room_send = t.room_send.or(send);
+            } else if id == "keys" || id == "bass" {
+                let (g, p, r) = if id == "keys" {
+                    (&mut self.keys.gain_db, &mut self.keys.pan, &mut self.keys.room_send)
+                } else {
+                    (&mut self.bass.gain_db, &mut self.bass.pan, &mut self.bass.room_send)
+                };
+                if *g == 0.0 { *g = gain.unwrap_or(*g); }
+                *p = p.or(pan);
+                *r = r.or(send);
+            } else if let Some(t) = self.instruments.as_mut().and_then(|xs| xs.iter_mut().find(|t| t.id == *id)) {
+                if t.gain_db == 0.0 { t.gain_db = gain.unwrap_or(t.gain_db); }
+                if t.pan == 0.0 { t.pan = pan.unwrap_or(t.pan); }
+                if t.room_send == default_instrument_room() { t.room_send = send.unwrap_or(t.room_send); }
+            } else {
+                continue;
+            }
+            for key in ["gain_db", "pan", "room_send"] { strip.remove(key); }
+        }
+    }
+
     pub fn total_bars(&self) -> i64 { self.sections.iter().map(|s| s.bars.max(0)).sum() }
 }
 
@@ -411,12 +460,14 @@ fn clean_range(v: f64, low: f64, high: f64, fallback: f64) -> f64 {
     if v.is_finite() { v.clamp(low, high) } else { fallback }
 }
 
+const DEFAULT_TRACKS: [(&str, &str, &str, f64); 7] = [
+    ("kick", "킥", "kick", 0.0), ("snare", "스네어", "snare", 0.0), ("hat", "하이햇", "hat", 0.25),
+    ("openhat", "오픈 햇", "openhat", 0.25), ("shaker", "셰이커", "shaker", -0.4),
+    ("clap", "클랩", "clap", 0.0), ("rim", "림", "rim", -0.15),
+];
+
 fn default_tracks() -> Vec<BeatTrack> {
-    [
-        ("kick", "킥", "kick", 0.0), ("snare", "스네어", "snare", 0.0), ("hat", "하이햇", "hat", 0.25),
-        ("openhat", "오픈 햇", "openhat", 0.25), ("shaker", "셰이커", "shaker", -0.4),
-        ("clap", "클랩", "clap", 0.0), ("rim", "림", "rim", -0.15),
-    ].into_iter().map(|(id, name, sound, pan)| BeatTrack {
+    DEFAULT_TRACKS.into_iter().map(|(id, name, sound, pan)| BeatTrack {
         id: id.into(), name: name.into(), sound: sound.into(), gain_db: 0.0, pan, pitch_semi: None,
         sample: None, color: None, room_send: None, extra: Extra::new(),
     }).collect()

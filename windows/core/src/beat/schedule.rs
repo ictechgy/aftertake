@@ -53,17 +53,20 @@ impl Schedule {
                 for (row, hits) in &section.pattern.hits {
                     if muted.contains(&row.as_str()) { continue; }
                     let Some(&row_idx) = row_index.get(row) else { continue; };
-                    let fill_hits = fill.and_then(|f| f.hits.get(row));
+                    if fill.is_some_and(|f| f.replace && f.hits.contains_key(row)) { continue; }
                     for hit in hits.iter().filter(|h| h.step / 16 == pattern_bar) {
-                        if fill.is_some_and(|f| f.replace && f.hits.contains_key(row)) { continue; }
-                        push_hit(&mut events, hit, section_frame, pattern_bar * 16, frames_per_step,
+                        push_hit(&mut events, hit, section_frame, frames_per_step,
                                  doc.swing, doc.humanize, doc.seed, row_idx, drum_frequency(&doc, row), MAX_EVENTS);
                     }
-                    if let Some(fill_hits) = fill_hits {
-                        for hit in fill_hits.iter().filter(|h| h.step / 16 == bar - fill.unwrap().start_bar) {
-                            push_hit(&mut events, hit, section_frame, (bar - fill.unwrap().start_bar) * 16,
-                                     frames_per_step, doc.swing, doc.humanize, doc.seed ^ 0x51ed, row_idx,
-                                     drum_frequency(&doc, row), MAX_EVENTS);
+                }
+                if let Some(fill) = fill {
+                    // A fill can introduce a row that the underlying pattern never plays.
+                    for (row, hits) in &fill.hits {
+                        if muted.contains(&row.as_str()) { continue; }
+                        let Some(&row_idx) = row_index.get(row) else { continue };
+                        for hit in hits.iter().filter(|h| h.step / 16 == bar - fill.start_bar) {
+                            push_hit(&mut events, hit, section_frame, frames_per_step, doc.swing, doc.humanize,
+                                     doc.seed ^ 0x51ed, row_idx, drum_frequency(&doc, row), MAX_EVENTS);
                         }
                     }
                 }
@@ -118,13 +121,13 @@ impl Schedule {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn push_hit(events: &mut Vec<ScheduledEvent>, hit: &StepHit, bar_frame: i64, pattern_base_step: i64,
+fn push_hit(events: &mut Vec<ScheduledEvent>, hit: &StepHit, bar_frame: i64,
             frames_per_step: f64, swing: f64, humanize: bool, seed: i64, row_idx: usize, freq_hz: f32,
             max_events: usize) {
     if events.len() >= max_events || random01(seed, hit.step as u64) > hit.prob.unwrap_or(1.0) { return; }
     let ratchet = hit.ratchet.unwrap_or(1).clamp(1, 8);
     for n in 0..ratchet {
-        let step = pattern_base_step + (hit.step % 16);
+        let step = hit.step % 16;
         let swing_frames = if step % 2 == 1 { (swing - 0.5) * 2.0 * frames_per_step } else { 0.0 };
         let offset_frames = hit.offset.unwrap_or(0.0) * frames_per_step;
         let human_frames = if humanize { (random01(seed.wrapping_add(17), (hit.step * 11 + n) as u64) - 0.5) * SAMPLE_RATE as f64 * 0.004 } else { 0.0 };
@@ -231,6 +234,39 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.total_frames > 0 && a.events.len() > 10);
         assert!(a.events.windows(2).all(|w| w[0].frame <= w[1].frame));
+    }
+
+    fn drum_frames(pattern_bars: i64, steps: &[i64], fill: bool) -> Vec<u64> {
+        let mut doc = starter_beat("default");
+        doc.tempo = 120.0; // 96,000 frames per bar and 6,000 per step
+        let section = &mut doc.sections[0];
+        section.bars = 4;
+        section.pattern.bars = pattern_bars;
+        section.pattern.hits.clear();
+        section.chords = vec![None];
+        let hits = steps.iter().map(|&step| StepHit {
+            step, vel: 1.0, offset: None, ratchet: None, prob: None, extra: Default::default(),
+        }).collect();
+        if fill {
+            section.fills = Some(vec![crate::model::beat::DrumFill {
+                id: "fill".into(), name: String::new(), start_bar: 1, bars: 2,
+                hits: BTreeMap::from([("kick".into(), hits)]), replace: true, extra: Default::default(),
+            }]);
+        } else {
+            section.pattern.hits.insert("kick".into(), hits);
+        }
+        Schedule::compile(&doc).events.into_iter().filter(|e| e.is_drum).map(|e| e.frame).collect()
+    }
+
+    #[test]
+    fn multi_bar_patterns_add_each_bar_offset_once() {
+        assert_eq!(drum_frames(2, &[2, 17], false), [12_000, 102_000, 204_000, 294_000]);
+        assert_eq!(drum_frames(4, &[0, 19, 40, 63], false), [0, 114_000, 240_000, 378_000]);
+    }
+
+    #[test]
+    fn multi_bar_fill_is_relative_to_its_start_bar() {
+        assert_eq!(drum_frames(1, &[2, 16, 31], true), [108_000, 192_000, 282_000]);
     }
 
     #[test]
