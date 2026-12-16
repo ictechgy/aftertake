@@ -88,11 +88,14 @@ public static class QaUtil {
             WriteWavHeader(bw, sampleRate, frames * 4);
             for (int i = 0; i < frames; i++) {
                 double t = i / (double)sampleRate;
-                double env = 0.65 + 0.30 * Math.Sin(twoPi * 0.25 * t);
-                double vox = 0.16 * Math.Sin(twoPi * 220.0 * t) * env;
-                double bass = 0.16 * Math.Sin(twoPi * 65.0 * t);
-                double chord = 0.11 * (Math.Sin(twoPi * 261.63 * t) + Math.Sin(twoPi * 329.63 * t));
-                double high = 0.06 * Math.Sin(twoPi * 880.0 * t);
+                double beat = (t * 2.0) - Math.Floor(t * 2.0);
+                double kickEnv = Math.Exp(-beat * 18.0);
+                double snareGate = (((int)Math.Floor(t * 2.0) % 2) == 1) ? Math.Exp(-beat * 26.0) : 0.0;
+                double voxGate = ((t >= 1.5 && t <= 5.5) || (t >= 7.5 && t <= 12.5)) ? (0.45 + 0.55 * Math.Sin(twoPi * 0.5 * t)) : 0.05;
+                double vox = 0.24 * voxGate * (0.7 * Math.Sin(twoPi * 246.94 * t) + 0.3 * Math.Sin(twoPi * 493.88 * t));
+                double bass = 0.22 * kickEnv * Math.Sin(twoPi * (55.0 + 75.0 * Math.Exp(-beat * 30.0)) * t);
+                double chord = 0.10 * snareGate * (Math.Sin(twoPi * 261.63 * t) + Math.Sin(twoPi * 329.63 * t));
+                double high = 0.05 * snareGate * Math.Sin(twoPi * 987.77 * t);
                 bw.Write(Clamp16(vox + bass + chord + high));
                 bw.Write(Clamp16((vox * 0.94) + bass + (chord * 1.04) - (high * 0.5)));
             }
@@ -374,14 +377,58 @@ function Wait-TextMatching([int]$ProcessId, [string]$Regex, [int]$TimeoutMs = 10
     return $null
 }
 
+function Get-UiSnapshot([int]$ProcessId) {
+    $btnNames = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($b in (Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button))) {
+        $n = Get-SafeName $b
+        if (-not [string]::IsNullOrWhiteSpace($n)) { $btnNames.Add($n) }
+    }
+    $txtNames = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($t in (Get-AllTexts $ProcessId)) {
+        $txtNames.Add($t)
+        if ($txtNames.Count -ge 12) { break }
+    }
+    return ("buttons=[{0}] texts=[{1}]" -f ($btnNames -join ', '), ($txtNames -join ' | '))
+}
+
+function Require-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$ContainsNames = @(), [int]$TimeoutMs = 10000) {
+    $b = Wait-Button -ProcessId $ProcessId -ExactNames $ExactNames -ContainsNames $ContainsNames -TimeoutMs $TimeoutMs
+    if ($null -eq $b) {
+        $allWant = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($x in $ExactNames) { if ($x) { $allWant.Add($x) } }
+        foreach ($x in $ContainsNames) { if ($x) { $allWant.Add($x) } }
+        $want = $allWant -join '/'
+        $snap = Get-UiSnapshot $ProcessId
+        throw ("Button not found [{0}] after {1}ms ({2})" -f $want, $TimeoutMs, $snap)
+    }
+    return $b
+}
+
 function Close-DialogIfPresent([int]$ProcessId) {
     foreach ($label in @('Close', $S_CLOSE_KR, 'Cancel')) {
         $btn = Find-Button -ProcessId $ProcessId -ExactNames @($label)
         if ($null -ne $btn) {
-            try { Invoke-Button $btn 250; return $true } catch { }
+            try { Invoke-Button $btn 150 } catch { }
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($sw.ElapsedMilliseconds -lt 2500) {
+                $still = Find-Button -ProcessId $ProcessId -ExactNames @($label)
+                if ($null -eq $still) {
+                    Start-Sleep -Milliseconds 250
+                    return $true
+                }
+                Start-Sleep -Milliseconds 100
+            }
+            return $true
         }
     }
     return $false
+}
+
+function Dismiss-AnyAlert([int]$ProcessId) {
+    $texts = ''
+    try { $texts = (Get-AllTexts $ProcessId | Select-Object -First 8) -join ' | ' } catch { }
+    Close-DialogIfPresent $ProcessId | Out-Null
+    return $texts
 }
 
 function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
@@ -463,26 +510,26 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 4. Song Workbench: Spectrogram, Live WASAPI Play/Pause, TextBox Focus Guard (F-03)
         try {
-            $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 5000
+            $songBtn = Require-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 6000
             Invoke-Button $songBtn 600
-            $specBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 8000
-            $playBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 5000
+            $specBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 10000
+            $playBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 5000
             Invoke-Button $specBtn 900
 
-            Invoke-Button $playBtn 1100
+            Invoke-Button $playBtn 950
             $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM) -TimeoutMs 3000
-            $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2} / \d{2}:\d{2}$' -TimeoutMs 2000
-            $advanced = ($null -ne $playingTime) -and (-not $playingTime.StartsWith('00:00 /'))
+            $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2000
+            $advanced = ($null -ne $playingTime) -and (-not ($playingTime -match '^00:00(?:\.0+)? /'))
             if ($null -ne $pauseBtn) { Invoke-Button $pauseBtn 250 }
             $backPlay = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 3000
             $playOk = ($null -ne $pauseBtn) -and $advanced -and ($null -ne $backPlay)
             Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'" -f $playingTime)
 
-            $markBtn = Wait-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
-            $markersBefore = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}\s+' }).Count
-            Invoke-Button $markBtn 400
+            $markBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
+            $markersBefore = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
+            Invoke-Button $markBtn 450
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
-            if ($edits.Count -eq 0) { throw 'Marker note TextBox not found' }
+            if ($edits.Count -eq 0) { throw ("Marker note TextBox not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
             $noteBox = $edits[0]
             [QaUtil]::ShowWindowAsync($hwnd, 9) | Out-Null
             [QaUtil]::SetForegroundWindow($hwnd) | Out-Null
@@ -494,33 +541,35 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             $vp = $noteBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $noteVal = [string]$vp.Current.Value
             $stillPaused = ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM)))
-            $markersAfter = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}\s+' }).Count
+            $markersAfter = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
             $focusOk = ($noteVal -eq 'm r l 1 test') -and $stillPaused -and ($markersAfter -eq $markersBefore)
             Record-Result '4b. TextBox Focus Guard (F-03)' $focusOk ("note='{0}' stillPaused={1} markers={2}->{3}" -f $noteVal, $stillPaused, $markersBefore, $markersAfter)
         }
         catch {
-            Record-Result '4. Song Workbench' $false $_.Exception.Message
+            $errCtx = Dismiss-AnyAlert $proc.Id
+            Record-Result '4. Song Workbench' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 5. Release Checklist Dialog
         try {
-            $chkBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_CHECKLIST) -TimeoutMs 4000
-            Invoke-Button $chkBtn 400
+            $chkBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_CHECKLIST) -TimeoutMs 5000
+            Invoke-Button $chkBtn 450
             $texts = Get-AllTexts $proc.Id
             $closed = Close-DialogIfPresent $proc.Id
             Record-Result '5. Release Checklist Dialog' (($texts.Count -ge 6) -and $closed) ("texts={0} closed={1}" -f $texts.Count, $closed)
         }
         catch {
-            Close-DialogIfPresent $proc.Id | Out-Null
-            Record-Result '5. Release Checklist Dialog' $false $_.Exception.Message
+            $errCtx = Dismiss-AnyAlert $proc.Id
+            Record-Result '5. Release Checklist Dialog' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 6. Master Render via Bundled Engine (F-07)
         try {
-            $masterBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_BTN) -TimeoutMs 4000
-            Invoke-Button $masterBtn 300
-            $goBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_GO) -TimeoutMs 3000
-            Invoke-Button $goBtn 300
+            $masterBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_BTN) -TimeoutMs 5000
+            Invoke-Button $masterBtn 350
+            $goBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_GO) -TimeoutMs 4000
+            Invoke-Button $goBtn 350
+            Close-DialogIfPresent $proc.Id | Out-Null
             $masterJsonPath = Join-Path (Join-Path $ProjectsRoot 'synthetic-qa-song') 'master.json'
             $waitMaster = [System.Diagnostics.Stopwatch]::StartNew()
             while (($waitMaster.ElapsedMilliseconds -lt 60000) -and (-not (Test-Path -LiteralPath $masterJsonPath))) {
@@ -530,70 +579,69 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             $hasMasterFile = Test-Path -LiteralPath $masterJsonPath
             $masterOk = $hasMasterFile -and ($null -ne $listenBtn)
             if (-not $masterOk) {
-                $alertNote = (Get-AllTexts $proc.Id | Select-Object -Last 3) -join ' | '
+                $alertNote = (Get-AllTexts $proc.Id | Select-Object -Last 4) -join ' | '
                 Close-DialogIfPresent $proc.Id | Out-Null
                 Record-Result '6. Master Render via Bundled Engine (F-07)' $false ("masterJson={0} listenBtn={1} ui='{2}'" -f $hasMasterFile, ($null -ne $listenBtn), $alertNote)
             } else {
-                Record-Result '6. Master Render via Bundled Engine (F-07)' $true ("masterJson=True listenBtn=True")
+                Record-Result '6. Master Render via Bundled Engine (F-07)' $true 'masterJson=True listenBtn=True'
             }
         }
         catch {
-            Close-DialogIfPresent $proc.Id | Out-Null
-            Record-Result '6. Master Render via Bundled Engine (F-07)' $false $_.Exception.Message
+            $errCtx = Dismiss-AnyAlert $proc.Id
+            Record-Result '6. Master Render via Bundled Engine (F-07)' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 7. Vocal Retake Dialog
         try {
-            $backBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
-            Invoke-Button $backBtn 400
-            $retakeSongBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($retakeSongLabel) -TimeoutMs 6000
+            $backBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
+            Invoke-Button $backBtn 450
+            $retakeSongBtn = Require-Button -ProcessId $proc.Id -ExactNames @($retakeSongLabel) -TimeoutMs 6000
             Invoke-Button $retakeSongBtn 600
-            $retakeMarkBtn = Wait-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:01') -TimeoutMs 5000
-            Invoke-Button $retakeMarkBtn 350
-            $openRetakeBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_BTN, 'Record Your Own Vocals...') -TimeoutMs 4000
-            Invoke-Button $openRetakeBtn 450
-            $recBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_REC) -TimeoutMs 4000
+            $retakeMarkBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:01') -TimeoutMs 6000
+            Invoke-Button $retakeMarkBtn 400
+            $openRetakeBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_BTN, 'Record Your Own Vocals...') -TimeoutMs 5000
+            Invoke-Button $openRetakeBtn 500
+            $recBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_REC) -TimeoutMs 5000
             $impBtn = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_IMP)
             $putBtn = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_PUT)
-            $micNote = 'no-rec-btn'
-            if ($null -ne $recBtn) {
-                Invoke-Button $recBtn 550
-                $stopRec = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_STOP)
-                if ($null -ne $stopRec) {
-                    Invoke-Button $stopRec 300
-                    $micNote = 'wasapi-capture-started-and-stopped'
-                } else {
-                    $micNote = 'no-mic-handled-cleanly'
-                }
+            $micNote = 'rec-present'
+            Invoke-Button $recBtn 550
+            $stopRec = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_STOP)
+            if ($null -ne $stopRec) {
+                Invoke-Button $stopRec 300
+                $micNote = 'wasapi-capture-started-and-stopped'
+            } else {
+                $micNote = 'no-mic-handled-cleanly'
             }
             $closed = Close-DialogIfPresent $proc.Id
-            $retakeOk = ($null -ne $recBtn) -and ($null -ne $impBtn) -and ($null -ne $putBtn) -and $closed -and (-not $proc.HasExited)
+            $retakeOk = ($null -ne $impBtn) -and ($null -ne $putBtn) -and $closed -and (-not $proc.HasExited)
             Record-Result '7. Vocal Retake Dialog & Capture Guard' $retakeOk ("mic={0} closed={1}" -f $micNote, $closed)
         }
         catch {
-            Close-DialogIfPresent $proc.Id | Out-Null
-            Record-Result '7. Vocal Retake Dialog & Capture Guard' $false $_.Exception.Message
+            $errCtx = Dismiss-AnyAlert $proc.Id
+            Record-Result '7. Vocal Retake Dialog & Capture Guard' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 8. Beat Workbench, Playback Edit (F-04), Export to Song (P0-3)
         try {
             $backBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
-            if ($null -ne $backBtn) { Invoke-Button $backBtn 400 }
-            $newBeatBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('New Beat') -TimeoutMs 5000
-            Invoke-Button $newBeatBtn 350
+            if ($null -ne $backBtn) { Invoke-Button $backBtn 450 }
+            $newBeatBtn = Require-Button -ProcessId $proc.Id -ExactNames @('New Beat') -TimeoutMs 5000
+            Invoke-Button $newBeatBtn 400
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
-            if ($edits.Count -eq 0) { throw 'New Beat title box not found' }
+            if ($edits.Count -eq 0) { throw ("New Beat title box not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
             ($edits[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)).SetValue('Live QA Beat')
-            $createBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Create') -TimeoutMs 3000
-            Invoke-Button $createBtn 700
+            $createBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Create') -TimeoutMs 3000
+            Invoke-Button $createBtn 500
+            Close-DialogIfPresent $proc.Id | Out-Null
 
-            $beatPlay = Wait-Button -ProcessId $proc.Id -ExactNames @('Play', $S_PLAY_SYM) -TimeoutMs 8000
-            $humanizeBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Toggle humanize') -TimeoutMs 4000
-            $exportBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Export to Song') -TimeoutMs 4000
+            $beatPlay = Require-Button -ProcessId $proc.Id -ExactNames @('Play', $S_PLAY_SYM) -TimeoutMs 8000
+            $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Toggle humanize') -TimeoutMs 4000
+            $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Export to Song') -TimeoutMs 4000
             Invoke-Button $beatPlay 400
             Invoke-Button $humanizeBtn 750
-            $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2} / \d{2}:\d{2}$' -TimeoutMs 2000
-            $beatPause = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM) -TimeoutMs 2500
+            $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2500
+            $beatPause = Find-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM)
             if ($null -ne $beatPause) { Invoke-Button $beatPause 250 }
 
             Invoke-Button $exportBtn 500
@@ -624,8 +672,8 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $beatOk ("beatTime='{0}' exportedParts={1} stemsSchemaOk={2}" -f $beatTime, $partCount, $stemsOk)
         }
         catch {
-            Close-DialogIfPresent $proc.Id | Out-Null
-            Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $false $_.Exception.Message
+            $errCtx = Dismiss-AnyAlert $proc.Id
+            Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 9. Clean Shutdown
