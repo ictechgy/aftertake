@@ -10,36 +10,11 @@ public partial class App : Application
 {
     public static AfterTakeCoreClient Core { get; private set; } = null!;
     private static readonly object LogLock = new();
-    [ThreadStatic] private static bool _inFirstChance;
-    private static int _firstChanceCount;
     private MainWindow? _window;
 
     public App()
     {
         InitializeComponent();
-        Trace("App.ctor");
-        if (CrashLogPath() is not null)
-        {
-            AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
-            {
-                if (_inFirstChance) return;
-                _inFirstChance = true;
-                try
-                {
-                    int n = Interlocked.Increment(ref _firstChanceCount);
-                    if (n > 40) return;
-                    Exception ex = e.Exception;
-                    string compactStack = string.Join(" | ",
-                        (ex.StackTrace ?? Environment.StackTrace)
-                        .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(static s => s.Trim())
-                        .Take(6));
-                    WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] FirstChance #{n}: {ex.GetType().FullName} (0x{ex.HResult:X8}): {ex.Message} || {compactStack}\n");
-                }
-                catch { }
-                finally { _inFirstChance = false; }
-            };
-        }
         var strings = new ReswStringLoader(Path.Combine(AppContext.BaseDirectory, "Strings"));
         strings.UseCurrentLanguage();
 #if DEBUG
@@ -65,11 +40,12 @@ public partial class App : Application
         return string.IsNullOrWhiteSpace(logPath) ? null : logPath;
     }
 
-    private static void WriteCrashEntry(string entry)
+    internal static void LogCrash(string source, Exception? ex, string? message)
     {
         if (CrashLogPath() is not string logPath) return;
         try
         {
+            string entry = $"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n";
             lock (LogLock)
             {
                 File.AppendAllText(logPath, entry);
@@ -77,12 +53,6 @@ public partial class App : Application
         }
         catch { }
     }
-
-    internal static void Trace(string message) =>
-        WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] TRACE: {message}\n");
-
-    internal static void LogCrash(string source, Exception? ex, string? message) =>
-        WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n");
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {

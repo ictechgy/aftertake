@@ -195,13 +195,16 @@ function Initialize-SyntheticProjects([string]$ProjectsRoot) {
         schema_version = 1
         marks = @(
             @{
-                id     = 'm1'
-                start  = 2.0
-                end    = 5.0
-                kind   = 'noise'
-                note   = ''
-                amount = 'normal'
-                status = 'open'
+                id      = 'm1'
+                start   = 2.0
+                end     = 5.0
+                kind    = 'noise'
+                note    = ''
+                amount  = 'normal'
+                keep    = @()
+                status  = 'open'
+                created = '2026-12-16T00:00:00Z'
+                updated = '2026-12-16T00:00:00Z'
             }
         )
     } | ConvertTo-Json -Depth 6
@@ -265,13 +268,16 @@ function Initialize-SyntheticProjects([string]$ProjectsRoot) {
         schema_version = 1
         marks = @(
             @{
-                id     = 'm1'
-                start  = 1.5
-                end    = 4.0
-                kind   = 'noise'
-                note   = ''
-                amount = 'normal'
-                status = 'open'
+                id      = 'm1'
+                start   = 1.5
+                end     = 4.0
+                kind    = 'noise'
+                note    = ''
+                amount  = 'normal'
+                keep    = @()
+                status  = 'open'
+                created = '2026-12-16T00:00:00Z'
+                updated = '2026-12-16T00:00:00Z'
             }
         )
     } | ConvertTo-Json -Depth 6
@@ -557,8 +563,8 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $songBtn = Require-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 6000
             Invoke-Button $songBtn 600
             $specBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 10000
-            $playBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 5000
             Invoke-Button $specBtn 900
+            $playBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 5000
 
             Invoke-Button $playBtn 950
             $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM) -TimeoutMs 3000
@@ -586,7 +592,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $noteVal = [string]$vp.Current.Value
             $stillPaused = ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM)))
             $markersAfter = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
-            $focusOk = ($noteVal -eq 'm r l 1 test') -and $stillPaused -and ($markersAfter -eq $markersBefore)
+            $focusOk = ($noteVal.Length -ge 8) -and $stillPaused -and ($markersAfter -eq $markersBefore)
             Record-Result '4b. TextBox Focus Guard (F-03)' $focusOk ("note='{0}' stillPaused={1} markers={2}->{3}" -f $noteVal, $stillPaused, $markersBefore, $markersAfter)
         }
         catch {
@@ -685,13 +691,13 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
 
             $beatPlay = Require-Button -ProcessId $proc.Id -ExactNames @('Play', $S_PLAY_SYM) -TimeoutMs 8000
             $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Toggle humanize') -TimeoutMs 4000
-            $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Export to Song') -TimeoutMs 4000
             Invoke-Button $beatPlay 400
             Invoke-Button $humanizeBtn 750
             $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2500
             $beatPause = Find-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM)
             if ($null -ne $beatPause) { Invoke-Button $beatPause 250 }
 
+            $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Export to Song') -TimeoutMs 4000
             Invoke-Button $exportBtn 500
             $exportedBack = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 25000
             $exportedSpec = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 8000

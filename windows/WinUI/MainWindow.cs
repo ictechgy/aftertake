@@ -321,10 +321,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         await Safe(async () =>
         {
-            App.Trace($"OpenProjectAsync:start {Path.GetFileName(folder)}");
             _projectDir = null;
             await _core.CommandAsync(new { type = "OpenProject", dir = folder });
-            App.Trace("OpenProjectAsync:OpenProject.ok");
             _projectVersion++;
             _timeline.ClearSpectrum();
             _timeline.ResetView();
@@ -343,21 +341,15 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     return;
                 }
                 if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
-                {
                     await _core.CommandAsync(new { type = "LoadAudioSlot", slot = 0, path = audio.GetString() });
-                    App.Trace("OpenProjectAsync:LoadAudioSlot.ok");
-                }
             }
             JsonObject peaks = await _core.CommandAsync(new { type = "ComputePeaks", slot = 0 });
-            App.Trace("OpenProjectAsync:ComputePeaks.ok");
             int blocks = peaks["blocks"]?.GetValue<int>() ?? 0;
             var peakMin = new float[blocks]; var peakMax = new float[blocks];
             _timeline.SetPeaks(peakMin, peakMax);
             if (blocks > 0) _core.CopyPeaks(0, 0, peakMin, peakMax);
-            App.Trace($"OpenProjectAsync:CopyPeaks.ok blocks={blocks}");
             _timeline.ClearComparison();
             _state = await _core.GetAppStateAsync();
-            App.Trace("OpenProjectAsync:GetAppState.ok");
             _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
             _projectDir = folder;
             ShowWorkbench();
@@ -401,7 +393,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void ShowWorkbench()
     {
-        App.Trace("ShowWorkbench:start");
         _timeline.Detach();
         _root.Children.Clear();
         var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
@@ -409,10 +400,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.Children.Add(layout);
-        App.Trace("ShowWorkbench:layout.added");
 
         PopulateTransportBar(layout);
-        App.Trace("ShowWorkbench:TransportBar.ok");
 
         var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -420,23 +409,17 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Grid.SetRow(body, 1);
         layout.Children.Add(body);
 
-        App.Trace("ShowWorkbench:beforeCanvas");
         body.Children.Add(_timeline.Attach());
-        App.Trace("ShowWorkbench:afterCanvas");
 
-        App.Trace("ShowWorkbench:beforeSidePanel");
         var sidePanel = BuildSidePanel();
         Grid.SetColumn(sidePanel, 1);
         body.Children.Add(sidePanel);
-        App.Trace("ShowWorkbench:afterSidePanel");
 
         PopulateFooter(layout);
-        App.Trace("ShowWorkbench:Footer.ok");
 
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
-        App.Trace("ShowWorkbench:end");
     }
 
     private void PopulateTransportBar(Grid layout)
@@ -459,9 +442,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         row.Children.Add(new TextBlock { Text = "R", VerticalAlignment = VerticalAlignment.Center }); _meterR = Ui.Meter(); row.Children.Add(_meterR);
         var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = 3 };
         speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] });
-        App.Trace("ShowWorkbench:beforeCombo");
         row.Children.Add(speed);
-        App.Trace("ShowWorkbench:afterCombo");
         row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
         row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job); await Task.CompletedTask; }));
         row.Children.Add(Button("스템 분리", SeparateStemsAsync));
@@ -505,9 +486,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             options.Children.Add(Button(notesShown ? "음표 숨기기" : "음표 표시", async () => { _core.SetNotesShown(!notesShown); await RefreshStateAsync(); }));
         }
         options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
-        App.Trace("ShowWorkbench:beforeSlider");
         options.Children.Add(_timeline.BuildScroll());
-        App.Trace("ShowWorkbench:afterSlider");
     }
 
     private void PopulateFooter(Grid layout)
@@ -525,9 +504,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         };
         if (_jobs.Busy && _jobs.Percent is double pct) _progressBar.Value = pct;
         panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel);
-        App.Trace("ShowWorkbench:beforeProgressBar");
         panel.Children.Add(_progressBar);
-        App.Trace("ShowWorkbench:afterProgressBar");
         _cancelButton = Button("취소", async () =>
         {
             _jobs.Cancel();
@@ -535,7 +512,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         });
         _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(_cancelButton);
-        App.Trace("ShowWorkbench:afterCancel");
     }
 
     private string? StemSummaryBadge()

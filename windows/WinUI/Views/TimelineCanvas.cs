@@ -46,7 +46,7 @@ internal sealed class TimelineCanvas
     private int? _compareSlot;
     private SpectrogramLayout? _spectrum;
     private readonly Dictionary<int, CanvasBitmap> _spectrumTiles = new();
-    private bool _tileLoading, _spectrumDark, _computingSpectrum, _tracedFirstDraw;
+    private bool _tileLoading, _spectrumDark, _computingSpectrum;
     private int _spectrumVersion;
 
     public TimelineCanvas(IWorkbench host)
@@ -239,12 +239,6 @@ internal sealed class TimelineCanvas
 
     private void DrawTimeline(CanvasControl sender, CanvasDrawEventArgs args)
     {
-        bool traceDraw = !_tracedFirstDraw;
-        if (traceDraw)
-        {
-            _tracedFirstDraw = true;
-            App.Trace($"TimelineCanvas.DrawTimeline:enter {sender.ActualWidth}x{sender.ActualHeight}");
-        }
         try
         {
             var ds = args.DrawingSession;
@@ -253,11 +247,7 @@ internal sealed class TimelineCanvas
             D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
             ds.Clear(_host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
             float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
-            if (w <= 1 || h <= 60)
-            {
-                if (traceDraw) App.Trace("TimelineCanvas.DrawTimeline:early");
-                return;
-            }
+            if (w <= 1 || h <= 60) return;
             if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) DrawSpectrum(ds, w, h);
             ds.FillRectangle(0, 0, Gutter, h, _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
             ds.DrawLine(Gutter, 42, w, 42, sub, 1);
@@ -335,7 +325,6 @@ internal sealed class TimelineCanvas
             float playX = XAt(_time, w);
             ds.DrawLine(playX, 42, playX, h - 4, ink, 2);
             ds.DrawCircle(playX, 42, 4, ink, 2);
-            if (traceDraw) App.Trace("TimelineCanvas.DrawTimeline:ok");
         }
         catch (Exception e)
         {
