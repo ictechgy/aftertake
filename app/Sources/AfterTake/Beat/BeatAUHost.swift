@@ -25,7 +25,7 @@ enum BeatAUHost {
     static func components(instrument: Bool) -> [AUPluginDescriptor] {
         let types = instrument ? [kAudioUnitType_MusicDevice] : [kAudioUnitType_Effect, kAudioUnitType_MusicEffect]
         let manager = AVAudioUnitComponentManager.shared()
-        return types.flatMap { type in
+        return types.flatMap { type -> [AUPluginDescriptor] in
             let query = AudioComponentDescription(componentType: type, componentSubType: 0, componentManufacturer: 0,
                                                   componentFlags: 0, componentFlagsMask: 0)
             return manager.components(matching: query).map { component in
