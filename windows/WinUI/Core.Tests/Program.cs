@@ -472,7 +472,9 @@ internal static class Program
             Check(core.GetBeatState()["beat"]?["tempo"]?.GetValue<double>() == 137, "Beat edits persist through the typed state");
             core.BeatSetKeys(gainDb: -6, pan: -0.25, roomSend: 0.75, muted: true);
             core.BeatSetTrackMix("kick", gainDb: -3, mute: true);
-            Check(core.GetBeatState()["beat"]?["mixer"]?["kick"]?["gain_db"]?.GetValue<double>() == -3, "Beat mixer settings persist by row");
+            JsonObject mixBeat = core.GetBeatState()["beat"]!.AsObject();
+            JsonObject? kickTrack = (mixBeat["tracks"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(t => t["id"]?.GetValue<string>() == "kick");
+            Check(kickTrack?["gain_db"]?.GetValue<double>() == -3 && mixBeat["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat mixer settings persist by row");
             Check(core.BeatUndo() && core.GetBeatState()["beat"]?["mixer"]?["kick"] is null, "Beat undo restores a mixer edit");
             Check(core.BeatRedo() && core.GetBeatState()["beat"]?["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat redo reapplies a mixer edit");
             core.BeatTogglePlay();

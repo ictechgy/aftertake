@@ -470,7 +470,7 @@ def test_failed_new_import_only_removes_its_own_claim(tmp_path, monkeypatch):
     encode(np.zeros((SR, 2), dtype=np.float32), source, SR)
     existing = projects / "busy"
     existing.mkdir(parents=True)
-    (existing / "owner").write_text("in progress")
+    (existing / "owner").write_text("in progress", encoding="utf-8")
 
     def fail(*args):
         raise OSError("decode failure")
@@ -478,7 +478,7 @@ def test_failed_new_import_only_removes_its_own_claim(tmp_path, monkeypatch):
     monkeypatch.setattr(importer, "decode", fail)
     with pytest.raises(ProjectError):
         import_song(source, slug="busy")
-    assert (existing / "owner").read_text() == "in progress"
+    assert (existing / "owner").read_text(encoding="utf-8") == "in progress"
     with pytest.raises(OSError, match="decode failure"):
         import_song(source, slug="new", force=True)
     assert not (projects / "new").exists()
