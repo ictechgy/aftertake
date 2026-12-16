@@ -21,6 +21,7 @@ on:
       - "contract/**"
       - "ios/**"
       - ".github/workflows/mac-app.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,6 +37,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the engine for integration tests
+        working-directory: engine
+        run: uv sync --python 3.12
       - name: Log the toolchain
         run: |
           xcodebuild -version
