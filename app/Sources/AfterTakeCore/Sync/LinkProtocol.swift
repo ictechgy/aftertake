@@ -330,12 +330,56 @@ public struct LinkPairingPayload: Equatable, Sendable {
 }
 
 public struct MobileReceiptsFile: Codable, Equatable, Sendable {
+    /// The most receipts kept: past it the oldest go (the Windows app's `MAX_RECEIPTS`).
+    public static let maxReceipts = 2000
+
     public var schema_version: Int = schemaVersion
     public var applied_ops: [String: String] = [:]
+    /// The keys of `applied_ops`, oldest first (the Windows app's `applied_order`). An older app wrote only the
+    /// lookup map, so it may be missing or behind: `repairOrder()` before using it.
+    public var applied_order: [String] = []
 
-    public init(schema_version: Int = schemaVersion, applied_ops: [String: String] = [:]) {
+    public init(schema_version: Int = schemaVersion, applied_ops: [String: String] = [:], applied_order: [String] = []) {
         self.schema_version = schema_version
         self.applied_ops = applied_ops
+        self.applied_order = applied_order
+    }
+
+    private enum CodingKeys: String, CodingKey { case schema_version, applied_ops, applied_order }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema_version = try c.decode(Int.self, forKey: .schema_version)
+        applied_ops = try c.decode([String: String].self, forKey: .applied_ops)
+        applied_order = try c.decodeIfPresent([String].self, forKey: .applied_order) ?? []
+    }
+
+    /// The order is left out while empty, so a file with no order (an older app's) is written back as it was.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schema_version, forKey: .schema_version)
+        try c.encode(applied_ops, forKey: .applied_ops)
+        if !applied_order.isEmpty { try c.encode(applied_order, forKey: .applied_order) }
+    }
+
+    /// Makes the order hold every receipt once: keys the map lost and repeated keys go, and receipts written by
+    /// an app that kept no order come first (the oldest), sorted, as the Windows app does.
+    public mutating func repairOrder() {
+        var missing = Set(applied_ops.keys)
+        var kept: [String] = []
+        kept.reserveCapacity(applied_ops.count)
+        for key in applied_order where missing.remove(key) != nil { kept.append(key) }
+        applied_order = missing.sorted() + kept
+    }
+
+    /// Records a receipt (call `repairOrder()` once after reading the file). Past `limit` the oldest receipts go,
+    /// in the order they were recorded: never by the spelling of their ids.
+    public mutating func record(key: String, markID: String, limit: Int = MobileReceiptsFile.maxReceipts) {
+        if applied_ops.updateValue(markID, forKey: key) == nil { applied_order.append(key) }
+        let over = applied_ops.count - max(0, limit)
+        guard over > 0 else { return }
+        for key in applied_order.prefix(over) { applied_ops.removeValue(forKey: key) }
+        applied_order.removeFirst(min(over, applied_order.count))
     }
 }
 
@@ -491,6 +535,50 @@ public enum LinkValidation {
         guard groups.count >= 4, groups.count <= 8 else { return false }
         let head = groups.prefix(3).map { UInt16($0, radix: 16) }
         return head == [0xfd7a, 0x115c, 0xa1e0]
+    }
+
+    /// Whether a connection from this address is served: the socket's own peer address, whatever the request's
+    /// `Host` says. This machine (127.0.0.0/8, ::1) and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48) always;
+    /// a private or link-local address (RFC 1918, 169.254.0.0/16, fc00::/7, fe80::/10) only with `allowLAN`;
+    /// anything else never. An IPv4 address carried in IPv6 (::ffff:a.b.c.d) is read as the IPv4 one. Only
+    /// numeric addresses: a name is never a peer.
+    public static func peerAllowed(_ rawAddress: String, allowLAN: Bool) -> Bool {
+        var text = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("[") && text.hasSuffix("]") {
+            text = String(text.dropFirst().dropLast())
+        }
+        if let pct = text.firstIndex(of: "%") {
+            text = String(text[..<pct])
+        }
+        guard !text.isEmpty else { return false }
+        var v4 = in_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            return peerAllowed(bytes: withUnsafeBytes(of: &v4) { Array($0) }, allowLAN: allowLAN)
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            return peerAllowed(bytes: withUnsafeBytes(of: &v6) { Array($0) }, allowLAN: allowLAN)
+        }
+        return false
+    }
+
+    /// The same rule on the address's bytes in network order: 4 for IPv4, 16 for IPv6.
+    public static func peerAllowed(bytes b: [UInt8], allowLAN: Bool) -> Bool {
+        if b.count == 4 {
+            if b[0] == 127 { return true }                                   // 127.0.0.0/8
+            if b[0] == 100 && (64...127).contains(b[1]) { return true }      // Tailscale 100.64.0.0/10
+            guard allowLAN else { return false }
+            return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 169 && b[1] == 254)
+        }
+        guard b.count == 16 else { return false }
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {   // ::ffff:a.b.c.d
+            return peerAllowed(bytes: Array(b[12..<16]), allowLAN: allowLAN)
+        }
+        if b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1 { return true }          // ::1
+        if Array(b[0..<6]) == [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0] { return true }  // Tailscale fd7a:115c:a1e0::/48
+        guard allowLAN else { return false }
+        return (b[0] & 0xfe) == 0xfc || (b[0] == 0xfe && (b[1] & 0xc0) == 0x80)     // fc00::/7, fe80::/10
     }
 
     public static func isAllowedLocalHost(_ rawHost: String) -> Bool {

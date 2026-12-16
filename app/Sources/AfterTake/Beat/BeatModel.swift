@@ -104,6 +104,17 @@ final class BeatModel: ObservableObject {
     var previewOnPick = true
     /// beat.json could not be read: nothing is saved, so the file stays as it was.
     @Published private(set) var unreadable = false
+    /// An edit made here is not in beat.json yet. Leaving the beat writes the file only then: a beat that was only
+    /// looked at is never written back, so what something else put in the file meanwhile stays.
+    private(set) var isDirty = false
+    /// The beat on screen is the file's with repairs (`sanitized`), and the file was not rewritten with them: an
+    /// engine run that reads beat.json gets them written first (`flush(forEngine:)`), leaving the beat does not.
+    private var repairedAtLoad = false
+    /// SHA-256 of beat.json as this app last read or wrote it (nil: it was not there). A file that differs when the
+    /// next save comes was changed by something else, and is kept as a copy before it is written over.
+    private var diskSignature: Data?
+    /// The copy made of a beat.json something else had changed, at the last save that found one.
+    @Published private(set) var lastConflictBackup: URL?
     @Published private(set) var exporting = false
     @Published private(set) var exportingMIDI = false
     /// Bumped when the keys should go back to the beat screen (after typing a tempo, after a click in the grid),
@@ -156,13 +167,27 @@ final class BeatModel: ObservableObject {
         var d = BeatDocument.template(.boomBap)
         var bad = false
         var fresh = false
-        if f.exists("beat.json") {
-            if let read = f.read(BeatDocument.self, "beat.json") { d = read.sanitized(soundBank: soundBank) } else { bad = true }
+        var signature: Data?
+        var repaired = false
+        if let data = f.data("beat.json") {
+            signature = Self.signature(data)
+            do {
+                let read = try JSONDecoder().decode(BeatDocument.self, from: data)
+                d = read.sanitized(soundBank: soundBank)
+                repaired = d != read
+            } catch {
+                NSLog("AfterTake: cannot decode beat.json: \(error)")
+                bad = true
+            }
+        } else if f.exists("beat.json") {
+            bad = true   // there, and cannot even be read
         } else {
             fresh = true
         }
         doc = d
         unreadable = bad
+        diskSignature = signature
+        repairedAtLoad = repaired
         self.showVibePicker = showVibePicker
         self.vibePickerIsInitial = showVibePicker
         self.preferredVibeID = BeatVibe.matching(d)?.id
@@ -170,7 +195,9 @@ final class BeatModel: ObservableObject {
         // the verse when there is one: the intro is often hats only, a poor first look at the cards (Grok)
         selectedSectionID = (d.sections.first { $0.name == String(localized: "1절") } ?? d.sections.first)?.id ?? ""
         refreshLinkedSong()
-        if fresh { f.write(d, "beat.json") }
+        if fresh, let data = ProjectFiles.encoded(d), f.write(data: data, "beat.json") {
+            diskSignature = Self.signature(data)
+        }
         if bad { showError(String(localized: "beat.json을 읽지 못해 저장하지 않아요")) }
         loadExports()
         refreshCurrentExport(rehash: true)
@@ -214,7 +241,8 @@ final class BeatModel: ObservableObject {
         closed = true
         let root = root
         buildQueue.async { BeatAudioClipLoader.shared.prune(in: root, keeping: []) }
-        flush()
+        // only an edit made here is written: a beat that was only opened leaves beat.json as it is
+        if isDirty { flush() }
         timer?.invalidate()
         player.shutDown()
         undoManager?.removeAllActions(withTarget: self)
@@ -323,6 +351,7 @@ final class BeatModel: ObservableObject {
         d.updated = ISO.now()
         let oldTracks = doc.effectiveAudioTracks
         doc = d
+        isDirty = true
         if let cid = selectedClipID, d.clip(cid) == nil { selectedClipID = nil }
         if let iid = selectedInstrumentID, !isMIDIRow(iid) { selectedInstrumentID = nil }
         if let row = midiArmedTrackID, !isMIDIRow(row) { midiArmedTrackID = nil }
@@ -848,6 +877,7 @@ final class BeatModel: ObservableObject {
             previewingVibeDoc = nil
             if let picked {
                 doc = picked.makeDocument(seed: doc.seed)
+                isDirty = true
                 preferredVibeID = picked.id
                 save()
                 pendingCrossfade = true
@@ -1431,7 +1461,7 @@ final class BeatModel: ObservableObject {
         var linked = doc
         linked.linked_song = slug
         linked.updated = ISO.now()
-        guard files.write(linked, "beat.json") else { return false }
+        guard writeBeat(linked) else { return false }
         doc = linked
         rebuild()
         return true
@@ -1585,18 +1615,72 @@ final class BeatModel: ObservableObject {
     @discardableResult
     private func save() -> Bool {
         guard !unreadable else { return false }
-        guard files.write(doc, "beat.json") else {
+        let saving = doc
+        guard writeBeat(saving) else {
+            // still dirty: the edits are only in memory, and the next edit or leaving the beat tries again
             showError(String(localized: "beat.json을 저장하지 못했어요. 편집은 남아 있고 다음 편집 때 다시 저장해요"))
             return false
+        }
+        isDirty = false
+        repairedAtLoad = false
+        return true
+    }
+
+    /// beat.json now, if there is anything of this app's to write. False when it could not be written (or does not
+    /// read: nothing is saved then). `forEngine`: an engine run is about to read the file, so the repairs made when
+    /// it was opened are written too, not only edits.
+    @discardableResult
+    func flush(forEngine: Bool = false) -> Bool {
+        saveWork?.cancel()
+        saveWork = nil
+        guard !unreadable else { return false }
+        guard isDirty || (forEngine && repairedAtLoad) else { return true }
+        return save()
+    }
+
+    nonisolated static func signature(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
+
+    /// Writes the beat, never over something it has not seen: when beat.json is not what this app last read or
+    /// wrote (another program, a hand edit, a second window), those bytes are first kept beside it as
+    /// `beat.conflict-<time>.json`, and the status says so. If that copy cannot be made, nothing is written.
+    private func writeBeat(_ d: BeatDocument) -> Bool {
+        guard let data = ProjectFiles.encoded(d) else { return false }
+        var kept: URL?
+        if let onDisk = files.data("beat.json") {
+            if Self.signature(onDisk) != diskSignature, onDisk != data {
+                guard let copy = keepConflictCopy(onDisk) else { return false }
+                kept = copy
+            }
+        } else if files.exists("beat.json") {
+            return false   // there, and cannot be read: not written over blind
+        }
+        guard files.write(data: data, "beat.json") else { return false }
+        diskSignature = Self.signature(data)
+        if let kept {
+            lastConflictBackup = kept
+            showError(String(localized: "beat.json이 다른 곳에서 바뀌어 있었어요. 그 내용은 \(kept.lastPathComponent)에 남겨 두고 지금 비트를 저장했어요"))
         }
         return true
     }
 
-    @discardableResult
-    func flush() -> Bool {
-        saveWork?.cancel()
-        saveWork = nil
-        return save()
+    private func keepConflictCopy(_ bytes: Data) -> URL? {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyyMMdd-HHmmss"
+        let base = "beat.conflict-\(stamp.string(from: Date()))"
+        var url = root.appendingPathComponent("\(base).json")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = root.appendingPathComponent("\(base)-\(n).json")
+            n += 1
+        }
+        do {
+            try bytes.write(to: url, options: .atomic)
+            return url
+        } catch {
+            NSLog("AfterTake: cannot keep a copy of the changed beat.json: \(error)")
+            return nil
+        }
     }
 
     private func tick() {

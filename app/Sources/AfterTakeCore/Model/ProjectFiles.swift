@@ -32,12 +32,26 @@ public final class ProjectFiles {
         }
     }
 
+    /// The bytes `write` puts on disk for a value (nil when it does not encode).
+    public static func encoded<T: Encodable>(_ value: T) -> Data? {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try? enc.encode(value)
+    }
+
+    /// The file's bytes as they are now (nil when it is not there or cannot be read).
+    public func data(_ name: String) -> Data? { try? Data(contentsOf: url(name)) }
+
     /// Whether it was written (most callers carry on either way; the beat says so).
     @discardableResult
     public func write<T: Encodable>(_ value: T, _ name: String) -> Bool {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? enc.encode(value) else { return false }
+        guard let data = Self.encoded(value) else { return false }
+        return write(data: data, name)
+    }
+
+    /// Writes bytes the caller already has (so it knows exactly what the file holds afterwards).
+    @discardableResult
+    public func write(data: Data, _ name: String) -> Bool {
         let target = url(name)
         let tmp = root.appendingPathComponent(".\(name).\(UUID().uuidString.prefix(8)).tmp")
         do {

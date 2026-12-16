@@ -488,7 +488,7 @@ extension AppModel {
         }
         guard let uv = Paths.uv else { beat.showError(String(localized: "uv를 찾지 못했어요")); return }
         guard Paths.engineReady else { beat.showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
-        guard beat.flush() else { return }
+        guard beat.flush(forEngine: true) else { return }
         beat.bridgingSong = true
         beat.status = String(localized: "곡 프로젝트 만드는 중…")
         let doc = beat.doc, root = beat.root, title = beat.title

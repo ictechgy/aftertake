@@ -34,6 +34,7 @@ extension AppModel {
     func refreshLinkNetworkInfo() {
         linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
+        linkServer?.refreshNetworkBindings()   // Tailscale just came up: its address is listened on now
         if let s = linkServer {
             linkPIN = s.currentPIN
             linkPairingOpen = s.isPairingOpen
@@ -65,10 +66,15 @@ extension AppModel {
         linkServer = nil
 
         let box = WeakBox(self)
+        // Tailscale and this Mac only, unless 같은 Wi-Fi 연결 허용 is on. Bonjour announces the server on the local
+        // network, so it goes with that setting and stays off without it.
+        let allowLAN = linkAllowLAN
         let makeServer: (UInt16) -> AfterTakeLinkServer = { bindPort in
             AfterTakeLinkServer(
                 port: bindPort,
                 serverID: self.linkServerID,
+                enableBonjour: allowLAN,
+                allowLAN: allowLAN,
                 deviceStore: self.linkDeviceStore,
                 projectsProvider: {
                     await MainActor.run {
@@ -223,10 +229,28 @@ extension AppModel {
         status = String(localized: "연결된 iPhone 기기를 모두 해제했어요")
     }
 
+    /// The pairing link for the QR. nil without an address to offer: with 같은 Wi-Fi 연결 허용 off that is a
+    /// Tailscale address or nothing (the server refuses any other address it is asked for).
     func linkPairingURL(host: String? = nil) -> String? {
-        let chosen = host ?? linkAddresses.first?.ip
-        guard let payload = linkServer?.pairingPayload(host: chosen) else { return nil }
-        return payload.urlString
+        linkServer?.pairingURI(host: host ?? linkAddresses.first?.ip)
+    }
+
+    /// 같은 Wi-Fi 연결 허용: remembered, and a running server starts again under the new rule (its listeners are
+    /// bound differently). Devices stay paired; open connections close.
+    func setLinkAllowLAN(_ on: Bool) {
+        guard on != linkAllowLAN else { return }
+        linkAllowLAN = on
+        if !Self.debugRun, NSClassFromString("XCTestCase") == nil {
+            UserDefaults.standard.set(on, forKey: "afterTakeLinkAllowLAN")
+        }
+        guard linkServer != nil else { return }
+        let port = UInt16(clamping: linkPort > 0 ? linkPort : 48120)
+        linkServer?.stop()
+        linkServer = nil
+        linkRunning = false
+        linkConnectedCount = 0
+        linkPairingOpen = false
+        startLinkServer(port: port)
     }
 
     func linkQRImage(host: String? = nil) -> NSImage? {
@@ -514,6 +538,7 @@ extension AppModel {
         } else {
             receiptsFile = MobileReceiptsFile()
         }
+        receiptsFile.repairOrder()   // a file from before the order was kept: its receipts are the oldest
 
         var receiptsOut: [LinkOpReceipt] = []
         var anyApplied = false
@@ -526,12 +551,9 @@ extension AppModel {
         }
 
         func recordReceipt(_ opID: String, markID: String?) {
-            let scopedKey = "\(request.client_id):\(opID)"
-            receiptsFile.applied_ops[scopedKey] = markID ?? ""
-            // Prune unbounded growth if receipts accumulate thousands of entries
-            while receiptsFile.applied_ops.count > 2000, let victim = receiptsFile.applied_ops.keys.sorted().first {
-                receiptsFile.applied_ops.removeValue(forKey: victim)
-            }
+            // past 2,000 the oldest receipts go, in the order they were recorded (never by how an id is spelled:
+            // an op just applied must stay, or sending it again would apply it twice)
+            receiptsFile.record(key: "\(request.client_id):\(opID)", markID: markID ?? "")
         }
 
         if isOpen {
@@ -583,6 +605,15 @@ extension AppModel {
                     return LinkOpBatchResponse(receipts: receiptsOut, revision: state?.revision ?? "")
                 }
                 marksFile = decoded
+                if decoded.schema_version > schemaVersion {
+                    // written by a newer app: this one would write it back as its own version and lose what it
+                    // does not know
+                    let receiptsOut = request.ops.map {
+                        LinkOpReceipt(op_id: $0.op_id, status: "rejected", mark_id: $0.mark_id, reason: "marks_unreadable")
+                    }
+                    let state = linkProjectState(slug: slug, inDir: overrideDir)
+                    return LinkOpBatchResponse(receipts: receiptsOut, revision: state?.revision ?? "")
+                }
             } else {
                 marksFile = MarksFile(marks: [])
             }

@@ -132,6 +132,9 @@ final class AppModel: ObservableObject {
     @Published var linkPairedDevices: [LinkPairedDevice] = []
     @Published var linkAddresses: [(name: String, ip: String)] = []
     @Published var linkEnabled: Bool = UserDefaults.standard.bool(forKey: "afterTakeLinkEnabled")
+    /// 같은 Wi-Fi 연결 허용 (off unless the user turns it on): the Link server also serves private-network addresses,
+    /// over plain HTTP. Off, it serves Tailscale and this Mac only. Changed with `setLinkAllowLAN`.
+    @Published var linkAllowLAN: Bool = UserDefaults.standard.bool(forKey: "afterTakeLinkAllowLAN")
     var linkServer: AfterTakeLinkServer?
     let linkDeviceStore = UserDefaultsLinkDeviceStore()
     var linkServerID: String {
@@ -372,7 +375,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var marksUnreadable = false
     /// The marks as marks.json held them when this app last read or wrote it. When the file reads again after saving
     /// stopped, each side's changes are told apart from these (mergeAfterStop); nothing changes them while stopped.
-    private var marksOnDisk: [Mark] = []
+    private(set) var marksOnDisk: [Mark] = []
+    /// A change to the marks made here is not in marks.json yet. Leaving the project writes the file only then: a
+    /// song that was only looked at leaves marks.json byte for byte as it is.
+    private(set) var marksDirty = false
     /// Waveform peaks and spectrograms by file (path, with its modification date and size), so opening a marker
     /// visited before refills the number keys without working them out again. The least recently used go first.
     private var analysed: [String: (stamp: ProjectFiles.FileStamp, peaks: Peaks, spectrogram: Spectrogram?, used: Int)] = [:]
@@ -949,6 +955,8 @@ final class AppModel: ObservableObject {
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
         marks = []; lyricsOffset = 0; takenAIMarks = [:]; marksUnreadable = false; marksOnDisk = []; numbers = [:]
+        marksDirty = false
+        lastAcceptedAll = []   // 모두 마커 추가 of the song before is not this song's to take back
         hearingRemoved = false
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
@@ -1379,7 +1387,7 @@ final class AppModel: ObservableObject {
             return
         }
         // The engine reads a flushed snapshot and returns a candidate only. Keep edits made while it runs.
-        guard beat.flush() else { return }
+        guard beat.flush(forEngine: true) else { return }
         let base = beat.doc
         importingMIDI = true
         beat.status = String(localized: "MIDI 가져오는 중…")
@@ -1581,9 +1589,10 @@ final class AppModel: ObservableObject {
     private func reloadMarks() {
         guard let f = files else { return }
         _ = f.changed("marks.json")
-        guard let file = f.read(MarksFile.self, "marks.json") else {
+        guard let file = readMarks(f) else {
             if f.exists("marks.json") {
-                // there but unreadable: keep the marks shown, and write nothing over the file until it reads again
+                // there but unreadable (or a newer app's): keep the marks shown, and write nothing over the file
+                // until it reads again
                 marksUnreadable = true
                 status = String(localized: "marks.json을 읽지 못해 저장을 멈췄어요")
                 return
@@ -1605,14 +1614,19 @@ final class AppModel: ObservableObject {
         }
         let recovered = marksUnreadable
         // read again after saving stopped: what the app changed meanwhile (memo, 선택, request, cards, a delete, a new
-        // mark) is kept, as is what the file changed; a mark both changed is taken as the file has it
-        let merged = recovered ? Self.mergeAfterStop(base: marksOnDisk, mine: marks, file: file.marks) : file.marks
+        // mark) is kept, as is what the file changed; a mark both changed is taken as the file has it. The same when
+        // the file changed under an edit made here that is not saved yet (within the 0.25 s before its write).
+        let unsaved = marksDirty && !recovered
+        let merged = recovered || unsaved ? Self.mergeAfterStop(base: marksOnDisk, mine: marks, file: file.marks) : file.marks
         marksUnreadable = false
         marks = merged
         marksOnDisk = file.marks
         // a receipt is never taken back: one this app wrote stays even if the file lost it
         takenAIMarks.merge(file.taken_ai_marks ?? [:]) { mine, _ in mine }
         if recovered, merged != file.marks || takenAIMarks != (file.taken_ai_marks ?? [:]) { writeMarks() }
+        if unsaved {
+            if merged == file.marks { marksDirty = false; marksWork?.cancel() } else { saveMarks() }
+        }
         applyBand()   // the open mark's band may have changed or gone
         // saving again (unless that write found it broken again): the card renders that waited are made now, the AI
         // marks that waited come in at the end of this check (poll)
@@ -3240,21 +3254,23 @@ final class AppModel: ObservableObject {
 
     private func saveMarks() {
         marksWork?.cancel()
+        marksDirty = true
         guard !marksUnreadable else { return }
         let snapshot = marksFile
         let target = files   // the project these marks belong to, even if another one is opened meanwhile
         let w = DispatchWorkItem { [weak self] in
-            // it stopped reading meanwhile, or broke since the last check: saving stops instead of writing over it
-            if let self, self.files === target, self.marksUnreadable || self.marksBrokeUnseen() { return }
-            let ok = target?.write(snapshot, "marks.json") ?? false
             if let self, self.files === target {
-                if ok {
-                    self.marksOnDisk = snapshot.marks
-                    self.linkServer?.broadcastChange(slug: target?.root.lastPathComponent)
-                } else {
+                // it stopped reading meanwhile, or broke since the last check: saving stops instead of writing over it
+                guard !self.marksUnreadable else { return }
+                if !self.writeMarks(), !self.marksUnreadable {
                     self.status = String(localized: "marks.json을 저장하지 못했어요")
                 }
+                return
             }
+            // the project was left without its flush (not a path the app takes): its marks as they were then, and
+            // never over a file that does not read or is a newer app's
+            guard let target, !target.exists("marks.json") || Self.readMarks(target) != nil else { return }
+            target.write(snapshot, "marks.json")
         }
         marksWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: w)
@@ -3264,11 +3280,38 @@ final class AppModel: ObservableObject {
     /// when nothing was written (saving stopped: the file there does not read).
     @discardableResult func writeMarksNow() -> Bool { writeMarks() }
 
+    /// marks.json as this app may use it: nil when it is missing, does not decode, or was written by a newer app
+    /// (`schema_version` above this app's: writing it back would drop what this app does not know).
+    private static func readMarks(_ f: ProjectFiles) -> MarksFile? {
+        guard let file = f.read(MarksFile.self, "marks.json"), file.schema_version <= schemaVersion else { return nil }
+        return file
+    }
+
+    private func readMarks(_ f: ProjectFiles) -> MarksFile? { Self.readMarks(f) }
+
     @discardableResult private func writeMarks() -> Bool {
         marksWork?.cancel()
-        guard let f = files, !marksUnreadable, !marksBrokeUnseen() else { return false }
-        guard f.write(marksFile, "marks.json") else { return false }
+        guard let f = files, !marksUnreadable else { return false }
+        // The file as it is this moment, read once: the 0.5 s check may not have seen its latest change (the engine,
+        // the phone through another window, a hand edit). One that does not read stops saving, as that check would.
+        if f.exists("marks.json") {
+            guard let onDisk = readMarks(f) else {
+                reloadMarks()
+                return false
+            }
+            if onDisk.marks != marksOnDisk {
+                // changed there since this app last read or wrote it: both sides' changes are kept, the same three
+                // ways as after saving stopped (what the file added or changed stays, with this app's own edits)
+                marks = Self.mergeAfterStop(base: marksOnDisk, mine: marks, file: onDisk.marks)
+                marksOnDisk = onDisk.marks
+                applyBand()
+            }
+            // a receipt is never taken back, on either side
+            takenAIMarks.merge(onDisk.taken_ai_marks ?? [:]) { mine, _ in mine }
+        }
+        guard f.write(marksFile, "marks.json") else { return false }   // still dirty: the next save tries again
         marksOnDisk = marks
+        marksDirty = false
         linkServer?.broadcastChange(slug: f.root.lastPathComponent)
         return true
     }
@@ -3276,7 +3319,7 @@ final class AppModel: ObservableObject {
     /// marks.json broke after the last 0.5 s check (a hand edit, another build): a write landing before the next check
     /// would go over it unseen, so saving stops now, as that check would stop it (the marks stay, the warning shows).
     private func marksBrokeUnseen() -> Bool {
-        guard let f = files, f.exists("marks.json"), f.read(MarksFile.self, "marks.json") == nil else { return false }
+        guard let f = files, f.exists("marks.json"), readMarks(f) == nil else { return false }
         reloadMarks()
         return true
     }
@@ -4404,7 +4447,14 @@ final class AppModel: ObservableObject {
     func flush() {
         beat?.flush()
         sessionWork?.cancel()
-        writeMarks()
+        // only what changed here is written. With nothing changed marks.json is left alone: what another program
+        // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
+        if marksDirty || marks != marksOnDisk {
+            writeMarks()
+        } else {
+            marksWork?.cancel()
+            _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+        }
         writeSession(open: false)
     }
 
@@ -4427,6 +4477,7 @@ final class AppModel: ObservableObject {
         meta = nil
         linkedBeatURL = nil
         marks = []; candidates = []; lines = []; words = []; lineSpans = []
+        marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         deletedMark = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
@@ -4479,6 +4530,7 @@ final class AppModel: ObservableObject {
         meta = nil
         linkedBeatURL = nil
         marks = []; candidates = []; lines = []; words = []; lineSpans = []
+        marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
         selection = nil; selectedMarkID = nil
         deletedMark = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]

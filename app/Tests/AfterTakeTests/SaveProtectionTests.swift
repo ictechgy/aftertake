@@ -1,0 +1,463 @@
+import AVFoundation
+import XCTest
+@testable import AfterTake
+@testable import AfterTakeCore
+
+/// Saving next to another writer (2026-12-16): marks.json and beat.json are never written over a change this app
+/// has not seen, a project that was only looked at is not written back at all, what belonged to one project does
+/// not follow into the next, and the phone's receipts are let go oldest first.
+final class SaveProtectionTests: ProjectTestCase {
+    private func bytes(_ d: URL, _ name: String = "marks.json") throws -> Data {
+        try Data(contentsOf: d.appendingPathComponent(name))
+    }
+
+    private func writeMarksFile(_ d: URL, _ rows: [String], extra: String = "", version: Int = 1) throws {
+        try #"{"schema_version":\#(version),"marks":[\#(rows.joined(separator: ","))]\#(extra)}"#
+            .write(to: d.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: marks.json changed by something else before the 0.5 s check saw it
+
+    /// The file gained a mark and a receipt after this app last read it; a save here keeps them with its own edit.
+    func testAWriteBeforeTheCheckKeepsWhatWasAddedToTheFile() throws {
+        let d = try makeProject("marks-add")
+        try writeMarks(d, [markRow("first", 0.1, 0.2)])
+        let model = AppModel()
+        defer { model.closeProject() }
+        model.open(d)
+        XCTAssertEqual(model.marksOnDisk.map(\.id), ["first"])
+        XCTAssertFalse(model.marksDirty)
+
+        // another writer, and no check in between (the run loop does not turn)
+        try writeMarksFile(d, [markRow("first", 0.1, 0.2), markRow("remote", 0.5, 0.6)], extra: #","taken_ai_marks":{"ai1":"remote"}"#)
+        model.updateMark("first") { $0.note = "mine" }
+        XCTAssertTrue(model.marksDirty)
+        XCTAssertTrue(model.writeMarksNow())
+
+        let saved = try savedMarks(d)
+        XCTAssertEqual(saved.marks.map(\.id), ["first", "remote"])
+        XCTAssertEqual(saved.marks[0].note, "mine")
+        XCTAssertEqual(saved.taken_ai_marks, ["ai1": "remote"])
+        XCTAssertEqual(model.marks, saved.marks, "the screen shows what was saved")
+        XCTAssertEqual(model.marksOnDisk, saved.marks)
+        XCTAssertFalse(model.marksDirty)
+        XCTAssertFalse(model.marksUnreadable)
+    }
+
+    /// The file's own edit and delete are kept; this app's edit of an untouched mark and its new mark are kept too;
+    /// a mark both sides changed is taken as the file has it (mergeAfterStop).
+    func testAWriteBeforeTheCheckKeepsEditsAndDeletesMadeInTheFile() throws {
+        let d = try makeProject("marks-edit")
+        try writeMarks(d, [markRow("first", 0.1, 0.12), markRow("second", 0.3, 0.32), markRow("third", 0.5, 0.52)])
+        let model = AppModel()
+        defer { model.closeProject() }
+        model.open(d)
+
+        try writeMarks(d, [markRow("first", 0.1, 0.12),
+                           markRow("second", 0.3, 0.32).replacingOccurrences(of: #""note":"""#, with: #""note":"external""#)])
+        model.updateMark("first") { $0.note = "local" }
+        model.updateMark("second") { $0.note = "conflicting edit" }
+        model.cursor = 0.8
+        model.addMark()
+        let new = try XCTUnwrap(model.marks.first { $0.start == 0.8 })
+        XCTAssertTrue(model.writeMarksNow())
+
+        let saved = try savedMarks(d).marks
+        XCTAssertEqual(saved.map(\.id), ["first", "second", new.id], "third stays deleted, the new mark stays")
+        XCTAssertEqual(saved.map(\.note), ["local", "external", ""])
+        XCTAssertEqual(model.marks, saved)
+        XCTAssertEqual(model.marksOnDisk, saved)
+    }
+
+    /// The ordinary save (0.25 s after an edit) goes the same way as the one made at once.
+    func testTheDebouncedSaveKeepsWhatWasAddedToTheFile() throws {
+        let d = try makeProject("marks-debounce")
+        try writeMarks(d, [markRow("first", 0.1, 0.2)])
+        let model = AppModel()
+        defer { model.closeProject() }
+        model.open(d)
+        try writeMarks(d, [markRow("first", 0.1, 0.2), markRow("remote", 0.5, 0.6)])
+        model.updateMark("first") { $0.note = "mine" }
+        wait { (try? self.savedMarks(d).marks.first?.note) == "mine" }
+        settle(0.7)                                   // and the 0.5 s check after it changes nothing
+        let saved = try savedMarks(d).marks
+        XCTAssertEqual(saved.map(\.id), ["first", "remote"])
+        XCTAssertEqual(saved[0].note, "mine")
+        XCTAssertEqual(model.marks, saved)
+        XCTAssertFalse(model.marksDirty)
+    }
+
+    /// An untouched file with an edit made here still saves the plain way, and a second save finds nothing to merge.
+    func testSavingWithNoOutsideChangeIsUnchanged() throws {
+        let d = try makeProject("marks-plain")
+        try writeMarks(d, [markRow("first", 0.1, 0.2), markRow("second", 0.3, 0.4)])
+        let model = AppModel()
+        defer { model.closeProject() }
+        model.open(d)
+        model.deleteMark("second")
+        model.updateMark("first") { $0.note = "a" }
+        XCTAssertTrue(model.writeMarksNow())
+        XCTAssertEqual(try savedMarks(d).marks.map(\.id), ["first"])
+        model.updateMark("first") { $0.note = "b" }
+        XCTAssertTrue(model.writeMarksNow())
+        XCTAssertEqual(try savedMarks(d).marks.map(\.note), ["b"])
+        XCTAssertEqual(model.marks.map(\.id), ["first"])
+    }
+
+    // MARK: leaving a project
+
+    /// A song that was only opened is left byte for byte: a key this app does not know, written by something else,
+    /// is not lost to a save nobody asked for.
+    func testAnUntouchedSongIsNotWrittenBackOnLeaving() throws {
+        for leave in ["close", "open another", "quit"] {
+            let d = try makeProject("marks-untouched")
+            try writeMarksFile(d, [markRow("first", 0.1, 0.2)], extra: #","made_by_something_else":{"keep":true}"#)
+            let before = try bytes(d)
+            let model = AppModel()
+            model.open(d)
+            XCTAssertEqual(model.marks.map(\.id), ["first"])
+            settle(0.6)                               // a check or two
+            // the file changes after the last look, and the project is left before the next one
+            try writeMarksFile(d, [markRow("first", 0.1, 0.2), markRow("remote", 0.5, 0.6)], extra: #","made_by_something_else":{"keep":true}"#)
+            let changed = try bytes(d)
+            XCTAssertNotEqual(before, changed)
+            switch leave {
+            case "close": model.closeProject()
+            case "open another": model.open(try makeProject("marks-next"))
+            default: model.flush()
+            }
+            XCTAssertEqual(try bytes(d), changed, leave)
+            model.closeProject()
+        }
+    }
+
+    /// An edit made here is written on leaving, with what the file gained meanwhile.
+    func testAnEditedSongIsWrittenOnLeaving() throws {
+        let d = try makeProject("marks-dirty")
+        try writeMarks(d, [markRow("first", 0.1, 0.2)])
+        let model = AppModel()
+        model.open(d)
+        try writeMarks(d, [markRow("first", 0.1, 0.2), markRow("remote", 0.5, 0.6)])
+        model.updateMark("first") { $0.note = "last words" }
+        model.closeProject()                          // before the 0.25 s save
+        let saved = try savedMarks(d).marks
+        XCTAssertEqual(saved.map(\.id), ["first", "remote"])
+        XCTAssertEqual(saved[0].note, "last words")
+        XCTAssertFalse(model.marksDirty)
+        XCTAssertTrue(model.marksOnDisk.isEmpty)
+    }
+
+    /// marks.json from a newer app: this one never writes it, on leaving or after an edit, with or without a change.
+    func testAMarksFileFromANewerAppIsNeverWritten() throws {
+        let d = try makeProject("marks-newer")
+        try writeMarksFile(d, [markRow("first", 0.1, 0.2)], extra: #","layers":[1,2]"#, version: schemaVersion + 1)
+        let before = try bytes(d)
+        let model = AppModel()
+        model.open(d)
+        XCTAssertTrue(model.marksUnreadable, "saving is stopped, as for a file that does not read")
+        XCTAssertFalse(model.writeMarksNow())
+        model.cursor = 0.4
+        model.addMark()                               // an edit while stopped
+        settle(0.5)
+        XCTAssertEqual(try bytes(d), before)
+        model.closeProject()
+        XCTAssertEqual(try bytes(d), before)
+
+        // it becomes a newer app's file while the song is open, after the last check: leaving does not write it
+        let e = try makeProject("marks-newer-later")
+        try writeMarks(e, [markRow("first", 0.1, 0.2)])
+        model.open(e)
+        model.updateMark("first") { $0.note = "mine" }
+        try writeMarksFile(e, [markRow("first", 0.1, 0.2)], version: schemaVersion + 1)
+        let newer = try bytes(e)
+        model.closeProject()
+        XCTAssertEqual(try bytes(e), newer)
+
+        // the phone's ops on a project that is not open do not write it either
+        let op = LinkOp(op_id: "op-1", type: .addMark, mark_id: "mphone1", start: 0.3, end: 0.3)
+        let answer = try XCTUnwrap(model.applyMobileOps(LinkOpBatchRequest(client_id: "dev", ops: [op]),
+                                                        forSlug: e.lastPathComponent, inDir: e))
+        XCTAssertEqual(answer.receipts.map(\.status), ["rejected"])
+        XCTAssertEqual(answer.receipts.first?.reason, "marks_unreadable")
+        XCTAssertEqual(try bytes(e), newer)
+    }
+
+    // MARK: 모두 마커 추가 belongs to its project
+
+    private func projectWithSuggestions(_ name: String) throws -> URL {
+        let d = try makeProject(name)
+        try writeMarks(d, [markRow("m1", 0.2, 0.2)])
+        try #"{"schema_version":1,"searches":[{"mark_id":"m1","template":[0.2,0.21],"suggestions":[{"id":"m1@500","start":0.5,"end":0.5,"score":0.9},{"id":"m1@700","start":0.7,"end":0.7,"score":0.8},{"id":"m1@900","start":0.9,"end":0.9,"score":0.7}]}]}"#
+            .write(to: d.appendingPathComponent("suggestions.json"), atomically: true, encoding: .utf8)
+        return d
+    }
+
+    func testTheLastAcceptAllIsForgottenWhenTheProjectIsLeft() throws {
+        let model = AppModel()
+        defer { model.closeProject() }
+
+        // another song opened
+        let a = try projectWithSuggestions("accept-a")
+        model.open(a)
+        model.acceptAllSuggestions(from: "m1")
+        XCTAssertEqual(model.lastAcceptedAll.count, 3)
+        let b = try makeProject("accept-b")
+        try writeMarks(b, [markRow("other", 0.4, 0.4)])
+        model.open(b)
+        XCTAssertTrue(model.lastAcceptedAll.isEmpty)
+        model.undoAcceptAll()                                        // nothing of the song before to take back
+        XCTAssertEqual(model.marks.map(\.id), ["other"])
+        XCTAssertEqual(try savedMarks(a).marks.count, 4, "the marks made in the first song stay in it")
+
+        // the project closed
+        let c = try projectWithSuggestions("accept-c")
+        model.open(c)
+        model.acceptAllSuggestions(from: "m1")
+        XCTAssertEqual(model.lastAcceptedAll.count, 3)
+        model.closeProject()
+        XCTAssertTrue(model.lastAcceptedAll.isEmpty)
+        XCTAssertEqual(try savedMarks(c).marks.count, 4)
+
+        // a beat opened over the song
+        let e = try projectWithSuggestions("accept-e")
+        model.open(e)
+        model.acceptAllSuggestions(from: "m1")
+        XCTAssertEqual(model.lastAcceptedAll.count, 3)
+        let beat = try makeProject("accept-beat")
+        try #"{"schema_version":1,"kind":"beat","title":"Beat"}"#
+            .write(to: beat.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        model.open(beat)
+        model.beat?.player.headless = true
+        XCTAssertNotNil(model.beat)
+        XCTAssertTrue(model.lastAcceptedAll.isEmpty)
+        XCTAssertEqual(try savedMarks(e).marks.count, 4)
+
+        // the same song opened again keeps nothing either
+        model.open(e)
+        XCTAssertTrue(model.lastAcceptedAll.isEmpty)
+        XCTAssertEqual(model.marks.count, 4)
+    }
+
+    // MARK: the phone's receipts
+
+    /// Past 2,000 receipts the oldest go, in the order they were made. With ids that sort backwards (each newer one
+    /// before the older ones) the newest must still be the ones kept: sending the last op again is a duplicate.
+    func testReceiptsPast2000LetTheOldestGoNotTheFirstByName() throws {
+        XCTAssertEqual(MobileReceiptsFile.maxReceipts, 2000)
+        let d = try makeProject("receipts")
+        try writeMarks(d, [markRow("m1", 0.2, 0.3)])
+        let model = AppModel()
+        let slug = d.lastPathComponent
+        let total = 2005
+        // op-9999 first, then op-9998, …: every later id sorts before every earlier one
+        let ids = (0..<total).map { String(format: "op-%04d", 9999 - $0) }
+        let ops = ids.enumerated().map { i, id in
+            LinkOp(op_id: id, type: .requestAI, mark_id: "m1", requested: i % 2 == 0)
+        }
+        let first = try XCTUnwrap(model.applyMobileOps(LinkOpBatchRequest(client_id: "dev", ops: ops), forSlug: slug, inDir: d))
+        XCTAssertEqual(Set(first.receipts.map(\.status)), ["applied"])
+
+        let file = try JSONDecoder().decode(MobileReceiptsFile.self, from: bytes(d, ".mobile_receipts.json"))
+        XCTAssertEqual(file.applied_ops.count, 2000)
+        XCTAssertEqual(file.applied_order.count, 2000)
+        XCTAssertEqual(Set(file.applied_order), Set(file.applied_ops.keys))
+        XCTAssertEqual(file.applied_order, ids.suffix(2000).map { "dev:\($0)" }, "oldest first, as they were applied")
+        for gone in ids.prefix(5) { XCTAssertNil(file.applied_ops["dev:\(gone)"], gone) }
+        for kept in ids.suffix(5) { XCTAssertNotNil(file.applied_ops["dev:\(kept)"], kept) }
+
+        // the newest ops sent again (the answer was lost on the way): duplicates, not applied twice
+        let again = try XCTUnwrap(model.applyMobileOps(LinkOpBatchRequest(client_id: "dev", ops: Array(ops.suffix(3))),
+                                                       forSlug: slug, inDir: d))
+        XCTAssertEqual(again.receipts.map(\.status), ["duplicate", "duplicate", "duplicate"])
+        XCTAssertEqual(again.receipts.map(\.mark_id), ["m1", "m1", "m1"])
+    }
+
+    func testReceiptOrderIsRepairedAndWrittenOnlyWhenThereIsOne() throws {
+        // a file from before the order was kept: read, and written back as it was while nothing is recorded
+        let old = #"{"applied_ops":{"b":"m2","a":"m1"},"schema_version":1}"#
+        var file = try JSONDecoder().decode(MobileReceiptsFile.self, from: Data(old.utf8))
+        XCTAssertTrue(file.applied_order.isEmpty)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        XCTAssertEqual(String(decoding: try enc.encode(file), as: UTF8.self), #"{"applied_ops":{"a":"m1","b":"m2"},"schema_version":1}"#)
+
+        // its receipts are the oldest, by name; then the recorded ones in order
+        file.repairOrder()
+        XCTAssertEqual(file.applied_order, ["a", "b"])
+        file.record(key: "0-new", markID: "m3", limit: 3)
+        XCTAssertEqual(file.applied_order, ["a", "b", "0-new"])
+        file.record(key: "0-newer", markID: "", limit: 3)
+        XCTAssertEqual(file.applied_order, ["b", "0-new", "0-newer"])
+        XCTAssertEqual(file.applied_ops, ["b": "m2", "0-new": "m3", "0-newer": ""])
+        file.record(key: "0-new", markID: "m9", limit: 3)             // the same op again keeps its place
+        XCTAssertEqual(file.applied_order, ["b", "0-new", "0-newer"])
+        XCTAssertEqual(file.applied_ops["0-new"], "m9")
+        XCTAssertEqual(try JSONDecoder().decode(MobileReceiptsFile.self, from: try enc.encode(file)), file)
+
+        // an order that does not match the map (keys gone, a key twice, keys it never had) is put right
+        var bent = MobileReceiptsFile(applied_ops: ["x": "", "y": "", "z": ""], applied_order: ["gone", "y", "y", "x"])
+        bent.repairOrder()
+        XCTAssertEqual(bent.applied_order, ["z", "y", "x"])
+    }
+
+    // MARK: beat.json
+
+    private func makeBeatFolder(_ name: String) throws -> URL {
+        let d = try makeProject(name)
+        try FileManager.default.removeItem(at: d.appendingPathComponent("marks.json"))
+        try #"{"schema_version":1,"kind":"beat","title":"\#(name)"}"#
+            .write(to: d.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        return d
+    }
+
+    private func openBeat(_ d: URL) -> BeatModel {
+        let m = BeatModel(root: d, title: "beat")
+        m.player.headless = true
+        m.previewOnPick = false
+        return m
+    }
+
+    /// beat.json rewritten by another writer with one change (as the app writes it).
+    private func writeBeatElsewhere(_ d: URL, tempo: Double) throws -> Data {
+        var doc = try JSONDecoder().decode(BeatDocument.self, from: bytes(d, "beat.json"))
+        doc.tempo = tempo
+        let data = try XCTUnwrap(ProjectFiles.encoded(doc))
+        try data.write(to: d.appendingPathComponent("beat.json"), options: .atomic)
+        return data
+    }
+
+    private func conflictCopies(_ d: URL) throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("beat.conflict-") }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func savedTempo(_ d: URL) throws -> Double {
+        try JSONDecoder().decode(BeatDocument.self, from: bytes(d, "beat.json")).tempo
+    }
+
+    /// A beat that was only opened is not written when it is closed: what another writer put in beat.json stays.
+    func testClosingAnUntouchedBeatLeavesBeatJSONAsItIs() throws {
+        let d = try makeBeatFolder("beat-untouched")
+        let first = openBeat(d)                       // no beat.json yet: the template is written
+        XCTAssertFalse(first.isDirty)
+        first.close()
+        let made = try bytes(d, "beat.json")
+
+        let m = openBeat(d)
+        XCTAssertFalse(m.isDirty)
+        let outside = try writeBeatElsewhere(d, tempo: 133)
+        XCTAssertNotEqual(outside, made)
+        XCTAssertTrue(m.flush(), "nothing to save is not a failed save")
+        XCTAssertEqual(try bytes(d, "beat.json"), outside)
+        m.close()
+        XCTAssertEqual(try bytes(d, "beat.json"), outside)
+        XCTAssertEqual(try savedTempo(d), 133)
+        XCTAssertTrue(try conflictCopies(d).isEmpty)
+
+        // through the app, the way a beat is really left
+        let app = AppModel()
+        app.open(d)
+        app.beat?.player.headless = true
+        XCTAssertEqual(app.beat?.doc.tempo, 133)
+        let later = try writeBeatElsewhere(d, tempo: 71)
+        app.flush()                                   // quitting
+        XCTAssertEqual(try bytes(d, "beat.json"), later)
+        app.closeProject()
+        XCTAssertEqual(try bytes(d, "beat.json"), later)
+        XCTAssertTrue(try conflictCopies(d).isEmpty)
+    }
+
+    /// An edit made here is saved, and what something else had written into beat.json meanwhile is kept beside it.
+    func testSavingOverAnOutsideChangeKeepsACopyOfIt() throws {
+        let d = try makeBeatFolder("beat-conflict")
+        let m = openBeat(d)
+        defer { m.close() }
+        let outside = try writeBeatElsewhere(d, tempo: 77)
+
+        m.setTempo(99)
+        XCTAssertTrue(m.isDirty)
+        XCTAssertTrue(m.flush())
+        XCTAssertFalse(m.isDirty)
+        XCTAssertEqual(try savedTempo(d), 99, "this app's beat is the one saved")
+        let copies = try conflictCopies(d)
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: copies[0]), outside, "the other writer's file, byte for byte")
+        XCTAssertEqual(m.lastConflictBackup?.lastPathComponent, copies[0].lastPathComponent)
+        XCTAssertTrue(m.status.contains(copies[0].lastPathComponent), m.status)
+
+        // its own file is not an outside change: more edits and saves make no more copies
+        m.setTempo(101)
+        XCTAssertTrue(m.flush())
+        m.setTempo(103)
+        settle(0.5)                                   // the debounced save
+        XCTAssertFalse(m.isDirty)
+        XCTAssertEqual(try savedTempo(d), 103)
+        XCTAssertEqual(try conflictCopies(d).count, 1)
+
+        // a second outside change in the same second gets its own copy
+        let outside2 = try writeBeatElsewhere(d, tempo: 55)
+        m.setTempo(105)
+        XCTAssertTrue(m.flush())
+        let all = try conflictCopies(d)
+        XCTAssertEqual(all.count, 2)
+        XCTAssertTrue(try all.contains { try Data(contentsOf: $0) == outside2 })
+        XCTAssertEqual(try savedTempo(d), 105)
+
+        // a file that already holds exactly what is about to be written is not a conflict
+        m.setTempo(107)
+        try XCTUnwrap(ProjectFiles.encoded(m.doc)).write(to: d.appendingPathComponent("beat.json"), options: .atomic)
+        XCTAssertTrue(m.flush())
+        XCTAssertEqual(try conflictCopies(d).count, 2)
+        XCTAssertEqual(try savedTempo(d), 107)
+    }
+
+    /// Closing an edited beat saves it, also over an outside change (kept as a copy).
+    func testClosingAnEditedBeatSavesIt() throws {
+        let d = try makeBeatFolder("beat-close")
+        let m = openBeat(d)
+        m.setTempo(111)
+        XCTAssertTrue(m.isDirty)
+        m.close()                                     // before the debounced save
+        XCTAssertEqual(try savedTempo(d), 111)
+        XCTAssertTrue(try conflictCopies(d).isEmpty)
+
+        let n = openBeat(d)
+        let outside = try writeBeatElsewhere(d, tempo: 66)
+        n.setTempo(112)
+        n.close()
+        XCTAssertEqual(try savedTempo(d), 112)
+        let copies = try conflictCopies(d)
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(try Data(contentsOf: copies[0]), outside)
+    }
+
+    /// A save that fails leaves the beat unsaved: it is tried again, not taken as done.
+    func testAFailedBeatSaveIsNotTakenAsSaved() throws {
+        let d = try makeBeatFolder("beat-fail")
+        let m = openBeat(d)
+        defer { m.close() }
+        let before = try bytes(d, "beat.json")
+        m.setTempo(123)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: d.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d.path) }
+        XCTAssertFalse(m.flush())
+        XCTAssertTrue(m.isDirty)
+        XCTAssertEqual(try bytes(d, "beat.json"), before)
+
+        // an outside change that cannot be copied (the folder takes no new file) is not written over either
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d.path)
+        let outside = try writeBeatElsewhere(d, tempo: 44)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: d.path)
+        XCTAssertFalse(m.flush())
+        XCTAssertTrue(m.isDirty)
+        XCTAssertEqual(try bytes(d, "beat.json"), outside)
+        XCTAssertNil(m.lastConflictBackup)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d.path)
+        XCTAssertTrue(m.flush())
+        XCTAssertFalse(m.isDirty)
+        XCTAssertEqual(try savedTempo(d), 123)
+        XCTAssertEqual(try conflictCopies(d).count, 1)
+    }
+}

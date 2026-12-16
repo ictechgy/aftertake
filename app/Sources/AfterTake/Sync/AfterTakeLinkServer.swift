@@ -145,6 +145,12 @@ public final class InMemoryLinkDeviceStore: LinkDeviceStore, @unchecked Sendable
 // MARK: - HTTP Server + Bonjour + SSE
 
 /// Local HTTP + Bonjour + Server-Sent Events server for Mac <-> iOS AfterTake Link synchronization.
+///
+/// Network policy: Tailscale and this Mac only, unless `allowLAN` is set. Without it the listeners are bound to
+/// 127.0.0.1 and to this Mac's Tailscale addresses (nothing listens on the Wi-Fi address), a connection from any
+/// other address is answered 403 before a byte of it is read, and a pairing link is only made for a Tailscale
+/// address. With it one listener takes every interface and private-network peers are served too: plain HTTP on
+/// the local network, which is why it is a setting the user turns on.
 public final class AfterTakeLinkServer: @unchecked Sendable {
     public typealias ProjectsProvider = @Sendable () async -> [LinkProjectSummary]
     public typealias StateProvider = @Sendable (_ slug: String) async -> LinkProjectState?
@@ -198,6 +204,8 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
     public let serverName: String
     private let appVersion: String
     private let enableBonjour: Bool
+    /// Serve private-network (same Wi-Fi) peers too. Off: Tailscale and this Mac only.
+    public let allowLAN: Bool
     public let deviceStore: LinkDeviceStore
     private let projectsProvider: ProjectsProvider
     private let stateProvider: StateProvider
@@ -215,7 +223,15 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
     private let transcodeSemaphore = DispatchSemaphore(value: 2)
     private let alacCacheDir: URL
 
+    /// Every interface with `allowLAN`; 127.0.0.1 without it (the Tailscale addresses are in `tailnetListeners`).
     private var listener: NWListener?
+    /// Without `allowLAN`: one listener per Tailscale address of this Mac, on the port `listener` got.
+    private var tailnetListeners: [String: NWListener] = [:]
+    private var tailnetReady: Set<String> = []
+    private var tailnetStarting = 0
+    /// Tests only: the address a connection is taken to come from (a loopback socket cannot come from anywhere
+    /// else). Set before `start()`.
+    var peerAddressForTesting: (@Sendable (NWEndpoint) -> String?)?
     private var listenerGeneration: Int = 0
     private var startContinuation: CheckedContinuation<Int, Error>?
     private var activeConnections: [ObjectIdentifier: ActiveConn] = [:]
@@ -238,6 +254,8 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
     private static let maxBodyBytes = 2 * 1024 * 1024
     private static let streamChunkSize = 256 * 1024
     private static let maxConcurrentConnections = 32
+    /// Event streams open at once (the Windows app's `MAX_STREAMS`): one more is answered 503.
+    static let maxSSEConnections = 32
     private static let maxConnectionsPerIP = 8
     private static let framingDeadlineSeconds: TimeInterval = 10
     private static let maxPairFailuresPerIP = 5
@@ -266,6 +284,7 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                 serverName: String = "AfterTake Mac",
                 appVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0",
                 enableBonjour: Bool = false,
+                allowLAN: Bool = false,
                 deviceStore: LinkDeviceStore = UserDefaultsLinkDeviceStore(),
                 projectsProvider: @escaping ProjectsProvider,
                 stateProvider: @escaping StateProvider,
@@ -281,6 +300,7 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
         self.serverName = serverName
         self.appVersion = appVersion
         self.enableBonjour = enableBonjour
+        self.allowLAN = allowLAN
         self.deviceStore = deviceStore
         self.projectsProvider = projectsProvider
         self.stateProvider = stateProvider
@@ -302,6 +322,7 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
         heartbeatTimer?.cancel()
         broadcastTimer?.cancel()
         listener?.cancel()
+        for (_, l) in tailnetListeners { l.cancel() }
         for (_, item) in activeConnections {
             item.deadlineTimer?.cancel()
             item.conn.cancel()
@@ -343,6 +364,24 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
     }
 
     /// Starts the TCP listener (and optional Bonjour advertisement) and returns the bound port.
+    /// Whether nothing holds 127.0.0.1 on this port: a plain bind without address reuse, closed at once.
+    static func loopbackPortFree(_ port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return rc == 0 || errno != EADDRINUSE
+    }
+
     public func start() async throws -> Int {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [weak self] in
@@ -369,9 +408,26 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                     } else {
                         nwPort = .any
                     }
-                    let l = try NWListener(using: params, on: nwPort)
-                    if self.enableBonjour {
-                        l.service = NWListener.Service(name: self.serverName, type: "_aftertake._tcp")
+                    let l: NWListener
+                    if self.allowLAN {
+                        // a server bound to 127.0.0.1 alone (this app with the local network off) does not stop
+                        // a listener on every address from taking the same port: look first
+                        if self.requestedPort != 0, !Self.loopbackPortFree(self.requestedPort) {
+                            throw NWError.posix(.EADDRINUSE)
+                        }
+                        l = try NWListener(using: params, on: nwPort)
+                        // announced on the local network only when the local network is served
+                        if self.enableBonjour {
+                            l.service = NWListener.Service(name: self.serverName, type: "_aftertake._tcp")
+                        }
+                    } else {
+                        // bound to this Mac alone: nothing answers on the Wi-Fi or Ethernet address. Endpoint reuse
+                        // is what lets the Tailscale addresses take the same port beside it (macOS refuses the
+                        // second address otherwise); the same address and port twice is still "in use", as is a
+                        // port another program holds on every address, so a taken port is found as before.
+                        params.allowLocalEndpointReuse = true
+                        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+                        l = try NWListener(using: params)
                     }
                     self.listenerGeneration &+= 1
                     let gen = self.listenerGeneration
@@ -382,14 +438,21 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                         guard let self, self.listenerGeneration == gen else { return }
                         switch state {
                         case .ready:
+                            guard !becameReady else { return }
                             becameReady = true
                             let bound = Int(l?.port?.rawValue ?? self.requestedPort)
                             self._actualPort = bound
                             self.startHeartbeatLocked()
-                            if let cont = self.startContinuation {
-                                self.startContinuation = nil
-                                cont.resume(returning: bound)
+                            if !self.allowLAN {
+                                // the Tailscale addresses, on the same port: start() answers once they are bound
+                                // (or refused), so a pairing link made right after it points at a listening address
+                                self.syncTailnetListenersLocked()
+                                self.queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+                                    guard let self, self.listenerGeneration == gen else { return }
+                                    self.finishStartLocked()
+                                }
                             }
+                            self.finishStartIfSettledLocked()
                         case .waiting(let error):
                             self.cleanupListenerLocked()
                             if let cont = self.startContinuation {
@@ -487,12 +550,52 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
         }
     }
 
+    /// What the QR says. nil when there is no address to offer: without `allowLAN` only a Tailscale address is
+    /// offered, so with Tailscale off there is no link at all (never a Wi-Fi address this server would refuse).
     public func pairingPayload(host: String? = nil) -> LinkPairingPayload? {
         let port = actualPort
         guard port > 0 else { return nil }
-        let chosenHost = host ?? Self.tailscaleIPv4Addresses().first?.ip ?? Self.localIPv4Addresses().first?.ip
+        let chosenHost = Self.advertisedHost(requested: host, allowLAN: allowLAN,
+                                             tailscale: Self.tailscaleIPv4Addresses().map(\.ip),
+                                             local: Self.localIPv4Addresses().map(\.ip))
         guard let chosenHost, !chosenHost.isEmpty else { return nil }
         return LinkPairingPayload(host: chosenHost, port: port, pin: currentPIN, name: serverName)
+    }
+
+    /// The pairing link (`aftertake-link://pair?…`), under the same rule as `pairingPayload`.
+    public func pairingURI(host: String? = nil) -> String? {
+        pairingPayload(host: host)?.urlString
+    }
+
+    /// The address a pairing link carries. One asked for is taken only if this server serves it: a Tailscale
+    /// address, or with `allowLAN` any private one. With none asked for: the first Tailscale address, and only
+    /// with `allowLAN` the first private address of this Mac.
+    public static func advertisedHost(requested: String?, allowLAN: Bool,
+                                      tailscale: [String], local: [String]) -> String? {
+        if let requested {
+            let host = requested.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard LinkValidation.isAllowedLocalHost(host), allowLAN || LinkValidation.isTailscaleHost(host) else {
+                return nil
+            }
+            return host
+        }
+        if let first = tailscale.first(where: { LinkValidation.isTailscaleHost($0) }) { return first }
+        guard allowLAN else { return nil }
+        return local.first { !LinkValidation.isTailscaleHost($0) && LinkValidation.peerAllowed($0, allowLAN: true) }
+    }
+
+    /// Tailscale came up, went down or changed its address: the listeners follow (also checked every 20 s). With
+    /// `allowLAN` the one listener already takes every address.
+    public func refreshNetworkBindings() {
+        queue.async { [weak self] in
+            guard let self, !self.allowLAN, self.listener != nil, self._actualPort > 0 else { return }
+            self.syncTailnetListenersLocked()
+        }
+    }
+
+    /// The Tailscale addresses this server is listening on now (empty with `allowLAN`: it listens on every one).
+    public var boundTailscaleHosts: [String] {
+        queue.sync { tailnetReady.sorted() }
     }
 
     // MARK: - Network Interfaces & QR Code
@@ -576,6 +679,14 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
+        for (_, l) in tailnetListeners {
+            l.stateUpdateHandler = nil
+            l.newConnectionHandler = nil
+            l.cancel()
+        }
+        tailnetListeners.removeAll()
+        tailnetReady.removeAll()
+        tailnetStarting = 0
         _actualPort = 0
         for (_, item) in activeConnections {
             item.deadlineTimer?.cancel()
@@ -590,14 +701,117 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 20, repeating: 20)
         timer.setEventHandler { [weak self] in
-            guard let self, !self.sseClients.isEmpty else { return }
+            guard let self else { return }
+            if !self.allowLAN { self.syncTailnetListenersLocked() }
+            guard !self.sseClients.isEmpty else { return }
             self.sendSSEFrameToAllLocked(Data(": keepalive\n\n".utf8))
         }
         timer.resume()
         heartbeatTimer = timer
     }
 
+    /// start() answers: the port is bound and, without `allowLAN`, every Tailscale address has settled.
+    private func finishStartIfSettledLocked() {
+        guard _actualPort > 0, allowLAN || tailnetStarting == 0 else { return }
+        finishStartLocked()
+    }
+
+    private func finishStartLocked() {
+        guard _actualPort > 0, let cont = startContinuation else { return }
+        startContinuation = nil
+        cont.resume(returning: _actualPort)
+    }
+
+    /// One listener per Tailscale address of this Mac, on the port already bound; one whose address is gone is
+    /// closed. An address that cannot be bound (the port is taken there) is tried again at the next check.
+    private func syncTailnetListenersLocked() {
+        guard !allowLAN, listener != nil, _actualPort > 0,
+              let port = NWEndpoint.Port(rawValue: UInt16(clamping: _actualPort)) else { return }
+        let wanted = Set(Self.tailscaleIPv4Addresses().map(\.ip))
+        for (ip, l) in tailnetListeners where !wanted.contains(ip) {
+            l.stateUpdateHandler = nil
+            l.newConnectionHandler = nil
+            l.cancel()
+            tailnetListeners.removeValue(forKey: ip)
+            tailnetReady.remove(ip)
+        }
+        let gen = listenerGeneration
+        for ip in wanted.sorted() where tailnetListeners[ip] == nil {
+            guard let address = IPv4Address(ip) else { continue }
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true   // beside the 127.0.0.1 listener on this port (see start())
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: port)
+            guard let l = try? NWListener(using: params) else { continue }
+            tailnetListeners[ip] = l
+            tailnetStarting += 1
+            var settled = false
+            l.stateUpdateHandler = { [weak self, weak l] state in
+                guard let self, let l, self.listenerGeneration == gen, self.tailnetListeners[ip] === l else { return }
+                let settle = {
+                    guard !settled else { return }
+                    settled = true
+                    self.tailnetStarting = max(0, self.tailnetStarting - 1)
+                    self.finishStartIfSettledLocked()
+                }
+                switch state {
+                case .ready:
+                    self.tailnetReady.insert(ip)
+                    settle()
+                case .waiting, .failed, .cancelled:
+                    l.stateUpdateHandler = nil
+                    l.newConnectionHandler = nil
+                    l.cancel()
+                    self.tailnetListeners.removeValue(forKey: ip)
+                    self.tailnetReady.remove(ip)
+                    settle()
+                default:
+                    break
+                }
+            }
+            l.newConnectionHandler = { [weak self] conn in
+                self?.acceptLocked(conn)
+            }
+            l.start(queue: queue)
+        }
+    }
+
+    /// The address a connection comes from, as text (`peerAddressForTesting` in tests).
+    private func peerAddressLocked(_ endpoint: NWEndpoint) -> String? {
+        if let fake = peerAddressForTesting { return fake(endpoint) }
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        switch host {
+        case .ipv4(let a): return Self.numericAddress(a.rawValue)
+        case .ipv6(let a): return Self.numericAddress(a.rawValue)
+        case .name(let name, _): return name
+        @unknown default: return nil
+        }
+    }
+
+    /// 4 or 16 address bytes as numbers and dots or colons, with no interface suffix.
+    static func numericAddress(_ raw: Data) -> String? {
+        let family: Int32 = raw.count == 4 ? AF_INET : (raw.count == 16 ? AF_INET6 : -1)
+        guard family != -1 else { return nil }
+        var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        let ok = raw.withUnsafeBytes { inet_ntop(family, $0.baseAddress, &text, socklen_t(text.count)) != nil }
+        return ok ? String(cString: text) : nil
+    }
+
     private func acceptLocked(_ conn: NWConnection) {
+        // Who is connecting comes first, from the socket itself and not from anything the request says: a peer
+        // outside the policy is told 403 and closed before a byte of its request is read.
+        let peer = peerAddressLocked(conn.endpoint)
+        guard let peer, LinkValidation.peerAllowed(peer, allowLAN: allowLAN) else {
+            conn.start(queue: queue)
+            let body = Data("{\"error\":\"Peer not permitted\"}".utf8)
+            var packet = Self.formatHeaderBlock(status: 403, reason: "Forbidden",
+                                                headers: ["Content-Type": "application/json; charset=utf-8",
+                                                          "Content-Length": "\(body.count)", "Connection": "close"])
+            packet.append(body)
+            conn.send(content: packet, contentContext: .finalMessage, isComplete: true,
+                      completion: .contentProcessed { _ in conn.cancel() })
+            queue.asyncAfter(deadline: .now() + 1) { conn.cancel() }   // a peer that never reads is not waited for
+            return
+        }
         let remoteKey = Self.remoteIdentifier(conn.endpoint)
         let nonSSECount = activeConnections.values.filter { !$0.isSSE }.count
         let perIPCount = activeConnections.values.filter { !$0.isSSE && $0.remoteKey == remoteKey }.count
@@ -732,6 +946,9 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
             if name == "content-length", headers["content-length"] != nil {
                 return .error(status: 400, text: "Duplicate Content-Length")
             }
+            if name == "host", headers["host"] != nil {
+                return .error(status: 400, text: "Duplicate Host")
+            }
             headers[name] = val
         }
         if headers["transfer-encoding"] != nil {
@@ -747,6 +964,10 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                 return .error(status: 413, text: "Payload Too Large")
             }
             contentLength = n
+        }
+        // HTTP/1.1 names its host, once: the rebinding check in handleRequest has nothing to check otherwise
+        if version == "HTTP/1.1", (headers["host"] ?? "").isEmpty {
+            return .error(status: 400, text: "Missing Host")
         }
         let bodyStart = headerEnd.upperBound
         let available = buffer.count - bodyStart
@@ -1244,6 +1465,10 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
             guard let self else { return }
             guard self._sessionGeneration == sessionGen else {
                 conn.cancel()
+                return
+            }
+            guard self.sseClients.count < Self.maxSSEConnections else {
+                self.sendErrorAndClose(conn, status: 503, text: "Service Unavailable")
                 return
             }
             let key = ObjectIdentifier(conn)

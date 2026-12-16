@@ -1993,4 +1993,8 @@ T: dict[str, tuple[str, str, str]] = {
         'Adds a little short reverberation to a dry home recording so it sits closer to the song’s space. At 0 the recording is left as it is',
         '自宅で録ったドライな声に短い響きを少し足して、曲の空間に近づけます。0 なら録音そのままです',
         '为在家录制的干声加入少量短混响，使其更贴近歌曲的空间感。为 0 时保持录音原样'),
+    'beat.json이 다른 곳에서 바뀌어 있었어요. 그 내용은 %@에 남겨 두고 지금 비트를 저장했어요': (
+        'beat.json had been changed somewhere else. That version is kept in %@, and the beat as it is now was saved',
+        'beat.json がほかの場所で変更されていました。その内容は %@ に残し、いまのビートを保存しました',
+        'beat.json 已在别处被更改。那份内容保留在 %@ 中，并已保存当前的节拍'),
 }

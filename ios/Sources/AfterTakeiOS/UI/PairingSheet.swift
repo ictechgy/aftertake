@@ -3,8 +3,9 @@ import SwiftUI
 import UIKit
 
 /// Pairing with the Mac over Tailscale. A scanned or pasted link connects at once when it points at a Tailscale
-/// address; anything else is refused with the reason. An address typed by hand may also be a private-network one
-/// (same Wi-Fi), and the sheet says so.
+/// address; anything else is refused with the reason. An address typed by hand may be a private-network one
+/// (same Wi-Fi) only after 같은 Wi-Fi 주소 허용 is turned on here: that connection is not encrypted, and the Mac
+/// has to allow it too.
 struct PairingSheet: View {
     @ObservedObject var store: MobileAppStore
     @Environment(\.dismiss) private var dismiss
@@ -112,7 +113,12 @@ struct PairingSheet: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .studioWell(radius: 9)
-            if !store.isOnline {
+            if store.connectionBlockedByLANPolicy {
+                Text("이 주소는 Tailscale 주소가 아니라서 지금은 연결하지 않아요. 아래 ‘같은 Wi-Fi 주소 허용’을 켜면 다시 연결해요.")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(StudioTheme.caution)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !store.isOnline {
                 Text("Mac과 iPhone 모두 Tailscale이 켜져 있는지, Mac에서 AfterTake가 열려 있는지 확인해 주세요. 연결되면 바로 이어져요.")
                     .font(.system(size: 13))
                     .foregroundStyle(StudioTheme.sub)
@@ -191,6 +197,7 @@ struct PairingSheet: View {
                     .padding(.horizontal, 12).padding(.vertical, 11)
                     .studioField(focused: focus == .host, radius: 9)
                 hostHint(cleanHost)
+                if showsLANToggle(cleanHost) { lanToggle }
             }
 
             HStack(alignment: .top, spacing: 10) {
@@ -240,8 +247,12 @@ struct PairingSheet: View {
                 Button("기존 토큰 유지하고 주소만 바꾸기") {
                     focus = nil
                     let port = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 48120
-                    if store.updateConnectionEndpoint(host: host, port: port) {
-                        dismiss()
+                    let typed = host
+                    // the Mac at the new address is checked first; a refusal stays on the sheet with its reason
+                    Task {
+                        if await store.updateConnectionEndpoint(host: typed, port: port) {
+                            dismiss()
+                        }
                     }
                 }
                 .buttonStyle(StudioTextButtonStyle())
@@ -271,12 +282,40 @@ struct PairingSheet: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(StudioTheme.fixed)
             }
+        } else if MobileAppStore.isLoopbackHost(cleanHost) {
+            Text("이 기기 자신의 주소예요.")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(StudioTheme.sub)
         } else if LinkValidation.isAllowedLocalHost(cleanHost) {
-            Text("Tailscale 주소가 아니에요. 이 주소는 Mac과 같은 Wi-Fi에 있을 때만 연결돼요.")
+            Text(store.allowLAN
+                 ? "Tailscale 주소가 아니에요. Mac과 같은 Wi-Fi에 있을 때만 연결되고, 주고받는 내용이 암호화되지 않아요."
+                 : "Tailscale 주소가 아니에요. 같은 Wi-Fi 주소는 아래 설정을 켜야 연결해요.")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(StudioTheme.caution)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// Shown for a same-Wi-Fi address typed here, for a saved one, and whenever it is on (so it can be turned off).
+    private func showsLANToggle(_ cleanHost: String) -> Bool {
+        if store.allowLAN || store.connectionBlockedByLANPolicy { return true }
+        return !cleanHost.isEmpty && LinkValidation.isAllowedLocalHost(cleanHost)
+            && !MobileAppStore.hostPermitted(cleanHost, allowLAN: false)
+    }
+
+    private var lanToggle: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("같은 Wi-Fi 주소 허용", isOn: $store.allowLAN)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(StudioTheme.ink)
+                .tint(StudioTheme.caution)
+            Text("암호화되지 않은 연결이에요. 믿을 수 있는 내 Wi-Fi에서만 켜 주세요. Mac에서도 같은 Wi-Fi 연결을 허용해야 해요.")
+                .font(.system(size: 12))
+                .foregroundStyle(StudioTheme.sub)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .studioWell(radius: 9)
     }
 
     // MARK: - Checklist, notices

@@ -6551,6 +6551,28 @@
         }
       }
     },
+    "beat.json이 다른 곳에서 바뀌어 있었어요. 그 내용은 %@에 남겨 두고 지금 비트를 저장했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "beat.json had been changed somewhere else. That version is kept in %@, and the beat as it is now was saved"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "beat.json がほかの場所で変更されていました。その内容は %@ に残し、いまのビートを保存しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "beat.json 已在别处被更改。那份内容保留在 %@ 中，并已保存当前的节拍"
+          }
+        }
+      }
+    },
     "iPhone AfterTake 앱에서 QR을 스캔하거나 주소와 PIN을 입력해요.": {
       "localizations": {
         "en": {

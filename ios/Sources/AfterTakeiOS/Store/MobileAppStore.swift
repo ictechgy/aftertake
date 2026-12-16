@@ -131,6 +131,16 @@ final class MobileAppStore: ObservableObject {
     @Published var pairingError: String?
     @Published var showPairingSheet = false
     @Published var pendingPairingPayload: LinkPairingPayload?
+    /// 같은 Wi-Fi 주소 허용: off unless the user turns it on. Off, only a Tailscale address (and this device itself)
+    /// is connected to, and the token is never sent anywhere else: a private-network address is plain HTTP that
+    /// anyone on that network can read.
+    @Published var allowLAN = false {
+        didSet {
+            guard allowLAN != oldValue else { return }
+            defaults.set(allowLAN, forKey: Self.allowLANKey)
+            connectionPolicyChanged()
+        }
+    }
 
     // MARK: - Library & Sync State
 
@@ -240,6 +250,7 @@ final class MobileAppStore: ObservableObject {
     private static let hostKey = "afterTakeLink.host"
     private static let portKey = "afterTakeLink.port"
     private static let serverNameKey = "afterTakeLink.serverName"
+    private static let allowLANKey = "afterTakeLink.allowLAN"
 
     init() {
         let baseSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -259,6 +270,7 @@ final class MobileAppStore: ObservableObject {
         self.pairedServerName = defaults.string(forKey: Self.serverNameKey) ?? ""
         let savedID = defaults.string(forKey: Self.serverIDKey) ?? ""
         self.pairedServerID = savedID.isEmpty ? (pairedHost.isEmpty ? "" : "legacy-\(pairedHost)") : savedID
+        self.allowLAN = defaults.bool(forKey: Self.allowLANKey)   // no didSet inside init
 
         self.isPaired = !pairedServerID.isEmpty && !pairedHost.isEmpty
             && (KeychainTokenStore.loadToken(forServerID: pairedServerID) != nil)
@@ -337,6 +349,10 @@ final class MobileAppStore: ObservableObject {
             pairingError = Self.badHostMessage
             return false
         }
+        guard Self.hostPermitted(cleanHost, allowLAN: allowLAN) else {
+            pairingError = Self.lanNotAllowedMessage
+            return false
+        }
         guard !cleanPIN.isEmpty else {
             pairingError = "Mac 화면에 표시된 6자리 PIN을 입력해 주세요."
             return false
@@ -363,6 +379,10 @@ final class MobileAppStore: ObservableObject {
             let switchedServer = !pairedServerID.isEmpty && pairedServerID != newServerID
             if switchedServer {
                 resetSessionForServerSwitch()
+            } else if !Self.sameEndpoint(pairedHost, pairedPort, cleanHost, port) {
+                // the same Mac at another address: answers still on their way from the old one (a 401, an op
+                // batch, an event) are not this session's
+                beginSessionAtNewEndpoint()
             }
 
             pairedServerID = newServerID
@@ -391,10 +411,12 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
-    /// Keeps the token and points it at a new address (the Mac's Tailscale IP changed). false: the address is not
-    /// one this app connects to, and `pairingError` says so.
+    /// Keeps the token and points it at a new address (the Mac's Tailscale IP changed). The token goes to the new
+    /// address only after the Mac there said, without the token, that it is the paired one (`/api/v1/info`
+    /// `server_id`); an address outside Tailscale is plain HTTP that anyone on the network can answer, so it always
+    /// takes a new pairing with the PIN. false: nothing changed, and `pairingError` says why.
     @discardableResult
-    func updateConnectionEndpoint(host: String, port: Int) -> Bool {
+    func updateConnectionEndpoint(host: String, port: Int) async -> Bool {
         let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanHost.isEmpty, port > 0, port <= 65535 else {
             pairingError = "Mac 주소 또는 포트를 확인해 주세요."
@@ -404,7 +426,45 @@ final class MobileAppStore: ObservableObject {
             pairingError = Self.badHostMessage
             return false
         }
+        guard isPaired, !pairedServerID.isEmpty else {
+            pairingError = "아직 연결된 Mac이 없어요. PIN으로 연결해 주세요."
+            return false
+        }
+        if Self.sameEndpoint(pairedHost, pairedPort, cleanHost, port) {
+            pairingError = nil
+            return true
+        }
+        guard Self.tokenMayMove(to: cleanHost) else {
+            pairingError = Self.repairForLANMessage
+            return false
+        }
+        guard !pairedServerID.hasPrefix("legacy-") else {
+            // paired before the Mac told its id: there is nothing to check the new address against
+            pairingError = Self.repairUnknownMacMessage
+            return false
+        }
+
+        let expectedID = pairedServerID
+        let sGen = sessionGeneration
+        isPairing = true
+        defer { isPairing = false }
+        let info: LinkServerInfo
+        do {
+            info = try await client.fetchInfo(host: cleanHost, port: port)
+        } catch {
+            guard sessionGeneration == sGen else { return false }
+            pairingError = "그 주소에서 Mac AfterTake를 찾지 못했어요. 주소와 포트를 확인해 주세요."
+            return false
+        }
+        // unpaired or paired again while the check was out: this answer is about a session that is over
+        guard sessionGeneration == sGen, isPaired, pairedServerID == expectedID else { return false }
+        guard let answeredID = info.server_id, !answeredID.isEmpty, answeredID == expectedID else {
+            pairingError = Self.differentMacMessage
+            return false
+        }
+
         pairingError = nil
+        beginSessionAtNewEndpoint()
         pairedHost = cleanHost
         pairedPort = port
         defaults.set(cleanHost, forKey: Self.hostKey)
@@ -420,10 +480,97 @@ final class MobileAppStore: ObservableObject {
         return true
     }
 
+    /// The same Mac at another address: a new session. Whatever is still on its way from the old address (a 401
+    /// that would unpair, an event, an op batch's answer, a download) belongs to the session before and is dropped
+    /// by every `sessionGeneration` check. The queue and the song on screen stay: ops are sent again and the Mac
+    /// answers "duplicate" for the ones it already has.
+    private func beginSessionAtNewEndpoint() {
+        sessionGeneration &+= 1
+        loadGeneration &+= 1
+        sseTask?.cancel()
+        sseTask = nil
+        isOnline = false
+        // a download from the old address is dropped when it lands: forget it now so the song loads it again
+        for (_, t) in slotLoadTasks { t.cancel() }
+        slotLoadTasks.removeAll()
+        inFlightLoads.removeAll()
+        loadingAssetIDs.removeAll()
+    }
+
+    // MARK: - Connection policy (Tailscale by default, same-Wi-Fi only when allowed)
+
+    nonisolated static func sameEndpoint(_ hostA: String, _ portA: Int, _ hostB: String, _ portB: Int) -> Bool {
+        portA == portB && hostA.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == hostB.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// This device itself (the simulator talking to the Mac it runs on).
+    nonisolated static func isLoopbackHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        return parts.count == 4 && octets.count == 4 && octets[0] == 127
+    }
+
+    /// Whether this app connects to the address: Tailscale and this device always, any other private-network
+    /// address only with 같은 Wi-Fi 주소 허용 on. An internet address never.
+    nonisolated static func hostPermitted(_ host: String, allowLAN: Bool) -> Bool {
+        if LinkValidation.isTailscaleHost(host) || isLoopbackHost(host) { return true }
+        return allowLAN && LinkValidation.isAllowedLocalHost(host)
+    }
+
+    /// Whether a token already held may be pointed at the address without a new pairing: only where the network
+    /// itself says who answers (Tailscale, this device).
+    nonisolated static func tokenMayMove(to host: String) -> Bool {
+        LinkValidation.isTailscaleHost(host) || isLoopbackHost(host)
+    }
+
+    /// The token for the paired Mac, or nil when the saved address is one this app does not connect to now (a
+    /// same-Wi-Fi address with the setting off): nothing is sent there, and the pairing sheet says why.
+    private func linkToken() -> String? {
+        guard !pairedServerID.isEmpty, Self.hostPermitted(pairedHost, allowLAN: allowLAN) else { return nil }
+        return KeychainTokenStore.loadToken(forServerID: pairedServerID)
+    }
+
+    /// The saved Mac is at a same-Wi-Fi address and the setting is off: paired, but not connected to.
+    var connectionBlockedByLANPolicy: Bool {
+        isPaired && !pairedHost.isEmpty && !Self.hostPermitted(pairedHost, allowLAN: allowLAN)
+    }
+
+    private func connectionPolicyChanged() {
+        guard isPaired else { return }
+        if connectionBlockedByLANPolicy {
+            sessionGeneration &+= 1   // answers still on their way from that address are dropped
+            sseTask?.cancel()
+            sseTask = nil
+            isOnline = false
+            return
+        }
+        guard sseTask == nil else { return }
+        startSSE()
+        Task {
+            await refreshProjects()
+            await flushAllPendingOps()
+            if let slug = activeSlug {
+                await refreshActiveProjectStateOnly(forSlug: slug)
+            }
+        }
+    }
+
     static let notTailscaleLinkMessage =
         "이 연결 링크는 Tailscale 주소가 아니에요. Mac에서 Tailscale을 켠 뒤 ‘iPhone 연결’ 창을 다시 열어 QR을 스캔해 주세요."
     static let badHostMessage =
         "Mac의 Tailscale IP(100.x.y.z)를 입력해 주세요. 인터넷 주소로는 연결하지 않아요."
+    static let lanNotAllowedMessage =
+        "Tailscale 주소가 아니에요. 같은 Wi-Fi 주소로 연결하려면 아래 ‘같은 Wi-Fi 주소 허용’을 켜 주세요. 이 연결은 암호화되지 않아요."
+    static let repairForLANMessage =
+        "같은 Wi-Fi 주소로 바꿀 때는 기존 연결을 그대로 쓸 수 없어요. Mac의 PIN을 넣고 ‘연결하기’로 다시 연결해 주세요."
+    static let repairUnknownMacMessage =
+        "이 연결은 Mac을 확인할 정보가 없어 주소만 바꿀 수 없어요. Mac의 PIN을 넣고 ‘연결하기’로 다시 연결해 주세요."
+    static let differentMacMessage =
+        "그 주소의 Mac은 연결해 둔 Mac이 아니에요. 그 Mac에 연결하려면 PIN을 넣고 ‘연결하기’를 눌러 주세요."
 
     func unpair() {
         let oldID = pairedServerID
@@ -493,7 +640,7 @@ final class MobileAppStore: ObservableObject {
     private func startSSE() {
         sseTask?.cancel()
         guard isPaired, !pairedServerID.isEmpty,
-              let token = KeychainTokenStore.loadToken(forServerID: pairedServerID) else {
+              let token = linkToken() else {
             isOnline = false
             return
         }
@@ -556,7 +703,7 @@ final class MobileAppStore: ObservableObject {
     // MARK: - Projects & State
 
     func refreshProjects() async {
-        guard isPaired, let token = KeychainTokenStore.loadToken(forServerID: pairedServerID) else { return }
+        guard isPaired, let token = linkToken() else { return }
         let sGen = sessionGeneration
         isLoadingProjects = true
         defer { isLoadingProjects = false }
@@ -606,7 +753,7 @@ final class MobileAppStore: ObservableObject {
             applyProjectState(rebased, slug: slug)
         }
 
-        guard isPaired, let token = KeychainTokenStore.loadToken(forServerID: pairedServerID) else { return }
+        guard isPaired, let token = linkToken() else { return }
         do {
             await flushPendingOps(for: slug)
             guard sessionGeneration == sGen, activeSlug == slug, loadGeneration == lGen else { return }
@@ -627,7 +774,7 @@ final class MobileAppStore: ObservableObject {
 
     private func refreshActiveProjectStateOnly(forSlug slug: String) async {
         guard activeSlug == slug, isPaired,
-              let token = KeychainTokenStore.loadToken(forServerID: pairedServerID) else { return }
+              let token = linkToken() else { return }
         let sGen = sessionGeneration
         let lGen = loadGeneration
         do {
@@ -847,7 +994,7 @@ final class MobileAppStore: ObservableObject {
         let preferALAC = asset.format != "f32" && asset.format != "m4a"
         let host = pairedHost
         let port = pairedPort
-        let token = isPaired ? KeychainTokenStore.loadToken(forServerID: pairedServerID) : nil
+        let token = isPaired ? linkToken() : nil
         let sampleRate = Double(asset.sample_rate ?? state.project.sample_rate)
         let channels = asset.channels ?? state.project.channels
         let targetSampleRate = Double(state.project.sample_rate)
@@ -1333,7 +1480,7 @@ final class MobileAppStore: ObservableObject {
 
     func flushPendingOps(for slug: String) async {
         guard isPaired, !pairedServerID.isEmpty,
-              let token = KeychainTokenStore.loadToken(forServerID: pairedServerID),
+              let token = linkToken(),
               !(pendingOpsBySlug[slug]?.isEmpty ?? true) else { return }
         if isSyncingOps {
             pendingFlushRescan = true
@@ -1344,7 +1491,8 @@ final class MobileAppStore: ObservableObject {
         isSyncingOps = true
         defer {
             isSyncingOps = false
-            if pendingFlushRescan, sessionGeneration == sGen {
+            // also after the session changed under this flush: the one asked for meanwhile was for the new session
+            if pendingFlushRescan {
                 pendingFlushRescan = false
                 Task { await self.flushAllPendingOps() }
             }
@@ -1353,6 +1501,7 @@ final class MobileAppStore: ObservableObject {
         while sessionGeneration == sGen,
               let currentQueue = pendingOpsBySlug[slug], !currentQueue.isEmpty {
             let chunk = Array(currentQueue.prefix(50))
+            let sentIDs = Set(chunk.map(\.op_id))
             do {
                 let resp = try await client.sendOps(
                     host: pairedHost,
@@ -1379,9 +1528,10 @@ final class MobileAppStore: ObservableObject {
                     selectedMarkID = mapped
                 }
 
+                // only what this request carried: an answer never takes out an op it was not sent
                 let handledIDs = Set(resp.receipts.compactMap { r in
                     (r.status == "applied" || r.status == "duplicate" || r.status == "rejected") ? r.op_id : nil
-                })
+                }).intersection(sentIDs)
                 if resp.receipts.contains(where: { $0.status == "rejected" && $0.reason == "project_not_open" }) {
                     showToast("Mac에서 이 곡을 열어야 실행할 수 있어요")
                 } else if resp.receipts.contains(where: { $0.status == "rejected" && $0.reason == "marks_unreadable" }) {
@@ -1407,23 +1557,39 @@ final class MobileAppStore: ObservableObject {
                 } else {
                     nextMap[slug] = updatedQueue
                 }
-                if savePendingOpsToDisk(nextMap) {
-                    pendingOpsBySlug = nextMap
-                }
                 isOnline = true
-                if updatedQueue.isEmpty {
+                // the queue on disk could not be rewritten: the same ops would go out again at once, for ever
+                guard savePendingOpsToDisk(nextMap) else {
+                    showToast("기기에 변경을 저장하지 못했어요")
+                    break
+                }
+                pendingOpsBySlug = nextMap
+                // nothing of this batch was answered: sending it again now would get the same answer
+                if updatedQueue.isEmpty || handledIDs.isEmpty {
                     break
                 }
             } catch LinkClientError.unauthorized {
                 if sessionGeneration == sGen { handleUnauthorizedError() }
                 return
             } catch LinkClientError.notFound, LinkClientError.badRequest {
+                // an answer from the session before (another Mac, another address) says nothing about this queue
+                guard sessionGeneration == sGen else { return }
+                // only the batch that was refused goes: the ops after the first 50, and the ones made while the
+                // request was out, stay queued and saved
+                var remaining = pendingOpsBySlug[slug] ?? []
+                let before = remaining.count
+                remaining.removeAll { sentIDs.contains($0.op_id) }
+                let dropped = before - remaining.count
                 var nextMap = pendingOpsBySlug
-                nextMap.removeValue(forKey: slug)
-                if savePendingOpsToDisk(nextMap) {
-                    pendingOpsBySlug = nextMap
+                nextMap[slug] = remaining.isEmpty ? nil : remaining
+                guard savePendingOpsToDisk(nextMap) else {
+                    showToast("기기에 변경을 저장하지 못했어요")
+                    return
                 }
-                showToast("Mac에서 곡 또는 요청 형식을 찾을 수 없어 대기 작업을 비웠어요")
+                pendingOpsBySlug = nextMap
+                showToast(remaining.isEmpty
+                    ? "Mac이 변경 \(dropped)개를 받지 않아 건너뛰었어요 (곡이 없거나 요청 형식이 달라요)"
+                    : "Mac이 변경 \(dropped)개를 받지 않아 건너뛰었어요. 남은 \(remaining.count)개는 다시 보내요")
                 return
             } catch {
                 // Keep queued ops for transient network or HTTP 500 write errors

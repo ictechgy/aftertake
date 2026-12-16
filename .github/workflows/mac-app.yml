@@ -1,0 +1,44 @@
+# The Mac app's Swift package (`app/`): AfterTakeCore, the AfterTake app target and their unit tests
+# (`app/Tests/AfterTakeTests`), with `swift test` on macOS.
+#
+# The iPhone app (`ios/`) is NOT built or tested here. It is an Xcode project (`ios/AfterTakeiOS.xcodeproj`)
+# with no Swift package target and no tests of its own; what it shares with the Mac app is the AfterTakeCore
+# library of `app/`, and that library is what this workflow builds and tests. A change under `ios/` starts
+# the workflow for that shared code only: it does not show that the iPhone app compiles.
+# `contract/` holds the fixtures the contract tests read.
+name: mac-app
+
+on:
+  push:
+    paths:
+      - "app/**"
+      - "contract/**"
+      - "ios/**"
+      - ".github/workflows/mac-app.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "contract/**"
+      - "ios/**"
+      - ".github/workflows/mac-app.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: swift test (app/)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Test
+        run: swift test --package-path app
