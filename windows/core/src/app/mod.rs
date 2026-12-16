@@ -24,6 +24,7 @@ pub mod deck;
 pub mod easy;
 pub mod folds;
 pub mod marks;
+pub mod search;
 pub mod slots;
 pub mod split;
 pub mod state;
@@ -40,6 +41,8 @@ mod fold_tests;
 #[cfg(test)]
 mod model_state_tests;
 #[cfg(test)]
+mod search_tests;
+#[cfg(test)]
 mod split_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -52,8 +55,8 @@ use crate::error::{CoreError, Result};
 use crate::files::ProjectFiles;
 use crate::model::text::{self, Arg, Text};
 use crate::model::{
-    AppSettingsFile, Candidate, CandidatesFile, CheckupFile, CodecFile, LyricLine, LyricsFile, MarkKind, MarksFile,
-    MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange, StemsFile,
+    AppSettingsFile, Candidate, CandidatesFile, CheckupFile, CodecFile, DonorSearch, LyricLine, LyricsFile, MarkKind,
+    MarksFile, MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange, SimilarSearch, StemsFile,
 };
 use crate::model::{iso, Mark};
 
@@ -117,6 +120,10 @@ pub enum EngineRequest {
     Render { mark_id: String, args: Vec<String> },
     /// `checkup <project>`: 곡 점검.
     Checkup { args: Vec<String> },
+    /// `similar <project> <mark>`: 비슷한 곳 찾기.
+    Similar { mark_id: String, args: Vec<String> },
+    /// `donors <project> <mark>`: 다른 반복 찾기.
+    Donors { mark_id: String, args: Vec<String> },
     /// `stems-local <project> --mode <m> --quality <q> [--accept-research-weights]`: 로컬 스템 분리.
     Stems { args: Vec<String> },
     /// `stems-restore <project> --json`: 이전 스템 되돌리기.
@@ -167,7 +174,10 @@ pub struct SongApp {
     pub(crate) archived: BTreeSet<String>,
     pub(crate) checkup: Option<CheckupFile>,
     pub(crate) dismissed_findings: BTreeSet<String>,
-    /// app.json as read: what this build does not change of it (suggestions dismissed, 완성본 settings, the
+    pub(crate) searches: Vec<SimilarSearch>,
+    pub(crate) donor_searches: Vec<DonorSearch>,
+    pub(crate) dismissed_suggestions: BTreeSet<String>,
+    /// app.json as read: what this build does not change of it (완성본 settings, the
     /// linked beat, fields it has no name for) is written back as it was.
     pub(crate) settings: AppSettingsFile,
     pub(crate) stems: Option<StemsFile>,
@@ -226,6 +236,9 @@ pub struct SongApp {
     pub(crate) render_again: Vec<String>,
     pub(crate) render_after_stop: BTreeSet<String>,
     pub(crate) checking_up: bool,
+    pub(crate) searching_mark_id: Option<String>,
+    pub(crate) searching_donors_mark_id: Option<String>,
+    pub(crate) last_accepted_all: Vec<String>,
     /// a local split or a restore of the kept stems, one at a time
     pub(crate) stem_job: Option<split::StemJob>,
 
@@ -269,6 +282,9 @@ impl SongApp {
             archived: BTreeSet::new(),
             checkup: None,
             dismissed_findings: BTreeSet::new(),
+            searches: Vec::new(),
+            donor_searches: Vec::new(),
+            dismissed_suggestions: BTreeSet::new(),
             settings: AppSettingsFile::default(),
             stems: None,
             melody: None,
@@ -314,6 +330,9 @@ impl SongApp {
             render_again: Vec::new(),
             render_after_stop: BTreeSet::new(),
             checking_up: false,
+            searching_mark_id: None,
+            searching_donors_mark_id: None,
+            last_accepted_all: Vec::new(),
             stem_job: None,
             status: None,
             status_serial: 0,
@@ -466,6 +485,8 @@ impl SongApp {
         self.reload_settings();
         self.reload_candidates(deck);
         self.reload_checkup();
+        self.reload_suggestions();
+        self.reload_donors();
         self.reload_stems();
         self.reload_melody();
         self.reload_master(deck);
@@ -504,7 +525,13 @@ impl SongApp {
         self.selection_band = None;
         self.checkup = None;
         self.dismissed_findings.clear();
+        self.searches.clear();
+        self.donor_searches.clear();
+        self.dismissed_suggestions.clear();
         self.checking_up = false;
+        self.searching_mark_id = None;
+        self.searching_donors_mark_id = None;
+        self.last_accepted_all.clear();
         self.stem_job = None;
         self.settings = AppSettingsFile::default();
         self.stems = None;
@@ -601,6 +628,8 @@ impl SongApp {
             "marks.json" => self.reload_marks(),
             "app.json" => self.reload_settings(),
             "checkup.json" => self.reload_checkup(),
+            "suggestions.json" => self.reload_suggestions(),
+            "donors.json" => self.reload_donors(),
             "stems.json" => self.reload_stems(),
             "melody.json" => self.reload_melody(),
             "master.json" => self.reload_master(deck),
@@ -645,6 +674,7 @@ impl SongApp {
         let s: AppSettingsFile = self.read("app.json").unwrap_or_default();
         self.lyrics_offset = s.lyrics_offset;
         self.dismissed_findings = s.dismissed_findings.iter().flatten().cloned().collect();
+        self.dismissed_suggestions = s.dismissed_suggestions.iter().flatten().cloned().collect();
         self.archived = s.archived_candidates.iter().flatten().cloned().collect();
         self.settings = s;
         self.rebuild_words();
@@ -657,6 +687,7 @@ impl SongApp {
         let mut s = self.settings.clone();
         s.lyrics_offset = self.lyrics_offset;
         s.dismissed_findings = (!self.dismissed_findings.is_empty()).then(|| self.dismissed_findings.iter().cloned().collect());
+        s.dismissed_suggestions = (!self.dismissed_suggestions.is_empty()).then(|| self.dismissed_suggestions.iter().cloned().collect());
         s.archived_candidates = (!self.archived.is_empty()).then(|| self.archived.iter().cloned().collect());
         if s.master.as_ref().is_some_and(|m| m.normalized() == crate::model::MasterSettings::default()) {
             s.master = None;
@@ -1087,13 +1118,15 @@ impl SongApp {
 
 /// The files the song screen reads, in the order a look takes them in (ai_marks.json last: the marks, stems
 /// and fixes of the same look are in first).
-pub const WATCHED: [&str; 11] = [
+pub const WATCHED: [&str; 13] = [
     "project.json",
     "lyrics.json",
     "candidates.json",
     "marks.json",
     "app.json",
     "checkup.json",
+    "suggestions.json",
+    "donors.json",
     "stems.json",
     "melody.json",
     "master.json",

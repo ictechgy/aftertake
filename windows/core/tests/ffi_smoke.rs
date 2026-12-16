@@ -704,6 +704,70 @@ fn local_stems_through_the_c_abi() {
     unsafe { aftertake_core_destroy(handle) };
 }
 
+/// Similar-place search, suggestion accept/dismiss/undo-all, donor search, card reference, harmonics, and ListenAt through the C ABI.
+#[test]
+fn similar_and_donor_search_through_the_c_abi() {
+    let dir = TempDir::new("search");
+    let root = dir.0.join("가상의-노래");
+    make_project(&root);
+    let Some(py) = python() else {
+        assert!(std::env::var_os("AFTERTAKE_REQUIRE_ENGINE").is_none(), "AFTERTAKE_REQUIRE_ENGINE is set, and there is no Python to stand in for the engine");
+        return;
+    };
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let config = CString::new(config.to_string()).unwrap();
+    // SAFETY: a NUL-terminated string; no error wanted
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+    ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+
+    let mark_id = ok(handle, json!({"type": "MarkRange", "start": 0.2, "end": 0.3}))["mark_id"].as_str().unwrap().to_string();
+    refused(handle, json!({"type": "SetCardReference", "mark": &mark_id, "ref": "bogus"}), "invalid_argument");
+    refused(handle, json!({"type": "SetHarmonics", "mark": &mark_id, "mode": "bogus"}), "invalid_argument");
+    refused(handle, json!({"type": "ListenAt", "start": 0.8, "end": 0.4}), "invalid_argument");
+    refused(handle, json!({"type": "DismissSuggestion", "id": " "}), "invalid_argument");
+
+    assert_eq!(ok(handle, json!({"type": "FindSimilar", "mark": &mark_id}))["started"], true);
+    let seen = until_done(handle, 60);
+    assert!(seen.iter().any(|e| e["type"] == "engine_done" && e["ok"] == true && e["app"] == "similar"), "{seen:?}");
+
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    let sugs = state["open_mark"]["similar_search"]["suggestions"].as_array().unwrap().clone();
+    assert_eq!(sugs.len(), 2, "{state}");
+    assert_eq!(state["shown_suggestions"].as_array().unwrap().len(), 2);
+
+    let first_id = sugs[0]["id"].as_str().unwrap().to_string();
+    let second_id = sugs[1]["id"].as_str().unwrap().to_string();
+    let s_start = sugs[0]["start"].as_f64().unwrap();
+    let s_end = sugs[0]["end"].as_f64().unwrap();
+    ok(handle, json!({"type": "ListenAt", "start": s_start, "end": s_end}));
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["open_mark"]["similar_search"]["suggestions"][0]["hearing"], true);
+
+    assert_eq!(ok(handle, json!({"type": "DismissSuggestion", "id": second_id}))["dismissed"], true);
+    let accepted = ok(handle, json!({"type": "AcceptSuggestion", "mark": &mark_id, "id": first_id}));
+    assert!(accepted["mark_id"].as_str().is_some(), "{accepted}");
+    assert_eq!(ok(handle, json!({"type": "GetAppState"}))["marks"].as_array().unwrap().len(), 2);
+
+    // Donor search + UseDonor + SetHarmonics
+    ok(handle, json!({"type": "SelectMark", "id": &mark_id}));
+    ok(handle, json!({"type": "SetCardReference", "mark": &mark_id, "ref": "repeat"}));
+    let seen = until_done(handle, 60);
+    assert!(seen.iter().any(|e| e["type"] == "engine_done" && e["ok"] == true && e["app"] == "donors"), "{seen:?}");
+    let donor_id = ok(handle, json!({"type": "GetAppState"}))["open_mark"]["donors"]["donors"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(ok(handle, json!({"type": "UseDonor", "mark": &mark_id, "id": donor_id}))["used"], true);
+    // drain card render started by UseDonor
+    let _ = until_done(handle, 60);
+    ok(handle, json!({"type": "SetHarmonics", "mark": &mark_id, "mode": "gaps"}));
+    let _ = until_done(handle, 60);
+    let after = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(after["open_mark"]["harmonics"], "gaps");
+    assert!((after["open_mark"]["donor_offset"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+
+    // SAFETY: ended once
+    unsafe { aftertake_core_destroy(handle) };
+}
+
 #[cfg(unix)]
 fn built_cdylib() -> PathBuf {
     let exe = std::env::current_exe().unwrap();

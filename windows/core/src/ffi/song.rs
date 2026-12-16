@@ -196,6 +196,31 @@ pub enum SongCommand {
     ShowFindingAgain { id: String },
     ResetDismissedFindings,
 
+    // similar & donors
+    FindSimilar { mark: String },
+    AcceptSuggestion { mark: String, id: String },
+    AcceptAllSuggestions { mark: String },
+    UndoAcceptAll,
+    DismissSuggestion { id: String },
+    FindDonors { mark: String },
+    UseDonor { mark: String, id: String },
+    SetCardReference {
+        mark: String,
+        #[serde(rename = "ref")]
+        reference: String,
+    },
+    SetHarmonics {
+        mark: String,
+        #[serde(default)]
+        mode: Option<String>,
+    },
+    ListenAt {
+        start: f64,
+        end: f64,
+        #[serde(default)]
+        padding: Option<f64>,
+    },
+
     // stems
     /// 로컬 스템 분리 (engine `stems-local`): `mode` vocals (the default), 4stems or 6stems; `quality` fast (the
     /// default) or precise; optional 4stems `model` (`subroformer`, `scnet`, `hybrid`, `htdemucs`);
@@ -564,6 +589,53 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         }
         C::ResetDismissedFindings => {
             app.reset_dismissed_findings();
+            json!({})
+        }
+        C::FindSimilar { mark } => json!({"started": app.find_similar(&mark)}),
+        C::AcceptSuggestion { mark, id } => json!({"mark_id": app.accept_suggestion(&id, &mark)}),
+        C::AcceptAllSuggestions { mark } => json!({"mark_ids": app.accept_all_suggestions(&mark)}),
+        C::UndoAcceptAll => json!({"undone": app.undo_accept_all(deck)}),
+        C::DismissSuggestion { id } => {
+            if id.trim().is_empty() {
+                return Err(invalid("DismissSuggestion needs a suggestion id"));
+            }
+            json!({"dismissed": app.dismiss_suggestion(&id, deck)})
+        }
+        C::FindDonors { mark } => json!({"started": app.find_donors(&mark)}),
+        C::UseDonor { mark, id } => json!({"used": app.use_donor_by_id(&mark, &id)}),
+        C::SetCardReference { mark, reference } => {
+            if reference != "near" && reference != "repeat" {
+                return Err(invalid(format!("ref {reference:?} (near or repeat)")));
+            }
+            app.set_card_reference(&mark, &reference);
+            json!({})
+        }
+        C::SetHarmonics { mark, mode } => {
+            if let Some(v) = mode.as_deref() {
+                if v != "partials" && v != "gaps" {
+                    return Err(invalid(format!("harmonics {v:?} (partials or gaps)")));
+                }
+            }
+            app.set_harmonics(&mark, mode.as_deref());
+            json!({})
+        }
+        C::ListenAt { start, end, padding } => {
+            let s = finite("start", start)?;
+            let e = finite("end", end)?;
+            if e < s {
+                return Err(invalid(format!("the range {s} to {e}")));
+            }
+            let pad = match padding {
+                Some(p) => {
+                    let p = finite("padding", p)?;
+                    if p < 0.0 {
+                        return Err(invalid(format!("padding {p}")));
+                    }
+                    p
+                }
+                None => 0.2,
+            };
+            app.listen_at(s, e, pad, deck);
             json!({})
         }
         C::SeparateLocalStems { mode, quality, model, accept_research_weights } => {

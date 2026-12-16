@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use super::checklist::codec_encoder_note;
 use super::easy::{easy_fixable, easy_short, easy_text, note_keys, EasySound};
 use super::marks::{cards_for, listen_items, ListenItem, MarkState};
+use super::search::SIMILAR_MAX_LENGTH;
 use super::{Deck, SongApp};
 use crate::audio::{MASTER_SLOT, SLOT_COUNT};
 use crate::model::text::{self, Arg, Text};
@@ -104,6 +105,8 @@ impl SongApp {
             "stem": m.stem,
             "pitch": m.pitch,
             "pitch_part": m.pitch_part,
+            "harmonics": m.harmonics,
+            "partials_available": self.partials_available(m),
             "source": m.source,
             "state": state.raw(),
             "fixes": fixes,
@@ -139,12 +142,63 @@ impl SongApp {
                 let kind = crate::model::CardKind::from_raw(&c.kind);
                 json!({
                     "kind": c.kind, "on": c.on, "amount": c.amount, "cents": c.cents, "shift_ms": c.shift_ms, "formant": c.formant,
-                    "ref": c.reference, "active": c.is_active(),
+                    "ref": c.reference, "offset": c.offset, "active": c.is_active(),
                     "label": kind.map_or(Value::Null, |k| text_json(&text::card_label(k))),
                     "hint": kind.map_or(Value::Null, |k| text_json(&text::card_hint(k, m.band().is_some()))),
                 })
             })
             .collect();
+        let similar_search = self.search_for(&m.id).map(|sr| {
+            let items: Vec<Value> = self
+                .suggestions_for(&m.id)
+                .iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "start": s.start,
+                        "end": s.end,
+                        "score": s.score,
+                        "place": text_json(&self.describe_range(s.start, s.end)),
+                        "hearing": self.is_hearing(s.start, s.end),
+                    })
+                })
+                .collect();
+            json!({
+                "algorithm": sr.algorithm,
+                "is_tone": sr.is_tone(),
+                "tone_hz": sr.tone_hz,
+                "query": sr.query,
+                "suggestions": items,
+            })
+        });
+        let donors = self.donor_search_for(m).map(|ds| {
+            let items: Vec<Value> = ds
+                .donors
+                .iter()
+                .map(|d| {
+                    json!({
+                        "id": d.id,
+                        "line": d.line,
+                        "section": d.section,
+                        "text": d.text,
+                        "start": d.start,
+                        "end": d.end,
+                        "offset": d.offset,
+                        "score": d.score,
+                        "clean_db": d.clean_db,
+                        "context_db": d.context_db,
+                        "flags": d.flags,
+                        "flagged": d.is_flagged(),
+                        "label": text_json(&self.donor_label(d)),
+                        "hearing": self.is_hearing(d.start, d.end),
+                    })
+                })
+                .collect();
+            json!({
+                "algorithm": ds.algorithm,
+                "donors": items,
+            })
+        });
         json!({
             "id": m.id,
             "rows": rows,
@@ -156,6 +210,14 @@ impl SongApp {
             "compare_fix": self.compare_fix().map(|c| &c.id),
             "ab_candidate": self.ab_candidate(m).map(|c| &c.id),
             "easy_card": self.easy_card(m).map(|k| k.raw()),
+            "harmonics": m.harmonics,
+            "partials_available": self.partials_available(m),
+            "can_find_similar": (m.end - m.start <= SIMILAR_MAX_LENGTH || self.tone_search(m)),
+            "searching_similar": self.searching_mark_id.as_deref() == Some(m.id.as_str()),
+            "similar_search": similar_search,
+            "searching_donors": self.searching_donors_mark_id.as_deref() == Some(m.id.as_str()),
+            "donor_offset": self.donor_offset_for(m),
+            "donors": donors,
         })
     }
 
@@ -186,6 +248,70 @@ impl SongApp {
             .map(|p| json!({"id": p.id, "mark_id": p.mark_id, "finding_id": p.finding_id, "start": p.start, "end": p.end, "label": text_json(&p.label), "title": text_json(&p.title), "done": p.done}))
             .collect();
         let loose: Vec<Value> = self.shown_candidates(None).iter().map(|c| self.candidate_json(c)).collect();
+        let shown_suggestions: Vec<Value> = self
+            .shown_suggestions()
+            .into_iter()
+            .map(|(mark_id, s)| {
+                json!({
+                    "id": s.id,
+                    "mark_id": mark_id,
+                    "start": s.start,
+                    "end": s.end,
+                    "score": s.score,
+                    "place": text_json(&self.describe_range(s.start, s.end)),
+                    "hearing": self.is_hearing(s.start, s.end),
+                })
+            })
+            .collect();
+        let codec: Option<Vec<Value>> = self.codec.as_ref().map(|c| {
+            c.versions
+                .iter()
+                .map(|v| {
+                    json!({
+                        "preset": v.preset, "name": super::slots::codec_name(v), "slot": self.codec_slot(v), "ready": self.codec_slot(v).is_some_and(|s| self.codec_ready(s)),
+                        "tp": v.tp, "over": super::checklist::over(v), "encoder": v.encoder, "note": opt_text(codec_encoder_note(v)),
+                    })
+                })
+                .collect()
+        });
+        let easy_sounds: Vec<Value> = EasySound::ALL
+            .iter()
+            .map(|s| json!({"raw": s.raw(), "label": text_json(&s.label()), "short": opt_text(s.short())}))
+            .collect();
+        let audio = json!({
+            "active_slot": self.active_slot,
+            "hearing_removed": self.hearing_removed,
+            "active_label": text_json(&self.active_label()),
+            "fixed_slot": self.fixed_slot(),
+            "fixed_label": text_json(&self.fixed_label()),
+            "fixed_key": self.fixed_key(),
+            "codec_pair": self.codec_pair(),
+            "last_candidate": self.last_candidate_id(),
+            "slot_owner": self.slot_owner,
+            "slots": (0..SLOT_COUNT).filter(|s| self.loaded.contains(s) || self.loading.contains_key(s)).map(|s| json!({
+                "slot": s, "loaded": self.loaded.contains(&s), "file": self.loading.get(&s), "candidate": self.slot_candidate.get(&s),
+            })).collect::<Vec<_>>(),
+            "pending_loads": self.loads.len(),
+            "playing": deck.is_playing(),
+            "looping": deck.looping(),
+            "time": deck.cursor(),
+        });
+        let folds = json!({
+            "takes_folded": self.takes_folded,
+            "can_fold_takes": self.can_fold_takes(),
+            "take_fold_choice": self.selected_mark_id.as_deref().and_then(|id| self.take_fold_choice(id)),
+            "show_spectrum": self.show_spectrum,
+            "spectrum_preferences": {"rest": self.spectrum_pref_rest, "marker": self.spectrum_pref_marker},
+            "show_stems": self.show_stems,
+            "has_stems": self.has_stems(),
+            "has_notes": self.has_notes(),
+            "notes_shown": self.notes_shown(),
+            "note_part": self.note_part,
+            "last_note_part": self.last_note_part,
+            "picked_note": self.picked_note.as_ref().map(|p| json!({"part": p.part, "pitch": p.pitch, "span": [p.span.0, p.span.1]})),
+            "has_sections": self.has_sections(),
+            "has_lyrics": self.has_lyrics(),
+        });
         json!({
             "open": true,
             "project": {
@@ -209,40 +335,8 @@ impl SongApp {
             "band_solo": self.band_solo,
             "solo_band": pair(self.solo_band()),
             "loose_candidates": loose,
-            "audio": {
-                "active_slot": self.active_slot,
-                "hearing_removed": self.hearing_removed,
-                "active_label": text_json(&self.active_label()),
-                "fixed_slot": self.fixed_slot(),
-                "fixed_label": text_json(&self.fixed_label()),
-                "fixed_key": self.fixed_key(),
-                "codec_pair": self.codec_pair(),
-                "last_candidate": self.last_candidate_id(),
-                "slot_owner": self.slot_owner,
-                "slots": (0..SLOT_COUNT).filter(|s| self.loaded.contains(s) || self.loading.contains_key(s)).map(|s| json!({
-                    "slot": s, "loaded": self.loaded.contains(&s), "file": self.loading.get(&s), "candidate": self.slot_candidate.get(&s),
-                })).collect::<Vec<_>>(),
-                "pending_loads": self.loads.len(),
-                "playing": deck.is_playing(),
-                "looping": deck.looping(),
-                "time": deck.cursor(),
-            },
-            "folds": {
-                "takes_folded": self.takes_folded,
-                "can_fold_takes": self.can_fold_takes(),
-                "take_fold_choice": self.selected_mark_id.as_deref().and_then(|id| self.take_fold_choice(id)),
-                "show_spectrum": self.show_spectrum,
-                "spectrum_preferences": {"rest": self.spectrum_pref_rest, "marker": self.spectrum_pref_marker},
-                "show_stems": self.show_stems,
-                "has_stems": self.has_stems(),
-                "has_notes": self.has_notes(),
-                "notes_shown": self.notes_shown(),
-                "note_part": self.note_part,
-                "last_note_part": self.last_note_part,
-                "picked_note": self.picked_note.as_ref().map(|p| json!({"part": p.part, "pitch": p.pitch, "span": [p.span.0, p.span.1]})),
-                "has_sections": self.has_sections(),
-                "has_lyrics": self.has_lyrics(),
-            },
+            "audio": audio,
+            "folds": folds,
             "stems": self.stems_state(),
             "checkup": {
                 "ran": self.checkup.is_some(),
@@ -252,16 +346,17 @@ impl SongApp {
                 "dismissed": self.dismissed_findings.len(),
             },
             "easy_places": places,
+            "shown_suggestions": shown_suggestions,
+            "searching_mark": self.searching_mark_id,
+            "searching_donors_mark": self.searching_donors_mark_id,
+            "can_undo_accept_all": !self.last_accepted_all.is_empty(),
             "rendering_mark": self.rendering_mark_id,
             "undo": {"can_undo": self.can_undo(), "can_redo": self.can_redo(), "undo_name": self.undo_name(), "redo_name": self.redo_name()},
             "deleted_mark": self.deleted_mark.as_ref().map(|d| json!({"id": d.mark.id, "number": d.number, "title": text_json(&d.title), "token": d.token, "command_z": d.command_z})),
             "master": self.master.as_ref().map(|m| json!({"file": m.file, "loaded": self.loaded.contains(&MASTER_SLOT), "out_of_date": self.master_out_of_date()})),
-            "codec": self.codec.as_ref().map(|c| c.versions.iter().map(|v| json!({
-                "preset": v.preset, "name": super::slots::codec_name(v), "slot": self.codec_slot(v), "ready": self.codec_slot(v).is_some_and(|s| self.codec_ready(s)),
-                "tp": v.tp, "over": super::checklist::over(v), "encoder": v.encoder, "note": opt_text(codec_encoder_note(v)),
-            })).collect::<Vec<_>>()),
+            "codec": codec,
             "marks_unreadable": self.marks_unreadable,
-            "easy_sounds": EasySound::ALL.iter().map(|s| json!({"raw": s.raw(), "label": text_json(&s.label()), "short": opt_text(s.short())})).collect::<Vec<_>>(),
+            "easy_sounds": easy_sounds,
             "note_keys": note_keys(),
         })
     }

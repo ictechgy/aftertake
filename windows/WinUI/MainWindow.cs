@@ -528,7 +528,7 @@ public sealed partial class MainWindow : Window, IDisposable
                 }
                 panel.Children.Add(Button("A / B", async () => { _core.ToggleAB(); await Task.CompletedTask; }));
                 panel.Children.Add(Button("원본 유지", async () => { _core.KeepOriginal(_selectedMark); await RefreshStateAsync(); }));
-                foreach (string card in new[] { "declick", "denoise", "deess", "deshimmer", "eq", "pitch" })
+                foreach (string card in new[] { "declick", "tonal", "attenuate", "denoise", "deess", "deshimmer", "eq", "pitch" })
                 {
                     JsonObject? existing = (_state?["open_mark"]?["cards"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(c => c["kind"]?.GetValue<string>() == card);
                     bool turnOn = existing?["on"]?.GetValue<bool>() != true;
@@ -540,6 +540,77 @@ public sealed partial class MainWindow : Window, IDisposable
                         await RefreshStateAsync();
                     }));
                 }
+                JsonObject? openMark = _state?["open_mark"] as JsonObject;
+                string? harmonics = openMark?["harmonics"]?.GetValue<string>();
+                bool partialsAvailable = openMark?["partials_available"]?.GetValue<bool>() == true;
+                var harmRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                harmRow.Children.Add(Button(harmonics is null ? "배음: 전체 (선택)" : "배음: 전체", async () => { _core.SetHarmonics(_selectedMark!, null); await RefreshStateAsync(); }));
+                var partialsBtn = Button(harmonics == "partials" ? "배음만 (선택)" : "배음만", async () => { _core.SetHarmonics(_selectedMark!, "partials"); await RefreshStateAsync(); });
+                partialsBtn.IsEnabled = partialsAvailable || harmonics == "partials";
+                harmRow.Children.Add(partialsBtn);
+                harmRow.Children.Add(Button(harmonics == "gaps" ? "배음 사이만 (선택)" : "배음 사이만", async () => { _core.SetHarmonics(_selectedMark!, "gaps"); await RefreshStateAsync(); }));
+                panel.Children.Add(harmRow);
+
+                JsonObject? attCard = (openMark?["cards"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(c => c["kind"]?.GetValue<string>() == "attenuate");
+                string currentRef = attCard?["ref"]?.GetValue<string>() ?? "near";
+                var refRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                refRow.Children.Add(Button(currentRef == "near" ? "기준: 앞뒤 (선택)" : "기준: 앞뒤", async () => { _core.SetCardReference(_selectedMark!, "near"); await RefreshStateAsync(); }));
+                refRow.Children.Add(Button(currentRef == "repeat" ? "다른 반복 (선택)" : "다른 반복", async () => { _core.SetCardReference(_selectedMark!, "repeat"); await RefreshStateAsync(); }));
+                bool searchingDonors = openMark?["searching_donors"]?.GetValue<bool>() == true;
+                var donorsBtn = Button(searchingDonors ? "다른 반복 찾는 중…" : "다른 반복 찾기", async () => { _core.FindDonors(_selectedMark!); await RefreshStateAsync(); });
+                donorsBtn.IsEnabled = !searchingDonors;
+                refRow.Children.Add(donorsBtn);
+                panel.Children.Add(refRow);
+                if (openMark?["donors"]?["donors"] is JsonArray donorRows && donorRows.Count > 0)
+                {
+                    bool hasDonorOffset = openMark["donor_offset"] is JsonValue dVal && dVal.TryGetValue<double>(out double pickedOffsetValue);
+                    double pickedOffset = hasDonorOffset ? pickedOffsetValue : 0;
+                    foreach (JsonNode? dNode in donorRows)
+                    {
+                        if (dNode is not JsonObject dn || dn["id"]?.GetValue<string>() is not string dId) continue;
+                        double dStart = dn["start"]?.GetValue<double>() ?? 0, dEnd = dn["end"]?.GetValue<double>() ?? dStart;
+                        double dOffset = dn["offset"]?.GetValue<double>() ?? 0;
+                        bool active = hasDonorOffset && Math.Abs(pickedOffset - dOffset) < 1e-4;
+                        string dLabel = Strings.Render(dn["label"]) ?? Time(dStart);
+                        if (dn["flagged"]?.GetValue<bool>() == true) dLabel += " (참고)";
+                        panel.Children.Add(new TextBlock { Text = active ? $"[사용 중] {dLabel}" : dLabel, FontSize = 12, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
+                        var dRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                        dRow.Children.Add(Button(dn["hearing"]?.GetValue<bool>() == true ? "재생 중" : "듣기", async () => { _core.ListenAt(dStart, dEnd); await RefreshStateAsync(); }));
+                        dRow.Children.Add(Button("기준으로", async () => { _core.UseDonor(_selectedMark!, dId); await RefreshStateAsync(); }));
+                        panel.Children.Add(dRow);
+                    }
+                }
+
+                bool searchingSimilar = openMark?["searching_similar"]?.GetValue<bool>() == true;
+                bool canFindSimilar = openMark?["can_find_similar"]?.GetValue<bool>() == true;
+                var findSimilarButton = Button(searchingSimilar ? "비슷한 곳 찾는 중…" : "비슷한 곳 찾기", async () => { _core.FindSimilar(_selectedMark!); await RefreshStateAsync(); });
+                findSimilarButton.IsEnabled = !searchingSimilar && canFindSimilar;
+                panel.Children.Add(findSimilarButton);
+                if (openMark?["similar_search"]?["suggestions"] is JsonArray simRows && simRows.Count > 0)
+                {
+                    var simActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                    simActions.Children.Add(Button("모두 마커 추가", async () => { _core.AcceptAllSuggestions(_selectedMark!); await RefreshStateAsync(); }));
+                    if (_state?["can_undo_accept_all"]?.GetValue<bool>() == true)
+                        simActions.Children.Add(Button("되돌리기", async () => { _core.UndoAcceptAll(); await RefreshStateAsync(); }));
+                    panel.Children.Add(simActions);
+                    foreach (JsonNode? sNode in simRows)
+                    {
+                        if (sNode is not JsonObject sg || sg["id"]?.GetValue<string>() is not string sgId) continue;
+                        double sStart = sg["start"]?.GetValue<double>() ?? 0, sEnd = sg["end"]?.GetValue<double>() ?? sStart;
+                        string place = Strings.Render(sg["place"]) ?? Time(sStart);
+                        panel.Children.Add(new TextBlock { Text = $"{place} ({Time(sStart)})", FontSize = 12, Foreground = Brush("AfterTakeSubBrush", 105, 105, 110) });
+                        var sgRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                        sgRow.Children.Add(Button(sg["hearing"]?.GetValue<bool>() == true ? "재생 중" : "듣기", async () => { _core.ListenAt(sStart, sEnd); await RefreshStateAsync(); }));
+                        sgRow.Children.Add(Button("마커 추가", async () => { _core.AcceptSuggestion(_selectedMark!, sgId); await RefreshStateAsync(); }));
+                        sgRow.Children.Add(Button("제외", async () => { _core.DismissSuggestion(sgId); await RefreshStateAsync(); }));
+                        panel.Children.Add(sgRow);
+                    }
+                }
+                else if (_state?["can_undo_accept_all"]?.GetValue<bool>() == true)
+                {
+                    panel.Children.Add(Button("모두 마커 추가 되돌리기", async () => { _core.UndoAcceptAll(); await RefreshStateAsync(); }));
+                }
+
                 panel.Children.Add(Button("도구 초기화", async () => { _core.ResetCards(_selectedMark!); await RefreshStateAsync(); }));
                 panel.Children.Add(Button("AI에게 요청 · 복사", async () => await CopyRequestAsync(_selectedMark!)));
             }
@@ -1081,6 +1152,20 @@ public sealed partial class MainWindow : Window, IDisposable
                 ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), h - 54, D2DColor.FromArgb(24, 210, 64, 68));
                 ds.DrawLine(x1, 44, x1, h - 8, red, 1);
             }
+        if (_state?["shown_suggestions"] is JsonArray suggestions)
+        {
+            D2DColor amber = D2DColor.FromArgb(220, 214, 145, 24);
+            D2DColor amberFill = D2DColor.FromArgb(36, 214, 145, 24);
+            foreach (JsonNode? sg in suggestions)
+            {
+                double start = sg?["start"]?.GetValue<double>() ?? 0, end = sg?["end"]?.GetValue<double>() ?? start;
+                float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                if (x2 < 0 || x1 > w) continue;
+                ds.FillRectangle(Math.Max(Gutter, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(Gutter, x1)), h - 54, amberFill);
+                ds.DrawLine(x1, 44, x1, h - 8, amber, 1.5f);
+            }
+        }
         if (_dragging)
         {
             float x1 = XAt(_dragStart, w), x2 = XAt(_dragEnd, w);

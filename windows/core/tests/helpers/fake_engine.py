@@ -216,6 +216,51 @@ def main(argv):
         os.remove(kept)
         print(json.dumps({"restored": True, "parts": len(data.get("parts", []))}), flush=True)
         return 0
+    if mode == "similar":
+        project, mark_id = argv[1], argv[2]
+        write_json(os.path.join(project, "suggestions.json"), {
+            "schema_version": 1,
+            "searches": [{
+                "mark_id": mark_id,
+                "algorithm": "audio-v1",
+                "template": [0.2, 0.3],
+                "suggestions": [
+                    {"id": f"{mark_id}@600", "start": 0.6, "end": 0.7, "score": 0.91},
+                    {"id": f"{mark_id}@850", "start": 0.85, "end": 0.95, "score": 0.82},
+                ],
+            }],
+        })
+        print(f"비슷한 곳 2개 -> suggestions.json ({mark_id})", flush=True)
+        return 0
+    if mode == "donors":
+        project, mark_id = argv[1], argv[2]
+        mark_span = [0.2, 0.3]
+        band = None
+        marks_path = os.path.join(project, "marks.json")
+        if os.path.exists(marks_path):
+            with open(marks_path, encoding="utf-8") as f:
+                for row in json.load(f).get("marks", []):
+                    if row.get("id") == mark_id:
+                        mark_span = [row["start"], row["end"]]
+                        if row.get("fmin") is not None and row.get("fmax") is not None:
+                            band = [row["fmin"], row["fmax"]]
+                        break
+        write_json(os.path.join(project, "donors.json"), {
+            "schema_version": 1,
+            "searches": [{
+                "mark_id": mark_id,
+                "mark": mark_span,
+                "band": band,
+                "lyrics_offset": 0.0,
+                "algorithm": "lyrics-env-v1",
+                "donors": [
+                    {"id": f"{mark_id}@L2", "line": 2, "section": "후렴", "text": "반복", "start": 1.2, "end": 1.3, "offset": 1.0, "score": 0.86, "flags": []},
+                    {"id": f"{mark_id}@L3", "line": 3, "section": "브릿지", "text": "다른", "start": 1.6, "end": 1.7, "offset": 1.4, "score": 0.42, "flags": ["key"]},
+                ],
+            }],
+        })
+        print(f"다른 반복 2개 -> donors.json ({mark_id})", flush=True)
+        return 0
     if mode == "import":
         args = argv[1:]
         project = None

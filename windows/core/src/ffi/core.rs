@@ -323,6 +323,8 @@ pub enum BeatCommand {
 enum AppJob {
     Render { mark_id: String },
     Checkup,
+    Similar { mark_id: String },
+    Donors { mark_id: String },
     /// 로컬 스템 분리 (engine `stems-local`)
     Stems,
     /// 이전 스템 되돌리기 (engine `stems-restore`)
@@ -1225,6 +1227,8 @@ impl Core {
             let (args, job) = match request {
                 EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
                 EngineRequest::Checkup { args } => (args, AppJob::Checkup),
+                EngineRequest::Similar { mark_id, args } => (args, AppJob::Similar { mark_id }),
+                EngineRequest::Donors { mark_id, args } => (args, AppJob::Donors { mark_id }),
                 EngineRequest::Stems { args } => (args, AppJob::Stems),
                 EngineRequest::StemsRestore { args } => (args, AppJob::StemsRestore),
                 EngineRequest::StemsImport { args } => (args, AppJob::StemsImport),
@@ -1248,6 +1252,8 @@ impl Core {
         match job {
             AppJob::Render { mark_id } => s.app.render_finished(mark_id, ok, output, &mut s.transport),
             AppJob::Checkup => s.app.checkup_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::Similar { mark_id } => s.app.similar_finished(mark_id, ok, cancelled, output),
+            AppJob::Donors { mark_id } => s.app.donors_finished(mark_id, ok, cancelled, output),
             AppJob::Stems => s.app.stems_finished(ok, cancelled, output, &mut s.transport),
             AppJob::StemsRestore => s.app.stems_restore_finished(ok, output, &mut s.transport),
             AppJob::StemsImport => s.app.stems_import_finished(ok, cancelled, output, &mut s.transport),
@@ -1285,6 +1291,14 @@ impl Core {
                 }
                 AppJob::Checkup => {
                     map.insert("app".into(), json!("checkup"));
+                }
+                AppJob::Similar { mark_id } => {
+                    map.insert("app".into(), json!("similar"));
+                    map.insert("mark_id".into(), json!(mark_id));
+                }
+                AppJob::Donors { mark_id } => {
+                    map.insert("app".into(), json!("donors"));
+                    map.insert("mark_id".into(), json!(mark_id));
                 }
                 AppJob::Stems => {
                     map.insert("app".into(), json!("stems"));

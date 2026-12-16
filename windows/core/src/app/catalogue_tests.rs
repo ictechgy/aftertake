@@ -217,9 +217,25 @@ fn every_text_the_song_screen_gives_is_in_the_catalogue() {
         "checkup.json",
         r#"{"schema_version":1,"checks":[],"findings":[{"id":"s1","check":"sibilance","scope":"place","start":0.8,"end":0.9,"kind":"noise","title":"t","detail":"d"}]}"#,
     );
+    d.write(
+        "suggestions.json",
+        r#"{"schema_version":1,"searches":[{"mark_id":"m6","suggestions":[{"id":"m6@850","start":0.85,"end":0.9,"score":0.9}]}]}"#,
+    );
+    d.write(
+        "donors.json",
+        r#"{"schema_version":1,"searches":[{"mark_id":"m6","mark":[0.6,0.7],"lyrics_offset":0,"donors":[{"id":"m6@L1","line":1,"start":0.1,"end":0.2,"offset":-0.5},{"id":"m6@L2","line":1,"section":"후렴","start":0.3,"end":0.4,"offset":-0.3}]}]}"#,
+    );
     let mut model = Model::new();
     model.open(&d);
     let app = &mut model.app;
+    for (_, s) in app.all_suggestions() {
+        texts.push(app.describe_range(s.start, s.end));
+    }
+    for ds in app.donor_searches() {
+        for donor in &ds.donors {
+            texts.push(app.donor_label(donor));
+        }
+    }
     for m in app.marks().to_vec() {
         texts.push(app.mark_name(&m));
         texts.push(app.describe(&m));

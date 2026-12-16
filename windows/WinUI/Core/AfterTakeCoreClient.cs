@@ -528,6 +528,30 @@ public sealed class AfterTakeCoreClient : IDisposable
 
     public void ResetDismissedFindings() => Command(new { type = "ResetDismissedFindings" });
 
+    // similar & donors
+
+    /// <summary>Starts the engine's <c>similar</c> search for one marker; its end is an <c>engine_done</c> event with <c>"app": "similar"</c>.</summary>
+    public bool FindSimilar(string mark) => Command(new { type = "FindSimilar", mark })["started"]?.GetValue<bool>() == true;
+
+    public string? AcceptSuggestion(string mark, string id) => MarkId(Command(new { type = "AcceptSuggestion", mark, id }));
+
+    public JsonArray AcceptAllSuggestions(string mark) => Command(new { type = "AcceptAllSuggestions", mark })["mark_ids"] as JsonArray ?? new JsonArray();
+
+    public bool UndoAcceptAll() => Command(new { type = "UndoAcceptAll" })["undone"]?.GetValue<bool>() == true;
+
+    public bool DismissSuggestion(string id) => Command(new { type = "DismissSuggestion", id })["dismissed"]?.GetValue<bool>() == true;
+
+    /// <summary>Starts the engine's <c>donors</c> search for one marker; its end is an <c>engine_done</c> event with <c>"app": "donors"</c>.</summary>
+    public bool FindDonors(string mark) => Command(new { type = "FindDonors", mark })["started"]?.GetValue<bool>() == true;
+
+    public bool UseDonor(string mark, string id) => Command(new { type = "UseDonor", mark, id })["used"]?.GetValue<bool>() == true;
+
+    public void SetCardReference(string mark, string reference) => Command(new { type = "SetCardReference", mark, @ref = reference });
+
+    public void SetHarmonics(string mark, string? mode = null) => Command(new { type = "SetHarmonics", mark, mode });
+
+    public void ListenAt(double start, double end, double padding = 0.2) => Command(new { type = "ListenAt", start, end, padding });
+
     // stems (로컬 스템 분리)
 
     /// <summary>Splits the song on this computer (engine <c>stems-local</c>): <paramref name="mode"/> vocals,

@@ -117,6 +117,9 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *   easy       SetSongEasy{on}  EasyFix{mark,sound}  SetEasyLevel{mark,level}  EasyAccept{finding}
  *              EasyNudge{mark,earlier}  EasyOpen{mark}  EasyOpened  SetNoteWords{words}
  *   checkup    RunCheckup  AcceptFinding{id,note?}  DismissFinding{id}  ShowFindingAgain{id}  ResetDismissedFindings
+ *   search     FindSimilar{mark}  AcceptSuggestion{mark,id}  AcceptAllSuggestions{mark}  UndoAcceptAll
+ *              DismissSuggestion{id}  FindDonors{mark}  UseDonor{mark,id}  SetCardReference{mark,ref}
+ *              SetHarmonics{mark,mode?}  ListenAt{start,end,padding?}
  *   stems      SeparateLocalStems{mode?,quality?,model?,accept_research_weights?}  RestoreStemsBackup
  *              (mode vocals|4stems|6stems, default vocals; quality fast|precise, default fast; optional 4stems
  *              model subroformer|scnet|hybrid|htdemucs; requires accept_research_weights true; one stem job at a

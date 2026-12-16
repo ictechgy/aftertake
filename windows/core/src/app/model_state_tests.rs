@@ -5,7 +5,7 @@
 //! in the files another process wrote. Left out, with their reason:
 //! - drops, the project list, beats, MIDI, the Link server, slugs and the engine's own contracts (other
 //!   screens, or the engine, not the song screen);
-//! - similar-place suggestions and donor search (`suggestions.json`, not ported to Windows yet);
+//! - similar-place suggestions and donor search (ported in `search_tests.rs`);
 //! - the Mac's key handling and timeline view (the arrow-key and Esc steps go to `open_adjacent_mark` and
 //!   `close_mark`, which the keys call);
 //! - loudness matching gains and stem audio (the transport's, tested with it).

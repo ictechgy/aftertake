@@ -313,5 +313,5 @@ the Windows BeatMixer yet. An installer and code signing remain pending.
   up in its `.resw` (`Strings.T`).
 - **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
 
-Not here yet: the song screen's similar-place suggestions and donor search (`suggestions.json`), or
-Windows rendering for Mac-only audio-track clips and AU instrument state in a Beat project.
+Not here yet: Vocal Retake recording and the standalone pitch-editor UI (`VocalRetakeSheet`,
+`PianoRollView`), or Windows rendering for Mac-only audio-track clips and AU instrument state in a Beat project.
