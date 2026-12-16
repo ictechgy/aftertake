@@ -265,7 +265,7 @@ enum BeatSongBridge {
         let name = stagePrefix + UUID().uuidString
         guard mkdirat(parent, name, 0o700) == 0 else { throw BeatAudioError.unsafePath }
         var published = false
-        defer { if !published { removefileat(parent, name, nil, UInt32(REMOVEFILE_RECURSIVE)) } }
+        defer { if !published { removeDirectoryTree(named: name, in: parent) } }
         let fd = try BeatAudioFiles.childDirectory(name, in: parent)
         defer { Darwin.close(fd) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw BeatAudioError.unsafePath }
@@ -321,6 +321,40 @@ enum BeatSongBridge {
         return try BeatAudioFiles.input(path, in: directory)
     }
 
+    private static func removeDirectoryTree(named name: String, in parent: Int32) {
+        let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        if fd < 0 {
+            _ = unlinkat(parent, name, 0)
+            return
+        }
+        if let dir = fdopendir(fd) {
+            defer { closedir(dir) }
+            var children: [String] = []
+            while let entry = readdir(dir) {
+                let dName = entry.pointee.d_name
+                let child = withUnsafePointer(to: dName) { ptr in
+                    ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: dName)) {
+                        String(cString: $0)
+                    }
+                }
+                if child != ".", child != ".." { children.append(child) }
+            }
+            let dirFD = dirfd(dir)
+            for child in children {
+                var st = stat()
+                if fstatat(dirFD, child, &st, AT_SYMLINK_NOFOLLOW) == 0,
+                   (st.st_mode & S_IFMT) == S_IFDIR {
+                    removeDirectoryTree(named: child, in: dirFD)
+                } else {
+                    _ = unlinkat(dirFD, child, 0)
+                }
+            }
+        } else {
+            Darwin.close(fd)
+        }
+        _ = unlinkat(parent, name, AT_REMOVEDIR)
+    }
+
     static func sweepStaleStages(in root: URL, now: Date = Date()) {
         guard let parent = try? BeatAudioFiles.directory(root) else { return }
         defer { Darwin.close(parent) }
@@ -336,7 +370,7 @@ enum BeatSongBridge {
                   Double(pinned.st_mtimespec.tv_sec) < cutoff,
                   fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
                   pinned.st_dev == current.st_dev, pinned.st_ino == current.st_ino else { continue }
-            removefileat(parent, name, nil, UInt32(REMOVEFILE_RECURSIVE))
+            removeDirectoryTree(named: name, in: parent)
         }
     }
 
@@ -352,7 +386,7 @@ enum BeatSongBridge {
         guard mkdirat(parent, stagedName, 0o700) == 0 else { throw BeatAudioError.unsafePath }
         var stageFD: Int32 = -1
         defer {
-            removefileat(parent, stagedName, nil, UInt32(REMOVEFILE_RECURSIVE))
+            removeDirectoryTree(named: stagedName, in: parent)
             if stageFD >= 0 { Darwin.close(stageFD) }
         }
         stageFD = try BeatAudioFiles.childDirectory(stagedName, in: parent)
