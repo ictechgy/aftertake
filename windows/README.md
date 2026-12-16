@@ -1,8 +1,7 @@
 # AfterTake for Windows
 
-The Windows app is a WinUI 3 (C#) front end on a Rust core. This folder holds the core, its C ABI, and the
-C# layer that calls it; the WinUI project itself (windows, pages, XAML) is made on the Windows PC as
-described under "Starting the WinUI 3 app" below.
+The Windows app is a WinUI 3 (C#) front end on a Rust core. This folder holds the Rust core, its C ABI, the
+C# binding layer, and the WinUI 3 desktop project (`AfterTake.csproj`; see "WinUI 3 desktop app" below).
 
 ```
 windows/
@@ -24,7 +23,7 @@ windows/
     native/           player_stretch.cpp (Signalsmith Stretch, compiled into the library)
     tests/            the contract fixtures, a real engine process, the C ABI, 0 allocations, the licences
   i18n/extra.py       text only the Windows app shows
-  WinUI/              the WinUI 3 project
+  WinUI/              the WinUI 3 project (AfterTake.csproj, MainWindow.cs, BeatWorkbenchView.cs, SelfCheck.cs)
     Core/             NativeCore.cs, AfterTakeCoreClient.cs, Strings.cs (in git; no WinUI type in them)
     Core.Tests/       a .NET 8 console program that runs Core/*.cs against the built library (no NuGet)
     Strings/, Themes/ThemeResources.xaml, Assets/     generated, not in git
@@ -109,23 +108,26 @@ are no event. A shell showing the song screen sends these commands, not the tran
 `SetSelection` / `SetActive`, which leave the screen's state behind (`SongSeek`, `SongSetSelection`,
 `SetActiveSlot` are the screen's).
 
-Local stem separation (로컬 스템 분리) is two more of these commands, with no new function either:
-`SeparateLocalStems{mode?,quality?,accept_research_weights?}` runs the engine's `stems-local` and
-`RestoreStemsBackup` its `stems-restore`, one stem job at a time (a second is refused with
-`invalid_argument`, as are a mode other than `vocals` / `4stems` / `6stems`, a quality other than `fast` /
-`precise`, and 4 or 6 stems without `accept_research_weights: true`). The engine picks ONNX Runtime here
-(`[ml-onnx]`, or DirectML with `[ml-win]`): `vocals` is Kim MelBand RoFormer (MIT weights, the default),
-`4stems` the hybrid (Kim's vocals, then SCNet-large's drums and bass from the rest; SCNet-large was trained on
-MUSDB18-HQ, so the shell shows the research-weights notice first and passes `accept_research_weights` once the
-person agrees), and `6stems` is refused (MLX on a Mac only). The split's lines come as `engine_progress`
-(`보컬 분리 중… N% (i/n)` up to 50 %, then `드럼·베이스 분리 중… N% (i/n)`), its end as `engine_done` with
-`"app": "stems"` (or `"stems_restore"`), after which the screen has read stems.json and melody.json again.
-`GetAppState`'s `stems` says where the stems came from and what can be done: `running` (`split` /
-`restore` / null), `provider`, `mode`, `model`, `weights_license`, `is_local_split`,
-`is_research_weights`, `sample_locked`, `quality`, `can_restore_backup`, and `backup` (the set a local
-split kept in `stems/.backup`). On the CPU a 16 s song at 48 kHz took about 32 s for the hybrid (Kim ~14 s,
-SCNet-large ~15 s) with a peak of about 5 GB (Apple silicon, onnxruntime 1.32, 2026-12-14); expect the
-Windows numbers to differ.
+Local stem separation (로컬 스템 분리) is handled through three commands on the same ABI:
+`SeparateLocalStems{mode?,quality?,model?,accept_research_weights?}` runs the engine's `stems-local`,
+`RestoreStemsBackup` runs `stems-restore`, and `ImportStems` imports an external lossless WAV folder with
+tool and provenance tracking. Only one stem job runs at a time (a second is refused with `invalid_argument`, as
+are a mode other than `vocals` / `4stems` / `6stems`, a quality other than `fast` / `precise`, `model` outside
+`4stems`, an unknown `model`, and any local split without `accept_research_weights: true` after consent). All
+local split modes (`vocals`, `4stems`, `6stems`) require `accept_research_weights: true` once the person agrees
+to the per-model weights/dataset notice. The engine picks ONNX Runtime here (`[ml-onnx]`, or DirectML with
+`[ml-win]`): `vocals` runs Kim MelBand RoFormer (`dataset_notice`); `4stems` accepts optional `model` =
+`subroformer` (48 kHz native, ONNX/DirectML), `scnet` (13 MB fast SCNet Base ONNX), or `hybrid` (Kim vocals +
+SCNet-large drums/bass), and refuses `htdemucs` (Mac MLX only); `6stems` is refused on Windows (Mac MLX only).
+Split progress arrives as `engine_progress` (`보컬 분리 중… N% (i/n)`, `드럼·베이스 분리 중… N% (i/n)`, or
+model-specific progress lines), and completion arrives as `engine_done` with `"app": "stems"` (or
+`"stems_restore"`), after which the screen reloads `stems.json` and `melody.json`. `GetAppState`'s `stems`
+reports where the stems came from and what can be done: `running` (`split` / `restore` / null), `provider`,
+`mode`, `model`, `weights_license`, `license_tier` (`commercial_cleared`, `dataset_notice`,
+`author_restricted`, `unverified`), `is_local_split`, `is_research_weights`, `sample_locked`, `quality`,
+`can_restore_backup`, and `backup` (the set a local split kept in `stems/.backup`). On the CPU a 16 s song at
+48 kHz took about 32 s for the hybrid (Kim ~14 s, SCNet-large ~15 s) with a peak of about 5 GB (Apple
+silicon, onnxruntime 1.32, 2026-12-14); expect the Windows numbers to differ.
 
 A change to a signature or to the snapshot's layout raises `ABI_VERSION` (`core/src/ffi/mod.rs`), the
 header's `AFTERTAKE_CORE_ABI_VERSION` and `NativeCore.AbiVersion` together. A test in `ffi/mod.rs` reads
@@ -189,7 +191,7 @@ makes one folder that runs on a PC with nothing installed, `windows\dist\AfterTa
 
 ```
 AfterTake-win-x64\
-  AfterTake.exe ...           dotnet publish of WinUI\AfterTake.csproj, once that project is in git
+  AfterTake.exe ...           dotnet publish of WinUI\AfterTake.csproj
   aftertake_core.dll          the core
   Strings\  Themes\ThemeResources.xaml  Assets\        the generated WinUI resources
   engine\python\python.exe    a relocatable CPython 3.12 (python-build-standalone), no pyvenv.cfg
@@ -255,8 +257,9 @@ resources went in; `--check-exports` exports the lock for the three extras and w
 
 CI: the `windows-bundle` job in `windows-core.yml` parses `build-win.ps1` in PowerShell 7 and Windows
 PowerShell 5.1 (and dry-runs it in 5.1), runs `build-win.ps1 -Configuration Release -MlExtra ml-onnx
--SkipWinUI -SkipTests -Zip`, then `bundle-win-engine.py --verify windows/dist/AfterTake-win-x64
---run-smoke`, and uploads the zip, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
+-SkipTests -Zip` (including `dotnet publish` of `AfterTake.csproj`), runs
+`bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke` and `AfterTake.exe --self-check`,
+and uploads the zip, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
 `engine/tests/test_win_packaging.py` tests both scripts on any system (a made-up Python folder for the bundle).
 
 Not yet: an installer (MSIX or setup.exe) and signing.

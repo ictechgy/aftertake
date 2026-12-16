@@ -24,6 +24,9 @@ on:
       - "app/Sources/AfterTake/UI/Theme.swift"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
+      - "global.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
       - ".github/workflows/windows-core.yml"
   pull_request:
     paths:
@@ -40,6 +43,9 @@ on:
       - "app/Sources/AfterTake/UI/Theme.swift"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
+      - "global.json"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
       - ".github/workflows/windows-core.yml"
   workflow_dispatch:
 
@@ -158,15 +164,16 @@ jobs:
       - name: Run the binding against the library
         run: dotnet run --project windows/WinUI/Core.Tests -c Release
 
-  # the whole Windows bundle as a user gets it (without AfterTake.exe until windows/WinUI/AfterTake.csproj is in
-  # git): scripts/build-win.ps1 makes the WinUI resources, the core, the native stretch library with MSVC and the
-  # engine with its own Python and one ffmpeg, then zips it. The bundle is then checked and run: its own
-  # python.exe, with nothing of this checkout on its path, imports the engine installed into it, finds the
-  # projects folder under %USERPROFILE%, ffmpeg at engine\ffmpeg.exe with aac/alac/libopus/libvorbis, the
-  # launchers start the CLI, and the prebuilt stretch library loads and shifts a stereo sine with formants kept.
+  # the whole Windows bundle as a user gets it, including AfterTake.exe (`windows/WinUI/AfterTake.csproj`):
+  # scripts/build-win.ps1 makes the WinUI resources, the core, the native stretch library with MSVC, the
+  # engine with its own Python and one ffmpeg, and publishes AfterTake.exe, then zips it. The bundle is then
+  # verified, smoke-tested, and launched via `AfterTake.exe --self-check`.
   windows-bundle:
     name: Windows bundle (win-x64, ml-onnx)
     runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     steps:
       - uses: actions/checkout@v4
       # cl.exe on PATH: the native stretch library and the core's C++ part are built with MSVC
@@ -183,6 +190,9 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
       # the script is written for Windows PowerShell 5.1 and PowerShell 7: both must read it, and 5.1 walks
       # it end to end without building anything
       - name: build-win.ps1 parses in PowerShell 7 and Windows PowerShell 5.1
@@ -203,10 +213,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Build the bundle
         shell: pwsh
-        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipWinUI -SkipTests -Zip
+        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip
       # -SkipTests left the bundle's smoke test out of the build (and the core's tests, which the core job runs)
       - name: Check the bundle and run it
         run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke
+      - name: Run AfterTake.exe --self-check
+        shell: pwsh
+        run: |
+          foreach ($f in @('AfterTake.exe', 'aftertake_core.dll', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
+            $p = Join-Path 'windows\dist\AfterTake-win-x64' $f
+            if (-not (Test-Path -LiteralPath $p)) { throw "Missing bundle file: $p" }
+          }
+          $exe = (Resolve-Path 'windows\dist\AfterTake-win-x64\AfterTake.exe').Path
+          $proc = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
+          Write-Host "AfterTake.exe --self-check: exit 0"
       - uses: actions/upload-artifact@v4
         with:
           name: aftertake-bundle-win-x64
