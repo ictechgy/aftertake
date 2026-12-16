@@ -404,31 +404,45 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.Children.Add(BuildTransportBar());
+        _root.Children.Add(layout);
+        App.Trace("ShowWorkbench:layout.added");
+
+        PopulateTransportBar(layout);
         App.Trace("ShowWorkbench:TransportBar.ok");
+
         var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        Grid.SetRow(body, 1);
+        layout.Children.Add(body);
+
+        App.Trace("ShowWorkbench:beforeCanvas");
         body.Children.Add(_timeline.Attach());
-        App.Trace("ShowWorkbench:TimelineAttach.ok");
+        App.Trace("ShowWorkbench:afterCanvas");
+
+        App.Trace("ShowWorkbench:beforeSidePanel");
         var sidePanel = BuildSidePanel();
-        App.Trace("ShowWorkbench:SidePanel.ok");
-        Grid.SetColumn(sidePanel, 1); body.Children.Add(sidePanel);
-        Grid.SetRow(body, 1); layout.Children.Add(body);
-        var footer = BuildFooter(); Grid.SetRow(footer, 2); layout.Children.Add(footer);
+        Grid.SetColumn(sidePanel, 1);
+        body.Children.Add(sidePanel);
+        App.Trace("ShowWorkbench:afterSidePanel");
+
+        PopulateFooter(layout);
         App.Trace("ShowWorkbench:Footer.ok");
-        _root.Children.Add(layout);
-        App.Trace("ShowWorkbench:RootAdd.ok");
+
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
         App.Trace("ShowWorkbench:end");
     }
 
-    private FrameworkElement BuildTransportBar()
+    private void PopulateTransportBar(Grid layout)
     {
         var panel = new StackPanel { Spacing = 8, Padding = new Thickness(18, 12, 18, 12), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        Grid.SetRow(panel, 0);
+        layout.Children.Add(panel);
+
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(row);
         row.Children.Add(Button(Ui.T("‹ 곡 목록", "‹ 곡 목록"), CloseProjectAsync));
         row.Children.Add(new TextBlock { Text = Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 14, 0) });
         row.Children.Add(Button(_easy ? "자세히 고치기" : "쉽게 다듬기", async () => { _easy = !_easy; _core.SetSongEasy(_easy); await RefreshStateAsync(); }));
@@ -440,7 +454,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         row.Children.Add(new TextBlock { Text = "L", VerticalAlignment = VerticalAlignment.Center }); _meterL = Ui.Meter(); row.Children.Add(_meterL);
         row.Children.Add(new TextBlock { Text = "R", VerticalAlignment = VerticalAlignment.Center }); _meterR = Ui.Meter(); row.Children.Add(_meterR);
         var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = 3 };
-        speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] }); row.Children.Add(speed);
+        speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] });
+        App.Trace("ShowWorkbench:beforeCombo");
+        row.Children.Add(speed);
+        App.Trace("ShowWorkbench:afterCombo");
         row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
         row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job); await Task.CompletedTask; }));
         row.Children.Add(Button("스템 분리", SeparateStemsAsync));
@@ -466,8 +483,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             foreach (JsonNode? codec in codecs)
                 if (codec?["ready"]?.GetValue<bool>() == true && codec["preset"]?.GetValue<string>() is string preset)
                     row.Children.Add(Button(Strings.Render(codec["name"]) ?? preset, async () => { _core.ListenCodec(preset); await Task.CompletedTask; }));
-        panel.Children.Add(row);
+
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        panel.Children.Add(options);
         options.Children.Add(Button("스펙트로그램", async () =>
         {
             bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
@@ -483,18 +501,23 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             options.Children.Add(Button(notesShown ? "음표 숨기기" : "음표 표시", async () => { _core.SetNotesShown(!notesShown); await RefreshStateAsync(); }));
         }
         options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
-        options.Children.Add(_timeline.BuildScroll()); panel.Children.Add(options);
-        Grid.SetRow(panel, 0);
-        return panel;
+        App.Trace("ShowWorkbench:beforeSlider");
+        options.Children.Add(_timeline.BuildScroll());
+        App.Trace("ShowWorkbench:afterSlider");
     }
 
-    private FrameworkElement BuildFooter()
+    private void PopulateFooter(Grid layout)
     {
         var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 8, 16, 8), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        Grid.SetRow(panel, 2);
+        layout.Children.Add(panel);
         _statusLabel = new TextBlock { Text = Strings.Render(_state?["status"]) ?? _status, TextTrimming = TextTrimming.CharacterEllipsis };
         _progressLabel = new TextBlock { Text = _jobs.Progress, FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
         _progressBar = new ProgressBar { Height = 4, Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed, IsIndeterminate = true };
-        panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel); panel.Children.Add(_progressBar);
+        panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel);
+        App.Trace("ShowWorkbench:beforeProgressBar");
+        panel.Children.Add(_progressBar);
+        App.Trace("ShowWorkbench:afterProgressBar");
         _cancelButton = Button("취소", async () =>
         {
             _jobs.Cancel();
@@ -502,7 +525,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         });
         _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(_cancelButton);
-        return panel;
+        App.Trace("ShowWorkbench:afterCancel");
     }
 
     private string? StemSummaryBadge()
