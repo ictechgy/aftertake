@@ -320,9 +320,20 @@ function Get-SafeName($el) {
     catch { return '' }
 }
 
+function Get-SafeAutomationId($el) {
+    try { return [string]$el.Current.AutomationId }
+    catch { return '' }
+}
+
+function Is-TitleBarButton($el) {
+    $aid = Get-SafeAutomationId $el
+    return ($aid -eq 'Close') -or ($aid -eq 'Minimize') -or ($aid -eq 'Maximize') -or ($aid -eq 'Restore')
+}
+
 function Find-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$ContainsNames = @()) {
     $buttons = Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button)
     foreach ($b in $buttons) {
+        if (Is-TitleBarButton $b) { continue }
         $name = Get-SafeName $b
         if (-not $name) { continue }
         foreach ($ex in $ExactNames) {
@@ -330,6 +341,7 @@ function Find-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$Contains
         }
     }
     foreach ($b in $buttons) {
+        if (Is-TitleBarButton $b) { continue }
         $name = Get-SafeName $b
         if (-not $name) { continue }
         foreach ($sub in $ContainsNames) {
@@ -404,7 +416,28 @@ function Require-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$Conta
     return $b
 }
 
+function Find-DialogCloseButton([int]$ProcessId) {
+    $buttons = Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button)
+    foreach ($b in $buttons) {
+        if ((Get-SafeAutomationId $b) -eq 'CloseButton') { return $b }
+    }
+    return $null
+}
+
 function Close-DialogIfPresent([int]$ProcessId) {
+    $btn = Find-DialogCloseButton $ProcessId
+    if ($null -ne $btn) {
+        try { Invoke-Button $btn 150 } catch { }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($sw.ElapsedMilliseconds -lt 2500) {
+            if ($null -eq (Find-DialogCloseButton $ProcessId)) {
+                Start-Sleep -Milliseconds 250
+                return $true
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        return $true
+    }
     foreach ($label in @('Close', $S_CLOSE_KR, 'Cancel')) {
         $btn = Find-Button -ProcessId $ProcessId -ExactNames @($label)
         if ($null -ne $btn) {
