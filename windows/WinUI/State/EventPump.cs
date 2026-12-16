@@ -66,14 +66,21 @@ internal sealed class EventPump
 
     private async void OnTick(DispatcherQueueTimer sender, object args)
     {
-        if (!_sink.Polling) return;
-        if (_core.TrySnapshot(out TransportSnapshot snap)) _sink.Snapshot(snap);
-        bool refresh = false;
-        foreach (JsonObject ev in _core.PollEvents())
+        try
         {
-            if (await _sink.EventAsync(ev)) refresh = true;
+            if (!_sink.Polling) return;
+            if (_core.TrySnapshot(out TransportSnapshot snap)) _sink.Snapshot(snap);
+            bool refresh = false;
+            foreach (JsonObject ev in _core.PollEvents())
+            {
+                if (await _sink.EventAsync(ev)) refresh = true;
+            }
+            if (refresh) await RefreshAsync();
         }
-        if (refresh) await RefreshAsync();
+        catch (Exception e)
+        {
+            App.LogCrash("EventPump.OnTick", e, e.Message);
+        }
     }
 
     /// <summary>Reads the state again, single-flight: at most one round runs, and at most one more is owed.</summary>

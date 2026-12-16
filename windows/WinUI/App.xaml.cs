@@ -9,11 +9,37 @@ namespace AfterTake;
 public partial class App : Application
 {
     public static AfterTakeCoreClient Core { get; private set; } = null!;
+    private static readonly object LogLock = new();
+    [ThreadStatic] private static bool _inFirstChance;
+    private static int _firstChanceCount;
     private MainWindow? _window;
 
     public App()
     {
         InitializeComponent();
+        Trace("App.ctor");
+        if (CrashLogPath() is not null)
+        {
+            AppDomain.CurrentDomain.FirstChanceException += (_, e) =>
+            {
+                if (_inFirstChance) return;
+                _inFirstChance = true;
+                try
+                {
+                    int n = Interlocked.Increment(ref _firstChanceCount);
+                    if (n > 40) return;
+                    Exception ex = e.Exception;
+                    string compactStack = string.Join(" | ",
+                        (ex.StackTrace ?? Environment.StackTrace)
+                        .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(static s => s.Trim())
+                        .Take(6));
+                    WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] FirstChance #{n}: {ex.GetType().FullName} (0x{ex.HResult:X8}): {ex.Message} || {compactStack}\n");
+                }
+                catch { }
+                finally { _inFirstChance = false; }
+            };
+        }
         var strings = new ReswStringLoader(Path.Combine(AppContext.BaseDirectory, "Strings"));
         strings.UseCurrentLanguage();
 #if DEBUG
@@ -33,17 +59,30 @@ public partial class App : Application
             LogCrash("TaskScheduler.UnobservedTaskException", e.Exception, e.Exception.Message);
     }
 
-    private static void LogCrash(string source, Exception? ex, string? message)
+    private static string? CrashLogPath()
     {
         string? logPath = Environment.GetEnvironmentVariable("AFTERTAKE_CRASH_LOG");
-        if (string.IsNullOrWhiteSpace(logPath)) return;
+        return string.IsNullOrWhiteSpace(logPath) ? null : logPath;
+    }
+
+    private static void WriteCrashEntry(string entry)
+    {
+        if (CrashLogPath() is not string logPath) return;
         try
         {
-            string entry = $"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n";
-            File.AppendAllText(logPath, entry);
+            lock (LogLock)
+            {
+                File.AppendAllText(logPath, entry);
+            }
         }
         catch { }
     }
+
+    internal static void Trace(string message) =>
+        WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] TRACE: {message}\n");
+
+    internal static void LogCrash(string source, Exception? ex, string? message) =>
+        WriteCrashEntry($"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n");
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {

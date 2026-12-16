@@ -169,6 +169,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (!_disposed && version == _projectVersion && !_pump.RefreshPending) ShowWorkbench();
         }
         catch (CoreException e) { _status = e.Message; }
+        catch (Exception e) { App.LogCrash("MainWindow.RefreshOnceAsync", e, e.Message); _status = e.Message; }
     }
 
     // MARK: the window as its views and dialogs see it (IWorkbench)
@@ -316,8 +317,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         await Safe(async () =>
         {
+            App.Trace($"OpenProjectAsync:start {Path.GetFileName(folder)}");
             _projectDir = null;
             await _core.CommandAsync(new { type = "OpenProject", dir = folder });
+            App.Trace("OpenProjectAsync:OpenProject.ok");
             _projectVersion++;
             _timeline.ClearSpectrum();
             _timeline.ResetView();
@@ -336,15 +339,21 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     return;
                 }
                 if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
+                {
                     await _core.CommandAsync(new { type = "LoadAudioSlot", slot = 0, path = audio.GetString() });
+                    App.Trace("OpenProjectAsync:LoadAudioSlot.ok");
+                }
             }
             JsonObject peaks = await _core.CommandAsync(new { type = "ComputePeaks", slot = 0 });
+            App.Trace("OpenProjectAsync:ComputePeaks.ok");
             int blocks = peaks["blocks"]?.GetValue<int>() ?? 0;
             var peakMin = new float[blocks]; var peakMax = new float[blocks];
             _timeline.SetPeaks(peakMin, peakMax);
             if (blocks > 0) _core.CopyPeaks(0, 0, peakMin, peakMax);
+            App.Trace($"OpenProjectAsync:CopyPeaks.ok blocks={blocks}");
             _timeline.ClearComparison();
             _state = await _core.GetAppStateAsync();
+            App.Trace("OpenProjectAsync:GetAppState.ok");
             _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
             _projectDir = folder;
             ShowWorkbench();
@@ -388,6 +397,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void ShowWorkbench()
     {
+        App.Trace("ShowWorkbench:start");
         _timeline.Detach();
         _root.Children.Clear();
         var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
@@ -395,18 +405,24 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.Children.Add(BuildTransportBar());
+        App.Trace("ShowWorkbench:TransportBar.ok");
         var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
         body.Children.Add(_timeline.Attach());
+        App.Trace("ShowWorkbench:TimelineAttach.ok");
         var sidePanel = BuildSidePanel();
+        App.Trace("ShowWorkbench:SidePanel.ok");
         Grid.SetColumn(sidePanel, 1); body.Children.Add(sidePanel);
         Grid.SetRow(body, 1); layout.Children.Add(body);
         var footer = BuildFooter(); Grid.SetRow(footer, 2); layout.Children.Add(footer);
+        App.Trace("ShowWorkbench:Footer.ok");
         _root.Children.Add(layout);
+        App.Trace("ShowWorkbench:RootAdd.ok");
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
+        App.Trace("ShowWorkbench:end");
     }
 
     private FrameworkElement BuildTransportBar()
@@ -558,7 +574,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_blockingCommand || _disposed) return;
         try { await action(); }
         catch (Exception e) when (e is CoreException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-        { _status = e.Message; await Alert("AfterTake", e.Message); }
+        { App.LogCrash("MainWindow.Safe.Expected", e, e.Message); _status = e.Message; await Alert("AfterTake", e.Message); }
+        catch (Exception e)
+        { App.LogCrash("MainWindow.Safe.Unexpected", e, e.Message); _status = e.Message; await Alert("AfterTake", e.Message); }
     }
     private async Task Alert(string title, string message)
     {

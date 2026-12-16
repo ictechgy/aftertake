@@ -46,7 +46,7 @@ internal sealed class TimelineCanvas
     private int? _compareSlot;
     private SpectrogramLayout? _spectrum;
     private readonly Dictionary<int, CanvasBitmap> _spectrumTiles = new();
-    private bool _tileLoading, _spectrumDark, _computingSpectrum;
+    private bool _tileLoading, _spectrumDark, _computingSpectrum, _tracedFirstDraw;
     private int _spectrumVersion;
 
     public TimelineCanvas(IWorkbench host)
@@ -239,90 +239,108 @@ internal sealed class TimelineCanvas
 
     private void DrawTimeline(CanvasControl sender, CanvasDrawEventArgs args)
     {
-        var ds = args.DrawingSession;
-        D2DColor ink = _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 245, 245, 247) : D2DColor.FromArgb(255, 28, 28, 30);
-        D2DColor sub = _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 170, 170, 175) : D2DColor.FromArgb(255, 120, 120, 126);
-        D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
-        ds.Clear(_host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
-        float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
-        if (w <= 1 || h <= 60) return;
-        if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) DrawSpectrum(ds, w, h);
-        ds.FillRectangle(0, 0, Gutter, h, _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
-        ds.DrawLine(Gutter, 42, w, 42, sub, 1);
-        ds.DrawLine(Gutter, 70, w, 70, sub, 1);
-        ds.DrawText("Overview", 18, 12, sub);
-        ds.DrawText("Time", 18, 48, sub);
-        ds.DrawText("Markers", 18, 76, sub);
-        ds.DrawText("Original", 18, h * 0.36f, ink);
-        ds.DrawText("Takes", 18, h * 0.58f, ink);
-        ds.DrawText("Difference", 18, h * 0.76f, sub);
-        if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) ds.DrawText("Spectrogram", 18, h * 0.9f, sub);
-        float contentWidth = Math.Max(1, w - Gutter);
-        for (int i = 0; i <= 10; i++)
+        bool traceDraw = !_tracedFirstDraw;
+        if (traceDraw)
         {
-            float x = Gutter + contentWidth * i / 10;
-            ds.DrawLine(x, 34, x, h - 12, D2DColor.FromArgb(40, 120, 120, 126), 1);
-            ds.DrawText(Ui.Time(_duration * (_pan + (1 / _zoom) * i / 10)), x + 3, 48, sub);
+            _tracedFirstDraw = true;
+            App.Trace($"TimelineCanvas.DrawTimeline:enter {sender.ActualWidth}x{sender.ActualHeight}");
         }
-        if (_peakMin.Length > 0 && _duration > 0)
+        try
         {
-            float mid = h * 0.43f, amp = Math.Max(25, h * 0.2f);
-            int stride = Math.Max(1, _peakMin.Length / Math.Max(1, (int)w));
-            for (int i = 0; i < _peakMin.Length; i += stride)
+            var ds = args.DrawingSession;
+            D2DColor ink = _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 245, 245, 247) : D2DColor.FromArgb(255, 28, 28, 30);
+            D2DColor sub = _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 170, 170, 175) : D2DColor.FromArgb(255, 120, 120, 126);
+            D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
+            ds.Clear(_host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
+            float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
+            if (w <= 1 || h <= 60)
             {
-                double t = (double)i / _peakMin.Length;
-                if (t < _pan || t > _pan + 1 / _zoom) continue;
-                float x = Gutter + (float)((t - _pan) * _zoom * contentWidth);
-                ds.DrawLine(x, mid - _peakMax[i] * amp, x, mid - _peakMin[i] * amp, blue, 1.2f);
+                if (traceDraw) App.Trace("TimelineCanvas.DrawTimeline:early");
+                return;
             }
-            if (_compareMin.Length > 0)
+            if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) DrawSpectrum(ds, w, h);
+            ds.FillRectangle(0, 0, Gutter, h, _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
+            ds.DrawLine(Gutter, 42, w, 42, sub, 1);
+            ds.DrawLine(Gutter, 70, w, 70, sub, 1);
+            ds.DrawText("Overview", 18, 12, sub);
+            ds.DrawText("Time", 18, 48, sub);
+            ds.DrawText("Markers", 18, 76, sub);
+            ds.DrawText("Original", 18, h * 0.36f, ink);
+            ds.DrawText("Takes", 18, h * 0.58f, ink);
+            ds.DrawText("Difference", 18, h * 0.76f, sub);
+            if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) ds.DrawText("Spectrogram", 18, h * 0.9f, sub);
+            float contentWidth = Math.Max(1, w - Gutter);
+            for (int i = 0; i <= 10; i++)
             {
-                int count = Math.Min(_compareMin.Length, _peakMin.Length);
-                int compareStride = Math.Max(1, count / Math.Max(1, (int)contentWidth));
-                float diffMid = h * 0.75f, diffAmp = Math.Max(18, h * 0.08f);
-                for (int i = 0; i < count; i += compareStride)
+                float x = Gutter + contentWidth * i / 10;
+                ds.DrawLine(x, 34, x, h - 12, D2DColor.FromArgb(40, 120, 120, 126), 1);
+                ds.DrawText(Ui.Time(_duration * (_pan + (1 / _zoom) * i / 10)), x + 3, 48, sub);
+            }
+            if (_peakMin.Length > 0 && _duration > 0)
+            {
+                float mid = h * 0.43f, amp = Math.Max(25, h * 0.2f);
+                int stride = Math.Max(1, _peakMin.Length / Math.Max(1, (int)w));
+                for (int i = 0; i < _peakMin.Length; i += stride)
                 {
-                    double t = (double)i / count;
+                    double t = (double)i / _peakMin.Length;
                     if (t < _pan || t > _pan + 1 / _zoom) continue;
                     float x = Gutter + (float)((t - _pan) * _zoom * contentWidth);
-                    ds.DrawLine(x, mid - _compareMax[i] * amp, x, mid - _compareMin[i] * amp, red, 1.1f);
-                    ds.DrawLine(x, diffMid - (_compareMax[i] - _peakMax[i]) * diffAmp,
-                        x, diffMid - (_compareMin[i] - _peakMin[i]) * diffAmp, red, 1f);
+                    ds.DrawLine(x, mid - _peakMax[i] * amp, x, mid - _peakMin[i] * amp, blue, 1.2f);
+                }
+                if (_compareMin.Length > 0)
+                {
+                    int count = Math.Min(_compareMin.Length, _peakMin.Length);
+                    int compareStride = Math.Max(1, count / Math.Max(1, (int)contentWidth));
+                    float diffMid = h * 0.75f, diffAmp = Math.Max(18, h * 0.08f);
+                    for (int i = 0; i < count; i += compareStride)
+                    {
+                        double t = (double)i / count;
+                        if (t < _pan || t > _pan + 1 / _zoom) continue;
+                        float x = Gutter + (float)((t - _pan) * _zoom * contentWidth);
+                        ds.DrawLine(x, mid - _compareMax[i] * amp, x, mid - _compareMin[i] * amp, red, 1.1f);
+                        ds.DrawLine(x, diffMid - (_compareMax[i] - _peakMax[i]) * diffAmp,
+                            x, diffMid - (_compareMin[i] - _peakMin[i]) * diffAmp, red, 1f);
+                    }
                 }
             }
-        }
-        if (_host.State?["marks"] is JsonArray marks)
-            foreach (JsonNode? m in marks)
+            if (_host.State?["marks"] is JsonArray marks)
+                foreach (JsonNode? m in marks)
+                {
+                    double start = m?["start"]?.GetValue<double>() ?? 0, end = m?["end"]?.GetValue<double>() ?? start;
+                    float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                    float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                    if (x2 < 0 || x1 > w) continue;
+                    ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), Math.Max(1, h - 54), D2DColor.FromArgb(24, 210, 64, 68));
+                    ds.DrawLine(x1, 44, x1, h - 8, red, 1);
+                }
+            if (_host.State?["shown_suggestions"] is JsonArray suggestions)
             {
-                double start = m?["start"]?.GetValue<double>() ?? 0, end = m?["end"]?.GetValue<double>() ?? start;
-                float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
-                float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
-                if (x2 < 0 || x1 > w) continue;
-                ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), Math.Max(1, h - 54), D2DColor.FromArgb(24, 210, 64, 68));
-                ds.DrawLine(x1, 44, x1, h - 8, red, 1);
+                D2DColor amber = D2DColor.FromArgb(220, 214, 145, 24);
+                D2DColor amberFill = D2DColor.FromArgb(36, 214, 145, 24);
+                foreach (JsonNode? sg in suggestions)
+                {
+                    double start = sg?["start"]?.GetValue<double>() ?? 0, end = sg?["end"]?.GetValue<double>() ?? start;
+                    float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                    float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
+                    if (x2 < 0 || x1 > w) continue;
+                    ds.FillRectangle(Math.Max(Gutter, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(Gutter, x1)), Math.Max(1, h - 54), amberFill);
+                    ds.DrawLine(x1, 44, x1, h - 8, amber, 1.5f);
+                }
             }
-        if (_host.State?["shown_suggestions"] is JsonArray suggestions)
-        {
-            D2DColor amber = D2DColor.FromArgb(220, 214, 145, 24);
-            D2DColor amberFill = D2DColor.FromArgb(36, 214, 145, 24);
-            foreach (JsonNode? sg in suggestions)
+            if (_dragging)
             {
-                double start = sg?["start"]?.GetValue<double>() ?? 0, end = sg?["end"]?.GetValue<double>() ?? start;
-                float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
-                float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
-                if (x2 < 0 || x1 > w) continue;
-                ds.FillRectangle(Math.Max(Gutter, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(Gutter, x1)), Math.Max(1, h - 54), amberFill);
-                ds.DrawLine(x1, 44, x1, h - 8, amber, 1.5f);
+                float x1 = XAt(_dragStart, w), x2 = XAt(_dragEnd, w);
+                ds.FillRectangle(Math.Min(x1, x2), 48, Math.Abs(x2 - x1), Math.Max(1, h - 56), D2DColor.FromArgb(35, 58, 126, 210));
             }
+            float playX = XAt(_time, w);
+            ds.DrawLine(playX, 42, playX, h - 4, ink, 2);
+            ds.DrawCircle(playX, 42, 4, ink, 2);
+            if (traceDraw) App.Trace("TimelineCanvas.DrawTimeline:ok");
         }
-        if (_dragging)
+        catch (Exception e)
         {
-            float x1 = XAt(_dragStart, w), x2 = XAt(_dragEnd, w);
-            ds.FillRectangle(Math.Min(x1, x2), 48, Math.Abs(x2 - x1), Math.Max(1, h - 56), D2DColor.FromArgb(35, 58, 126, 210));
+            App.LogCrash("TimelineCanvas.DrawTimeline", e, e.Message);
         }
-        float playX = XAt(_time, w);
-        ds.DrawLine(playX, 42, playX, h - 4, ink, 2);
-        ds.DrawCircle(playX, 42, 4, ink, 2);
     }
 
     // MARK: the pointer
@@ -340,19 +358,26 @@ internal sealed class TimelineCanvas
     }
     private async void TimelineReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (!_dragging || _canvas is null) return;
-        _dragEnd = TimeAt(e.GetCurrentPoint(_canvas).Position.X, (float)_canvas.ActualWidth); _dragging = false;
-        _canvas.ReleasePointerCapture(e.Pointer); _canvas.Invalidate();
-        await _host.Safe(async () =>
+        try
         {
-            if (Math.Abs(_dragEnd - _dragStart) > 0.08)
+            if (!_dragging || _canvas is null) return;
+            _dragEnd = TimeAt(e.GetCurrentPoint(_canvas).Position.X, (float)_canvas.ActualWidth); _dragging = false;
+            _canvas.ReleasePointerCapture(e.Pointer); _canvas.Invalidate();
+            await _host.Safe(async () =>
             {
-                if (_host.IsEasy) _host.SelectMark(_core.MarkRange(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd)));
-                else _core.SongSetSelection(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd));
-            }
-            else _core.SongClickTo(_dragEnd);
-            await _host.RefreshStateAsync();
-        });
+                if (Math.Abs(_dragEnd - _dragStart) > 0.08)
+                {
+                    if (_host.IsEasy) _host.SelectMark(_core.MarkRange(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd)));
+                    else _core.SongSetSelection(Math.Min(_dragStart, _dragEnd), Math.Max(_dragStart, _dragEnd));
+                }
+                else _core.SongClickTo(_dragEnd);
+                await _host.RefreshStateAsync();
+            });
+        }
+        catch (Exception ex)
+        {
+            App.LogCrash("TimelineCanvas.TimelineReleased", ex, ex.Message);
+        }
     }
     private void TimelineWheel(object sender, PointerRoutedEventArgs e)
     {
