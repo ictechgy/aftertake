@@ -116,7 +116,7 @@ internal sealed class TimelineCanvas
     /// <summary>A new CanvasControl for the workbench being built (after <see cref="Detach"/>).</summary>
     public CanvasControl Attach()
     {
-        _canvas = new CanvasControl { MinHeight = 400, Background = Ui.Brush("AfterTakeCanvasBrush", 255, 255, 255) };
+        _canvas = new CanvasControl { MinHeight = 400 };
         _canvas.Draw += DrawTimeline;
         _canvas.PointerPressed += TimelinePressed;
         _canvas.PointerMoved += TimelineMoved;
@@ -245,6 +245,7 @@ internal sealed class TimelineCanvas
         D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
         ds.Clear(_host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
         float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
+        if (w <= 1 || h <= 60) return;
         if (_host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) DrawSpectrum(ds, w, h);
         ds.FillRectangle(0, 0, Gutter, h, _host.Root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
         ds.DrawLine(Gutter, 42, w, 42, sub, 1);
@@ -297,7 +298,7 @@ internal sealed class TimelineCanvas
                 float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
                 float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
                 if (x2 < 0 || x1 > w) continue;
-                ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), h - 54, D2DColor.FromArgb(24, 210, 64, 68));
+                ds.FillRectangle(Math.Max(0, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(0, x1)), Math.Max(1, h - 54), D2DColor.FromArgb(24, 210, 64, 68));
                 ds.DrawLine(x1, 44, x1, h - 8, red, 1);
             }
         if (_host.State?["shown_suggestions"] is JsonArray suggestions)
@@ -310,14 +311,14 @@ internal sealed class TimelineCanvas
                 float x1 = Gutter + (float)((start / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
                 float x2 = Gutter + (float)((end / Math.Max(0.01, _duration) - _pan) * _zoom * contentWidth);
                 if (x2 < 0 || x1 > w) continue;
-                ds.FillRectangle(Math.Max(Gutter, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(Gutter, x1)), h - 54, amberFill);
+                ds.FillRectangle(Math.Max(Gutter, x1), 46, Math.Max(2, Math.Min(w, x2) - Math.Max(Gutter, x1)), Math.Max(1, h - 54), amberFill);
                 ds.DrawLine(x1, 44, x1, h - 8, amber, 1.5f);
             }
         }
         if (_dragging)
         {
             float x1 = XAt(_dragStart, w), x2 = XAt(_dragEnd, w);
-            ds.FillRectangle(Math.Min(x1, x2), 48, Math.Abs(x2 - x1), h - 56, D2DColor.FromArgb(35, 58, 126, 210));
+            ds.FillRectangle(Math.Min(x1, x2), 48, Math.Abs(x2 - x1), Math.Max(1, h - 56), D2DColor.FromArgb(35, 58, 126, 210));
         }
         float playX = XAt(_time, w);
         ds.DrawLine(playX, 42, playX, h - 4, ink, 2);

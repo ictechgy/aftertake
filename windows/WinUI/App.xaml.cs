@@ -1,3 +1,6 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
 
@@ -20,9 +23,26 @@ public partial class App : Application
         Core = new AfterTakeCoreClient(new { output = "device", lang = LanguageTag() });
         UnhandledException += (_, e) =>
         {
+            LogCrash("Xaml.UnhandledException", e.Exception, e.Message);
             e.Handled = true;
             _window?.ShowError(e.Message);
         };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+            LogCrash("AppDomain.UnhandledException", e.ExceptionObject as Exception, e.ExceptionObject?.ToString());
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+            LogCrash("TaskScheduler.UnobservedTaskException", e.Exception, e.Exception.Message);
+    }
+
+    private static void LogCrash(string source, Exception? ex, string? message)
+    {
+        string? logPath = Environment.GetEnvironmentVariable("AFTERTAKE_CRASH_LOG");
+        if (string.IsNullOrWhiteSpace(logPath)) return;
+        try
+        {
+            string entry = $"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n";
+            File.AppendAllText(logPath, entry);
+        }
+        catch { }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

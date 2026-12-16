@@ -464,12 +464,22 @@ function Dismiss-AnyAlert([int]$ProcessId) {
     return $texts
 }
 
-function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
+function Assert-ProcessAlive($proc, [string]$StepName) {
+    if ($proc.HasExited) {
+        throw ("AfterTake.exe exited before {0} with code {1}" -f $StepName, $proc.ExitCode)
+    }
+}
+
+function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLog) {
+    if (Test-Path -LiteralPath $CrashLog) {
+        Remove-Item -LiteralPath $CrashLog -Force -ErrorAction SilentlyContinue
+    }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['AFTERTAKE_PROJECTS'] = $ProjectsRoot
+    $psi.EnvironmentVariables['AFTERTAKE_CRASH_LOG'] = $CrashLog
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     if ($null -eq $proc) { throw ("Failed to start {0}" -f $ExePath) }
@@ -543,6 +553,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 4. Song Workbench: Spectrogram, Live WASAPI Play/Pause, TextBox Focus Guard (F-03)
         try {
+            Assert-ProcessAlive $proc 'Step 4'
             $songBtn = Require-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 6000
             Invoke-Button $songBtn 600
             $specBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 10000
@@ -585,6 +596,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 5. Release Checklist Dialog
         try {
+            Assert-ProcessAlive $proc 'Step 5'
             $chkBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_CHECKLIST) -TimeoutMs 5000
             Invoke-Button $chkBtn 450
             $texts = Get-AllTexts $proc.Id
@@ -598,6 +610,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 6. Master Render via Bundled Engine (F-07)
         try {
+            Assert-ProcessAlive $proc 'Step 6'
             $masterBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_BTN) -TimeoutMs 5000
             Invoke-Button $masterBtn 350
             $goBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_GO) -TimeoutMs 4000
@@ -626,6 +639,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 7. Vocal Retake Dialog
         try {
+            Assert-ProcessAlive $proc 'Step 7'
             $backBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
             Invoke-Button $backBtn 450
             $retakeSongBtn = Require-Button -ProcessId $proc.Id -ExactNames @($retakeSongLabel) -TimeoutMs 6000
@@ -657,6 +671,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 8. Beat Workbench, Playback Edit (F-04), Export to Song (P0-3)
         try {
+            Assert-ProcessAlive $proc 'Step 8'
             $backBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
             if ($null -ne $backBtn) { Invoke-Button $backBtn 450 }
             $newBeatBtn = Require-Button -ProcessId $proc.Id -ExactNames @('New Beat') -TimeoutMs 5000
@@ -728,6 +743,13 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
         if (-not $proc.HasExited) {
             try { $proc.Kill() } catch { }
             $proc.WaitForExit(3000) | Out-Null
+        }
+        if (Test-Path -LiteralPath $CrashLog) {
+            $logBody = Get-Content -LiteralPath $CrashLog -Raw -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($logBody)) {
+                Write-Host '=== CRASH_LOG ==='
+                Write-Host $logBody.Trim()
+            }
         }
     }
 }
@@ -813,8 +835,9 @@ try {
     $projectsRoot = Join-Path $WorkDir 'projects'
     Initialize-SyntheticProjects $projectsRoot
 
+    $crashLog = Join-Path $WorkDir 'crash.log'
     Write-Host ("=== Part A: Live WinUI 3 GUI Click-Through ({0}) ===" -f $exe)
-    Run-LiveGuiQA -ExePath $exe -ProjectsRoot $projectsRoot
+    Run-LiveGuiQA -ExePath $exe -ProjectsRoot $projectsRoot -CrashLog $crashLog
 
     if (-not $SkipStemsBench) {
         Write-Host ("=== Part B: RTX 5090 DirectML Stem Separation ({0}) ===" -f $BundleDir)

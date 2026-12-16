@@ -316,11 +316,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         await Safe(async () =>
         {
+            _projectDir = null;
             await _core.CommandAsync(new { type = "OpenProject", dir = folder });
             _projectVersion++;
             _timeline.ClearSpectrum();
             _timeline.ResetView();
-            _projectDir = folder;
             string projectFile = Path.Combine(folder, "project.json");
             if (File.Exists(projectFile))
             {
@@ -331,6 +331,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     _timeline.ClearPeaks(); _timeline.ClearComparison();
                     _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
                     _state = _core.GetBeatState();
+                    _projectDir = folder;
                     ShowBeatWorkbench();
                     return;
                 }
@@ -345,6 +346,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _timeline.ClearComparison();
             _state = await _core.GetAppStateAsync();
             _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
+            _projectDir = folder;
             ShowWorkbench();
         });
     }
