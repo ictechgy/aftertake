@@ -5,6 +5,8 @@
 //! and a song is longer than that (a four-minute song at 48 kHz is 45,000 columns), so here it is handed
 //! out in tiles of at most [`Spectrogram::TILE_COLUMNS`] columns, to be drawn side by side.
 
+use std::sync::Arc;
+
 use super::fft::Fft;
 use super::frames_of;
 use super::ramp::{colorize, PixelOrder};
@@ -64,7 +66,37 @@ impl SpectrogramTile {
     }
 }
 
+/// Pins one analysis result across both the size check and the entire FFI copy.
+/// The levels remain in the original strided image, including for a size-only query.
+pub struct TileView {
+    image: Arc<Spectrogram>,
+    column: usize,
+    pub width: usize,
+    pub rows: usize,
+}
+
+impl TileView {
+    pub fn pixels(&self, dark: bool, order: PixelOrder) -> impl Iterator<Item = [u8; 4]> + '_ {
+        let table = super::ramp(dark);
+        self.image.levels.chunks_exact(self.image.width)
+            .flat_map(|row| &row[self.column..self.column + self.width])
+            .map(move |level| {
+                let [r, g, b] = table[*level as usize];
+                match order {
+                    PixelOrder::Rgba => [r, g, b, 255],
+                    PixelOrder::Bgra => [b, g, r, 255],
+                }
+            })
+    }
+}
+
 impl Spectrogram {
+    pub fn view(self: Arc<Self>, index: usize) -> Option<TileView> {
+        let column = index.checked_mul(Self::TILE_COLUMNS).filter(|&c| c < self.width)?;
+        let width = Self::TILE_COLUMNS.min(self.width - column);
+        Some(TileView { column, width, rows: self.rows, image: self })
+    }
+
     /// The widest a tile may be: the largest texture Direct3D feature level 11 promises (and Win2D's
     /// `CanvasDevice.MaximumBitmapSizeInPixels` on such a device).
     pub const TILE_COLUMNS: usize = 16_384;
@@ -74,19 +106,24 @@ impl Spectrogram {
         let frames = frames_of(samples, channels)?;
         let SpectrogramOptions { fft_size, hop, rows, f_min, f_max, floor_db } = *options;
         let bad = |message: String| Err(CoreError::InvalidAudio { message });
-        if fft_size < 4 || !fft_size.is_power_of_two() {
-            return bad(format!("FFT size {fft_size} is not a power of two"));
+        if !(4..=1 << 20).contains(&fft_size) || !fft_size.is_power_of_two() {
+            return bad(format!("unsupported FFT size {fft_size}"));
         }
-        if hop == 0 || rows == 0 {
-            return bad("a hop or a row count of 0".into());
+        if !(1..=fft_size).contains(&hop) || !(1..=Self::TILE_COLUMNS).contains(&rows) {
+            return bad(format!("unsupported hop {hop} or row count {rows}"));
         }
-        if !(sample_rate > 0.0) || !(f_min > 0.0) || !(f_max > f_min) || !(floor_db < 0.0) {
+        let f_max_c = f_max.min(sample_rate / 2.0);
+        if !sample_rate.is_finite() || !f_max.is_finite() || !floor_db.is_finite()
+            || !(f_min > 0.0 && f_max_c > f_min && floor_db < 0.0) || !(f_max_c / f_min).is_finite() {
             return bad(format!("sample rate {sample_rate}, {f_min}–{f_max} Hz, floor {floor_db} dB"));
         }
         let half = fft_size / 2;
-        // a sound shorter than one window still gets its one column (zero padded)
-        let cols = if frames >= fft_size { (frames - fft_size) / hop + 1 } else { 1 };
-        let f_max_c = f_max.min(sample_rate / 2.0);
+        // A short input is padded to one window. Bound the simultaneous f32 dB and u8 level
+        // buffers to 512 MiB, in addition to the independently capped FFT scratch and row table.
+        let cols = frames.checked_sub(fft_size).map_or(1, |rest| rest / hop + 1);
+        let Some(cells) = cols.checked_mul(rows).filter(|&n| n <= (512 << 20) / 5) else {
+            return bad("spectrogram exceeds the analysis memory budget".into());
+        };
 
         // vDSP's normalised Hann window: sqrt(2/3)·(1 − cos(2πi/N))
         let norm = (2.0f64 / 3.0).sqrt();
@@ -102,14 +139,14 @@ impl Spectrogram {
                 let t1 = (rows - r) as f64 / rows as f64;
                 let f0 = f_min * (f_max_c / f_min).powf(t0);
                 let f1 = f_min * (f_max_c / f_min).powf(t1);
-                let b0 = ((f0 / bin_hz) as usize).max(1);
+                let b0 = ((f0 / bin_hz) as usize).clamp(1, half - 1);
                 let b1 = ((f1 / bin_hz).ceil() as usize).max(b0 + 1);
                 (b0.min(half - 1), b1.min(half))
             })
             .collect();
 
         let fft = Fft::new(fft_size);
-        let mut dbs = vec![-200.0f32; cols * rows];
+        let mut dbs = vec![-200.0f32; cells];
         let (mut re, mut im) = (vec![0.0f32; fft_size], vec![0.0f32; fft_size]);
         let mut mag = vec![0.0f32; half];
         let ch = channels as f32;
@@ -155,7 +192,7 @@ impl Spectrogram {
             rows,
             f_min,
             f_max: f_max_c,
-            time_offset: (fft_size / 2 - hop / 2) as f64 / sample_rate,
+            time_offset: (fft_size - hop) as f64 / (2.0 * sample_rate),
         })
     }
 
@@ -347,6 +384,27 @@ mod tests {
         assert_eq!(Spectrogram::compute(&[0.0; 3], 2, 48_000.0, &ok).unwrap_err().code(), "invalid_audio");
         assert_eq!(Spectrogram::compute(&[0.0; 4], 2, 0.0, &ok).unwrap_err().code(), "invalid_audio");
         assert_eq!(Spectrogram::compute(&[0.0; 4], 2, f64::NAN, &ok).unwrap_err().code(), "invalid_audio");
+    }
+
+    #[test]
+    fn rejects_overflow_and_excessive_analysis_memory_before_allocating() {
+        for (fft_size, hop, rows) in [(1usize << (usize::BITS - 1), 1, 1), (4, usize::MAX, 1),
+            (8, 9, 1), (8, 1, usize::MAX), (4, 1, 16384)] {
+            let opts = SpectrogramOptions { fft_size, hop, rows, ..Default::default() };
+            assert!(Spectrogram::compute(&[0.0; 8192], 1, 48_000.0, &opts).is_err());
+        }
+    }
+
+    #[test]
+    fn tile_view_preserves_one_strided_image_across_replacement() {
+        let opts = SpectrogramOptions { fft_size: 4, hop: 1, rows: 3, ..Default::default() };
+        let mut current = Arc::new(Spectrogram::compute(&sine(440.0, 48000.0, 16400, 1), 1, 48000.0, &opts).unwrap());
+        let view = current.clone().view(1).unwrap();
+        let expected = current.tile(1).unwrap();
+        current = Arc::new(default_of(&[0.0; 4], 1, 48000.0));
+        assert!(current.clone().view(1).is_none());
+        assert_eq!((view.width, view.rows), (expected.width, expected.rows));
+        assert_eq!(view.pixels(true, PixelOrder::Bgra).flatten().collect::<Vec<_>>(), expected.pixels(true, PixelOrder::Bgra));
     }
 
     #[test]

@@ -28,7 +28,9 @@ public sealed partial class MainWindow : Window, IDisposable
     private DispatcherQueueTimer? _timer;
     private JsonObject? _state;
     private string? _projectDir;
-    private string? _slug;
+    private int _projectVersion;
+    private bool _refreshInFlight, _refreshPending;
+    private bool _blockingCommand;
     private string? _selectedMark;
     private bool _easy;
     private bool _disposed;
@@ -44,7 +46,10 @@ public sealed partial class MainWindow : Window, IDisposable
     private float[] _compareMin = [];
     private float[] _compareMax = [];
     private int? _compareSlot;
-    private CanvasBitmap? _spectrum;
+    private SpectrogramLayout? _spectrum;
+    private readonly Dictionary<int, CanvasBitmap> _spectrumTiles = new();
+    private bool _tileLoading, _spectrumDark, _computingSpectrum;
+    private int _spectrumVersion;
     private CanvasControl? _timeline;
     private TextBlock? _timeLabel;
     private TextBlock? _slotLabel;
@@ -86,8 +91,8 @@ public sealed partial class MainWindow : Window, IDisposable
         _disposed = true;
         _timer?.Stop();
         _timer = null;
-        _spectrum?.Dispose();
-        _spectrum = null;
+        DetachTimeline();
+        ClearSpectrum();
     }
 
     public void ShowError(string message) => _ = Alert("AfterTake", message);
@@ -106,9 +111,10 @@ public sealed partial class MainWindow : Window, IDisposable
 
     private async void OnTick(DispatcherQueueTimer sender, object args)
     {
-        if (_disposed) return;
+        if (_disposed || _blockingCommand) return;
         if (_core.TrySnapshot(out TransportSnapshot snap))
         {
+            bool redraw = snap.IsPlaying || _time != snap.Time || _duration != snap.Duration;
             _time = snap.Time;
             _duration = snap.Duration;
             if (_timeLabel is not null) _timeLabel.Text = $"{Time(_time)} / {Time(_duration)}";
@@ -116,13 +122,15 @@ public sealed partial class MainWindow : Window, IDisposable
             if (_slotLabel is not null) _slotLabel.Text = Strings.Render(_state?["audio"]?["active_label"]) ?? $"{T("원본", "원본")} · {snap.ActiveSlot}";
             SetMeter(_meterL, snap.LevelL);
             SetMeter(_meterR, snap.LevelR);
-            _timeline?.Invalidate();
+            if (redraw) _timeline?.Invalidate();
         }
+        bool refresh = false;
         foreach (JsonObject ev in _core.PollEvents())
         {
             string type = ev["type"]?.GetValue<string>() ?? "";
             if (type == "engine_progress")
             {
+                if (_engineJob is long active && ev["job"]?.GetValue<long>() != active) continue;
                 _progress = ev["line"]?.GetValue<string>() ?? "";
                 _engineBusy = true;
                 _engineJob = ev["job"]?.GetValue<long>() ?? _engineJob;
@@ -139,30 +147,57 @@ public sealed partial class MainWindow : Window, IDisposable
             }
             else if (type == "engine_done")
             {
-                _engineBusy = false;
-                _engineJob = null;
-                _progress = ev["ok"]?.GetValue<bool>() == true ? "작업이 끝났어요" : ev["error"]?.ToJsonString() ?? "작업을 마치지 못했어요";
-                if (_progressLabel is not null) _progressLabel.Text = _progress;
-                if (_progressBar is not null) _progressBar.Visibility = Visibility.Collapsed;
-                if (_cancelButton is not null) _cancelButton.Visibility = Visibility.Collapsed;
+                bool active = _engineJob is null || ev["job"]?.GetValue<long>() == _engineJob;
+                if (active)
+                {
+                    _engineBusy = false;
+                    _engineJob = null;
+                    _progress = ev["ok"]?.GetValue<bool>() == true ? "작업이 끝났어요" : ev["error"]?.ToJsonString() ?? "작업을 마치지 못했어요";
+                    if (_progressLabel is not null) _progressLabel.Text = _progress;
+                    if (_progressBar is not null) _progressBar.Visibility = Visibility.Collapsed;
+                    if (_cancelButton is not null) _cancelButton.Visibility = Visibility.Collapsed;
+                }
                 if (ev["app"]?.GetValue<string>() == "retake") _retakeDone?.Invoke(ev);
-                if (_projectDir is null && ev["ok"]?.GetValue<bool>() == true)
+                if (active && _projectDir is null && ev["ok"]?.GetValue<bool>() == true)
                 {
                     if (_projectsBeforeImport is not null) await OpenImportedProjectAsync();
                     else RefreshLibrary();
                 }
-                if (_projectDir is not null) await RefreshStateAsync();
+                refresh = true;
             }
-            else if (type is "files_changed" or "playing_changed" or "link_changed" or "mobile_ops_applied")
-            {
-                if (_projectDir is not null && type != "playing_changed") await RefreshStateAsync();
-            }
+            else if (type is "files_changed" or "link_changed" or "mobile_ops_applied") refresh = true;
         }
+        if (refresh) await RefreshStateAsync();
+    }
+
+    private void DetachTimeline()
+    {
+        _dragging = false;
+        if (_timeline is null) return;
+        _timeline.Draw -= DrawTimeline;
+        _timeline.PointerPressed -= TimelinePressed;
+        _timeline.PointerMoved -= TimelineMoved;
+        _timeline.PointerReleased -= TimelineReleased;
+        _timeline.PointerWheelChanged -= TimelineWheel;
+        _timeline.RemoveFromVisualTree();
+        _timeline = null;
+    }
+
+    private void ClearSpectrum()
+    {
+        _spectrumVersion++;
+        _computingSpectrum = false;
+        _spectrum = null;
+        foreach (var bitmap in _spectrumTiles.Values) bitmap.Dispose();
+        _spectrumTiles.Clear();
+        _timeline?.Invalidate();
     }
 
     private void ShowLibrary()
     {
         _projectDir = null;
+        DetachTimeline();
+        ClearSpectrum();
         _root.Children.Clear();
         var page = new Grid { RowSpacing = 22, Background = Brush("AfterTakeCanvasBrush", 255, 255, 255) };
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -261,12 +296,14 @@ public sealed partial class MainWindow : Window, IDisposable
         await Safe(async () =>
         {
             await _core.CommandAsync(new { type = "OpenProject", dir = folder });
+            _projectVersion++;
+            ClearSpectrum();
+            _pan = 0; _zoom = 1;
             _projectDir = folder;
             string projectFile = Path.Combine(folder, "project.json");
             if (File.Exists(projectFile))
             {
                 using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(projectFile));
-                _slug = doc.RootElement.TryGetProperty("slug", out JsonElement slug) ? slug.GetString() : Path.GetFileName(folder);
                 string? kind = doc.RootElement.TryGetProperty("kind", out JsonElement projectKind) ? projectKind.GetString() : null;
                 if (kind == "beat")
                 {
@@ -297,7 +334,7 @@ public sealed partial class MainWindow : Window, IDisposable
             await _core.CommandAsync(new { type = "CloseProject" });
             _projectDir = null; _state = null; _peakMin = []; _peakMax = [];
             _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
-            _spectrum?.Dispose(); _spectrum = null;
+            _projectVersion++;
             ShowLibrary();
         });
     }
@@ -305,24 +342,33 @@ public sealed partial class MainWindow : Window, IDisposable
     private async Task RefreshStateAsync()
     {
         if (_projectDir is null || _disposed) return;
+        if (_refreshInFlight) { _refreshPending = true; return; }
+        _refreshInFlight = true;
         try
         {
-            if (IsBeatProject)
+            do
             {
-                _state = _core.GetBeatState();
-                ShowBeatWorkbench();
-                return;
-            }
-            _state = await _core.GetAppStateAsync();
-            _easy = _state["easy"]?.GetValue<bool>() ?? _easy;
-            _selectedMark = _state["selected_mark"]?.GetValue<string>();
-            await LoadComparisonPeaksAsync();
-            ShowWorkbench();
+                _refreshPending = false;
+                int version = _projectVersion;
+                try
+                {
+                    bool beat = IsBeatProject;
+                    JsonObject state = beat ? await _core.CommandAsync(new { type = "GetBeatState" }) : await _core.GetAppStateAsync();
+                    if (_disposed || version != _projectVersion) continue;
+                    _state = state;
+                    if (beat) { if (!_refreshPending) ShowBeatWorkbench(); continue; }
+                    _easy = state["easy"]?.GetValue<bool>() ?? _easy;
+                    _selectedMark = state["selected_mark"]?.GetValue<string>();
+                    await LoadComparisonPeaksAsync(version);
+                    if (!_disposed && version == _projectVersion && !_refreshPending) ShowWorkbench();
+                }
+                catch (CoreException e) { _status = e.Message; }
+            } while (_refreshPending && !_disposed && _projectDir is not null);
         }
-        catch (CoreException e) { _status = e.Message; }
+        finally { _refreshInFlight = false; }
     }
 
-    private async Task LoadComparisonPeaksAsync()
+    private async Task LoadComparisonPeaksAsync(int version)
     {
         string? candidateId = _state?["open_mark"]?["compare_fix"]?.GetValue<string>();
         if (candidateId is null) { _compareSlot = null; _compareMin = []; _compareMax = []; return; }
@@ -334,16 +380,18 @@ public sealed partial class MainWindow : Window, IDisposable
         try
         {
             JsonObject info = await _core.CommandAsync(new { type = "ComputePeaks", slot });
+            if (_disposed || version != _projectVersion) return;
             int blocks = info["blocks"]?.GetValue<int>() ?? 0;
             var min = new float[blocks]; var max = new float[blocks];
             if (blocks > 0 && _core.CopyPeaks(slot.Value, 0, min, max) == blocks)
             { _compareSlot = slot; _compareMin = min; _compareMax = max; }
         }
-        catch (CoreException) { _compareSlot = null; _compareMin = []; _compareMax = []; }
+        catch (CoreException) { if (version == _projectVersion) { _compareSlot = null; _compareMin = []; _compareMax = []; } }
     }
 
     private void ShowWorkbench()
     {
+        DetachTimeline();
         _root.Children.Clear();
         var layout = new Grid { RowSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -365,6 +413,32 @@ public sealed partial class MainWindow : Window, IDisposable
         Grid.SetRow(body, 1); layout.Children.Add(body);
         var footer = BuildFooter(); Grid.SetRow(footer, 2); layout.Children.Add(footer);
         _root.Children.Add(layout);
+        // Marker and overview folds have independent preferences. A marker change can
+        // reveal the lane without a click on the spectrum toggle.
+        if (_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true)
+        {
+            if (_spectrum is null && !_computingSpectrum) _ = ComputeSpectrumAsync();
+        }
+        else if (_spectrum is not null || _computingSpectrum) ClearSpectrum();
+    }
+
+    private async Task ComputeSpectrumAsync()
+    {
+        _computingSpectrum = true;
+        int version = _spectrumVersion;
+        try
+        {
+            JsonObject result = await _core.CommandAsync(new { type = "ComputeSpectrogram", slot = 0 });
+            if (_disposed || version != _spectrumVersion) return;
+            _spectrum = SpectrogramLayout.From(result);
+            _timeline?.Invalidate();
+        }
+        catch (Exception e) when (e is CoreException or InvalidOperationException or JsonException)
+        {
+            if (!_disposed && version == _spectrumVersion && _statusLabel is not null)
+                _statusLabel.Text = _status = e.Message;
+        }
+        finally { if (version == _spectrumVersion) _computingSpectrum = false; }
     }
 
     private FrameworkElement BuildTransportBar()
@@ -384,7 +458,7 @@ public sealed partial class MainWindow : Window, IDisposable
         var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = 3 };
         speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] }); row.Children.Add(speed);
         row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
-        row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _engineJob = job["job"]?.GetValue<long>(); await Task.CompletedTask; }));
+        row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _engineJob = job["job"]?.GetValue<long>() ?? _engineJob; await Task.CompletedTask; }));
         row.Children.Add(Button("스템 분리", SeparateStemsAsync));
         row.Children.Add(Button("외부 스템 가져오기", ImportExternalStemsAsync));
         if (StemSummaryBadge() is string stemBadge)
@@ -414,13 +488,7 @@ public sealed partial class MainWindow : Window, IDisposable
         {
             bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
             _core.SetShowSpectrum(on);
-            if (on)
-            {
-                await _core.CommandAsync(new { type = "ComputeSpectrogram", slot = 0 });
-                using var tile = _core.CopySpectrogramTile(0, 0, _root.ActualTheme == ElementTheme.Dark);
-                _spectrum?.Dispose();
-                if (_timeline is not null) _spectrum = CanvasBitmap.CreateFromBytes(_timeline, tile.Pixels.ToArray(), tile.Width, tile.Height, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized);
-            }
+            if (!on) ClearSpectrum();
             await RefreshStateAsync();
         }));
         options.Children.Add(Button("테이크 접기 / 펼치기", async () => { _core.ToggleTakesFold(); await RefreshStateAsync(); }));
@@ -431,7 +499,7 @@ public sealed partial class MainWindow : Window, IDisposable
             options.Children.Add(Button(notesShown ? "음표 숨기기" : "음표 표시", async () => { _core.SetNotesShown(!notesShown); await RefreshStateAsync(); }));
         }
         options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
-        _scroll = new Slider { Minimum = 0, Maximum = 100, Value = 0, Width = 220 };
+        _scroll = new Slider { Minimum = 0, Maximum = 100, Value = _zoom > 1 ? _pan * 100 / (1 - 1 / _zoom) : 0, Width = 220 };
         _scroll.ValueChanged += (_, e) => { _pan = e.NewValue / 100d * Math.Max(0, 1 - 1 / _zoom); _timeline?.Invalidate(); };
         options.Children.Add(_scroll); panel.Children.Add(options);
         Grid.SetRow(panel, 0);
@@ -795,7 +863,7 @@ public sealed partial class MainWindow : Window, IDisposable
             JsonObject job = chosenModel is null
                 ? _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept })
                 : _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", model = chosenModel, accept_research_weights = accept });
-            _engineJob = job["job"]?.GetValue<long>();
+            _engineJob = job["job"]?.GetValue<long>() ?? _engineJob;
             await RefreshStateAsync();
         });
     }
@@ -943,7 +1011,7 @@ public sealed partial class MainWindow : Window, IDisposable
             return;
         }
 
-        JsonObject rs = _core.StartRetakeSession(markId);
+        JsonObject rs = await BlockingCommandAsync(() => _core.StartRetakeSession(markId));
         DispatcherQueueTimer? pollTimer = null;
         try
         {
@@ -1040,8 +1108,9 @@ public sealed partial class MainWindow : Window, IDisposable
                 tail150Btn.Content = Math.Abs(tailMs - 150) < 1 ? "150 ms (선택)" : "150 ms";
             }
 
-            void RunInline(Action body, bool syncNumbers = true)
+            void RunInline(Action body)
             {
+                if (_blockingCommand || pendingJob is not null) return;
                 try
                 {
                     errorLabel.Visibility = Visibility.Collapsed;
@@ -1060,29 +1129,58 @@ public sealed partial class MainWindow : Window, IDisposable
                 XamlRoot = _root.XamlRoot,
             };
 
-            recordBtn.Click += (_, _) => RunInline(() =>
-            {
-                if (rs["recording"]?.GetValue<bool>() == true) RefreshUi(_core.RetakeRecordStop(), syncNumbers: true);
-                else RefreshUi(_core.RetakeRecordStart(0), syncNumbers: false);
-            });
+            var content = new StackPanel { Spacing = 8, MinWidth = 480 };
+            var editor = new ScrollViewer { Content = content, MaxHeight = 560 };
+            bool editing = false;
+            dialog.Closing += (_, e) => { if (editing) e.Cancel = true; };
 
-            importBtn.Click += async (_, _) =>
+            async Task RunRetakeAsync(Func<Task> action)
             {
+                if (_disposed || editing || _blockingCommand || pendingJob is not null) return;
+                editing = true;
+                editor.IsEnabled = false;
                 try
                 {
                     errorLabel.Visibility = Visibility.Collapsed;
-                    var picker = new FileOpenPicker();
-                    foreach (string ext in new[] { ".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a" }) picker.FileTypeFilter.Add(ext);
-                    InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-                    var file = await picker.PickSingleFileAsync();
-                    if (file is null) return;
-                    RefreshUi(_core.RetakeImportTake(file.Path), syncNumbers: true);
+                    await action();
                 }
                 catch (Exception e) when (e is CoreException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
                 {
+                    // RecordStop may have stopped the device even if no take could be kept.
+                    try { RefreshUi(_core.RetakeGetState(), syncNumbers: false); } catch (CoreException) { }
                     ShowError(e.Message);
                 }
+                finally
+                {
+                    editing = false;
+                    editor.IsEnabled = pendingJob is null;
+                }
+            }
+
+            Task StopRecordingAsync() => RunRetakeAsync(async () =>
+            {
+                JsonObject state = await BlockingCommandAsync(_core.RetakeRecordStop);
+                RefreshUi(state, syncNumbers: true);
+                if (state["capture_limit_reached"]?.GetValue<bool>() == true) ShowError("Recording reached the capture limit.");
+            });
+
+            recordBtn.Click += async (_, _) =>
+            {
+                if (rs["recording"]?.GetValue<bool>() == true) await StopRecordingAsync();
+                else await RunRetakeAsync(async () =>
+                    RefreshUi(await BlockingCommandAsync(() => _core.RetakeRecordStart(0)), syncNumbers: false));
             };
+
+            importBtn.Click += async (_, _) => await RunRetakeAsync(async () =>
+            {
+                var picker = new FileOpenPicker();
+                foreach (string ext in new[] { ".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a" }) picker.FileTypeFilter.Add(ext);
+                InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+                var file = await picker.PickSingleFileAsync();
+                if (file is null) return;
+                string path = file.Path;
+                RefreshUi(await BlockingCommandAsync(() => _core.RetakeImportTake(path)), syncNumbers: true);
+            });
 
             takePicker.SelectionChanged += (_, _) =>
             {
@@ -1109,11 +1207,11 @@ public sealed partial class MainWindow : Window, IDisposable
             tail10Btn.Click += (_, _) => RunInline(() => RefreshUi(_core.RetakeUpdate(tailFadeMs: 10), syncNumbers: false));
             tail80Btn.Click += (_, _) => RunInline(() => RefreshUi(_core.RetakeUpdate(tailFadeMs: 80), syncNumbers: false));
             tail150Btn.Click += (_, _) => RunInline(() => RefreshUi(_core.RetakeUpdate(tailFadeMs: 150), syncNumbers: false));
-            previewMixBtn.Click += (_, _) => RunInline(() => { _core.RetakePreview(false); RefreshUi(_core.RetakeGetState(), syncNumbers: false); });
-            previewSoloBtn.Click += (_, _) => RunInline(() => { _core.RetakePreview(true); RefreshUi(_core.RetakeGetState(), syncNumbers: false); });
+            previewMixBtn.Click += async (_, _) => await RunRetakeAsync(async () =>
+                RefreshUi(await BlockingCommandAsync(() => _core.RetakePreview(false)), syncNumbers: false));
+            previewSoloBtn.Click += async (_, _) => await RunRetakeAsync(async () =>
+                RefreshUi(await BlockingCommandAsync(() => _core.RetakePreview(true)), syncNumbers: false));
 
-            var content = new StackPanel { Spacing = 8, MinWidth = 480 };
-            var editor = new ScrollViewer { Content = content, MaxHeight = 560 };
             _retakeDone = ev =>
             {
                 if (pendingJob is null || ev["job"]?.GetValue<long>() != pendingJob) return;
@@ -1127,13 +1225,13 @@ public sealed partial class MainWindow : Window, IDisposable
                     ShowError(ev["error"]?["message"]?.GetValue<string>() ?? _progress);
                 }
             };
-            commitBtn.Click += (_, _) => RunInline(() =>
+            commitBtn.Click += async (_, _) => await RunRetakeAsync(async () =>
             {
                 double gain = double.IsNaN(gainBox.Value) ? 0 : Math.Clamp(gainBox.Value, -12, 12);
                 double lat = double.IsNaN(latencyBox.Value) ? 0 : Math.Clamp(latencyBox.Value, -500, 500);
                 double room = double.IsNaN(roomBox.Value) ? 0 : Math.Clamp(roomBox.Value, 0, 0.4);
                 _core.RetakeUpdate(gainDb: gain, latencyCompMs: lat, roomBlend: room);
-                JsonObject started = _core.RetakeCommit();
+                JsonObject started = await BlockingCommandAsync(_core.RetakeCommit);
                 pendingJob = _engineJob = started["job"]!.GetValue<long>();
                 _engineBusy = true;
                 _progress = statusLabel.Text = "수정본 만드는 중…";
@@ -1189,16 +1287,21 @@ public sealed partial class MainWindow : Window, IDisposable
 
             pollTimer = this.DispatcherQueue.CreateTimer();
             pollTimer.Interval = TimeSpan.FromMilliseconds(100);
-            pollTimer.Tick += (_, _) =>
+            pollTimer.Tick += async (_, _) =>
             {
                 try
                 {
-                    if (pendingJob is not null) return;
+                    if (pendingJob is not null || editing || _blockingCommand) return;
                     JsonObject cur = _core.RetakeGetState();
                     if (cur["active"]?.GetValue<bool>() != true) return;
                     bool recNow = cur["recording"]?.GetValue<bool>() == true;
                     bool playNow = cur["playing"]?.GetValue<bool>() == true;
                     bool recBefore = rs["recording"]?.GetValue<bool>() == true;
+                    if (recBefore && !recNow && (cur["capture_error"] is not null || cur["capture_limit_reached"]?.GetValue<bool>() == true))
+                    {
+                        await StopRecordingAsync();
+                        return;
+                    }
                     bool playBefore = rs["playing"]?.GetValue<bool>() == true;
                     peakBar.Value = Math.Clamp(cur["input_peak"]?.GetValue<double>() ?? 0, 0, 1);
                     if (recNow != recBefore || playNow != playBefore) RefreshUi(cur, syncNumbers: false);
@@ -1214,7 +1317,7 @@ public sealed partial class MainWindow : Window, IDisposable
             // Closing manually detaches the dialog. OnTick still reports the job on the song screen.
             _retakeDone = null;
             pollTimer?.Stop();
-            try { _core.RetakeClose(); } catch { }
+            try { await BlockingCommandAsync(_core.RetakeClose); } catch (Exception e) when (e is CoreException or InvalidOperationException) { _status = e.Message; }
         }
     }
 
@@ -1261,8 +1364,11 @@ public sealed partial class MainWindow : Window, IDisposable
             var dialog = new ContentDialog { Title = "완성본 만들기", Content = "현재 곡을 바탕으로 완성본을 렌더링할까요?", PrimaryButtonText = "만들기", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
             if (await dialog.ShowAsync() == ContentDialogResult.Primary)
             {
-                var job = _core.Command(new { type = "RunEngine", args = new[] { "master", _slug ?? Path.GetFileName(_projectDir) ?? "song" } });
+                var job = await BlockingCommandAsync(() => _core.StartMaster());
+                _engineBusy = true;
+                _progress = "완성본 만드는 중…";
                 _engineJob = job["job"]?.GetValue<long>();
+                await RefreshStateAsync();
             }
         });
     }
@@ -1369,9 +1475,8 @@ public sealed partial class MainWindow : Window, IDisposable
     {
         await Safe(async () =>
         {
-            JsonObject state = _core.GetLinkStatus();
-            if (state["running"]?.GetValue<bool>() != true) _core.StartLink();
-            state = _core.GetLinkStatus();
+            // StartLink is idempotent and returns the current status.
+            JsonObject state = await BlockingCommandAsync(() => _core.StartLink());
             var content = new StackPanel { Spacing = 8, MinWidth = 420 };
             var qr = new CanvasControl { Width = 220, Height = 220, HorizontalAlignment = HorizontalAlignment.Center };
             bool[,]? matrix = null;
@@ -1416,7 +1521,8 @@ public sealed partial class MainWindow : Window, IDisposable
             actions.Children.Add(Button("Revoke devices", async () => { _core.RevokeLinkDevices(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
             actions.Children.Add(Button("Stop Link", async () => { _core.StopLink(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
             content.Children.Add(actions);
-            await new ContentDialog { Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync();
+            try { await new ContentDialog { Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync(); }
+            finally { qr.RemoveFromVisualTree(); }
         });
     }
 
@@ -1434,6 +1540,54 @@ public sealed partial class MainWindow : Window, IDisposable
         });
     }
 
+    private async Task LoadTileAsync(SpectrogramLayout layout, int tile, bool dark)
+    {
+        _tileLoading = true;
+        try
+        {
+            using var pixels = await Task.Run(() => _core.CopySpectrogramTile(0, tile, dark));
+            if (_disposed || _timeline is null || !ReferenceEquals(layout, _spectrum) || _spectrumDark != dark) return;
+            var range = layout.VisibleTiles(_duration, _pan, _zoom);
+            if (tile < range.First || tile >= range.End) return;
+            _spectrumTiles[tile] = CanvasBitmap.CreateFromBytes(_timeline, pixels.Buffer, pixels.Width, pixels.Height,
+                Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized);
+        }
+        catch (Exception e) when (e is CoreException or InvalidOperationException or System.Runtime.InteropServices.COMException or ArgumentException)
+        {
+            if (ReferenceEquals(layout, _spectrum)) { _status = e.Message; ClearSpectrum(); }
+        }
+        finally
+        {
+            _tileLoading = false;
+            _timeline?.Invalidate();
+        }
+    }
+
+    private void DrawSpectrum(CanvasDrawingSession ds, float width, float height)
+    {
+        if (_spectrum is not { } layout || _duration <= 0 || width <= Gutter) return;
+        bool dark = _root.ActualTheme == ElementTheme.Dark;
+        var (first, end) = layout.VisibleTiles(_duration, _pan, _zoom);
+        foreach (int index in _spectrumTiles.Keys.Where(i => dark != _spectrumDark || i < first || i >= end).ToArray())
+        {
+            _spectrumTiles[index].Dispose();
+            _spectrumTiles.Remove(index);
+        }
+        _spectrumDark = dark;
+        for (int i = first; i < end; i++)
+        {
+            if (!_spectrumTiles.TryGetValue(i, out var bitmap))
+            {
+                if (!_tileLoading) _ = LoadTileAsync(layout, i, dark);
+                continue;
+            }
+            float left = XAt(layout.Edge(i), width), right = XAt(layout.Edge(i + 1), width);
+            if (right <= left) continue;
+            var dest = new Windows.Foundation.Rect(left, height * 0.74, right - left, height * 0.22);
+            ds.DrawImage(bitmap, dest, bitmap.Bounds);
+        }
+    }
+
     private void DrawTimeline(CanvasControl sender, CanvasDrawEventArgs args)
     {
         var ds = args.DrawingSession;
@@ -1442,8 +1596,7 @@ public sealed partial class MainWindow : Window, IDisposable
         D2DColor red = D2DColor.FromArgb(230, 210, 64, 68), blue = D2DColor.FromArgb(210, 58, 126, 210);
         ds.Clear(_root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 28, 28, 30) : D2DColor.FromArgb(255, 255, 255, 255));
         float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
-        if (_spectrum is not null && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true)
-            ds.DrawImage(_spectrum, Gutter, h * 0.74f, new Windows.Foundation.Rect(0, 0, Math.Max(1, w - Gutter), Math.Max(100, h * 0.22f)));
+        if (_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true) DrawSpectrum(ds, w, h);
         ds.FillRectangle(0, 0, Gutter, h, _root.ActualTheme == ElementTheme.Dark ? D2DColor.FromArgb(255, 36, 36, 39) : D2DColor.FromArgb(255, 248, 248, 250));
         ds.DrawLine(Gutter, 42, w, 42, sub, 1);
         ds.DrawLine(Gutter, 70, w, 70, sub, 1);
@@ -1554,12 +1707,27 @@ public sealed partial class MainWindow : Window, IDisposable
         int delta = e.GetCurrentPoint(_timeline).Properties.MouseWheelDelta;
         if (InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) _zoom = Math.Clamp(_zoom * (delta > 0 ? 1.2 : 0.83), 1, 32);
         else _pan = Math.Clamp(_pan - Math.Sign(delta) * 0.04 / _zoom, 0, Math.Max(0, 1 - 1 / _zoom));
-        if (_scroll is not null && _zoom > 1) _scroll.Value = _pan / (1 - 1 / _zoom) * 100;
+        UpdateViewport();
+    }
+
+    private void UpdateViewport()
+    {
+        _pan = Math.Clamp(_pan, 0, Math.Max(0, 1 - 1 / _zoom));
+        if (_scroll is not null) _scroll.Value = _zoom > 1 ? _pan / (1 - 1 / _zoom) * 100 : 0;
         _timeline?.Invalidate();
+    }
+
+    private static bool InEditor(DependencyObject? node)
+    {
+        for (; node is not null; node = VisualTreeHelper.GetParent(node))
+            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox) return true;
+        return false;
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_disposed || _blockingCommand || _projectDir is null || _root.XamlRoot is null || InEditor(e.OriginalSource as DependencyObject)
+            || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject)) return;
         bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         try
@@ -1580,14 +1748,25 @@ public sealed partial class MainWindow : Window, IDisposable
             else if (e.Key == Windows.System.VirtualKey.Left && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _selectedMark = _core.OpenAdjacentMark(-1); _ = RefreshStateAsync(); }
             else if (e.Key == Windows.System.VirtualKey.Right && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _selectedMark = _core.OpenAdjacentMark(1); _ = RefreshStateAsync(); }
             else if (e.Key == Windows.System.VirtualKey.Number0 || e.Key == Windows.System.VirtualKey.Number1 || e.Key == Windows.System.VirtualKey.Number2 || e.Key == Windows.System.VirtualKey.Number3 || e.Key == Windows.System.VirtualKey.Number4 || e.Key == Windows.System.VirtualKey.Number5 || e.Key == Windows.System.VirtualKey.Number6 || e.Key == Windows.System.VirtualKey.Number7 || e.Key == Windows.System.VirtualKey.Number8 || e.Key == Windows.System.VirtualKey.Number9) _core.PressDigit((int)e.Key - (int)Windows.System.VirtualKey.Number0);
-            else if (e.Key == Windows.System.VirtualKey.Add) { _zoom = Math.Min(32, _zoom * 1.2); _timeline?.Invalidate(); }
-            else if (e.Key == Windows.System.VirtualKey.Subtract) { _zoom = Math.Max(1, _zoom / 1.2); _timeline?.Invalidate(); }
+            else if (e.Key == Windows.System.VirtualKey.Add) { _zoom = Math.Min(32, _zoom * 1.2); UpdateViewport(); }
+            else if (e.Key == Windows.System.VirtualKey.Subtract) { _zoom = Math.Max(1, _zoom / 1.2); UpdateViewport(); }
         }
         catch (CoreException ex) { _status = ex.Message; }
     }
 
+    // While a device or filesystem command holds the native session lock, skip polling it
+    // on the UI thread. This also keeps a fast completion queued until its job id is known.
+    private async Task<JsonObject> BlockingCommandAsync(Func<JsonObject> command)
+    {
+        if (_blockingCommand) throw new InvalidOperationException("A command is in progress.");
+        _blockingCommand = true;
+        try { return await Task.Run(command); }
+        finally { _blockingCommand = false; }
+    }
+
     private async Task Safe(Func<Task> action)
     {
+        if (_blockingCommand || _disposed) return;
         try { await action(); }
         catch (Exception e) when (e is CoreException or IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
         { _status = e.Message; await Alert("AfterTake", e.Message); }

@@ -58,6 +58,25 @@ internal sealed class CoreSafeHandle : SafeHandle
     }
 }
 
+/// <summary>Column coordinates are measured from the left edge of FFT window zero.</summary>
+internal sealed record SpectrogramLayout(int Columns, int TileColumns, double SecondsPerColumn, double Offset)
+{
+    public static SpectrogramLayout From(JsonObject result) => new(
+        result["columns"]!.GetValue<int>(), result["tile_columns"]!.GetValue<int>(),
+        result["hop"]!.GetValue<double>() / result["sample_rate"]!.GetValue<double>(),
+        result["time_offset"]!.GetValue<double>());
+
+    public (int First, int End) VisibleTiles(double duration, double pan, double zoom)
+    {
+        double first = Math.Clamp((duration * pan - Offset) / SecondsPerColumn, 0, Columns);
+        double last = Math.Clamp((duration * (pan + 1 / zoom) - Offset) / SecondsPerColumn, 0, Columns);
+        if (last <= first) return (0, 0);
+        return ((int)(first / TileColumns), (int)Math.Ceiling(last / TileColumns));
+    }
+
+    public double Edge(int index) => Offset + Math.Min((long)index * TileColumns, Columns) * SecondsPerColumn;
+}
+
 /// <summary>One tile of a spectrogram as BGRA pixels (B8G8R8A8, premultiplied or not is the same: every
 /// pixel is opaque), ready for <c>CanvasBitmap.CreateFromBytes</c>. The buffer is rented: dispose the tile
 /// when the bitmap has been made.</summary>
@@ -188,6 +207,14 @@ public sealed class AfterTakeCoreClient : IDisposable
     public JsonObject BeatAddSection(string? name = null, long? bars = null, string? preset = null) =>
         Command(new { type = "BeatAddSection", name, bars, preset });
     public JsonObject BeatRemoveSection(string id) => Command(new { type = "BeatRemoveSection", id });
+    internal static string?[] WithChord(string?[] chords, int bar, string value)
+    {
+        var result = new string?[Math.Max(chords.Length, bar + 1)];
+        for (int i = 0; i < result.Length && chords.Length > 0; i++) result[i] = chords[i % chords.Length];
+        result[bar] = string.IsNullOrWhiteSpace(value) ? null : value;
+        return result;
+    }
+
     public JsonObject BeatSetSection(string id, string? name = null, long? bars = null, long? patternBars = null,
         IEnumerable<string?>? chords = null) =>
         Command(new { type = "BeatSetSection", id, name, bars, pattern_bars = patternBars, chords = chords is null ? null : new List<string?>(chords) });
@@ -518,6 +545,9 @@ public sealed class AfterTakeCoreClient : IDisposable
     // the checkup (곡 점검)
 
     /// <summary>Starts the engine's checkup; its end is an engine_done event with "app": "checkup".</summary>
+    /// <summary>Save the open song's marks and start its guarded master job.</summary>
+    public JsonObject StartMaster() => Command(new { type = "StartMaster" });
+
     public void RunCheckup() => Command(new { type = "RunCheckup" });
 
     public string? AcceptFinding(string id, string? note = null) => MarkId(Command(new { type = "AcceptFinding", id, note }));

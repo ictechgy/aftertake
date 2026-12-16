@@ -217,6 +217,16 @@ impl Chain {
         if channels == 0 {
             return;
         }
+        // At the native Beat rate the unified mixer can fill the device directly. Bound
+        // each render lock to the same block size as the rate-converted path.
+        if self.resampler.is_none() {
+            if let ChainSource::Beat(mixer) = &self.source {
+                for block in out.chunks_mut(OUT_BLOCK.saturating_mul(channels)) {
+                    mixer.lock().unwrap_or_else(|e| e.into_inner()).render_interleaved(block, channels);
+                }
+                return;
+            }
+        }
         let frames = out.len() / channels;
         let mut done = 0;
         while done < frames {

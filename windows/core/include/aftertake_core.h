@@ -84,13 +84,15 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
 /* One command, e.g. {"type":"Seek","time":12.5}. The reply is a JSON object with "ok"; a string to free.
  *
  *   project    OpenProject{dir}  CloseProject  ReadJson{name}  WriteJson{name,value}
+ *              WriteJson accepts only marks.json, app.json, session.json and beat.json.
  *              LoadAudioSlot{slot,path,channels?,sample_rate?}  ClearAudioSlot{slot}  LoadStem{index,path?}
  *   transport  Play  Pause  TogglePlay  Seek{time}  ClickTo{time}  GoToStart
  *              SetActive{slot,difference?}  SetLoop{range?,looping?}  SetSelection{range?}  SetMark{range?}
  *              SetLoudnessMatch{on}  SetSpeed{rate}  SetBandSolo{band?}  SetStemMix{solo,mute}
  *              SetPlayheadOffset{ms}  SetEasy{on}  LevelsAt{time?}  GetState
  *   analysis   ComputePeaks{slot,block_size?}  ComputeSpectrogram{slot,fft_size?,hop?,rows?,f_min?,f_max?,floor_db?}
- *   engine     RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
+ *   engine     StartMaster -> {"job":n} (open song, saved marks, no pending master or effect render)
+ *              RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
  *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
  *   link       StartLink{bind_host?,allow_lan?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,
  *              keepalive_seconds?,transcoder?}  StopLink  GetLinkStatus  RotateLinkPin{pairing_seconds?}
@@ -149,11 +151,11 @@ int32_t aftertake_core_transport_snapshot(const AfterTakeCoreHandle *handle, Aft
 
 /* What happened since the last call, oldest first: a JSON array ("[]" when nothing did); a string to free.
  *   {"type":"files_changed","dir":"...","files":["marks.json",...]}
- *   {"type":"engine_progress","job":n,"line":"..."}
+ *   {"type":"engine_progress","job":n,"line":"..."} (latest unread line per job)
  *   {"type":"engine_done","job":n,"ok":true,"stdout":"...","stderr":"..."}
  *   {"type":"engine_done","job":n,"ok":false,"error":{"code","message"}}
  *     (one the song screen asked for also has "app":"render" with "mark_id", "app":"checkup", "app":"stems",
- *     "app":"stems_restore", or "app":"master" for a 완성본 the phone asked for)
+ *     "app":"stems_restore", or "app":"master" for StartMaster or a phone request)
  *   {"type":"playing_changed","playing":false,"time":s}
  *   {"type":"link_changed","what":"started|stopped|clients|pin|devices|pairing",...}  read GetLinkStatus
  *   {"type":"mobile_ops_applied","slug":"...","dir":"...","open":bool,"applied":n,"receipts":[...],"revision":"..."}

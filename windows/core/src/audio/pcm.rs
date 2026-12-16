@@ -180,12 +180,11 @@ impl Pcm {
     pub fn load_with(audio: &Path, cache_dir: &Path, ffmpeg: Option<&Path>) -> Result<Pcm> {
         let meta = fs::metadata(audio).map_err(|e| CoreError::io(audio, e))?;
         let mtime = meta.modified().map_err(|e| CoreError::io(audio, e))?;
-        let stem = audio.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         fs::create_dir_all(cache_dir).map_err(|e| CoreError::io(cache_dir, e))?;
 
         match wav::probe(audio) {
             Ok(Some(fmt)) => {
-                let key = CacheKey::new(&stem, meta.len(), mtime, fmt.channels as u32);
+                let key = CacheKey::for_source(audio, cache_dir, meta.len(), mtime, fmt.channels as u32);
                 let cached = key.path_in(cache_dir);
                 if !cached.exists() {
                     let part = cache::part_path(&cached);
@@ -201,7 +200,7 @@ impl Pcm {
                 Ok(pcm)
             }
             // not a WAV, or one this reader does not take: ffmpeg
-            Ok(None) => Pcm::load_through_ffmpeg(audio, cache_dir, &stem, meta.len(), mtime, ffmpeg),
+            Ok(None) => Pcm::load_through_ffmpeg(audio, cache_dir, meta.len(), mtime, ffmpeg),
             Err(e) => Err(e),
         }
     }
@@ -209,10 +208,10 @@ impl Pcm {
     /// The compressed formats: ffmpeg writes a float32 WAV beside the cache file, whose header says the
     /// channel count and the rate (the key needs the first, the player the second), and its samples are
     /// moved into the cache. The rate is kept in `<key>.f32.info`, since a raw file cannot say it.
-    fn load_through_ffmpeg(audio: &Path, cache_dir: &Path, stem: &str, size: u64, mtime: SystemTime, ffmpeg: Option<&Path>) -> Result<Pcm> {
+    fn load_through_ffmpeg(audio: &Path, cache_dir: &Path, size: u64, mtime: SystemTime, ffmpeg: Option<&Path>) -> Result<Pcm> {
         // a copy decoded before: any channel count, with its rate beside it
         for channels in 1..=8u32 {
-            let key = CacheKey::new(stem, size, mtime, channels);
+            let key = CacheKey::for_source(audio, cache_dir, size, mtime, channels);
             let cached = key.path_in(cache_dir);
             if let (true, Some(rate)) = (cached.exists(), read_info(&cached)) {
                 return Pcm::map_cache(&cached, channels as usize, rate, audio);
@@ -222,12 +221,12 @@ impl Pcm {
             Some(p) => p.to_path_buf(),
             None => find_ffmpeg().ok_or_else(|| unreadable(audio, "not a plain WAV, and no ffmpeg was found to decode it"))?,
         };
-        let probe = CacheKey::new(stem, size, mtime, 0).path_in(cache_dir);
+        let probe = CacheKey::for_source(audio, cache_dir, size, mtime, 0).path_in(cache_dir);
         let wav_tmp = cache::part_path(&probe).with_extension("wav.part");
         let result = (|| {
             run_ffmpeg(&exe, audio, &wav_tmp)?;
             let fmt = wav::probe(&wav_tmp)?.ok_or_else(|| unreadable(audio, "ffmpeg did not write a WAV this reader takes"))?;
-            let key = CacheKey::new(stem, size, mtime, fmt.channels as u32);
+            let key = CacheKey::for_source(audio, cache_dir, size, mtime, fmt.channels as u32);
             let cached = key.path_in(cache_dir);
             if !cached.exists() || read_info(&cached).is_none() {
                 let part = cache::part_path(&cached);

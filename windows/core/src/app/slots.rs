@@ -778,6 +778,7 @@ impl SongApp {
     }
 
     pub(crate) fn reload_master(&mut self, deck: &mut dyn Deck) {
+        self.link_revision += 1;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("master.json");
         let m: Option<MasterFile> = f.read("master.json");
@@ -808,6 +809,7 @@ impl SongApp {
     /// codec.json: its versions into the codec slots when it was made from the 완성본 there now, by the recipe
     /// the engine uses now; else nothing.
     pub(crate) fn reload_codec(&mut self, deck: &mut dyn Deck) {
+        self.link_revision += 1;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("codec.json");
         let c: Option<CodecFile> = f.read("codec.json");

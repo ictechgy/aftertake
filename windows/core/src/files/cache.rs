@@ -10,7 +10,7 @@
 //! name, size and time, and maps that. The engine's file is open only for the length of the copy; if the
 //! engine replaces it meanwhile, the key no longer matches and the next load makes a new copy.
 //!
-//! The key is the Mac app's (`PCM.load`): `<name>-<size>-<mtime in µs>-<channels>ch`.
+//! The leading token identifies the relative source path, including folders and extension.
 
 use std::fs;
 use std::io;
@@ -32,6 +32,7 @@ pub fn cache_dir(project_root: &Path) -> PathBuf {
 pub struct CacheKey {
     /// the source's file name without its extension
     pub stem: String,
+    source_hash: u64,
     pub size: u64,
     /// modification time, microseconds since 1970
     pub mtime_us: i64,
@@ -39,25 +40,42 @@ pub struct CacheKey {
 }
 
 impl CacheKey {
-    pub fn new(stem: &str, size: u64, mtime: SystemTime, channels: u32) -> CacheKey {
+    pub fn new(source: &str, size: u64, mtime: SystemTime, channels: u32) -> CacheKey {
+        Self::from_path(Path::new(source), size, mtime, channels)
+    }
+
+    pub(crate) fn for_source(source: &Path, cache: &Path, size: u64, mtime: SystemTime, channels: u32) -> CacheKey {
+        let relative = cache.parent().and_then(|root| source.strip_prefix(root).ok()).unwrap_or(source);
+        Self::from_path(relative, size, mtime, channels)
+    }
+
+    fn from_path(source: &Path, size: u64, mtime: SystemTime, channels: u32) -> CacheKey {
+        // Stable FNV-1a over native components. components() normalizes repeated separators
+        // and embedded dots. Retain case for case-sensitive project directories.
+        let mut source_hash = 0xcbf29ce484222325u64;
+        for component in source.components().filter(|c| *c != std::path::Component::CurDir) {
+            for &byte in component.as_os_str().as_encoded_bytes().iter().chain([0].iter()) {
+                source_hash = (source_hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let mtime_us = match mtime.duration_since(UNIX_EPOCH) {
             Ok(d) => d.as_micros() as i64,
             Err(e) => -(e.duration().as_micros() as i64),
         };
-        CacheKey { stem: stem.to_string(), size, mtime_us, channels }
+        CacheKey { stem, source_hash, size, mtime_us, channels }
     }
 
     /// The key for a file as it is on disk now.
     pub fn for_file(source: &Path, channels: u32) -> Result<CacheKey> {
         let meta = fs::metadata(source).map_err(|e| CoreError::io(source, e))?;
         let mtime = meta.modified().map_err(|e| CoreError::io(source, e))?;
-        let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(CacheKey::new(&stem, meta.len(), mtime, channels))
+        Ok(Self::from_path(source, meta.len(), mtime, channels))
     }
 
-    /// `<name>-<size>-<mtime µs>-<channels>ch`
+    /// `<source hash>-<name>-<size>-<mtime µs>-<channels>ch`
     pub fn name(&self) -> String {
-        format!("{}-{}-{}-{}ch", self.stem, self.size, self.mtime_us, self.channels)
+        format!("{}{}-{}-{}ch", self.prefix(), self.size, self.mtime_us, self.channels)
     }
 
     /// The cached raw float32 file for this key.
@@ -67,7 +85,7 @@ impl CacheKey {
 
     /// What every key of the same source starts with (older copies of it are found by this).
     fn prefix(&self) -> String {
-        format!("{}-", self.stem)
+        format!("{:016x}-{}-", self.source_hash, self.stem)
     }
 }
 
@@ -131,7 +149,8 @@ pub fn mirror_f32(source: &Path, cache_dir: &Path, channels: u32) -> Result<Path
     if channels == 0 {
         return Err(CoreError::InvalidAudio { message: "0 channels".into() });
     }
-    let key = CacheKey::for_file(source, channels)?;
+    let meta = fs::metadata(source).map_err(|e| CoreError::io(source, e))?;
+    let key = CacheKey::for_source(source, cache_dir, meta.len(), meta.modified().map_err(|e| CoreError::io(source, e))?, channels);
     let frame_bytes = 4 * u64::from(channels);
     if key.size == 0 || key.size % frame_bytes != 0 {
         return Err(CoreError::InvalidAudio { message: format!("{} bytes is not whole {channels}-channel float32 frames", key.size) });
@@ -171,11 +190,11 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_the_mac_apps() {
+    fn the_key_includes_the_source_and_version() {
         let t = UNIX_EPOCH + Duration::from_micros(1_796_088_674_765_432);
         let key = CacheKey::new("codec-aac-256", 1_536_000, t, 2);
-        assert_eq!(key.name(), "codec-aac-256-1536000-1796088674765432-2ch");
-        assert_eq!(key.path_in(Path::new("p/.cache")), Path::new("p/.cache/codec-aac-256-1536000-1796088674765432-2ch.f32"));
+        assert!(key.name().ends_with("-codec-aac-256-1536000-1796088674765432-2ch"));
+        assert_eq!(key.path_in(Path::new("p/.cache")), Path::new("p/.cache").join(format!("{}.f32", key.name())));
         assert_eq!(cache_dir(Path::new("p")), Path::new("p/.cache"));
     }
 
@@ -192,7 +211,7 @@ mod tests {
         set_mtime(&source, t0);
 
         let first = mirror_f32(&source, &cache, 2).unwrap();
-        assert_eq!(first, cache.join("codec-aac-64-1700000000000000-2ch.f32"));
+        assert!(first.to_string_lossy().ends_with("-codec-aac-64-1700000000000000-2ch.f32"));
         assert_eq!(fs::read(&first).unwrap(), audio);
         assert_eq!(mirror_f32(&source, &cache, 2).unwrap(), first);       // the same version: the same copy
         assert_eq!(names(&cache).len(), 1);
@@ -204,7 +223,7 @@ mod tests {
         let second = mirror_f32(&source, &cache, 2).unwrap();
         assert_ne!(second, first);
         assert_eq!(fs::read(&second).unwrap(), newer);
-        assert_eq!(names(&cache), ["codec-aac-32-1700000005000000-2ch.f32"]);
+        assert_eq!(names(&cache), [second.file_name().unwrap().to_string_lossy()]);
         // and the engine's own file was never touched or held
         fs::rename(&source, work.join("moved.f32")).unwrap();
     }
@@ -240,14 +259,40 @@ mod tests {
             ("vocals-1-1-2ch.f32", old),                     // kept
             (".vocals-1-1-2ch.f32.cccccccc.part", old),      // another source's leftover: kept (its own sweep takes it)
         ] {
-            fs::write(cache.join(name), b"x").unwrap();
+            let name = if name == fresh_part { name.to_string() } else { name.replace("audio-", &key.prefix()) };
+            fs::write(cache.join(&name), b"x").unwrap();
             set_mtime(&cache.join(name), mtime);
         }
         sweep(cache, &key, now);
-        let mut want = vec![".vocals-1-1-2ch.f32.cccccccc.part".to_string(), fresh_part, "audio-10-50000000-2ch.f32".into(),
+        let mut want = vec![".vocals-1-1-2ch.f32.cccccccc.part".to_string(), fresh_part, format!("{}.f32", key.name()),
                             "audiobook-1-1-2ch.f32".into(), "vocals-1-1-2ch.f32".into()];
         want.sort();
         assert_eq!(names(cache), want);
+    }
+
+    #[test]
+    fn sweep_isolates_shared_stems_prefixes_and_relative_paths() {
+        let dir = TestDir::new("isolation");
+        let cache = cache_dir(dir.path());
+        let mut copies = Vec::new();
+        for (i, path) in ["vocals.f32", "vocals-dry.f32", "one/vocals.f32", "two/vocals.f32"].iter().enumerate() {
+            let source = dir.path().join(path);
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(&source, [i as u8; 16]).unwrap();
+            set_mtime(&source, UNIX_EPOCH + Duration::from_secs(500));
+            copies.push(mirror_f32(&source, &cache, 2).unwrap());
+        }
+        let source = dir.path().join("vocals.f32");
+        fs::write(&source, [5; 32]).unwrap();
+        mirror_f32(&source, &cache, 2).unwrap();
+        assert!(!copies[0].exists());
+        for (i, copy) in copies.iter().enumerate().skip(1) {
+            assert_eq!(fs::read(copy).unwrap(), [i as u8; 16]);
+        }
+        let key = |name| CacheKey::new(name, 1, UNIX_EPOCH, 2).name();
+        assert_eq!(key("one/vocals.wav"), key("./one//./vocals.wav"));
+        assert_ne!(key("one/vocals.wav"), key("one/vocals.f32"));
+        assert_ne!(key("one/vocals.wav"), key("two/vocals.wav"));
     }
 
     #[test]

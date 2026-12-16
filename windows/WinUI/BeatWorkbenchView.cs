@@ -75,6 +75,7 @@ public sealed partial class MainWindow
         if (_beatSectionId is null || !Sections(beat).Any(s => s?["id"]?.GetValue<string>() == _beatSectionId))
             _beatSectionId = Sections(beat).FirstOrDefault()?["id"]?.GetValue<string>();
 
+        DetachTimeline();
         _root.Children.Clear();
         var page = new Grid { RowSpacing = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229) };
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -149,7 +150,16 @@ public sealed partial class MainWindow
         footer.Children.Add(Button("Toggle humanize", () => BeatEditAsync(() => _core.BeatSetHumanize(beat["humanize"]?.GetValue<bool>() != true))));
         footer.Children.Add(new TextBlock { Text = $"Room {beat["room"]?.GetValue<double>() ?? 0:0.00}", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 2, 0) });
         var room = new Slider { Width = 140, Minimum = 0, Maximum = 1, Value = beat["room"]?.GetValue<double>() ?? 0 };
-        room.ValueChanged += (_, e) => _ = BeatEditAsync(() => _core.BeatSetRoom(e.NewValue));
+        var roomTimer = DispatcherQueue.CreateTimer();
+        roomTimer.Interval = TimeSpan.FromMilliseconds(300);
+        roomTimer.IsRepeating = false;
+        roomTimer.Tick += (_, _) =>
+        {
+            if (room.IsLoaded && room.Value != (beat["room"]?.GetValue<double>() ?? 0))
+                _ = BeatEditAsync(() => _core.BeatSetRoom(room.Value));
+        };
+        room.ValueChanged += (_, _) => { roomTimer.Stop(); roomTimer.Start(); };
+        room.Unloaded += (_, _) => roomTimer.Stop();
         footer.Children.Add(room);
         footer.Children.Add(Button(T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
         if (_engineBusy)
@@ -229,7 +239,7 @@ public sealed partial class MainWindow
                 var button = new Button { Content = active ? "●" : "·", Padding = new Thickness(2), MinWidth = 24, MinHeight = 34,
                     Background = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 63, 122, 207) : Windows.UI.Color.FromArgb(255, 240, 240, 243)),
                     Foreground = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 255, 255, 255) : Windows.UI.Color.FromArgb(255, 70, 70, 74)) };
-                button.Click += async (_, _) => { _core.BeatToggleHit(_beatSectionId ?? "", id, patternStep); await RefreshStateAsync(); };
+                button.Click += (_, _) => _ = BeatEditAsync(() => _core.BeatToggleHit(_beatSectionId ?? "", id, patternStep));
                 Grid.SetColumn(button, step + 1); Grid.SetRow(button, r + 1); grid.Children.Add(button);
             }
         }
@@ -237,9 +247,25 @@ public sealed partial class MainWindow
         panel.Children.Add(gridScroll);
         var chordRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         chordRow.Children.Add(new TextBlock { Text = "Chord", VerticalAlignment = VerticalAlignment.Center });
-        var chord = new TextBox { Width = 110, Text = (section["chords"] as JsonArray)?.FirstOrDefault()?.GetValue<string>() ?? "C" };
+        var chords = (section["chords"] as JsonArray)?.Select(c => c?.GetValue<string>()).ToArray() ?? [];
+        int chordBars = Math.Clamp(Math.Max(chords.Length, section["bars"]?.GetValue<int>() ?? 1), 1, 8);
+        int chordIndex = Math.Min(_beatPatternBar, chordBars - 1);
+        string ChordAt(int i) => chords.Length == 0 ? "C" : chords[i % chords.Length] ?? "";
+        var chord = new TextBox { Width = 110, Text = ChordAt(chordIndex) };
+        var chordBar = new ComboBox { ItemsSource = Enumerable.Range(1, chordBars).Select(n => $"Bar {n}").ToArray(), SelectedIndex = chordIndex };
+        chordBar.SelectionChanged += (_, _) =>
+        {
+            if (chordBar.SelectedIndex < 0) return;
+            chordIndex = chordBar.SelectedIndex;
+            chord.Text = ChordAt(chordIndex);
+        };
+        chordRow.Children.Add(chordBar);
         chordRow.Children.Add(chord);
-        chordRow.Children.Add(Button("Save chord", async () => { _core.BeatSetSection(_beatSectionId ?? "", chords: new string?[] { chord.Text }); await RefreshStateAsync(); }));
+        chordRow.Children.Add(Button("Save chord", () => BeatEditAsync(() =>
+        {
+            var updated = AfterTakeCoreClient.WithChord(chords, chordIndex, chord.Text);
+            _core.BeatSetSection(_beatSectionId ?? "", chords: updated);
+        })));
         panel.Children.Add(chordRow);
         var parts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         var keys = beat["keys"] as JsonObject;
@@ -336,14 +362,13 @@ public sealed partial class MainWindow
                         : Windows.UI.Color.FromArgb(255, 80, 80, 84)),
                 };
                 int capturedPitch = pitch;
-                double capturedStep = Math.Max(0, clipStep);
+                cell.IsEnabled = clipStep >= 0;
                 string? existingNoteId = hitNote?["id"]?.GetValue<string>();
-                cell.Click += async (_, _) =>
+                if (cell.IsEnabled) cell.Click += (_, _) => _ = BeatEditAsync(() =>
                 {
                     if (existingNoteId is not null) _core.BeatRemoveMidiNote(clipId, existingNoteId);
-                    else _core.BeatSetMidiNote(clipId, activeTrackId, "note-" + Guid.NewGuid().ToString("N"), capturedPitch, capturedStep, _beatPianoLen, 0.85);
-                    await RefreshStateAsync();
-                };
+                    else _core.BeatSetMidiNote(clipId, activeTrackId, "note-" + Guid.NewGuid().ToString("N"), capturedPitch, clipStep, _beatPianoLen, 0.85);
+                });
                 Grid.SetColumn(cell, col + 1); Grid.SetRow(cell, rowIdx + 1);
                 roll.Children.Add(cell);
             }
@@ -438,11 +463,11 @@ public sealed partial class MainWindow
         panel.Children.Add(new Border { BorderBrush = Brush("AfterTakeHairlineBrush", 225, 225, 229), BorderThickness = new Thickness(0, 0, 0, 1), Child = row });
     }
 
-    private async Task BeatEditAsync(Action edit)
+    private Task BeatEditAsync(Action edit) => Safe(async () =>
     {
-        try { edit(); await RefreshStateAsync(); }
-        catch (CoreException e) { _status = e.Message; await Alert("Beat", e.Message); }
-    }
+        edit();
+        await RefreshStateAsync();
+    });
 
     private static IEnumerable<JsonObject?> Sections(JsonObject beat) => (beat["sections"] as JsonArray ?? new JsonArray()).OfType<JsonObject>();
 

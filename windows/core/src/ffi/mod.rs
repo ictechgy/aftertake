@@ -341,19 +341,20 @@ pub unsafe extern "C" fn aftertake_core_copy_spectrogram_tile(
             other => return Err(CoreError::InvalidArgument { message: format!("pixel format {other} (0 = RGBA8, 1 = BGRA8)") }),
         };
         let core = core_of(handle)?;
-        let (width, rows, _) = core.spectrogram_tile(slot as usize, tile as usize, dark != 0, order, false)?;
-        let bytes = width * rows * 4;
-        if !out_width.is_null() {
-            *out_width = width as u32;
+        let view = core.spectrogram_tile(slot as usize, tile as usize)?;
+        let bytes = view.width.checked_mul(view.rows).and_then(|n| n.checked_mul(4))
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| CoreError::Internal { message: "a tile of more than 2 GB".into() })?;
+        if !out_width.is_null() { *out_width = view.width as u32; }
+        if !out_height.is_null() { *out_height = view.rows as u32; }
+        if !out.is_null() && capacity >= bytes as usize {
+            // SAFETY: the pinned view yields exactly width * rows pixels and out has room
+            // for all of them. The caller may supply uninitialized bytes.
+            for (i, pixel) in view.pixels(dark != 0, order).enumerate() {
+                out.cast::<[u8; 4]>().add(i).write(pixel);
+            }
         }
-        if !out_height.is_null() {
-            *out_height = rows as u32;
-        }
-        if !out.is_null() && capacity >= bytes {
-            let (_, _, pixels) = core.spectrogram_tile(slot as usize, tile as usize, dark != 0, order, true)?;
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), out, pixels.len().min(capacity));
-        }
-        i32::try_from(bytes).map_err(|_| CoreError::Internal { message: "a tile of more than 2 GB".into() })
+        Ok(bytes)
     })
 }
 

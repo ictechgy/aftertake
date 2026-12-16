@@ -27,7 +27,10 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn compile(doc: &BeatDocument) -> Schedule {
-        let doc = doc.clone().sanitized();
+        Self::from_sanitized(&doc.clone().sanitized())
+    }
+
+    pub(super) fn from_sanitized(doc: &BeatDocument) -> Schedule {
         let mut rows: Vec<String> = doc.tracks.iter().map(|t| t.id.clone()).collect();
         rows.push("keys".into());
         rows.push("bass".into());
@@ -56,7 +59,7 @@ impl Schedule {
                     if fill.is_some_and(|f| f.replace && f.hits.contains_key(row)) { continue; }
                     for hit in hits.iter().filter(|h| h.step / 16 == pattern_bar) {
                         push_hit(&mut events, hit, section_frame, frames_per_step,
-                                 doc.swing, doc.humanize, doc.seed, row_idx, drum_frequency(&doc, row), MAX_EVENTS);
+                                 doc.swing, doc.humanize, doc.seed, row_idx, drum_frequency(doc, row), MAX_EVENTS);
                     }
                 }
                 if let Some(fill) = fill {
@@ -66,21 +69,22 @@ impl Schedule {
                         let Some(&row_idx) = row_index.get(row) else { continue };
                         for hit in hits.iter().filter(|h| h.step / 16 == bar - fill.start_bar) {
                             push_hit(&mut events, hit, section_frame, frames_per_step, doc.swing, doc.humanize,
-                                     doc.seed ^ 0x51ed, row_idx, drum_frequency(&doc, row), MAX_EVENTS);
+                                     doc.seed ^ 0x51ed, row_idx, drum_frequency(doc, row), MAX_EVENTS);
                         }
                     }
                 }
                 let chord = section.chords.get((bar as usize) % section.chords.len()).and_then(|c| c.as_deref()).and_then(Chord::parse);
-                if !muted.contains(&"keys") && doc.keys.muted != Some(true) {
+                // Global mutes are live row controls. Keep the events for an in-place unmute.
+                if !muted.contains(&"keys") {
                     if let Some(chord) = chord.as_ref().filter(|c| c.root.is_some()) {
                         let idx = row_index["keys"];
                         schedule_keys(&mut events, chord, &doc.keys.rhythm, section_frame, frames_per_step, idx, doc.humanize, doc.seed ^ global_bar, MAX_EVENTS);
                     }
                 }
-                if !muted.contains(&"bass") && doc.bass.muted != Some(true) {
+                if !muted.contains(&"bass") {
                     if let Some(chord) = chord.as_ref().filter(|c| c.root.is_some()) {
                         let idx = row_index["bass"];
-                        schedule_bass(&mut events, chord, &doc, section_frame, frames_per_step, idx, doc.humanize, doc.seed ^ global_bar.wrapping_mul(13), MAX_EVENTS);
+                        schedule_bass(&mut events, chord, doc, section_frame, frames_per_step, idx, doc.humanize, doc.seed ^ global_bar.wrapping_mul(13), MAX_EVENTS);
                     }
                 }
             }

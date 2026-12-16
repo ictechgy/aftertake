@@ -128,10 +128,20 @@ impl BeatApp {
 
     pub fn output_format(&self) -> Option<OutputFormat> { self.output.as_ref().map(|o| o.format()) }
 
-    pub fn persist(&mut self) -> Result<()> {
+    fn write_document(&mut self) -> Result<()> {
         self.doc = self.doc.clone().sanitized();
         self.doc.updated = iso::now();
-        self.files.write("beat.json", &self.doc)?;
+        self.files.write("beat.json", &self.doc)
+    }
+
+    fn persist_mix(&mut self, id: Option<&str>) -> Result<()> {
+        self.write_document()?;
+        BeatMixer::mix_shared(&self.mixer, self.doc.clone(), id);
+        Ok(())
+    }
+
+    pub fn persist(&mut self) -> Result<()> {
+        self.write_document()?;
         self.sync_mixer();
         Ok(())
     }
@@ -156,7 +166,7 @@ impl BeatApp {
     }
 
     pub fn set_room(&mut self, amount: f64) -> Result<()> {
-        self.edit(|d| if amount.is_finite() { d.room = Some(amount.clamp(0.0, 1.0)); }); self.persist()
+        self.edit(|d| if amount.is_finite() { d.room = Some(amount.clamp(0.0, 1.0)); }); self.persist_mix(None)
     }
 
     pub fn toggle_hit(&mut self, section_id: &str, track_id: &str, step: usize) -> Result<()> {
@@ -195,7 +205,7 @@ impl BeatApp {
     pub fn set_track_mix(&mut self, id: &str, gain_db: Option<f64>, pan: Option<f64>, mute: Option<bool>, solo: Option<bool>, room_send: Option<f64>) -> Result<()> {
         if !row_exists(&self.doc, id) { return Err(invalid("unknown BeatMixer row")); }
         self.edit(|d| update_mix(d, id, gain_db, pan, mute, solo, room_send));
-        self.persist()
+        self.persist_mix(Some(id))
     }
 
     pub fn set_track_sound(&mut self, id: &str, sound: &str) -> Result<()> {
@@ -209,19 +219,23 @@ impl BeatApp {
     }
 
     pub fn set_keys(&mut self, sound: Option<String>, rhythm: Option<String>, gain: Option<f64>, pan: Option<f64>, room: Option<f64>, muted: Option<bool>) -> Result<()> {
+        let mix_only = sound.is_none() && rhythm.is_none();
         self.edit(|d| {
             if let Some(v) = sound { d.keys.sound = v; }
             if let Some(v) = rhythm { d.keys.rhythm = v; }
             update_mix(d, "keys", gain, pan, muted, None, room);
-        }); self.persist()
+        });
+        if mix_only { self.persist_mix(Some("keys")) } else { self.persist() }
     }
 
     pub fn set_bass(&mut self, sound: Option<String>, rhythm: Option<String>, gain: Option<f64>, pan: Option<f64>, room: Option<f64>, muted: Option<bool>) -> Result<()> {
+        let mix_only = sound.is_none() && rhythm.is_none();
         self.edit(|d| {
             if let Some(v) = sound { d.bass.sound = v; }
             if let Some(v) = rhythm { d.bass.rhythm = v; }
             update_mix(d, "bass", gain, pan, muted, None, room);
-        }); self.persist()
+        });
+        if mix_only { self.persist_mix(Some("bass")) } else { self.persist() }
     }
 
     pub fn add_section(&mut self, name: Option<String>, bars: Option<i64>, preset: Option<&str>) -> Result<String> {
@@ -373,8 +387,8 @@ impl BeatApp {
         self.doc = self.doc.clone().sanitized();
     }
 
-    fn sync_mixer(&mut self) {
-        if let Ok(mut mixer) = self.mixer.lock() { mixer.replace_document(self.doc.clone()); }
+    pub(crate) fn sync_mixer(&self) {
+        BeatMixer::replace_shared(&self.mixer, self.doc.clone());
     }
 }
 

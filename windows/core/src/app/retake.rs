@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::audio::input::{resample_mono, AudioInput};
+use crate::audio::input::{resample_mono, AudioInput, CaptureStatus};
 use crate::audio::pcm::{wav, Pcm};
 use crate::audio::{OutputKind, Player};
 use crate::error::{CoreError, Result};
@@ -366,6 +366,7 @@ pub struct RetakeSession {
     pub gain_db: f64,
     pub splice: RetakeSplice,
     input: Option<AudioInput>,
+    capture_status: CaptureStatus,
     record_latency_ms: f64,
     player: Option<Player>,
     next_take: usize,
@@ -441,6 +442,7 @@ impl RetakeSession {
             gain_db: 0.0,
             splice: RetakeSplice::default(),
             input: None,
+            capture_status: CaptureStatus::default(),
             record_latency_ms: 0.0,
             player: None,
             next_take: 0,
@@ -456,7 +458,7 @@ impl RetakeSession {
     }
 
     fn push_mono_take(&mut self, mono: Vec<f32>) -> Result<&RetakeTake> {
-        if mono.len() < self.window.target_end.min(480) {
+        if mono.len() < self.window.target_end {
             return Err(retake_err("마커 끝까지 불러야 테이크가 남아요."));
         }
         self.next_take += 1;
@@ -485,6 +487,7 @@ impl RetakeSession {
             return Err(retake_err("take limit reached"));
         }
         self.stop_player();
+        self.capture_status = CaptureStatus::default();
         let input = AudioInput::start().map_err(|_| retake_err("녹음을 시작하지 못했어요"))?;
         let pcm = Pcm::from_samples(self.channels, RETAKE_SAMPLE_RATE, self.backing.clone())?;
         let player = Player::with_output(RETAKE_SAMPLE_RATE, self.channels, kind);
@@ -503,7 +506,9 @@ impl RetakeSession {
         let Some(input) = self.input.take() else {
             return Err(retake_err("not recording"));
         };
-        let (raw, rate) = input.stop();
+        let (raw, rate, status) = input.stop();
+        self.capture_status = status;
+        if let Some(reason) = status.error() { return Err(audio_err(reason)); }
         self.record_stop_samples(&raw, rate, self.record_latency_ms)
     }
 
@@ -513,9 +518,6 @@ impl RetakeSession {
         let trim = ((latency_ms.max(0.0) * RETAKE_SAMPLE_RATE / 1000.0).round() as usize).min(mono.len());
         if trim > 0 {
             mono.drain(..trim);
-        }
-        if mono.len() < self.window.target_end {
-            return Err(retake_err("마커 끝까지 불러야 테이크가 남아요."));
         }
         self.push_mono_take(mono)
     }
@@ -603,6 +605,12 @@ impl RetakeSession {
     pub fn render_active(&self, solo: bool) -> Result<Vec<f32>> {
         let take = self.active_take()?;
         let pcm = Pcm::load(&take.file, &self.temp_dir).map_err(|_| retake_err("컴프를 병합하지 못했어요"))?;
+        let shift = (take.latency_comp_ms * RETAKE_SAMPLE_RATE / 1000.0).round() as isize;
+        if pcm.frames() < self.window.target_end.saturating_add_signed(shift.max(0))
+            || self.window.target_start.checked_add_signed(shift).is_none()
+            || (pcm.sample_rate() - RETAKE_SAMPLE_RATE).abs() > 0.5 {
+            return Err(retake_err("마커 끝까지 불러야 테이크가 남아요."));
+        }
         let mono: Vec<f32> = (0..pcm.frames()).map(|f| pcm.sample(f, 0)).collect();
         if solo {
             let gain = 10f64.powf(self.gain_db.clamp(-12.0, 12.0) / 20.0) as f32;
@@ -690,6 +698,7 @@ impl RetakeSession {
     }
 
     pub fn state_json(&self) -> Value {
+        let capture = self.input.as_ref().map_or(self.capture_status, AudioInput::status);
         let takes: Vec<Value> = self
             .takes
             .iter()
@@ -710,7 +719,9 @@ impl RetakeSession {
             "target_start_s": self.mark.start,
             "target_end_s": self.mark.end,
             "license_tier": self.split.license_tier.as_str(),
-            "recording": self.is_recording(),
+            "recording": self.is_recording() && capture.error().is_none() && !capture.limit_reached(),
+            "capture_error": capture.error(),
+            "capture_limit_reached": capture.limit_reached(),
             "playing": self.player.as_ref().is_some_and(Player::is_playing),
             "input_peak": self.input_peak(),
             "gain_db": self.gain_db,
@@ -738,13 +749,19 @@ impl super::SongApp {
         RetakeSplit::from_stems(self.stems.as_ref(), hash)
     }
 
-    pub fn retake_finished(&mut self, mark_id: &str, ok: bool, _output: &str, deck: &mut dyn super::Deck) {
+    pub fn retake_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn super::Deck) {
         self.reload_candidates(deck);
-        if ok && self.candidates.iter().any(|c| c.mark_id.as_deref() == Some(mark_id)) {
+        let result = serde_json::from_str::<Value>(output).ok().or_else(|| {
+            output.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|v| v["id"].is_string())
+        });
+        let id = result.as_ref().and_then(|v| v["id"].as_str());
+        let candidate = self.candidates.iter().rev()
+            .find(|c| c.mark_id.as_deref() == Some(mark_id) && id.is_none_or(|wanted| c.id == wanted))
+            .map(|c| c.id.clone());
+        if let Some(candidate) = candidate.filter(|_| ok) {
             self.select_mark_with(Some(mark_id), false, false, deck);
-            if let Some(latest) = self.candidates.iter().rev().find(|c| c.mark_id.as_deref() == Some(mark_id)).map(|c| c.id.clone()) {
-                self.listen_to(Some(&latest), Some(mark_id), Some(false), true, deck);
-            }
+            self.listen_to(Some(&candidate), Some(mark_id), Some(false), true, deck);
         } else {
             self.say_key("수정본을 읽지 못했어요");
         }

@@ -108,6 +108,56 @@ fn make_project(root: &Path) {
 }
 
 #[test]
+fn master_guards_and_completion_through_the_c_abi() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("master");
+    // Deliberately different from the slug: a bare slug cannot find this project.
+    let root = dir.0.join("different directory");
+    make_project(&root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: a valid config string and one destroy at the end of this test.
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    let master = json!({"type":"StartMaster"});
+    refused(handle, master.clone(), "no_project");
+    ok(handle, json!({"type":"OpenProject","dir":root}));
+    let mark = ok(handle, json!({"type":"MarkRange","start":0.1,"end":0.6}));
+    ok(handle, json!({"type":"EasyFix","mark":mark["mark_id"],"sound":"hiss"}));
+    refused(handle, master.clone(), "invalid_argument");
+    assert!(until_done(handle, 30).iter().any(|e| e["app"] == "render"));
+    for _ in 0..2 {
+        let started = ok(handle, master.clone());
+        refused(handle, master.clone(), "invalid_argument");
+        let seen = until_done(handle, 30);
+        assert!(seen.iter().any(|e| e["app"] == "master" && e["job"] == started["job"] && e["ok"] == true), "{seen:?}");
+        assert!(root.join("master-fake.wav").is_file());
+    }
+    std::fs::write(root.join("marks.json"), "{").unwrap();
+    refused(handle, master, "invalid_argument");
+    assert_eq!(std::fs::read_to_string(root.join("marks.json")).unwrap(), "{");
+    unsafe { aftertake_core_destroy(handle) };
+}
+
+#[test]
+fn write_json_denies_engine_files_and_both_search_files_are_watched() {
+    let dir = TempDir::new("write-json");
+    make_project(&dir.0);
+    let config = CString::new(r#"{"output":"headless","poll_ms":1}"#).unwrap();
+    // SAFETY: a valid config string and one destroy at the end of this test.
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(handle, json!({"type":"OpenProject","dir":dir.0}));
+    for name in ["project.json", "stems.json", "candidates.json", "sub/app.json", "../marks.json", "audio.wav"] {
+        refused(handle, json!({"type":"WriteJson","name":name,"value":{}}), "invalid_argument");
+    }
+    for name in ["suggestions.json", "donors.json"] {
+        std::fs::write(dir.0.join(name), "{}").unwrap();
+    }
+    let seen = wait_for(handle, 5, |e| e["type"] == "files_changed");
+    assert_eq!(seen[0]["files"], json!(["suggestions.json", "donors.json"]));
+    unsafe { aftertake_core_destroy(handle) };
+}
+
+#[test]
 fn a_session_through_the_c_abi() {
     assert_eq!(aftertake_core_abi_version(), ABI_VERSION);
     assert_eq!(aftertake_core_transport_snapshot_size() as usize, std::mem::size_of::<AfterTakeTransportSnapshot>());
@@ -366,7 +416,7 @@ fn a_session_through_the_c_abi() {
                 }
             }
         }
-        assert_eq!(lines, ["스템 나누는 중 1/2", "스템 나누는 중 2/2", "음정 재는 중 50%", "음정 재는 중 100%", "다 됐어요 ✓ 日本語 中文"]);
+        assert_eq!(lines.last().map(String::as_str), Some("다 됐어요 ✓ 日本語 中文"));
         let finished = done.iter().find(|e| e["job"] == job).expect("the job's end");
         assert_eq!(finished["ok"], true);
         assert!(finished["stdout"].as_str().unwrap().contains("내보냄: /p/가상의-노래/master.wav"));
@@ -632,9 +682,11 @@ fn local_stems_through_the_c_abi() {
     refused(handle, json!({"type": "RestoreStemsBackup"}), "invalid_argument");
     let seen = until_done(handle, 60);
     let lines: Vec<&str> = seen.iter().filter(|e| e["type"] == "engine_progress").filter_map(|e| e["line"].as_str()).collect();
-    assert!(lines.contains(&"보컬 분리 중… 50% (1/1)") && lines.contains(&"드럼·베이스 분리 중… 100% (1/1)"), "{lines:?}");
+    assert_eq!(lines.last(), Some(&"로컬 스템 4개, 합친 것과 원본의 차이 -160.0dB"), "{lines:?}");
     let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
     assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("stems")), "{seen:?}");
+    let stdout = done[0]["stdout"].as_str().unwrap();
+    assert!(stdout.contains("보컬 분리 중… 50% (1/1)") && stdout.contains("드럼·베이스 분리 중… 100% (1/1)"));
     let args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-local-args.json")).unwrap()).unwrap();
     assert_eq!(args[0], "stems-local");
     assert_eq!(Path::new(&args[1]).file_name(), root.file_name());

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::analysis::{Peaks, PixelOrder, Spectrogram, SpectrogramOptions};
+use crate::analysis::{Peaks, Spectrogram, SpectrogramOptions};
 use crate::audio::transport::Transport;
 use crate::audio::{OutputFormat, OutputKind, Pcm, Player, SLOT_COUNT, STEM_COUNT};
 use crate::engine::{CancelHandle, Engine, EngineCommand, EngineJob};
@@ -42,7 +42,7 @@ use crate::model::{ProjectKind, ProjectMeta, StemsFile};
 use super::song::{self, SongCommand};
 
 /// The project files a UI shows something of: a change to one of them is an event.
-pub const WATCHED_FILES: [&str; 16] = [
+pub const WATCHED_FILES: [&str; 18] = [
     "project.json",
     "lyrics.json",
     "marks.json",
@@ -54,6 +54,8 @@ pub const WATCHED_FILES: [&str; 16] = [
     "master.json",
     "codec.json",
     "checkup.json",
+    "suggestions.json",
+    "donors.json",
     "midi/manifest.json",
     "beat.json",
     "beat_proposals.json",
@@ -61,7 +63,7 @@ pub const WATCHED_FILES: [&str; 16] = [
     "app.json",
 ];
 
-/// The most events kept for a caller that is not reading them; the oldest go first.
+/// Soft limit for unread events. Only progress is expendable.
 const EVENT_LIMIT: usize = 4096;
 
 /// How a handle is set up (`aftertake_core_create`'s JSON; every field may be left out).
@@ -115,7 +117,7 @@ pub enum Command {
     CloseProject,
     /// A project file as JSON (`marks.json`), or null when it is not there.
     ReadJson { name: String },
-    /// Writes a file of the app's own (`marks.json`, `app.json`, `session.json`), atomically.
+    /// Writes one of marks.json, app.json, session.json or beat.json atomically.
     WriteJson { name: String, value: Value },
     /// Audio into a slot: a project file (`candidates/c1.wav`, `work/master.f32`). A raw float32 file needs
     /// `channels` (and takes the project's sample rate unless `sample_rate` is given).
@@ -211,6 +213,8 @@ pub enum Command {
         floor_db: Option<f32>,
     },
     // the engine
+    /// Save marks and master the current song, with the same guards as Link.
+    StartMaster,
     /// Starts an engine command and answers at once with its job number; its lines and its end come as events.
     RunEngine {
         args: Vec<String>,
@@ -363,7 +367,7 @@ enum AppJob {
     StemsImport,
     /// 직접 다시 부르기 (engine `add-candidate`)
     Retake { mark_id: String, staged_wav: PathBuf },
-    /// 완성본 (engine `master`), asked for by the phone (`trigger_master`)
+    /// 완성본 (engine `master`), from the desktop or Link
     Master,
 }
 
@@ -388,6 +392,7 @@ struct Session {
     retake: Option<crate::app::retake::RetakeSession>,
     /// what the phone was last told of this project ([`link_print`]): a change is a `changed` event
     link_print: u64,
+    link_revision: Option<u64>,
 }
 
 /// A print of what the phone is shown of the open project: its markers, fixes, 완성본, codec previews and
@@ -473,14 +478,26 @@ struct Shared {
 impl Shared {
     fn push(&self, event: Value) {
         let mut q = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        let progress = event["type"] == "engine_progress";
+        if progress {
+            if let Some(i) = q.iter().rposition(|e| e["type"] == "engine_progress" && e["job"] == event["job"]) {
+                q.remove(i);
+            }
+        }
         if q.len() >= EVENT_LIMIT {
-            q.pop_front();
+            if let Some(i) = q.iter().position(|e| e["type"] == "engine_progress") {
+                q.remove(i);
+            } else if progress {
+                return;
+            }
         }
         q.push_back(event);
     }
 }
 
 struct Inner {
+    // Advanced under the same lock as the session replacement, even for a reopen of the same path.
+    session_gen: u64,
     session: Option<Session>,
     beat: Option<BeatApp>,
     engine: Option<Engine>,
@@ -716,7 +733,7 @@ impl Core {
             project_access: Arc::default(),
             kind,
             shared: Arc::new(Shared { events: Mutex::new(VecDeque::new()), jobs: Mutex::new(HashMap::new()), next_job: AtomicU64::new(1) }),
-            inner: Arc::new(Mutex::new(Inner { session: None, beat: None, engine, seq: 0 })),
+            inner: Arc::new(Mutex::new(Inner { session_gen: 0, session: None, beat: None, engine, seq: 0 })),
             threads: Mutex::new(Vec::new()),
             retake_jobs: Mutex::new(HashMap::new()),
             link: Mutex::new(None),
@@ -732,6 +749,17 @@ impl Core {
 
     fn with_session<T>(&self, body: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
         body(self.lock().session.as_mut().ok_or(CoreError::NoProject)?)
+    }
+
+    fn begin_load<T>(&self, body: impl FnOnce(&mut Session) -> Result<T>) -> Result<(u64, T)> {
+        let mut inner = self.lock();
+        Ok((inner.session_gen, body(inner.session.as_mut().ok_or(CoreError::NoProject)?)?))
+    }
+
+    fn with_current<T>(&self, generation: u64, body: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let mut inner = self.lock();
+        if inner.session_gen != generation { return Err(invalid("project changed during command")); }
+        body(inner.session.as_mut().ok_or(CoreError::NoProject)?)
     }
 
     fn with_beat<T>(&self, body: impl FnOnce(&mut BeatApp) -> Result<T>) -> Result<T> {
@@ -781,6 +809,9 @@ impl Core {
                 s.path(&name)?;
                 Ok(json!({"value": s.files.read_checked::<Value>(&name)?}))
             }),
+            C::WriteJson { name, .. } if !matches!(name.as_str(), "marks.json" | "app.json" | "session.json" | "beat.json") => {
+                Err(invalid(format!("WriteJson cannot write {name:?}")))
+            }
             C::WriteJson { name, value } => self.with_session(|s| {
                 s.files.write(&name, &value)?;
                 Ok(json!({}))
@@ -904,6 +935,7 @@ impl Core {
                 };
                 self.compute_spectrogram(slot, &options)
             }
+            C::StartMaster => self.start_master(None),
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => {
                 let found = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).get(&job).map(|c| c.cancel()).is_some();
@@ -979,6 +1011,7 @@ impl Core {
                 // what the phone is shown of the open project is news from here on
                 if let Some(s) = self.lock().session.as_mut() {
                     s.link_print = link_print(&s.app);
+                    s.link_revision = Some(s.app.link_revision);
                 }
                 self.shared.push(json!({"type": "link_changed", "what": "started", "port": server.port()}));
                 Ok(status_value(&server.status()))
@@ -1041,7 +1074,7 @@ impl Core {
                 }
             }
             C::StartRetakeSession { mark } => {
-                let (root, meta, mark_obj, split) = self.with_session(|s| {
+                let (generation, (root, meta, mark_obj, split)) = self.begin_load(|s| {
                     let meta = s.app.meta().cloned().ok_or(CoreError::NoProject)?;
                     let mark_obj = s.app.mark(&mark).cloned().ok_or_else(|| invalid(format!("unknown marker {mark:?}")))?;
                     let split = s.app.retake_split().ok_or_else(|| invalid("Vocal Retake requires sample-locked stems without author restrictions"))?;
@@ -1049,7 +1082,7 @@ impl Core {
                 })?;
                 let session_retake = crate::app::retake::RetakeSession::open(&root, &meta, &mark_obj, split)?;
                 let state = session_retake.state_json();
-                self.with_session(|s| {
+                self.with_current(generation, |s| {
                     s.retake = Some(session_retake);
                     Ok(state)
                 })
@@ -1090,7 +1123,7 @@ impl Core {
                 self.with_session(|s| {
                     let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
                     r.preview(kind, solo.unwrap_or(false))?;
-                    Ok(json!({"playing": true}))
+                    Ok(r.state_json())
                 })
             }
             C::RetakeCommit => {
@@ -1125,13 +1158,13 @@ impl Core {
                     s.absorb_own_writes();
                     Ok((s.root.clone(), mark_id, wav, args))
                 })?;
-                // Lock before spawning so poll_events cannot consume a fast completion first.
-                let mut jobs = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
-                let reply = self.run_engine(args, None, None).inspect_err(|_| {
+                let id = self.next_job();
+                self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner())
+                    .insert(id, (root, AppJob::Retake { mark_id, staged_wav: wav_path.clone() }));
+                self.spawn_engine(id, args, None, None).inspect_err(|_| {
+                    self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                     let _ = std::fs::remove_file(&wav_path);
                 })?;
-                let id = reply["job"].as_u64().expect("run_engine returns a job id");
-                jobs.insert(id, (root, AppJob::Retake { mark_id, staged_wav: wav_path }));
                 Ok(json!({"started": true, "job": id}))
             }
             C::RetakeClose => self.with_session(|s| {
@@ -1286,6 +1319,8 @@ impl Core {
         let changed = {
             let mut inner = self.lock();
             let Some(s) = inner.session.as_mut() else { return };
+            if s.link_revision == Some(s.app.link_revision) { return; }
+            s.link_revision = Some(s.app.link_revision);
             let print = link_print(&s.app);
             if print == s.link_print {
                 None
@@ -1302,33 +1337,40 @@ impl Core {
     /// The 완성본 the phone asked for (`buildMaster`), when its project is still the open one.
     fn start_link_master(&self) {
         let Some(asked) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        let root = {
-            let mut inner = self.lock();
-            let Some(s) = inner.session.as_mut().filter(|s| s.root == asked) else { return };
+        let _ = self.start_master(Some(&asked));
+    }
+
+    fn start_master(&self, asked: Option<&Path>) -> Result<Value> {
+        let id = self.next_job();
+        let (generation, root) = self.begin_load(|s| {
+            if asked.is_some_and(|dir| dir != s.root) { return Err(CoreError::NoProject); }
             if s.app_jobs.values().any(|j| matches!(j, AppJob::Master)) {
-                return;
+                return Err(invalid("master already running"));
             }
-            // the 완성본 is made of the fixes' files: one being made has to finish
             if s.app.rendering_mark_id().is_some() {
                 s.app.say_key("이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요");
-                return;
+                return Err(invalid("effect render in progress"));
             }
-            s.app.write_marks();
+            if !s.app.marks_written() { return Err(invalid("marks.json could not be saved")); }
             s.app.say_key("완성본 만드는 중…");
             s.absorb_own_writes();
-            s.root.clone()
-        };
-        let started = self.run_engine(vec!["master".into(), root.to_string_lossy().into_owned()], None, None);
-        let mut inner = self.lock();
-        let Some(s) = inner.session.as_mut() else { return };
-        match started {
-            Ok(reply) => {
-                if let Some(id) = reply["job"].as_u64() {
-                    s.app_jobs.insert(id, AppJob::Master);
+            s.app_jobs.insert(id, AppJob::Master);
+            Ok(s.root.clone())
+        })?;
+        self.spawn_registered(generation, id, vec!["master".into(), root.to_string_lossy().into_owned()])
+    }
+
+    // Undo the reservation on launch failure. A completed child can be polled immediately.
+    fn spawn_registered(&self, generation: u64, id: u64, args: Vec<String>) -> Result<Value> {
+        self.spawn_engine(id, args, None, None).inspect_err(|err| {
+            let _ = self.with_current(generation, |s| {
+                if let Some(job) = s.app_jobs.remove(&id) {
+                    Self::app_job_done(s, &job, false, false, &err.to_string());
+                    s.absorb_own_writes();
                 }
-            }
-            Err(e) => Self::app_job_done(s, &AppJob::Master, false, false, &e.to_string()),
-        }
+                Ok(())
+            });
+        })
     }
 
     // MARK: the song screen
@@ -1349,20 +1391,18 @@ impl Core {
     /// read), then the engine commands started.
     fn drain_app(&self) {
         for _ in 0..LOAD_ROUNDS {
-            let loads = match self.lock().session.as_mut() {
-                Some(s) => s.app.take_loads(),
-                None => return,
-            };
+            let Ok((generation, loads)) = self.begin_load(|s| Ok(s.app.take_loads())) else { return };
             if loads.is_empty() {
                 break;
             }
             for load in loads {
-                let wanted = self.lock().session.as_ref().is_some_and(|s| s.app.wants_load(load.slot, &load.file));
+                let wanted = self.with_current(generation, |s| Ok(s.app.wants_load(load.slot, &load.file))).unwrap_or(false);
                 if !wanted {
                     continue;
                 }
-                let read = self.read_audio(&load.file, load.raw.map(|r| r.0), load.raw.map(|r| r.1));
+                let read = self.read_audio(generation, &load.file, load.raw.map(|r| r.0), load.raw.map(|r| r.1));
                 let mut inner = self.lock();
+                if inner.session_gen != generation { return; }
                 let Some(s) = inner.session.as_mut() else { return };
                 match read {
                     // a newer ask for the slot meanwhile: this audio is not what it wants now
@@ -1379,10 +1419,7 @@ impl Core {
                 s.absorb_own_writes();
             }
         }
-        let requests = match self.lock().session.as_mut() {
-            Some(s) => s.app.take_engine_requests(),
-            None => return,
-        };
+        let Ok((generation, requests)) = self.begin_load(|s| Ok(s.app.take_engine_requests())) else { return };
         for request in requests {
             let (args, job) = match request {
                 EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
@@ -1393,18 +1430,13 @@ impl Core {
                 EngineRequest::StemsRestore { args } => (args, AppJob::StemsRestore),
                 EngineRequest::StemsImport { args } => (args, AppJob::StemsImport),
             };
-            let started = self.run_engine(args, None, None);
-            let mut inner = self.lock();
-            let Some(s) = inner.session.as_mut() else { return };
-            match started {
-                Ok(reply) => {
-                    if let Some(id) = reply["job"].as_u64() {
-                        s.app_jobs.insert(id, job);
-                    }
-                }
-                Err(e) => Self::app_job_done(s, &job, false, false, &e.to_string()),
-            }
-            s.absorb_own_writes();
+            let id = self.next_job();
+            if self.with_current(generation, |s| {
+                s.app_jobs.insert(id, job);
+                s.absorb_own_writes();
+                Ok(())
+            }).is_err() { return; }
+            let _ = self.spawn_registered(generation, id, args);
         }
     }
 
@@ -1552,10 +1584,12 @@ impl Core {
             app_jobs: HashMap::new(),
             retake: None,
             link_print: 0,
+            link_revision: None,
         };
         let reply = json!({"project": session.state()["project"], "frames": frames});
         let (old, old_beat) = {
             let mut inner = self.lock();
+            inner.session_gen += 1;
             (inner.session.replace(session), inner.beat.take())
         };
         drop(old_beat);
@@ -1595,6 +1629,7 @@ impl Core {
     fn close_project_locked(&self) {
         let (old, old_beat) = {
             let mut inner = self.lock();
+            inner.session_gen += 1;
             (inner.session.take(), inner.beat.take())
         };
         if let Some(beat) = old_beat {
@@ -1611,8 +1646,8 @@ impl Core {
     }
 
     /// Decodes or maps a project audio file with the lock let go.
-    fn read_audio(&self, name: &str, channels: Option<usize>, sample_rate: Option<f64>) -> Result<Pcm> {
-        let (path, cache_dir, rate) = self.with_session(|s| Ok((s.path(name)?, cache::cache_dir(&s.root), s.player().sample_rate())))?;
+    fn read_audio(&self, generation: u64, name: &str, channels: Option<usize>, sample_rate: Option<f64>) -> Result<Pcm> {
+        let (path, cache_dir, rate) = self.with_current(generation, |s| Ok((s.path(name)?, cache::cache_dir(&s.root), s.player().sample_rate())))?;
         let raw = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("f32"));
         let pcm = if raw {
             // an engine-owned raw file: never mapped where it is (the engine must be able to replace it)
@@ -1632,9 +1667,10 @@ impl Core {
         if slot >= SLOT_COUNT {
             return Err(invalid(format!("slot {slot} (there are {SLOT_COUNT})")));
         }
-        let pcm = self.read_audio(name, channels, sample_rate)?;
+        let generation = self.lock().session_gen;
+        let pcm = self.read_audio(generation, name, channels, sample_rate)?;
         let (frames, duration, ch) = (pcm.frames(), pcm.duration(), pcm.channels());
-        self.with_session(|s| {
+        self.with_current(generation, |s| {
             s.player().set_source(slot, Some(pcm));
             s.peaks.remove(&slot);
             s.spectrograms.remove(&slot);
@@ -1647,12 +1683,13 @@ impl Core {
         if index >= STEM_COUNT {
             return Err(invalid(format!("stem {index} (there are {STEM_COUNT})")));
         }
+        let generation = self.lock().session_gen;
         let pcm = match name {
-            Some(name) => Some(self.read_audio(name, None, None)?),
+            Some(name) => Some(self.read_audio(generation, name, None, None)?),
             None => None,
         };
         let frames = pcm.as_ref().map(|p| p.frames());
-        self.with_session(|s| {
+        self.with_current(generation, |s| {
             s.transport.set_stem(index, pcm);
             Ok(json!({"index": index, "frames": frames}))
         })
@@ -1661,23 +1698,25 @@ impl Core {
     // MARK: analysis
 
     fn compute_peaks(&self, slot: usize, block_size: usize) -> Result<Value> {
-        let pcm = self.with_session(|s| s.slot(slot))?;
+        let (generation, pcm) = self.begin_load(|s| s.slot(slot))?;
         let peaks = Arc::new(Peaks::compute(pcm.samples(), pcm.channels(), block_size)?);
         let reply = json!({"slot": slot, "blocks": peaks.mins.len(), "block_size": peaks.block_size, "frames": peaks.frames, "top": peaks.top});
-        self.with_session(|s| {
+        self.with_current(generation, |s| {
+            if !s.slot(slot)?.same(&pcm) { return Err(invalid("slot changed during analysis")); }
             s.peaks.insert(slot, (pcm, peaks));
             Ok(reply)
         })
     }
 
     fn compute_spectrogram(&self, slot: usize, options: &SpectrogramOptions) -> Result<Value> {
-        let pcm = self.with_session(|s| s.slot(slot))?;
+        let (generation, pcm) = self.begin_load(|s| s.slot(slot))?;
         let sp = Arc::new(Spectrogram::compute(pcm.samples(), pcm.channels(), pcm.sample_rate(), options)?);
         let reply = json!({
             "slot": slot, "columns": sp.width, "rows": sp.rows, "tiles": sp.tile_count(), "tile_columns": Spectrogram::TILE_COLUMNS,
             "hop": sp.hop, "sample_rate": sp.sample_rate, "f_min": sp.f_min, "f_max": sp.f_max, "time_offset": sp.time_offset,
         });
-        self.with_session(|s| {
+        self.with_current(generation, |s| {
+            if !s.slot(slot)?.same(&pcm) { return Err(invalid("slot changed during analysis")); }
             s.spectrograms.insert(slot, (pcm, sp));
             Ok(reply)
         })
@@ -1695,7 +1734,7 @@ impl Core {
     }
 
     /// A tile of the spectrogram computed for a slot: its width, its rows and its pixels.
-    pub fn spectrogram_tile(&self, slot: usize, tile: usize, dark: bool, order: PixelOrder, want_pixels: bool) -> Result<(usize, usize, Vec<u8>)> {
+    pub fn spectrogram_tile(&self, slot: usize, tile: usize) -> Result<crate::analysis::spectrogram::TileView> {
         let sp = self.with_session(|s| {
             let now = s.player().source(slot);
             match s.spectrograms.get(&slot) {
@@ -1703,8 +1742,7 @@ impl Core {
                 _ => Err(invalid(format!("no spectrogram for slot {slot}: ComputeSpectrogram first (again after its audio changed)"))),
             }
         })?;
-        let t = sp.tile(tile).ok_or_else(|| invalid(format!("tile {tile} (there are {})", sp.tile_count())))?;
-        Ok((t.width, t.rows, if want_pixels { t.pixels(dark, order) } else { Vec::new() }))
+        sp.view(tile).ok_or_else(|| invalid(format!("no tile {tile} for slot {slot}")))
     }
 
     // MARK: the engine
@@ -1722,6 +1760,14 @@ impl Core {
     }
 
     fn run_engine(&self, args: Vec<String>, stdin: Option<String>, timeout_seconds: Option<f64>) -> Result<Value> {
+        self.spawn_engine(self.next_job(), args, stdin, timeout_seconds)
+    }
+
+    fn next_job(&self) -> u64 {
+        self.shared.next_job.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn spawn_engine(&self, id: u64, args: Vec<String>, stdin: Option<String>, timeout_seconds: Option<f64>) -> Result<Value> {
         if args.is_empty() {
             return Err(invalid("an engine command needs arguments"));
         }
@@ -1733,7 +1779,6 @@ impl Core {
         if let Some(seconds) = timeout_seconds.filter(|s| s.is_finite() && *s > 0.0) {
             job = job.timeout(Duration::from_secs_f64(seconds));
         }
-        let id = self.shared.next_job.fetch_add(1, Ordering::SeqCst);
         let cancel = CancelHandle::new();
         self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cancel.clone());
         let shared = self.shared.clone();
@@ -1791,7 +1836,7 @@ impl Core {
                         if crate::model::guard_schema_version("beat.json", &value).is_ok() {
                             if let Ok(doc) = serde_json::from_value::<crate::model::beat::BeatDocument>(value) {
                                 beat.doc = doc.sanitized();
-                                if let Ok(mut mixer) = beat.mixer.lock() { mixer.replace_document(beat.doc.clone()); }
+                                beat.sync_mixer();
                             }
                         }
                     }
@@ -1905,5 +1950,84 @@ impl Drop for Core {
             }
         }
         self.close_project();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::test_support::make_project;
+
+    #[test]
+    fn progress_coalesces_per_job_and_never_evicts_completions_or_state() {
+        let core = Core::new(r#"{"output":"headless"}"#).unwrap();
+        let queue = &core.shared;
+        queue.push(json!({"type":"engine_done","job":1,"ok":true}));
+        queue.push(json!({"type":"files_changed","files":["marks.json"]}));
+        for n in 0..EVENT_LIMIT * 2 {
+            queue.push(json!({"type":"engine_progress","job":2 + n % 2,"line":n}));
+        }
+        let events = core.poll_events();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0]["job"], 1);
+        assert_eq!(events[1]["type"], "files_changed");
+        assert_eq!(events[2]["line"], EVENT_LIMIT * 2 - 2);
+        assert_eq!(events[3]["line"], EVENT_LIMIT * 2 - 1);
+        for n in 0..=EVENT_LIMIT { queue.push(json!({"type":"engine_done","job":n})); }
+        queue.push(json!({"type":"engine_progress","job":99}));
+        let events = core.poll_events();
+        assert_eq!(events.len(), EVENT_LIMIT + 1);
+        assert!(events.iter().enumerate().all(|(n, e)| e["job"] == n && e["type"] == "engine_done"));
+    }
+
+    #[test]
+    fn stale_load_cannot_publish_audio_or_analysis_after_close_and_reopen() {
+        let project = make_project("stale-load");
+        let core = Core::new(r#"{"output":"headless"}"#).unwrap();
+        core.open_project(project.path()).unwrap();
+        let (generation, pcm) = core.begin_load(|s| s.slot(0)).unwrap();
+        let peaks = Arc::new(Peaks::compute(pcm.samples(), pcm.channels(), 128).unwrap());
+        core.close_project();
+        assert!(core.with_current(generation, |_| Ok(())).is_err());
+        core.open_project(project.path()).unwrap();
+        assert!(core.with_current(generation, |s| {
+            s.player().set_source(1, Some(pcm.clone()));
+            s.peaks.insert(0, (pcm, peaks));
+            Ok(())
+        }).is_err());
+        assert!(core.peaks(0).is_err());
+        assert!(core.with_session(|s| s.slot(1)).is_err());
+        let reopened = core.lock().session_gen;
+        core.open_project(project.path()).unwrap();
+        assert!(core.with_current(reopened, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn idle_link_polls_skip_fingerprints_but_marker_changes_are_detected() {
+        let project = make_project("revision");
+        let core = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+        core.open_project(project.path()).unwrap();
+        core.run(Command::StartLink {
+            bind_host: Some("127.0.0.1".into()), allow_lan: None, port: Some(0),
+            token_store_path: Some(project.join("link.json").to_string_lossy().into_owned()),
+            cache_dir: Some(project.join("cache").to_string_lossy().into_owned()),
+            server_name: None, pairing_seconds: Some(0.0), keepalive_seconds: None, transcoder: None,
+        }).unwrap();
+        let revision = core.with_session(|s| {
+            s.link_print = 0;
+            Ok(s.link_revision)
+        }).unwrap();
+        core.poll_events();
+        core.with_session(|s| {
+            assert_eq!(s.link_revision, revision);
+            assert_eq!(s.link_print, 0, "idle polling recomputed the fingerprint");
+            Ok(())
+        }).unwrap();
+        core.run(Command::Song(SongCommand::AddMark)).unwrap();
+        core.with_session(|s| {
+            assert_ne!(s.link_revision, revision);
+            assert_eq!(s.link_print, link_print(&s.app));
+            Ok(())
+        }).unwrap();
     }
 }

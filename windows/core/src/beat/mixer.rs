@@ -37,9 +37,32 @@ pub struct BeatSnapshot {
     pub level_r: f64,
 }
 
+/// The immutable event stream is built on the control thread. Voices and mutable
+/// channel strips live outside it so the audio callback never releases a plan.
+struct CompiledPlan {
+    schedule: Schedule,
+    beat_frames: u64,
+}
+
+struct Prepared {
+    plan: Arc<CompiledPlan>,
+    doc: BeatDocument,
+    rows: Vec<RowMix>,
+}
+
+impl Prepared {
+    fn new(doc: BeatDocument) -> Self {
+        let doc = doc.sanitized();
+        let schedule = Schedule::from_sanitized(&doc);
+        let rows = make_rows(&doc, &schedule.rows);
+        let beat_frames = (schedule.frames_per_bar / 4.0).round().max(1.0) as u64;
+        Self { plan: Arc::new(CompiledPlan { schedule, beat_frames }), doc, rows }
+    }
+}
+
 pub struct BeatMixer {
     doc: BeatDocument,
-    schedule: Schedule,
+    plan: Arc<CompiledPlan>,
     rows: Vec<RowMix>,
     voices: VoicePool,
     frame: u64,
@@ -60,12 +83,10 @@ pub struct BeatMixer {
 
 impl BeatMixer {
     pub fn new(doc: BeatDocument) -> BeatMixer {
-        let doc = doc.sanitized();
-        let schedule = Schedule::compile(&doc);
-        let rows = make_rows(&doc, &schedule.rows);
+        let Prepared { plan, doc, rows } = Prepared::new(doc);
         BeatMixer {
             room_amount: doc.room.unwrap_or(0.0).clamp(0.0, 1.0) as f32,
-            doc, schedule, rows, voices: VoicePool::new(), frame: 0, event_at: 0, playing: false,
+            doc, plan, rows, voices: VoicePool::new(), frame: 0, event_at: 0, playing: false,
             loop_range: None, looping: false, metronome: false,
             room_l: vec![0.0; ROOM_FRAMES], room_r: vec![0.0; ROOM_FRAMES], room_at: 0,
             peak_l: 0.0, peak_r: 0.0, peak_hold_l: 0.0, peak_hold_r: 0.0,
@@ -74,12 +95,12 @@ impl BeatMixer {
 
     pub fn document(&self) -> &BeatDocument { &self.doc }
     pub fn rows(&self) -> &[RowMix] { &self.rows }
-    pub fn schedule(&self) -> &Schedule { &self.schedule }
+    pub fn schedule(&self) -> &Schedule { &self.plan.schedule }
     pub fn is_playing(&self) -> bool { self.playing }
     pub fn is_looping(&self) -> bool { self.looping }
 
     pub fn play(&mut self) {
-        if self.frame >= self.schedule.total_frames { self.seek(0.0); }
+        if self.frame >= self.plan.schedule.total_frames { self.seek(0.0); }
         self.playing = true;
     }
 
@@ -88,8 +109,8 @@ impl BeatMixer {
 
     pub fn seek(&mut self, time: f64) {
         let seconds = if time.is_finite() { time.max(0.0) } else { 0.0 };
-        self.frame = (seconds * SAMPLE_RATE as f64).round().min(self.schedule.total_frames as f64) as u64;
-        self.event_at = self.schedule.events.partition_point(|e| e.frame < self.frame);
+        self.frame = (seconds * SAMPLE_RATE as f64).round().min(self.plan.schedule.total_frames as f64) as u64;
+        self.event_at = self.plan.schedule.events.partition_point(|e| e.frame < self.frame);
         self.voices = VoicePool::new();
         self.peak_l = 0.0; self.peak_r = 0.0;
     }
@@ -98,8 +119,8 @@ impl BeatMixer {
         self.loop_range = range.and_then(|r| {
             if !r[0].is_finite() || !r[1].is_finite() || r[0] < 0.0 || r[1] <= r[0] { None }
             else {
-                let start = (r[0] * SAMPLE_RATE as f64).round().min(self.schedule.total_frames as f64) as u64;
-                let end = (r[1] * SAMPLE_RATE as f64).round().min(self.schedule.total_frames as f64) as u64;
+                let start = (r[0] * SAMPLE_RATE as f64).round().min(self.plan.schedule.total_frames as f64) as u64;
+                let end = (r[1] * SAMPLE_RATE as f64).round().min(self.plan.schedule.total_frames as f64) as u64;
                 (end > start).then_some((start, end))
             }
         });
@@ -132,8 +153,30 @@ impl BeatMixer {
     pub fn set_humanize(&mut self, on: bool) { self.doc.humanize = on; self.recompile(); }
 
     pub fn replace_document(&mut self, doc: BeatDocument) {
-        self.doc = doc.sanitized();
-        self.recompile();
+        self.install(Prepared::new(doc));
+    }
+
+    /// Prepare a live edit without holding the shared mixer. Release retired resources
+    /// on this control thread, after the callback is free to use the new plan.
+    pub fn replace_shared(mixer: &SharedBeatMixer, doc: BeatDocument) {
+        let next = Prepared::new(doc);
+        let retired = mixer.lock().unwrap_or_else(|e| e.into_inner()).install(next);
+        drop(retired);
+    }
+
+    /// A strip-only change keeps the schedule. Replace the document on the same short lock,
+    /// releasing its old strings, clips and undo-sized collections on the caller afterwards.
+    pub(crate) fn mix_shared(mixer: &SharedBeatMixer, doc: BeatDocument, id: Option<&str>) {
+        let strip = id.and_then(|id| make_rows(&doc, &[id.to_string()]).pop());
+        let retired = {
+            let mut mixer = mixer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = &strip {
+                mixer.set_row_mix(&r.id, Some(r.gain_db), Some(r.pan.into()), Some(r.mute), Some(r.solo), Some(r.room_send.into()));
+            }
+            mixer.room_amount = doc.room.unwrap_or_default().clamp(0.0, 1.0) as f32;
+            std::mem::replace(&mut mixer.doc, doc)
+        };
+        drop(retired);
     }
 
     pub fn set_row_mix(&mut self, id: &str, gain_db: Option<f64>, pan: Option<f64>, mute: Option<bool>,
@@ -169,11 +212,11 @@ impl BeatMixer {
     }
 
     pub fn snapshot(&self) -> BeatSnapshot {
-        let bar = (self.frame as f64 / self.schedule.frames_per_bar).floor() as u64;
-        let pos = (self.frame as f64 / self.schedule.frames_per_bar).fract();
+        let bar = (self.frame as f64 / self.plan.schedule.frames_per_bar).floor() as u64;
+        let pos = (self.frame as f64 / self.plan.schedule.frames_per_bar).fract();
         BeatSnapshot {
             is_playing: self.playing, frame: self.frame, time: self.frame as f64 / SAMPLE_RATE as f64,
-            duration: self.schedule.total_frames as f64 / SAMPLE_RATE as f64,
+            duration: self.plan.schedule.total_frames as f64 / SAMPLE_RATE as f64,
             current_bar: bar + 1, current_step: (pos * 16.0).floor().clamp(0.0, 15.0) as u8 + 1,
             level_l: f64::from(self.peak_hold_l), level_r: f64::from(self.peak_hold_r),
         }
@@ -183,104 +226,49 @@ impl BeatMixer {
     /// allocate, or free. It is safe to call from the output callback.
     pub fn render_stereo(&mut self, left: &mut [f32], right: &mut [f32]) {
         let n = left.len().min(right.len());
-        left[..n].fill(0.0);
-        right[..n].fill(0.0);
+        left.fill(0.0);
+        right.fill(0.0);
+        self.render(n, |i, l, r| { left[i] = l; right[i] = r; });
+    }
+
+    /// Interleaved device callback; mono and multichannel outputs need no scratch buffer.
+    pub fn render_interleaved(&mut self, out: &mut [f32], channels: usize) {
+        out.fill(0.0);
+        if channels == 0 { return; }
+        self.render(out.len() / channels, |i, l, r| {
+            let at = i * channels;
+            if channels == 1 { out[at] = (l + r) * 0.5; }
+            else { out[at] = l; out[at + 1] = r; }
+        });
+    }
+
+    fn render(&mut self, frames: usize, mut emit: impl FnMut(usize, f32, f32)) {
         if !self.playing { return; }
-        for i in 0..n {
-            if self.looping {
-                if let Some((start, end)) = self.loop_range {
-                    if self.frame >= end {
-                        self.frame = start;
-                        self.event_at = self.schedule.events.partition_point(|e| e.frame < start);
-                    }
+        let any_solo = self.rows.iter().any(|r| r.solo);
+        for i in 0..frames {
+            if let Some((start, end)) = self.loop_range.filter(|_| self.looping) {
+                if self.frame >= end {
+                    self.frame = start;
+                    self.event_at = self.plan.schedule.events.partition_point(|e| e.frame < start);
                 }
             }
-            if self.frame >= self.schedule.total_frames {
+            if self.frame >= self.plan.schedule.total_frames {
                 self.playing = false;
                 break;
             }
-            while self.event_at < self.schedule.events.len() && self.schedule.events[self.event_at].frame <= self.frame {
-                self.start_event(self.schedule.events[self.event_at]);
+            while let Some(&event) = self.plan.schedule.events.get(self.event_at) {
+                if event.frame > self.frame { break; }
+                self.start_event(event);
                 self.event_at += 1;
             }
-            let mut dry_l = 0.0f32;
-            let mut dry_r = 0.0f32;
-            let mut send_l = 0.0f32;
-            let mut send_r = 0.0f32;
-            let any_solo = self.rows.iter().any(|r| r.solo);
-            for voice in self.voices.voices_mut() {
-                if !voice.active { continue; }
-                let row_idx = voice.row_idx;
-                let Some(row) = self.rows.get(row_idx) else { continue; };
-                let sample = voice.next(SAMPLE_RATE as f32);
-                if row.mute || (any_solo && !row.solo) { continue; }
-                let gain = row.gain;
-                let left_gain = ((1.0 - row.pan) * 0.5).sqrt();
-                let right_gain = ((1.0 + row.pan) * 0.5).sqrt();
-                let scaled = sample * gain;
-                dry_l += scaled * left_gain;
-                dry_r += scaled * right_gain;
-                let send = row.room_send * self.room_amount;
-                send_l += scaled * left_gain * send;
-                send_r += scaled * right_gain * send;
-            }
-            if self.metronome {
-                let beat = (SAMPLE_RATE as f64 * 60.0 / self.doc.tempo).round().max(1.0) as u64;
-                let offset = self.frame % beat;
-                if offset < 384 {
-                    let freq = if (self.frame / beat) % 4 == 0 { 1450.0 } else { 980.0 };
-                    let click = (std::f32::consts::TAU * freq * offset as f32 / SAMPLE_RATE as f32).sin()
-                        * (1.0 - offset as f32 / 384.0) * 0.08;
-                    dry_l += click; dry_r += click;
-                }
-            }
-            let at = self.room_at;
-            let echo_l = self.room_l[at];
-            let echo_r = self.room_r[at];
-            self.room_l[at] = send_l + (echo_r * 0.27 + echo_l * 0.21);
-            self.room_r[at] = send_r + (echo_l * 0.27 + echo_r * 0.21);
-            self.room_at += 1;
-            if self.room_at == ROOM_FRAMES { self.room_at = 0; }
-            let out_l = soft_clip(dry_l + echo_l * 0.34);
-            let out_r = soft_clip(dry_r + echo_r * 0.34);
-            left[i] = out_l; right[i] = out_r;
-            self.peak_l = out_l.abs().max(self.peak_l * 0.997);
-            self.peak_r = out_r.abs().max(self.peak_r * 0.997);
-            self.peak_hold_l = out_l.abs().max(self.peak_hold_l * 0.9995);
-            self.peak_hold_r = out_r.abs().max(self.peak_hold_r * 0.9995);
+            let (l, r) = self.next_sample(any_solo);
+            emit(i, l, r);
             self.frame += 1;
         }
-        left[n..].fill(0.0);
-        right[n..].fill(0.0);
     }
 
-    /// Interleaved device callback; mono and multichannel outputs are supported without scratch allocation.
-    pub fn render_interleaved(&mut self, out: &mut [f32], channels: usize) {
-        if channels == 0 { return; }
-        let frames = out.len() / channels;
-        for frame in 0..frames {
-            if !self.playing { out[frame * channels..(frame + 1) * channels].fill(0.0); continue; }
-            if self.looping {
-                if let Some((start, end)) = self.loop_range {
-                    if self.frame >= end { self.frame = start; self.event_at = self.schedule.events.partition_point(|e| e.frame < start); }
-                }
-            }
-            if self.frame >= self.schedule.total_frames { self.playing = false; out[frame * channels..(frame + 1) * channels].fill(0.0); continue; }
-            while self.event_at < self.schedule.events.len() && self.schedule.events[self.event_at].frame <= self.frame {
-                self.start_event(self.schedule.events[self.event_at]); self.event_at += 1;
-            }
-            let (l, r) = self.next_sample();
-            let target = &mut out[frame * channels..(frame + 1) * channels];
-            if channels == 1 { target[0] = (l + r) * 0.5; }
-            else { target[0] = l; target[1] = r; target[2..].fill(0.0); }
-            self.frame += 1;
-        }
-        out[frames * channels..].fill(0.0);
-    }
-
-    fn next_sample(&mut self) -> (f32, f32) {
+    fn next_sample(&mut self, any_solo: bool) -> (f32, f32) {
         let mut dry_l = 0.0f32; let mut dry_r = 0.0f32; let mut send_l = 0.0f32; let mut send_r = 0.0f32;
-        let any_solo = self.rows.iter().any(|r| r.solo);
         for voice in self.voices.voices_mut() {
             if !voice.active { continue; }
             let Some(row) = self.rows.get(voice.row_idx) else { continue; };
@@ -293,7 +281,7 @@ impl BeatMixer {
             send_l += scaled * lg * send; send_r += scaled * rg * send;
         }
         if self.metronome {
-            let beat = (SAMPLE_RATE as f64 * 60.0 / self.doc.tempo).round().max(1.0) as u64;
+            let beat = self.plan.beat_frames;
             let offset = self.frame % beat;
             if offset < 384 {
                 let freq = if (self.frame / beat) % 4 == 0 { 1450.0 } else { 980.0 };
@@ -321,16 +309,34 @@ impl BeatMixer {
     }
 
     fn recompile(&mut self) {
-        self.doc = self.doc.clone().sanitized();
-        let was_playing = self.playing;
-        self.schedule = Schedule::compile(&self.doc);
-        self.rows = make_rows(&self.doc, &self.schedule.rows);
-        self.room_amount = self.doc.room.unwrap_or(0.0).clamp(0.0, 1.0) as f32;
-        self.frame = self.frame.min(self.schedule.total_frames);
-        self.event_at = self.schedule.events.partition_point(|e| e.frame < self.frame);
-        self.voices = VoicePool::new();
-        self.playing = was_playing;
+        self.replace_document(self.doc.clone());
     }
+
+    fn install(&mut self, next: Prepared) -> Prepared {
+        // Preserve oscillator/envelope state. A reordered row follows its identity.
+        if self.plan.schedule.rows != next.plan.schedule.rows {
+            for voice in self.voices.voices_mut().iter_mut().filter(|v| v.active) {
+                let id = &self.rows[voice.row_idx].id;
+                if let Some(index) = next.rows.iter().position(|r| &r.id == id) {
+                    voice.row_idx = index;
+                } else {
+                    voice.active = false;
+                }
+            }
+        }
+        self.room_amount = next.doc.room.unwrap_or_default().clamp(0.0, 1.0) as f32;
+        let total = next.plan.schedule.total_frames;
+        self.frame = self.frame.min(total);
+        self.event_at = next.plan.schedule.events.partition_point(|e| e.frame < self.frame);
+        self.loop_range = self.loop_range.and_then(|(a, b)| (a < total).then_some((a, b.min(total))));
+        self.looping &= self.loop_range.is_some();
+        Prepared {
+            plan: std::mem::replace(&mut self.plan, next.plan),
+            doc: std::mem::replace(&mut self.doc, next.doc),
+            rows: std::mem::replace(&mut self.rows, next.rows),
+        }
+    }
+
 }
 
 fn make_rows(doc: &BeatDocument, ids: &[String]) -> Vec<RowMix> {
@@ -370,6 +376,56 @@ pub type SharedBeatMixer = Arc<Mutex<BeatMixer>>;
 mod tests {
     use super::*;
     use crate::model::beat::starter_beat;
+
+    #[test]
+    fn shared_install_keeps_sounding_voices_and_mix_edits_keep_the_plan() {
+        let mut doc = starter_beat("none");
+        let shared = Arc::new(Mutex::new(BeatMixer::new(doc.clone())));
+        let mut out = [0.0; 256];
+        let first = {
+            let mut mixer = shared.lock().unwrap();
+            mixer.play();
+            mixer.seek(0.1);
+            assert!(mixer.audition("keys"));
+            mixer.render_interleaved(&mut out, 2);
+            Arc::downgrade(&mixer.plan)
+        };
+        doc.tempo = 137.0;
+        BeatMixer::replace_shared(&shared, doc.clone());
+        assert!(first.upgrade().is_none());
+        let next = {
+            let mut mixer = shared.lock().unwrap();
+            assert_eq!(mixer.snapshot().frame, 4928);
+            mixer.render_interleaved(&mut out, 2);
+            assert!(out.iter().any(|x| x.abs() > 0.0001));
+            Arc::downgrade(&mixer.plan)
+        };
+        doc.keys.muted = Some(true);
+        BeatMixer::mix_shared(&shared, doc, Some("keys"));
+        let mut mixer = shared.lock().unwrap();
+        assert!(Arc::ptr_eq(&next.upgrade().unwrap(), &mixer.plan));
+        mixer.render_interleaved(&mut out, 2);
+        assert_eq!(out, [0.0; 256]);
+    }
+
+    #[test]
+    fn stereo_and_interleaved_render_are_bit_identical_through_loop_seams() {
+        let doc = starter_beat("trap");
+        let (mut a, mut b) = (BeatMixer::new(doc.clone()), BeatMixer::new(doc));
+        for mixer in [&mut a, &mut b] {
+            mixer.set_loop(Some([0.0, 0.05]), Some(true));
+            mixer.set_metronome(true);
+            mixer.set_room(0.75);
+            mixer.play();
+        }
+        let (mut l, mut r, mut out) = ([0.0; 512], [0.0; 512], [0.0; 1024]);
+        for _ in 0..64 {
+            a.render_stereo(&mut l, &mut r);
+            b.render_interleaved(&mut out, 2);
+            for i in 0..512 { assert_eq!([l[i], r[i]], out[2 * i..2 * i + 2]); }
+            assert_eq!(a.snapshot(), b.snapshot());
+        }
+    }
 
     #[test]
     fn mixer_schedules_playback_and_stereo_meter_state() {

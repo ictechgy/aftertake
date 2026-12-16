@@ -156,6 +156,8 @@ pub(crate) struct SpareListen {
 /// The song screen: one song open at most, its markers, fixed versions and what the person is doing with them.
 #[derive(Debug)]
 pub struct SongApp {
+    /// Local writes and file reloads that can change the Link fingerprint.
+    pub(crate) link_revision: u64,
     // the project
     pub(crate) files: Option<ProjectFiles>,
     pub(crate) root: Option<PathBuf>,
@@ -268,6 +270,7 @@ impl SongApp {
     /// shown (the Mac app's defaults in a test run: nothing saved decides them).
     pub fn new() -> SongApp {
         SongApp {
+            link_revision: 0,
             files: None,
             root: None,
             meta: None,
@@ -669,11 +672,13 @@ impl SongApp {
     }
 
     fn reload_lyrics(&mut self) {
+        self.link_revision += 1;
         self.lines = self.read::<LyricsFile>("lyrics.json").map(|l| l.lines).unwrap_or_default();
         self.rebuild_words();
     }
 
     fn reload_settings(&mut self) {
+        self.link_revision += 1;
         let s: AppSettingsFile = self.read("app.json").unwrap_or_default();
         self.lyrics_offset = s.lyrics_offset;
         self.dismissed_findings = s.dismissed_findings.iter().flatten().cloned().collect();
@@ -687,6 +692,7 @@ impl SongApp {
 
     /// app.json with what changed here; the rest as it was read.
     pub(crate) fn write_settings(&mut self) -> bool {
+        self.link_revision += 1;
         let mut s = self.settings.clone();
         s.lyrics_offset = self.lyrics_offset;
         s.dismissed_findings = (!self.dismissed_findings.is_empty()).then(|| self.dismissed_findings.iter().cloned().collect());
@@ -805,6 +811,7 @@ impl SongApp {
     }
 
     fn reload_marks(&mut self) {
+        self.link_revision += 1;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("marks.json");
         let exists = f.exists("marks.json");
@@ -878,6 +885,7 @@ impl SongApp {
 
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
+        self.link_revision += 1;
         let Some(files) = self.files.as_ref() else { return false };
         if self.marks_unreadable { return false; }
         // A polling interval may not have elapsed yet. Read once, even if the stamp and
@@ -932,6 +940,7 @@ impl SongApp {
     }
 
     pub(crate) fn reload_candidates(&mut self, deck: &mut dyn Deck) {
+        self.link_revision += 1;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("candidates.json");
         let file: Option<CandidatesFile> = f.read("candidates.json");

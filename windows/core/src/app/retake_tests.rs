@@ -106,6 +106,10 @@ fn retake_session_import_render_and_commit_export() {
 
     let mut session = RetakeSession::open(d.path(), &meta, &mark, split).unwrap();
     let take_wav = d.join("my-take.wav");
+    wav::write_f32(&take_wav, 1, 48_000, &[0.1; 480]).unwrap();
+    assert!(session.import_take_wav(&take_wav).is_err());
+    assert!(session.record_stop_samples(&[0.1; 480], RETAKE_SAMPLE_RATE, 0.0).is_err());
+    assert!(session.takes.is_empty());
     let mono_take = vec![0.3f32; (3.0 * RETAKE_SAMPLE_RATE) as usize];
     wav::write_f32(&take_wav, 1, 48_000, &mono_take).unwrap();
     let take_id = session.import_take_wav(&take_wav).unwrap().id.clone();
@@ -116,9 +120,28 @@ fn retake_session_import_render_and_commit_export() {
     assert_eq!(args[0], "add-candidate");
     assert!(args.contains(&"--stem-generation".into()));
     assert!(args.contains(&"aa11bb".into()));
+    wav::write_f32(&session.takes[0].file, 1, 48000, &[0.1; 480]).unwrap();
+    assert!(session.render_active(false).is_err());
+    assert!(session.render_active(true).is_err());
+    assert!(session.export_commit_wav().is_err());
     let temp_dir = session.temp_dir.clone();
     drop(session);
     assert!(!temp_dir.exists());
     assert!(commit.is_file());
     std::fs::remove_file(commit).unwrap();
+}
+
+#[test]
+fn retake_selects_the_committed_candidate_even_when_another_arrived_later() {
+    let project = make_project("retake-result");
+    write_marks(&project, &[mark_row("m1", 0.2, 0.8)]);
+    let mut model = Model::new();
+    model.open(&project);
+    write_fixes(&project, &[("ours", None, Some("m1")), ("other", None, Some("m1"))]);
+    model.app.retake_finished("m1", true, "progress\n{\"id\":\"ours\"}\n", &mut model.deck);
+    model.pump();
+    assert_eq!(model.app.last_candidate_id(), Some("ours"));
+    model.app.retake_finished("m1", true, r#"{"id":"unknown"}"#, &mut model.deck);
+    model.pump();
+    assert_ne!(model.app.last_candidate_id(), Some("other"));
 }

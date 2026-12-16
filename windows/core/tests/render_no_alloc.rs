@@ -250,3 +250,24 @@ fn beat_mixer_render_makes_0_allocations_with_drums_keys_bass_instrument_room_an
     clicker.render_interleaved(&mut clicks, 2);
     assert!(clicks.iter().any(|x| x.abs() > 0.001), "the interleaved path renders the metronome");
 }
+
+#[test]
+fn live_beat_swap_does_not_allocate_or_release_a_retired_plan_in_the_callback() {
+    use aftertake_core::audio::player::Chain;
+    use std::sync::{Arc, Mutex};
+
+    for sample_rate in [48000.0, 44100.0] {
+        let mut doc = starter_beat("trap");
+        let mixer = Arc::new(Mutex::new(BeatMixer::new(doc.clone())));
+        let mut chain = Chain::new_beat(mixer.clone(), OutputFormat { channels: 2, sample_rate });
+        let mut block = [0.0; 1024];
+        mixer.lock().unwrap().play();
+        chain.process(&mut block, 2, None);
+        for i in 0..10 {
+            doc.tempo = 110.0 + f64::from(i);
+            BeatMixer::replace_shared(&mixer, doc.clone());
+            assert_eq!(heap_calls(|| chain.process(&mut block, 2, None)), 0);
+        }
+        assert!(block.iter().any(|x| x.abs() > 1e-5));
+    }
+}

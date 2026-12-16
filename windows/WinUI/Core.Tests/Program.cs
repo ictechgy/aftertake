@@ -32,6 +32,7 @@ internal static class Program
         {
             Layout();
             StringsInEveryLanguage();
+            GuardedMasterAndWrites();
             ASongThroughTheCore();
             ABeatThroughTheCore();
             LinkOnTheLoopback();
@@ -189,6 +190,43 @@ internal static class Program
         return root;
     }
 
+    private static void GuardedMasterAndWrites()
+    {
+        string root = MakeProject();
+        try
+        {
+            // Deliberately fail the synthetic child immediately. Its job remains reserved
+            // until PollEvents handles the completion, even if the process never ran.
+            using var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 0,
+                engine_program = Path.Combine(root, "missing-test-engine.exe") });
+            static bool Refuses(Func<JsonObject> command, string expected)
+            {
+                try { command(); return false; }
+                catch (CoreException e) { return e.Code == expected; }
+            }
+            Check(Refuses(core.StartMaster, "no_project"), "StartMaster needs a song");
+            core.Command(new { type = "OpenProject", dir = root });
+            foreach (string name in new[] { "project.json", "candidates.json", "stems.json", "../app.json" })
+                Check(Refuses(() => core.Command(new { type = "WriteJson", name, value = new { } }), "invalid_argument"),
+                      "WriteJson protects " + name);
+            long job = core.StartMaster()["job"]!.GetValue<long>();
+            Check(job > 0 && Refuses(core.StartMaster, "invalid_argument"), "StartMaster reserves one job per song");
+            JsonObject? completion = null;
+            bool received = System.Threading.SpinWait.SpinUntil(() =>
+            {
+                completion = core.PollEvents().FirstOrDefault(e => e["type"]?.GetValue<string>() == "engine_done"
+                    && e["job"]?.GetValue<long>() == job);
+                return completion is not null;
+            }, TimeSpan.FromSeconds(10));
+            Check(received && completion?["app"]?.GetValue<string>() == "master" && completion["ok"]?.GetValue<bool>() == false,
+                  "a fast failing master is correlated and released");
+            File.WriteAllText(Path.Combine(root, "marks.json"), "{");
+            Check(Refuses(core.StartMaster, "invalid_argument") && File.ReadAllText(Path.Combine(root, "marks.json")) == "{",
+                  "StartMaster preserves unreadable marks");
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(root)!, recursive: true); }
+    }
+
     private static void ASongThroughTheCore()
     {
         Console.WriteLine("a song through the core");
@@ -250,6 +288,15 @@ internal static class Program
                     }
                     Check(swapped, "BGRA is RGBA with red and blue swapped");
                 }
+
+                var tiled = SpectrogramLayout.From(core.Command(new { type = "ComputeSpectrogram", slot = 0, fft_size = 16, hop = 4, rows = 8 }));
+                Check(tiled.VisibleTiles(2, 0, 1) == (0, 2), "full timeline spans both spectrogram tiles");
+                Check(tiled.VisibleTiles(2, 0.75, 4) == (1, 2), "panned timeline loads only the last tile");
+                using (var last = core.CopySpectrogramTile(0, 1, dark: true))
+                    Check(last.Width == tiled.Columns - tiled.TileColumns && last.Height == 8 &&
+                        Math.Abs(tiled.Edge(2) - tiled.Edge(1) - last.Width * tiled.SecondsPerColumn) < 1e-9,
+                        "short final tile has its precise time span");
+                Check(tiled.Edge(0) > 0 && tiled.Edge(2) < 2, "FFT margins are preserved");
 
                 // the transport, pulled a buffer at a time as a device would
                 core.Command(new { type = "Play" });
@@ -464,6 +511,13 @@ internal static class Program
             JsonObject state = core.GetBeatState();
             string section = state["beat"]?["sections"]?[0]?["id"]?.GetValue<string>() ?? "";
             Check(!string.IsNullOrEmpty(section), "GetBeatState returns the initial section");
+            var changed = AfterTakeCoreClient.WithChord(["C", null, "Am", "F"], 1, "G");
+            core.BeatSetSection(section, chords: changed);
+            var saved = core.GetBeatState()["beat"]!["sections"]![0]!["chords"]!.AsArray();
+            Check(saved.Select(c => c?.GetValue<string>()).SequenceEqual(new[] { "C", "G", "Am", "F" }),
+                  "saving one chord leaves the other bars intact");
+            Check(AfterTakeCoreClient.WithChord(["C", null], 3, "Dm").SequenceEqual(new string?[] { "C", null, "C", "Dm" }),
+                  "extending a repeated progression keeps earlier bars and rests");
             core.BeatSetTempo(137);
             core.BeatToggleHit(section, "kick", 0);
             core.BeatSetMetronome(true);
