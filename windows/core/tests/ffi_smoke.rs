@@ -768,6 +768,99 @@ fn similar_and_donor_search_through_the_c_abi() {
     unsafe { aftertake_core_destroy(handle) };
 }
 
+/// Vocal Retake through the C ABI: point-mark refusal, session open, WAV take import, splice updates,
+/// preview, engine commit (`add-candidate`), candidate reload on `engine_done(app="retake")`, take delete, and close.
+#[test]
+fn vocal_retake_through_the_c_abi() {
+    let dir = TempDir::new("retake");
+    let root = dir.0.join("가상의-노래");
+    make_project(&root);
+    std::fs::write(
+        root.join("marks.json"),
+        r#"{"schema_version":1,"marks":[{"id":"p1","start":0.5,"end":0.5,"kind":"noise","note":"point","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("stems")).unwrap();
+    std::fs::copy(root.join("audio.wav"), root.join("stems").join("vocals.wav")).unwrap();
+    std::fs::copy(root.join("audio.wav"), root.join("stems").join("instrumental.wav")).unwrap();
+    std::fs::write(
+        root.join("stems.json"),
+        r#"{"schema_version":1,"generation":"gen1","parts":[
+            {"part":"vocals","name":"vocals","file":"stems/vocals.wav","fix":true,"pitch_ok":true},
+            {"part":"instrumental","name":"instrumental","file":"stems/instrumental.wav","fix":true,"pitch_ok":true}
+        ],"source":{"provider":"local-onnx","model":"kim-melband-roformer","license_tier":"dataset_notice","sample_locked":true,"residual_rms_db":-140.0}}"#,
+    )
+    .unwrap();
+    let Some(py) = python() else {
+        assert!(std::env::var_os("AFTERTAKE_REQUIRE_ENGINE").is_none(), "AFTERTAKE_REQUIRE_ENGINE is set, and there is no Python to stand in for the engine");
+        return;
+    };
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let config = CString::new(config.to_string()).unwrap();
+    // SAFETY: a NUL-terminated string; no error wanted
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+    ok(handle, json!({"type": "OpenProject", "dir": root.to_string_lossy()}));
+
+    assert_eq!(ok(handle, json!({"type": "RetakeGetState"}))["active"], false);
+    refused(handle, json!({"type": "StartRetakeSession", "mark": "p1"}), "invalid_argument");
+
+    let mark_id = ok(handle, json!({"type": "MarkRange", "start": 0.2, "end": 0.8}))["mark_id"].as_str().unwrap().to_string();
+    let before = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(before["stems"]["retake_eligible"], true, "{before}");
+    assert_eq!(before["open_mark"]["can_retake"], true, "{before}");
+
+    let started = ok(handle, json!({"type": "StartRetakeSession", "mark": &mark_id}));
+    assert_eq!((started["active"].as_bool(), started["mark_id"].as_str(), started["license_tier"].as_str()), (Some(true), Some(mark_id.as_str()), Some("dataset_notice")), "{started}");
+
+    let take_wav = dir.0.join("take.wav");
+    std::fs::copy(root.join("audio.wav"), &take_wav).unwrap();
+    let imported = ok(handle, json!({"type": "RetakeImportTake", "path": take_wav.to_string_lossy()}));
+    let takes = imported["takes"].as_array().unwrap();
+    assert_eq!(takes.len(), 1, "{imported}");
+    let take_id = imported["active_take_id"].as_str().unwrap().to_string();
+
+    let updated = ok(handle, json!({"type": "RetakeUpdate", "gain_db": 1.5, "latency_comp_ms": 12.0, "tail_fade_ms": 150.0, "room_blend": 0.25}));
+    assert!((updated["gain_db"].as_f64().unwrap() - 1.5).abs() < 1e-6);
+    assert!((updated["tail_fade_ms"].as_f64().unwrap() - 150.0).abs() < 1e-6);
+    assert!((updated["room_blend"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+    assert!((updated["takes"][0]["latency_comp_ms"].as_f64().unwrap() - 12.0).abs() < 1e-6);
+
+    assert_eq!(ok(handle, json!({"type": "RetakePreview", "solo": false}))["playing"], true);
+    assert_eq!(ok(handle, json!({"type": "RetakeCommit"}))["started"], true);
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("retake")), "{seen:?}");
+
+    let commit_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("add-candidate-args.json")).unwrap()).unwrap();
+    assert!(
+        commit_args.contains(&"--mark".to_string())
+            && commit_args.contains(&mark_id)
+            && commit_args.contains(&"--no-align".to_string())
+            && commit_args.contains(&"--retake-range".to_string())
+            && commit_args.contains(&"--stem-generation".to_string())
+            && commit_args.contains(&"gen1".to_string()),
+        "{commit_args:?}"
+    );
+    let after = ok(handle, json!({"type": "GetAppState"}));
+    let has_candidate = after["open_mark"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|r| r["members"].as_array().into_iter().flatten())
+        .any(|m| m["id"] == "retake-fake");
+    assert!(has_candidate, "{after}");
+
+    let after_del = ok(handle, json!({"type": "RetakeDeleteTake", "id": &take_id}));
+    assert_eq!(after_del["takes"].as_array().unwrap().len(), 0);
+    assert_eq!(ok(handle, json!({"type": "RetakeClose"}))["active"], false);
+    assert_eq!(ok(handle, json!({"type": "RetakeGetState"}))["active"], false);
+
+    // SAFETY: ended once
+    unsafe { aftertake_core_destroy(handle) };
+}
+
 #[cfg(unix)]
 fn built_cdylib() -> PathBuf {
     let exe = std::env::current_exe().unwrap();

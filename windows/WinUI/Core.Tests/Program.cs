@@ -394,6 +394,38 @@ internal static class Program
                 string saved = File.ReadAllText(Path.Combine(root, "marks.json"), Encoding.UTF8);
                 Check(saved.Contains(id!, StringComparison.Ordinal), "marks.json holds the marker");
 
+                // vocal retake: inactive before start, eligible with sample-locked stems, import/update/preview/delete/close
+                Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState inactive before start");
+                string stemsDir = Path.Combine(root, "stems");
+                Directory.CreateDirectory(stemsDir);
+                File.Copy(Path.Combine(root, "audio.wav"), Path.Combine(stemsDir, "vocals.wav"), overwrite: true);
+                File.Copy(Path.Combine(root, "audio.wav"), Path.Combine(stemsDir, "instrumental.wav"), overwrite: true);
+                File.WriteAllText(
+                    Path.Combine(root, "stems.json"),
+                    "{\"schema_version\":1,\"generation\":\"gen1\",\"parts\":[{\"part\":\"vocals\",\"name\":\"vocals\",\"file\":\"stems/vocals.wav\",\"fix\":true,\"pitch_ok\":true},{\"part\":\"instrumental\",\"name\":\"instrumental\",\"file\":\"stems/instrumental.wav\",\"fix\":true,\"pitch_ok\":true}],\"source\":{\"provider\":\"local-onnx\",\"model\":\"kim-melband-roformer\",\"license_tier\":\"dataset_notice\",\"sample_locked\":true,\"residual_rms_db\":-140.0}}",
+                    new UTF8Encoding(false));
+                core.Command(new { type = "OpenProject", dir = root });
+                core.Command(new { type = "SelectMark", id = simId });
+                JsonObject retakeReady = core.GetAppState();
+                Check(retakeReady["stems"]?["retake_eligible"]?.GetValue<bool>() == true, "stems marked retake_eligible");
+                Check(retakeReady["open_mark"]?["can_retake"]?.GetValue<bool>() == true, "open range marker exposes can_retake");
+                JsonObject retakeStarted = core.StartRetakeSession(simId);
+                Check(retakeStarted["active"]?.GetValue<bool>() == true && retakeStarted["mark_id"]?.GetValue<string>() == simId, "StartRetakeSession activates session");
+                JsonObject retakeImported = core.RetakeImportTake(Path.Combine(root, "audio.wav"));
+                JsonArray? importedTakes = retakeImported["takes"] as JsonArray;
+                string? takeId = retakeImported["active_take_id"]?.GetValue<string>();
+                Check(importedTakes?.Count == 1 && !string.IsNullOrEmpty(takeId), "RetakeImportTake registers WAV take");
+                JsonObject retakeUpdated = core.RetakeUpdate(gainDb: 1.5, latencyCompMs: 10.0, tailFadeMs: 150.0, roomBlend: 0.2);
+                Check(Math.Abs((retakeUpdated["gain_db"]?.GetValue<double>() ?? 0) - 1.5) < 1e-6
+                      && Math.Abs((retakeUpdated["tail_fade_ms"]?.GetValue<double>() ?? 0) - 150.0) < 1e-6
+                      && Math.Abs((retakeUpdated["room_blend"]?.GetValue<double>() ?? 0) - 0.2) < 1e-6, "RetakeUpdate updates splice parameters");
+                JsonObject retakePreview = core.RetakePreview(false);
+                Check(retakePreview["playing"]?.GetValue<bool>() == true, "RetakePreview starts playback");
+                JsonObject retakeDeleted = core.RetakeDeleteTake(takeId!);
+                Check((retakeDeleted["takes"] as JsonArray)?.Count == 0, "RetakeDeleteTake removes take");
+                Check(core.RetakeClose()["active"]?.GetValue<bool>() == false, "RetakeClose ends session");
+                Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState confirms closed");
+
                 core.Command(new { type = "CloseProject" });
                 Check(core.TrySnapshot(out TransportSnapshot closed) && !closed.IsProjectOpen, "CloseProject");
             }

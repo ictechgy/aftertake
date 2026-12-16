@@ -24,6 +24,7 @@ pub mod deck;
 pub mod easy;
 pub mod folds;
 pub mod marks;
+pub mod retake;
 pub mod search;
 pub mod slots;
 pub mod split;
@@ -40,6 +41,8 @@ mod easy_tests;
 mod fold_tests;
 #[cfg(test)]
 mod model_state_tests;
+#[cfg(test)]
+mod retake_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]
@@ -908,7 +911,7 @@ impl SongApp {
         false
     }
 
-    fn reload_candidates(&mut self, deck: &mut dyn Deck) {
+    pub(crate) fn reload_candidates(&mut self, deck: &mut dyn Deck) {
         let Some(f) = self.files.as_mut() else { return };
         f.changed("candidates.json");
         let file: Option<CandidatesFile> = f.read("candidates.json");

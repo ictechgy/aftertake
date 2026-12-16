@@ -328,6 +328,54 @@ def main(argv):
         write_json(os.path.join(project, "stems.json"), made)
         print(json.dumps({"folder": project, "attached": True, "mix": None, "stems": [os.path.basename(p) for p in paths], "midi": [], "skipped": []}), flush=True)
         return 0
+    if mode == "add-candidate":
+        project = argv[1]
+        wav_src = argv[2]
+        write_json(os.path.join(project, "add-candidate-args.json"), argv)
+        label = "직접 부른 목소리"
+        mark_id = None
+        retake_range = None
+        i = 3
+        while i < len(argv):
+            a = argv[i]
+            if a == "--label" and i + 1 < len(argv):
+                label = argv[i + 1]; i += 2
+            elif a == "--mark" and i + 1 < len(argv):
+                mark_id = argv[i + 1]; i += 2
+            elif a == "--retake-range" and i + 2 < len(argv):
+                retake_range = [float(argv[i + 1]), float(argv[i + 2])]; i += 3
+            elif a in ("--offset", "--xfade-ms", "--stem-generation") and i + 1 < len(argv):
+                i += 2
+            elif a in ("--no-align", "--json"):
+                i += 1
+            else:
+                i += 1
+        os.makedirs(os.path.join(project, "candidates"), exist_ok=True)
+        out_rel = "candidates/retake-fake.wav"
+        out_abs = os.path.join(project, out_rel)
+        with open(wav_src, "rb") as src, open(out_abs + ".tmp", "wb") as dst:
+            dst.write(src.read())
+        os.replace(out_abs + ".tmp", out_abs)
+        cand_path = os.path.join(project, "candidates.json")
+        doc = {"schema_version": 1, "candidates": []}
+        if os.path.exists(cand_path):
+            with open(cand_path, encoding="utf-8") as f:
+                doc = json.load(f)
+        entry = {
+            "id": "retake-fake",
+            "label": label,
+            "file": out_rel,
+            "created": "2026-12-16T05:00:00Z",
+        }
+        if mark_id:
+            entry["mark_id"] = mark_id
+        if retake_range:
+            entry["region"] = retake_range
+        doc.setdefault("schema_version", 1)
+        doc.setdefault("candidates", []).append(entry)
+        write_json(cand_path, doc)
+        print(json.dumps({"id": "retake-fake", "file": out_rel, "mark_id": mark_id}), flush=True)
+        return 0
     if mode == "heartbeat":
         n = 0
         while True:

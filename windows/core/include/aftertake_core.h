@@ -121,10 +121,14 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *              DismissSuggestion{id}  FindDonors{mark}  UseDonor{mark,id}  SetCardReference{mark,ref}
  *              SetHarmonics{mark,mode?}  ListenAt{start,end,padding?}
  *   stems      SeparateLocalStems{mode?,quality?,model?,accept_research_weights?}  RestoreStemsBackup
+ *              ImportStems{paths,provider?,tool?,terms_url?,commercial_cleared?,sample_locked?}
  *              (mode vocals|4stems|6stems, default vocals; quality fast|precise, default fast; optional 4stems
  *              model subroformer|scnet|hybrid|htdemucs; requires accept_research_weights true; one stem job at a
  *              time; the state's "stems" has running, is_local_split, is_research_weights, quality,
  *              can_restore_backup and backup)
+ *   retake     StartRetakeSession{mark}  RetakeGetState  RetakeRecordStart{latency_ms?}  RetakeRecordStop
+ *              RetakeImportTake{path}  RetakeUpdate{active_take_id?,gain_db?,latency_comp_ms?,tail_fade_ms?,room_blend?}
+ *              RetakeDeleteTake{id}  RetakePreview{solo?}  RetakeCommit  RetakeClose
  *   cards      SetCard{mark,kind,on?,amount?,cents?,shift_ms?,formant?,render?}  ResetCards{mark}
  *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{comparison?}
  *              RefreshMcp

@@ -10,6 +10,7 @@
 //! | [`transport`] | the cursor, the loop, loudness match, what is heard, the meter | `AppModel.swift` (transport) |
 
 pub mod dsp;
+pub mod input;
 pub mod output;
 pub mod pcm;
 pub mod player;

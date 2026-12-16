@@ -37,7 +37,7 @@ use crate::files::{cache, Host, ProjectFiles};
 use crate::link::project::{find_project, is_beat, known_projects, slug_of, state_of_folder, state_of_open, summary_of_folder, summary_of_open};
 use crate::link::{self, DeviceStore, LinkHost, LinkNotice, LinkOptions, LinkServer, Tool};
 use crate::model::link::{LinkOpBatchRequest, LinkOpBatchResponse, LinkProjectState, LinkProjectSummary};
-use crate::model::{ProjectKind, ProjectMeta};
+use crate::model::{ProjectKind, ProjectMeta, StemsFile};
 
 use super::song::{self, SongCommand};
 
@@ -268,6 +268,34 @@ pub enum Command {
         #[serde(default)]
         device_id: Option<String>,
     },
+    // Vocal Retake (WASAPI mic / WAV take splice)
+    StartRetakeSession { mark: String },
+    RetakeGetState,
+    RetakeRecordStart {
+        #[serde(default)]
+        latency_ms: Option<f64>,
+    },
+    RetakeRecordStop,
+    RetakeImportTake { path: String },
+    RetakeUpdate {
+        #[serde(default)]
+        active_take_id: Option<String>,
+        #[serde(default)]
+        gain_db: Option<f64>,
+        #[serde(default)]
+        latency_comp_ms: Option<f64>,
+        #[serde(default)]
+        tail_fade_ms: Option<f64>,
+        #[serde(default)]
+        room_blend: Option<f64>,
+    },
+    RetakeDeleteTake { id: String },
+    RetakePreview {
+        #[serde(default)]
+        solo: Option<bool>,
+    },
+    RetakeCommit,
+    RetakeClose,
     /// The song screen's commands ([`super::song::SongCommand`]: `AddMark`, `Choose`, `GetAppState`, …).
     #[serde(untagged)]
     Song(SongCommand),
@@ -331,6 +359,8 @@ enum AppJob {
     StemsRestore,
     /// 외부 스템 가져오기 (engine `import --attach-to --stems-only`)
     StemsImport,
+    /// 직접 다시 부르기 (engine `add-candidate`)
+    Retake { mark_id: String, staged_wav: PathBuf },
     /// 완성본 (engine `master`), asked for by the phone (`trigger_master`)
     Master,
 }
@@ -353,6 +383,7 @@ struct Session {
     /// the song screen: markers, fixes, folds, undo (`AppModel` on the Mac)
     app: SongApp,
     app_jobs: HashMap<u64, AppJob>,
+    retake: Option<crate::app::retake::RetakeSession>,
     /// what the phone was last told of this project ([`link_print`]): a change is a `changed` event
     link_print: u64,
 }
@@ -975,6 +1006,113 @@ impl Core {
                     }
                 }
             }
+            C::StartRetakeSession { mark } => {
+                let (root, meta, mark_obj, split) = self.with_session(|s| {
+                    let meta = s.app.meta().cloned().ok_or(CoreError::NoProject)?;
+                    let mark_obj = s.app.mark(&mark).cloned().ok_or_else(|| invalid(format!("unknown marker {mark:?}")))?;
+                    let split = s.app.retake_split().ok_or_else(|| invalid("Vocal Retake requires sample-locked stems without author restrictions"))?;
+                    Ok((s.root.clone(), meta, mark_obj, split))
+                })?;
+                let session_retake = crate::app::retake::RetakeSession::open(&root, &meta, &mark_obj, split)?;
+                let state = session_retake.state_json();
+                self.with_session(|s| {
+                    s.retake = Some(session_retake);
+                    Ok(state)
+                })
+            }
+            C::RetakeGetState => self.with_session(|s| Ok(s.retake.as_ref().map_or_else(|| json!({"active": false}), |r| r.state_json()))),
+            C::RetakeRecordStart { latency_ms } => {
+                let kind = self.kind.clone();
+                self.with_session(|s| {
+                    let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                    r.record_start(kind, latency_ms.unwrap_or(0.0))?;
+                    Ok(r.state_json())
+                })
+            }
+            C::RetakeRecordStop => self.with_session(|s| {
+                let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                r.record_stop()?;
+                Ok(r.state_json())
+            }),
+            C::RetakeImportTake { path } => self.with_session(|s| {
+                let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                r.import_take_wav(Path::new(&path))?;
+                Ok(r.state_json())
+            }),
+            C::RetakeUpdate { active_take_id, gain_db, latency_comp_ms, tail_fade_ms, room_blend } => self.with_session(|s| {
+                let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                r.update(active_take_id.as_deref(), gain_db, latency_comp_ms, tail_fade_ms, room_blend);
+                Ok(r.state_json())
+            }),
+            C::RetakeDeleteTake { id } => self.with_session(|s| {
+                let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                if !r.delete_take(&id) {
+                    return Err(invalid(format!("unknown take {id:?}")));
+                }
+                Ok(r.state_json())
+            }),
+            C::RetakePreview { solo } => {
+                let kind = self.kind.clone();
+                self.with_session(|s| {
+                    let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                    r.preview(kind, solo.unwrap_or(false))?;
+                    Ok(json!({"playing": true}))
+                })
+            }
+            C::RetakeCommit => {
+                let (mark_id, wav_path, args) = self.with_session(|s| {
+                    let meta_disk: Option<ProjectMeta> = s.files.read("project.json");
+                    let stems_disk: Option<StemsFile> = s.files.read("stems.json");
+                    let (mark_id, wav, args) = {
+                        let r = s.retake.as_mut().ok_or_else(|| invalid("no active retake session"))?;
+                        let mark_matches = s.app.marks().iter().any(|m| {
+                            m.id == r.mark.id && (m.start - r.mark.start).abs() <= 1e-6 && (m.end - r.mark.end).abs() <= 1e-6
+                        });
+                        let meta_matches = meta_disk.as_ref().is_some_and(|m| m == &r.meta);
+                        let stems_matches = crate::app::retake::RetakeSplit::from_stems(
+                            stems_disk.as_ref(),
+                            r.meta.audio_sha256.as_deref(),
+                        )
+                        .as_ref()
+                            == Some(&r.split);
+                        if !mark_matches || !meta_matches || !stems_matches {
+                            return Err(invalid("녹음한 마커가 바뀌었어요. 구간을 다시 확인해 주세요."));
+                        }
+                        if !s.app.marks_written() {
+                            return Err(invalid("marks.json could not be saved"));
+                        }
+                        r.stop_player();
+                        let wav = r.export_commit_wav()?;
+                        let args = r.commit_args(&wav);
+                        (r.mark.id.clone(), wav, args)
+                    };
+                    s.app.say_key("수정본 만드는 중…");
+                    s.absorb_own_writes();
+                    Ok((mark_id, wav, args))
+                })?;
+                let started = self.run_engine(args, None, None);
+                let job = match started {
+                    Ok(reply) => {
+                        let id = reply["job"].as_u64();
+                        if let Some(id) = id {
+                            let mut inner = self.lock();
+                            if let Some(s) = inner.session.as_mut() {
+                                s.app_jobs.insert(id, AppJob::Retake { mark_id, staged_wav: wav_path });
+                            }
+                        }
+                        id
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&wav_path);
+                        return Err(e);
+                    }
+                };
+                Ok(json!({"started": true, "job": job}))
+            }
+            C::RetakeClose => self.with_session(|s| {
+                s.retake = None;
+                Ok(json!({"active": false}))
+            }),
             C::Song(command) => self.song(command),
         }
     }
@@ -1257,6 +1395,10 @@ impl Core {
             AppJob::Stems => s.app.stems_finished(ok, cancelled, output, &mut s.transport),
             AppJob::StemsRestore => s.app.stems_restore_finished(ok, output, &mut s.transport),
             AppJob::StemsImport => s.app.stems_import_finished(ok, cancelled, output, &mut s.transport),
+            AppJob::Retake { mark_id, staged_wav } => {
+                let _ = std::fs::remove_file(staged_wav);
+                s.app.retake_finished(mark_id, ok, output, &mut s.transport);
+            }
             AppJob::Master => {
                 s.app.say_key(if cancelled {
                     "완성본 만들기를 취소했어요"
@@ -1308,6 +1450,10 @@ impl Core {
                 }
                 AppJob::StemsImport => {
                     map.insert("app".into(), json!("stems_import"));
+                }
+                AppJob::Retake { mark_id, .. } => {
+                    map.insert("app".into(), json!("retake"));
+                    map.insert("mark_id".into(), json!(mark_id));
                 }
                 AppJob::Master => {
                     map.insert("app".into(), json!("master"));
@@ -1379,6 +1525,7 @@ impl Core {
             spectrograms: HashMap::new(),
             app,
             app_jobs: HashMap::new(),
+            retake: None,
             link_print: 0,
         };
         let reply = json!({"project": session.state()["project"], "frames": frames});

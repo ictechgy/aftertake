@@ -622,6 +622,42 @@ public sealed class AfterTakeCoreClient : IDisposable
     /// <summary>Whether an AI read the requests lately: <c>mcp</c> is not_connected, connected or seen_before.</summary>
     public JsonObject RefreshMcp() => Command(new { type = "RefreshMcp" });
 
+    // retake (직접 다시 부르기)
+
+    public JsonObject StartRetakeSession(string mark) => Command(new { type = "StartRetakeSession", mark });
+
+    public JsonObject RetakeGetState() => Command(new { type = "RetakeGetState" });
+
+    public JsonObject RetakeRecordStart(double? latencyMs = null) => Command(new { type = "RetakeRecordStart", latency_ms = latencyMs });
+
+    public JsonObject RetakeRecordStop() => Command(new { type = "RetakeRecordStop" });
+
+    public JsonObject RetakeImportTake(string path) => Command(new { type = "RetakeImportTake", path });
+
+    public JsonObject RetakeUpdate(
+        string? activeTakeId = null,
+        double? gainDb = null,
+        double? latencyCompMs = null,
+        double? tailFadeMs = null,
+        double? roomBlend = null) =>
+        Command(new
+        {
+            type = "RetakeUpdate",
+            active_take_id = activeTakeId,
+            gain_db = gainDb,
+            latency_comp_ms = latencyCompMs,
+            tail_fade_ms = tailFadeMs,
+            room_blend = roomBlend,
+        });
+
+    public JsonObject RetakeDeleteTake(string id) => Command(new { type = "RetakeDeleteTake", id });
+
+    public JsonObject RetakePreview(bool solo = false) => Command(new { type = "RetakePreview", solo });
+
+    public JsonObject RetakeCommit() => Command(new { type = "RetakeCommit" });
+
+    public JsonObject RetakeClose() => Command(new { type = "RetakeClose" });
+
     // MARK: AfterTake Link (the iPhone app, over Tailscale)
 
     /// <summary>Starts the Link server; answers its status (as <see cref="GetLinkStatus"/>). Already running,

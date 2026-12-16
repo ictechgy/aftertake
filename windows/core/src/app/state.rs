@@ -218,6 +218,7 @@ impl SongApp {
             "searching_donors": self.searching_donors_mark_id.as_deref() == Some(m.id.as_str()),
             "donor_offset": self.donor_offset_for(m),
             "donors": donors,
+            "can_retake": (!m.is_point() && self.retake_split().is_some()),
         })
     }
 

@@ -15,6 +15,9 @@ public sealed partial class MainWindow
     private int _beatPatternBar;
     private bool _beatLooping;
     private bool _beatMetronome;
+    private string? _beatPianoTrackId;
+    private int _beatPianoOctave = 4;
+    private int _beatPianoLen = 2;
 
     private bool IsBeatProject => _state?["project"]?["kind"]?.GetValue<string>() == "beat";
 
@@ -246,7 +249,106 @@ public sealed partial class MainWindow
         var bassSound = new ComboBox { Header = "Bass sound", Width = 130, SelectedItem = bass?["sound"]?.GetValue<string>() ?? "808", ItemsSource = new[] { "808", "sub", "bass", "pluck" } };
         bassSound.SelectionChanged += (_, _) => _ = BeatEditAsync(() => _core.BeatSetBass(sound: bassSound.SelectedItem?.ToString()));
         parts.Children.Add(keySound); parts.Children.Add(bassSound); panel.Children.Add(parts);
+        BuildBeatPianoRoll(beat, panel);
         return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
+
+    private void BuildBeatPianoRoll(JsonObject beat, StackPanel panel)
+    {
+        var trackList = (beat["instruments"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
+        if (trackList.Count == 0) return;
+
+        string? firstId = trackList[0]["id"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(_beatPianoTrackId) || !trackList.Any(t => t["id"]?.GetValue<string>() == _beatPianoTrackId))
+            _beatPianoTrackId = firstId;
+        if (string.IsNullOrWhiteSpace(_beatPianoTrackId)) return;
+        string activeTrackId = _beatPianoTrackId!;
+
+        panel.Children.Add(new Border { Height = 1, Background = Brush("AfterTakeHairlineBrush", 225, 225, 229), Margin = new Thickness(0, 6, 0, 2) });
+        panel.Children.Add(new TextBlock { Text = "Piano Roll", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (JsonObject track in trackList)
+        {
+            string tid = track["id"]?.GetValue<string>() ?? "";
+            string tname = track["name"]?.GetValue<string>() ?? tid;
+            bool selected = tid == activeTrackId;
+            controls.Children.Add(Button(selected ? $"[{tname}]" : tname, () => { _beatPianoTrackId = tid; ShowBeatWorkbench(); return Task.CompletedTask; }));
+        }
+        controls.Children.Add(Button("Oct -", () => { _beatPianoOctave = Math.Max(1, _beatPianoOctave - 1); ShowBeatWorkbench(); return Task.CompletedTask; }));
+        controls.Children.Add(new TextBlock { Text = $"C{_beatPianoOctave}", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 2, 0) });
+        controls.Children.Add(Button("Oct +", () => { _beatPianoOctave = Math.Min(7, _beatPianoOctave + 1); ShowBeatWorkbench(); return Task.CompletedTask; }));
+        foreach ((int len, string label) in new[] { (1, "1/16"), (2, "1/8"), (4, "1/4"), (8, "1/2") })
+        {
+            int chosenLen = len;
+            controls.Children.Add(Button(_beatPianoLen == chosenLen ? $"[{label}]" : label, () => { _beatPianoLen = chosenLen; ShowBeatWorkbench(); return Task.CompletedTask; }));
+        }
+        panel.Children.Add(controls);
+
+        JsonObject? clip = (beat["clips"] as JsonArray)?.OfType<JsonObject>()
+            .FirstOrDefault(c => c["track_id"]?.GetValue<string>() == activeTrackId);
+        string clipId = clip?["id"]?.GetValue<string>() ?? ("clip-" + activeTrackId);
+        int clipStartBar = clip?["start_bar"]?.GetValue<int>() ?? 0;
+        var notes = (clip?["notes"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().ToList();
+
+        string[] noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+        int basePitch = (_beatPianoOctave + 1) * 12;
+        var roll = new Grid { ColumnSpacing = 2, RowSpacing = 2 };
+        roll.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
+        for (int s = 0; s < 16; s++) roll.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        roll.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AddStepLabel(roll, "Note", 0, 0);
+        for (int s = 0; s < 16; s++) AddStepLabel(roll, (s + 1).ToString(), s + 1, 0);
+
+        for (int rowIdx = 0; rowIdx < 13; rowIdx++)
+        {
+            int pitch = basePitch + (12 - rowIdx);
+            int semi = ((pitch % 12) + 12) % 12;
+            int octave = pitch / 12 - 1;
+            bool black = semi is 1 or 3 or 6 or 8 or 10;
+            roll.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            AddStepLabel(roll, $"{noteNames[semi]}{octave}", 0, rowIdx + 1);
+            for (int col = 0; col < 16; col++)
+            {
+                double clipStep = (_beatPatternBar - clipStartBar) * 16 + col;
+                JsonObject? hitNote = notes.FirstOrDefault(n =>
+                {
+                    if ((n["pitch"]?.GetValue<int>() ?? -1) != pitch) return false;
+                    double nStart = n["step"]?.GetValue<double>() ?? -1;
+                    double nLen = Math.Max(0.25, n["len"]?.GetValue<double>() ?? 1);
+                    return clipStep >= nStart - 0.05 && clipStep < nStart + nLen - 0.05;
+                });
+                bool active = hitNote is not null;
+                bool isHead = hitNote is not null && Math.Abs((hitNote["step"]?.GetValue<double>() ?? -1) - clipStep) < 0.05;
+                var cell = new Button
+                {
+                    Content = isHead ? "●" : active ? "─" : "·",
+                    Padding = new Thickness(1),
+                    MinWidth = 22,
+                    MinHeight = 24,
+                    Background = new SolidColorBrush(active
+                        ? Windows.UI.Color.FromArgb(255, 63, 122, 207)
+                        : black
+                            ? Windows.UI.Color.FromArgb(255, 224, 224, 229)
+                            : Windows.UI.Color.FromArgb(255, 243, 243, 246)),
+                    Foreground = new SolidColorBrush(active
+                        ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                        : Windows.UI.Color.FromArgb(255, 80, 80, 84)),
+                };
+                int capturedPitch = pitch;
+                double capturedStep = Math.Max(0, clipStep);
+                string? existingNoteId = hitNote?["id"]?.GetValue<string>();
+                cell.Click += async (_, _) =>
+                {
+                    if (existingNoteId is not null) _core.BeatRemoveMidiNote(clipId, existingNoteId);
+                    else _core.BeatSetMidiNote(clipId, activeTrackId, "note-" + Guid.NewGuid().ToString("N"), capturedPitch, capturedStep, _beatPianoLen, 0.85);
+                    await RefreshStateAsync();
+                };
+                Grid.SetColumn(cell, col + 1); Grid.SetRow(cell, rowIdx + 1);
+                roll.Children.Add(cell);
+            }
+        }
+        panel.Children.Add(new ScrollViewer { Content = roll, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto });
     }
 
     private FrameworkElement BuildBeatInstruments(JsonObject beat)
@@ -281,12 +383,15 @@ public sealed partial class MainWindow
                 string id = instrument["id"]?.GetValue<string>() ?? "instrument";
                 string name = instrument["name"]?.GetValue<string>() ?? id;
                 panel.Children.Add(new TextBlock { Text = $"{name} · {instrument["sound"]?.GetValue<string>() ?? "lead"}", Margin = new Thickness(0, 4, 0, 0) });
-                panel.Children.Add(Button("Add C4 note", async () =>
+                var instRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                instRow.Children.Add(Button("Piano Roll", () => { _beatPianoTrackId = id; ShowBeatWorkbench(); return Task.CompletedTask; }));
+                instRow.Children.Add(Button("Add C4 note", async () =>
                 {
                     string noteId = "note-" + Guid.NewGuid().ToString("N");
                     _core.BeatSetMidiNote("clip-" + id, id, noteId, 60, 0, 4, 0.8);
                     await RefreshStateAsync();
                 }));
+                panel.Children.Add(instRow);
             }
         }
         if (_state?["proposals"] is JsonArray proposals && proposals.Count > 0)

@@ -252,6 +252,7 @@ impl SongApp {
     pub(crate) fn stems_state(&self) -> Value {
         let source = self.stems.as_ref().and_then(|s| s.source.as_ref());
         let backup = self.stems.as_ref().and_then(|s| s.backup.as_ref());
+        let retake_split = self.retake_split();
         json!({
             "has_stems": self.stems.is_some(),
             "generation": self.stems.as_ref().and_then(|s| s.generation.clone()),
@@ -268,6 +269,8 @@ impl SongApp {
             "is_research_weights": source.is_some_and(|s| s.is_research_weights()),
             "sample_locked": source.and_then(|s| s.sample_locked),
             "quality": source.and_then(|s| s.quality.clone()),
+            "retake_eligible": retake_split.is_some(),
+            "retake_license_tier": retake_split.as_ref().map(|s| s.license_tier.as_str()),
             "can_restore_backup": backup.is_some() && self.stem_job.is_none(),
             "backup": backup.map(|b| json!({
                 "provider": b.provider,

@@ -13,7 +13,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aftertake_core::audio::{removed, LoopRange, OutputFormat, OutputKind, Pcm, Player, RenderState, MASTER_SLOT};
 use aftertake_core::beat::BeatMixer;
@@ -21,16 +20,15 @@ use aftertake_core::model::beat::{starter_beat, InstrumentTrack, MidiClip, MidiN
 
 struct Counting;
 
-static CALLS: AtomicUsize = AtomicUsize::new(0);
-
 thread_local! {
     /// Whether this thread's heap calls are counted (const: reading it allocates nothing itself).
     static COUNTED: Cell<bool> = const { Cell::new(false) };
+    static CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn note() {
     if COUNTED.try_with(|c| c.get()).unwrap_or(false) {
-        CALLS.fetch_add(1, Ordering::SeqCst);
+        let _ = CALLS.try_with(|n| n.set(n.get() + 1));
     }
 }
 
@@ -59,11 +57,11 @@ static ALLOCATOR: Counting = Counting;
 
 /// How many times `body` called the allocator (allocations, frees and resizes), on this thread.
 fn heap_calls(body: impl FnOnce()) -> usize {
-    let before = CALLS.load(Ordering::SeqCst);
+    let before = CALLS.with(Cell::get);
     COUNTED.with(|c| c.set(true));
     body();
     COUNTED.with(|c| c.set(false));
-    CALLS.load(Ordering::SeqCst) - before
+    CALLS.with(Cell::get) - before
 }
 
 fn sound(level: f32, frames: usize) -> Option<Pcm> {
