@@ -38,6 +38,52 @@ public static class QaUtil {
     [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetCursorPos(int X, int Y);
+
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+
+    public static void ForceForeground(IntPtr hWnd) {
+        IntPtr fg = GetForegroundWindow();
+        uint pid;
+        uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out pid) : 0;
+        uint curTid = GetCurrentThreadId();
+        bool attached = false;
+        try {
+            if (fgTid != 0 && fgTid != curTid) {
+                attached = AttachThreadInput(curTid, fgTid, true);
+            }
+            ShowWindowAsync(hWnd, 9);
+            BringWindowToTop(hWnd);
+            SetForegroundWindow(hWnd);
+        }
+        finally {
+            if (attached) AttachThreadInput(curTid, fgTid, false);
+        }
+    }
+
+    public static void ClickAt(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+    }
+
     public static string U(int[] codes) {
         var chars = new char[codes.Length];
         for (int i = 0; i < codes.Length; i++) chars[i] = (char)codes[i];
@@ -256,8 +302,8 @@ function Initialize-SyntheticProjects([string]$ProjectsRoot) {
                 part          = 'instrumental'
                 name          = 'Instrumental'
                 file          = 'stems/instrumental.wav'
-                fix           = $false
-                pitch_ok      = $false
+                fix           = $true
+                pitch_ok      = $true
                 sample_locked = $true
             }
         )
@@ -581,11 +627,18 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
             if ($edits.Count -eq 0) { throw ("Marker note TextBox not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
             $noteBox = $edits[0]
-            [QaUtil]::ShowWindowAsync($hwnd, 9) | Out-Null
-            [QaUtil]::SetForegroundWindow($hwnd) | Out-Null
+            [QaUtil]::ForceForeground($hwnd)
             Start-Sleep -Milliseconds 150
-            $noteBox.SetFocus()
+            try { $noteBox.SetFocus() } catch { }
             Start-Sleep -Milliseconds 150
+            if (-not $noteBox.Current.HasKeyboardFocus) {
+                $r = $noteBox.Current.BoundingRectangle
+                if (($r.Width -gt 4) -and ($r.Height -gt 4)) {
+                    [QaUtil]::ClickAt([int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2))
+                    Start-Sleep -Milliseconds 150
+                }
+            }
+            $focused = $noteBox.Current.HasKeyboardFocus
             [System.Windows.Forms.SendKeys]::SendWait('m r l 1 test')
             Start-Sleep -Milliseconds 250
             $vp = $noteBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -593,7 +646,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $stillPaused = ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM)))
             $markersAfter = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
             $focusOk = ($noteVal.Length -ge 8) -and $stillPaused -and ($markersAfter -eq $markersBefore)
-            Record-Result '4b. TextBox Focus Guard (F-03)' $focusOk ("note='{0}' stillPaused={1} markers={2}->{3}" -f $noteVal, $stillPaused, $markersBefore, $markersAfter)
+            Record-Result '4b. TextBox Focus Guard (F-03)' $focusOk ("note='{0}' stillPaused={1} markers={2}->{3} focused={4}" -f $noteVal, $stillPaused, $markersBefore, $markersAfter, $focused)
         }
         catch {
             $errCtx = Dismiss-AnyAlert $proc.Id
@@ -702,7 +755,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $exportedBack = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 25000
             $exportedSpec = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 8000
             $stemsDirs = @(Get-ChildItem -LiteralPath $ProjectsRoot -Directory | Where-Object {
-                ($_.Name -ne 'synthetic-qa-song') -and ($_.Name -ne 'retake-qa-song') -and ($_.Name -notlike '*beat*') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'stems.json'))
+                ($_.Name -ne 'synthetic-qa-song') -and ($_.Name -ne 'retake-qa-song') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'stems.json'))
             })
             $stemsOk = $false
             $partCount = 0
