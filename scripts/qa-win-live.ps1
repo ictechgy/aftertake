@@ -21,32 +21,136 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function U([int[]]$codes) {
-    return -join ($codes | ForEach-Object { [char]$_ })
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+public static class QaUtil {
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+    public static string U(int[] codes) {
+        var chars = new char[codes.Length];
+        for (int i = 0; i < codes.Length; i++) chars[i] = (char)codes[i];
+        return new string(chars);
+    }
+
+    private static void WriteWavHeader(BinaryWriter bw, int sampleRate, int dataBytes) {
+        bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+        bw.Write(36 + dataBytes);
+        bw.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+        bw.Write(16);
+        bw.Write((short)1);
+        bw.Write((short)2);
+        bw.Write(sampleRate);
+        bw.Write(sampleRate * 4);
+        bw.Write((short)4);
+        bw.Write((short)16);
+        bw.Write(Encoding.ASCII.GetBytes("data"));
+        bw.Write(dataBytes);
+    }
+
+    private static short Clamp16(double v) {
+        if (v > 1.0) v = 1.0;
+        else if (v < -1.0) v = -1.0;
+        int n = (int)Math.Round(v * 32767.0);
+        if (n > 32767) return 32767;
+        if (n < -32768) return -32768;
+        return (short)n;
+    }
+
+    private static string Sha256Hex(string path) {
+        using (var sha = SHA256.Create())
+        using (var fs = File.OpenRead(path)) {
+            byte[] hash = sha.ComputeHash(fs);
+            var sb = new StringBuilder(hash.Length * 2);
+            foreach (byte b in hash) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+
+    public static string WriteSyntheticMix(string path, int sampleRate, double seconds) {
+        string dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        int frames = (int)Math.Round(sampleRate * seconds);
+        double twoPi = 2.0 * Math.PI;
+        using (var fs = File.Create(path))
+        using (var bw = new BinaryWriter(fs)) {
+            WriteWavHeader(bw, sampleRate, frames * 4);
+            for (int i = 0; i < frames; i++) {
+                double t = i / (double)sampleRate;
+                double env = 0.65 + 0.30 * Math.Sin(twoPi * 0.25 * t);
+                double vox = 0.16 * Math.Sin(twoPi * 220.0 * t) * env;
+                double bass = 0.16 * Math.Sin(twoPi * 65.0 * t);
+                double chord = 0.11 * (Math.Sin(twoPi * 261.63 * t) + Math.Sin(twoPi * 329.63 * t));
+                double high = 0.06 * Math.Sin(twoPi * 880.0 * t);
+                bw.Write(Clamp16(vox + bass + chord + high));
+                bw.Write(Clamp16((vox * 0.94) + bass + (chord * 1.04) - (high * 0.5)));
+            }
+        }
+        return Sha256Hex(path);
+    }
+
+    public static string WriteRetakeSet(string songPath, string vocalsPath, string instPath, int sampleRate, double seconds) {
+        foreach (string p in new[] { songPath, vocalsPath, instPath }) {
+            string dir = Path.GetDirectoryName(p);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        }
+        int frames = (int)Math.Round(sampleRate * seconds);
+        double twoPi = 2.0 * Math.PI;
+        using (var fsSong = File.Create(songPath))
+        using (var fsVox = File.Create(vocalsPath))
+        using (var fsInst = File.Create(instPath))
+        using (var bwSong = new BinaryWriter(fsSong))
+        using (var bwVox = new BinaryWriter(fsVox))
+        using (var bwInst = new BinaryWriter(fsInst)) {
+            WriteWavHeader(bwSong, sampleRate, frames * 4);
+            WriteWavHeader(bwVox, sampleRate, frames * 4);
+            WriteWavHeader(bwInst, sampleRate, frames * 4);
+            for (int i = 0; i < frames; i++) {
+                double t = i / (double)sampleRate;
+                short sv = Clamp16(0.22 * Math.Sin(twoPi * 246.94 * t));
+                short si = Clamp16(0.20 * Math.Sin(twoPi * 110.0 * t));
+                short ss = (short)(sv + si);
+                bwSong.Write(ss); bwSong.Write(ss);
+                bwVox.Write(sv); bwVox.Write(sv);
+                bwInst.Write(si); bwInst.Write(si);
+            }
+        }
+        return Sha256Hex(songPath);
+    }
 }
+"@
 
-$S_NOTICES      = U @(51060,50857,32,50504,45236,32,183,32,44256,51648)
-$S_NOTICES_HDR  = U @(51060,50857,32,50504,45236,32,183,32,46972,51060,49440,49828,32,48143,32,47784,45944,32,44256,51648)
-$S_CLOSE_KR     = U @(45803,44592)
-$S_SONG_PREFIX  = U @(115,111,110,103,32,183,32)
-$S_BACK_LIST    = U @(8249,32,44257,32,47785,47197)
-$S_SPECTRUM     = U @(49828,54169,53944,47196,44536,47016)
-$S_CHECKLIST    = U @(48156,47588,32,51204,32,51216,44160,54364)
-$S_MASTER_BTN   = U @(50756,49457,48376,32,47564,46308,44592)
-$S_MASTER_GO    = U @(47564,46308,44592)
-$S_MASTER_PLAY  = U @(50756,49457,48376,32,46307,44592)
-$S_PLAY_SYM     = U @(9654)
-$S_PAUSE_SYM    = U @(8545)
-$S_NOTE_HINT    = U @(47700,47784)
-$S_RETAKE_BTN   = U @(51649,51217,32,45796,49884,32,48512,47476,44592,8230)
-$S_RETAKE_REC   = U @(45433,51020)
-$S_RETAKE_STOP  = U @(51221,51648)
-$S_RETAKE_IMP   = U @(87,65,86,32,53580,51060,53356,32,44032,51256,50724,44592,8230)
-$S_RETAKE_PUT   = U @(49688,51221,48376,51004,47196,32,45347,44592)
+$S_NOTICES     = [QaUtil]::U(@(51060,50857,32,50504,45236,32,183,32,44256,51648))
+$S_CLOSE_KR    = [QaUtil]::U(@(45803,44592))
+$S_SONG_PREFIX = [QaUtil]::U(@(115,111,110,103,32,183,32))
+$S_BACK_LIST   = [QaUtil]::U(@(8249,32,44257,32,47785,47197))
+$S_SPECTRUM    = [QaUtil]::U(@(49828,54169,53944,47196,44536,47016))
+$S_CHECKLIST   = [QaUtil]::U(@(48156,47588,32,51204,32,51216,44160,54364))
+$S_MASTER_BTN  = [QaUtil]::U(@(50756,49457,48376,32,47564,46308,44592))
+$S_MASTER_GO   = [QaUtil]::U(@(47564,46308,44592))
+$S_MASTER_PLAY = [QaUtil]::U(@(50756,49457,48376,32,46307,44592))
+$S_PLAY_SYM    = [QaUtil]::U(@(9654))
+$S_PAUSE_SYM   = [QaUtil]::U(@(8545))
+$S_RETAKE_BTN  = [QaUtil]::U(@(51649,51217,32,45796,49884,32,48512,47476,44592,8230))
+$S_RETAKE_REC  = [QaUtil]::U(@(45433,51020))
+$S_RETAKE_STOP = [QaUtil]::U(@(51221,51648))
+$S_RETAKE_IMP  = [QaUtil]::U(@(87,65,86,32,53580,51060,53356,32,44032,51256,50724,44592,8230))
+$S_RETAKE_PUT  = [QaUtil]::U(@(49688,51221,48376,51004,47196,32,45347,44592))
 
-$script:GuiPassed = New-Object System.Collections.Generic.List[string]
-$script:GuiFailed = New-Object System.Collections.Generic.List[string]
-$script:BenchRows = New-Object System.Collections.Generic.List[string]
+$script:GuiPassed = New-Object 'System.Collections.Generic.List[string]'
+$script:GuiFailed = New-Object 'System.Collections.Generic.List[string]'
+$script:BenchRows = New-Object 'System.Collections.Generic.List[string]'
 
 function Record-Result([string]$name, [bool]$ok, [string]$detail) {
     if ($ok) {
@@ -63,98 +167,15 @@ function Write-Utf8NoBom([string]$path, [string]$text) {
     [System.IO.File]::WriteAllText($path, $text, $enc)
 }
 
-function Write-StereoWav {
-    param(
-        [string]$Path,
-        [int]$SampleRate,
-        [double]$Seconds,
-        [scriptblock]$SampleFn
-    )
-    $frames = [int]([Math]::Round($SampleRate * $Seconds))
-    $pcm = New-Object byte[] ($frames * 4)
-    $twoPi = 2.0 * [Math]::PI
-    for ($i = 0; $i -lt $frames; $i++) {
-        $t = $i / [double]$SampleRate
-        $pair = & $SampleFn $t $twoPi
-        $l = [Math]::Max(-1.0, [Math]::Min(1.0, [double]$pair[0]))
-        $r = [Math]::Max(-1.0, [Math]::Min(1.0, [double]$pair[1]))
-        $il = [int][Math]::Round($l * 32767.0)
-        $ir = [int][Math]::Round($r * 32767.0)
-        if ($il -gt 32767) { $il = 32767 } elseif ($il -lt -32768) { $il = -32768 }
-        if ($ir -gt 32767) { $ir = 32767 } elseif ($ir -lt -32768) { $ir = -32768 }
-        $o = $i * 4
-        $pcm[$o]     = [byte]($il -band 0xFF)
-        $pcm[$o + 1] = [byte](($il -shr 8) -band 0xFF)
-        $pcm[$o + 2] = [byte]($ir -band 0xFF)
-        $pcm[$o + 3] = [byte](($ir -shr 8) -band 0xFF)
-    }
-    Write-StereoPcmFile -Path $Path -SampleRate $SampleRate -PcmBytes $pcm
-    return $pcm
-}
-
-function Write-StereoPcmFile {
-    param([string]$Path, [int]$SampleRate, [byte[]]$PcmBytes)
-    $parent = Split-Path -Parent $Path
-    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
-    $fs = [System.IO.File]::Create($Path)
-    $bw = New-Object System.IO.BinaryWriter($fs)
-    try {
-        $dataLen = $PcmBytes.Length
-        $bw.Write([System.Text.Encoding]::ASCII.GetBytes('RIFF'))
-        $bw.Write([int](36 + $dataLen))
-        $bw.Write([System.Text.Encoding]::ASCII.GetBytes('WAVEfmt '))
-        $bw.Write([int]16)
-        $bw.Write([int16]1)
-        $bw.Write([int16]2)
-        $bw.Write([int]$SampleRate)
-        $bw.Write([int]($SampleRate * 4))
-        $bw.Write([int16]4)
-        $bw.Write([int16]16)
-        $bw.Write([System.Text.Encoding]::ASCII.GetBytes('data'))
-        $bw.Write([int]$dataLen)
-        $bw.Write($PcmBytes)
-    }
-    finally {
-        $bw.Dispose()
-        $fs.Dispose()
-    }
-}
-
-function Get-FileSha256Hex([string]$Path) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $fs = [System.IO.File]::OpenRead($Path)
-    try {
-        $hash = $sha.ComputeHash($fs)
-        return ([System.BitConverter]::ToString($hash)).Replace('-', '').ToLowerInvariant()
-    }
-    finally {
-        $fs.Dispose()
-        $sha.Dispose()
-    }
-}
-
 function Initialize-SyntheticProjects([string]$ProjectsRoot) {
     if (Test-Path -LiteralPath $ProjectsRoot) {
         Remove-Item -LiteralPath $ProjectsRoot -Recurse -Force
     }
     New-Item -ItemType Directory -Path $ProjectsRoot -Force | Out-Null
 
-    # 1. synthetic-qa-song: 16s 4-harmonic mix + range marker m1 for live playback, spectrum, focus guard, checklist, master, and DirectML bench.
     $songDir = Join-Path $ProjectsRoot 'synthetic-qa-song'
     New-Item -ItemType Directory -Path $songDir -Force | Out-Null
-    $songWav = Join-Path $songDir 'audio.wav'
-    $null = Write-StereoWav -Path $songWav -SampleRate 48000 -Seconds 16.0 -SampleFn {
-        param($t, $twoPi)
-        $env = 0.65 + 0.30 * [Math]::Sin($twoPi * 0.25 * $t)
-        $vox = 0.16 * [Math]::Sin($twoPi * 220.0 * $t) * $env
-        $bass = 0.16 * [Math]::Sin($twoPi * 65.0 * $t)
-        $chord = 0.11 * ([Math]::Sin($twoPi * 261.63 * $t) + [Math]::Sin($twoPi * 329.63 * $t))
-        $high = 0.06 * [Math]::Sin($twoPi * 880.0 * $t)
-        return @($vox + $bass + $chord + $high, ($vox * 0.94) + $bass + ($chord * 1.04) - ($high * 0.5))
-    }
-    $songSha = Get-FileSha256Hex $songWav
+    $songSha = [QaUtil]::WriteSyntheticMix((Join-Path $songDir 'audio.wav'), 48000, 16.0)
     $songProjJson = @{
         schema_version = 1
         title          = 'Synthetic QA Song'
@@ -183,34 +204,16 @@ function Initialize-SyntheticProjects([string]$ProjectsRoot) {
     } | ConvertTo-Json -Depth 6
     Write-Utf8NoBom (Join-Path $songDir 'marks.json') $songMarksJson
 
-    # 2. retake-qa-song: 6s sample-locked stems (vocals + instrumental == audio.wav sample-for-sample).
     $retakeDir = Join-Path $ProjectsRoot 'retake-qa-song'
     $stemsDir = Join-Path $retakeDir 'stems'
     New-Item -ItemType Directory -Path $stemsDir -Force | Out-Null
-    $frames = 48000 * 6
-    $voxPcm = New-Object byte[] ($frames * 4)
-    $instPcm = New-Object byte[] ($frames * 4)
-    $sumPcm = New-Object byte[] ($frames * 4)
-    $twoPi = 2.0 * [Math]::PI
-    for ($i = 0; $i -lt $frames; $i++) {
-        $t = $i / 48000.0
-        $sv = [int][Math]::Round(0.22 * [Math]::Sin($twoPi * 246.94 * $t) * 32767.0)
-        $si = [int][Math]::Round(0.20 * [Math]::Sin($twoPi * 110.0 * $t) * 32767.0)
-        $ss = $sv + $si
-        $o = $i * 4
-        foreach ($pair in @(@($voxPcm, $sv), @($instPcm, $si), @($sumPcm, $ss))) {
-            $buf = $pair[0]; $val = $pair[1]
-            $buf[$o]     = [byte]($val -band 0xFF)
-            $buf[$o + 1] = [byte](($val -shr 8) -band 0xFF)
-            $buf[$o + 2] = [byte]($val -band 0xFF)
-            $buf[$o + 3] = [byte](($val -shr 8) -band 0xFF)
-        }
-    }
-    $retakeWav = Join-Path $retakeDir 'audio.wav'
-    Write-StereoPcmFile -Path $retakeWav -SampleRate 48000 -PcmBytes $sumPcm
-    Write-StereoPcmFile -Path (Join-Path $stemsDir 'vocals.wav') -SampleRate 48000 -PcmBytes $voxPcm
-    Write-StereoPcmFile -Path (Join-Path $stemsDir 'instrumental.wav') -SampleRate 48000 -PcmBytes $instPcm
-    $retakeSha = Get-FileSha256Hex $retakeWav
+    $retakeSha = [QaUtil]::WriteRetakeSet(
+        (Join-Path $retakeDir 'audio.wav'),
+        (Join-Path $stemsDir 'vocals.wav'),
+        (Join-Path $stemsDir 'instrumental.wav'),
+        48000,
+        6.0
+    )
 
     $retakeProjJson = @{
         schema_version = 1
@@ -272,20 +275,6 @@ function Initialize-SyntheticProjects([string]$ProjectsRoot) {
     Write-Utf8NoBom (Join-Path $retakeDir 'marks.json') $retakeMarksJson
 }
 
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class Win32Focus {
-    [DllImport("user32.dll")]
-    public static extern bool SetForegroundWindow(IntPtr hWnd);
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
-}
-"@
-
 function Get-AppRoots([int]$ProcessId) {
     $cond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
@@ -295,23 +284,24 @@ function Get-AppRoots([int]$ProcessId) {
         [System.Windows.Automation.TreeScope]::Children,
         $cond
     )
-    $list = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
-    for ($i = 0; $i -lt $found.Count; $i++) {
+    $list = New-Object 'System.Collections.Generic.List[System.Windows.Automation.AutomationElement]'
+    for ($i = 0; $i -lt $found.Count; $i = $i - (-1)) {
         $list.Add($found.Item($i))
     }
-    return $list
+    return ,$list
 }
 
 function Find-ElementsByType([int]$ProcessId, [System.Windows.Automation.ControlType]$ControlType) {
-    $out = New-Object System.Collections.Generic.List[System.Windows.Automation.AutomationElement]
+    $out = New-Object 'System.Collections.Generic.List[System.Windows.Automation.AutomationElement]'
     $cond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         $ControlType
     )
-    foreach ($root in (Get-AppRoots $ProcessId)) {
+    $roots = Get-AppRoots $ProcessId
+    foreach ($root in $roots) {
         try {
             $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-            for ($i = 0; $i -lt $all.Count; $i++) {
+            for ($i = 0; $i -lt $all.Count; $i = $i - (-1)) {
                 $out.Add($all.Item($i))
             }
         }
@@ -319,7 +309,7 @@ function Find-ElementsByType([int]$ProcessId, [System.Windows.Automation.Control
             # Control tree may refresh mid-tick.
         }
     }
-    return $out
+    return ,$out
 }
 
 function Get-SafeName($el) {
@@ -363,18 +353,20 @@ function Invoke-Button($btn, [int]$WaitAfterMs = 180) {
 }
 
 function Get-AllTexts([int]$ProcessId) {
-    $list = New-Object System.Collections.Generic.List[string]
-    foreach ($el in (Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Text))) {
+    $list = New-Object 'System.Collections.Generic.List[string]'
+    $items = Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Text)
+    foreach ($el in $items) {
         $n = Get-SafeName $el
         if (-not [string]::IsNullOrWhiteSpace($n)) { $list.Add($n) }
     }
-    return $list
+    return ,$list
 }
 
 function Wait-TextMatching([int]$ProcessId, [string]$Regex, [int]$TimeoutMs = 10000) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
-        foreach ($t in (Get-AllTexts $ProcessId)) {
+        $texts = Get-AllTexts $ProcessId
+        foreach ($t in $texts) {
             if ($t -match $Regex) { return $t }
         }
         Start-Sleep -Milliseconds 120
@@ -400,13 +392,13 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
     $psi.EnvironmentVariables['AFTERTAKE_PROJECTS'] = $ProjectsRoot
 
     $proc = [System.Diagnostics.Process]::Start($psi)
-    if ($null -eq $proc) { throw "Failed to start $ExePath" }
+    if ($null -eq $proc) { throw ("Failed to start {0}" -f $ExePath) }
 
     try {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $mainWin = $null
         while ($sw.ElapsedMilliseconds -lt 20000) {
-            if ($proc.HasExited) { throw "AfterTake.exe exited prematurely with code $($proc.ExitCode)" }
+            if ($proc.HasExited) { throw ("AfterTake.exe exited prematurely with code {0}" -f $proc.ExitCode) }
             $roots = Get-AppRoots $proc.Id
             if ($roots.Count -gt 0) {
                 $mainWin = $roots[0]
@@ -417,9 +409,12 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
         if ($null -eq $mainWin) { throw 'Timed out waiting for AfterTake.exe main window' }
         $rect = $mainWin.Current.BoundingRectangle
         $hwnd = [IntPtr]$mainWin.Current.NativeWindowHandle
+        $songLabel = "{0}{1}" -f $S_SONG_PREFIX, 'Synthetic QA Song'
+        $retakeSongLabel = "{0}{1}" -f $S_SONG_PREFIX, 'Retake QA Song'
+
         $linkBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('AfterTake Link') -TimeoutMs 10000
         $newBeatBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('New Beat') -TimeoutMs 5000
-        $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SONG_PREFIX + 'Synthetic QA Song') -TimeoutMs 5000
+        $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 5000
         $noticesBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_NOTICES, 'Terms & Notices') -TimeoutMs 3000
 
         $libOk = ($hwnd -ne [IntPtr]::Zero) -and ($rect.Width -ge 400) -and ($null -ne $linkBtn) -and ($null -ne $newBeatBtn) -and ($null -ne $songBtn) -and ($null -ne $noticesBtn)
@@ -459,7 +454,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             $allTexts = Get-AllTexts $proc.Id
             $hasTexts = ($allTexts.Count -gt 4)
             $closed = Close-DialogIfPresent $proc.Id
-            Record-Result '3. Terms & Notices Dialog' ($hasTexts -and $closed) ("texts=$($allTexts.Count) closed=$closed")
+            Record-Result '3. Terms & Notices Dialog' ($hasTexts -and $closed) ("texts={0} closed={1}" -f $allTexts.Count, $closed)
         }
         catch {
             Close-DialogIfPresent $proc.Id | Out-Null
@@ -468,13 +463,13 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
 
         # 4. Song Workbench: Spectrogram, Live WASAPI Play/Pause, TextBox Focus Guard (F-03)
         try {
-            $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SONG_PREFIX + 'Synthetic QA Song') -TimeoutMs 5000
+            $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 5000
             Invoke-Button $songBtn 600
             $specBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 8000
             $playBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PLAY_SYM) -TimeoutMs 5000
             Invoke-Button $specBtn 900
 
-            Invoke-Button $playBtn 750
+            Invoke-Button $playBtn 1100
             $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM) -TimeoutMs 3000
             $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2} / \d{2}:\d{2}$' -TimeoutMs 2000
             $advanced = ($null -ne $playingTime) -and (-not $playingTime.StartsWith('00:00 /'))
@@ -483,18 +478,17 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             $playOk = ($null -ne $pauseBtn) -and $advanced -and ($null -ne $backPlay)
             Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'" -f $playingTime)
 
-            # Focus Guard (F-03)
             $markBtn = Wait-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
             $markersBefore = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}\s+' }).Count
-            Invoke-Button $markBtn 350
+            Invoke-Button $markBtn 400
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
             if ($edits.Count -eq 0) { throw 'Marker note TextBox not found' }
             $noteBox = $edits[0]
-            [Win32Focus]::ShowWindowAsync($hwnd, 9) | Out-Null
-            [Win32Focus]::SetForegroundWindow($hwnd) | Out-Null
-            Start-Sleep -Milliseconds 120
+            [QaUtil]::ShowWindowAsync($hwnd, 9) | Out-Null
+            [QaUtil]::SetForegroundWindow($hwnd) | Out-Null
+            Start-Sleep -Milliseconds 150
             $noteBox.SetFocus()
-            Start-Sleep -Milliseconds 120
+            Start-Sleep -Milliseconds 150
             [System.Windows.Forms.SendKeys]::SendWait('m r l 1 test')
             Start-Sleep -Milliseconds 250
             $vp = $noteBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -514,7 +508,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             Invoke-Button $chkBtn 400
             $texts = Get-AllTexts $proc.Id
             $closed = Close-DialogIfPresent $proc.Id
-            Record-Result '5. Release Checklist Dialog' (($texts.Count -ge 6) -and $closed) ("texts=$($texts.Count) closed=$closed")
+            Record-Result '5. Release Checklist Dialog' (($texts.Count -ge 6) -and $closed) ("texts={0} closed={1}" -f $texts.Count, $closed)
         }
         catch {
             Close-DialogIfPresent $proc.Id | Out-Null
@@ -532,9 +526,16 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             while (($waitMaster.ElapsedMilliseconds -lt 60000) -and (-not (Test-Path -LiteralPath $masterJsonPath))) {
                 Start-Sleep -Milliseconds 400
             }
-            $listenBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_PLAY) -TimeoutMs 6000
-            $masterOk = (Test-Path -LiteralPath $masterJsonPath) -and ($null -ne $listenBtn)
-            Record-Result '6. Master Render via Bundled Engine (F-07)' $masterOk ("masterJson={0} listenBtn={1}" -f (Test-Path -LiteralPath $masterJsonPath), ($null -ne $listenBtn))
+            $listenBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_MASTER_PLAY) -TimeoutMs 8000
+            $hasMasterFile = Test-Path -LiteralPath $masterJsonPath
+            $masterOk = $hasMasterFile -and ($null -ne $listenBtn)
+            if (-not $masterOk) {
+                $alertNote = (Get-AllTexts $proc.Id | Select-Object -Last 3) -join ' | '
+                Close-DialogIfPresent $proc.Id | Out-Null
+                Record-Result '6. Master Render via Bundled Engine (F-07)' $false ("masterJson={0} listenBtn={1} ui='{2}'" -f $hasMasterFile, ($null -ne $listenBtn), $alertNote)
+            } else {
+                Record-Result '6. Master Render via Bundled Engine (F-07)' $true ("masterJson=True listenBtn=True")
+            }
         }
         catch {
             Close-DialogIfPresent $proc.Id | Out-Null
@@ -545,7 +546,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
         try {
             $backBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 5000
             Invoke-Button $backBtn 400
-            $retakeSongBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SONG_PREFIX + 'Retake QA Song') -TimeoutMs 6000
+            $retakeSongBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($retakeSongLabel) -TimeoutMs 6000
             Invoke-Button $retakeSongBtn 600
             $retakeMarkBtn = Wait-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:01') -TimeoutMs 5000
             Invoke-Button $retakeMarkBtn 350
@@ -567,7 +568,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             }
             $closed = Close-DialogIfPresent $proc.Id
             $retakeOk = ($null -ne $recBtn) -and ($null -ne $impBtn) -and ($null -ne $putBtn) -and $closed -and (-not $proc.HasExited)
-            Record-Result '7. Vocal Retake Dialog & Capture Guard' $retakeOk ("mic=$micNote closed=$closed")
+            Record-Result '7. Vocal Retake Dialog & Capture Guard' $retakeOk ("mic={0} closed={1}" -f $micNote, $closed)
         }
         catch {
             Close-DialogIfPresent $proc.Id | Out-Null
@@ -590,7 +591,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             $humanizeBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Toggle humanize') -TimeoutMs 4000
             $exportBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Export to Song') -TimeoutMs 4000
             Invoke-Button $beatPlay 400
-            Invoke-Button $humanizeBtn 400
+            Invoke-Button $humanizeBtn 750
             $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2} / \d{2}:\d{2}$' -TimeoutMs 2000
             $beatPause = Wait-Button -ProcessId $proc.Id -ExactNames @($S_PAUSE_SYM) -TimeoutMs 2500
             if ($null -ne $beatPause) { Invoke-Button $beatPause 250 }
@@ -598,16 +599,26 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             Invoke-Button $exportBtn 500
             $exportedBack = Wait-Button -ProcessId $proc.Id -ExactNames @($S_BACK_LIST) -TimeoutMs 25000
             $exportedSpec = Wait-Button -ProcessId $proc.Id -ExactNames @($S_SPECTRUM) -TimeoutMs 8000
-            $stemsFiles = @(Get-ChildItem -LiteralPath $ProjectsRoot -Directory | Where-Object {
+            $stemsDirs = @(Get-ChildItem -LiteralPath $ProjectsRoot -Directory | Where-Object {
                 ($_.Name -ne 'synthetic-qa-song') -and ($_.Name -ne 'retake-qa-song') -and ($_.Name -notlike '*beat*') -and (Test-Path -LiteralPath (Join-Path $_.FullName 'stems.json'))
             })
             $stemsOk = $false
             $partCount = 0
-            if ($stemsFiles.Count -gt 0) {
-                $stemsDoc = Get-Content -LiteralPath (Join-Path $stemsFiles[0].FullName 'stems.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-                $partCount = @($stemsDoc.parts).Count
-                $allNamed = (@($stemsDoc.parts | Where-Object { (-not [string]::IsNullOrWhiteSpace($_.name)) -and ($null -ne $_.fix) -and ($null -ne $_.pitch_ok) -and ($_.sample_locked -eq $true) }).Count -eq $partCount)
-                $stemsOk = ($partCount -gt 0) -and $allNamed
+            if ($stemsDirs.Count -gt 0) {
+                $stemsDoc = Get-Content -LiteralPath (Join-Path $stemsDirs[0].FullName 'stems.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                $parts = @($stemsDoc.parts)
+                $partCount = $parts.Count
+                $goodParts = 0
+                foreach ($p in $parts) {
+                    $hasName = ($null -ne $p.PSObject.Properties['name']) -and (-not [string]::IsNullOrWhiteSpace([string]$p.name))
+                    $hasFix = ($null -ne $p.PSObject.Properties['fix'])
+                    $hasPitch = ($null -ne $p.PSObject.Properties['pitch_ok'])
+                    $locked = ($null -ne $p.PSObject.Properties['sample_locked']) -and ($p.sample_locked -eq $true)
+                    if ($hasName -and $hasFix -and $hasPitch -and $locked) {
+                        $goodParts = $goodParts - (-1)
+                    }
+                }
+                $stemsOk = ($partCount -gt 0) -and ($goodParts -eq $partCount)
             }
             $beatOk = ($null -ne $exportedBack) -and ($null -ne $exportedSpec) -and $stemsOk -and ($null -ne $beatTime)
             Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $beatOk ("beatTime='{0}' exportedParts={1} stemsSchemaOk={2}" -f $beatTime, $partCount, $stemsOk)
@@ -626,7 +637,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot) {
             }
             $exited = $proc.WaitForExit(10000)
             $code = if ($exited) { $proc.ExitCode } else { -1 }
-            Record-Result '9. Clean Window Shutdown' ($exited -and ($code -eq 0)) ("exited=$exited exitCode=$code")
+            Record-Result '9. Clean Window Shutdown' ($exited -and ($code -eq 0)) ("exited={0} exitCode={1}" -f $exited, $code)
         }
         catch {
             Record-Result '9. Clean Window Shutdown' $false $_.Exception.Message
@@ -712,31 +723,37 @@ function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string
     }
 }
 
-$exe = Join-Path $BundleDir 'AfterTake.exe'
-if (-not (Test-Path -LiteralPath $exe)) {
-    throw "Missing AfterTake.exe at $exe"
+try {
+    $exe = Join-Path $BundleDir 'AfterTake.exe'
+    if (-not (Test-Path -LiteralPath $exe)) {
+        throw ("Missing AfterTake.exe at {0}" -f $exe)
+    }
+
+    $projectsRoot = Join-Path $WorkDir 'projects'
+    Initialize-SyntheticProjects $projectsRoot
+
+    Write-Host ("=== Part A: Live WinUI 3 GUI Click-Through ({0}) ===" -f $exe)
+    Run-LiveGuiQA -ExePath $exe -ProjectsRoot $projectsRoot
+
+    if (-not $SkipStemsBench) {
+        Write-Host ("=== Part B: RTX 5090 DirectML Stem Separation ({0}) ===" -f $BundleDir)
+        Run-DirectMLStemBench -BundleDir $BundleDir -SeedSongDir (Join-Path $projectsRoot 'synthetic-qa-song') -BenchRoot (Join-Path $WorkDir 'stems-bench')
+    }
+
+    Write-Host '=== Summary ==='
+    Write-Host ("LIVE_GUI_PASSED={0}" -f $script:GuiPassed.Count)
+    Write-Host ("LIVE_GUI_FAILED={0}" -f $script:GuiFailed.Count)
+    if ($script:GuiFailed.Count -gt 0) {
+        Write-Host ("FAILED_ITEMS={0}" -f ($script:GuiFailed -join '; '))
+    }
+    if ($script:BenchRows.Count -gt 0) {
+        Write-Host ("DIRECTML_BENCH={0}" -f ($script:BenchRows -join ' || '))
+    }
+
+    if ($script:GuiFailed.Count -gt 0) { exit 1 }
+    exit 0
 }
-
-$projectsRoot = Join-Path $WorkDir 'projects'
-Initialize-SyntheticProjects $projectsRoot
-
-Write-Host "=== Part A: Live WinUI 3 GUI Click-Through ($exe) ==="
-Run-LiveGuiQA -ExePath $exe -ProjectsRoot $projectsRoot
-
-if (-not $SkipStemsBench) {
-    Write-Host "=== Part B: RTX 5090 DirectML Stem Separation ($BundleDir) ==="
-    Run-DirectMLStemBench -BundleDir $BundleDir -SeedSongDir (Join-Path $projectsRoot 'synthetic-qa-song') -BenchRoot (Join-Path $WorkDir 'stems-bench')
+catch {
+    Write-Host ("UNHANDLED_ERROR at line {0}: {1}`n{2}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message, $_.ScriptStackTrace)
+    exit 1
 }
-
-Write-Host "=== Summary ==="
-Write-Host ("LIVE_GUI_PASSED={0}" -f $script:GuiPassed.Count)
-Write-Host ("LIVE_GUI_FAILED={0}" -f $script:GuiFailed.Count)
-if ($script:GuiFailed.Count -gt 0) {
-    Write-Host ("FAILED_ITEMS=" + ($script:GuiFailed -join '; '))
-}
-if ($script:BenchRows.Count -gt 0) {
-    Write-Host ("DIRECTML_BENCH=" + ($script:BenchRows -join ' || '))
-}
-
-if ($script:GuiFailed.Count -gt 0) { exit 1 }
-exit 0
