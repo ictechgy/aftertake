@@ -1,0 +1,74 @@
+// Shortcuts.cs: the window's keys (Space, Ctrl+Z, `, R, M, L, Esc, Alt+←/→, 0-9, + and -).
+
+using System;
+using AfterTake.Core;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+
+namespace AfterTake;
+
+/// <summary>One KeyDown handler on the window's root, for keys already handled too. A key typed into a text
+/// box, a number box or a combo box is that control's: it is never a shortcut (the letter M in a marker's
+/// note must not add a marker).</summary>
+internal sealed class Shortcuts
+{
+    private readonly FrameworkElement _root;
+    private readonly IWorkbench _host;
+    private readonly AfterTakeCoreClient _core;
+    private readonly TimelineCanvas _timeline;
+
+    private Shortcuts(IWorkbench host, TimelineCanvas timeline)
+    {
+        _root = host.Root;
+        _host = host;
+        _core = host.Core;
+        _timeline = timeline;
+    }
+
+    /// <summary>Listens on the window's root from now on.</summary>
+    public static void Attach(IWorkbench host, TimelineCanvas timeline)
+    {
+        var shortcuts = new Shortcuts(host, timeline);
+        shortcuts._root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(shortcuts.OnKeyDown), true);
+    }
+
+    private static bool InEditor(DependencyObject? node)
+    {
+        for (; node is not null; node = VisualTreeHelper.GetParent(node))
+            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox) return true;
+        return false;
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_host.IsClosed || _host.IsBusy || !_host.HasProject || _root.XamlRoot is null || InEditor(e.OriginalSource as DependencyObject)
+            || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject)) return;
+        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        try
+        {
+            if (_host.IsBeatProject)
+            {
+                if (e.Key == Windows.System.VirtualKey.Space) _core.BeatTogglePlay();
+                else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.BeatRedo(); else _core.BeatUndo(); _ = _host.RefreshStateAsync(); }
+                return;
+            }
+            if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.Redo(); else _core.Undo(); _ = _host.RefreshStateAsync(); }
+            else if ((int)e.Key == 0xC0) _core.ToggleAB(); // VK_OEM_3: the backtick key
+            else if (e.Key == Windows.System.VirtualKey.R) _core.ToggleRemoved();
+            else if (e.Key == Windows.System.VirtualKey.M) { _host.SelectMark(_core.AddMark()); _ = _host.RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.L && _core.TrySnapshot(out var s)) _core.SongSetLooping(!s.IsLooping);
+            else if (e.Key == Windows.System.VirtualKey.Escape) { _core.CloseMark(); _ = _host.RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Left && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _host.SelectMark(_core.OpenAdjacentMark(-1)); _ = _host.RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Right && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _host.SelectMark(_core.OpenAdjacentMark(1)); _ = _host.RefreshStateAsync(); }
+            else if (e.Key == Windows.System.VirtualKey.Number0 || e.Key == Windows.System.VirtualKey.Number1 || e.Key == Windows.System.VirtualKey.Number2 || e.Key == Windows.System.VirtualKey.Number3 || e.Key == Windows.System.VirtualKey.Number4 || e.Key == Windows.System.VirtualKey.Number5 || e.Key == Windows.System.VirtualKey.Number6 || e.Key == Windows.System.VirtualKey.Number7 || e.Key == Windows.System.VirtualKey.Number8 || e.Key == Windows.System.VirtualKey.Number9) _core.PressDigit((int)e.Key - (int)Windows.System.VirtualKey.Number0);
+            else if (e.Key == Windows.System.VirtualKey.Add) _timeline.ZoomIn();
+            else if (e.Key == Windows.System.VirtualKey.Subtract) _timeline.ZoomOut();
+        }
+        catch (CoreException ex) { _host.Report(ex.Message); }
+    }
+}

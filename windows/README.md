@@ -18,13 +18,21 @@ windows/
                       markers, the 15 slots, folds, 쉽게 다듬기, the release checklist, the AI, undo
     src/link/         AfterTake Link: the iPhone app's HTTP/1.1 + event-stream server over Tailscale
                       (AfterTakeLinkServer.swift, AppModel+Link.swift), standard library only
-    src/ffi/          the C ABI (core.rs: the handle and the transport; song.rs: the song screen's commands)
+    src/ffi/          the C ABI (core/: the handle and the transport; song.rs: the song screen's commands)
+      core/           mod.rs (Core, the command entry), inner.rs (the state behind the lock), events.rs,
+                      jobs.rs (engine and app jobs), open.rs, poll.rs, link_host.rs, and commands/
+                      (project, transport, analysis, engine, link, retake, beat): one file per group
     include/          aftertake_core.h
     native/           player_stretch.cpp (Signalsmith Stretch, compiled into the library)
     tests/            the contract fixtures, a real engine process, the C ABI, 0 allocations, the licences
   i18n/extra.py       text only the Windows app shows
   WinUI/              the WinUI 3 project (AfterTake.csproj, MainWindow.cs, BeatWorkbenchView.cs, SelfCheck.cs)
-    Core/             NativeCore.cs, AfterTakeCoreClient.cs, Strings.cs (in git; no WinUI type in them)
+    State/            EventPump.cs (the 16 ms tick, one refresh at a time), EngineJobs.cs (the job followed)
+    Input/            Shortcuts.cs (the window's keys; a key typed into a text field is never one)
+    Views/            TimelineCanvas.cs (Win2D), SidePanel.cs, Ui.cs, IWorkbench.cs, and Dialogs/
+                      (RetakeDialog, LinkDialog, StemsDialog, ChecklistDialog, NoticesDialog)
+    Core/             NativeCore.cs, AfterTakeCoreClient.cs (+ .Song, .Beat, .Link, .Retake), Strings.cs
+                      (in git; no WinUI type in them)
     Core.Tests/       a .NET 8 console program that runs Core/*.cs against the built library (no NuGet)
     Strings/, Themes/ThemeResources.xaml, Assets/     generated, not in git
   dist/AfterTake-win-x64/   what scripts/build-win.ps1 makes (not in git): see "Packaging"

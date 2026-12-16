@@ -1,0 +1,84 @@
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::analysis::Peaks;
+use crate::app::test_support::make_project;
+use crate::ffi::song::SongCommand;
+
+use super::events::EVENT_LIMIT;
+use super::link_host::link_print;
+use super::{Command, Core};
+
+#[test]
+fn progress_coalesces_per_job_and_never_evicts_completions_or_state() {
+    let core = Core::new(r#"{"output":"headless"}"#).unwrap();
+    let queue = &core.shared;
+    queue.push(json!({"type":"engine_done","job":1,"ok":true}));
+    queue.push(json!({"type":"files_changed","files":["marks.json"]}));
+    for n in 0..EVENT_LIMIT * 2 {
+        queue.push(json!({"type":"engine_progress","job":2 + n % 2,"line":n}));
+    }
+    let events = core.poll_events();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["job"], 1);
+    assert_eq!(events[1]["type"], "files_changed");
+    assert_eq!(events[2]["line"], EVENT_LIMIT * 2 - 2);
+    assert_eq!(events[3]["line"], EVENT_LIMIT * 2 - 1);
+    for n in 0..=EVENT_LIMIT { queue.push(json!({"type":"engine_done","job":n})); }
+    queue.push(json!({"type":"engine_progress","job":99}));
+    let events = core.poll_events();
+    assert_eq!(events.len(), EVENT_LIMIT + 1);
+    assert!(events.iter().enumerate().all(|(n, e)| e["job"] == n && e["type"] == "engine_done"));
+}
+
+#[test]
+fn stale_load_cannot_publish_audio_or_analysis_after_close_and_reopen() {
+    let project = make_project("stale-load");
+    let core = Core::new(r#"{"output":"headless"}"#).unwrap();
+    core.open_project(project.path()).unwrap();
+    let (generation, pcm) = core.begin_load(|s| s.slot(0)).unwrap();
+    let peaks = Arc::new(Peaks::compute(pcm.samples(), pcm.channels(), 128).unwrap());
+    core.close_project();
+    assert!(core.with_current(generation, |_| Ok(())).is_err());
+    core.open_project(project.path()).unwrap();
+    assert!(core.with_current(generation, |s| {
+        s.player().set_source(1, Some(pcm.clone()));
+        s.peaks.insert(0, (pcm, peaks));
+        Ok(())
+    }).is_err());
+    assert!(core.peaks(0).is_err());
+    assert!(core.with_session(|s| s.slot(1)).is_err());
+    let reopened = core.lock().session_gen;
+    core.open_project(project.path()).unwrap();
+    assert!(core.with_current(reopened, |_| Ok(())).is_err());
+}
+
+#[test]
+fn idle_link_polls_skip_fingerprints_but_marker_changes_are_detected() {
+    let project = make_project("revision");
+    let core = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+    core.open_project(project.path()).unwrap();
+    core.run(Command::StartLink {
+        bind_host: Some("127.0.0.1".into()), allow_lan: None, port: Some(0),
+        token_store_path: Some(project.join("link.json").to_string_lossy().into_owned()),
+        cache_dir: Some(project.join("cache").to_string_lossy().into_owned()),
+        server_name: None, pairing_seconds: Some(0.0), keepalive_seconds: None, transcoder: None,
+    }).unwrap();
+    let revision = core.with_session(|s| {
+        s.link_print = 0;
+        Ok(s.link_revision)
+    }).unwrap();
+    core.poll_events();
+    core.with_session(|s| {
+        assert_eq!(s.link_revision, revision);
+        assert_eq!(s.link_print, 0, "idle polling recomputed the fingerprint");
+        Ok(())
+    }).unwrap();
+    core.run(Command::Song(SongCommand::AddMark)).unwrap();
+    core.with_session(|s| {
+        assert_ne!(s.link_revision, revision);
+        assert_eq!(s.link_print, link_print(&s.app));
+        Ok(())
+    }).unwrap();
+}

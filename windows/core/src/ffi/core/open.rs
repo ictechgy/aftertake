@@ -1,0 +1,171 @@
+//! Opening and closing a project (a song or a beat), and reading a project's audio. What takes time is
+//! done with the handle's lock let go; the session is swapped under it, with its generation advanced, so
+//! a read that began before the swap cannot publish into the project opened after it.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{json, Value};
+
+use crate::app::SongApp;
+use crate::audio::transport::Transport;
+use crate::audio::{Pcm, Player};
+use crate::beat::app::BeatApp;
+use crate::error::{CoreError, Result};
+use crate::files::names::refuse_relative;
+use crate::files::{cache, ProjectFiles};
+use crate::link::project::slug_of;
+use crate::model::{ProjectKind, ProjectMeta};
+
+use super::inner::Session;
+use super::poll::WATCHED_FILES;
+use super::{invalid, Core};
+
+impl Core {
+    pub(super) fn open_project(&self, dir: &Path) -> Result<Value> {
+        let files = ProjectFiles::new(dir);
+        let kind = files.read_checked::<ProjectKind>("project.json")?;
+        if kind.as_ref().is_some_and(ProjectKind::is_beat) {
+            return self.open_beat_project(dir);
+        }
+        let meta: ProjectMeta = files.read_checked("project.json")?.ok_or_else(|| CoreError::io(files.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a project folder")))?;
+        if !(1..=384_000).contains(&meta.sample_rate) || !(1..=8).contains(&meta.channels) {
+            return Err(CoreError::InvalidAudio { message: format!("project.json says {} Hz and {} channels", meta.sample_rate, meta.channels) });
+        }
+        if let Some(why) = refuse_relative(&meta.audio) {
+            return Err(CoreError::InvalidName { name: meta.audio.clone(), why });
+        }
+        // the song is decoded with the lock let go: a snapshot asked for meanwhile still sees the old state
+        let audio = Pcm::load(&files.path(&meta.audio), &cache::cache_dir(dir))?;
+        if (audio.sample_rate() - meta.sample_rate as f64).abs() > 0.5 {
+            return Err(CoreError::InvalidAudio { message: format!("{} is at {} Hz, project.json says {}", meta.audio, audio.sample_rate(), meta.sample_rate) });
+        }
+        let player = Arc::new(Player::with_output(audio.sample_rate(), audio.channels(), self.kind.clone()));
+        if let Some(ms) = self.config.playhead_offset_ms {
+            player.set_playhead_offset_ms(ms);
+        }
+        let duration = if meta.duration > 0.0 { meta.duration } else { audio.duration() };
+        let frames = audio.frames();
+        player.set_source(0, Some(audio));
+        let mut transport = Transport::new(player, duration);
+        // From the first read until the previous screen finishes saving, Link cannot
+        // decide this directory is closed and start a competing read-modify-write.
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
+        // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
+        let mut app = match self.lock().session.as_mut() {
+            Some(old) => {
+                old.app.release(&old.transport);
+                std::mem::take(&mut old.app)
+            }
+            None => SongApp::new(),
+        };
+        if let Err(e) = app.open(dir, &mut transport) {
+            // the song on screen stays: its screen goes back to it
+            if let Some(old) = self.lock().session.as_mut() {
+                let root = old.root.clone();
+                let _ = app.open(&root, &mut old.transport);
+                old.app = app;
+            }
+            self.drain_app();
+            return Err(e);
+        }
+
+        // the files as they are now: only what changes after this is an event
+        let mut files = files;
+        for name in WATCHED_FILES {
+            files.changed(name);
+        }
+        let session = Session {
+            root: dir.to_path_buf(),
+            files,
+            meta,
+            transport,
+            looked: Instant::now(),
+            peaks: HashMap::new(),
+            spectrograms: HashMap::new(),
+            app,
+            app_jobs: HashMap::new(),
+            retake: None,
+            link_print: 0,
+            link_revision: None,
+        };
+        let reply = json!({"project": session.state()["project"], "frames": frames});
+        let (old, old_beat) = {
+            let mut inner = self.lock();
+            inner.session_gen += 1;
+            (inner.session.replace(session), inner.beat.take())
+        };
+        drop(old_beat);
+        if let Some(mut old) = old {
+            // the song left is saved (its markers, its session) before its player ends, outside the lock
+            old.app.close_project(&mut old.transport);
+            if let Some(server) = self.link_server() {
+                server.broadcast_change(Some(&slug_of(&old.root)));
+            }
+        }
+        self.drain_app();
+        self.sync_link();
+        Ok(reply)
+    }
+
+    fn open_beat_project(&self, dir: &Path) -> Result<Value> {
+        let mut beat = BeatApp::open(dir)?;
+        if !(1..=384_000).contains(&beat.meta.sample_rate) || !(1..=8).contains(&beat.meta.channels) {
+            return Err(CoreError::InvalidAudio { message: format!("beat project.json says {} Hz and {} channels", beat.meta.sample_rate, beat.meta.channels) });
+        }
+        for name in WATCHED_FILES { beat.files.changed(name); }
+        let state = beat.state_json();
+        let project = state["project"].clone();
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        self.close_project_locked();
+        self.lock().beat = Some(beat);
+        self.drain_app();
+        self.sync_link();
+        Ok(json!({"project": project, "kind": "beat", "beat": state}))
+    }
+
+    pub(super) fn close_project(&self) {
+        let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
+        self.close_project_locked();
+    }
+
+    fn close_project_locked(&self) {
+        let (old, old_beat) = {
+            let mut inner = self.lock();
+            inner.session_gen += 1;
+            (inner.session.take(), inner.beat.take())
+        };
+        if let Some(beat) = old_beat {
+            beat.mixer.lock().unwrap_or_else(|e| e.into_inner()).pause();
+            drop(beat);
+        }
+        if let Some(mut s) = old {
+            s.app.close_project(&mut s.transport);
+            s.transport.stop();
+            if let Some(server) = self.link_server() {
+                server.broadcast_change(Some(&slug_of(&s.root)));
+            }
+        }
+    }
+
+    /// Decodes or maps a project audio file with the lock let go.
+    pub(super) fn read_audio(&self, generation: u64, name: &str, channels: Option<usize>, sample_rate: Option<f64>) -> Result<Pcm> {
+        let (path, cache_dir, rate) = self.with_current(generation, |s| Ok((s.path(name)?, cache::cache_dir(&s.root), s.player().sample_rate())))?;
+        let raw = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("f32"));
+        let pcm = if raw {
+            // an engine-owned raw file: never mapped where it is (the engine must be able to replace it)
+            let channels = channels.ok_or_else(|| invalid("a raw float32 file needs its channel count"))?;
+            Pcm::map_engine_file(&path, &cache_dir, channels, sample_rate.unwrap_or(rate))?
+        } else {
+            Pcm::load(&path, &cache_dir)?
+        };
+        if (pcm.sample_rate() - rate).abs() > 0.5 {
+            // every slot is read at the same frame: another rate would play at another speed, off the song
+            return Err(CoreError::InvalidAudio { message: format!("{name} is at {} Hz, the song at {rate}", pcm.sample_rate()) });
+        }
+        Ok(pcm)
+    }
+}

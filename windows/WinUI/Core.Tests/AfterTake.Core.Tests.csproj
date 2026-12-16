@@ -28,6 +28,10 @@
   <ItemGroup>
     <Compile Include="../Core/NativeCore.cs" Link="Core/NativeCore.cs" />
     <Compile Include="../Core/AfterTakeCoreClient.cs" Link="Core/AfterTakeCoreClient.cs" />
+    <Compile Include="../Core/AfterTakeCoreClient.Song.cs" Link="Core/AfterTakeCoreClient.Song.cs" />
+    <Compile Include="../Core/AfterTakeCoreClient.Beat.cs" Link="Core/AfterTakeCoreClient.Beat.cs" />
+    <Compile Include="../Core/AfterTakeCoreClient.Link.cs" Link="Core/AfterTakeCoreClient.Link.cs" />
+    <Compile Include="../Core/AfterTakeCoreClient.Retake.cs" Link="Core/AfterTakeCoreClient.Retake.cs" />
     <Compile Include="../Core/Strings.cs" Link="Core/Strings.cs" />
   </ItemGroup>
 
