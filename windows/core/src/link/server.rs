@@ -405,7 +405,7 @@ impl Server {
 
     fn broadcast_change(&self, slug: Option<&str>) {
         let mut st = self.lock();
-        if !st.conns.values().any(|c| c.kind == Kind::Stream) {
+        if !st.conns.values().any(|c| matches!(c.kind, Kind::Opening | Kind::Stream)) {
             return;
         }
         match st.pending.as_mut() {
@@ -527,13 +527,23 @@ impl Server {
                 return;
             }
             let now = Instant::now();
+            let has_opening = st.conns.values().any(|c| c.kind == Kind::Opening);
+            let has_stream = st.conns.values().any(|c| c.kind == Kind::Stream);
             let mut frames: Vec<u8> = Vec::new();
+            let mut waiting_opening = false;
             if st.due.is_some_and(|d| d <= now) {
-                let slug = st.pending.take().flatten();
-                st.due = None;
-                let event = LinkEvent { event: "changed".into(), slug, at: iso::now(), extra: Extra::new() };
-                let json = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
-                frames.extend_from_slice(format!("event: changed\ndata: {json}\n\n").as_bytes());
+                if has_stream {
+                    let slug = st.pending.take().flatten();
+                    st.due = None;
+                    let event = LinkEvent { event: "changed".into(), slug, at: iso::now(), extra: Extra::new() };
+                    let json = serde_json::to_string(&event).unwrap_or_else(|_| "{}".into());
+                    frames.extend_from_slice(format!("event: changed\ndata: {json}\n\n").as_bytes());
+                } else if has_opening {
+                    waiting_opening = true;
+                } else {
+                    st.pending = None;
+                    st.due = None;
+                }
             }
             if next_keepalive <= now {
                 next_keepalive = now + self.options.keepalive;
@@ -545,7 +555,8 @@ impl Server {
                 st.conns.iter().filter(|(_, c)| c.kind == Kind::Stream).map(|(id, c)| (*id, c.stream.clone())).collect()
             };
             if targets.is_empty() {
-                let until = st.due.map_or(next_keepalive, |d| d.min(next_keepalive));
+                let bound = if waiting_opening { now + Duration::from_millis(50) } else { next_keepalive };
+                let until = st.due.filter(|_| !waiting_opening).map_or(bound, |d| d.min(bound));
                 st = self.wake.wait_timeout(st, until.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0;
                 continue;
             }
@@ -770,6 +781,7 @@ impl Server {
             }
             st.conns.values().filter(|c| c.kind == Kind::Stream).count()
         };
+        self.wake.notify_all();
         self.host.notice(LinkNotice::Clients(count));
         // until the phone goes, the session ends or the server stops; what the phone sends is not read
         let _ = stream.set_read_timeout(Some(SSE_LOOK));
