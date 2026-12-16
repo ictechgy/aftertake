@@ -10,8 +10,9 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <UseWinUI>true</UseWinUI>
-    <EnablePriGenTooling>false</EnablePriGenTooling>
-    <EnableCoreMrtTooling>false</EnableCoreMrtTooling>
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishSingleFile>false</PublishSingleFile>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -33,6 +34,8 @@
     <Page Remove="Core.Tests\**\*" />
     <Content Remove="Core.Tests\**\*" />
     <None Remove="Core.Tests\**\*" />
+    <PRIResource Remove="Core.Tests\**\*" />
+    <PRIResource Remove="Strings\**\*.resw" />
   </ItemGroup>
 
   <ItemGroup>

@@ -137,7 +137,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (active)
             {
                 if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
-                if (_progressBar is not null) _progressBar.Visibility = Visibility.Collapsed;
+                if (_progressBar is not null)
+                {
+                    _progressBar.IsIndeterminate = false;
+                    _progressBar.Visibility = Visibility.Collapsed;
+                }
                 if (_cancelButton is not null) _cancelButton.Visibility = Visibility.Collapsed;
             }
             _jobs.RetakeFinished(ev);
@@ -513,7 +517,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         layout.Children.Add(panel);
         _statusLabel = new TextBlock { Text = Strings.Render(_state?["status"]) ?? _status, TextTrimming = TextTrimming.CharacterEllipsis };
         _progressLabel = new TextBlock { Text = _jobs.Progress, FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
-        _progressBar = new ProgressBar { Height = 4, Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed, IsIndeterminate = true };
+        _progressBar = new ProgressBar
+        {
+            Height = 4,
+            Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed,
+            IsIndeterminate = _jobs.Busy && _jobs.Percent is null,
+        };
+        if (_jobs.Busy && _jobs.Percent is double pct) _progressBar.Value = pct;
         panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel);
         App.Trace("ShowWorkbench:beforeProgressBar");
         panel.Children.Add(_progressBar);
