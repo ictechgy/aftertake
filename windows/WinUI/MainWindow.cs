@@ -604,7 +604,8 @@ public sealed partial class MainWindow : Window, IDisposable
                 panel.Children.Add(refRow);
                 if (openMark?["donors"]?["donors"] is JsonArray donorRows && donorRows.Count > 0)
                 {
-                    bool hasDonorOffset = openMark["donor_offset"] is JsonValue dVal && dVal.TryGetValue<double>(out double pickedOffsetValue);
+                    double pickedOffsetValue = 0;
+                    bool hasDonorOffset = openMark["donor_offset"] is JsonValue dVal && dVal.TryGetValue<double>(out pickedOffsetValue);
                     double pickedOffset = hasDonorOffset ? pickedOffsetValue : 0;
                     foreach (JsonNode? dNode in donorRows)
                     {

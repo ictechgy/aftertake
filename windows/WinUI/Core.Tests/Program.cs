@@ -344,18 +344,19 @@ internal static class Program
                 // similar-place suggestions, donor search, card reference, harmonics, ListenAt
                 string simId = core.MarkRange(0.2, 0.35)!;
                 File.WriteAllText(Path.Combine(root, "suggestions.json"),
-                    "{\"schema_version\":1,\"searches\":[{\"mark_id\":\"" + simId + "\",\"suggestions\":[{\"id\":\"" + simId + "@600\",\"start\":0.6,\"end\":0.7,\"score\":0.9},{\"id\":\"" + simId + "@850\",\"start\":0.85,\"end\":0.95,\"score\":0.8},{\"id\":\"" + simId + "@1100\",\"start\":1.1,\"end\":1.2,\"score\":0.7}]}]}",
+                    "{\"schema_version\":1,\"searches\":[{\"mark_id\":\"" + simId + "\",\"suggestions\":[{\"id\":\"" + simId + "@1100\",\"start\":1.1,\"end\":1.2,\"score\":0.9},{\"id\":\"" + simId + "@1350\",\"start\":1.35,\"end\":1.45,\"score\":0.8},{\"id\":\"" + simId + "@1600\",\"start\":1.6,\"end\":1.7,\"score\":0.7}]}]}",
                     new UTF8Encoding(false));
                 File.WriteAllText(Path.Combine(root, "donors.json"),
                     "{\"schema_version\":1,\"searches\":[{\"mark_id\":\"" + simId + "\",\"mark\":[0.2,0.35],\"lyrics_offset\":0,\"donors\":[{\"id\":\"" + simId + "@L2\",\"line\":2,\"section\":\"후렴\",\"start\":1.4,\"end\":1.55,\"offset\":1.2,\"score\":0.88,\"flags\":[]}]}]}",
                     new UTF8Encoding(false));
                 core.Command(new { type = "OpenProject", dir = root });
-                core.ListenAt(0.6, 0.7);
+                core.Command(new { type = "SelectMark", id = simId });
+                core.ListenAt(1.1, 1.2);
                 JsonObject simState = core.GetAppState();
                 Check((simState["shown_suggestions"] as JsonArray)?.Count == 3, "suggestions loaded into state");
                 Check(simState["open_mark"]?["similar_search"]?["suggestions"]?[0]?["hearing"]?.GetValue<bool>() == true, "ListenAt marks suggestion hearing");
-                Check(core.DismissSuggestion($"{simId}@850"), "DismissSuggestion drops one suggestion");
-                string? accepted = core.AcceptSuggestion(simId, $"{simId}@600");
+                Check(core.DismissSuggestion($"{simId}@1350"), "DismissSuggestion drops one suggestion");
+                string? accepted = core.AcceptSuggestion(simId, $"{simId}@1100");
                 Check(accepted is not null, "AcceptSuggestion creates a mark");
                 JsonArray acceptedBatch = core.AcceptAllSuggestions(simId);
                 Check(acceptedBatch.Count == 1 && core.GetAppState()["can_undo_accept_all"]?.GetValue<bool>() == true, "AcceptAllSuggestions enables undo");
