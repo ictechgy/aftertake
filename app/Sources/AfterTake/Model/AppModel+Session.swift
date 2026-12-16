@@ -1,0 +1,99 @@
+import Foundation
+
+extension AppModel {
+    // MARK: session
+
+    func scheduleSession() {
+        sessionWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.writeSession() }
+        sessionWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: w)
+    }
+
+    /// What this build takes from the engine (session.json `caps`): the engine waits for AI marks only from an app
+    /// that says "ai_marks".
+    static let caps = ["ai_marks", "numbers"]
+
+    /// `open`: false once the app leaves this project (another one opened, or quitting), so the engine no longer
+    /// waits for this app to take AI marks here.
+    func writeSession(open: Bool = true) {
+        guard let f = files else { return }
+        let sel = selection.map { SessionFile.Range(start: $0.lowerBound.rounded(toPlaces: 4), end: $0.upperBound.rounded(toPlaces: 4),
+                                                    fmin: selectionBand?.lowerBound.rounded(), fmax: selectionBand?.upperBound.rounded()) }
+        let active = activeSlot == 0 ? "original"
+            : activeSlot == Player.masterSlot ? "master"
+            : codecVersion(slot: activeSlot).map { "codec:\($0.preset)" } ?? (candidate(slot: activeSlot)?.id ?? "original")
+        f.write(SessionFile(pid: ProcessInfo.processInfo.processIdentifier, playhead: cursor.rounded(toPlaces: 4),
+                            selection: sel, active_source: active, active_label: activeLabel,
+                            residual: hearingRemoved && activeSlot != 0, loop: looping,
+                            open_mark: selectedMark?.id, open: open, caps: Self.caps,
+                            solo_stems: soloStems.isEmpty ? nil : soloStems.sorted(),
+                            muted_stems: mutedStems.isEmpty ? nil : mutedStems.sorted(),
+                            open_mark_chain: selectedMark.map { cards(for: $0) },
+                            updated: ISO.now()), "session.json")
+    }
+
+    /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
+    func flush() {
+        beat?.flush()
+        sessionWork?.cancel()
+        // only what changed here is written. With nothing changed marks.json is left alone: what another program
+        // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
+        if marksDirty || marks != marksOnDisk {
+            writeMarks()
+        } else {
+            marksWork?.cancel()
+            _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+        }
+        writeSession(open: false)
+    }
+
+    /// 곡 목록 (2026-12-13): the song or beat on screen is saved and let go, and the start screen comes back with the
+    /// recent work on it. Nothing is lost: opening it again brings back every marker and fixed version. The last
+    /// project is still remembered, so the next launch opens it as before.
+    func closeProject() {
+        guard root != nil else { return }
+        navigationGeneration &+= 1
+        dismissError()
+        cancelProjectJobs()
+        if files != nil { flush() } else { beat?.flush() }
+        marksWork = nil
+        sessionWork = nil
+        stop()
+        pollTimer?.invalidate()
+        tickTimer?.invalidate()
+        player = nil
+        files = nil
+        meta = nil
+        linkedBeatURL = nil
+        marks = []; candidates = []; lines = []; words = []; lineSpans = []
+        marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
+        selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
+        deletedMark = nil
+        peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
+        reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
+        spareLoadingID = nil; spareListen = nil; archived = []
+        renderWork.values.forEach { $0.cancel() }; renderWork = [:]
+        hearingRemoved = false; bandSolo = false; selectionBand = nil
+        searches = []; dismissedSuggestions = []; searchingMarkID = nil
+        donorSearches = []; searchingDonorsMarkID = nil
+        checkup = nil; dismissedFindings = []; checkingUp = false
+        stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
+        melody = nil; notePart = nil; pickedNote = nil
+        resetFolds()
+        master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
+        tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
+        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
+        undoManager?.removeAllActions(withTarget: self)
+        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        syncCanUndo()
+        beat?.close()
+        beat = nil
+        root = nil
+        shownRoot = nil
+        clock.time = 0
+        projectList = Paths.listProjects()
+        status = ""
+        linkServer?.broadcastChange(slug: nil)
+    }
+}

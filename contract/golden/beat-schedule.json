@@ -1,0 +1,89 @@
+{
+  "sample_rate": 48000,
+  "frames_per_step": 6000,
+  "section_boundaries": [0, 96000, 672000],
+  "document": {
+    "schema_version": 1,
+    "tempo": 120,
+    "swing": 0.5,
+    "key": { "root": 0, "mode": "major" },
+    "humanize": false,
+    "seed": 42,
+    "updated": "2026-01-01T00:00:00Z",
+    "room": 0.4,
+    "tracks": [
+      { "id": "kick", "name": "Kick", "sound": "kick", "gain_db": -6, "pan": -0.25, "room_send": 0.12 },
+      { "id": "snare", "name": "Snare", "sound": "snare", "gain_db": 2, "pan": 0.4, "room_send": 0.53 }
+    ],
+    "keys": { "sound": "ep", "rhythm": "hold", "gain_db": -4, "pan": 0.3, "room_send": 0.61 },
+    "bass": { "sound": "808", "rhythm": "root", "gain_db": -8, "pan": -0.1, "room_send": 0.17 },
+    "instruments": [
+      { "id": "lead", "name": "Lead", "sound": "lead", "gain_db": 3, "pan": -0.6, "room_send": 0.74 }
+    ],
+    "clips": [
+      {
+        "id": "keys-intro", "track_id": "keys", "start_bar": 0, "bars": 1,
+        "notes": [{ "id": "n1", "step": 2, "pitch": 60, "len": 2, "vel": 0.8 }]
+      },
+      {
+        "id": "bass-intro", "track_id": "bass", "start_bar": 0, "bars": 1,
+        "notes": [{ "id": "n2", "step": 6, "pitch": 40, "len": 2, "vel": 0.9 }]
+      },
+      {
+        "id": "lead-intro", "track_id": "lead", "start_bar": 0, "bars": 1,
+        "notes": [{ "id": "n3", "step": 14, "pitch": 72, "len": 1, "vel": 0.7 }]
+      }
+    ],
+    "sections": [
+      {
+        "id": "intro", "name": "Intro", "bars": 1, "chords": ["N.C."], "mute": [],
+        "pattern": { "bars": 1, "hits": { "kick": [{ "step": 8, "vel": 0.9 }] } }
+      },
+      {
+        "id": "main", "name": "Main", "bars": 6, "chords": ["N.C."], "mute": [],
+        "pattern": {
+          "bars": 2,
+          "hits": {
+            "kick": [{ "step": 0, "vel": 1 }, { "step": 18, "vel": 0.8 }],
+            "snare": [{ "step": 10, "vel": 0.8 }, { "step": 31, "vel": 0.6 }]
+          }
+        },
+        "fills": [
+          {
+            "id": "ending", "name": "Ending", "start_bar": 4, "bars": 2, "replace": true,
+            "hits": {
+              "kick": [{ "step": 3, "vel": 0.9 }, { "step": 16, "vel": 1 }],
+              "snare": [{ "step": 12, "vel": 0.7 }, { "step": 29, "vel": 0.8 }, { "step": 31, "vel": 1 }]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "mix": {
+    "kick": { "gain_db": -6, "pan": -0.25, "room_send": 0.12 },
+    "snare": { "gain_db": 2, "pan": 0.4, "room_send": 0.53 },
+    "keys": { "gain_db": -4, "pan": 0.3, "room_send": 0.61 },
+    "bass": { "gain_db": -8, "pan": -0.1, "room_send": 0.17 },
+    "lead": { "gain_db": 3, "pan": -0.6, "room_send": 0.74 }
+  },
+  "events": [
+    { "row": "keys",  "step": 2,   "frame": 12000 },
+    { "row": "bass",  "step": 6,   "frame": 36000 },
+    { "row": "kick",  "step": 8,   "frame": 48000 },
+    { "row": "lead",  "step": 14,  "frame": 84000 },
+    { "row": "kick",  "step": 16,  "frame": 96000 },
+    { "row": "snare", "step": 26,  "frame": 156000 },
+    { "row": "kick",  "step": 34,  "frame": 204000 },
+    { "row": "snare", "step": 47,  "frame": 282000 },
+    { "row": "kick",  "step": 48,  "frame": 288000 },
+    { "row": "snare", "step": 58,  "frame": 348000 },
+    { "row": "kick",  "step": 66,  "frame": 396000 },
+    { "row": "snare", "step": 79,  "frame": 474000 },
+    { "row": "kick",  "step": 83,  "frame": 498000 },
+    { "row": "snare", "step": 92,  "frame": 552000 },
+    { "row": "kick",  "step": 96,  "frame": 576000 },
+    { "row": "snare", "step": 109, "frame": 654000 },
+    { "row": "snare", "step": 111, "frame": 666000 }
+  ]
+}

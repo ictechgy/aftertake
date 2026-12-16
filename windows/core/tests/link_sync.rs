@@ -419,3 +419,94 @@ fn link_server_auth_range_ops_and_sse() {
     let changed = events.next_named("changed", Duration::from_secs(5)).expect("a changed event");
     assert_eq!(changed["slug"], slug);
 }
+
+/// The same socket requests, peer policy, pairing links and live stream budget as LinkPolicyTests.
+#[test]
+fn shared_link_http_contract() {
+    use aftertake_core::link::server::peer_allowed;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Peer {
+        ip: IpAddr,
+        allow_lan: bool,
+        status: u16,
+    }
+    #[derive(Deserialize)]
+    struct Request {
+        name: String,
+        raw: String,
+        status: u16,
+    }
+    #[derive(Deserialize)]
+    struct Pairing {
+        allow_lan: bool,
+        candidates: Vec<String>,
+        hosts: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Streams {
+        limit: usize,
+        accepted: u16,
+        overflow: u16,
+    }
+    #[derive(Deserialize)]
+    struct Contract {
+        peers: Vec<Peer>,
+        requests: Vec<Request>,
+        pairing: Vec<Pairing>,
+        sse: Streams,
+    }
+    let contract: Contract = serde_json::from_str(include_str!("../../../contract/cases/link-http.json")).unwrap();
+    // The socket peer cannot be supplied by a header. Exercise the accept loop's predicate directly.
+    for peer in contract.peers {
+        assert!(matches!(peer.status, 200 | 403));
+        assert_eq!(peer_allowed(peer.ip, peer.allow_lan), peer.status == 200, "{}", peer.ip);
+    }
+
+    let base = TempDir::new("contract");
+    let host = Arc::new(TestHost {
+        dir: base.0.clone(),
+        slug: "contract".into(),
+        receipts: Mutex::new(MobileReceiptsFile::default()),
+    });
+    for case in contract.pairing {
+        let mut options = LinkOptions::new(&base.0);
+        assert!(!options.allow_lan);
+        options.allow_lan = case.allow_lan;
+        options.bind_host = IpAddr::from([127, 0, 0, 1]);
+        options.port = 0;
+        let server = LinkServer::start(options, host.clone()).unwrap();
+        let mut hosts = Vec::new();
+        for candidate in case.candidates {
+            if let Some(payload) = server.pairing_payload(Some(&candidate)) {
+                let parsed = LinkPairingPayload::parse(&payload.url_string()).unwrap();
+                assert_eq!(parsed.port, server.port());
+                assert_eq!(parsed.host, candidate);
+                hosts.push(parsed.host);
+            }
+        }
+        assert_eq!(hosts, case.hosts);
+    }
+
+    let server = test_server(host, &base.0);
+    let addr = server.local_addr();
+    for case in contract.requests {
+        let reply = link_client::raw(addr, case.raw.as_bytes()).unwrap();
+        assert_eq!(reply.status, case.status, "{}", case.name);
+    }
+
+    server.open_pairing(Duration::from_secs(60));
+    let token = pair(addr, &server.pin(), "contract-device").json()["token"].as_str().unwrap().to_owned();
+    let sse = contract.sse;
+    assert_eq!(sse.limit, 32);
+    let mut streams = Vec::new();
+    for i in 0..sse.limit {
+        let events = Events::open(addr, &token);
+        assert_eq!(events.status, sse.accepted, "stream {i}");
+        assert_eq!(events.header("Content-Type"), Some("text/event-stream; charset=utf-8"));
+        streams.push(events);
+    }
+    assert_eq!(Events::open(addr, &token).status, sse.overflow);
+    assert_eq!(server.connected_clients(), sse.limit);
+}

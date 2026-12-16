@@ -14,7 +14,7 @@ Run them all:
 
 ```sh
 cd engine && uv run pytest tests/test_contract_fixtures.py
-swift test --package-path app --filter ContractFixtureTests
+swift test --package-path app --filter 'ContractFixtureTests|LinkPolicyTests|BeatScheduleContractTests'
 cargo test --manifest-path windows/Cargo.toml
 ```
 
@@ -28,6 +28,18 @@ cargo test --manifest-path windows/Cargo.toml
 - `golden/analysis.json` — what the Mac app's own waveform and spectrogram code gives for a fixed test
   signal, and its colour ramp. Written by the Swift test (`AFTERTAKE_WRITE_GOLDEN=1`); the Windows core
   computes the same with its own FFT and compares.
+
+## Shared behavior
+
+- `cases/link-http.json` covers peer admission, raw HTTP requests, hosts allowed in pairing links and the
+  32-stream limit. Swift `LinkPolicyTests` and Rust `link_sync` run the cases against loopback servers.
+  Rust checks synthetic peer addresses directly with the server's `peer_allowed` function.
+- `golden/beat-schedule.json` records a two-bar pattern and replacement fill after a one-bar intro.
+  Pattern and fill steps are local. Expected events use absolute sixteenth-note steps and frames at 48 kHz.
+  Section boundaries include the end. Swift `BeatScheduleContractTests`, Rust `beat_schedule` and Python
+  `test_contract_fixtures.py` compare timings and canonical row mixes. Python checks the exported MIDI.
+- `schemas/core-commands.json` gives one minimal JSON example per tag, grouped by Rust command enum.
+  Rust `command_schema` decodes each example and checks coverage of the enums and all WinUI client files.
 
 ## Rules
 

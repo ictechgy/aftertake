@@ -321,8 +321,76 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertEqual(request("POST /api/v1/pair HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n", port: port), 400)
     }
 
+    private struct HTTPContract: Decodable {
+        struct Peer: Decodable {
+            let ip: String
+            let allowLan: Bool
+            let status: Int
+        }
+        struct Request: Decodable {
+            let name, raw: String
+            let status: Int
+        }
+        struct Pairing: Decodable {
+            let allowLan: Bool
+            let candidates, hosts: [String]
+        }
+        struct Streams: Decodable {
+            let limit, accepted, overflow: Int
+        }
+        let peers: [Peer]
+        let requests: [Request]
+        let pairing: [Pairing]
+        let sse: Streams
+    }
+
+    private func httpContract() throws -> HTTPContract {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("contract/cases/link-http.json")
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(HTTPContract.self, from: Data(contentsOf: url))
+    }
+
+    func testSharedHTTPContract() async throws {
+        let contract = try httpContract()
+        let info = "GET /api/v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        for peer in contract.peers {
+            let server = makeServer(allowLAN: peer.allowLan, peer: { _ in peer.ip })
+            let port = try await server.start()
+            let fd = try XCTUnwrap(connect(port: port))
+            // A disallowed peer receives the refusal before sending any request bytes.
+            if peer.status != 403 { write(fd, info) }
+            XCTAssertEqual(status(readHead(fd)), peer.status, peer.ip)
+            server.stop()
+        }
+
+        let server = makeServer()
+        let port = try await server.start()
+        for example in contract.requests {
+            XCTAssertEqual(request(example.raw, port: port), example.status, example.name)
+        }
+        for example in contract.pairing {
+            let pairing = makeServer(allowLAN: example.allowLan)
+            let pairingPort = try await pairing.start()
+            var hosts: [String] = []
+            for candidate in example.candidates {
+                guard let uri = pairing.pairingURI(host: candidate) else { continue }
+                let payload = try XCTUnwrap(LinkPairingPayload(url: try XCTUnwrap(URL(string: uri))))
+                XCTAssertEqual(payload.port, pairingPort)
+                XCTAssertEqual(payload.host, candidate)
+                hosts.append(payload.host)
+            }
+            XCTAssertEqual(hosts, example.hosts)
+            pairing.stop()
+        }
+    }
+
     func testEventStreamsStopAtThirtyTwo() async throws {
-        XCTAssertEqual(AfterTakeLinkServer.maxSSEConnections, 32)
+        let sse = try httpContract().sse
+        XCTAssertEqual(sse.limit, 32)
+        XCTAssertEqual(AfterTakeLinkServer.maxSSEConnections, sse.limit)
         let store = InMemoryLinkDeviceStore()
         store.saveDevice(LinkPairedDevice(id: "dev-1", name: "JPhone", paired_at: ISO.now()),
                          tokenHash: AfterTakeLinkServer.sha256Hex("stream-token"))
@@ -331,19 +399,19 @@ final class LinkPolicyTests: XCTestCase {
         let open = "GET /api/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer stream-token\r\n\r\n"
 
         var streams: [Int32] = []
-        for i in 0..<32 {
+        for i in 0..<sse.limit {
             let fd = try XCTUnwrap(connect(port: port), "stream \(i)")
             write(fd, open)
             let head = readHead(fd)
-            XCTAssertEqual(status(head), 200, "stream \(i)")
+            XCTAssertEqual(status(head), sse.accepted, "stream \(i)")
             XCTAssertTrue(head.contains("text/event-stream"), "stream \(i)")
             streams.append(fd)
         }
         XCTAssertEqual(server.connectedClientCount, 32)
 
         // one more is refused, and takes no place
-        XCTAssertEqual(request(open, port: port), 503)
-        XCTAssertEqual(request(open, port: port), 503)
+        XCTAssertEqual(request(open, port: port), sse.overflow)
+        XCTAssertEqual(request(open, port: port), sse.overflow)
         XCTAssertEqual(server.connectedClientCount, 32)
         // ordinary requests are not counted with the streams
         XCTAssertEqual(request("GET /api/v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", port: port), 200)

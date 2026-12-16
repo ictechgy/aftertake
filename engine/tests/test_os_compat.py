@@ -539,7 +539,7 @@ def _calls(tree, *names):
 def test_every_text_writer_and_temp_folder_is_written_for_windows_too():
     """Text mode on Windows turns "\\n" into "\\r\\n" unless told not to, and a temp folder there fails to
     clean up while a scanner still holds a file in it."""
-    for path in sorted(SRC.glob("*.py")):
+    for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for call in _calls(tree, "write_text", "fdopen", "open"):
             name = call.func.attr if isinstance(call.func, ast.Attribute) else call.func.id
@@ -581,7 +581,7 @@ def test_every_text_read_and_write_names_its_encoding():
     bad = 'import os\np.read_text()\np.write_text(s)\nopen(p)\nopen(p, "w", newline="\\n")\nos.fdopen(fd, "w")\n'
     good = 'p.read_text("utf-8")\np.write_text(s, encoding="utf-8")\nopen(p, "rb")\nopen(p, encoding="utf-8")\nwave.open(p)\n'
     assert _locale_text_io(bad) == [2, 3, 4, 5, 6] and _locale_text_io(good) == []
-    for path in sorted([*SRC.glob("*.py"), *Path(__file__).parent.glob("*.py")]):
+    for path in sorted([*SRC.rglob("*.py"), *Path(__file__).parent.glob("*.py")]):
         assert not (lines := _locale_text_io(path.read_text(encoding="utf-8"))), f"{path.name}: lines {lines}"
 
 
@@ -646,7 +646,7 @@ def test_platform_code_lives_only_in_os_py():
     path: each has a Windows side, written once in `_os.py`. Anything here is a line that works on a Mac and
     breaks (or does something else) on Windows; call the `_os` function instead."""
     found = {}
-    for path in sorted(SRC.glob("*.py")):
+    for path in sorted(SRC.rglob("*.py")):
         if path.name != "_os.py" and (hits := _platform_code(path.read_text(encoding="utf-8"))):
             found[path.name] = hits
     assert found == {}

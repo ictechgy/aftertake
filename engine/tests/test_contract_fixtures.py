@@ -61,9 +61,14 @@ def test_fixture_round_trips_through_the_engines_json(name, tmp_path):
     assert out.read_bytes() == written
 
 
-@pytest.mark.parametrize("name", ALL)
-def test_fixtures_hold_nothing_from_a_real_machine(name):
-    text = (FIXTURES / f"{name}.json").read_text(encoding="utf-8")
+@pytest.mark.parametrize("path", [
+    *(FIXTURES / f"{name}.json" for name in ALL),
+    CONTRACT / "cases" / "link-http.json",
+    CONTRACT / "golden" / "beat-schedule.json",
+    CONTRACT / "schemas" / "core-commands.json",
+], ids=lambda p: p.name)
+def test_fixtures_hold_nothing_from_a_real_machine(path):
+    text = path.read_text(encoding="utf-8")
     assert str(Path.home()) not in text and Path.home().name not in text
     # a path in a fixture is a made-up user's
     users = set(re.findall(r"(?:/Users/|/home/|\\\\Users\\\\)([^/\\\\\"]+)", text))
@@ -90,6 +95,45 @@ def test_whole_numbers_are_read_however_they_are_written():
     assert 2 in numbers and all(n is None or type(n) is int for n in numbers)
     assert any(json_int(c.get("slot"), 1) == 3 for c in data["candidates"])           # the legacy project-wide key
     assert json_int(2.5, 1) is None and json_int("3", 1) is None and json_int(True, 0) is None
+
+
+def test_beat_schedule_matches_section_times_canonical_mix_and_midi(tmp_path):
+    import mido
+
+    from aftertake_engine import beat, midi
+
+    golden = read_json(CONTRACT / "golden" / "beat-schedule.json")
+    doc = beat._sanitize_doc(golden["document"])
+    rate = golden["sample_rate"]
+    tempo, bars, sections = beat._frame(doc)
+    assert rate == beat.SAMPLE_RATE
+    assert golden["frames_per_step"] == rate * 60 / tempo / 4
+    boundaries = [round(s["start"] * rate) for s in sections] + [round(sections[-1]["end"] * rate)]
+    assert boundaries == golden["section_boundaries"]
+    assert bars * 16 * golden["frames_per_step"] == golden["section_boundaries"][-1]
+    assert any(s["pattern"]["bars"] >= 2 for s in sections)
+    assert any(f["bars"] >= 2 for s in sections for f in s.get("fills", []))
+
+    assert "mixer" not in golden["document"]
+    rows = {t["id"]: t for t in doc["tracks"] + doc["instruments"]}
+    rows.update(keys=doc["keys"], bass=doc["bass"])
+    assert {name: {field: row[field] for field in ("gain_db", "pan", "room_send")}
+            for name, row in rows.items()} == golden["mix"]
+
+    # Use the engine's exported note times, independent of either app's scheduler.
+    path = midi.write_beat_midi(doc, tmp_path / "schedule.mid")
+    events = []
+    elapsed = 0.0
+    for message in mido.MidiFile(path, charset="utf-8"):
+        elapsed += message.time
+        if message.type == "note_on" and message.velocity:
+            if message.channel == 9:
+                row = {36: "kick", 38: "snare"}[message.note]
+            else:
+                row = {0: "keys", 1: "bass", 2: "lead"}[message.channel]
+            frame = round(elapsed * rate)
+            events.append({"row": row, "step": frame // golden["frames_per_step"], "frame": frame})
+    assert events == golden["events"]
 
 
 def test_fixture_marks_and_candidates_belong_together():
