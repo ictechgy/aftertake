@@ -256,4 +256,64 @@ extension AppModel {
             }
         }
     }
+
+    func reloadCustomStemRunners() {
+        customStemRunners = (try? CustomStemRunnerStore.load(from: Paths.stemRunnersURL)) ?? []
+    }
+
+    func presentCustomStemRunners() {
+        reloadCustomStemRunners()
+        showingCustomStemRunnersSheet = true
+    }
+
+    @discardableResult
+    func saveCustomStemRunner(_ runner: CustomStemRunner) throws -> CustomStemRunner {
+        let saved = try CustomStemRunnerStore.upsert(runner, to: Paths.stemRunnersURL)
+        reloadCustomStemRunners()
+        return saved
+    }
+
+    @discardableResult
+    func deleteCustomStemRunner(id: String) throws -> Bool {
+        let removed = try CustomStemRunnerStore.remove(id: id, from: Paths.stemRunnersURL)
+        reloadCustomStemRunners()
+        return removed
+    }
+
+    func runCustomStemRunner(_ runner: CustomStemRunner, sampleLockedOverride: String? = nil) {
+        guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
+        splittingStems = true
+        let sl = (sampleLockedOverride?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
+            $0.isEmpty ? nil : $0
+        }
+        var args = ["stems-custom", f.root.path, "--runner", runner.id]
+        if let sl {
+            args += ["--sample-locked", sl]
+        }
+        launchEngineJob(
+            kind: .stems,
+            title: String(localized: "커스텀 러너 실행 중: \(runner.name)"),
+            initialDetail: runner.executable,
+            args: args,
+            extraEnv: ["AFTERTAKE_STEM_RUNNERS": Paths.stemRunnersURL.path],
+            in: f
+        ) { [weak self] ok, cancelled, text in
+            guard let self else { return }
+            self.splittingStems = false
+            self.reloadStems(); self.reloadMelody()
+            if cancelled {
+                self.status = String(localized: "커스텀 스템 러너 실행을 취소했어요")
+            } else if ok {
+                self.status = String(localized: "커스텀 스템 러너로 스템을 가져왔어요")
+            } else if !Self.isUVMissing(text) {
+                let errLine = Self.lastError(text)
+                self.presentError(
+                    title: String(localized: "커스텀 스템 러너를 실행하지 못했어요"),
+                    summary: errLine.isEmpty ? String(localized: "커스텀 스템 러너를 실행하지 못했어요") : errLine,
+                    detail: text,
+                    actions: []
+                )
+            }
+        }
+    }
 }

@@ -98,4 +98,16 @@ enum Paths {
         }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
+
+    /// User-global custom stem separation runners (`AFTERTAKE_STEM_RUNNERS`, else
+    /// `~/Library/Application Support/AfterTake/stem_runners.json`). Never stored in project folders.
+    static var stemRunnersURL: URL {
+        let env = ProcessInfo.processInfo.environment
+        if let custom = env["AFTERTAKE_STEM_RUNNERS"], !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            return URL(fileURLWithPath: expanded)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/AfterTake/stem_runners.json")
+    }
 }

@@ -13,9 +13,11 @@ pub mod cache;
 pub mod names;
 pub mod paths;
 pub mod project;
+pub mod runners;
 
 pub use atomic::{replace, unlink, write_atomic, write_json_atomic};
 pub use cache::CacheKey;
 pub use names::{nfc, portable_name, reserved_name, same_name};
 pub use paths::{Host, Platform};
 pub use project::{list_projects, FileStamp, Poller, ProjectFiles};
+pub use runners::StemRunner;

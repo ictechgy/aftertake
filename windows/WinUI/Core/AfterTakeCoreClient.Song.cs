@@ -270,6 +270,15 @@ public sealed partial class AfterTakeCoreClient
             sample_locked = sampleLocked,
         });
 
+    public JsonObject ListStemRunners() => Command(new { type = "ListStemRunners" });
+
+    public JsonObject SaveStemRunner(JsonObject runner) => Command(new { type = "SaveStemRunner", runner });
+
+    public bool DeleteStemRunner(string id) => Command(new { type = "DeleteStemRunner", id })["removed"]?.GetValue<bool>() == true;
+
+    public void RunCustomStemRunner(string runnerId, string? sampleLocked = null) =>
+        Command(new { type = "RunCustomStemRunner", runner_id = runnerId, sample_locked = sampleLocked });
+
     // cards
 
     /// <summary>One card of a marker (<paramref name="kind"/>: declick, denoise, deess, deshimmer, eq, …);

@@ -19,6 +19,24 @@ impl Core {
         Ok(json!({"cancelled": found}))
     }
 
+    pub(super) fn list_stem_runners(&self) -> Result<Value> {
+        let path = self.stem_runners_path();
+        let runners = crate::files::runners::load_runners(&path)?;
+        Ok(json!({"runners": runners, "path": path.to_string_lossy()}))
+    }
+
+    pub(super) fn save_stem_runner(&self, runner: Value) -> Result<Value> {
+        let path = self.stem_runners_path();
+        let saved = crate::files::runners::upsert_runner(&path, &runner)?;
+        Ok(json!({"runner": saved}))
+    }
+
+    pub(super) fn delete_stem_runner(&self, id: &str) -> Result<Value> {
+        let path = self.stem_runners_path();
+        let removed = crate::files::runners::remove_runner(&path, id)?;
+        Ok(json!({"removed": removed}))
+    }
+
     pub(in crate::ffi::core) fn start_master(&self, asked: Option<&Path>) -> Result<Value> {
         let id = self.next_job();
         let (generation, root) = self.begin_load(|s| {

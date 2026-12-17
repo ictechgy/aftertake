@@ -62,6 +62,9 @@ struct ContentView: View {
         .sheet(isPresented: $model.showingImportStemsSheet) {
             ImportStemsSheet(model: model)
         }
+        .sheet(isPresented: $model.showingCustomStemRunnersSheet) {
+            CustomStemRunnersSheet(model: model)
+        }
         .sheet(isPresented: $model.showNoticesSheet) {
             TermsAndNoticesSheet(model: model)
         }

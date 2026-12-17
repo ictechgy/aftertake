@@ -820,6 +820,111 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "モデルのリビジョンが指定されていません: {id}",
         "zh-Hans": "未指定模型修订版本：{id}",
     },
+    "러너 설정 형식이 올바르지 않아요.": {
+        "en": "The custom stem runner configuration format is invalid.",
+        "ja": "カスタムステムランナーの設定形式が正しくありません。",
+        "zh-Hans": "自定义分轨运行器配置格式无效。",
+    },
+    "러너 이름은 1~80자의 비어 있지 않은 문자열이어야 해요.": {
+        "en": "Runner name must be a non-empty string between 1 and 80 characters.",
+        "ja": "ランナー名は 1〜80 文字の空でない文字列である必要があります。",
+        "zh-Hans": "运行器名称必须为 1 至 80 个字符的非空字符串。",
+    },
+    "러너 ID가 올바르지 않아요 (영문 소문자, 숫자, ., _, -): {id}": {
+        "en": "Invalid runner ID (use lowercase letters, digits, ., _, -): {id}",
+        "ja": "ランナー ID が正しくありません（英小文字・数字・.・_・- のみ）: {id}",
+        "zh-Hans": "运行器 ID 无效（仅限小写字母、数字、.、_、-）：{id}",
+    },
+    "실행 파일 경로 또는 명령을 입력해 주세요.": {
+        "en": "Please enter an executable path or command.",
+        "ja": "実行ファイルのパスまたはコマンドを入力してください。",
+        "zh-Hans": "请输入可执行文件路径或命令。",
+    },
+    "실행 인자 목록이 비어 있어요. {{input}}과 {{output_dir}}이 필요해요.": {
+        "en": "Arguments cannot be empty. Both {{input}} and {{output_dir}} are required.",
+        "ja": "実行引数が空です。{{input}} と {{output_dir}} の両方が必要です。",
+        "zh-Hans": "参数列表不能为空，必须包含 {{input}} 和 {{output_dir}}。",
+    },
+    "실행 인자에 올바르지 않은 값이 있어요.": {
+        "en": "Runner arguments contain an invalid value.",
+        "ja": "実行引数に無効な値が含まれています。",
+        "zh-Hans": "运行器参数包含无效值。",
+    },
+    "실행 인자에는 {{input}}과 {{output_dir}} 자리표시자가 모두 포함되어야 해요.": {
+        "en": "Runner arguments must include both {{input}} and {{output_dir}} placeholders.",
+        "ja": "実行引数には {{input}} と {{output_dir}} の両方のプレースホルダーが必要です。",
+        "zh-Hans": "运行器参数必须同时包含 {{input}} 和 {{output_dir}} 占位符。",
+    },
+    "sample_locked는 auto, require 또는 off여야 해요: {value}": {
+        "en": "sample_locked must be auto, require, or off: {value}",
+        "ja": "sample_locked は auto・require・off のいずれかである必要があります: {value}",
+        "zh-Hans": "sample_locked 必须为 auto、require 或 off：{value}",
+    },
+    "이용 약관 URL은 http:// 또는 https://로 시작해야 해요: {url}": {
+        "en": "Terms URL must start with http:// or https://: {url}",
+        "ja": "利用規約の URL は http:// または https:// で始まる必要があります: {url}",
+        "zh-Hans": "条款 URL 必须以 http:// 或 https:// 开头：{url}",
+    },
+    "제한 시간은 {lo}~{hi}초 사이의 정수여야 해요.": {
+        "en": "Timeout must be an integer between {lo} and {hi} seconds.",
+        "ja": "タイムアウトは {lo}〜{hi} 秒の整数である必要があります。",
+        "zh-Hans": "超时时间必须为 {lo} 至 {hi} 秒之间的整数。",
+    },
+    "커스텀 스템 러너 설정을 읽지 못했어요: {error}": {
+        "en": "Couldn't read custom stem runner settings: {error}",
+        "ja": "カスタムステムランナー設定を読み込めませんでした: {error}",
+        "zh-Hans": "无法读取自定义分轨运行器配置：{error}",
+    },
+    "커스텀 스템 러너 설정 형식이 올바르지 않아요.": {
+        "en": "Custom stem runner configuration file format is invalid.",
+        "ja": "カスタムステムランナー設定ファイルの形式が正しくありません。",
+        "zh-Hans": "自定义分轨运行器配置文件格式无效。",
+    },
+    "중복된 러너 ID가 있어요: {id}": {
+        "en": "Duplicate custom stem runner ID: {id}",
+        "ja": "重複したランナー ID があります: {id}",
+        "zh-Hans": "存在重复的运行器 ID：{id}",
+    },
+    "실행할 커스텀 스템 러너를 지정해 주세요.": {
+        "en": "Please specify a custom stem runner to run.",
+        "ja": "実行するカスタムステムランナーを指定してください。",
+        "zh-Hans": "请指定要运行的自定义分轨运行器。",
+    },
+    "등록된 커스텀 스템 러너를 찾지 못했어요: {id}": {
+        "en": "Registered custom stem runner not found: {id}",
+        "ja": "登録されたカスタムステムランナーが見つかりません: {id}",
+        "zh-Hans": "未找到已注册的自定义分轨运行器：{id}",
+    },
+    "외부 분리 실행 파일을 찾지 못했어요: {exe}": {
+        "en": "External separation executable not found: {exe}",
+        "ja": "外部分離の実行ファイルが見つかりません: {exe}",
+        "zh-Hans": "未找到外部分离可执行文件：{exe}",
+    },
+    "커스텀 스템 러너 시간이 초과됐어요 ({sec}초): {name}": {
+        "en": "Custom stem runner timed out after {sec}s: {name}",
+        "ja": "カスタムステムランナーがタイムアウトしました（{sec}秒）: {name}",
+        "zh-Hans": "自定义分轨运行器超时（{sec} 秒）：{name}",
+    },
+    "커스텀 스템 러너가 실패했어요 (종료 코드 {code}): {detail}": {
+        "en": "Custom stem runner failed (exit code {code}): {detail}",
+        "ja": "カスタムステムランナーが失敗しました（終了コード {code}）: {detail}",
+        "zh-Hans": "自定义分轨运行器失败（退出码 {code}）：{detail}",
+    },
+    "커스텀 스템 러너 실행 중 원본 오디오가 바뀌었어요.": {
+        "en": "The original song audio changed while the custom stem runner was running.",
+        "ja": "カスタムステムランナーの実行中に原曲オーディオが変更されました。",
+        "zh-Hans": "自定义分轨运行器运行期间原曲音频发生了变更。",
+    },
+    "커스텀 스템 러너가 스템 오디오 파일을 만들지 않았어요.": {
+        "en": "Custom stem runner produced no stem audio files.",
+        "ja": "カスタムステムランナーがステム音声ファイルを出力しませんでした。",
+        "zh-Hans": "自定义分轨运行器未生成任何分轨音频文件。",
+    },
+    "무손실 샘플 동기화 조건을 만족하지 않아 일반 외부 스템으로 가져옵니다.": {
+        "en": "Lossless sample-lock verification did not pass; importing as standard external stems.",
+        "ja": "ロスレス・サンプル同期の条件を満たさなかったため、通常の外部ステムとして取り込みます。",
+        "zh-Hans": "未满足无损采样锁定条件，将作为普通外部分轨导入。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

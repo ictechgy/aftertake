@@ -71,6 +71,9 @@ fileprivate func stemsProvenanceDetail(_ source: StemsFile.Source?) -> String {
         if let tool = source.tool, !tool.isEmpty {
             parts.append(String(localized: "도구: \(tool)"))
         }
+        if let runnerID = source.runner_id, !runnerID.isEmpty {
+            parts.append(String(localized: "커스텀 러너: \(runnerID)"))
+        }
         parts.append(source.licenseTier == .cleared
                      ? String(localized: "상업 사용 확인됨")
                      : String(localized: "상업 사용 미확인"))
@@ -152,6 +155,9 @@ struct StemsSection: View {
                         .buttonStyle(OutlineButtonStyle())
                         .disabled(!model.canImportMIDI)
                         .help("Logic Pro·Moises·LALAL.AI 등에서 만든 무손실 WAV 스템을 합산·지연 검증해 가져와요")
+                    Button("커스텀 스템 러너…") { model.presentCustomStemRunners() }
+                        .buttonStyle(OutlineButtonStyle())
+                        .help("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요")
                     Text("로컬로 나눈 스템(데이터셋 안내 확인 필요)이나 검증된 외부 무손실 WAV는 합치면 원곡과 같아서, 음정/박자 카드로 한 음을 옮길 수 있어요.")
                         .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
@@ -224,6 +230,8 @@ struct StemsSection: View {
                                 .padding(.top, 4)
                             qualityPicker
                             fourStemModelPicker
+                            Button("커스텀 스템 러너…") { model.presentCustomStemRunners() }
+                                .buttonStyle(OutlineButtonStyle())
                         }
                         if let backup = model.stems?.backup {
                             Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { confirmingRestore = true }

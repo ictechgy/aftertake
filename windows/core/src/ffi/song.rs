@@ -254,6 +254,12 @@ pub enum SongCommand {
         #[serde(default)]
         sample_locked: Option<bool>,
     },
+    /// 커스텀 스템 러너 실행 (engine `stems-custom <project> --runner <id> [--sample-locked ...] --json`).
+    RunCustomStemRunner {
+        runner_id: String,
+        #[serde(default)]
+        sample_locked: Option<String>,
+    },
 
     // cards
     /// One card of a marker (`kind`: declick, denoise, deess, …); `render` false waits for more changes.
@@ -646,7 +652,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
                 StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
                 StemRefusal::Model => invalid(format!("model {model:?} (4stems: subroformer, scnet, hybrid, htdemucs)")),
                 StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
-                StemRefusal::Busy | StemRefusal::NoBackup | StemRefusal::EmptyPaths => invalid("a stem split, restore or import is running"),
+                StemRefusal::Busy | StemRefusal::NoBackup | StemRefusal::EmptyPaths | StemRefusal::Runner | StemRefusal::SampleLock => invalid("a stem split, restore or import is running"),
             })?;
             json!({"started": true})
         }
@@ -670,6 +676,15 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
                 StemRefusal::EmptyPaths => invalid("ImportStems needs at least one file or folder path"),
                 _ => invalid("a stem split, restore or import is running"),
             })?;
+            json!({"started": true})
+        }
+        C::RunCustomStemRunner { runner_id, sample_locked } => {
+            app.run_custom_stem_runner(&runner_id, sample_locked.as_deref())
+                .map_err(|why| match why {
+                    StemRefusal::Runner => invalid("invalid custom stem runner id"),
+                    StemRefusal::SampleLock => invalid("sample_locked must be auto, require, or off"),
+                    _ => invalid("a stem split, restore or import is running"),
+                })?;
             json!({"started": true})
         }
         C::SetCard { mark, kind, on, amount, cents, shift_ms, formant, render } => {

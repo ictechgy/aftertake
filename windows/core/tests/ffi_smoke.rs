@@ -650,7 +650,8 @@ fn local_stems_through_the_c_abi() {
         return;
     };
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
-    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let runners_path = dir.0.join("stem_runners.json");
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()], "stem_runners_path": runners_path.to_string_lossy()});
     let config = CString::new(config.to_string()).unwrap();
     // SAFETY: a NUL-terminated string; no error wanted
     let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
@@ -752,6 +753,32 @@ fn local_stems_through_the_c_abi() {
     );
     assert_eq!(ok(handle, json!({"type": "GetAppState"}))["status"]["key"], "외부 스템을 가져왔어요");
 
+    // custom stem runners: list, save (validation + upsert), run via stems-custom, delete
+    assert_eq!(ok(handle, json!({"type": "ListStemRunners"}))["runners"].as_array().unwrap().len(), 0);
+    refused(handle, json!({"type": "SaveStemRunner", "runner": {"name": "bad", "executable": "tool", "args": ["{input}"]}}), "invalid_argument");
+    let saved = ok(handle, json!({
+        "type": "SaveStemRunner",
+        "runner": {
+            "name": "My CLI Separator",
+            "executable": "audio-separator",
+            "args": ["--output_dir", "{output_dir}", "{input}"],
+            "sample_locked": "auto"
+        }
+    }))["runner"].clone();
+    assert_eq!(saved["id"].as_str(), Some("my-cli-separator"));
+    assert_eq!(ok(handle, json!({"type": "ListStemRunners"}))["runners"].as_array().unwrap().len(), 1);
+    refused(handle, json!({"type": "RunCustomStemRunner", "runner_id": "../bad"}), "invalid_argument");
+    refused(handle, json!({"type": "RunCustomStemRunner", "runner_id": "my-cli-separator", "sample_locked": "bogus"}), "invalid_argument");
+    assert_eq!(ok(handle, json!({"type": "RunCustomStemRunner", "runner_id": "my-cli-separator", "sample_locked": "require"}))["started"], true);
+    let seen = until_done(handle, 60);
+    let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
+    assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("stems_import")), "{seen:?}");
+    let custom_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-custom-args.json")).unwrap()).unwrap();
+    assert_eq!(&custom_args[2..], ["--runner", "my-cli-separator", "--sample-locked", "require", "--json"]);
+    assert_eq!(stems(handle)["runner_id"].as_str(), Some("my-cli-separator"));
+    assert_eq!(ok(handle, json!({"type": "DeleteStemRunner", "id": "my-cli-separator"}))["removed"], true);
+    assert_eq!(ok(handle, json!({"type": "ListStemRunners"}))["runners"].as_array().unwrap().len(), 0);
+
     // SAFETY: ended once
     unsafe { aftertake_core_destroy(handle) };
 }
@@ -767,7 +794,8 @@ fn similar_and_donor_search_through_the_c_abi() {
         return;
     };
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("helpers").join("fake_engine.py");
-    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()]});
+    let runners_path = dir.0.join("stem_runners.json");
+    let config = json!({"output": "headless", "poll_ms": 1, "lang": "ko", "engine_program": py.to_string_lossy(), "engine_args": [fake.to_string_lossy()], "stem_runners_path": runners_path.to_string_lossy()});
     let config = CString::new(config.to_string()).unwrap();
     // SAFETY: a NUL-terminated string; no error wanted
     let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };

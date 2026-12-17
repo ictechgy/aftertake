@@ -332,6 +332,50 @@ def main(argv):
         write_json(os.path.join(project, "stems.json"), made)
         print(json.dumps({"folder": project, "attached": True, "mix": None, "stems": [os.path.basename(p) for p in paths], "midi": [], "skipped": []}), flush=True)
         return 0
+    if mode == "stems-custom":
+        project = argv[1]
+        args = argv[2:]
+        runner_id = None
+        sample_locked = None
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--runner" and i + 1 < len(args):
+                runner_id = args[i + 1]; i += 2
+            elif a == "--sample-locked" and i + 1 < len(args):
+                sample_locked = args[i + 1]; i += 2
+            elif a == "--json":
+                i += 1
+            else:
+                i += 1
+        write_json(os.path.join(project, "stems-custom-args.json"), argv)
+        with open(os.path.join(project, "project.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        with open(os.path.join(project, meta["audio"]), "rb") as f:
+            audio = f.read()
+        os.makedirs(os.path.join(project, "stems"), exist_ok=True)
+        for part in ("vocals", "instrumental"):
+            with open(os.path.join(project, "stems", part + ".wav"), "wb") as f:
+                f.write(audio)
+        locked = sample_locked != "off"
+        made = {
+            "schema_version": 1,
+            "generation": "custfake1",
+            "at": "2026-12-17T01:00:00Z",
+            "parts": [{"part": p, "name": p, "file": "stems/" + p + ".wav", "fix": True, "pitch_ok": locked}
+                      for p in ("vocals", "instrumental")],
+            "source": {
+                "provider": "external",
+                "tool": "Custom Runner",
+                "runner_id": runner_id,
+                "commercial_safe": False,
+                "license_tier": "unverified",
+                "sample_locked": locked,
+            },
+        }
+        write_json(os.path.join(project, "stems.json"), made)
+        print(json.dumps({"runner_id": runner_id, "sample_locked": locked}), flush=True)
+        return 0
     if mode == "add-candidate":
         project = argv[1]
         wav_src = argv[2]

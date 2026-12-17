@@ -223,6 +223,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private Task ImportExternalStemsAsync() => new StemsDialog(this).ImportAsync();
 
+    private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync();
+
     private Task ShowVocalRetakeAsync(string markId, JsonObject selected) => new RetakeDialog(this).ShowAsync(markId, selected);
 
     private Task ShowChecklistAsync() => Safe(() => new ChecklistDialog(this).ShowAsync());
@@ -490,6 +492,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job); await Task.CompletedTask; }));
         row.Children.Add(Button("스템 분리", SeparateStemsAsync));
         row.Children.Add(Button("외부 스템 가져오기", ImportExternalStemsAsync));
+        row.Children.Add(Button("커스텀 러너", ShowCustomStemRunnersAsync));
         if (StemSummaryBadge() is string stemBadge)
             row.Children.Add(new Border
             {

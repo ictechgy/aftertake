@@ -180,6 +180,15 @@ impl Host {
         self.child(self.settings_dir(), "settings.json")
     }
 
+    /// User-global custom stem separation runners (`AFTERTAKE_STEM_RUNNERS`, else `stem_runners.json` in
+    /// [`Host::settings_dir`]). Never stored inside a project directory.
+    pub fn stem_runners_path(&self) -> PathBuf {
+        match self.var("AFTERTAKE_STEM_RUNNERS") {
+            Some(path) => self.expand_user(path),
+            None => self.child(self.settings_dir(), "stem_runners.json"),
+        }
+    }
+
     fn child(&self, dir: PathBuf, name: &str) -> PathBuf {
         self.join(&dir.to_string_lossy(), &[name])
     }
@@ -204,6 +213,7 @@ mod tests {
         assert_eq!(s(pc.projects_dir()), r"D:\Home\가람\AfterTake\Projects");
         assert_eq!(s(pc.settings_dir()), r"C:\Users\가람\AppData\Roaming\AfterTake");
         assert_eq!(s(pc.settings_path()), r"C:\Users\가람\AppData\Roaming\AfterTake\settings.json");
+        assert_eq!(s(pc.stem_runners_path()), r"C:\Users\가람\AppData\Roaming\AfterTake\stem_runners.json");
         // with nothing in the environment, the usual places under the home folder
         let bare = Host::new(Platform::Windows, r"C:\Users\a", &[("LOCALAPPDATA", "")]);
         assert_eq!(s(bare.user_cache_dir()), r"C:\Users\a\AppData\Local\AfterTake");
@@ -218,6 +228,7 @@ mod tests {
         assert_eq!(s(mac.mcp_seen_path()), "/Users/a/Library/Caches/AfterTake/mcp_seen.json");
         assert_eq!(s(mac.default_projects_dir()), "/Users/a/AfterTake/Projects");
         assert_eq!(s(mac.settings_path()), "/Users/a/Library/Application Support/AfterTake/settings.json");
+        assert_eq!(s(mac.stem_runners_path()), "/Users/a/Library/Application Support/AfterTake/stem_runners.json");
         let linux = Host::new(Platform::Other, "/home/a", &[]);
         assert_eq!(s(linux.user_cache_dir()), "/home/a/.cache/aftertake");
         assert_eq!(s(linux.settings_dir()), "/home/a/.config/aftertake");
@@ -228,10 +239,11 @@ mod tests {
     #[test]
     fn the_environment_moves_them() {
         let mac = Host::new(Platform::Mac, "/Users/a", &[("AFTERTAKE_PROJECTS", "~/곡"), ("AFTERTAKE_MCP_STATE", "/tmp/seen.json"),
-            ("AFTERTAKE_MODEL_CACHE", "~")]);
+            ("AFTERTAKE_MODEL_CACHE", "~"), ("AFTERTAKE_STEM_RUNNERS", "~/runners.json")]);
         assert_eq!(s(mac.projects_dir()), "/Users/a/곡");
         assert_eq!(s(mac.mcp_seen_path()), "/tmp/seen.json");
         assert_eq!(s(mac.model_cache_dir()), "/Users/a");
+        assert_eq!(s(mac.stem_runners_path()), "/Users/a/runners.json");
         let pc = Host::new(Platform::Windows, r"C:\Users\a", &[("AFTERTAKE_PROJECTS", r"~\곡"), ("AFTERTAKE_MCP_STATE", r"E:\s.json")]);
         assert_eq!(s(pc.projects_dir()), r"C:\Users\a\곡");
         assert_eq!(s(pc.mcp_seen_path()), r"E:\s.json");

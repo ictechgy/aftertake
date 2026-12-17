@@ -1325,6 +1325,7 @@ public struct StemsFile: Codable, Equatable, Sendable {
         public var license_tier: String? = nil
         public var commercial_safe: Bool? = nil
         public var tool: String? = nil
+        public var runner_id: String? = nil
         public var terms_url: String? = nil
         public var confirmed_at: String? = nil
         /// the stems add up to the original sample for sample (a local split or verified lossless external WAVs)
@@ -1341,14 +1342,14 @@ public struct StemsFile: Codable, Equatable, Sendable {
 
         public init(provider: String? = nil, mode: String? = nil, model: String? = nil, model_sha: String? = nil,
                     weights_license: String? = nil, license_tier: String? = nil, commercial_safe: Bool? = nil,
-                    tool: String? = nil, terms_url: String? = nil, confirmed_at: String? = nil,
+                    tool: String? = nil, runner_id: String? = nil, terms_url: String? = nil, confirmed_at: String? = nil,
                     sample_locked: Bool? = nil, remainder_folded: Bool? = nil,
                     raw_residual_rms_db: Double? = nil,
                     residual_rms_db: Double? = nil, clip_id: String? = nil, quality: String? = nil,
                     num_overlap: Int? = nil, shifts: Int? = nil, resampler: String? = nil) {
             self.provider = provider; self.mode = mode; self.model = model; self.model_sha = model_sha
             self.weights_license = weights_license; self.license_tier = license_tier
-            self.commercial_safe = commercial_safe; self.tool = tool; self.terms_url = terms_url
+            self.commercial_safe = commercial_safe; self.tool = tool; self.runner_id = runner_id; self.terms_url = terms_url
             self.confirmed_at = confirmed_at
             self.sample_locked = sample_locked; self.remainder_folded = remainder_folded
             self.raw_residual_rms_db = raw_residual_rms_db; self.residual_rms_db = residual_rms_db; self.clip_id = clip_id

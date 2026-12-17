@@ -46,6 +46,10 @@ pub enum StemRefusal {
     Consent,
     /// no file or folder paths given for external import
     EmptyPaths,
+    /// unknown or invalid custom runner id
+    Runner,
+    /// invalid sample_locked override for custom runner
+    SampleLock,
     /// a split, restore or import is running
     Busy,
     /// no set kept in stems/.backup
@@ -230,6 +234,45 @@ impl SongApp {
         Ok(())
     }
 
+    /// 커스텀 외부 스템 러너 실행: runs `stems-custom <project> --runner <id> [--sample-locked ...] --json`.
+    pub fn run_custom_stem_runner(&mut self, runner_id: &str, sample_locked: Option<&str>) -> Result<(), StemRefusal> {
+        if self.stem_job.is_some() {
+            return Err(StemRefusal::Busy);
+        }
+        let rid = runner_id.trim().to_ascii_lowercase();
+        if !crate::files::runners::is_valid_runner_id(&rid) {
+            return Err(StemRefusal::Runner);
+        }
+        let clean_sample_locked = match sample_locked.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let lower = raw.to_ascii_lowercase();
+                if !crate::files::runners::SAMPLE_LOCKED_MODES.contains(&lower.as_str()) {
+                    return Err(StemRefusal::SampleLock);
+                }
+                Some(lower)
+            }
+            None => None,
+        };
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
+
+        let mut args = vec![
+            "stems-custom".to_string(),
+            root.to_string_lossy().into_owned(),
+            "--runner".into(),
+            rid,
+        ];
+        if let Some(sl) = clean_sample_locked {
+            args.push("--sample-locked".into());
+            args.push(sl);
+        }
+        args.push("--json".into());
+
+        self.stem_job = Some(StemJob::Import);
+        self.say_key("외부 스템 가져오는 중…");
+        self.engine_requests.push(EngineRequest::StemsImport { args });
+        Ok(())
+    }
+
     pub fn stems_import_finished(&mut self, ok: bool, cancelled: bool, output: &str, deck: &mut dyn Deck) {
         self.stem_job = None;
         self.reload("stems.json", deck);
@@ -259,6 +302,7 @@ impl SongApp {
             "running": self.stem_job.map(StemJob::raw),
             "provider": source.and_then(|s| s.provider.clone()),
             "tool": source.and_then(|s| s.tool.clone()),
+            "runner_id": source.and_then(|s| s.runner_id.clone()),
             "terms_url": source.and_then(|s| s.terms_url.clone()),
             "mode": source.and_then(|s| s.mode.clone()),
             "model": source.and_then(|s| s.model.clone()),

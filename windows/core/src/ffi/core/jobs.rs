@@ -239,6 +239,9 @@ impl Core {
         if let Some(seconds) = timeout_seconds.filter(|s| s.is_finite() && *s > 0.0) {
             job = job.timeout(Duration::from_secs_f64(seconds));
         }
+        if let Some(path) = self.config.stem_runners_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            job = job.env("AFTERTAKE_STEM_RUNNERS", path);
+        }
         let cancel = CancelHandle::new();
         self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cancel.clone());
         let shared = self.shared.clone();

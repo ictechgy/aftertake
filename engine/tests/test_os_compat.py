@@ -68,6 +68,17 @@ def test_cache_folder_per_system():
     assert _os.user_cache_dir("linux", {}, "/home/a") == Path("/home/a/.cache/aftertake")
 
 
+def test_config_folder_per_system():
+    home = Path("/Users/a")
+    assert _os.user_config_dir("darwin", {}, home) == home / "Library" / "Application Support" / "AfterTake"
+    win = _os.user_config_dir("win32", {"APPDATA": r"C:\Users\a\AppData\Roaming"}, r"C:\Users\a")
+    assert PureWindowsPath(win) == PureWindowsPath(r"C:\Users\a\AppData\Roaming\AfterTake")
+    bare = _os.user_config_dir("win32", {}, r"C:\Users\a")
+    assert PureWindowsPath(bare) == PureWindowsPath(r"C:\Users\a\AppData\Roaming\AfterTake")
+    assert _os.user_config_dir("linux", {"XDG_CONFIG_HOME": "/x/cfg"}, "/home/a") == Path("/x/cfg/aftertake")
+    assert _os.user_config_dir("linux", {}, "/home/a") == Path("/home/a/.config/aftertake")
+
+
 def test_default_projects_folder_per_system():
     win = _os.default_projects_dir("win32", {"USERPROFILE": r"C:\Users\a"}, r"C:\other")
     assert PureWindowsPath(win) == PureWindowsPath(r"C:\Users\a\AfterTake\Projects")

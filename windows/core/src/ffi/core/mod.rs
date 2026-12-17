@@ -75,6 +75,8 @@ pub struct Config {
     pub engine_args: Vec<String>,
     /// `AFTERTAKE_PROJECTS` for the engine
     pub projects_dir: Option<String>,
+    /// `AFTERTAKE_STEM_RUNNERS` override for isolated runner tests (none: [`crate::files::Host::stem_runners_path`]).
+    pub stem_runners_path: Option<String>,
     /// the least time between two looks at the project's files, made as the events are polled (ms; 500).
     /// 0: never.
     pub poll_ms: Option<u64>,
@@ -175,6 +177,16 @@ impl Core {
             link_store: Mutex::new(None),
             link_master: Arc::new(Mutex::new(None)),
         })
+    }
+
+    pub(super) fn stem_runners_path(&self) -> PathBuf {
+        self.config
+            .stem_runners_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::files::Host::current().stem_runners_path())
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {

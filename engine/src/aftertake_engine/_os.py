@@ -56,6 +56,20 @@ def user_cache_dir(platform: str | None = None, env=None, home=None) -> Path:
     return (Path(xdg) if xdg else home / ".cache") / "aftertake"
 
 
+def user_config_dir(platform: str | None = None, env=None, home=None) -> Path:
+    """This user's AfterTake settings folder (mirrors Rust `Host::settings_dir`):
+    macOS `~/Library/Application Support/AfterTake`, Windows `%APPDATA%\\AfterTake`,
+    elsewhere `$XDG_CONFIG_HOME/aftertake` or `~/.config/aftertake`."""
+    platform, env, home = _where(platform, env, home)
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "AfterTake"
+    if platform == "win32":
+        roaming = env.get("APPDATA")
+        return (Path(roaming) if roaming else home / "AppData" / "Roaming") / "AfterTake"
+    xdg = env.get("XDG_CONFIG_HOME")
+    return (Path(xdg) if xdg else home / ".config") / "aftertake"
+
+
 def default_projects_dir(platform: str | None = None, env=None, home=None) -> Path:
     """Where projects go when the engine is installed (no repo around it) and `AFTERTAKE_PROJECTS` is unset:
     `<home>/AfterTake/Projects`, on Windows under `%USERPROFILE%` (not Documents, which OneDrive often

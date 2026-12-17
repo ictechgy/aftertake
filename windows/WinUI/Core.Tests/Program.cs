@@ -233,7 +233,8 @@ internal static class Program
         string root = MakeProject();
         try
         {
-            var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "ko" });
+            string runnersPath = Path.Combine(Path.GetDirectoryName(root)!, "stem_runners.json");
+            var core = new AfterTakeCoreClient(new { output = "headless", poll_ms = 1, lang = "ko", stem_runners_path = runnersPath });
             using (core)
             {
                 try
@@ -387,6 +388,48 @@ internal static class Program
                     Check(e.Code == "invalid_argument", "ImportStems with empty paths is refused: " + e.Code);
                 }
                 Check(core.GetAppState()["stems"]!["running"] is null, "a refused external import starts nothing");
+
+                // custom stem runners: list, save (validation + upsert), run refusal checks, delete
+                Check((core.ListStemRunners()["runners"] as JsonArray)?.Count == 0, "custom stem runners start empty");
+                try
+                {
+                    core.SaveStemRunner(new JsonObject { ["name"] = "Bad", ["executable"] = "tool", ["args"] = new JsonArray("{input}") });
+                    Check(false, "SaveStemRunner without {output_dir} is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "SaveStemRunner without {output_dir} is refused: " + e.Code);
+                }
+                JsonObject savedRunner = core.SaveStemRunner(new JsonObject
+                {
+                    ["name"] = "My CLI Separator",
+                    ["executable"] = "audio-separator",
+                    ["args"] = new JsonArray("--output_dir", "{output_dir}", "{input}"),
+                    ["sample_locked"] = "auto",
+                })["runner"]!.AsObject();
+                string? savedRunnerId = savedRunner["id"]?.GetValue<string>();
+                Check(savedRunnerId == "my-cli-separator", "SaveStemRunner returns slugified runner id");
+                Check((core.ListStemRunners()["runners"] as JsonArray)?.Count == 1, "ListStemRunners returns saved runner");
+                try
+                {
+                    core.RunCustomStemRunner("../bad");
+                    Check(false, "RunCustomStemRunner with invalid id is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "RunCustomStemRunner with invalid id is refused: " + e.Code);
+                }
+                try
+                {
+                    core.RunCustomStemRunner("my-cli-separator", "bogus");
+                    Check(false, "RunCustomStemRunner with invalid sample_locked is refused");
+                }
+                catch (CoreException e)
+                {
+                    Check(e.Code == "invalid_argument", "RunCustomStemRunner with invalid sample_locked is refused: " + e.Code);
+                }
+                Check(core.DeleteStemRunner("my-cli-separator"), "DeleteStemRunner removes saved runner");
+                Check(!core.DeleteStemRunner("my-cli-separator"), "DeleteStemRunner returns false when absent");
 
                 // similar-place suggestions, donor search, card reference, harmonics, ListenAt
                 string simId = core.MarkRange(0.2, 0.35)!;

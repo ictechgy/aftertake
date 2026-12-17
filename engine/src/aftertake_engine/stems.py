@@ -28,6 +28,10 @@ from . import _os, models
 from .messages import t as tr
 from .project import Project, ProjectError, decode, encode, now_iso, read_json, safe_project_path, write_json
 
+class SampleLockRefused(ProjectError):
+    """Raised when lossless sample-locked external stem verification refuses the candidate set."""
+
+
 PARTS = {
     "vocals": "보컬", "backing_vocals": "코러스", "instrumental": "반주", "drums": "드럼", "bass": "베이스",
     "guitar": "기타", "keyboard": "건반", "percussion": "타악기", "strings": "현악", "synth": "신스",
@@ -72,6 +76,8 @@ def _canonical_part(part: str) -> str:
 _ALIASES = {
     "vocal": "vocals", "lead_vocals": "vocals", "lead_vocal": "vocals", "background_vocals": "backing_vocals",
     "backing_vocal": "backing_vocals", "backingvocals": "backing_vocals", "bgv": "backing_vocals",
+    "no_vocals": "instrumental", "no_vocal": "instrumental", "accompaniment": "instrumental",
+    "music": "instrumental", "inst": "instrumental",
     "drum": "drums", "keys": "keyboard", "keyboards": "keyboard", "guitars": "guitar",
     "electric_guitar": "guitar", "acoustic_guitar": "guitar", "string": "strings", "synthesizer": "synth",
     "synths": "synth", "woodwind": "woodwinds", "sound_effects": "fx", "sfx": "fx", "perc": "percussion",
@@ -92,6 +98,7 @@ def _split_stem_part_detail(name: str) -> tuple[str, str, int, str | None] | Non
     if paren := re.fullmatch(r"(.*?)\s*\(([^()]+)\)", stem):
         labels.append((paren[1].rstrip(" -_"), paren[2]))
     labels.extend((stem[:m.start()], stem[m.end():]) for m in re.finditer(r"\s*[_–—-]\s*", stem))
+    labels.extend((stem[:m.start()].rstrip(" -_"), m.group(1)) for m in re.finditer(r"\(([^()]+)\)", stem))
     for title, label in labels:
         raw_key = re.sub(r"[\s_-]+", "_", label.strip().casefold())
         key = _canonical_part(raw_key)
@@ -523,7 +530,8 @@ def _needs_backup(old: dict, old_count: int, new_source: dict | None, new_count:
     if old_count == 0:
         return False
     old_source = old.get("source") if isinstance(old.get("source"), dict) else None
-    return (not local_split(old_source) and local_split(new_source)) or old_count > new_count
+    is_custom_runner = isinstance(new_source, dict) and bool(new_source.get("runner_id"))
+    return (not local_split(old_source) and local_split(new_source)) or is_custom_runner or old_count > new_count
 
 
 def _link_or_copy(src: Path, dst: Path) -> None:
@@ -754,7 +762,7 @@ def _normalize_import_source(source: dict | None) -> dict:
     """Normalize import source metadata with honest 4-tier provenance classification."""
     src = dict(source) if isinstance(source, dict) else {}
     out: dict = {"provider": _provider_of(src)}
-    for key in ("clip_id", "mode", "tool", "terms_url", "confirmed_at", "weights_license", "model"):
+    for key in ("clip_id", "mode", "tool", "runner_id", "terms_url", "confirmed_at", "weights_license", "model"):
         if (val := src.get(key)) is not None and val != "":
             out[key] = val
     base_tier = models.classify_license({k: v for k, v in src.items() if k != "commercial_safe"})
@@ -812,7 +820,7 @@ def _try_sample_locked_import(
     """Verify and publish lossless sample-locked external WAV stems without altering source audio unless within threshold."""
     from . import stems_local
 
-    refuse = lambda: ProjectError(tr("가져온 스템이 원곡과 샘플 단위로 일치하지 않아 리테이크/음정 수정에 쓸 수 없어요."))
+    refuse = lambda: SampleLockRefused(tr("가져온 스템이 원곡과 샘플 단위로 일치하지 않아 리테이크/음정 수정에 쓸 수 없어요."))
     if normalized_source.get("clip_id"):
         raise refuse()
     if frozenset(part_groups) not in COMPLETE_SETS:

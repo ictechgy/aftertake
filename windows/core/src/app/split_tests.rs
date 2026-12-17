@@ -234,4 +234,31 @@ fn external_stems_import_builds_flags_guards_busy_and_reads_provenance() {
     m.app.import_external_stems(&["vocals.wav".into()], None, None, None, false, false).unwrap();
     m.app.stems_import_finished(false, false, "", &mut m.deck);
     assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("외부 스템을 가져오지 못했어요"));
+    let _ = requests(&mut m);
+
+    // Custom runner invocation validation + completion reload
+    assert_eq!(m.app.run_custom_stem_runner("../bad", None), Err(StemRefusal::Runner));
+    assert_eq!(m.app.run_custom_stem_runner("my-sep", Some("bogus")), Err(StemRefusal::SampleLock));
+    assert_eq!(m.app.run_custom_stem_runner("My-Sep", Some("require")), Ok(()));
+    assert_eq!(m.app.stem_job(), Some(StemJob::Import));
+    assert_eq!(
+        requests(&mut m),
+        [EngineRequest::StemsImport {
+            args: vec![
+                "stems-custom".into(),
+                root,
+                "--runner".into(),
+                "my-sep".into(),
+                "--sample-locked".into(),
+                "require".into(),
+                "--json".into(),
+            ]
+        }]
+    );
+    p.write(
+        "stems.json",
+        r#"{"schema_version":1,"generation":"cust01","at":"2026-12-17T01:00:00Z","parts":[{"part":"vocals","name":"보컬","file":"stems/vocals.wav","fix":true,"pitch_ok":true}],"source":{"provider":"external","tool":"Custom CLI","runner_id":"my-sep","license_tier":"unverified","commercial_safe":false,"sample_locked":true}}"#,
+    );
+    m.app.stems_import_finished(true, false, "", &mut m.deck);
+    assert_eq!(m.app.stems_state()["runner_id"].as_str(), Some("my-sep"));
 }

@@ -124,6 +124,8 @@ final class AppModel: ObservableObject {
     @Published var showNoticesSheet = false
     @Published var showingImportStemsSheet = false
     @Published var importStemsPresetSampleLocked = false
+    @Published var showingCustomStemRunnersSheet = false
+    @Published var customStemRunners: [CustomStemRunner] = []
     @Published var linkRunning = false
     @Published var linkPort = 48120
     @Published var linkPIN = ""

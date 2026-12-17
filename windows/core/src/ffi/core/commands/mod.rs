@@ -140,6 +140,10 @@ pub enum Command {
         timeout_seconds: Option<f64>,
     },
     CancelEngine { job: u64 },
+    /// Custom external stem separation runner registry (`stem_runners.json` in user settings).
+    ListStemRunners,
+    SaveStemRunner { runner: Value },
+    DeleteStemRunner { id: String },
     // a headless output only
     /// Pulls `frames` device frames through the player now, as a device would.
     Pump { frames: usize },
@@ -267,6 +271,9 @@ impl Core {
             C::StartMaster => self.start_master(None),
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => self.cancel_engine(job),
+            C::ListStemRunners => self.list_stem_runners(),
+            C::SaveStemRunner { runner } => self.save_stem_runner(runner),
+            C::DeleteStemRunner { id } => self.delete_stem_runner(&id),
             // a headless output only (transport.rs)
             C::Pump { frames } => self.pump(frames),
             C::SimulateDeviceChange { sample_rate, channels } => self.simulate_device_change(sample_rate, channels),

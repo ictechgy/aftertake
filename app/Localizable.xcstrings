@@ -4169,6 +4169,9 @@
         }
       }
     },
+    "Demucs CLI": {
+      "shouldTranslate": false
+    },
     "EQ 사용": {
       "localizations": {
         "en": {
@@ -5613,6 +5616,28 @@
         }
       }
     },
+    "Python 스크립트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python script"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python スクリプト"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Python 脚本"
+          }
+        }
+      }
+    },
     "QR을 만들지 못했어요": {
       "localizations": {
         "en": {
@@ -6507,6 +6532,31 @@
         }
       }
     },
+    "audio-separator": {
+      "shouldTranslate": false
+    },
+    "audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register and run local stem separation CLIs such as audio-separator, Demucs, or your own Python script"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "audio-separator・Demucs・自作 Python スクリプトなどのローカルステム分離 CLI を登録して実行します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注册并运行本地分轨分离 CLI，如 audio-separator、Demucs 或自定义 Python 脚本"
+          }
+        }
+      }
+    },
     "beat.json을 읽지 못해 저장하지 않아요": {
       "localizations": {
         "en": {
@@ -6572,6 +6622,9 @@
           }
         }
       }
+    },
+    "https://...": {
+      "shouldTranslate": false
     },
     "iPhone AfterTake 앱에서 QR을 스캔하거나 주소와 PIN을 입력해요.": {
       "localizations": {
@@ -8527,6 +8580,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "只有键盘和贝斯"
+          }
+        }
+      }
+    },
+    "검증 끄기 (off: 정렬만 확인)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off (verify alignment only)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ（整合性のみ確認）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭验证（off：仅检查对齐）"
           }
         }
       }
@@ -14516,6 +14591,28 @@
         }
       }
     },
+    "등록된 러너": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved runners"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登録済みランナー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的运行器"
+          }
+        }
+      }
+    },
     "딜레이": {
       "localizations": {
         "en": {
@@ -14644,6 +14741,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "温暖"
+          }
+        }
+      }
+    },
+    "러너 ID는 영문 소문자·숫자·._-만 쓸 수 있어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runner ID may only use lowercase letters, digits, ., _, and -: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ランナー ID には半角小文字・数字・._- のみ使用できます: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行器 ID 只能使用小写字母、数字和 ._-：%@"
+          }
+        }
+      }
+    },
+    "러너 이름은 1~80자의 한 줄 텍스트여야 해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runner name must be a single line between 1 and 80 characters."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ランナー名は 1〜80 文字の 1 行で入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行器名称必须为 1~80 个字符的单行文本。"
           }
         }
       }
@@ -18654,6 +18795,28 @@
         }
       }
     },
+    "무손실 샘플 동기화 검증": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lossless sample-lock verification"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロスレスサンプル同期検証"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无损采样同步验证"
+          }
+        }
+      }
+    },
     "무손실 샘플 동기화 검증됨": {
       "extractionState": "manual",
       "localizations": {
@@ -18673,6 +18836,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已通过无损采样对齐校验"
+          }
+        }
+      }
+    },
+    "무손실 샘플 일치 필수 (require)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Require lossless sample-lock (require)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ロスレスサンプル一致必須 (require)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必须通过无损采样一致验证 (require)"
           }
         }
       }
@@ -22012,6 +22197,28 @@
         }
       }
     },
+    "사용자가 직접 설치한 로컬 스템 분리 CLI·스크립트를 실행해 스템을 가져와요. 셸 없이 인자 배열(argv)로 실행되며, 외부 도구·모델 라이선스 확인 책임은 사용자에게 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run a local stem separation CLI or script you installed. Executed via argument array (argv) without a shell; you are responsible for checking external tool and model licenses."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ご自身でインストールしたローカルのステム分離 CLI・スクリプトを実行してステムを取り込みます。シェルを使わず引数配列（argv）で実行され、外部ツールやモデルのライセンス確認は利用者の責任となります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行您自行安装的本地分轨分离 CLI 或脚本并导入分轨。程序通过参数列表 (argv) 无 Shell 执行，外部工具与模型许可证需由您自行确认。"
+          }
+        }
+      }
+    },
     "사용할 수 있는 AU 악기가 없어요.": {
       "localizations": {
         "en": {
@@ -22256,6 +22463,28 @@
         }
       }
     },
+    "상업 사용 조건이 직접 확인된 러너로 표시": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mark this runner as cleared for commercial use"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "商用利用条件を確認済みのランナーとして記録"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记为已确认可商用的运行器"
+          }
+        }
+      }
+    },
     "상업 사용 조건이 확인된 외부 스템으로 표시": {
       "extractionState": "manual",
       "localizations": {
@@ -22386,6 +22615,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "同时替换段落结构"
+          }
+        }
+      }
+    },
+    "새 러너…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New runner…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいランナー…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建运行器…"
           }
         }
       }
@@ -22694,6 +22945,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "深夜感性嘻哈"
+          }
+        }
+      }
+    },
+    "샘플 동기화 모드는 auto, require, off 중 하나여야 해요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sample-lock mode must be auto, require, or off: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サンプル同期モードは auto、require、off のいずれかにしてください: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "采样同步模式必须为 auto、require 或 off 之一：%@"
           }
         }
       }
@@ -26233,6 +26506,138 @@
         }
       }
     },
+    "실행 인자를 한 줄 이상 입력해 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter at least one command argument line."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行引数を 1 行以上入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请至少输入一行运行参数。"
+          }
+        }
+      }
+    },
+    "실행 인자에 사용할 수 없는 문자가 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command arguments contain an invalid character."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行引数に使用できない文字が含まれています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行参数中包含无效字符。"
+          }
+        }
+      }
+    },
+    "실행 인자에는 {input}과 {output_dir} 자리표시자가 모두 포함되어야 해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arguments must include both {input} and {output_dir} placeholders."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行引数には {input} と {output_dir} のプレースホルダーを両方含めてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行参数中必须同时包含 {input} 和 {output_dir} 占位符。"
+          }
+        }
+      }
+    },
+    "실행 파일 / 명령": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Executable / command"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行ファイル / コマンド"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可执行文件 / 命令"
+          }
+        }
+      }
+    },
+    "실행 파일 경로 또는 명령을 입력해 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an executable path or command name."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行ファイルのパスまたはコマンド名を入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入可执行文件路径或命令名。"
+          }
+        }
+      }
+    },
+    "심볼릭 링크는 다룰 수 없어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Symbolic links are not allowed: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "シンボリックリンクは扱えません: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持符号链接：%@"
+          }
+        }
+      }
+    },
     "쓸쓸하게": {
       "localizations": {
         "en": {
@@ -28320,6 +28725,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如：Logic Pro、Moises、LALAL.AI"
+          }
+        }
+      }
+    },
+    "예: audio-separator RoFormer": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. audio-separator RoFormer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例: audio-separator RoFormer"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：audio-separator RoFormer"
+          }
+        }
+      }
+    },
+    "예: audio-separator, demucs, python3": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "e.g. audio-separator, demucs, python3"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例: audio-separator, demucs, python3"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：audio-separator, demucs, python3"
           }
         }
       }
@@ -32735,6 +33184,28 @@
         }
       }
     },
+    "이 버전이 지원하지 않는 커스텀 러너 설정 버전이에요: %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This custom runner config version is not supported by this version of AfterTake: %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このカスタムランナー設定バージョンは現在のバージョンではサポートされていません: %lld"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前版本不支持此自定义运行器配置版本：%lld"
+          }
+        }
+      }
+    },
     "이 부분만 크기가 달라요": {
       "localizations": {
         "en": {
@@ -33203,6 +33674,28 @@
         }
       }
     },
+    "이름": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Name"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名称"
+          }
+        }
+      }
+    },
     "이름 바꾸기": {
       "localizations": {
         "en": {
@@ -33425,6 +33918,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用条款 URL（可选）"
+          }
+        }
+      }
+    },
+    "이용 약관 URL은 http:// 또는 https://로 시작해야 해요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terms URL must start with http:// or https://: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約 URL は http:// または https:// で始まる必要があります: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用条款 URL 必须以 http:// 或 https:// 开头：%@"
           }
         }
       }
@@ -33935,6 +34450,28 @@
         }
       }
     },
+    "인자 목록 (한 줄에 하나 · {input}, {output_dir} 필수 · {sample_rate}, {channels} 선택)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arguments (one per line · {input}, {output_dir} required · {sample_rate}, {channels} optional)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引数一覧（1 行に 1 つ · {input}, {output_dir} 必須 · {sample_rate}, {channels} 任意）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参数列表（每行一个 · 必填 {input}、{output_dir} · 可选 {sample_rate}、{channels}）"
+          }
+        }
+      }
+    },
     "일렉 기타": {
       "localizations": {
         "en": {
@@ -34239,6 +34776,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "输入量化"
+          }
+        }
+      }
+    },
+    "자동 감지 (auto: 무손실 합산 일치 시 검증)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto (verify sample-lock when lossless stems sum to original)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動検出（auto：ロスレス加算が一致すれば同期検証）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检测（auto：无损叠加与原曲一致时启用校验）"
           }
         }
       }
@@ -35079,6 +35638,28 @@
         }
       }
     },
+    "저장 후 실행": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save & Run"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存して実行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存并运行"
+          }
+        }
+      }
+    },
     "저장한 뒤에 비트가 바뀌었어요. 오른쪽 위 [반주 파일 만들기]를 한 번 더 눌러 주세요.": {
       "localizations": {
         "en": {
@@ -35097,6 +35678,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "保存后节拍有改动。请再点一次右上角的“生成伴奏文件”。"
+          }
+        }
+      }
+    },
+    "저장했어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存しました: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存：%@"
           }
         }
       }
@@ -35827,6 +36430,28 @@
         }
       }
     },
+    "제한 시간은 %lld~%lld초 사이의 정수여야 해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timeout must be an integer between %lld and %lld seconds."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイムアウトは %lld〜%lld 秒の整数にしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "超时时间必须为 %lld~%lld 秒之间的整数。"
+          }
+        }
+      }
+    },
     "조가 다를 수 있어요": {
       "localizations": {
         "en": {
@@ -36175,6 +36800,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "减弱程度"
+          }
+        }
+      }
+    },
+    "중복된 러너 ID가 있어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Duplicate runner ID: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ランナー ID が重複しています: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存在重复的运行器 ID：%@"
           }
         }
       }
@@ -37424,6 +38071,28 @@
         }
       }
     },
+    "찾아보기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览…"
+          }
+        }
+      }
+    },
     "찾은 곳 %lld개 · 남은 곳 %lld개": {
       "localizations": {
         "en": {
@@ -38338,6 +39007,50 @@
         }
       }
     },
+    "커스텀 러너 실행 중: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Running custom runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムランナーを実行中: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在运行自定义运行器：%@"
+          }
+        }
+      }
+    },
+    "커스텀 러너: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムランナー: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义运行器：%@"
+          }
+        }
+      }
+    },
     "커스텀 샘플 빼고 기본 드럼 소리로 되돌려요": {
       "localizations": {
         "en": {
@@ -38422,6 +39135,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到自定义采样，已回退为内置音色：%@"
+          }
+        }
+      }
+    },
+    "커스텀 스템 러너": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Stem Runners"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムステムランナー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义分轨运行器"
+          }
+        }
+      }
+    },
+    "커스텀 스템 러너 실행을 취소했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled custom stem runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムステムランナーの実行を中止しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消运行自定义分轨运行器"
+          }
+        }
+      }
+    },
+    "커스텀 스템 러너…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom Stem Runners…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムステムランナー…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义分轨运行器…"
+          }
+        }
+      }
+    },
+    "커스텀 스템 러너로 스템을 가져왔어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported stems from custom stem runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムステムランナーからステムを取り込みました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导入自定义分轨运行器生成的分轨"
+          }
+        }
+      }
+    },
+    "커스텀 스템 러너를 실행하지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't run custom stem runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムステムランナーを実行できませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法运行自定义分轨运行器"
           }
         }
       }
@@ -39952,6 +40775,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "更改速度"
+          }
+        }
+      }
+    },
+    "템플릿 채우기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fill preset"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンプレートを入力"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "填充预设模板"
           }
         }
       }

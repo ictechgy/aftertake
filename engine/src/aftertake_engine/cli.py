@@ -128,6 +128,30 @@ def main(argv: list[str] | None = None) -> int:
     sr_.add_argument("project")
     sr_.add_argument("--json", action="store_true", help="되돌린 stems.json을 JSON으로 출력")
 
+    sc = sub.add_parser("stems-custom", help="등록된 커스텀 외부 스템 분리 러너 실행")
+    sc.add_argument("project")
+    sc.add_argument("--runner", required=True, help="stem_runners.json에 등록된 러너 ID")
+    sc.add_argument("--sample-locked", choices=["auto", "require", "off"])
+    sc.add_argument("--json", action="store_true")
+
+    sru = sub.add_parser("stem-runners", help="커스텀 외부 스템 분리 러너 관리")
+    sru_sub = sru.add_subparsers(dest="runner_cmd", required=True)
+    sru_list = sru_sub.add_parser("list", help="등록된 커스텀 러너 목록")
+    sru_list.add_argument("--json", action="store_true")
+    sru_add = sru_sub.add_parser("add", help="커스텀 러너 추가/수정")
+    sru_add.add_argument("--id")
+    sru_add.add_argument("--name", required=True)
+    sru_add.add_argument("--executable", required=True)
+    sru_add.add_argument("--arg", dest="runner_args", action="append", required=True, help="실행 인자 (반복 지정)")
+    sru_add.add_argument("--sample-locked", choices=["auto", "require", "off"], default="auto")
+    sru_add.add_argument("--terms-url", default="")
+    sru_add.add_argument("--commercial-cleared", action="store_true")
+    sru_add.add_argument("--timeout", type=int, default=1800)
+    sru_add.add_argument("--json", action="store_true")
+    sru_rm = sru_sub.add_parser("remove", help="커스텀 러너 삭제")
+    sru_rm.add_argument("id")
+    sru_rm.add_argument("--json", action="store_true")
+
     trc = sub.add_parser("transcribe", help="악기 스템을 Basic Pitch로 로컬 채보하기")
     trc.add_argument("project")
     trc.add_argument("--parts", nargs="+")
@@ -318,6 +342,53 @@ def main(argv: list[str] | None = None) -> int:
             data = restore_stems_backup(_song(args.project), log=(lambda *a, **k: None) if quiet else print)
             if args.json:
                 print(json.dumps(data, ensure_ascii=False))
+        elif args.cmd == "stems-custom":
+            from .stems_custom import run_custom_stem_runner
+            from .stems_local import StemsCancelled
+
+            quiet = args.json
+            with _os.stop_on_terminate(StemsCancelled):
+                data = run_custom_stem_runner(
+                    _song(args.project),
+                    args.runner,
+                    sample_locked_override=args.sample_locked,
+                    log=(lambda *a, **k: None) if quiet else print,
+                )
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False))
+        elif args.cmd == "stem-runners":
+            from .stems_custom import load_runners, remove_runner, upsert_runner
+
+            if args.runner_cmd == "list":
+                runners = load_runners()
+                if args.json:
+                    print(json.dumps({"runners": runners}, ensure_ascii=False, indent=2))
+                elif not runners:
+                    print("등록된 커스텀 스템 러너가 없어요")
+                else:
+                    for item in runners:
+                        print(f"{item['id']}: {item['name']} -> {item['executable']} ({item['sample_locked']})")
+            elif args.runner_cmd == "add":
+                saved = upsert_runner({
+                    "id": args.id or "",
+                    "name": args.name,
+                    "executable": args.executable,
+                    "args": args.runner_args,
+                    "sample_locked": args.sample_locked,
+                    "terms_url": args.terms_url,
+                    "commercial_cleared": args.commercial_cleared,
+                    "timeout_seconds": args.timeout,
+                })
+                if args.json:
+                    print(json.dumps(saved, ensure_ascii=False, indent=2))
+                else:
+                    print(f"저장됨: {saved['id']} ({saved['name']})")
+            elif args.runner_cmd == "remove":
+                removed = remove_runner(args.id)
+                if args.json:
+                    print(json.dumps({"removed": removed, "id": args.id}, ensure_ascii=False))
+                else:
+                    print("삭제함" if removed else "해당 러너를 찾지 못했어요")
         elif args.cmd == "transcribe":
             from .transcribe import transcribe_stems
 
