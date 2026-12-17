@@ -224,8 +224,6 @@ internal sealed class StemsDialog
         content.Children.Add(toolBox);
         content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
         content.Children.Add(termsBox);
-        content.Children.Add(new TextBlock { Text = "제한 시간 (초, 10~7200)" });
-        content.Children.Add(timeoutBox);
         content.Children.Add(clearedCheck);
         dialog.Content = new ScrollViewer { Content = content, MaxHeight = 520 };
 
