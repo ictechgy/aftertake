@@ -3,6 +3,7 @@
 packages and ONNX sessions are faked, and the hum test runs on the YIN fallback."""
 from __future__ import annotations
 
+import hashlib
 import sys
 import types
 from pathlib import Path
@@ -323,7 +324,8 @@ def test_checkup_runs_rmvpe_itself_once_the_model_is_cached(tmp_path, monkeypatc
     from aftertake_engine.checkup import check_pitch, checkup
 
     monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "models"))
-    monkeypatch.setitem(models.MODELS["rmvpe-onnx"], "sha256", None)
+    fake_rmvpe = b"fake-onnx"
+    monkeypatch.setitem(models.MODELS["rmvpe-onnx"], "sha256", hashlib.sha256(fake_rmvpe).hexdigest())
     made = []
     ort = types.ModuleType("onnxruntime")
     ort.get_available_providers = lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"]
@@ -338,7 +340,7 @@ def test_checkup_runs_rmvpe_itself_once_the_model_is_cached(tmp_path, monkeypatc
     assert check_pitch(p, [], 0.0) is None and made == []               # not cached, no download: not run
     target = models.cache_root() / "rmvpe-onnx" / "rmvpe.onnx"
     target.parent.mkdir(parents=True)
-    target.write_bytes(b"fake-onnx")
+    target.write_bytes(fake_rmvpe)
     (f,) = check_pitch(p, [], 0.0)
     assert made == [("rmvpe.onnx", ["CoreMLExecutionProvider", "CPUExecutionProvider"])]
     assert f["from_mix"] is True and "chain" not in f
@@ -472,7 +474,8 @@ def test_build_with_basic_pitch_opens_the_cached_model(tmp_path, monkeypatch):
 
     p, sung = _stem_project(tmp_path, monkeypatch)
     monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "models"))
-    monkeypatch.setitem(models.MODELS["basic-pitch-onnx"], "sha256", None)
+    fake_bp = b"fake-onnx"
+    monkeypatch.setitem(models.MODELS["basic-pitch-onnx"], "sha256", hashlib.sha256(fake_bp).hexdigest())
     monkeypatch.setitem(sys.modules, "swift_f0", None)
     made = []
     ort = types.ModuleType("onnxruntime")
@@ -488,7 +491,7 @@ def test_build_with_basic_pitch_opens_the_cached_model(tmp_path, monkeypatch):
         melody.build(p, log=lambda *_: None, use_basic_pitch=True)
     target = models.cache_root() / "basic-pitch-onnx" / "nmp.onnx"
     target.parent.mkdir(parents=True)
-    target.write_bytes(b"fake-onnx")
+    target.write_bytes(fake_bp)
     mel = melody.build(p, log=lambda *_: None, backend="auto", use_basic_pitch=True)
     assert made == [("nmp.onnx", ["CPUExecutionProvider"])]
     by = {t["part"]: t for t in mel["tracks"]}

@@ -1,5 +1,6 @@
 """Tests for multi-track MIDI splitting, stemless MIDI import, clock manifest, Beat MIDI export, and models."""
 from pathlib import Path
+import hashlib
 
 import mido
 import numpy as np
@@ -127,10 +128,11 @@ def test_models_registry_and_non_commercial_gate(tmp_path, monkeypatch):
         models.resolve_model("htdemucs", allow_download=False, accept_non_commercial_notice=False)
 
     # Pre-seeded verified cache works cleanly once consent is granted
-    monkeypatch.setitem(models.MODELS["basic-pitch-onnx"], "sha256", None)
+    fake_onnx = b"fake-onnx"
+    monkeypatch.setitem(models.MODELS["basic-pitch-onnx"], "sha256", hashlib.sha256(fake_onnx).hexdigest())
     target = models.cache_root() / "basic-pitch-onnx" / "nmp.onnx"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(b"fake-onnx")
+    target.write_bytes(fake_onnx)
     resolved = models.resolve_model("basic-pitch-onnx", allow_download=False)
     assert resolved == target
     man = read_json(models.manifest_path())

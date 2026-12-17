@@ -269,10 +269,11 @@ def test_mcp_wave4_security_consent_and_extra_files(tmp_path, monkeypatch):
     assert models.model_status("htdemucs")["consented"] is True
 
     # 4. Models with missing extra_files report cached=False and fail resolve_model(..., allow_download=False)
-    monkeypatch.setitem(models.MODELS["kim-melband-roformer"], "sha256", None)
+    kim_payload = b"weights-without-config"
+    monkeypatch.setitem(models.MODELS["kim-melband-roformer"], "sha256", hashlib.sha256(kim_payload).hexdigest())
     kim_weights = models.cache_root() / "kim-melband-roformer" / "model.safetensors"
     kim_weights.parent.mkdir(parents=True, exist_ok=True)
-    kim_weights.write_bytes(b"weights-without-config")
+    kim_weights.write_bytes(kim_payload)
     assert models.model_status("kim-melband-roformer")["cached"] is False
     with pytest.raises(ProjectError, match="상업 사용 주의"):
         models.resolve_model("kim-melband-roformer", allow_download=False)
@@ -305,3 +306,121 @@ def test_mcp_seen_receipt_written_on_get_requests(tmp_path, monkeypatch):
     s2 = read_json(state_file)
     assert s2["last_tool"] == "get_requests"
     assert "reqsong" in s2["project_requests_seen"]
+
+
+def test_mcp_project_and_export_confinement(tmp_path, monkeypatch):
+    projects = tmp_path / "AfterTake" / "Projects"
+    exports = tmp_path / "AfterTake" / "Exports"
+    outside = tmp_path / "outside"
+    projects.mkdir(parents=True)
+    exports.mkdir(parents=True)
+    outside.mkdir(parents=True)
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+
+    song = _song(projects, "inside", sec=4.0)
+    beat = B.create_beat("Inside Beat", tempo=120.0)
+    ext_song = _song(outside, "extsong", sec=4.0)
+
+    # Opening by slug or canonical path strictly inside projects_root works
+    assert M.get_project("inside")["slug"] == "inside"
+    assert M.get_project(str(song.root))["slug"] == "inside"
+    assert M.get_beat(beat["slug"])["kind"] == "beat"
+
+    # External path, projects_root itself, or symlink inside projects_root are refused
+    with pytest.raises(ToolError):
+        M.get_project(str(ext_song.root))
+    with pytest.raises(ToolError):
+        M.get_project(str(projects))
+    with pytest.raises(ToolError):
+        M.get_beat(str(ext_song.root))
+    with pytest.raises(ToolError):
+        M.import_midi_to_beat("nonexistent.mid", project=str(ext_song.root))
+
+    sym_ext = projects / "sym-ext"
+    symlink(sym_ext, ext_song.root)
+    sym_in = projects / "sym-in"
+    symlink(sym_in, song.root)
+    listed_slugs = {item["slug"] for item in M.list_projects()}
+    assert "inside" in listed_slugs
+    assert "sym-ext" not in listed_slugs and "sym-in" not in listed_slugs
+    for bad in ("sym-ext", str(sym_ext), "sym-in", str(sym_in)):
+        with pytest.raises(ToolError):
+            M.get_project(bad)
+
+    # make_master(export_dir=...) confines writes to projects_root, sibling Exports, or AFTERTAKE_MCP_EXPORT_DIRS
+    with pytest.raises(ToolError, match="허용된 내보내기 폴더"):
+        M.make_master("inside", export_dir=str(outside))
+    sym_export = projects / "sym-export"
+    symlink(sym_export, outside)
+    with pytest.raises(ToolError, match="심볼릭 링크"):
+        M.make_master("inside", export_dir=str(sym_export))
+
+    ok_exp = M.make_master("inside", export_dir=str(exports))
+    assert Path(ok_exp["export_folder"]).resolve().is_relative_to(exports.resolve())
+
+    monkeypatch.setenv("AFTERTAKE_MCP_EXPORT_DIRS", str(outside))
+    ok_custom = M.make_master("inside", export_dir=str(outside))
+    assert Path(ok_custom["export_folder"]).resolve().is_relative_to(outside.resolve())
+
+
+def test_models_require_valid_sha256_and_isolate_hf_downloads(tmp_path, monkeypatch):
+    import re
+    import sys
+    import types
+
+    hex64 = re.compile(r"^[0-9a-f]{64}$")
+    for mid, spec in models.MODELS.items():
+        assert hex64.match(str(spec.get("sha256") or "")), f"{mid} missing valid sha256"
+        assert str(spec.get("revision") or "").strip(), f"{mid} missing revision"
+        for ef in spec.get("extra_files") or ():
+            sha = (spec.get("extra_sha256") or {}).get(ef) or (spec.get("extra_sha256") or {}).get(Path(ef).name)
+            assert hex64.match(str(sha or "")), f"{mid}/{ef} missing valid extra_sha256"
+
+    monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "models"))
+    target = models.cache_root() / "basic-pitch-onnx" / "nmp.onnx"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"cached")
+    for bad_sha in (None, "", "not-hex", "abc123"):
+        monkeypatch.setitem(models.MODELS["basic-pitch-onnx"], "sha256", bad_sha)
+        with pytest.raises(ProjectError, match="체크섬"):
+            models.resolve_model("basic-pitch-onnx", allow_download=False)
+        with pytest.raises(ProjectError, match="체크섬"):
+            models._download_url("https://example.invalid/m.onnx", target, expected_sha=bad_sha, name="test")
+
+    # Missing extra_sha256 fails closed even on download/cache check
+    monkeypatch.setitem(models.MODELS["kim-melband-roformer"], "extra_sha256", {})
+    with pytest.raises(ProjectError, match="체크섬"):
+        models._verify_or_fetch_extras(
+            "org/repo",
+            "abc",
+            models.cache_root() / "kim-melband-roformer" / "model.safetensors",
+            ["config.json"],
+            {},
+            models.MODELS["kim-melband-roformer"],
+            allow_download=False,
+            model_id="kim-melband-roformer",
+        )
+
+    # Non-URL HF Hub download uses an isolated per-download cache_dir under _hf_tmp, never shared _hf
+    payload_main = b"isolated-rmvpe-weights"
+    monkeypatch.setitem(models.MODELS["rmvpe-onnx"], "sha256", hashlib.sha256(payload_main).hexdigest())
+    seen_cache_dirs: list[Path] = []
+
+    def fake_hf_hub_download(*, repo_id, filename, revision, cache_dir):
+        cd = Path(cache_dir)
+        seen_cache_dirs.append(cd)
+        out = cd / filename
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(payload_main)
+        return str(out)
+
+    fake_hf = types.ModuleType("huggingface_hub")
+    fake_hf.hf_hub_download = fake_hf_hub_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hf)
+
+    resolved = models.resolve_model("rmvpe-onnx", allow_download=True)
+    assert resolved.read_bytes() == payload_main
+    assert len(seen_cache_dirs) == 1
+    assert seen_cache_dirs[0].parent == (models.cache_root() / "_hf_tmp")
+    assert not seen_cache_dirs[0].exists()
+    assert not (models.cache_root() / "_hf").exists()

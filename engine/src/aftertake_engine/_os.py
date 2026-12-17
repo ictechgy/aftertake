@@ -328,6 +328,13 @@ def run(cmd, *, text: bool = False, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kw)
 
 
+def popen(cmd, **kw) -> subprocess.Popen:
+    """`subprocess.Popen` for streaming helper I/O (same console suppression on Windows as `run`)."""
+    if IS_WINDOWS:
+        kw.setdefault("creationflags", CREATE_NO_WINDOW)
+    return subprocess.Popen(cmd, **kw)
+
+
 @contextlib.contextmanager
 def stop_on_terminate(make_error):
     """Inside the block a SIGTERM (the app's 취소 stops an engine job with one) raises `make_error()` in the

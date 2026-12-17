@@ -117,26 +117,75 @@ pub fn publish_part(part: &Path, cache_file: &Path) -> Result<()> {
     }
 }
 
-/// Removes older copies of the same source and temp files a load left behind more than an hour ago (the
-/// app quit mid-way). A copy that is still mapped on Windows cannot be removed; it is tried again next time.
+/// Default total byte cap for a project's `.cache/` directory (2 GiB).
+pub const DEFAULT_CACHE_BUDGET_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Removes older copies of the same source, temp files a load left behind more than an hour ago (the
+/// app quit mid-way), and oldest other cached copies when `.cache/` exceeds [`DEFAULT_CACHE_BUDGET_BYTES`].
+/// A copy that is still mapped on Windows cannot be removed; it is tried again next time.
 pub fn sweep(cache_dir: &Path, key: &CacheKey, now: SystemTime) {
+    sweep_with_budget(cache_dir, key, now, DEFAULT_CACHE_BUDGET_BYTES);
+}
+
+pub fn sweep_with_budget(cache_dir: &Path, key: &CacheKey, now: SystemTime, max_bytes: u64) {
     let Ok(items) = fs::read_dir(cache_dir) else { return };
     let prefix = key.prefix();
     let keep = format!("{}.f32", key.name());
     let hour_ago = now.checked_sub(Duration::from_secs(3600));
+    let mut infos: std::collections::HashMap<String, (PathBuf, u64)> = std::collections::HashMap::new();
+    let mut evictable: Vec<(SystemTime, String, PathBuf, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
     for item in items.filter_map(|e| e.ok()) {
         let name = item.file_name().to_string_lossy().into_owned();
         // a decoded copy, and the note beside it that says what it holds (`<name>.f32.info`)
         let copy = name.strip_suffix(".info").unwrap_or(&name);
         let stale = name.starts_with(&prefix) && copy.ends_with(".f32") && copy != keep;
+        let meta = item.metadata().ok();
         let leftover = (name.starts_with(&prefix) || name.starts_with(&format!(".{prefix}")))
             && name.ends_with(".part")
-            && match (item.metadata().and_then(|m| m.modified()), hour_ago) {
-                (Ok(modified), Some(limit)) => modified < limit,
+            && match (meta.as_ref().and_then(|m| m.modified().ok()), hour_ago) {
+                (Some(modified), Some(limit)) => modified < limit,
                 _ => false,
             };
         if stale || leftover {
             let _ = fs::remove_file(item.path());
+            continue;
+        }
+        let Some(meta) = meta else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        if let Some(base) = name.strip_suffix(".info") {
+            if base.ends_with(".f32") {
+                total_bytes = total_bytes.saturating_add(size);
+                infos.insert(base.to_string(), (item.path(), size));
+            }
+        } else if name.ends_with(".f32") {
+            total_bytes = total_bytes.saturating_add(size);
+            if name != keep {
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                evictable.push((mtime, name, item.path(), size));
+            }
+        }
+    }
+
+    if total_bytes <= max_bytes {
+        return;
+    }
+    evictable.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, name, path, size) in evictable {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total_bytes = total_bytes.saturating_sub(size);
+            if let Some((info_path, info_size)) = infos.remove(&name) {
+                if fs::remove_file(&info_path).is_ok() {
+                    total_bytes = total_bytes.saturating_sub(info_size);
+                }
+            }
         }
     }
 }
@@ -307,5 +356,42 @@ mod tests {
         publish_part(&two, &cached).unwrap();
         assert_eq!(names(dir.path()), ["a-1-1-2ch.f32"]);
         assert_eq!(publish_part(&dir.path().join("missing.part"), &dir.path().join("b.f32")).unwrap_err().code(), "io");
+    }
+
+    #[test]
+    fn sweep_with_budget_evicts_oldest_other_sources_and_keeps_current() {
+        let dir = TestDir::new("budget");
+        let cache = dir.path();
+        let now = UNIX_EPOCH + Duration::from_secs(10_000);
+        let current = CacheKey::new("current", 60, now, 2);
+        let current_name = format!("{}.f32", current.name());
+        fs::write(cache.join(&current_name), vec![1u8; 60]).unwrap();
+        set_mtime(&cache.join(&current_name), now);
+
+        let old = CacheKey::new("old-fix", 50, now - Duration::from_secs(300), 2);
+        let old_name = format!("{}.f32", old.name());
+        fs::write(cache.join(&old_name), vec![2u8; 50]).unwrap();
+        fs::write(cache.join(format!("{old_name}.info")), vec![2u8; 10]).unwrap();
+        set_mtime(&cache.join(&old_name), now - Duration::from_secs(300));
+
+        let mid = CacheKey::new("mid-fix", 50, now - Duration::from_secs(200), 2);
+        let mid_name = format!("{}.f32", mid.name());
+        fs::write(cache.join(&mid_name), vec![3u8; 50]).unwrap();
+        set_mtime(&cache.join(&mid_name), now - Duration::from_secs(200));
+
+        let recent = CacheKey::new("recent-fix", 40, now - Duration::from_secs(60), 2);
+        let recent_name = format!("{}.f32", recent.name());
+        fs::write(cache.join(&recent_name), vec![4u8; 40]).unwrap();
+        set_mtime(&cache.join(&recent_name), now - Duration::from_secs(60));
+
+        // Total is 210 bytes; with budget 110, old (50+10) and mid (50) must be evicted, leaving current (60) + recent (40) = 100
+        sweep_with_budget(cache, &current, now, 110);
+        let mut expected = vec![current_name.clone(), recent_name];
+        expected.sort();
+        assert_eq!(names(cache), expected);
+
+        // Even if the current file alone exceeds max_bytes, it is never evicted by its own sweep
+        sweep_with_budget(cache, &current, now, 10);
+        assert_eq!(names(cache), vec![current_name]);
     }
 }

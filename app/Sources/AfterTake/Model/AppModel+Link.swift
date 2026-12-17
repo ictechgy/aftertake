@@ -3,14 +3,131 @@ import AppKit
 import CryptoKit
 import Foundation
 
+private struct LinkProjectKindCheck: Decodable {
+    var kind: String?
+}
+
+/// Thread-safe, mtime+size stamp cache for closed project summaries so `/api/v1/projects` avoids
+/// re-decoding every closed folder's JSON files on every poll and can run off `MainActor`.
+final class LinkSummaryCache: @unchecked Sendable {
+    struct FileStamp: Equatable, Sendable {
+        var size: UInt64
+        var mtime: Double
+    }
+
+    struct FolderStamp: Equatable, Sendable {
+        var project: FileStamp?
+        var marks: FileStamp?
+        var master: FileStamp?
+        var masterAudio: FileStamp?
+    }
+
+    private struct Entry: Sendable {
+        var stamp: FolderStamp
+        var masterFileRel: String?
+        var summary: LinkProjectSummary?
+    }
+
+    private static let maxEntries = 512
+    private let lock = NSLock()
+    private var entries: [URL: Entry] = [:]
+    private var misses = 0
+
+    var missCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return misses
+    }
+
+    static func fileStamp(at url: URL) -> FileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let mtime = attrs[.modificationDate] as? Date else {
+            return nil
+        }
+        let size = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        return FileStamp(size: size, mtime: mtime.timeIntervalSince1970)
+    }
+
+    func summary(for url: URL) -> LinkProjectSummary? {
+        let key = url.standardizedFileURL
+        let projectStamp = Self.fileStamp(at: key.appendingPathComponent("project.json"))
+        let marksStamp = Self.fileStamp(at: key.appendingPathComponent("marks.json"))
+        let masterStamp = Self.fileStamp(at: key.appendingPathComponent("master.json"))
+
+        lock.lock()
+        let cached = entries[key]
+        lock.unlock()
+
+        if let cached,
+           cached.stamp.project == projectStamp,
+           cached.stamp.marks == marksStamp,
+           cached.stamp.master == masterStamp {
+            let f = ProjectFiles(root: key)
+            let audioStamp = cached.masterFileRel.flatMap { Self.fileStamp(at: f.url($0)) }
+            if audioStamp == cached.stamp.masterAudio {
+                return cached.summary
+            }
+        }
+
+        let f = ProjectFiles(root: key)
+        let computed: LinkProjectSummary?
+        let masterFileRel: String?
+        let masterAudioStamp: FileStamp?
+
+        if let k = f.read(LinkProjectKindCheck.self, "project.json"), k.kind == "beat" {
+            computed = nil
+            masterFileRel = nil
+            masterAudioStamp = nil
+        } else if let m = f.read(ProjectMeta.self, "project.json") {
+            let marksList = f.read(MarksFile.self, "marks.json")?.marks ?? []
+            let resolvedCount = marksList.filter { $0.status == "resolved" }.count
+            let mf = f.read(MasterFile.self, "master.json")
+            masterFileRel = mf?.file
+            masterAudioStamp = mf.flatMap { Self.fileStamp(at: f.url($0.file)) }
+            let hasMaster = mf != nil && masterAudioStamp != nil
+            let updated = marksList.compactMap(\.updated).max() ?? (hasMaster ? mf?.created : nil)
+            computed = LinkProjectSummary(
+                slug: url.lastPathComponent,
+                title: m.title,
+                kind: "song",
+                duration: m.duration,
+                marks_count: marksList.count,
+                resolved_count: resolvedCount,
+                has_master: hasMaster,
+                updated: updated,
+                open_on_mac: false
+            )
+        } else {
+            computed = nil
+            masterFileRel = nil
+            masterAudioStamp = nil
+        }
+
+        let entry = Entry(
+            stamp: FolderStamp(
+                project: projectStamp,
+                marks: marksStamp,
+                master: masterStamp,
+                masterAudio: masterAudioStamp
+            ),
+            masterFileRel: masterFileRel,
+            summary: computed
+        )
+        lock.lock()
+        misses += 1
+        if entries.count >= Self.maxEntries, entries[key] == nil {
+            entries.removeAll(keepingCapacity: true)
+        }
+        entries[key] = entry
+        lock.unlock()
+        return computed
+    }
+}
+
 extension AppModel {
     private final class WeakBox: @unchecked Sendable {
         weak var value: AppModel?
         init(_ value: AppModel) { self.value = value }
-    }
-
-    private struct LinkProjectKindCheck: Decodable {
-        var kind: String?
     }
 
     enum LinkStorageError: Error {
@@ -77,13 +194,47 @@ extension AppModel {
                 allowLAN: allowLAN,
                 deviceStore: self.linkDeviceStore,
                 projectsProvider: {
-                    await MainActor.run {
-                        box.value?.linkProjectSummaries() ?? []
+                    let snapshot: (urls: [URL], openRoot: URL?, openSummary: LinkProjectSummary?, cache: LinkSummaryCache)? = await MainActor.run {
+                        guard let m = box.value else { return nil }
+                        return (m.knownProjectURLs(), m.root?.standardizedFileURL, m.openProjectSummary(), m.linkSummaryCache)
                     }
+                    guard let snapshot else { return [] }
+                    return await Task.detached(priority: .userInitiated) {
+                        var out: [LinkProjectSummary] = []
+                        for url in snapshot.urls {
+                            if let openRoot = snapshot.openRoot,
+                               url.standardizedFileURL == openRoot,
+                               let openSummary = snapshot.openSummary {
+                                out.append(openSummary)
+                            } else if let summary = snapshot.cache.summary(for: url) {
+                                out.append(summary)
+                            }
+                        }
+                        return out
+                    }.value
                 },
                 stateProvider: { slug in
-                    await MainActor.run {
-                        box.value?.linkProjectState(slug: slug)
+                    enum Lookup {
+                        case open(LinkProjectState?)
+                        case closed(URL)
+                        case missing
+                    }
+                    let lookup: Lookup = await MainActor.run {
+                        guard let m = box.value, let dir = m.linkProjectURL(for: slug) else { return .missing }
+                        if dir.standardizedFileURL == m.root?.standardizedFileURL, m.meta != nil {
+                            return .open(m.linkProjectState(slug: slug, inDir: dir))
+                        }
+                        return .closed(dir)
+                    }
+                    switch lookup {
+                    case .open(let state):
+                        return state
+                    case .closed(let dir):
+                        return await Task.detached(priority: .userInitiated) {
+                            AppModel.readClosedLinkProjectState(inDir: dir)
+                        }.value
+                    case .missing:
+                        return nil
                     }
                 },
                 projectDirProvider: { slug in
@@ -284,56 +435,41 @@ extension AppModel {
 
     // MARK: - State & Summaries
 
+    private func openProjectSummary() -> LinkProjectSummary? {
+        guard let r = root, let m = meta else { return nil }
+        let resolvedCount = marks.filter { $0.status == "resolved" }.count
+        let updated = marks.compactMap(\.updated).max() ?? master?.created
+        return LinkProjectSummary(
+            slug: r.lastPathComponent,
+            title: m.title,
+            kind: "song",
+            duration: m.duration,
+            marks_count: marks.count,
+            resolved_count: resolvedCount,
+            has_master: master != nil,
+            updated: updated,
+            open_on_mac: true
+        )
+    }
+
     func linkProjectSummaries() -> [LinkProjectSummary] {
         var out: [LinkProjectSummary] = []
         for url in knownProjectURLs() {
             let isOpen = (url.standardizedFileURL == root?.standardizedFileURL)
-            if isOpen, let m = meta {
-                let resolvedCount = marks.filter { $0.status == "resolved" }.count
-                let updated = marks.compactMap(\.updated).max() ?? master?.created
-                out.append(LinkProjectSummary(
-                    slug: url.lastPathComponent,
-                    title: m.title,
-                    kind: "song",
-                    duration: m.duration,
-                    marks_count: marks.count,
-                    resolved_count: resolvedCount,
-                    has_master: master != nil,
-                    updated: updated,
-                    open_on_mac: true
-                ))
+            if isOpen, let openSummary = openProjectSummary() {
+                out.append(openSummary)
                 continue
             }
-
-            let f = ProjectFiles(root: url)
-            if let k = f.read(LinkProjectKindCheck.self, "project.json"), k.kind == "beat" {
-                continue
+            if let summary = linkSummaryCache.summary(for: url) {
+                out.append(summary)
             }
-            guard let m = f.read(ProjectMeta.self, "project.json") else { continue }
-            let marksList = f.read(MarksFile.self, "marks.json")?.marks ?? []
-            let resolvedCount = marksList.filter { $0.status == "resolved" }.count
-            let masterFile = f.read(MasterFile.self, "master.json").flatMap { mf in
-                FileManager.default.fileExists(atPath: f.url(mf.file).path) ? mf : nil
-            }
-            let updated = marksList.compactMap(\.updated).max() ?? masterFile?.created
-            out.append(LinkProjectSummary(
-                slug: url.lastPathComponent,
-                title: m.title,
-                kind: "song",
-                duration: m.duration,
-                marks_count: marksList.count,
-                resolved_count: resolvedCount,
-                has_master: masterFile != nil,
-                updated: updated,
-                open_on_mac: isOpen
-            ))
         }
         return out
     }
 
     /// The fixed versions the phone gets: the ones put away (보관) are left out, and each carries its fix number,
     /// so the phone's count per marker stays the Mac's even with some missing from the list.
-    static func linkCandidates(_ all: [Candidate], numbers: [String: Int], archived: Set<String>) -> [Candidate] {
+    nonisolated static func linkCandidates(_ all: [Candidate], numbers: [String: Int], archived: Set<String>) -> [Candidate] {
         all.compactMap { c in
             guard !archived.contains(c.id) else { return nil }
             var c = c
@@ -342,67 +478,72 @@ extension AppModel {
         }
     }
 
-    func linkProjectState(slug: String, inDir overrideDir: URL? = nil) -> LinkProjectState? {
-        guard let dir = overrideDir ?? linkProjectURL(for: slug) else { return nil }
+    nonisolated static func readClosedLinkProjectState(inDir dir: URL) -> LinkProjectState? {
         let f = ProjectFiles(root: dir)
-        let isOpen = (dir.standardizedFileURL == root?.standardizedFileURL)
-
-        let projectMeta: ProjectMeta
-        let lyricsFile: LyricsFile?
-        let lyrOffset: Double
-        let currentMarks: [Mark]
-        let currentCandidates: [Candidate]
-        let currentMaster: MasterFile?
-        let currentCodec: CodecFile?
-        let downsampledPeaks: LinkPeaks?
-
-        if isOpen, let m = meta {
-            projectMeta = m
-            lyricsFile = lines.isEmpty ? nil : LyricsFile(source: nil, lines: lines)
-            lyrOffset = lyricsOffset
-            currentMarks = marks
-            let fixNumbers = Dictionary(candidates.compactMap { c in number(of: c).map { (c.id, $0) } },
-                                        uniquingKeysWith: { a, _ in a })
-            currentCandidates = Self.linkCandidates(candidates, numbers: fixNumbers, archived: archived)
-            currentMaster = master
-            currentCodec = codec
-            if let p0 = peaks[0] {
-                downsampledPeaks = LinkPeaks.downsample(p0, sampleRate: Double(m.sample_rate))
-            } else {
-                downsampledPeaks = nil
-            }
-        } else {
-            if let k = f.read(LinkProjectKindCheck.self, "project.json"), k.kind == "beat" {
-                return nil
-            }
-            guard let m = f.read(ProjectMeta.self, "project.json") else { return nil }
-            projectMeta = m
-            lyricsFile = f.read(LyricsFile.self, "lyrics.json")
-            let settings = f.read(AppSettingsFile.self, "app.json")
-            lyrOffset = settings?.lyrics_offset ?? 0
-            currentMarks = f.read(MarksFile.self, "marks.json")?.marks ?? []
-            let cf = f.read(CandidatesFile.self, "candidates.json")
-            currentCandidates = Self.linkCandidates(cf?.candidates ?? [], numbers: cf?.numbers ?? [:],
-                                                    archived: Set(settings?.archived_candidates ?? [])).filter {
-                FileManager.default.fileExists(atPath: f.url($0.file).path)
-            }
-            currentMaster = f.read(MasterFile.self, "master.json").flatMap { mf in
-                FileManager.default.fileExists(atPath: f.url(mf.file).path) ? mf : nil
-            }
-            if let masterFile = currentMaster, let cf = f.read(CodecFile.self, "codec.json"),
-               cf.master_file == masterFile.file, cf.recipe == CodecFile.currentRecipe,
-               cf.versions.allSatisfy({ FileManager.default.fileExists(atPath: f.url($0.file).path) }) {
-                currentCodec = cf
-            } else {
-                currentCodec = nil
-            }
-            downsampledPeaks = nil
+        if let k = f.read(LinkProjectKindCheck.self, "project.json"), k.kind == "beat" {
+            return nil
         }
-
+        guard let projectMeta = f.read(ProjectMeta.self, "project.json") else { return nil }
+        let lyricsFile = f.read(LyricsFile.self, "lyrics.json")
+        let settings = f.read(AppSettingsFile.self, "app.json")
+        let lyrOffset = settings?.lyrics_offset ?? 0
+        let currentMarks = f.read(MarksFile.self, "marks.json")?.marks ?? []
+        let cf = f.read(CandidatesFile.self, "candidates.json")
+        let currentCandidates = linkCandidates(cf?.candidates ?? [], numbers: cf?.numbers ?? [:],
+                                               archived: Set(settings?.archived_candidates ?? [])).filter {
+            FileManager.default.fileExists(atPath: f.url($0.file).path)
+        }
+        let currentMaster = f.read(MasterFile.self, "master.json").flatMap { mf in
+            FileManager.default.fileExists(atPath: f.url(mf.file).path) ? mf : nil
+        }
+        let currentCodec: CodecFile?
+        if let masterFile = currentMaster, let cf = f.read(CodecFile.self, "codec.json"),
+           cf.master_file == masterFile.file, cf.recipe == CodecFile.currentRecipe,
+           cf.versions.allSatisfy({ FileManager.default.fileExists(atPath: f.url($0.file).path) }) {
+            currentCodec = cf
+        } else {
+            currentCodec = nil
+        }
         let assets = buildLinkAssets(in: f, meta: projectMeta, candidates: currentCandidates,
                                      master: currentMaster, codec: currentCodec)
         let rev = computeRevision(marks: currentMarks, assets: assets,
                                   master: currentMaster, codec: currentCodec, lyricsOffset: lyrOffset)
+        return LinkProjectState(
+            revision: rev,
+            project: projectMeta,
+            lyrics: lyricsFile,
+            lyrics_offset: lyrOffset,
+            marks: currentMarks,
+            candidates: currentCandidates,
+            master: currentMaster,
+            codec: currentCodec,
+            assets: assets,
+            peaks: nil
+        )
+    }
+
+    func linkProjectState(slug: String, inDir overrideDir: URL? = nil) -> LinkProjectState? {
+        guard let dir = overrideDir ?? linkProjectURL(for: slug) else { return nil }
+        let isOpen = (dir.standardizedFileURL == root?.standardizedFileURL)
+        guard isOpen, let projectMeta = meta else {
+            return Self.readClosedLinkProjectState(inDir: dir)
+        }
+
+        let f = ProjectFiles(root: dir)
+        let lyricsFile: LyricsFile? = lines.isEmpty ? nil : LyricsFile(source: nil, lines: lines)
+        let lyrOffset = lyricsOffset
+        let currentMarks = marks
+        let fixNumbers = Dictionary(candidates.compactMap { c in number(of: c).map { (c.id, $0) } },
+                                    uniquingKeysWith: { a, _ in a })
+        let currentCandidates = Self.linkCandidates(candidates, numbers: fixNumbers, archived: archived)
+        let currentMaster = master
+        let currentCodec = codec
+        let downsampledPeaks = peaks[0].map { LinkPeaks.downsample($0, sampleRate: Double(projectMeta.sample_rate)) }
+
+        let assets = Self.buildLinkAssets(in: f, meta: projectMeta, candidates: currentCandidates,
+                                          master: currentMaster, codec: currentCodec)
+        let rev = Self.computeRevision(marks: currentMarks, assets: assets,
+                                       master: currentMaster, codec: currentCodec, lyricsOffset: lyrOffset)
 
         return LinkProjectState(
             revision: rev,
@@ -418,8 +559,8 @@ extension AppModel {
         )
     }
 
-    private func buildLinkAssets(in f: ProjectFiles, meta: ProjectMeta, candidates: [Candidate],
-                                 master: MasterFile?, codec: CodecFile?) -> [LinkAsset] {
+    nonisolated static func buildLinkAssets(in f: ProjectFiles, meta: ProjectMeta, candidates: [Candidate],
+                                            master: MasterFile?, codec: CodecFile?) -> [LinkAsset] {
         var assets: [LinkAsset] = []
 
         func fileStats(relPath: String) -> (size: Int, cacheKey: String, ext: String)? {
@@ -497,8 +638,8 @@ extension AppModel {
         return assets
     }
 
-    private func computeRevision(marks: [Mark], assets: [LinkAsset],
-                                 master: MasterFile?, codec: CodecFile?, lyricsOffset: Double) -> String {
+    nonisolated static func computeRevision(marks: [Mark], assets: [LinkAsset],
+                                            master: MasterFile?, codec: CodecFile?, lyricsOffset: Double) -> String {
         struct RevPayload: Encodable {
             let marks: [Mark]
             let assetKeys: [String]

@@ -800,6 +800,26 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "録音に使ったステムの世代が変わりました。ステムをもう一度確認してください。",
         "zh-Hans": "用于此录音的分轨代次已变更。请重新检查分轨。",
     },
+    "프로젝트 폴더 밖의 경로는 MCP에서 열 수 없어요: {path}": {
+        "en": "Paths outside the projects folder cannot be opened over MCP: {path}",
+        "ja": "プロジェクトフォルダ外のパスは MCP から開けません: {path}",
+        "zh-Hans": "无法通过 MCP 打开项目文件夹之外的路径：{path}",
+    },
+    "허용된 내보내기 폴더 밖에는 저장할 수 없어요: {path}": {
+        "en": "Exports cannot be written outside the allowed export folders: {path}",
+        "ja": "許可された書き出し先フォルダの外には保存できません: {path}",
+        "zh-Hans": "不能保存到允许的导出文件夹之外：{path}",
+    },
+    "모델 체크섬(SHA-256)이 지정되지 않았어요: {name}": {
+        "en": "Model SHA-256 checksum is not specified: {name}",
+        "ja": "モデルの SHA-256 チェックサムが指定されていません: {name}",
+        "zh-Hans": "未指定模型的 SHA-256 校验和：{name}",
+    },
+    "모델 리비전이 지정되지 않았어요: {id}": {
+        "en": "Model revision is not specified: {id}",
+        "ja": "モデルのリビジョンが指定されていません: {id}",
+        "zh-Hans": "未指定模型修订版本：{id}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

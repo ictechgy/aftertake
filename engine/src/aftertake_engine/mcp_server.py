@@ -19,7 +19,7 @@ from .importer import retime_lyrics as _retime_lyrics
 from .lyrics import LyricsError
 from . import beat as B
 from .messages import t as tr
-from .project import Project, ProjectError, list_projects as _list, now_iso, read_json, write_json
+from .project import Project, ProjectError, list_projects as _list, now_iso, projects_root, read_json, write_json
 
 mcp = MCPServer(
     "aftertake",
@@ -167,11 +167,83 @@ def _marks(p: Project, status: str | None = None) -> list[dict]:
     return out
 
 
+def _reject_links_under(base: Path, target: Path) -> None:
+    if not target.is_relative_to(base) or target == base:
+        return
+    cur = base
+    for part in target.relative_to(base).parts:
+        cur = cur / part
+        if _os.is_link(cur):
+            raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=cur))
+
+
+def _project_dirs() -> list[Path]:
+    base = _os.resolve(projects_root())
+    out: list[Path] = []
+    for d in _list():
+        if _os.is_link(d):
+            continue
+        res = _os.resolve(d)
+        if res.is_relative_to(base) and res != base:
+            out.append(d)
+    return out
+
+
+def _open_project(project: str) -> Project:
+    """Open a project strictly confined inside `projects_root()`, rejecting external paths and symlinks."""
+    p = Project.open(project)
+    base_raw = projects_root()
+    base_res = _os.resolve(base_raw)
+    if _os.is_link(p.root):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=p.root))
+    abs_root = Path(os.path.normpath(os.path.abspath(p.root)))
+    if _os.is_link(abs_root):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=abs_root))
+    _reject_links_under(base_raw, p.root)
+    _reject_links_under(base_raw, abs_root)
+    _reject_links_under(base_res, abs_root)
+    cand_res = _os.resolve(p.root)
+    if not cand_res.is_relative_to(base_res) or cand_res == base_res:
+        raise ProjectError(tr("프로젝트 폴더 밖의 경로는 MCP에서 열 수 없어요: {path}", path=project))
+    _reject_links_under(base_res, cand_res)
+    return p
+
+
+def _validate_export_dir(export_dir: str) -> Path:
+    """Confine MCP master export destinations to projects_root, sibling Exports, or AFTERTAKE_MCP_EXPORT_DIRS."""
+    if not isinstance(export_dir, str) or not export_dir.strip() or "\x00" in export_dir:
+        raise ProjectError(tr("내보낼 폴더가 없습니다: {path}", path=export_dir))
+    raw_path = Path(export_dir.strip()).expanduser()
+    if _os.is_link(raw_path):
+        raise ProjectError(tr("심볼릭 링크는 다룰 수 없어요: {path}", path=raw_path))
+    proj_raw = projects_root()
+    projects_res = _os.resolve(proj_raw)
+    raw_roots: list[Path] = [proj_raw, proj_raw.parent / "Exports"]
+    allowed_roots: list[Path] = [projects_res, projects_res.parent / "Exports"]
+    extra = os.environ.get("AFTERTAKE_MCP_EXPORT_DIRS", "")
+    for part in extra.split(os.pathsep):
+        if part.strip():
+            ep = Path(part.strip()).expanduser()
+            raw_roots.append(ep)
+            allowed_roots.append(_os.resolve(ep))
+    target = _os.resolve(raw_path)
+    if not any(target == root or target.is_relative_to(root) for root in allowed_roots):
+        raise ProjectError(tr("허용된 내보내기 폴더 밖에는 저장할 수 없어요: {path}", path=export_dir))
+    abs_raw = Path(os.path.normpath(os.path.abspath(raw_path)))
+    for base in (*allowed_roots, *raw_roots):
+        _reject_links_under(base, raw_path)
+        _reject_links_under(base, abs_raw)
+        _reject_links_under(base, target)
+    if not target.is_dir():
+        raise ProjectError(tr("내보낼 폴더가 없습니다: {path}", path=export_dir))
+    return target
+
+
 @mcp.tool()
 def list_projects() -> list[dict]:
     """AfterTake projects: slug, title, duration, number of marks and candidates."""
     out = []
-    for d in _list():
+    for d in _project_dirs():
         try:
             p = Project(d)
             m = p.meta
@@ -197,7 +269,7 @@ def get_project(project: str) -> dict:
     lyric words around them (as get_marks gives them: `number` is the 마커 N the user says), candidates (each
     with its fix `number`, counted per marker) and what the user is doing in the app right now (`app_session`,
     as get_selection gives it). A beat project gives what get_beat gives."""
-    p = Project.open(project)
+    p = _open_project(project)
     if B.is_beat(p):
         return B.summary(p)
     m = p.meta
@@ -376,7 +448,7 @@ def get_requests(project: str | None = None) -> list[dict]:
     chosen a result yet, across all projects (or one). Each item: project slug and title, plus the mark with
     the words around it, `candidates` (how many already answer it) and `candidates_since_request`.
     Work on the ones with candidates_since_request == 0 first."""
-    dirs = [_song(project).root] if project else _list()
+    dirs = [_song(project).root] if project else _project_dirs()
     out = []
     for d in dirs:
         try:
@@ -396,7 +468,7 @@ def get_requests(project: str | None = None) -> list[dict]:
 
 def _song(project: str) -> Project:
     """A song project: a beat has no audio, marks or fixes of its own (get_beat reads it)."""
-    p = Project.open(project)
+    p = _open_project(project)
     if B.is_beat(p):
         raise ProjectError(tr("비트 프로젝트예요. get_beat으로 읽어 주세요: {slug}", slug=p.root.name))
     return p
@@ -422,7 +494,7 @@ def get_beat(project: str) -> dict:
     default) and continues from there; audio-full-song joins it. Add vocal (audio-create, the upload in
     reference_audio_ids, a description naming it by title) keeps the beat's own audio, turned down, under a
     new layer of voice and instruments. With a clean beat the user found all three keep the beat alive."""
-    return B.summary(Project.open(project))
+    return B.summary(_open_project(project))
 
 
 @mcp.tool()
@@ -537,7 +609,7 @@ def propose_beat(project: str, label: str, note: str = "", vibe: str | None = No
       Params are gain_db (-24..12, master -12..6), pan (-1..1), room_send/delay_send (0..1),
       eq_low_db/eq_mid_db/eq_high_db (-12..12), hp_hz (20..500)."""
     return B.propose_beat(
-        Project.open(project), label=label, note=note, vibe=vibe, tempo=tempo, swing=swing, key=key, mood=mood,
+        _open_project(project), label=label, note=note, vibe=vibe, tempo=tempo, swing=swing, key=key, mood=mood,
         sections=sections, section_edits=section_edits, keys_rhythm=keys_rhythm, bass_rhythm=bass_rhythm,
         keys_sound=keys_sound, bass_sound=bass_sound, keys_gain_db=keys_gain_db, bass_gain_db=bass_gain_db,
         keys_pan=keys_pan, bass_pan=bass_pan, keys_room_send=keys_room_send, bass_room_send=bass_room_send,
@@ -745,12 +817,10 @@ def make_master(project: str, export_dir: str | None = None, rebuild: bool = Fal
         raise ProjectError(tr("export_daw를 쓰려면 export_dir도 함께 지정해 주세요."))
     p = _song(project)
     if export_dir is not None:
-        dest = Path(export_dir).expanduser()
-        if not dest.is_dir():
-            raise ProjectError(tr("내보낼 폴더가 없습니다: {path}", path=export_dir))
+        dest = _validate_export_dir(export_dir)
         if rebuild:
             build(p)
-        r = export(p, export_dir, export_daw=export_daw, export_format=export_format)
+        r = export(p, str(dest), export_daw=export_daw, export_format=export_format)
         return {"export_folder": r["folder"], "files": r["files"], "master": _master_summary(p)}
     st = status(p)
     if st is None or st["out_of_date"] or rebuild:
@@ -954,7 +1024,7 @@ def verify_beat_alignment(song_project: str, beat_project: str) -> dict:
     early vocal entry warning <= 0.2 s)."""
     from .beats_map import verify_beat_alignment as _verify
 
-    bp = Project.open(beat_project)
+    bp = _open_project(beat_project)
     if not B.is_beat(bp):
         raise ProjectError(tr("비트 프로젝트가 아니에요: {slug}", slug=bp.root.name))
     return _verify(_song(song_project), bp)
@@ -974,7 +1044,7 @@ def import_midi_to_beat(path: str, project: str | None = None, title: str | None
     """Import a user-selected SMF 0/1 (.mid/.midi) or Suno part folder as editable clips and drums.
     Supply exactly one of title (new beat) or project (append proposal only, never overwrite beat.json).
     Report the returned approximations to the user."""
-    return B.import_midi_to_beat(path, project=Project.open(project) if project is not None else None, title=title)
+    return B.import_midi_to_beat(path, project=_open_project(project) if project is not None else None, title=title)
 
 
 @mcp.tool()
@@ -982,7 +1052,7 @@ def export_beat_midi(project: str, out_path: str | None = None) -> dict:
     """Export an AfterTake beat project (`beat.json`) as a standard Type-1 `.mid` file (markers, chords,
     voiced keys, bassline, and channel-9 drums). `out_path` must be a `.mid` file inside `<project>/bases/`
     (defaults to `<project>/bases/beat-<slug>.mid`)."""
-    return B.export_beat_midi(Project.open(project), out_path, confine_to_project=True)
+    return B.export_beat_midi(_open_project(project), out_path, confine_to_project=True)
 
 
 @mcp.tool()

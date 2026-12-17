@@ -6,8 +6,11 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import threading
+import wave
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
@@ -156,6 +159,54 @@ def probe(path: Path) -> tuple[int, int]:
         raise ProjectError(tr("오디오 정보를 읽지 못했어요: {path}", path=path))
     ch = 1 if m.group(2) == "mono" else 2 if m.group(2) == "stereo" else int(m.group(3))
     return int(m.group(1)), ch
+
+
+def audio_duration(path: Path, sr: int, channels: int = 2) -> float:
+    """Exact duration in seconds matching `decode(path, sr, channels) / sr` without buffering full PCM."""
+    if sr <= 0 or channels <= 0:
+        raise ProjectError(tr("오디오 정보를 읽지 못했어요: {path}", path=path))
+    if path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(path), "rb") as w:
+                nframes = w.getnframes()
+                if (
+                    w.getframerate() == sr
+                    and w.getnchannels() == channels
+                    and nframes > 0
+                    and w.getsampwidth() * channels * nframes + 36 <= path.stat().st_size
+                ):
+                    return nframes / sr
+        except (wave.Error, OSError, EOFError):
+            pass
+
+    cmd = [ffmpeg(), "-v", "error", "-i", str(path), "-f", "f32le", "-ac", str(channels), "-ar", str(sr), "-"]
+    proc = _os.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdout is not None and proc.stderr is not None
+    err_chunks: list[bytes] = []
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        while chunk := proc.stderr.read(65536):
+            err_chunks.append(chunk)
+
+    reader = threading.Thread(target=_drain_stderr, daemon=True)
+    reader.start()
+    total_bytes = 0
+    try:
+        while chunk := proc.stdout.read(262144):
+            total_bytes += len(chunk)
+        reader.join()
+        rc = proc.wait()
+        if rc != 0:
+            raise subprocess.CalledProcessError(rc, cmd, output=b"", stderr=b"".join(err_chunks))
+        frame_bytes = 4 * channels
+        return (total_bytes // frame_bytes) / sr
+    except BaseException:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        reader.join(timeout=1.0)
+        raise
 
 
 @contextlib.contextmanager

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -553,9 +554,28 @@ def get_spec(model_id: str) -> dict:
     return dict(MODELS[model_id])
 
 
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_sha256(sha: str | None, *, label: str) -> str:
+    val = (sha or "").strip().lower()
+    if not _HEX64_RE.match(val):
+        raise ProjectError(tr("모델 체크섬(SHA-256)이 지정되지 않았어요: {name}", name=label))
+    return val
+
+
+@contextlib.contextmanager
+def _isolated_hf_dir():
+    tmp_parent = cache_root() / "_hf_tmp"
+    tmp_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dl-", dir=tmp_parent, ignore_cleanup_errors=True) as dl_dir:
+        yield Path(dl_dir)
+
+
 def _download_url(url: str, dst: Path, expected_sha: str | None = None, name: str = "") -> str:
     if not url.startswith("https://"):
         raise ProjectError(tr("안전한 HTTPS 모델 주소만 지원합니다: {url}", url=url))
+    pinned = _require_sha256(expected_sha, label=name or dst.name)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
     os.close(fd)
@@ -565,7 +585,7 @@ def _download_url(url: str, dst: Path, expected_sha: str | None = None, name: st
         with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_p, "wb") as out:
             shutil.copyfileobj(resp, out)
         actual = sha256_file(tmp_p)
-        if expected_sha and actual != expected_sha:
+        if actual != pinned:
             raise ProjectError(
                 tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=name or dst.name)
             )
@@ -586,13 +606,19 @@ def _verify_or_fetch_extras(
     spec: dict,
     *,
     allow_download: bool,
+    model_id: str = "",
+    dl_cache_dir: Path | None = None,
 ) -> None:
+    label_prefix = model_id or target.parent.name
     for extra_name in extra_files:
         basename = Path(extra_name).name
         dest = target.parent / basename
-        expected = extra_sha256.get(extra_name) or extra_sha256.get(basename)
+        expected = _require_sha256(
+            extra_sha256.get(extra_name) or extra_sha256.get(basename),
+            label=f"{label_prefix}/{basename}",
+        )
         if dest.exists():
-            if expected and sha256_file(dest) != expected:
+            if sha256_file(dest) != expected:
                 raise ProjectError(
                     tr("모델 부속 파일 체크섬이 맞지 않습니다({id}/{file}).", id=target.parent.name, file=basename)
                 )
@@ -601,20 +627,24 @@ def _verify_or_fetch_extras(
             raise ProjectError(
                 tr("모델 부속 파일이 없습니다({id}/{file}). 모델을 다시 내려받아 주세요.", id=target.parent.name, file=basename)
             )
+        if not (revision or "").strip():
+            raise ProjectError(tr("모델 리비전이 지정되지 않았어요: {id}", id=label_prefix))
         from huggingface_hub import hf_hub_download
 
-        edl = hf_hub_download(
-            repo_id=repo,
-            filename=extra_name,
-            revision=revision,
-            cache_dir=str(cache_root() / "_hf"),
-        )
-        edl_p = Path(edl)
-        if expected and sha256_file(edl_p) != expected:
-            raise ProjectError(
-                tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=f"{spec['name']} ({basename})")
+        ctx = contextlib.nullcontext(dl_cache_dir) if dl_cache_dir is not None else _isolated_hf_dir()
+        with ctx as tmp_dl:
+            edl = hf_hub_download(
+                repo_id=repo,
+                filename=extra_name,
+                revision=revision,
+                cache_dir=str(tmp_dl),
             )
-        _copy_atomic(edl_p, dest)
+            edl_p = Path(edl)
+            if sha256_file(edl_p) != expected:
+                raise ProjectError(
+                    tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=f"{spec['name']} ({basename})")
+                )
+            _copy_atomic(edl_p, dest)
 
 
 def resolve_model(
@@ -637,17 +667,16 @@ def resolve_model(
         require_stored_consent=require_stored_consent,
     )
     target = _local_candidate(model_id, spec)
-    expected_sha = spec.get("sha256")
+    expected_sha = _require_sha256(spec.get("sha256"), label=model_id)
     extra_files = list(spec.get("extra_files") or ())
     extra_sha256 = dict(spec.get("extra_sha256") or {})
-    revision = spec.get("revision") or "main"
+    revision = str(spec.get("revision") or "").strip()
     with _manifest_lock():
         man = _load_manifest()
         entry = man["models"].get(model_id)
         if target.exists():
             actual = sha256_file(target)
-            pinned = expected_sha or (entry.get("sha256") if isinstance(entry, dict) else None)
-            if pinned and actual != pinned:
+            if actual != expected_sha:
                 raise ProjectError(
                     tr("모델 파일 체크섬이 맞지 않습니다({id}). 캐시를 지운 뒤 다시 받아 주세요.", id=model_id)
                 )
@@ -661,6 +690,7 @@ def resolve_model(
                     extra_sha256,
                     spec,
                     allow_download=allow_download,
+                    model_id=model_id,
                 )
                 if allow_download:
                     _drop_hub_copy(repo_for_extra or spec["repo_id"])
@@ -689,6 +719,8 @@ def resolve_model(
         actual = _download_url(spec["url"], target, expected_sha=expected_sha, name=spec["name"])
         used_repo = spec["repo_id"]
     else:
+        if not revision:
+            raise ProjectError(tr("모델 리비전이 지정되지 않았어요: {id}", id=model_id))
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as e:
@@ -702,41 +734,45 @@ def resolve_model(
 
         repos = [spec["repo_id"], *spec.get("fallback_repos", ())]
         last_err: Exception | None = None
-        downloaded: Path | None = None
+        actual = ""
         used_repo = spec["repo_id"]
+        copied = False
         for repo in repos:
             try:
-                dl = hf_hub_download(
-                    repo_id=repo,
-                    filename=spec["filename"],
-                    revision=revision,
-                    cache_dir=str(cache_root() / "_hf"),
-                )
-                dl_path = Path(dl)
-                actual = sha256_file(dl_path)
-                if expected_sha and actual != expected_sha:
-                    raise ProjectError(
-                        tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=spec["name"])
+                with _isolated_hf_dir() as dl_dir:
+                    dl = hf_hub_download(
+                        repo_id=repo,
+                        filename=spec["filename"],
+                        revision=revision,
+                        cache_dir=str(dl_dir),
                     )
-                _verify_or_fetch_extras(
-                    repo,
-                    revision,
-                    target,
-                    extra_files,
-                    extra_sha256,
-                    spec,
-                    allow_download=True,
-                )
-                downloaded = dl_path
-                used_repo = repo
-                break
+                    dl_path = Path(dl)
+                    actual = sha256_file(dl_path)
+                    if actual != expected_sha:
+                        raise ProjectError(
+                            tr("내려받은 {name} 모델의 SHA-256 체크섬이 일치하지 않아요.", name=spec["name"])
+                        )
+                    _verify_or_fetch_extras(
+                        repo,
+                        revision,
+                        target,
+                        extra_files,
+                        extra_sha256,
+                        spec,
+                        allow_download=True,
+                        model_id=model_id,
+                        dl_cache_dir=dl_dir,
+                    )
+                    _copy_atomic(dl_path, target)
+                    used_repo = repo
+                    copied = True
+                    break
             except ProjectError:
                 raise
             except Exception as e:  # noqa: BLE001
                 last_err = e
-        if downloaded is None or not downloaded.exists():
+        if not copied or not target.exists():
             raise ProjectError(tr("{name} 모델을 내려받지 못했어요: {err}", name=spec["name"], err=last_err))
-        _copy_atomic(downloaded, target)
         _drop_hub_copy(used_repo)
 
     with _manifest_lock():

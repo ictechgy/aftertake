@@ -487,4 +487,112 @@ final class LinkSyncTests: XCTestCase {
         let collected = await collector.events
         XCTAssertTrue(collected.contains { $0.event == "changed" && $0.slug == slug })
     }
+
+    func testLinkSummaryCacheHitsAndInvalidatesAndReadsClosedStateOffMainActor() async throws {
+        let dir = try makeTempProject(slug: "cached-song")
+        let beatDir = dir.deletingLastPathComponent().appendingPathComponent("cached-beat", isDirectory: true)
+        try FileManager.default.createDirectory(at: beatDir, withIntermediateDirectories: true)
+        try Data(#"{"schema_version":1,"title":"Beat","slug":"cached-beat","kind":"beat"}"#.utf8)
+            .write(to: beatDir.appendingPathComponent("project.json"))
+
+        let cache = LinkSummaryCache()
+        XCTAssertEqual(cache.missCount, 0)
+
+        let first = try XCTUnwrap(cache.summary(for: dir))
+        XCTAssertEqual(first.slug, "cached-song")
+        XCTAssertEqual(first.marks_count, 0)
+        XCTAssertEqual(first.resolved_count, 0)
+        XCTAssertFalse(first.has_master)
+        XCTAssertFalse(first.open_on_mac)
+        XCTAssertEqual(cache.missCount, 1)
+
+        // Second poll with untouched files hits stamp cache (missCount unchanged)
+        let second = try XCTUnwrap(cache.summary(for: dir))
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(cache.missCount, 1)
+
+        // Beat projects are cached as nil (excluded from song summaries) without repeated reads
+        XCTAssertNil(cache.summary(for: beatDir))
+        XCTAssertEqual(cache.missCount, 2)
+        XCTAssertNil(cache.summary(for: beatDir))
+        XCTAssertEqual(cache.missCount, 2)
+
+        // Modifying marks.json invalidates stamp and updates counts
+        let pf = ProjectFiles(root: dir)
+        let resolvedMark = Mark(
+            id: "m1",
+            start: 1.0,
+            end: 2.0,
+            kind: .noise,
+            note: "pop",
+            amount: .normal,
+            keep: [],
+            status: "resolved",
+            created: "2026-12-17T00:00:00Z",
+            updated: "2026-12-17T00:00:00Z"
+        )
+        let openMark = Mark(
+            id: "m2",
+            start: 4.0,
+            end: 5.0,
+            kind: .beat,
+            note: "",
+            amount: .normal,
+            keep: [],
+            status: "open",
+            created: "2026-12-16T23:59:00Z",
+            updated: "2026-12-16T23:59:00Z"
+        )
+        pf.write(MarksFile(marks: [resolvedMark, openMark]), "marks.json")
+
+        let afterMarks = try XCTUnwrap(cache.summary(for: dir))
+        XCTAssertEqual(afterMarks.marks_count, 2)
+        XCTAssertEqual(afterMarks.resolved_count, 1)
+        XCTAssertEqual(afterMarks.updated, "2026-12-17T00:00:00Z")
+        XCTAssertEqual(cache.missCount, 3)
+        XCTAssertEqual(cache.summary(for: dir), afterMarks)
+        XCTAssertEqual(cache.missCount, 3)
+
+        // Creating master.json + master.wav updates has_master; deleting master.wav invalidates stamp
+        try Data("RIFFwav".utf8).write(to: dir.appendingPathComponent("master.wav"))
+        let master = MasterFile(
+            file: "master.wav",
+            created: "2026-12-17T01:00:00Z",
+            duration: 120.0,
+            inputs: MasterFile.Inputs(fixes: [], settings: MasterSettings()),
+            changed: [],
+            loudness: MasterFile.Loudness(
+                on: false,
+                target: -14.0,
+                ceiling: -1.0,
+                before: MasterFile.Level(i: -16.0, tp: -1.5),
+                gain_db: 0.0,
+                after: MasterFile.Level(i: -16.0, tp: -1.5),
+                stopped_by_peak: false
+            ),
+            warnings: []
+        )
+        pf.write(master, "master.json")
+        let withMaster = try XCTUnwrap(cache.summary(for: dir))
+        XCTAssertTrue(withMaster.has_master)
+        XCTAssertEqual(cache.missCount, 4)
+
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("master.wav"))
+        let withoutAudio = try XCTUnwrap(cache.summary(for: dir))
+        XCTAssertFalse(withoutAudio.has_master)
+        XCTAssertEqual(cache.missCount, 5)
+        XCTAssertEqual(cache.summary(for: dir), withoutAudio)
+        XCTAssertEqual(cache.missCount, 5)
+
+        // Closed project full state can be loaded off MainActor and matches AppModel.linkProjectState
+        let detachedState = await Task.detached {
+            AppModel.readClosedLinkProjectState(inDir: dir)
+        }.value
+        let unwrappedDetached = try XCTUnwrap(detachedState)
+        let mainState = await MainActor.run {
+            AppModel().linkProjectState(slug: "cached-song", inDir: dir)
+        }
+        XCTAssertEqual(unwrappedDetached, mainState)
+        XCTAssertEqual(unwrappedDetached.marks.count, 2)
+    }
 }

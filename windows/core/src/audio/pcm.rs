@@ -314,24 +314,43 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     find_ffmpeg_from(exe_dir.as_deref(), &|k| std::env::var_os(k).map(PathBuf::from))
 }
 
+fn is_packaged_bundle(dir: &Path) -> bool {
+    dir.join("bundle-manifest.json").is_file()
+        || dir.join("engine").join("python.exe").is_file()
+        || dir.join("engine").join("python3").is_file()
+        || dir.join("engine").join("python").join("python.exe").is_file()
+        || dir.join("engine").join("python").join("python3").is_file()
+}
+
 pub fn find_ffmpeg_from(exe_dir: Option<&Path>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
     if let Some(p) = env("AFTERTAKE_FFMPEG").filter(|p| p.is_file()) {
         return Some(p);
     }
-    let mut engine_dirs: Vec<PathBuf> = env("AFTERTAKE_ENGINE_DIR").into_iter().collect();
+    let packaged = exe_dir.is_some_and(is_packaged_bundle);
+    let mut engine_dirs: Vec<PathBuf> = if packaged { Vec::new() } else { env("AFTERTAKE_ENGINE_DIR").into_iter().collect() };
     if let Some(dir) = exe_dir {
         for p in [dir.join(name), dir.join("engine").join(name)] {
             if p.is_file() {
                 return Some(p);
             }
         }
-        engine_dirs.extend(dir.ancestors().map(|a| a.join("engine")).filter(|e| e.join("pyproject.toml").is_file()));
+        if packaged {
+            if let Some(p) = imageio_ffmpeg_in(&dir.join("engine")) {
+                return Some(p);
+            }
+            engine_dirs.push(dir.join("engine"));
+        } else {
+            engine_dirs.extend(dir.ancestors().map(|a| a.join("engine")).filter(|e| e.join("pyproject.toml").is_file()));
+        }
     }
     for engine in engine_dirs {
         if let Some(p) = imageio_ffmpeg_in(&engine.join(".venv")) {
             return Some(p);
         }
+    }
+    if packaged {
+        return None;
     }
     let path = env("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
@@ -770,5 +789,34 @@ mod tests {
         fs::write(&named, "").unwrap();
         let env = |k: &str| (k == "AFTERTAKE_FFMPEG").then(|| named.clone());
         assert_eq!(find_ffmpeg_from(Some(&app), &env), Some(named.clone()));
+    }
+
+    #[test]
+    fn packaged_bundle_does_not_fall_back_to_path_or_parent_venv() {
+        let dir = TestDir::new("pcm-packaged");
+        let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+
+        // A parent workspace engine/.venv and a PATH directory both exist
+        let parent_bin = dir.path().join("engine").join(".venv").join("Lib").join("site-packages").join("imageio_ffmpeg").join("binaries");
+        fs::create_dir_all(&parent_bin).unwrap();
+        fs::write(dir.path().join("engine").join("pyproject.toml"), "").unwrap();
+        fs::write(parent_bin.join("ffmpeg-win-x86_64"), "").unwrap();
+
+        let path_dir = dir.path().join("pathbin");
+        fs::create_dir_all(&path_dir).unwrap();
+        fs::write(path_dir.join(name), "").unwrap();
+
+        let bundle = dir.path().join("dist").join("AfterTake-win-x64");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("bundle-manifest.json"), "{}").unwrap();
+
+        let with_path = |k: &str| (k == "PATH").then(|| path_dir.clone());
+        assert_eq!(find_ffmpeg_from(Some(&bundle), &with_path), None);
+
+        // Bundled engine/ffmpeg(.exe) is accepted even when packaged
+        let bundled = bundle.join("engine").join(name);
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        fs::write(&bundled, "").unwrap();
+        assert_eq!(find_ffmpeg_from(Some(&bundle), &with_path), Some(bundled));
     }
 }

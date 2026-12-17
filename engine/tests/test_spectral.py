@@ -295,6 +295,7 @@ def test_mcp_instructions_stay_short_and_put_the_rules_first():
 
 def test_mcp_find_donors(tmp_path, monkeypatch):
     from aftertake_engine import mcp_server
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path))
     p, _ = _chorus_song(tmp_path)
     _mark(p, start=8.55, end=8.75)
     r = mcp_server.find_donors(str(p.root), "m1")

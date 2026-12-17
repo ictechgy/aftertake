@@ -137,6 +137,7 @@ final class AppModel: ObservableObject {
     @Published var linkAllowLAN: Bool = UserDefaults.standard.bool(forKey: "afterTakeLinkAllowLAN")
     var linkServer: AfterTakeLinkServer?
     let linkDeviceStore = UserDefaultsLinkDeviceStore()
+    let linkSummaryCache = LinkSummaryCache()
     var linkServerID: String {
         if let existing = UserDefaults.standard.string(forKey: "afterTakeLink.serverID"), !existing.isEmpty {
             return existing

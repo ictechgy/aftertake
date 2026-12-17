@@ -16,7 +16,7 @@ from . import _os
 from . import lyrics as L
 from . import stems
 from .messages import t as tr
-from .project import SCHEMA_VERSION, Project, ProjectError, decode, file_lock, now_iso, probe, projects_root, read_json, safe_project_path, write_json
+from .project import SCHEMA_VERSION, Project, ProjectError, audio_duration, file_lock, now_iso, probe, projects_root, read_json, safe_project_path, write_json
 from .songfile import Song, parse_song
 
 AUDIO_EXTENSIONS = stems.STEM_EXTENSIONS
@@ -598,7 +598,7 @@ def _import_project(src: Path, audio: Path, song: Song, suno_words: str | Path |
         try:
             shutil.copy2(audio, tmp_audio)
             _os.publish_mode(tmp_audio)
-            duration = len(decode(Path(tmp_audio), sr, ch)) / sr
+            duration = audio_duration(Path(tmp_audio), sr, ch)
             _os.replace(tmp_audio, target)
         except BaseException:
             Path(tmp_audio).unlink(missing_ok=True)

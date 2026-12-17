@@ -439,14 +439,14 @@ def test_concurrent_import_exclusively_claims_destination(tmp_path, monkeypatch)
     source = tmp_path / "mix.wav"
     encode(np.zeros((SR, 2), dtype=np.float32), source, SR)
     claimed, release = Event(), Event()
-    original_decode = importer.decode
+    original_duration = importer.audio_duration
 
-    def paused_decode(*args):
+    def paused_duration(*args):
         claimed.set()
         assert release.wait(10)
-        return original_decode(*args)
+        return original_duration(*args)
 
-    monkeypatch.setattr(importer, "decode", paused_decode)
+    monkeypatch.setattr(importer, "audio_duration", paused_duration)
     with ThreadPoolExecutor(max_workers=1) as pool:
         winner = pool.submit(import_song, source, slug="race")
         try:
@@ -475,7 +475,7 @@ def test_failed_new_import_only_removes_its_own_claim(tmp_path, monkeypatch):
     def fail(*args):
         raise OSError("decode failure")
 
-    monkeypatch.setattr(importer, "decode", fail)
+    monkeypatch.setattr(importer, "audio_duration", fail)
     with pytest.raises(ProjectError):
         import_song(source, slug="busy")
     assert (existing / "owner").read_text(encoding="utf-8") == "in progress"
@@ -548,3 +548,29 @@ def test_force_rollback_removes_new_audio_extension_and_previously_absent_files(
     assert (dst / "old.wav").read_bytes() == src.read_bytes()
     for name in ("audio.wav", "marks.json", "candidates.json", "lyrics.json"):
         assert not (dst / name).exists()
+
+
+def test_import_measures_duration_via_streaming_without_full_decode(tmp_path, monkeypatch):
+    from aftertake_engine import importer
+    from aftertake_engine.project import audio_duration, probe
+
+    projects = tmp_path / "projects"
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(projects))
+    src_pcm = tmp_path / "pcm.wav"
+    src_f32 = tmp_path / "f32.wav"
+    x = (np.sin(2 * np.pi * 220 * np.arange(int(1.25 * SR)) / SR) * 0.2).astype(np.float32)
+    stereo = np.stack([x, x], axis=1)
+    encode(stereo, src_pcm, SR)
+    encode(stereo, src_f32, SR, float32=True)
+
+    sr1, ch1 = probe(src_pcm)
+    assert audio_duration(src_pcm, sr1, ch1) == pytest.approx(len(decode(src_pcm, sr1, ch1)) / sr1, abs=1e-6)
+    sr2, ch2 = probe(src_f32)
+    assert audio_duration(src_f32, sr2, ch2) == pytest.approx(len(decode(src_f32, sr2, ch2)) / sr2, abs=1e-6)
+
+    def forbid_decode(*args, **kwargs):
+        raise AssertionError("import_song must use streaming audio_duration, not full decode()")
+
+    monkeypatch.setattr(importer, "decode", forbid_decode, raising=False)
+    dst = import_song(src_f32, slug="streamed")
+    assert read_json(dst / "project.json")["duration"] == pytest.approx(1.25, abs=1e-4)

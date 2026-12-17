@@ -56,6 +56,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _meterR;
     private string _status = "AfterTake";
     private HashSet<string>? _projectsBeforeImport;
+    private enum WorkbenchView { None, Library, Song, Beat }
+    private WorkbenchView _viewKind;
+    private Grid? _songLayout;
+    private Border? _songTransportHost;
+    private Border? _songSidePanelHost;
+    private int _speedIndex = 3;
 
     public MainWindow(AfterTakeCoreClient core)
     {
@@ -79,8 +85,18 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_disposed) return;
         _disposed = true;
         _pump.Stop();
+        ResetSongShell();
+        ResetBeatShell();
+        _viewKind = WorkbenchView.None;
         _timeline.Detach();
         _timeline.ClearSpectrum();
+    }
+
+    private void ResetSongShell()
+    {
+        _songLayout = null;
+        _songTransportHost = null;
+        _songSidePanelHost = null;
     }
 
     public void ShowError(string message) => _ = Alert("AfterTake", message);
@@ -220,6 +236,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void ShowLibrary()
     {
         _projectDir = null;
+        ResetSongShell();
+        ResetBeatShell();
+        _viewKind = WorkbenchView.Library;
+        _playButton = null; _timeLabel = null; _slotLabel = null; _meterL = null; _meterR = null;
+        _statusLabel = null; _progressLabel = null; _progressBar = null; _cancelButton = null;
         _timeline.Detach();
         _timeline.ClearSpectrum();
         _root.Children.Clear();
@@ -290,7 +311,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (file is null) return;
         _projectsBeforeImport = ExistingProjects();
         _jobs.Begin("곡을 가져오는 중이에요");
-        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", file.Path } });
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--", file.Path } });
         _jobs.Track(EngineJobs.JobOf(job));
         ShowLibrary();
     }
@@ -324,6 +345,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _projectDir = null;
             await _core.CommandAsync(new { type = "OpenProject", dir = folder });
             _projectVersion++;
+            _viewKind = WorkbenchView.None;
+            ResetSongShell();
+            ResetBeatShell();
+            _speedIndex = 3;
             _timeline.ClearSpectrum();
             _timeline.ResetView();
             string projectFile = Path.Combine(folder, "project.json");
@@ -361,7 +386,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         await Safe(async () =>
         {
             await _core.CommandAsync(new { type = "CloseProject" });
-            _projectDir = null; _state = null; _timeline.ClearPeaks();
+            _projectDir = null; _state = null; _speedIndex = 3; _timeline.ClearPeaks();
             _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
             _projectVersion++;
             ShowLibrary();
@@ -393,40 +418,54 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void ShowWorkbench()
     {
-        _timeline.Detach();
-        _root.Children.Clear();
-        var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _root.Children.Add(layout);
+        if (_viewKind != WorkbenchView.Song || _songLayout is null || _songTransportHost is null || _songSidePanelHost is null)
+        {
+            ResetBeatShell();
+            _timeline.Detach();
+            _root.Children.Clear();
+            var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        PopulateTransportBar(layout);
+            _songTransportHost = new Border();
+            Grid.SetRow(_songTransportHost, 0);
+            layout.Children.Add(_songTransportHost);
 
-        var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
-        Grid.SetRow(body, 1);
-        layout.Children.Add(body);
+            var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+            Grid.SetRow(body, 1);
+            layout.Children.Add(body);
 
-        body.Children.Add(_timeline.Attach());
+            body.Children.Add(_timeline.Attach());
 
-        var sidePanel = BuildSidePanel();
-        Grid.SetColumn(sidePanel, 1);
-        body.Children.Add(sidePanel);
+            _songSidePanelHost = new Border();
+            Grid.SetColumn(_songSidePanelHost, 1);
+            body.Children.Add(_songSidePanelHost);
 
-        PopulateFooter(layout);
+            PopulateFooter(layout);
+            _songLayout = layout;
+            _root.Children.Add(layout);
+            _viewKind = WorkbenchView.Song;
+        }
+        else
+        {
+            UpdateFooter();
+        }
+
+        _songTransportHost.Child = BuildTransportBar();
+        _songSidePanelHost.Child = BuildSidePanel();
 
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
+        _timeline.Invalidate();
     }
 
-    private void PopulateTransportBar(Grid layout)
+    private FrameworkElement BuildTransportBar()
     {
         var panel = new StackPanel { Spacing = 8, Padding = new Thickness(18, 12, 18, 12), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
-        Grid.SetRow(panel, 0);
-        layout.Children.Add(panel);
 
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(row);
@@ -440,8 +479,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         row.Children.Add(Button("구간 반복", async () => { _core.SongSetLooping(!_core.TrySnapshot(out var s) || !s.IsLooping); await Task.CompletedTask; }));
         row.Children.Add(new TextBlock { Text = "L", VerticalAlignment = VerticalAlignment.Center }); _meterL = Ui.Meter(); row.Children.Add(_meterL);
         row.Children.Add(new TextBlock { Text = "R", VerticalAlignment = VerticalAlignment.Center }); _meterR = Ui.Meter(); row.Children.Add(_meterR);
-        var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = 3 };
-        speed.SelectionChanged += (_, _) => _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[Math.Clamp(speed.SelectedIndex, 0, 3)] });
+        var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = _speedIndex };
+        speed.SelectionChanged += (_, _) =>
+        {
+            _speedIndex = Math.Clamp(speed.SelectedIndex, 0, 3);
+            _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[_speedIndex] });
+        };
         row.Children.Add(speed);
         row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
         row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job); await Task.CompletedTask; }));
@@ -487,6 +530,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
         options.Children.Add(_timeline.BuildScroll());
+        return panel;
     }
 
     private void PopulateFooter(Grid layout)
@@ -494,15 +538,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 8, 16, 8), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
         Grid.SetRow(panel, 2);
         layout.Children.Add(panel);
-        _statusLabel = new TextBlock { Text = Strings.Render(_state?["status"]) ?? _status, TextTrimming = TextTrimming.CharacterEllipsis };
-        _progressLabel = new TextBlock { Text = _jobs.Progress, FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
-        _progressBar = new ProgressBar
-        {
-            Height = 4,
-            Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed,
-            IsIndeterminate = _jobs.Busy && _jobs.Percent is null,
-        };
-        if (_jobs.Busy && _jobs.Percent is double pct) _progressBar.Value = pct;
+        _statusLabel = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+        _progressLabel = new TextBlock { FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
+        _progressBar = new ProgressBar { Height = 4 };
         panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel);
         panel.Children.Add(_progressBar);
         _cancelButton = Button("취소", async () =>
@@ -510,8 +548,22 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _jobs.Cancel();
             await Task.CompletedTask;
         });
-        _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(_cancelButton);
+        UpdateFooter();
+    }
+
+    private void UpdateFooter()
+    {
+        if (_statusLabel is not null) _statusLabel.Text = Strings.Render(_state?["status"]) ?? _status;
+        if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
+        if (_progressBar is not null)
+        {
+            _progressBar.Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed;
+            _progressBar.IsIndeterminate = _jobs.Busy && _jobs.Percent is null;
+            if (_jobs.Busy && _jobs.Percent is double pct) _progressBar.Value = pct;
+        }
+        if (_cancelButton is not null)
+            _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private string? StemSummaryBadge()

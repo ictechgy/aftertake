@@ -18,6 +18,40 @@ public sealed partial class MainWindow
     private string? _beatPianoTrackId;
     private int _beatPianoOctave = 4;
     private int _beatPianoLen = 2;
+    private Grid? _beatPage;
+    private Border? _beatHeaderHost;
+    private Border? _beatSectionsHost;
+    private ScrollViewer? _beatEditorScroll;
+    private ScrollViewer? _beatInstrumentsScroll;
+    private Border? _beatFooterHost;
+    private SolidColorBrush? _beatActiveFillBrush;
+    private SolidColorBrush? _beatDrumInactiveFillBrush;
+    private SolidColorBrush? _beatBlackKeyFillBrush;
+    private SolidColorBrush? _beatWhiteKeyFillBrush;
+    private SolidColorBrush? _beatActiveInkBrush;
+    private SolidColorBrush? _beatInactiveInkBrush;
+    private SolidColorBrush? _beatRollInactiveInkBrush;
+
+    private void EnsureBeatBrushes()
+    {
+        _beatActiveFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 63, 122, 207));
+        _beatDrumInactiveFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 240, 243));
+        _beatBlackKeyFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 224, 224, 229));
+        _beatWhiteKeyFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 243, 243, 246));
+        _beatActiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
+        _beatInactiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 70, 74));
+        _beatRollInactiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 80, 80, 84));
+    }
+
+    private void ResetBeatShell()
+    {
+        _beatPage = null;
+        _beatHeaderHost = null;
+        _beatSectionsHost = null;
+        _beatEditorScroll = null;
+        _beatInstrumentsScroll = null;
+        _beatFooterHost = null;
+    }
 
     private bool IsBeatProject => _state?["project"]?["kind"]?.GetValue<string>() == "beat";
 
@@ -75,13 +109,59 @@ public sealed partial class MainWindow
         if (_beatSectionId is null || !Sections(beat).Any(s => s?["id"]?.GetValue<string>() == _beatSectionId))
             _beatSectionId = Sections(beat).FirstOrDefault()?["id"]?.GetValue<string>();
 
-        _timeline.Detach();
-        _root.Children.Clear();
-        var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
-        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        EnsureBeatBrushes();
+        if (_viewKind != WorkbenchView.Beat || _beatPage is null || _beatHeaderHost is null || _beatSectionsHost is null
+            || _beatEditorScroll is null || _beatInstrumentsScroll is null || _beatFooterHost is null)
+        {
+            ResetSongShell();
+            _timeline.Detach();
+            _root.Children.Clear();
+            var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
+            _beatHeaderHost = new Border();
+            Grid.SetRow(_beatHeaderHost, 0);
+            page.Children.Add(_beatHeaderHost);
+
+            var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
+
+            _beatSectionsHost = new Border();
+            body.Children.Add(_beatSectionsHost);
+
+            _beatEditorScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Grid.SetColumn(_beatEditorScroll, 1);
+            body.Children.Add(_beatEditorScroll);
+
+            _beatInstrumentsScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+            Grid.SetColumn(_beatInstrumentsScroll, 2);
+            body.Children.Add(_beatInstrumentsScroll);
+
+            Grid.SetRow(body, 1);
+            page.Children.Add(body);
+
+            _beatFooterHost = new Border();
+            Grid.SetRow(_beatFooterHost, 2);
+            page.Children.Add(_beatFooterHost);
+
+            _beatPage = page;
+            _root.Children.Add(page);
+            _viewKind = WorkbenchView.Beat;
+        }
+
+        _beatHeaderHost.Child = BuildBeatHeader(beat);
+        _beatSectionsHost.Child = BuildBeatSections(beat);
+        _beatEditorScroll.Content = BuildBeatEditor(beat);
+        _beatInstrumentsScroll.Content = BuildBeatInstruments(beat);
+        _beatFooterHost.Child = BuildBeatFooter(beat);
+    }
+
+    private FrameworkElement BuildBeatHeader(JsonObject beat)
+    {
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(16, 10, 16, 10), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255), VerticalAlignment = VerticalAlignment.Center };
         header.Children.Add(Button("Library", CloseProjectAsync));
         header.Children.Add(new TextBlock { Text = _state?["project"]?["title"]?.GetValue<string>() ?? "Beat", FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 12, 0) });
@@ -114,19 +194,11 @@ public sealed partial class MainWindow
             _core.BeatSetLoop(0, Math.Max(0.1, _timeline.Duration), _beatLooping);
             return Task.CompletedTask;
         }));
-        Grid.SetRow(header, 0); page.Children.Add(header);
+        return header;
+    }
 
-        var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
-        BuildBeatSections(beat, body);
-        var editor = BuildBeatEditor(beat);
-        Grid.SetColumn(editor, 1); body.Children.Add(editor);
-        var instruments = BuildBeatInstruments(beat);
-        Grid.SetColumn(instruments, 2); body.Children.Add(instruments);
-        Grid.SetRow(body, 1); page.Children.Add(body);
-
+    private FrameworkElement BuildBeatFooter(JsonObject beat)
+    {
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 8, 14, 8), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
         footer.Children.Add(Button("Bounce WAV", async () =>
         {
@@ -175,11 +247,10 @@ public sealed partial class MainWindow
             footer.Children.Add(_progressLabel); footer.Children.Add(_progressBar); footer.Children.Add(_cancelButton);
         }
         else { _progressLabel = null; _progressBar = null; _cancelButton = null; }
-        Grid.SetRow(footer, 2); page.Children.Add(footer);
-        _root.Children.Add(page);
+        return footer;
     }
 
-    private void BuildBeatSections(JsonObject beat, Grid body)
+    private FrameworkElement BuildBeatSections(JsonObject beat)
     {
         var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
         panel.Children.Add(new TextBlock { Text = "Sections", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
@@ -195,8 +266,7 @@ public sealed partial class MainWindow
                 row.Children.Add(Button("×", async () => { _core.BeatRemoveSection(id); if (_beatSectionId == id) _beatSectionId = null; await RefreshStateAsync(); }));
             panel.Children.Add(row);
         }
-        var scroll = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        body.Children.Add(scroll);
+        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
     }
 
     private FrameworkElement BuildBeatEditor(JsonObject beat)
@@ -231,14 +301,19 @@ public sealed partial class MainWindow
             string id = track["id"]?.GetValue<string>() ?? "";
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             AddStepLabel(grid, track["name"]?.GetValue<string>() ?? id, 0, r + 1);
+            var trackHitSteps = new HashSet<int>();
+            if (hits?[id] is JsonArray hitArray)
+                foreach (JsonNode? hitNode in hitArray)
+                    if (hitNode?["step"]?.GetValue<int>() is int s)
+                        trackHitSteps.Add(s);
             for (int step = 0; step < 16; step++)
             {
                 int selectedStep = step;
                 int patternStep = _beatPatternBar * 16 + selectedStep;
-                bool active = (hits?[id] as JsonArray)?.Any(hit => hit?["step"]?.GetValue<int>() == patternStep) == true;
+                bool active = trackHitSteps.Contains(patternStep);
                 var button = new Button { Content = active ? "●" : "·", Padding = new Thickness(2), MinWidth = 24, MinHeight = 34,
-                    Background = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 63, 122, 207) : Windows.UI.Color.FromArgb(255, 240, 240, 243)),
-                    Foreground = new SolidColorBrush(active ? Windows.UI.Color.FromArgb(255, 255, 255, 255) : Windows.UI.Color.FromArgb(255, 70, 70, 74)) };
+                    Background = active ? _beatActiveFillBrush : _beatDrumInactiveFillBrush,
+                    Foreground = active ? _beatActiveInkBrush : _beatInactiveInkBrush };
                 button.Click += (_, _) => _ = BeatEditAsync(() => _core.BeatToggleHit(_beatSectionId ?? "", id, patternStep));
                 Grid.SetColumn(button, step + 1); Grid.SetRow(button, r + 1); grid.Children.Add(button);
             }
@@ -276,7 +351,7 @@ public sealed partial class MainWindow
         bassSound.SelectionChanged += (_, _) => _ = BeatEditAsync(() => _core.BeatSetBass(sound: bassSound.SelectedItem?.ToString()));
         parts.Children.Add(keySound); parts.Children.Add(bassSound); panel.Children.Add(parts);
         BuildBeatPianoRoll(beat, panel);
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
     }
 
     private void BuildBeatPianoRoll(JsonObject beat, StackPanel panel)
@@ -319,6 +394,23 @@ public sealed partial class MainWindow
 
         string[] noteNames = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
         int basePitch = (_beatPianoOctave + 1) * 12;
+        int barOffset = (_beatPatternBar - clipStartBar) * 16;
+        var noteCells = new Dictionary<(int Pitch, int Col), (JsonObject Note, bool IsHead)>();
+        foreach (JsonObject note in notes)
+        {
+            if (note["pitch"]?.GetValue<int>() is not int nPitch || nPitch < basePitch || nPitch > basePitch + 12) continue;
+            double nStart = note["step"]?.GetValue<double>() ?? -1;
+            double nLen = Math.Max(0.25, note["len"]?.GetValue<double>() ?? 1);
+            int cStart = Math.Max(0, (int)Math.Floor(nStart - 0.05) - barOffset);
+            int cEnd = Math.Min(15, (int)Math.Ceiling(nStart + nLen - 0.05) - barOffset);
+            for (int col = cStart; col <= cEnd; col++)
+            {
+                double clipStep = barOffset + col;
+                if (clipStep >= nStart - 0.05 && clipStep < nStart + nLen - 0.05)
+                    noteCells.TryAdd((nPitch, col), (note, Math.Abs(nStart - clipStep) < 0.05));
+            }
+        }
+
         var roll = new Grid { ColumnSpacing = 2, RowSpacing = 2 };
         roll.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(56) });
         for (int s = 0; s < 16; s++) roll.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -336,30 +428,18 @@ public sealed partial class MainWindow
             AddStepLabel(roll, $"{noteNames[semi]}{octave}", 0, rowIdx + 1);
             for (int col = 0; col < 16; col++)
             {
-                double clipStep = (_beatPatternBar - clipStartBar) * 16 + col;
-                JsonObject? hitNote = notes.FirstOrDefault(n =>
-                {
-                    if ((n["pitch"]?.GetValue<int>() ?? -1) != pitch) return false;
-                    double nStart = n["step"]?.GetValue<double>() ?? -1;
-                    double nLen = Math.Max(0.25, n["len"]?.GetValue<double>() ?? 1);
-                    return clipStep >= nStart - 0.05 && clipStep < nStart + nLen - 0.05;
-                });
+                double clipStep = barOffset + col;
+                JsonObject? hitNote = noteCells.TryGetValue((pitch, col), out var hit) ? hit.Note : null;
                 bool active = hitNote is not null;
-                bool isHead = hitNote is not null && Math.Abs((hitNote["step"]?.GetValue<double>() ?? -1) - clipStep) < 0.05;
+                bool isHead = active && hit.IsHead;
                 var cell = new Button
                 {
                     Content = isHead ? "●" : active ? "─" : "·",
                     Padding = new Thickness(1),
                     MinWidth = 22,
                     MinHeight = 24,
-                    Background = new SolidColorBrush(active
-                        ? Windows.UI.Color.FromArgb(255, 63, 122, 207)
-                        : black
-                            ? Windows.UI.Color.FromArgb(255, 224, 224, 229)
-                            : Windows.UI.Color.FromArgb(255, 243, 243, 246)),
-                    Foreground = new SolidColorBrush(active
-                        ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
-                        : Windows.UI.Color.FromArgb(255, 80, 80, 84)),
+                    Background = active ? _beatActiveFillBrush : (black ? _beatBlackKeyFillBrush : _beatWhiteKeyFillBrush),
+                    Foreground = active ? _beatActiveInkBrush : _beatRollInactiveInkBrush,
                 };
                 int capturedPitch = pitch;
                 cell.IsEnabled = clipStep >= 0;
@@ -432,7 +512,7 @@ public sealed partial class MainWindow
                 panel.Children.Add(actions);
             }
         }
-        return new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return panel;
     }
 
     private void AddBeatMixerRow(Panel panel, JsonObject? mixer, string id, string name, double defaultGain, double defaultPan)
