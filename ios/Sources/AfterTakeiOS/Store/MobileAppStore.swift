@@ -1,5 +1,6 @@
 import AfterTakeCore
 import AVFoundation
+import CryptoKit
 import Foundation
 import MediaPlayer
 import SwiftUI
@@ -1490,6 +1491,27 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
+    internal static func isRetryableRejectionReason(_ reason: String?) -> Bool {
+        guard let reason else { return false }
+        switch reason {
+        case "receipts_unreadable", "marks_unreadable", "settings_unreadable", "busy", "project_not_open", "save_failed":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func remapMarks(_ marks: inout [Mark], using idRemaps: [String: String]) {
+        guard !idRemaps.isEmpty else { return }
+        for (prov, canon) in idRemaps {
+            if marks.contains(where: { $0.id == canon }) {
+                marks.removeAll { $0.id == prov }
+            } else if let idx = marks.firstIndex(where: { $0.id == prov }) {
+                marks[idx].id = canon
+            }
+        }
+    }
+
     func flushAllPendingOps() async {
         guard !isFlushingAll else { return }
         isFlushingAll = true
@@ -1552,19 +1574,39 @@ final class MobileAppStore: ObservableObject {
                         idRemaps[prov] = canon
                     }
                 }
-                if !idRemaps.isEmpty, let sel = selectedMarkID, let mapped = idRemaps[sel] {
-                    selectedMarkID = mapped
+                if !idRemaps.isEmpty {
+                    if let sel = selectedMarkID, let mapped = idRemaps[sel] {
+                        selectedMarkID = mapped
+                    }
+                    if activeSlug == slug, var state = projectState {
+                        remapMarks(&state.marks, using: idRemaps)
+                        projectState = state
+                        writeCachedState(state, slug: slug)
+                        updateStrip(slug: slug, state: state)
+                    } else if var cached = readCachedState(slug: slug) {
+                        remapMarks(&cached.marks, using: idRemaps)
+                        writeCachedState(cached, slug: slug)
+                    }
                 }
 
-                // only what this request carried: an answer never takes out an op it was not sent
-                let handledIDs = Set(resp.receipts.compactMap { r in
-                    (r.status == "applied" || r.status == "duplicate" || r.status == "rejected") ? r.op_id : nil
-                }).intersection(sentIDs)
-                if resp.receipts.contains(where: { $0.status == "rejected" && $0.reason == "project_not_open" }) {
-                    showToast("Mac에서 이 곡을 열어야 실행할 수 있어요")
-                } else if resp.receipts.contains(where: { $0.status == "rejected" && $0.reason == "marks_unreadable" }) {
-                    showToast("Mac의 marks.json을 읽을 수 없어 변경을 건너뛰었어요")
-                } else if resp.receipts.contains(where: { $0.status == "rejected" }) {
+                // Partition receipts: retryable rejections remain queued for later flush;
+                // only applied, duplicate, or permanent rejections leave the pending queue.
+                let chunkReceipts = resp.receipts.filter { sentIDs.contains($0.op_id) }
+                let retryableRejected = chunkReceipts.filter { $0.status == "rejected" && Self.isRetryableRejectionReason($0.reason) }
+                let permanentRejected = chunkReceipts.filter { $0.status == "rejected" && !Self.isRetryableRejectionReason($0.reason) }
+                let handledIDs = Set(chunkReceipts.compactMap { r -> String? in
+                    if r.status == "applied" || r.status == "duplicate" { return r.op_id }
+                    if r.status == "rejected", !Self.isRetryableRejectionReason(r.reason) { return r.op_id }
+                    return nil
+                })
+
+                if retryableRejected.contains(where: { $0.reason == "project_not_open" }) {
+                    showToast("Mac에서 이 곡을 열면 대기 중인 작업을 다시 시도해요")
+                } else if retryableRejected.contains(where: { $0.reason == "busy" }) {
+                    showToast("Mac에서 작업이 끝난 뒤 다시 시도해요")
+                } else if !retryableRejected.isEmpty {
+                    showToast("Mac 파일을 저장할 수 없어 대기열에 보관했어요")
+                } else if !permanentRejected.isEmpty {
                     showToast("일부 변경이 Mac에서 거부되어 건너뛰었어요")
                 }
 
@@ -1592,8 +1634,8 @@ final class MobileAppStore: ObservableObject {
                     break
                 }
                 pendingOpsBySlug = nextMap
-                // nothing of this batch was answered: sending it again now would get the same answer
-                if updatedQueue.isEmpty || handledIDs.isEmpty {
+                // Break when nothing left, nothing made progress, or a retryable condition requires waiting.
+                if updatedQueue.isEmpty || handledIDs.isEmpty || !retryableRejected.isEmpty {
                     break
                 }
             } catch LinkClientError.unauthorized {
@@ -1881,15 +1923,21 @@ final class MobileAppStore: ObservableObject {
         #endif
         let missing = projects.map(\.slug).filter { strips[$0] == nil }
         guard !missing.isEmpty else { return }
-        let files = missing.map { ($0, slugSupportDir($0).appendingPathComponent("state.json")) }
+        let files = missing.map { ($0, slugSupportDir($0).appendingPathComponent("state.json"), cacheOwnerToken(slug: $0)) }
         let pending = pendingOpsBySlug
         let sGen = sessionGeneration
         stripTask?.cancel()
         stripTask = Task { [weak self] in
-            for (slug, url) in files {
+            for (slug, url, ownerToken) in files {
                 let strip: LibraryStrip? = await Task.detached(priority: .utility) {
+                    let ownerURL = url.deletingLastPathComponent().appendingPathComponent(".cache_owner")
+                    if let ownerData = try? Data(contentsOf: ownerURL),
+                       String(data: ownerData, encoding: .utf8) != ownerToken {
+                        return nil
+                    }
                     guard let data = try? Data(contentsOf: url),
-                          let state = try? JSONDecoder().decode(LinkProjectState.self, from: data) else { return nil }
+                          let state = try? JSONDecoder().decode(LinkProjectState.self, from: data),
+                          state.project.slug == slug else { return nil }
                     return MobileAppStore.makeStrip(state: state, peaks: state.peaks)
                 }.value
                 guard !Task.isCancelled, let self, self.sessionGeneration == sGen else { return }
@@ -2019,12 +2067,24 @@ final class MobileAppStore: ObservableObject {
         showPairingSheet = true
     }
 
+    internal static func slugDirectoryName(serverID: String, slug: String) -> String {
+        let key = "\(serverID.utf8.count):\(serverID)|\(slug.utf8.count):\(slug)"
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let prefix = String(safeFilename(slug).prefix(32))
+        return prefix.isEmpty ? "p-\(hex)" : "\(prefix)-\(hex)"
+    }
+
+    private func cacheOwnerToken(slug: String) -> String {
+        "\(pairedServerID.utf8.count):\(pairedServerID)|\(slug.utf8.count):\(slug)"
+    }
+
     private func slugCacheDir(_ slug: String) -> URL {
-        serverCacheDir.appendingPathComponent(Self.safeFilename(slug), isDirectory: true)
+        serverCacheDir.appendingPathComponent(Self.slugDirectoryName(serverID: pairedServerID, slug: slug), isDirectory: true)
     }
 
     private func slugSupportDir(_ slug: String) -> URL {
-        serverSupportDir.appendingPathComponent(Self.safeFilename(slug), isDirectory: true)
+        serverSupportDir.appendingPathComponent(Self.slugDirectoryName(serverID: pairedServerID, slug: slug), isDirectory: true)
     }
 
     private func existingCachedAssetURL(for asset: LinkAsset, in dir: URL) -> URL? {
@@ -2191,14 +2251,24 @@ final class MobileAppStore: ObservableObject {
     }
 
     private func readCachedState(slug: String) -> LinkProjectState? {
-        let url = slugSupportDir(slug).appendingPathComponent("state.json")
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(LinkProjectState.self, from: data)
+        let dir = slugSupportDir(slug)
+        let ownerURL = dir.appendingPathComponent(".cache_owner")
+        if let ownerData = try? Data(contentsOf: ownerURL),
+           String(data: ownerData, encoding: .utf8) != cacheOwnerToken(slug: slug) {
+            return nil
+        }
+        let url = dir.appendingPathComponent("state.json")
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(LinkProjectState.self, from: data),
+              decoded.project.slug == slug else { return nil }
+        return decoded
     }
 
     private func writeCachedState(_ state: LinkProjectState, slug: String) {
         let dir = slugSupportDir(slug)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let ownerURL = dir.appendingPathComponent(".cache_owner")
+        try? Data(cacheOwnerToken(slug: slug).utf8).write(to: ownerURL, options: .atomic)
         let url = dir.appendingPathComponent("state.json")
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: url, options: .atomic)

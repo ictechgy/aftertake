@@ -144,8 +144,14 @@ impl Core {
             B::BeatRedo => self.with_beat(|b| Ok(json!({"changed": b.redo_once()?}))),
             B::BeatApplyProposal { id } => self.with_beat(|b| { b.handle_proposal(&id, true)?; Ok(json!({"handled": id, "applied": true})) }),
             B::BeatDismissProposal { id } => self.with_beat(|b| { b.handle_proposal(&id, false)?; Ok(json!({"handled": id, "applied": false})) }),
-            B::BeatBounceWav => self.with_beat(crate::beat::bounce::bounce_wav),
-            B::BeatExportToSong { title, open_dir } => self.with_beat(|b| crate::beat::bounce::export_to_song(b, title.as_deref(), open_dir.as_deref().map(Path::new))),
+            B::BeatBounceWav => {
+                let (root, doc) = self.with_beat(|b| Ok((b.root.clone(), b.doc.clone())))?;
+                crate::beat::bounce::bounce_wav_from(&root, &doc)
+            }
+            B::BeatExportToSong { title, open_dir } => {
+                let (root, meta, doc) = self.with_beat(|b| Ok((b.root.clone(), b.meta.clone(), b.doc.clone())))?;
+                crate::beat::bounce::export_to_song_from(&root, &meta, &doc, title.as_deref(), open_dir.as_deref().map(Path::new))
+            }
             B::BeatImportMidi { paths } => {
                 let root = self.with_beat(|b| Ok(b.root.clone()))?;
                 let mut args = vec!["beat-import-midi".to_string()];

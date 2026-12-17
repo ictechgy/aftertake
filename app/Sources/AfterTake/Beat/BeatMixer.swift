@@ -2,6 +2,7 @@ import AVFoundation
 import CFFTConvolver
 import Foundation
 import os
+import Synchronization
 
 /// The control thread owns snapshots and audition buffers. The callback borrows only the pointer-only
 /// render state, so neither voice starts nor snapshot changes need ARC operations on the audio thread.
@@ -74,6 +75,7 @@ final class BeatMixer {
 
     func meterSnapshot() -> BeatMeterSnapshot? { realtime.meters.pointee.snapshot() }
     func clearClipHold() { realtime.meters.pointee.clearClip() }
+    var renderLockMissCount: UInt64 { realtime.lockMisses.pointee.load(ordering: .relaxed) }
 
     /// Keep sounding voices while installing edited settings. Remap position when the song timebase changes.
     func install(_ s: BeatSnapshot, remap: ((Int) -> Int)? = nil, loop newLoop: Range<Int>?? = nil,
@@ -500,24 +502,29 @@ fileprivate struct BeatRenderGate: BitwiseCopyable {
     let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
     let state = UnsafeMutablePointer<BeatRenderState>.allocate(capacity: 1)
     let meters = UnsafeMutablePointer<BeatMeterExchange>.allocate(capacity: 1)
+    let lockMisses = UnsafeMutablePointer<Atomic<UInt64>>.allocate(capacity: 1)
 
     init() {
         lock.initialize(to: os_unfair_lock())
         meters.initialize(to: BeatMeterExchange())
         state.initialize(to: BeatRenderState())
+        lockMisses.initialize(to: Atomic(0))
     }
 
     func destroy() {
         state.deinitialize(count: 1)
         meters.deinitialize(count: 1)
+        lockMisses.deinitialize(count: 1)
         state.deallocate()
         meters.deallocate()
+        lockMisses.deallocate()
         lock.deallocate()
     }
 
     func render(_ n: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, host: UInt64 = 0) {
         guard n > 0 else { return }
         guard os_unfair_lock_trylock(lock) else {
+            lockMisses.pointee.wrappingAdd(1, ordering: .relaxed)
             l.update(repeating: 0, count: n)
             r.update(repeating: 0, count: n)
             return

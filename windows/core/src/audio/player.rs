@@ -153,6 +153,7 @@ pub struct Chain {
     resampler: Option<Resampler>,
     l: Vec<f32>,
     r: Vec<f32>,
+    beat_lock_misses: AtomicU64,
 }
 
 enum ChainSource {
@@ -161,10 +162,18 @@ enum ChainSource {
 }
 
 impl ChainSource {
-    fn fill(&mut self, left: &mut [f32], right: &mut [f32]) {
+    fn fill(&mut self, left: &mut [f32], right: &mut [f32], misses: &AtomicU64) {
         match self {
             ChainSource::Song(source) => source.fill(left, right),
-            ChainSource::Beat(mixer) => mixer.lock().unwrap_or_else(|e| e.into_inner()).render_stereo(left, right),
+            ChainSource::Beat(mixer) => {
+                if let Ok(mut guard) = mixer.try_lock() {
+                    guard.render_stereo(left, right);
+                } else {
+                    misses.fetch_add(1, Ordering::Relaxed);
+                    left.fill(0.0);
+                    right.fill(0.0);
+                }
+            }
         }
     }
 }
@@ -188,6 +197,7 @@ impl Chain {
             resampler,
             l: vec![0.0; OUT_BLOCK],
             r: vec![0.0; OUT_BLOCK],
+            beat_lock_misses: AtomicU64::new(0),
         }
     }
 
@@ -195,7 +205,11 @@ impl Chain {
     pub fn new_beat(mixer: crate::beat::SharedBeatMixer, device: OutputFormat) -> Chain {
         let source_rate = f64::from(crate::beat::schedule::SAMPLE_RATE);
         let resampler = if device.sample_rate == source_rate { None } else { Resampler::new(source_rate, device.sample_rate).ok() };
-        Chain { source: ChainSource::Beat(mixer), controls: None, resampler, l: vec![0.0; OUT_BLOCK], r: vec![0.0; OUT_BLOCK] }
+        Chain { source: ChainSource::Beat(mixer), controls: None, resampler, l: vec![0.0; OUT_BLOCK], r: vec![0.0; OUT_BLOCK], beat_lock_misses: AtomicU64::new(0) }
+    }
+
+    pub fn beat_lock_misses(&self) -> u64 {
+        self.beat_lock_misses.load(Ordering::Relaxed)
     }
 
     /// Whether the song's rate is converted to the device's.
@@ -222,7 +236,12 @@ impl Chain {
         if self.resampler.is_none() {
             if let ChainSource::Beat(mixer) = &self.source {
                 for block in out.chunks_mut(OUT_BLOCK.saturating_mul(channels)) {
-                    mixer.lock().unwrap_or_else(|e| e.into_inner()).render_interleaved(block, channels);
+                    if let Ok(mut guard) = mixer.try_lock() {
+                        guard.render_interleaved(block, channels);
+                    } else {
+                        self.beat_lock_misses.fetch_add(1, Ordering::Relaxed);
+                        block.fill(0.0);
+                    }
                 }
                 return;
             }
@@ -233,9 +252,10 @@ impl Chain {
             let m = (frames - done).min(OUT_BLOCK);
             let (l, r) = (&mut self.l[..m], &mut self.r[..m]);
             let source = &mut self.source;
+            let misses = &self.beat_lock_misses;
             match self.resampler.as_mut() {
-                Some(rs) => rs.process(l, r, &mut |il, ir| source.fill(il, ir)),
-                None => source.fill(l, r),
+                Some(rs) => rs.process(l, r, &mut |il, ir| source.fill(il, ir, misses)),
+                None => source.fill(l, r, misses),
             }
             for i in 0..m {
                 let frame = &mut out[(done + i) * channels..(done + i + 1) * channels];
@@ -937,4 +957,18 @@ mod tests {
     }
 
     const SPARE: usize = crate::audio::render::SPARE_SLOT;
+
+    #[test]
+    fn beat_chain_does_not_block_on_locked_mixer_and_counts_misses() {
+        let doc = crate::model::beat::starter_beat("boombap");
+        let mixer = std::sync::Arc::new(Mutex::new(crate::beat::BeatMixer::new(doc)));
+        let _guard = mixer.lock().unwrap();
+        for sample_rate in [f64::from(crate::beat::schedule::SAMPLE_RATE), 44_100.0] {
+            let mut chain = Chain::new_beat(mixer.clone(), OutputFormat { sample_rate, channels: 2 });
+            let mut out = vec![0.75f32; 512 * 2];
+            chain.process(&mut out, 2, None);
+            assert!(out.iter().all(|s| *s == 0.0), "expected silence on locked mixer at {sample_rate}");
+            assert!(chain.beat_lock_misses() >= 1, "expected lock miss count at {sample_rate}");
+        }
+    }
 }

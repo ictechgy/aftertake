@@ -135,7 +135,7 @@ pub struct LinkServer {
 }
 
 pub(super) fn default_bind_host() -> IpAddr {
-    net::tailscale_addresses().first().map_or(IpAddr::from([127, 0, 0, 1]), |a| a.ip)
+    net::tailscale_tunnel_addresses().first().map_or(IpAddr::from([127, 0, 0, 1]), |a| a.ip)
 }
 
 /// Filter the actual socket peer independently of the requested HTTP Host.
@@ -319,7 +319,7 @@ impl LinkServer {
         let chosen = match host {
             Some(h) => (is_allowed_local_host(h) && (self.core.options.allow_lan || is_tailscale_host(h)))
                 .then(|| h.trim().to_string())?,
-            None => self.advertised_host(&net::tailscale_addresses(), &net::local_ipv4_addresses())?,
+            None => self.advertised_host(&net::tailscale_tunnel_addresses(), &net::local_ipv4_addresses())?,
         };
         Some(LinkPairingPayload { host: chosen, port: self.core.port, pin: self.pin(), name: Some(self.core.options.server_name.clone()) })
     }
@@ -336,7 +336,7 @@ impl LinkServer {
     }
 
     pub fn status(&self) -> LinkStatus {
-        let tailscale = net::tailscale_addresses();
+        let tailscale = net::tailscale_tunnel_addresses();
         let local = net::local_ipv4_addresses();
         let (pin, pairing_open, left, connected) = {
             let st = self.core.lock();

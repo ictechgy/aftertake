@@ -56,6 +56,20 @@ pub struct Snapshot {
 }
 
 impl Core {
+    fn elapsed_us(&self) -> u64 {
+        self.started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64
+    }
+
+    pub(super) fn reset_file_poll_clock(&self) {
+        self.last_file_poll_us.store(self.elapsed_us(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn file_poll_due(&self, interval_ms: u64) -> bool {
+        let now_us = self.elapsed_us();
+        let prev_us = self.last_file_poll_us.load(std::sync::atomic::Ordering::Relaxed);
+        now_us.saturating_sub(prev_us) >= interval_ms.saturating_mul(1000)
+    }
+
     /// The events since the last call, oldest first.
     ///
     /// The project's files are looked at here (no more often than `poll_ms`), not on a thread of the core's:
@@ -65,10 +79,12 @@ impl Core {
     /// engine's 완성본) and the `engine_done` of a command it asked for; the caller then reads `GetAppState`.
     pub fn poll_events(&self) -> Vec<Value> {
         let interval = self.config.poll_ms.unwrap_or(500);
-        if interval > 0 {
+        if interval > 0 && self.file_poll_due(interval) {
+            let now_us = self.elapsed_us();
             let mut inner = self.lock();
             if let Some(s) = inner.session.as_mut().filter(|s| s.looked.elapsed() >= Duration::from_millis(interval)) {
                 s.looked = Instant::now();
+                self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
                 s.app.poll_files(&mut s.transport);
                 s.app.write_session_if_needed(&s.transport);
                 s.absorb_own_writes();
@@ -79,6 +95,7 @@ impl Core {
                 }
             } else if let Some(beat) = inner.beat.as_mut().filter(|b| b.looked.elapsed() >= Duration::from_millis(interval)) {
                 beat.looked = Instant::now();
+                self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
                 let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| beat.files.changed(name)).collect();
                 if changed.contains(&"beat.json") {
                     beat.reload_from_disk();
@@ -91,6 +108,8 @@ impl Core {
                 if !changed.is_empty() {
                     self.shared.push(json!({"type": "files_changed", "dir": beat.root.to_string_lossy(), "files": changed}));
                 }
+            } else if inner.session.is_none() && inner.beat.is_none() {
+                self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
             }
         }
         let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();

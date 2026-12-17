@@ -11,7 +11,7 @@
 //! - **What is not sane is refused.** A start or end that is not a number, a band outside 20 Hz..Nyquist, a
 //!   marker id that is not `[a-z0-9][a-z0-9_-]{0,31}` (a new one is made), a fix of another marker.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use super::project::{state_of_folder, state_of_open};
@@ -113,6 +113,26 @@ fn write_failed(f: &ProjectFiles, name: &str, e: CoreError) -> CoreError {
     }
 }
 
+fn remap_op(op: &LinkOp, id_map: &HashMap<String, String>) -> LinkOp {
+    let mut copy = op.clone();
+    if copy.op_type != LinkOpType::AddMark {
+        if let Some(mid) = copy.mark_id.as_deref().and_then(|id| id_map.get(id)) {
+            copy.mark_id = Some(mid.clone());
+        }
+    }
+    copy
+}
+
+fn record_id_remap(raw_op: &LinkOp, canonical: Option<&str>, id_map: &mut HashMap<String, String>) {
+    if raw_op.op_type == LinkOpType::AddMark {
+        if let (Some(prov), Some(canon)) = (raw_op.mark_id.as_deref(), canonical) {
+            if prov != canon {
+                id_map.insert(prov.to_string(), canon.to_string());
+            }
+        }
+    }
+}
+
 /// A batch for a project that is not open in the app: its files are read, changed and written here. None
 /// when the folder holds no project.
 pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<LinkOpBatchResponse>> {
@@ -144,14 +164,18 @@ pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<L
 
     let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
+    let mut id_map: HashMap<String, String> = HashMap::new();
     let (mut any_applied, mut marks_changed, mut settings_changed) = (false, false, false);
-    for op in &request.ops {
-        if let Some(dup) = receipts.duplicate(op) {
+    for raw_op in &request.ops {
+        if let Some(dup) = receipts.duplicate(raw_op) {
+            record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
             out.push(dup);
             continue;
         }
-        let r = apply_closed_op(op, &mut marks_file.marks, lyrics.as_ref(), lyrics_offset, &candidates, max_dur, nyquist);
+        let op = remap_op(raw_op, &id_map);
+        let r = apply_closed_op(&op, &mut marks_file.marks, lyrics.as_ref(), lyrics_offset, &candidates, max_dur, nyquist);
         if r.status == "applied" {
+            record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
             any_applied = true;
             match (op.op_type, &op.candidate_id) {
@@ -373,18 +397,22 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
 
     let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
+    let mut id_map: HashMap<String, String> = HashMap::new();
     let (mut applied_count, mut needs_flush, mut master_requested) = (0usize, false, false);
-    for op in &request.ops {
-        if let Some(dup) = receipts.duplicate(op) {
+    for raw_op in &request.ops {
+        if let Some(dup) = receipts.duplicate(raw_op) {
+            record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
             out.push(dup);
             continue;
         }
-        if app.marks_unreadable && op.op_type != LinkOpType::TriggerMaster {
-            out.push(rejected(op, op.mark_id.as_deref(), "marks_unreadable"));
+        let op = remap_op(raw_op, &id_map);
+        if app.marks_unreadable {
+            out.push(rejected(&op, op.mark_id.as_deref(), "marks_unreadable"));
             continue;
         }
-        let r = apply_open_op(app, deck, op, dir, max_dur, nyquist, master_busy || master_requested);
+        let r = apply_open_op(app, deck, &op, dir, max_dur, nyquist, master_busy || master_requested);
         if r.status == "applied" {
+            record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
             applied_count += 1;
             match op.op_type {
@@ -503,15 +531,19 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
             if !app.cards(&m).iter().any(|c| c.is_active()) && app.card_candidate(&id).is_none() {
                 return rejected(op, Some(&id), "no_active_effects");
             }
-            app.write_marks();
+            if !app.write_marks() {
+                return rejected(op, Some(&id), if app.marks_unreadable { "marks_unreadable" } else { "save_failed" });
+            }
             app.schedule_render(&id);
             applied(op, Some(&id))
         }
         LinkOpType::TriggerMaster => {
-            if master_busy {
+            if master_busy || app.has_pending_renders() {
                 return rejected(op, None, "busy");
             }
-            app.write_marks();
+            if !app.write_marks() {
+                return rejected(op, None, if app.marks_unreadable { "marks_unreadable" } else { "save_failed" });
+            }
             applied(op, None)
         }
     }
@@ -543,5 +575,135 @@ mod tests {
             assert_eq!(reloaded.lookup(&format!("op-{i:04}")).is_some(), i < 2000);
         }
         assert_eq!(reloaded.lookup("op-0000").unwrap(), "m1");
+    }
+
+    #[test]
+    fn same_batch_merge_remaps_subsequent_ops_and_resends_in_open_and_closed_projects() {
+        let temp = crate::files::atomic::testdir::TestDir::new("link-ops-remap");
+        let root = temp.path().join("song");
+        std::fs::create_dir_all(&root).unwrap();
+        let meta = ProjectMeta {
+            title: "Song".into(),
+            slug: "song".into(),
+            audio: "audio.wav".into(),
+            sample_rate: 48_000,
+            channels: 2,
+            duration: 120.0,
+            audio_sha256: None,
+            kind: None,
+            linked_beat: None,
+            source: None,
+            schema_version: Some(1),
+            extra: Extra::new(),
+        };
+        let mut f = ProjectFiles::new(&root);
+        f.write("project.json", &meta).unwrap();
+        let existing = Mark {
+            id: "canon-1".into(),
+            start: 5.0,
+            end: 5.5,
+            kind: MarkKind::Noise,
+            note: "orig".into(),
+            amount: MarkAmount::Normal,
+            keep: vec!["melody".into(), "timing".into()],
+            anchor: None,
+            status: "open".into(),
+            chosen_candidate_id: None,
+            created: iso::now(),
+            updated: iso::now(),
+            requested: None,
+            fmin: None,
+            fmax: None,
+            chain: None,
+            stem: None,
+            pitch: None,
+            pitch_part: None,
+            harmonics: None,
+            source: None,
+            extra: Extra::new(),
+        };
+        f.write("marks.json", &MarksFile::new(vec![existing])).unwrap();
+
+        let mk_req = |ops: Vec<serde_json::Value>| -> LinkOpBatchRequest {
+            serde_json::from_value(serde_json::json!({"client_id": "phone", "ops": ops})).unwrap()
+        };
+
+        // 1. Closed project: provisional id merges onto canon-1 and subsequent update uses canon-1.
+        let closed1 = apply_closed(
+            &root,
+            &mk_req(vec![
+                serde_json::json!({"op_id": "c-add", "type": "add_mark", "mark_id": "prov-1", "start": 5.002, "end": 5.502, "kind": "noise"}),
+                serde_json::json!({"op_id": "c-upd", "type": "update_mark", "mark_id": "prov-1", "note": "closed-edit"}),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(closed1.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["applied", "applied"]);
+        assert_eq!(closed1.receipts.iter().map(|r| r.mark_id.as_deref()).collect::<Vec<_>>(), [Some("canon-1"), Some("canon-1")]);
+        assert_eq!(f.read::<MarksFile>("marks.json").unwrap().marks[0].note, "closed-edit");
+
+        // Resending c-add (duplicate) still propagates prov-1 -> canon-1 to new ops in the batch.
+        let closed2 = apply_closed(
+            &root,
+            &mk_req(vec![
+                serde_json::json!({"op_id": "c-add", "type": "add_mark", "mark_id": "prov-1", "start": 5.002, "end": 5.502}),
+                serde_json::json!({"op_id": "c-upd-2", "type": "update_mark", "mark_id": "prov-1", "note": "closed-edit-2"}),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(closed2.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["duplicate", "applied"]);
+        assert_eq!(closed2.receipts.iter().map(|r| r.mark_id.as_deref()).collect::<Vec<_>>(), [Some("canon-1"), Some("canon-1")]);
+
+        // 2. Open project: sequential merge and trigger_master guards.
+        let mut app = SongApp::new();
+        let mut deck = crate::app::test_support::deck();
+        app.open(&root, &mut deck).unwrap();
+        let open1 = apply_open(
+            &mut app,
+            &mut deck,
+            &root,
+            &mk_req(vec![
+                serde_json::json!({"op_id": "o-add", "type": "add_mark", "mark_id": "prov-open", "start": 5.003, "end": 5.503}),
+                serde_json::json!({"op_id": "o-upd", "type": "update_mark", "mark_id": "prov-open", "note": "open-edit"}),
+            ]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(open1.response.receipts.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(), ["applied", "applied"]);
+        assert_eq!(app.mark("canon-1").unwrap().note, "open-edit");
+
+        app.rendering_mark_id = Some("canon-1".into());
+        let busy_master = apply_open(
+            &mut app,
+            &mut deck,
+            &root,
+            &mk_req(vec![serde_json::json!({"op_id": "op-m-busy", "type": "trigger_master"})]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(busy_master.response.receipts[0].status, "rejected");
+        assert_eq!(busy_master.response.receipts[0].reason.as_deref(), Some("busy"));
+        assert!(!busy_master.master_requested);
+        app.rendering_mark_id = None;
+
+        app.marks_unreadable = true;
+        let bad_master = apply_open(
+            &mut app,
+            &mut deck,
+            &root,
+            &mk_req(vec![serde_json::json!({"op_id": "op-m-unreadable", "type": "trigger_master"})]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(bad_master.response.receipts[0].status, "rejected");
+        assert_eq!(bad_master.response.receipts[0].reason.as_deref(), Some("marks_unreadable"));
+        assert!(!bad_master.master_requested);
+        app.marks_unreadable = false;
+
+        // Neither rejected trigger_master recorded a receipt, so retrying succeeds.
+        let receipts_on_disk = read_receipts(&f).unwrap();
+        assert!(!receipts_on_disk.applied_ops.contains_key("phone:op-m-busy"));
+        assert!(!receipts_on_disk.applied_ops.contains_key("phone:op-m-unreadable"));
     }
 }

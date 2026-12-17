@@ -595,4 +595,90 @@ final class LinkSyncTests: XCTestCase {
         XCTAssertEqual(unwrappedDetached, mainState)
         XCTAssertEqual(unwrappedDetached.marks.count, 2)
     }
+
+    @MainActor
+    func testSameBatchAddMarkMergeAndTriggerMasterGuards() throws {
+        let dir = try makeTempProject(slug: "c1-c3-song")
+        let pf = ProjectFiles(root: dir)
+        let existing = Mark(
+            id: "canon-1",
+            start: 10.0,
+            end: 10.5,
+            kind: .noise,
+            note: "orig",
+            amount: .normal,
+            keep: ["melody", "timing"],
+            status: "open",
+            created: ISO.now(),
+            updated: ISO.now()
+        )
+        XCTAssertTrue(pf.write(MarksFile(marks: [existing]), "marks.json"))
+
+        let model = AppModel()
+        // 1. Closed project: add_mark merges onto canon-1 and subsequent update_mark in same batch uses canonical id.
+        let closedResp = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-c1", ops: [
+                LinkOp(op_id: "c-add", type: .addMark, mark_id: "prov-1", start: 10.002, end: 10.502, kind: .noise, note: "new"),
+                LinkOp(op_id: "c-upd", type: .updateMark, mark_id: "prov-1", note: "edited-closed"),
+            ]),
+            forSlug: "c1-c3-song",
+            inDir: dir
+        ))
+        XCTAssertEqual(closedResp.receipts.map(\.status), ["applied", "applied"])
+        XCTAssertEqual(closedResp.receipts.map(\.mark_id), ["canon-1", "canon-1"])
+        XCTAssertEqual(pf.read(MarksFile.self, "marks.json")?.marks.first?.note, "edited-closed")
+
+        // Resending c-add (duplicate) + a new dependent update_mark with provisional id also resolves to canon-1.
+        let closedRetry = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-c1", ops: [
+                LinkOp(op_id: "c-add", type: .addMark, mark_id: "prov-1", start: 10.002, end: 10.502, kind: .noise, note: "new"),
+                LinkOp(op_id: "c-upd-2", type: .updateMark, mark_id: "prov-1", note: "edited-closed-2"),
+            ]),
+            forSlug: "c1-c3-song",
+            inDir: dir
+        ))
+        XCTAssertEqual(closedRetry.receipts.map(\.status), ["duplicate", "applied"])
+        XCTAssertEqual(closedRetry.receipts.map(\.mark_id), ["canon-1", "canon-1"])
+        XCTAssertEqual(pf.read(MarksFile.self, "marks.json")?.marks.first?.note, "edited-closed-2")
+
+        // 2. Open project: same-batch merge + resend remap, and trigger_master guards without duplicate receipts.
+        XCTAssertTrue(model.open(dir))
+        defer { _ = model.closeProject(force: true) }
+
+        let openResp = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-c1", ops: [
+                LinkOp(op_id: "o-add", type: .addMark, mark_id: "prov-open", start: 10.003, end: 10.503, kind: .noise, note: "dup-spot"),
+                LinkOp(op_id: "o-upd", type: .updateMark, mark_id: "prov-open", note: "edited-open"),
+            ]),
+            forSlug: "c1-c3-song",
+            inDir: dir
+        ))
+        XCTAssertEqual(openResp.receipts.map(\.status), ["applied", "applied"])
+        XCTAssertEqual(openResp.receipts.map(\.mark_id), ["canon-1", "canon-1"])
+        XCTAssertEqual(model.marks.first(where: { $0.id == "canon-1" })?.note, "edited-open")
+
+        model.renderingMarkID = "canon-1"
+        let busyMaster = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-c1", ops: [LinkOp(op_id: "op-m-busy", type: .triggerMaster)]),
+            forSlug: "c1-c3-song",
+            inDir: dir
+        ))
+        XCTAssertEqual(busyMaster.receipts.first?.status, "rejected")
+        XCTAssertEqual(busyMaster.receipts.first?.reason, "busy")
+        model.renderingMarkID = nil
+
+        model.marksUnreadable = true
+        let unreadableMaster = try XCTUnwrap(model.applyMobileOps(
+            LinkOpBatchRequest(client_id: "dev-c1", ops: [LinkOp(op_id: "op-m-unreadable", type: .triggerMaster)]),
+            forSlug: "c1-c3-song",
+            inDir: dir
+        ))
+        XCTAssertEqual(unreadableMaster.receipts.first?.status, "rejected")
+        XCTAssertEqual(unreadableMaster.receipts.first?.reason, "marks_unreadable")
+        model.marksUnreadable = false
+
+        let receipts = pf.read(MobileReceiptsFile.self, ".mobile_receipts.json")
+        XCTAssertNil(receipts?.applied_ops["dev-c1:op-m-busy"])
+        XCTAssertNil(receipts?.applied_ops["dev-c1:op-m-unreadable"])
+    }
 }

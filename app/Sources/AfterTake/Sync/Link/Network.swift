@@ -14,7 +14,7 @@ extension AfterTakeLinkServer {
         let port = actualPort
         guard port > 0 else { return nil }
         let chosenHost = Self.advertisedHost(requested: host, allowLAN: allowLAN,
-                                             tailscale: Self.tailscaleIPv4Addresses().map(\.ip),
+                                             tailscale: Self.verifiedTailscaleIPv4Addresses().map(\.ip),
                                              local: Self.localIPv4Addresses().map(\.ip))
         guard let chosenHost, !chosenHost.isEmpty else { return nil }
         return LinkPairingPayload(host: chosenHost, port: port, pin: currentPIN, name: serverName)
@@ -58,6 +58,19 @@ extension AfterTakeLinkServer {
 
     // MARK: - Network Interfaces & QR Code
 
+    public static func isVerifiedTailscaleTunnel(name: String, ip: String, isPointToPoint: Bool) -> Bool {
+        isPointToPoint && name.hasPrefix("utun") && LinkValidation.isTailscaleHost(ip)
+    }
+
+    public static func verifiedTailscaleIPv4Addresses(
+        from interfaces: [(name: String, ip: String, isPointToPoint: Bool)]? = nil
+    ) -> [(name: String, ip: String)] {
+        let list = interfaces ?? localIPv4Interfaces()
+        return list
+            .filter { isVerifiedTailscaleTunnel(name: $0.name, ip: $0.ip, isPointToPoint: $0.isPointToPoint) }
+            .map { ($0.name, $0.ip) }
+    }
+
     /// The Mac's Tailscale IPv4 addresses (100.64.0.0/10), `utun*` interfaces first. Empty when Tailscale is off.
     public static func tailscaleIPv4Addresses() -> [(name: String, ip: String)] {
         let found = localIPv4Addresses().filter { entry in
@@ -69,11 +82,15 @@ extension AfterTakeLinkServer {
     }
 
     public static func localIPv4Addresses() -> [(name: String, ip: String)] {
+        localIPv4Interfaces().map { ($0.name, $0.ip) }
+    }
+
+    internal static func localIPv4Interfaces() -> [(name: String, ip: String, isPointToPoint: Bool)] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
         defer { freeifaddrs(first) }
 
-        var result: [(name: String, ip: String, priority: Int)] = []
+        var result: [(name: String, ip: String, isPointToPoint: Bool, priority: Int)] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let cur = ptr {
             let addr = cur.pointee
@@ -91,19 +108,20 @@ extension AfterTakeLinkServer {
             let ip = String(cString: hostBuffer)
             if ip.hasPrefix("127.") || ip.hasPrefix("169.254.") { continue }
             let name = String(cString: addr.ifa_name)
+            let isPointToPoint = (flags & IFF_POINTOPOINT) != 0
             let prio: Int
             if name == "en0" { prio = 0 }
             else if name.hasPrefix("en") { prio = 1 }
             else if name.hasPrefix("bridge") { prio = 2 }
             else if name.hasPrefix("utun") { prio = 3 }
             else { prio = 4 }
-            result.append((name, ip, prio))
+            result.append((name, ip, isPointToPoint, prio))
         }
         result.sort { ($0.priority, $0.name, $0.ip) < ($1.priority, $1.name, $1.ip) }
         var seen: Set<String> = []
         return result.compactMap { item in
             guard seen.insert("\(item.name):\(item.ip)").inserted else { return nil }
-            return (item.name, item.ip)
+            return (item.name, item.ip, item.isPointToPoint)
         }
     }
 
@@ -171,7 +189,7 @@ extension AfterTakeLinkServer {
     func syncTailnetListenersLocked() {
         guard !allowLAN, listener != nil, _actualPort > 0, _actualPort <= Int(UInt16.max) else { return }
         let port = UInt16(_actualPort)
-        let wanted = Set(Self.tailscaleIPv4Addresses().map(\.ip))
+        let wanted = Set(Self.verifiedTailscaleIPv4Addresses().map(\.ip))
         for (ip, l) in tailnetListeners where !wanted.contains(ip) {
             l.cancelLocked()
             tailnetListeners.removeValue(forKey: ip)

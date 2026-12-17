@@ -106,6 +106,7 @@ impl Core {
             inner.session_gen += 1;
             (inner.session.replace(session), inner.beat.take())
         };
+        self.reset_file_poll_clock();
         drop(old_beat);
         if let Some(mut old) = old {
             // already flushed in release_with_force: tear down cleanly without re-failing
@@ -130,6 +131,7 @@ impl Core {
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
         self.close_project_locked(force)?;
         self.lock().beat = Some(beat);
+        self.reset_file_poll_clock();
         self.drain_app();
         self.sync_link();
         Ok(json!({"project": project, "kind": "beat", "beat": state}))

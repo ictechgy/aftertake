@@ -233,7 +233,7 @@ final class LinkPolicyTests: XCTestCase {
         let port = try await closed.start()
         XCTAssertNotNil(connect("127.0.0.1", port: port), "this Mac itself is always served")
         // this Mac's Tailscale addresses are listened on, on the same port (none when Tailscale is off).
-        let tailscale = AfterTakeLinkServer.tailscaleIPv4Addresses().map(\.ip)
+        let tailscale = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses().map(\.ip)
         XCTAssertEqual(Set(closed.boundTailscaleHosts), Set(tailscale))
         if let ts = tailscale.first {
             XCTAssertEqual(request("GET /api/v1/info HTTP/1.1\r\nHost: \(ts):\(port)\r\n\r\n", to: ts, port: port), 200)
@@ -429,5 +429,17 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertEqual(server.connectedClientCount, 31)
         XCTAssertEqual(request(open, port: port), 200)
         XCTAssertEqual(server.connectedClientCount, 32)
+    }
+
+    func testVerifiedTailscaleTunnelExcludesNonTunnelAndNonPointToPointInterfaces() {
+        let filtered = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses(from: [
+            (name: "utun4", ip: "100.88.1.2", isPointToPoint: true),
+            (name: "en0", ip: "100.88.1.3", isPointToPoint: false),
+            (name: "utun5", ip: "100.88.1.4", isPointToPoint: false),
+            (name: "vpn0", ip: "100.88.1.5", isPointToPoint: true),
+            (name: "utun6", ip: "192.168.1.5", isPointToPoint: true),
+        ])
+        XCTAssertEqual(filtered.map(\.name), ["utun4"])
+        XCTAssertEqual(filtered.map(\.ip), ["100.88.1.2"])
     }
 }

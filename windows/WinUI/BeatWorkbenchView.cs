@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     private int _beatPatternBar;
     private bool _beatLooping;
     private bool _beatMetronome;
+    private bool _beatExporting;
     private string? _beatPianoTrackId;
     private int _beatPianoOctave = 4;
     private int _beatPianoLen = 2;
@@ -202,14 +203,38 @@ public sealed partial class MainWindow
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 8, 14, 8), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
         footer.Children.Add(Button("Bounce WAV", async () =>
         {
-            JsonObject result = await _core.CommandAsync(new { type = "BeatBounceWav" });
-            await Alert("Beat bounce", result["path"]?.GetValue<string>() ?? "WAV created.");
+            if (_beatExporting) return;
+            _beatExporting = true;
+            try
+            {
+                JsonObject result = await _core.CommandAsync(new { type = "BeatBounceWav" });
+                if (_disposed) return;
+                await Alert("Beat bounce", result["path"]?.GetValue<string>() ?? "WAV created.");
+            }
+            finally
+            {
+                _beatExporting = false;
+            }
         }));
         footer.Children.Add(Button("Export to Song", async () =>
         {
-            JsonObject result = await _core.CommandAsync(new { type = "BeatExportToSong" });
-            string? project = result["project"]?.GetValue<string>();
-            if (!string.IsNullOrWhiteSpace(project)) await OpenProjectAsync(project);
+            if (_beatExporting) return;
+            _beatExporting = true;
+            string? exportedFrom = _projectDir;
+            try
+            {
+                JsonObject result = await _core.CommandAsync(new { type = "BeatExportToSong" });
+                string? project = result["project"]?.GetValue<string>();
+                if (!_disposed && string.Equals(_projectDir, exportedFrom, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(project))
+                {
+                    await OpenProjectAsync(project);
+                }
+            }
+            finally
+            {
+                _beatExporting = false;
+            }
         }));
         footer.Children.Add(Button("Export MIDI", () =>
         {

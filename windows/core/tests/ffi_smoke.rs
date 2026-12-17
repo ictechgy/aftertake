@@ -1214,3 +1214,38 @@ fn close_and_open_project_preserve_unsaved_marks_until_saved_or_forced() {
     // SAFETY: handle created cleanly and never double-destroyed.
     unsafe { aftertake_core_destroy(handle); }
 }
+
+#[test]
+fn beat_export_to_song_does_not_block_concurrent_snapshot_and_poll_and_hashes_audio() {
+    let dir = TempDir::new("beat-export-lockfree");
+    let beat_root = aftertake_core::beat::app::BeatApp::create("Lockfree Beat", Some("boombap"), None, &dir.0).unwrap();
+    let config = CString::new(r#"{"output":"headless","poll_ms":20}"#).unwrap();
+    // SAFETY: valid headless config paired with aftertake_core_destroy below.
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+
+    ok(handle, json!({"type": "OpenProject", "dir": beat_root}));
+    let target = dir.0.join("exported-song");
+    let target_clone = target.clone();
+    let raw_handle = handle as usize;
+    let export_thread = std::thread::spawn(move || {
+        let h = raw_handle as *mut AfterTakeCoreHandle;
+        ok(h, json!({"type": "BeatExportToSong", "title": "Lockfree Song", "open_dir": target_clone}))
+    });
+
+    for _ in 0..20 {
+        let _snap = snapshot(handle);
+        let _ev = events(handle);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let exported = export_thread.join().unwrap();
+    assert_eq!(exported["sample_locked"], true);
+    let wav_bytes = std::fs::read(target.join("audio.wav")).unwrap();
+    let expected_sha = aftertake_core::link::crypto::hex(&aftertake_core::link::crypto::sha256(&wav_bytes));
+    let project_json: Value = serde_json::from_slice(&std::fs::read(target.join("project.json")).unwrap()).unwrap();
+    assert_eq!(project_json["audio_sha256"].as_str(), Some(expected_sha.as_str()));
+
+    ok(handle, json!({"type": "CloseProject", "force": true}));
+    // SAFETY: handle created cleanly and never double-destroyed.
+    unsafe { aftertake_core_destroy(handle); }
+}

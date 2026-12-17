@@ -137,7 +137,7 @@ extension AppModel {
     // MARK: - Link Server Lifecycle
 
     func startLinkServerIfEnabled() {
-        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
         guard !Self.debugRun, NSClassFromString("XCTestCase") == nil else { return }
         if linkEnabled {
@@ -149,7 +149,7 @@ extension AppModel {
     var linkTailscaleConnected: Bool { !linkAddresses.isEmpty }
 
     func refreshLinkNetworkInfo() {
-        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
         linkServer?.refreshNetworkBindings()   // Tailscale just came up: its address is listened on now
         if let s = linkServer {
@@ -320,7 +320,7 @@ extension AppModel {
     private func finishServerStart(_ server: AfterTakeLinkServer, boundPort: Int) {
         linkPort = boundPort
         linkRunning = true
-        linkAddresses = AfterTakeLinkServer.tailscaleIPv4Addresses()
+        linkAddresses = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses()
         if showLinkSheet {
             server.openPairingWindow(seconds: 300)
             linkPairingOpen = true
@@ -697,28 +697,44 @@ extension AppModel {
             receiptsFile.record(key: "\(request.client_id):\(opID)", markID: markID ?? "")
         }
 
+        func remapOpMarkID(_ op: LinkOp, using idMap: [String: String]) -> LinkOp {
+            guard op.type != .addMark, let mid = op.mark_id, let mapped = idMap[mid] else { return op }
+            var copy = op
+            copy.mark_id = mapped
+            return copy
+        }
+
         if isOpen {
             let maxDur = duration > 0 ? duration : Double.greatestFiniteMagnitude
             let maxNyquist = Double(meta?.sample_rate ?? 48000) / 2.0
             let rollbackMarks = marks
             let rollbackSelected = selectedMarkID
             let rollbackStale = staleChosenMarks
+            var idMap: [String: String] = [:]
 
-            for op in request.ops {
-                if let prior = receiptLookup(op.op_id) {
-                    receiptsOut.append(LinkOpReceipt(op_id: op.op_id, status: "duplicate",
-                                                     mark_id: prior.isEmpty ? nil : prior))
+            for rawOp in request.ops {
+                if let prior = receiptLookup(rawOp.op_id) {
+                    let priorID = prior.isEmpty ? nil : prior
+                    if rawOp.type == .addMark, let prov = rawOp.mark_id, let canon = priorID, prov != canon {
+                        idMap[prov] = canon
+                    }
+                    receiptsOut.append(LinkOpReceipt(op_id: rawOp.op_id, status: "duplicate", mark_id: priorID))
                     continue
                 }
-                if marksUnreadable && op.type != .triggerMaster {
+                if marksUnreadable {
+                    let op = remapOpMarkID(rawOp, using: idMap)
                     receiptsOut.append(LinkOpReceipt(op_id: op.op_id, status: "rejected",
                                                      mark_id: op.mark_id, reason: "marks_unreadable"))
                     continue
                 }
 
+                let op = remapOpMarkID(rawOp, using: idMap)
                 let receipt = applyOpOnOpenProject(op, files: f, maxDur: maxDur, maxNyquist: maxNyquist)
                 receiptsOut.append(receipt)
                 if receipt.status == "applied" {
+                    if rawOp.type == .addMark, let prov = rawOp.mark_id, let canon = receipt.mark_id, prov != canon {
+                        idMap[prov] = canon
+                    }
                     recordReceipt(op.op_id, markID: receipt.mark_id)
                     anyApplied = true
                     if op.type == .triggerRender || op.type == .triggerMaster {
@@ -782,17 +798,25 @@ extension AppModel {
                 }
             }
 
-            for op in request.ops {
-                if let prior = receiptLookup(op.op_id) {
-                    receiptsOut.append(LinkOpReceipt(op_id: op.op_id, status: "duplicate",
-                                                     mark_id: prior.isEmpty ? nil : prior))
+            var idMap: [String: String] = [:]
+            for rawOp in request.ops {
+                if let prior = receiptLookup(rawOp.op_id) {
+                    let priorID = prior.isEmpty ? nil : prior
+                    if rawOp.type == .addMark, let prov = rawOp.mark_id, let canon = priorID, prov != canon {
+                        idMap[prov] = canon
+                    }
+                    receiptsOut.append(LinkOpReceipt(op_id: rawOp.op_id, status: "duplicate", mark_id: priorID))
                     continue
                 }
+                let op = remapOpMarkID(rawOp, using: idMap)
                 let receipt = applyOpOnClosedProject(op, marks: &marksFile.marks, lyrics: lyrics,
                                                      lyricsOffset: lyrOffset, candidates: cands,
                                                      maxDur: maxDur, maxNyquist: maxNyquist)
                 receiptsOut.append(receipt)
                 if receipt.status == "applied" {
+                    if rawOp.type == .addMark, let prov = rawOp.mark_id, let canon = receipt.mark_id, prov != canon {
+                        idMap[prov] = canon
+                    }
                     recordReceipt(op.op_id, markID: receipt.mark_id)
                     anyApplied = true
                     if op.type == .archiveCandidate, let cid = op.candidate_id {
@@ -981,16 +1005,24 @@ extension AppModel {
             guard cards(for: m).contains(where: \.isActive) || cardCandidate(for: id) != nil else {
                 return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "no_active_effects")
             }
-            _ = writeMarksNow()
+            guard writeMarksNow() else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id,
+                                     reason: marksUnreadable ? "marks_unreadable" : "save_failed")
+            }
             scheduleRender(id)
             return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
 
         case .triggerMaster:
-            guard masterWork == nil else {
+            guard masterWork == nil, renderingMarkID == nil, renderAgain.isEmpty, renderWork.isEmpty else {
                 return LinkOpReceipt(op_id: op.op_id, status: "rejected", reason: "busy")
             }
-            _ = writeMarksNow()
-            buildMaster()
+            guard marksWritten() else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected",
+                                     reason: marksUnreadable ? "marks_unreadable" : "save_failed")
+            }
+            guard buildMaster() else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", reason: "busy")
+            }
             return LinkOpReceipt(op_id: op.op_id, status: "applied")
         }
     }

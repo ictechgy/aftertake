@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -114,6 +114,8 @@ pub struct Core {
     link_store: Mutex<Option<PathBuf>>,
     /// a 완성본 the phone asked for, of this project, started at the next `poll_events`
     link_master: Arc<Mutex<Option<PathBuf>>>,
+    started: Instant,
+    last_file_poll_us: AtomicU64,
 }
 
 fn seconds(name: &str, v: Option<f64>, default: f64) -> Result<Duration> {
@@ -176,6 +178,8 @@ impl Core {
             link: Mutex::new(None),
             link_store: Mutex::new(None),
             link_master: Arc::new(Mutex::new(None)),
+            started: Instant::now(),
+            last_file_poll_us: AtomicU64::new(0),
         })
     }
 

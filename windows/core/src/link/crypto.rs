@@ -51,27 +51,74 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     }
 }
 
+/// Incremental SHA-256 hasher (FIPS 180-4) for streaming large files without loading them into memory.
+pub struct Sha256 {
+    state: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self { state: H0, buf: [0u8; 64], buf_len: 0, total_len: 0 }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            let block = self.buf;
+            compress(&mut self.state, &block);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        let (blocks, rest) = data.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        if !rest.is_empty() {
+            self.buf[..rest.len()].copy_from_slice(rest);
+            self.buf_len = rest.len();
+        }
+    }
+
+    pub fn finalize(self) -> [u8; 32] {
+        let mut state = self.state;
+        let rest = &self.buf[..self.buf_len];
+        let mut tail = [0u8; 128];
+        tail[..rest.len()].copy_from_slice(rest);
+        tail[rest.len()] = 0x80;
+        let len = if rest.len() < 56 { 64 } else { 128 };
+        tail[len - 8..len].copy_from_slice(&(self.total_len.wrapping_mul(8)).to_be_bytes());
+        for block in tail[..len].as_chunks::<64>().0 {
+            compress(&mut state, block);
+        }
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            *chunk = word.to_be_bytes();
+        }
+        out
+    }
+}
+
 /// SHA-256 of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = H0;
-    let (blocks, rest) = data.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
-    // the rest, a 1 bit, zeros, and the length in bits (one or two more blocks)
-    let mut tail = [0u8; 128];
-    tail[..rest.len()].copy_from_slice(rest);
-    tail[rest.len()] = 0x80;
-    let len = if rest.len() < 56 { 64 } else { 128 };
-    tail[len - 8..len].copy_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    for block in tail[..len].as_chunks::<64>().0 {
-        compress(&mut state, block);
-    }
-    let mut out = [0u8; 32];
-    for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *chunk = word.to_be_bytes();
-    }
-    out
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// Lower-case hex of bytes.
@@ -221,5 +268,20 @@ mod tests {
         assert_eq!(id.len(), 36);
         assert_eq!(&id[14..15], "4");
         assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    #[test]
+    fn streaming_sha256_matches_oneshot_across_chunk_sizes() {
+        for len in [0usize, 1, 55, 56, 63, 64, 65, 128, 100_000] {
+            let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) ^ 0x5a) as u8).collect();
+            let expected = hex(&sha256(&data));
+            for step in [1usize, 7, 13, 64, 500] {
+                let mut h = Sha256::new();
+                for chunk in data.chunks(step) {
+                    h.update(chunk);
+                }
+                assert_eq!(hex(&h.finalize()), expected, "len={len} step={step}");
+            }
+        }
     }
 }

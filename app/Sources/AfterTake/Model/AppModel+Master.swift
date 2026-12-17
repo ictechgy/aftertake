@@ -103,7 +103,8 @@ extension AppModel {
 
     /// Put the chosen fixes together with the song pass and loudness (engine `master`). The marks and settings
     /// are written first; a card fix still being made has to finish (its file is what goes in).
-    func buildMaster() {
+    @discardableResult
+    func buildMaster() -> Bool {
         runMaster("master", [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, cancelled, text in
             guard let self else { return }
             if cancelled {
@@ -151,16 +152,17 @@ extension AppModel {
         }
     }
 
+    @discardableResult
     private func runMaster(_ command: String, _ extra: [String], _ kind: MasterWork, _ busy: String,
-                           needsFixes: Bool = true, done: @escaping (Bool, Bool, String) -> Void) {
-        guard let f = files, masterWork == nil else { return }
+                           needsFixes: Bool = true, done: @escaping (Bool, Bool, String) -> Void) -> Bool {
+        guard let f = files, masterWork == nil else { return false }
         // the 완성본 is made of the fixes' files: one being made has to finish (a codec preview only reads the 완성본)
         if needsFixes, renderingMarkID != nil || !renderAgain.isEmpty || !renderWork.isEmpty {
             status = String(localized: "이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요")
-            return
+            return false
         }
         // the 완성본 is made of the choices in marks.json: not from a file that is not this app's list any more
-        if needsFixes { guard marksWritten() else { return } } else { writeMarks() }
+        if needsFixes { guard marksWritten() else { return false } } else { writeMarks() }
         writeSettings()
         masterWork = kind
         status = busy
@@ -177,6 +179,7 @@ extension AppModel {
             if !cancelled { self.reloadMaster() }
             done(ok, cancelled, text)
         }
+        return true
     }
 
     static func lastError(_ text: String) -> String {

@@ -1,15 +1,15 @@
 //! Deterministic WAV bounce and Beat-to-Song export.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::error::{CoreError, Result};
 use crate::files::atomic::{replace, temp_path, write_json_atomic};
-use crate::link::crypto::{hex, sha256};
-use crate::model::beat::BeatDocument;
+use crate::link::crypto::{hex, sha256, Sha256};
+use crate::model::beat::{BeatDocument, BeatProjectMeta};
 use crate::model::iso;
 use crate::model::song::{ProjectMeta, ProjectSource};
 use crate::model::stems::{classify_license, LicenseTier, StemPart, StemsFile, StemsSource};
@@ -21,11 +21,15 @@ use super::{BeatMixer, Schedule};
 const BLOCK_FRAMES: usize = 2048;
 
 pub fn bounce_wav(app: &mut BeatApp) -> Result<Value> {
-    let hash = render_hash(&app.doc)?;
-    let frames = Schedule::compile(&app.doc).total_frames;
-    let path = app.root.join("bases").join(format!("beat-{hash}.wav"));
+    bounce_wav_from(&app.root, &app.doc)
+}
+
+pub fn bounce_wav_from(root: &Path, doc: &BeatDocument) -> Result<Value> {
+    let hash = render_hash(doc)?;
+    let frames = Schedule::compile(doc).total_frames;
+    let path = root.join("bases").join(format!("beat-{hash}.wav"));
     if !path.is_file() {
-        let mut mixer = BeatMixer::new(app.doc.clone());
+        let mut mixer = BeatMixer::new(doc.clone());
         mixer.play();
         write_rendered_wav(&path, frames, &mut mixer)?;
     }
@@ -34,27 +38,37 @@ pub fn bounce_wav(app: &mut BeatApp) -> Result<Value> {
 }
 
 pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option<&Path>) -> Result<Value> {
-    let _ = bounce_wav(app)?;
-    let frames = usize::try_from(Schedule::compile(&app.doc).total_frames)
+    export_to_song_from(&app.root, &app.meta, &app.doc, title, output_dir)
+}
+
+pub fn export_to_song_from(
+    root: &Path,
+    meta: &BeatProjectMeta,
+    doc: &BeatDocument,
+    title: Option<&str>,
+    output_dir: Option<&Path>,
+) -> Result<Value> {
+    let _ = bounce_wav_from(root, doc)?;
+    let frames = usize::try_from(Schedule::compile(doc).total_frames)
         .map_err(|_| CoreError::InvalidAudio { message: "the Beat export is too large for this platform".into() })?;
     let data_bytes = frames.checked_mul(6).filter(|x| *x <= u32::MAX as usize - 36)
         .ok_or_else(|| CoreError::InvalidAudio { message: "a Beat export is too large for RIFF".into() })? as u32;
-    let instrument_ids: Vec<String> = app.doc.instruments.as_deref().unwrap_or_default().iter().map(|i| i.id.clone()).collect();
+    let instrument_ids: Vec<String> = doc.instruments.as_deref().unwrap_or_default().iter().map(|i| i.id.clone()).collect();
     let groups: Vec<(String, Vec<String>)> = vec![
-        ("drums".into(), app.doc.tracks.iter().map(|t| t.id.clone()).collect()),
+        ("drums".into(), doc.tracks.iter().map(|t| t.id.clone()).collect()),
         ("keys".into(), vec!["keys".into()]),
         ("bass".into(), vec!["bass".into()]),
         ("instruments".into(), instrument_ids),
     ].into_iter().filter(|(_, rows)| !rows.is_empty()).collect();
     // Measure first, then render again with a shared scale. The second pass keeps exports bounded
     // in memory even for long arrangements while preserving a sample-locked integer stem sum.
-    let peak = measure_export_peak(&app.doc, &groups, frames);
+    let peak = measure_export_peak(doc, &groups, frames);
     let scale = if peak > 0.94 { 0.94 / peak } else { 1.0 };
-    let source_hash = render_hash(&app.doc)?;
-    let slug = slugify(title.unwrap_or(&app.meta.title));
-    let song_title = title.map(str::to_owned).unwrap_or_else(|| format!("{} (Song)", app.meta.title));
+    let source_hash = render_hash(doc)?;
+    let slug = slugify(title.unwrap_or(&meta.title));
+    let song_title = title.map(str::to_owned).unwrap_or_else(|| format!("{} (Song)", meta.title));
     let target = output_dir.map(Path::to_path_buf).unwrap_or_else(|| {
-        app.root.parent().unwrap_or(&app.root).join(format!("{slug}-song"))
+        root.parent().unwrap_or(root).join(format!("{slug}-song"))
     });
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
@@ -77,7 +91,7 @@ pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option
                 ..Default::default()
             });
         }
-        let mut mixers = group_mixers(&app.doc, &groups);
+        let mut mixers = group_mixers(doc, &groups);
         let mut group_audio = vec![0.0f32; BLOCK_FRAMES * 2];
         let mut group_pcm = vec![0i32; BLOCK_FRAMES * 2];
         let mut integer_sum = vec![0i32; BLOCK_FRAMES * 2];
@@ -99,7 +113,7 @@ pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option
         for writer in writers { writer.finish()?; }
         master_writer.finish()?;
         let audio_sha = file_sha(&target.join("audio.wav"))?;
-        let weights = app.doc.stems_weights_license.clone().filter(|s| !s.trim().is_empty());
+        let weights = doc.stems_weights_license.clone().filter(|s| !s.trim().is_empty());
         let tier = classify_license(None, weights.as_deref(), None, Some("aftertake-beat"), None);
         let stems = StemsFile {
             schema_version: Some(SCHEMA_VERSION), generation: Some(source_hash.clone()),
@@ -114,18 +128,18 @@ pub fn export_to_song(app: &mut BeatApp, title: Option<&str>, output_dir: Option
         write_json_atomic(&target.join("stems.json"), &stems)?;
         write_json_atomic(&target.join("marks.json"), &json!({"schema_version": SCHEMA_VERSION, "marks": []}))?;
         write_json_atomic(&target.join("candidates.json"), &json!({"schema_version": SCHEMA_VERSION, "numbering": {}, "candidates": []}))?;
-        let meta = ProjectMeta {
+        let project_meta = ProjectMeta {
             title: song_title.clone(), slug: slug.clone(), audio: "audio.wav".into(), sample_rate: 48_000,
             channels: 2, duration: frames as f64 / f64::from(crate::beat::schedule::SAMPLE_RATE),
-            audio_sha256: Some(audio_sha), kind: None, linked_beat: Some(app.meta.slug.clone()),
-            source: Some(ProjectSource { song_dir: None, beat: Some(app.meta.slug.clone()), audio: Some("audio.wav".into()),
+            audio_sha256: Some(audio_sha), kind: None, linked_beat: Some(meta.slug.clone()),
+            source: Some(ProjectSource { song_dir: None, beat: Some(meta.slug.clone()), audio: Some("audio.wav".into()),
                 imported_at: Some(iso::now()), extra: Default::default() }), schema_version: Some(SCHEMA_VERSION), extra: Default::default(),
         };
-        write_json_atomic(&target.join("project.json"), &meta)?;
+        write_json_atomic(&target.join("project.json"), &project_meta)?;
         Ok(())
     })();
     if let Err(error) = result { let _ = fs::remove_dir_all(&target); return Err(error); }
-    Ok(json!({"project": target.to_string_lossy(), "title": song_title, "linked_beat": app.meta.slug,
+    Ok(json!({"project": target.to_string_lossy(), "title": song_title, "linked_beat": meta.slug,
         "sample_locked": true, "stems": groups.len(), "peak_before_scale": peak, "scale": scale, "source_hash": source_hash}))
 }
 
@@ -166,8 +180,15 @@ fn render_hash(doc: &BeatDocument) -> Result<String> {
 }
 
 fn file_sha(path: &Path) -> Result<String> {
-    let bytes = fs::read(path).map_err(|e| CoreError::io(path, e))?;
-    Ok(hex(&sha256(&bytes)))
+    let mut file = File::open(path).map_err(|e| CoreError::io(path, e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| CoreError::io(path, e))?;
+        if n == 0 { break; }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
 }
 
 fn write_rendered_wav(path: &Path, frames: u64, mixer: &mut BeatMixer) -> Result<()> {

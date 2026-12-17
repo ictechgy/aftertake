@@ -44,7 +44,7 @@ impl Core {
             if s.app_jobs.values().any(|j| matches!(j, AppJob::Master)) {
                 return Err(invalid("master already running"));
             }
-            if s.app.rendering_mark_id().is_some() {
+            if s.app.has_pending_renders() {
                 s.app.say_key("이펙트 수정본을 만드는 중이에요. 끝나면 다시 눌러 주세요");
                 return Err(invalid("effect render in progress"));
             }

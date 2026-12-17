@@ -146,7 +146,7 @@ impl Core {
     fn stopped_link_status(&self) -> Value {
         let path = self.link_store_path();
         let devices = if path.is_file() { DeviceStore::open(&path).devices() } else { Vec::new() };
-        let tailscale = link::net::tailscale_addresses();
+        let tailscale = link::net::tailscale_tunnel_addresses();
         json!({
             "running": false,
             "port": null,

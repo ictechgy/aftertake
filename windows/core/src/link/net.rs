@@ -59,6 +59,14 @@ pub fn tailscale_of(all: &[InterfaceAddress]) -> Vec<InterfaceAddress> {
     found.iter().filter(|a| is_tunnel(&a.name)).chain(found.iter().filter(|a| !is_tunnel(&a.name))).map(|a| (*a).clone()).collect()
 }
 
+/// Tailscale addresses limited strictly to verified tunnel interfaces.
+pub fn verified_tailscale_of(all: &[InterfaceAddress]) -> Vec<InterfaceAddress> {
+    all.iter()
+        .filter(|a| is_tunnel(&a.name) && is_tailscale_host(&a.ip.to_string()))
+        .cloned()
+        .collect()
+}
+
 /// This machine's IPv4 addresses, best first (`localIPv4Addresses`).
 pub fn local_ipv4_addresses() -> Vec<InterfaceAddress> {
     sort_addresses(os_addresses().into_iter().filter(|a| a.ip.is_ipv4()).collect())
@@ -71,13 +79,34 @@ pub fn tailscale_addresses() -> Vec<InterfaceAddress> {
     addresses
 }
 
+/// Verified Tailscale tunnel interfaces only (IPv4 preferred, IPv6 fallback).
+pub fn tailscale_tunnel_addresses() -> Vec<InterfaceAddress> {
+    let raw: Vec<InterfaceAddress> = os_interfaces()
+        .into_iter()
+        .filter(|i| i.verified_tunnel && is_tailscale_host(&i.addr.ip.to_string()))
+        .map(|i| i.addr)
+        .collect();
+    let mut addresses = sort_addresses(raw);
+    addresses.sort_by_key(|a| a.ip.is_ipv6());
+    addresses
+}
+
 /// This machine's Tailscale IPv4 addresses (100.64.0.0/10), tunnel interfaces first. Empty when Tailscale is off.
 pub fn tailscale_ipv4_addresses() -> Vec<InterfaceAddress> {
     tailscale_of(&local_ipv4_addresses())
 }
 
-#[cfg(unix)]
+struct OsInterface {
+    addr: InterfaceAddress,
+    verified_tunnel: bool,
+}
+
 fn os_addresses() -> Vec<InterfaceAddress> {
+    os_interfaces().into_iter().map(|i| i.addr).collect()
+}
+
+#[cfg(unix)]
+fn os_interfaces() -> Vec<OsInterface> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `head` with a list it allocated, freed below with freeifaddrs
@@ -107,7 +136,8 @@ fn os_addresses() -> Vec<InterfaceAddress> {
         };
         // SAFETY: ifa_name is a NUL-terminated string while the list lives
         let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }.to_string_lossy().into_owned();
-        out.push(InterfaceAddress { name, ip });
+        let verified_tunnel = (flags & libc::IFF_POINTOPOINT) != 0 && is_tunnel(&name);
+        out.push(OsInterface { addr: InterfaceAddress { name, ip }, verified_tunnel });
     }
     // SAFETY: `head` came from getifaddrs and is freed once
     unsafe { libc::freeifaddrs(head) };
@@ -115,7 +145,7 @@ fn os_addresses() -> Vec<InterfaceAddress> {
 }
 
 #[cfg(windows)]
-fn os_addresses() -> Vec<InterfaceAddress> {
+fn os_interfaces() -> Vec<OsInterface> {
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_SOFTWARE_LOOPBACK,
@@ -150,6 +180,8 @@ fn os_addresses() -> Vec<InterfaceAddress> {
             continue;
         }
         let name = wide(a.FriendlyName);
+        let desc = wide(a.Description);
+        let verified_tunnel = is_tunnel(&name) || desc.to_ascii_lowercase().contains("tailscale");
         let mut unicast = a.FirstUnicastAddress;
         while !unicast.is_null() {
             // SAFETY: a node of the adapter's unicast list, inside `buf`
@@ -169,7 +201,7 @@ fn os_addresses() -> Vec<InterfaceAddress> {
                 }
                 _ => continue,
             };
-            out.push(InterfaceAddress { name: name.clone(), ip });
+            out.push(OsInterface { addr: InterfaceAddress { name: name.clone(), ip }, verified_tunnel });
         }
     }
     out
@@ -191,7 +223,7 @@ fn wide(p: *const u16) -> String {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn os_addresses() -> Vec<InterfaceAddress> {
+fn os_interfaces() -> Vec<OsInterface> {
     Vec::new()
 }
 
@@ -232,5 +264,19 @@ mod tests {
         let ts: Vec<&str> = tailscale.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(ts, ["Tailscale", "utun4", "vpn0"]);       // tunnels first, then any other in 100.64/10
         assert!(is_tunnel("utun12") && is_tunnel("Tailscale") && is_tunnel("tailscale0") && !is_tunnel("en0"));
+    }
+
+    #[test]
+    fn verified_tailscale_of_excludes_non_tunnel_cgnat() {
+        let verified = verified_tailscale_of(&[
+            at("Tailscale", "100.64.0.5"),
+            at("utun4", "100.101.102.103"),
+            at("en0", "100.80.0.1"),
+            at("vpn0", "100.80.0.2"),
+            at("Wi-Fi", "100.90.1.2"),
+            at("utun9", "192.168.1.10"),
+        ]);
+        let names: Vec<&str> = verified.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Tailscale", "utun4"]);
     }
 }

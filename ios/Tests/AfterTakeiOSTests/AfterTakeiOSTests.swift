@@ -1,5 +1,6 @@
 import AfterTakeCore
 import Foundation
+import Network
 import XCTest
 @testable import AfterTakeiOS
 
@@ -294,7 +295,7 @@ final class AfterTakeiOSTests: XCTestCase {
         defaults.synchronize()
 
         let serverDir = supportRoot.appendingPathComponent(serverID, isDirectory: true)
-        let songDir = serverDir.appendingPathComponent("song-a", isDirectory: true)
+        let songDir = serverDir.appendingPathComponent(MobileAppStore.slugDirectoryName(serverID: serverID, slug: "song-a"), isDirectory: true)
         try fm.createDirectory(at: songDir, withIntermediateDirectories: true)
         defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: serverDir.path) }
 
@@ -359,5 +360,329 @@ final class AfterTakeiOSTests: XCTestCase {
         restarted.triggerMaster()
         XCTAssertEqual(restarted.toastMessage, "기기에 변경을 저장하지 못했어요")
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: serverDir.path)
+    }
+
+    func testSlugCacheDirectoriesDoNotCollideAndVerifySlugOwner() async throws {
+        XCTAssertNotEqual(
+            MobileAppStore.slugDirectoryName(serverID: "srv-1", slug: "mix.1"),
+            MobileAppStore.slugDirectoryName(serverID: "srv-1", slug: "mix_1")
+        )
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("ios-c4-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let supportRoot = tmpRoot.appendingPathComponent("support", isDirectory: true)
+        let cacheRoot = tmpRoot.appendingPathComponent("cache", isDirectory: true)
+        try fm.createDirectory(at: supportRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let serverID = "srv-c4-\(UUID().uuidString.lowercased())"
+        tempServerIDs.append(serverID)
+        XCTAssertTrue(KeychainTokenStore.saveToken("tok-c4", forServerID: serverID))
+
+        let defaults = UserDefaults.standard
+        defaults.set(serverID, forKey: "afterTakeLink.serverID")
+        defaults.set("127.0.0.1", forKey: "afterTakeLink.host")
+        defaults.set(1, forKey: "afterTakeLink.port")
+        defaults.set("CacheMac", forKey: "afterTakeLink.serverName")
+        defaults.set(false, forKey: "afterTakeLink.allowLAN")
+        defaults.synchronize()
+
+        let serverDir = supportRoot.appendingPathComponent(serverID, isDirectory: true)
+        let writeState = { (slug: String, title: String, encodedSlug: String) throws in
+            let dir = serverDir.appendingPathComponent(MobileAppStore.slugDirectoryName(serverID: serverID, slug: slug), isDirectory: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let stateJSON = #"""
+            {"schema_version":1,"revision":"r-\#(encodedSlug)","project":{"schema_version":1,"title":"\#(title)","slug":"\#(encodedSlug)","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":10.0},"lyrics_offset":0,"marks":[],"candidates":[],"assets":[]}
+            """#
+            try Data(stateJSON.utf8).write(to: dir.appendingPathComponent("state.json"), options: .atomic)
+            let token = "\(serverID.utf8.count):\(serverID)|\(slug.utf8.count):\(slug)"
+            try Data(token.utf8).write(to: dir.appendingPathComponent(".cache_owner"), options: .atomic)
+        }
+        try writeState("mix.1", "Dot Title", "mix.1")
+        try writeState("mix_1", "Underscore Title", "mix_1")
+        try writeState("bad-slug", "Wrong State", "different-slug")
+
+        let store = MobileAppStore(appSupportRoot: supportRoot, cacheRoot: cacheRoot)
+        stores.append(store)
+
+        await store.loadProject(slug: "mix.1")
+        XCTAssertEqual(store.projectState?.project.title, "Dot Title")
+
+        await store.loadProject(slug: "mix_1")
+        XCTAssertEqual(store.projectState?.project.title, "Underscore Title")
+
+        // Mismatched project.slug in cached state.json must be rejected offline.
+        await store.loadProject(slug: "bad-slug")
+        XCTAssertNil(store.projectState)
+    }
+
+    func testRetryableRejectionsStayQueuedWhilePermanentRejectionsAreDropped() async throws {
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("receipts_unreadable"))
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("marks_unreadable"))
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("settings_unreadable"))
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("busy"))
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("project_not_open"))
+        XCTAssertTrue(MobileAppStore.isRetryableRejectionReason("save_failed"))
+        XCTAssertFalse(MobileAppStore.isRetryableRejectionReason("mark_not_found"))
+        XCTAssertFalse(MobileAppStore.isRetryableRejectionReason("candidate_chosen"))
+        XCTAssertFalse(MobileAppStore.isRetryableRejectionReason(nil))
+
+        final class MockLinkServer: @unchecked Sendable {
+            private let queue = DispatchQueue(label: "test.ios.mock.link")
+            private let lock = NSLock()
+            private let listener: NWListener
+            private let serverID: String
+            private(set) var port: Int = 0
+            private var allowDrain = false
+            private var canonicalAdded = false
+            private var sseConnections: [NWConnection] = []
+            var opsRequests: [LinkOpBatchRequest] = []
+            private var stateProvider: (Bool) -> String
+            private var responder: (Bool, LinkOpBatchRequest) -> LinkOpBatchResponse
+
+            init(serverID: String, stateProvider: @escaping (Bool) -> String,
+                 responder: @escaping (Bool, LinkOpBatchRequest) -> LinkOpBatchResponse) throws {
+                self.serverID = serverID
+                self.stateProvider = stateProvider
+                self.responder = responder
+                self.listener = try NWListener(using: .tcp, on: .any)
+            }
+
+            func start() async throws -> Int {
+                try await withCheckedThrowingContinuation { cont in
+                    let resumeLock = NSLock()
+                    var resumed = false
+                    listener.stateUpdateHandler = { [weak self] state in
+                        guard let self else { return }
+                        if case .ready = state, let p = self.listener.port?.rawValue {
+                            let shouldResume = resumeLock.withLock {
+                                guard !resumed else { return false }
+                                resumed = true
+                                return true
+                            }
+                            if shouldResume {
+                                self.lock.withLock { self.port = Int(p) }
+                                cont.resume(returning: Int(p))
+                            }
+                        } else if case .failed(let err) = state {
+                            let shouldResume = resumeLock.withLock {
+                                guard !resumed else { return false }
+                                resumed = true
+                                return true
+                            }
+                            if shouldResume { cont.resume(throwing: err) }
+                        }
+                    }
+                    listener.newConnectionHandler = { [weak self] conn in
+                        self?.handle(conn)
+                    }
+                    listener.start(queue: queue)
+                }
+            }
+
+            func stop() {
+                listener.cancel()
+                let conns = lock.withLock {
+                    let c = sseConnections
+                    sseConnections.removeAll()
+                    return c
+                }
+                for c in conns { c.cancel() }
+            }
+
+            func setAllowDrain(_ value: Bool) {
+                lock.withLock { allowDrain = value }
+            }
+
+            func requestCount() -> Int {
+                lock.withLock { opsRequests.count }
+            }
+
+            func lastOpsRequest() -> LinkOpBatchRequest? {
+                lock.withLock { opsRequests.last }
+            }
+
+            private func handle(_ conn: NWConnection) {
+                conn.start(queue: queue)
+                readRequest(conn, buffer: Data())
+            }
+
+            private func readRequest(_ conn: NWConnection, buffer: Data) {
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, _ in
+                    guard let self else { conn.cancel(); return }
+                    var acc = buffer
+                    if let data { acc.append(data) }
+                    let delim = Data("\r\n\r\n".utf8)
+                    guard let range = acc.range(of: delim) else {
+                        if isComplete { conn.cancel() } else { self.readRequest(conn, buffer: acc) }
+                        return
+                    }
+                    let headText = String(data: acc[..<range.lowerBound], encoding: .utf8) ?? ""
+                    let lines = headText.components(separatedBy: "\r\n")
+                    let reqParts = (lines.first ?? "").split(separator: " ")
+                    let method = reqParts.first.map(String.init) ?? "GET"
+                    let path = reqParts.dropFirst().first.map(String.init) ?? "/"
+                    var contentLen = 0
+                    for line in lines.dropFirst() {
+                        if let idx = line.firstIndex(of: ":") {
+                            let name = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                            if name == "content-length", let n = Int(line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)) {
+                                contentLen = n
+                            }
+                        }
+                    }
+                    let bodyStart = range.upperBound
+                    if acc.count - bodyStart < contentLen && !isComplete {
+                        self.readRequest(conn, buffer: acc)
+                        return
+                    }
+                    let body = Data(acc[bodyStart..<min(acc.count, bodyStart + contentLen)])
+                    self.respond(conn, method: method, path: path, body: body)
+                }
+            }
+
+            private func respond(_ conn: NWConnection, method: String, path: String, body: Data) {
+                if path == "/api/v1/events" {
+                    lock.withLock { sseConnections.append(conn) }
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n: keepalive\n\n"
+                    conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+                    return
+                }
+                let payload: Data
+                if path == "/api/v1/info" {
+                    let currentPort = lock.withLock { port }
+                    payload = Data(#"{"schema_version":1,"server_id":"\#(serverID)","server_name":"MockMac","app_version":"0.1.0","port":\#(currentPort),"requires_pairing":true}"#.utf8)
+                } else if path == "/api/v1/projects" {
+                    payload = Data(#"[{"slug":"song-a","title":"Song A","kind":"song","duration":10.0,"marks_count":1,"resolved_count":0,"has_master":false,"open_on_mac":true}]"#.utf8)
+                } else if path == "/api/v1/projects/song-a/state" {
+                    let isCanonical = lock.withLock { canonicalAdded }
+                    payload = Data(stateProvider(isCanonical).utf8)
+                } else if method == "POST", path == "/api/v1/projects/song-a/ops",
+                          let batch = try? JSONDecoder().decode(LinkOpBatchRequest.self, from: body) {
+                    let drain: Bool = lock.withLock {
+                        opsRequests.append(batch)
+                        if batch.ops.contains(where: { $0.op_id == "op-add" }) {
+                            canonicalAdded = true
+                        }
+                        return allowDrain
+                    }
+                    let resp = responder(drain, batch)
+                    payload = (try? JSONEncoder().encode(resp)) ?? Data("{}".utf8)
+                } else {
+                    payload = Data("{}".utf8)
+                }
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+                var wire = Data(head.utf8)
+                wire.append(payload)
+                conn.send(content: wire, completion: .contentProcessed { _ in conn.cancel() })
+            }
+        }
+
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("ios-c2-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let supportRoot = tmpRoot.appendingPathComponent("support", isDirectory: true)
+        let cacheRoot = tmpRoot.appendingPathComponent("cache", isDirectory: true)
+        try fm.createDirectory(at: supportRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let serverID = "srv-c2-\(UUID().uuidString.lowercased())"
+        tempServerIDs.append(serverID)
+        XCTAssertTrue(KeychainTokenStore.saveToken("tok-c2", forServerID: serverID))
+
+        let makeStateJSON: @Sendable (String) -> String = { markID in
+            #"""
+            {"schema_version":1,"revision":"r-\#(markID)","project":{"schema_version":1,"title":"Song A","slug":"song-a","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":10.0},"lyrics_offset":0,"marks":[{"id":"\#(markID)","start":1.0,"end":1.5,"kind":"noise","note":"draft","amount":"normal","keep":["melody","timing"],"status":"open","created":"2026-12-17T00:00:00Z","updated":"2026-12-17T00:00:00Z"}],"candidates":[],"assets":[]}
+            """#
+        }
+        let stateJSON = makeStateJSON("prov-1")
+        let mock = try MockLinkServer(
+            serverID: serverID,
+            stateProvider: { isCanonical in makeStateJSON(isCanonical ? "canon-1" : "prov-1") },
+            responder: { drain, batch in
+                if !drain {
+                    return LinkOpBatchResponse(
+                        receipts: batch.ops.map { op in
+                            switch op.op_id {
+                            case "op-add":
+                                return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: "canon-1")
+                            case "op-upd":
+                                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "marks_unreadable")
+                            case "op-del":
+                                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: op.mark_id, reason: "mark_not_found")
+                            default:
+                                return LinkOpReceipt(op_id: op.op_id, status: "rejected", reason: "mark_not_found")
+                            }
+                        },
+                        revision: "r-canon-1"
+                    )
+                }
+                return LinkOpBatchResponse(
+                    receipts: batch.ops.map { LinkOpReceipt(op_id: $0.op_id, status: "applied", mark_id: $0.mark_id) },
+                    revision: "r3"
+                )
+            }
+        )
+        let port = try await mock.start()
+        defer { mock.stop() }
+
+        let defaults = UserDefaults.standard
+        defaults.set(serverID, forKey: "afterTakeLink.serverID")
+        defaults.set("127.0.0.1", forKey: "afterTakeLink.host")
+        defaults.set(1, forKey: "afterTakeLink.port")
+        defaults.set("MockMac", forKey: "afterTakeLink.serverName")
+        defaults.set(false, forKey: "afterTakeLink.allowLAN")
+        defaults.synchronize()
+
+        let serverDir = supportRoot.appendingPathComponent(serverID, isDirectory: true)
+        let songDir = serverDir.appendingPathComponent(MobileAppStore.slugDirectoryName(serverID: serverID, slug: "song-a"), isDirectory: true)
+        try fm.createDirectory(at: songDir, withIntermediateDirectories: true)
+        try Data(stateJSON.utf8).write(to: songDir.appendingPathComponent("state.json"), options: .atomic)
+        let owner = "\(serverID.utf8.count):\(serverID)|6:song-a"
+        try Data(owner.utf8).write(to: songDir.appendingPathComponent(".cache_owner"), options: .atomic)
+
+        let queuedOps = [
+            LinkOp(op_id: "op-add", type: .addMark, mark_id: "prov-1", start: 1.0, end: 1.5, kind: .noise, note: "draft"),
+            LinkOp(op_id: "op-upd", type: .updateMark, mark_id: "prov-1", note: "retry-edit"),
+            LinkOp(op_id: "op-del", type: .deleteMark, mark_id: "missing-id"),
+        ]
+        try JSONEncoder().encode(["song-a": queuedOps]).write(to: serverDir.appendingPathComponent("pending_ops.json"), options: .atomic)
+
+        let store = MobileAppStore(appSupportRoot: supportRoot, cacheRoot: cacheRoot)
+        stores.append(store)
+        await store.loadProject(slug: "song-a")
+        let initialMark = try XCTUnwrap(store.projectState?.marks.first)
+        store.selectMark(initialMark)
+
+        // Moving to the loopback mock triggers one flush batch.
+        let moved = await store.updateConnectionEndpoint(host: "127.0.0.1", port: port)
+        XCTAssertTrue(moved, store.pairingError ?? "")
+
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if mock.requestCount() >= 1 && store.pendingOpsBySlug["song-a"]?.count == 1 {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let stableCount = mock.requestCount()
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        // Retryable marks_unreadable op stays queued with remapped canonical id; flush breaks cleanly without spinning.
+        XCTAssertTrue((1...2).contains(stableCount), "unexpected request count \(stableCount)")
+        XCTAssertEqual(mock.requestCount(), stableCount)
+        XCTAssertEqual(store.pendingOpsBySlug["song-a"]?.map(\.op_id), ["op-upd"])
+        XCTAssertEqual(store.pendingOpsBySlug["song-a"]?.first?.mark_id, "canon-1")
+        XCTAssertEqual(store.selectedMarkID, "canon-1")
+        XCTAssertTrue(store.projectState?.marks.contains(where: { $0.id == "canon-1" }) == true)
+        XCTAssertFalse(store.projectState?.marks.contains(where: { $0.id == "prov-1" }) == true)
+
+        // Next flush drains the retryable op once desktop succeeds.
+        mock.setAllowDrain(true)
+        await store.flushPendingOps(for: "song-a")
+        XCTAssertEqual(mock.requestCount(), stableCount + 1)
+        XCTAssertNil(store.pendingOpsBySlug["song-a"])
+        XCTAssertEqual(mock.lastOpsRequest()?.ops.first?.mark_id, "canon-1")
     }
 }

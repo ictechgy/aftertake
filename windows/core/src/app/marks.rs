@@ -995,6 +995,10 @@ impl SongApp {
         self.rendering_mark_id.as_deref()
     }
 
+    pub fn has_pending_renders(&self) -> bool {
+        self.rendering_mark_id.is_some() || !self.render_again.is_empty() || !self.scheduled_renders.is_empty()
+    }
+
     /// A card render is over: what came of it, the new sound when the original is heard at that marker, then
     /// the next render waiting. `output` is what the engine wrote.
     pub fn render_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn Deck) {

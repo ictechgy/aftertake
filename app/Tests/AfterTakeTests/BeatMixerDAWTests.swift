@@ -780,6 +780,33 @@ final class BeatMixerDAWTests: XCTestCase {
         }
         XCTAssertEqual(calls, 0, "The realtime path must neither allocate nor free memory")
     }
+
+    func testRenderDoesNotBlockWhenRenderGateIsHeldAndCountsLockMiss() {
+        let mixer = BeatMixer()
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let holder = DispatchQueue(label: "test.render.gate.holder")
+        holder.async {
+            mixer.accessAU {
+                held.signal()
+                _ = release.wait(timeout: .now() + 2)
+            }
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 2), .success)
+        let n = 64
+        let left = UnsafeMutablePointer<Float>.allocate(capacity: n)
+        let right = UnsafeMutablePointer<Float>.allocate(capacity: n)
+        defer { left.deallocate(); right.deallocate() }
+        left.initialize(repeating: 0.75, count: n)
+        right.initialize(repeating: -0.75, count: n)
+
+        let before = mixer.renderLockMissCount
+        mixer.render(n, left, right)
+        release.signal()
+
+        XCTAssertEqual(mixer.renderLockMissCount, before + 1)
+        XCTAssertTrue((0..<n).allSatisfy { left[$0] == 0 && right[$0] == 0 })
+    }
 }
 
 private typealias TestMallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
