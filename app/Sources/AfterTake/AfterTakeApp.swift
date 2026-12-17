@@ -109,6 +109,7 @@ struct AfterTakeApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
+    private var skipFlushOnTerminate = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // a bare `swift run` binary has no bundle: make it a regular app with a Dock icon and menu bar
@@ -270,9 +271,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            skipFlushOnTerminate = false
+            guard let m = model else { return .terminateNow }
+            if m.flush() { return .terminateNow }
+            if AppModel.debugRun { return .terminateCancel }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = String(localized: "편집 내용을 저장하지 못했어요")
+            alert.informativeText = String(localized: "변경 사항을 저장하지 못하고 종료하면 최근 편집을 잃을 수 있어요.")
+            alert.addButton(withTitle: String(localized: "다시 저장"))
+            alert.addButton(withTitle: String(localized: "복구 사본 저장…"))
+            alert.addButton(withTitle: String(localized: "취소"))
+            alert.addButton(withTitle: String(localized: "저장하지 않고 종료"))
+            let resp = alert.runModal()
+            let first = NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            switch resp.rawValue - first {
+            case 0:
+                return m.flush() ? .terminateNow : .terminateCancel
+            case 1:
+                let panel = NSSavePanel()
+                panel.allowedContentTypes = [.json]
+                panel.nameFieldStringValue = m.beat != nil ? "beat.recovery.json" : "marks.recovery.json"
+                if panel.runModal() == .OK, let url = panel.url {
+                    m.status = m.saveRecoveryCopy(to: url)
+                        ? String(localized: "복구 사본을 저장했어요")
+                        : String(localized: "복구 사본을 저장하지 못했어요")
+                }
+                return .terminateCancel
+            case 3:
+                skipFlushOnTerminate = true
+                return .terminateNow
+            default:
+                return .terminateCancel
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
-            model?.flush()
+            if !skipFlushOnTerminate, model?.hasUnsavedEdits == false {
+                model?.flush()
+            }
             model?.stopLinkServerForQuit()
         }
     }

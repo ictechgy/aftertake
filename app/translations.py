@@ -1997,4 +1997,36 @@ T: dict[str, tuple[str, str, str]] = {
         'beat.json had been changed somewhere else. That version is kept in %@, and the beat as it is now was saved',
         'beat.json がほかの場所で変更されていました。その内容は %@ に残し、いまのビートを保存しました',
         'beat.json 已在别处被更改。那份内容保留在 %@ 中，并已保存当前的节拍'),
+    '편집 내용을 저장하지 못했어요': (
+        'Could not save your edits',
+        '編集内容を保存できませんでした',
+        '未能保存编辑内容'),
+    '변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.': (
+        'Your edits haven’t been saved yet, so the project stayed open. Check save permissions and try again, or save a recovery copy.',
+        '変更内容がまだ保存されていないため、プロジェクトを閉じませんでした。保存権限を確認してからやり直すか、復元用コピーを保存してください。',
+        '编辑内容尚未保存，因此未关闭当前项目。请检查写入权限后重试，或保存恢复副本。'),
+    '복구 사본 저장…': (
+        'Save Recovery Copy…',
+        '復元用コピーを保存…',
+        '保存恢复副本…'),
+    '복구 사본을 저장했어요': (
+        'Saved a recovery copy',
+        '復元用コピーを保存しました',
+        '已保存恢复副本'),
+    '복구 사본을 저장하지 못했어요': (
+        'Could not save the recovery copy',
+        '復元用コピーを保存できませんでした',
+        '未能保存恢复副本'),
+    '저장하지 않고 종료': (
+        'Discard & Quit',
+        '保存せずに終了',
+        '放弃并退出'),
+    '다시 저장': (
+        'Retry Save',
+        '再保存',
+        '重新保存'),
+    '변경 사항을 저장하지 못하고 종료하면 최근 편집을 잃을 수 있어요.': (
+        'Quitting without saving may lose your recent edits.',
+        '保存せずに終了すると、最近の編集内容が失われることがあります。',
+        '若未保存即退出，可能会丢失最近的编辑内容。'),
 }

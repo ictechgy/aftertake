@@ -28,9 +28,9 @@ pub use self::beat::BeatCommand;
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Command {
     // the project
-    OpenProject { dir: String },
+    OpenProject { dir: String, #[serde(default)] force: bool },
     CreateBeat { title: String, #[serde(default)] template: Option<String>, #[serde(default)] dir: Option<String> },
-    CloseProject,
+    CloseProject { #[serde(default)] force: bool },
     /// A project file as JSON (`marks.json`), or null when it is not there.
     ReadJson { name: String },
     /// Writes one of marks.json, app.json, session.json or beat.json atomically.
@@ -232,10 +232,10 @@ impl Core {
         use Command as C;
         match command {
             // the project (project.rs; opening and closing in ../open.rs)
-            C::OpenProject { dir } => self.open_project(Path::new(&dir)),
+            C::OpenProject { dir, force } => self.open_project_with_force(Path::new(&dir), force),
             C::CreateBeat { title, template, dir } => self.create_beat(title, template, dir),
-            C::CloseProject => {
-                self.close_project();
+            C::CloseProject { force } => {
+                self.close_project(force)?;
                 Ok(json!({}))
             }
             C::ReadJson { name } => self.read_json(name),

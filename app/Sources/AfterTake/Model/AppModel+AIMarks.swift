@@ -25,6 +25,7 @@ extension AppModel {
             made.append(m)
         }
         guard receipts > 0 else { return }
+        marksDirty = true
         writeMarks()
         guard !made.isEmpty else { return }
         let ids = Set(made.map(\.id))

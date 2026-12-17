@@ -460,4 +460,108 @@ final class SaveProtectionTests: ProjectTestCase {
         XCTAssertEqual(try savedTempo(d), 123)
         XCTAssertEqual(try conflictCopies(d).count, 1)
     }
+
+    /// Unsaved marks refuse close, switching away to another song or beat, and hold undo intact until saved or forced.
+    func testUnsavedMarksBlockCloseAndProjectSwitchUntilSavedOrForced() throws {
+        let d1 = try makeProject("dirty-song")
+        let d2 = try makeProject("other-song")
+        let b2 = try makeBeatFolder("other-beat")
+        try writeMarks(d1, [markRow("first", 0.1, 0.2)])
+
+        let model = AppModel()
+        let undo = UndoManager()
+        model.undoManager = undo
+        model.open(d1)
+        model.setKind("first", .melody)
+        model.updateMark("first") { $0.note = "edited" }
+        XCTAssertTrue(model.marksDirty)
+        XCTAssertTrue(undo.canUndo)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: d1.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d1.path) }
+
+        XCTAssertFalse(model.flush())
+        XCTAssertFalse(model.closeProject())
+        XCTAssertEqual(model.root, d1)
+        XCTAssertEqual(model.marks.first?.note, "edited")
+        XCTAssertTrue(model.marksDirty)
+        XCTAssertTrue(undo.canUndo)
+        XCTAssertNotNil(model.activeError)
+
+        XCTAssertFalse(model.open(d2))
+        XCTAssertEqual(model.root, d1)
+        XCTAssertEqual(model.marks.first?.note, "edited")
+
+        XCTAssertFalse(model.openBeat(b2, title: "other-beat"))
+        XCTAssertEqual(model.root, d1)
+        XCTAssertTrue(undo.canUndo)
+
+        let recoveryURL = d2.appendingPathComponent("marks.recovery.json")
+        XCTAssertTrue(model.saveRecoveryCopy(to: recoveryURL))
+        let recovered = try JSONDecoder().decode(MarksFile.self, from: Data(contentsOf: recoveryURL))
+        XCTAssertEqual(recovered.marks.first?.note, "edited")
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d1.path)
+        XCTAssertTrue(model.closeProject())
+        XCTAssertNil(model.root)
+        XCTAssertEqual(try savedMarks(d1).marks.first?.note, "edited")
+
+        // Force close discards un-saveable edits only when explicitly asked
+        model.open(d1)
+        model.updateMark("first") { $0.note = "discard-me" }
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: d1.path)
+        XCTAssertFalse(model.closeProject())
+        XCTAssertEqual(model.root, d1)
+        XCTAssertTrue(model.closeProject(force: true))
+        XCTAssertNil(model.root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: d1.path)
+        XCTAssertEqual(try savedMarks(d1).marks.first?.note, "edited")
+    }
+
+    /// Unsaved beat edits block close/switch under write failure, whereas clean unreadable projects still close cleanly.
+    func testUnsavedBeatBlocksCloseAndSwitchWhileCleanUnreadableClosesCleanly() throws {
+        let dBeat = try makeBeatFolder("dirty-beat")
+        let dSong = try makeProject("switch-song")
+
+        let app = AppModel()
+        let undo = UndoManager()
+        app.undoManager = undo
+        app.open(dBeat)
+        let beat = try XCTUnwrap(app.beat)
+        beat.player.headless = true
+        beat.previewOnPick = false
+        beat.setTempo(138)
+        XCTAssertTrue(beat.isDirty)
+        XCTAssertTrue(undo.canUndo)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dBeat.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dBeat.path) }
+
+        XCTAssertFalse(beat.close())
+        XCTAssertFalse(app.closeProject())
+        XCTAssertEqual(app.root, dBeat)
+        XCTAssertEqual(app.beat?.doc.tempo, 138)
+        XCTAssertTrue(app.beat?.isDirty == true)
+        XCTAssertTrue(undo.canUndo)
+
+        XCTAssertFalse(app.open(dSong))
+        XCTAssertEqual(app.root, dBeat)
+        XCTAssertTrue(undo.canUndo)
+
+        XCTAssertTrue(app.closeProject(force: true))
+        XCTAssertNil(app.root)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dBeat.path)
+
+        // Clean unreadable marks.json still lets closing & switching succeed without overwriting the file
+        let cleanBad = try makeProject("clean-unreadable")
+        let badBytes = Data("{not json".utf8)
+        try badBytes.write(to: cleanBad.appendingPathComponent("marks.json"), options: .atomic)
+        let app2 = AppModel()
+        app2.open(cleanBad)
+        XCTAssertTrue(app2.marksUnreadable)
+        XCTAssertFalse(app2.hasUnsavedEdits)
+        XCTAssertTrue(app2.closeProject())
+        XCTAssertNil(app2.root)
+        XCTAssertEqual(try bytes(cleanBad, "marks.json"), badBytes)
+    }
 }

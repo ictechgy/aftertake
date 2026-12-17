@@ -271,4 +271,93 @@ final class AfterTakeiOSTests: XCTestCase {
         XCTAssertFalse(store.isOnline)
         XCTAssertNil(KeychainTokenStore.loadToken(forServerID: serverID))
     }
+
+    func testPendingOpsProtectsUnreadablePrimaryWithJournalMergesOnRecoveryAndPropagatesWriteFailure() async throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("ios-p04-\(UUID().uuidString.lowercased())", isDirectory: true)
+        let supportRoot = tmpRoot.appendingPathComponent("support", isDirectory: true)
+        let cacheRoot = tmpRoot.appendingPathComponent("cache", isDirectory: true)
+        try fm.createDirectory(at: supportRoot, withIntermediateDirectories: true)
+        try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        let serverID = "srv-p04-\(UUID().uuidString.lowercased())"
+        tempServerIDs.append(serverID)
+        XCTAssertTrue(KeychainTokenStore.saveToken("tok-p04", forServerID: serverID))
+
+        let defaults = UserDefaults.standard
+        defaults.set(serverID, forKey: "afterTakeLink.serverID")
+        defaults.set("127.0.0.1", forKey: "afterTakeLink.host")
+        defaults.set(1, forKey: "afterTakeLink.port")
+        defaults.set("RecoveryMac", forKey: "afterTakeLink.serverName")
+        defaults.set(false, forKey: "afterTakeLink.allowLAN")
+        defaults.synchronize()
+
+        let serverDir = supportRoot.appendingPathComponent(serverID, isDirectory: true)
+        let songDir = serverDir.appendingPathComponent("song-a", isDirectory: true)
+        try fm.createDirectory(at: songDir, withIntermediateDirectories: true)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: serverDir.path) }
+
+        let stateJSON = #"""
+        {"schema_version":1,"revision":"r1","project":{"schema_version":1,"title":"Song A","slug":"song-a","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":10.0},"lyrics_offset":0,"marks":[],"candidates":[],"assets":[]}
+        """#
+        try Data(stateJSON.utf8).write(to: songDir.appendingPathComponent("state.json"), options: .atomic)
+
+        let primaryURL = serverDir.appendingPathComponent("pending_ops.json")
+        let journalURL = serverDir.appendingPathComponent("pending_ops.recovery.json")
+        let corruptBytes = Data("{corrupt json".utf8)
+        try corruptBytes.write(to: primaryURL, options: .atomic)
+
+        // 1. Corrupt primary blocks overwrite and spills new edits into pending_ops.recovery.json
+        let store = MobileAppStore(appSupportRoot: supportRoot, cacheRoot: cacheRoot)
+        stores.append(store)
+        XCTAssertTrue(store.pendingOpsRecoveryBlocked)
+        await store.loadProject(slug: "song-a")
+        XCTAssertNotNil(store.projectState)
+
+        store.quickMarkHere(note: "while-blocked")
+        XCTAssertEqual(try Data(contentsOf: primaryURL), corruptBytes)
+        XCTAssertTrue(fm.fileExists(atPath: journalURL.path))
+        let journalDict = try JSONDecoder().decode([String: [LinkOp]].self, from: Data(contentsOf: journalURL))
+        XCTAssertEqual(journalDict["song-a"]?.map(\.note), ["while-blocked"])
+        XCTAssertEqual(store.pendingOpsBySlug["song-a"]?.map(\.note), ["while-blocked"])
+
+        // 2. Restore readable primary: next edit merges primary + journal + new op by op_id and clears block
+        let olderSongA = LinkOp(op_id: "op-old-a", type: .addMark, mark_id: "m-old-a", start: 0.5, end: 0.5, kind: .noise, note: "older-a")
+        let olderOther = LinkOp(op_id: "op-other", type: .addMark, mark_id: "m-other", start: 1.0, end: 1.0, kind: .noise, note: "other-song")
+        let restoredPrimaryData = try JSONEncoder().encode(["song-a": [olderSongA], "other-song": [olderOther]])
+        try restoredPrimaryData.write(to: primaryURL, options: .atomic)
+
+        store.markLyricRange(start: 2.0, end: 3.0, kind: .noise, note: "triggers-merge")
+        XCTAssertFalse(store.pendingOpsRecoveryBlocked)
+        XCTAssertFalse(fm.fileExists(atPath: journalURL.path))
+        let merged = try JSONDecoder().decode([String: [LinkOp]].self, from: Data(contentsOf: primaryURL))
+        XCTAssertEqual(merged["other-song"]?.map(\.op_id), ["op-other"])
+        XCTAssertEqual(merged["song-a"]?.compactMap(\.note), ["older-a", "while-blocked", "triggers-merge"])
+
+        // 3. Journal left on disk alongside readable primary is merged + removed cleanly on store launch
+        let extraJournalOp = LinkOp(op_id: "op-journal-extra", type: .triggerMaster)
+        let dupJournalOp = olderSongA
+        try JSONEncoder().encode(["song-a": [dupJournalOp, extraJournalOp]]).write(to: journalURL, options: .atomic)
+        let restarted = MobileAppStore(appSupportRoot: supportRoot, cacheRoot: cacheRoot)
+        stores.append(restarted)
+        XCTAssertFalse(restarted.pendingOpsRecoveryBlocked)
+        XCTAssertFalse(fm.fileExists(atPath: journalURL.path))
+        XCTAssertEqual(restarted.pendingOpsBySlug["song-a"]?.filter { $0.op_id == "op-old-a" }.count, 1)
+        XCTAssertTrue(restarted.pendingOpsBySlug["song-a"]?.contains(where: { $0.op_id == "op-journal-extra" }) == true)
+
+        // 4. Write failure on enqueueAndApply does not advance selection or show success toast
+        let beforeSel = restarted.selectedMarkID
+        let beforeOpsCount = restarted.pendingOpsBySlug["song-a"]?.count ?? 0
+        await restarted.loadProject(slug: "song-a")
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: serverDir.path)
+        restarted.quickMarkHere(note: "cannot-write")
+        XCTAssertEqual(restarted.selectedMarkID, beforeSel)
+        XCTAssertEqual(restarted.pendingOpsBySlug["song-a"]?.count, beforeOpsCount)
+        XCTAssertEqual(restarted.toastMessage, "기기에 변경을 저장하지 못했어요")
+
+        restarted.triggerMaster()
+        XCTAssertEqual(restarted.toastMessage, "기기에 변경을 저장하지 못했어요")
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: serverDir.path)
+    }
 }

@@ -477,7 +477,7 @@ fn another_project_or_none_starts_with_no_folds_chosen() {
     model.app.toggle_notes_lane();
     assert_eq!(model.app.last_note_part(), Some("bass"));
     // closed: nothing left for the next song
-    model.app.close_project(&mut model.deck);
+    model.app.close_project(&mut model.deck, false).unwrap();
     assert!(choices(&model.app).is_empty());
     assert_eq!(model.app.last_note_part(), None);
     assert!(!model.app.takes_folded());

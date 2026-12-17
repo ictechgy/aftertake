@@ -91,16 +91,24 @@ impl ProjectFiles {
             return Err(CoreError::InvalidName { name: name.to_string(), why });
         }
         let path = self.path(name);
-        if let Ok(bytes) = fs::read(&path) {
-            // a file that is not JSON guards nothing: it is replaced, as on the Mac
-            if let Ok(on_disk) = serde_json::from_slice::<Value>(&bytes) {
-                guard_schema_version(name, &on_disk)?;
+        match fs::read(&path) {
+            Ok(bytes) => {
+                // a file that is not JSON guards nothing: it is replaced, as on the Mac
+                if let Ok(on_disk) = serde_json::from_slice::<Value>(&bytes) {
+                    guard_schema_version(name, &on_disk)?;
+                }
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::io(&path, e)),
         }
         let out = write_json_atomic(&path, value);
         // as on the Mac: written or not, the file on disk is what the next check compares against
         self.last_seen.insert(name.to_string(), FileStamp::at(&path));
         out
+    }
+
+    pub fn mark_seen(&mut self, name: &str) {
+        self.last_seen.insert(name.to_string(), FileStamp::at(&self.path(name)));
     }
 
     pub fn stamp(&self, name: &str) -> Option<FileStamp> {

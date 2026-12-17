@@ -1,10 +1,11 @@
 //! Beat project persistence and edit history. All file changes use the shared atomic project writer.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -35,6 +36,8 @@ pub struct BeatApp {
     pub looked: Instant,
     output: Option<Box<dyn Output>>,
     handled: BTreeMap<String, String>,
+    disk_signature: Option<[u8; 32]>,
+    pub last_conflict_backup: Option<PathBuf>,
 }
 
 impl BeatApp {
@@ -72,17 +75,26 @@ impl BeatApp {
     }
 
     pub fn open(root: &Path) -> Result<BeatApp> {
-        let files = ProjectFiles::new(root);
+        let mut files = ProjectFiles::new(root);
         let meta: BeatProjectMeta = files.read_checked("project.json")?.ok_or_else(|| {
-            CoreError::io(files.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no beat project.json"))
+            CoreError::io(files.path("project.json"), io::Error::new(io::ErrorKind::NotFound, "no beat project.json"))
         })?;
         if meta.kind != "beat" { return Err(invalid("project.json is not a beat project")); }
-        let value: Value = files.read_checked("beat.json")?.ok_or_else(|| {
-            CoreError::io(files.path("beat.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no beat.json"))
-        })?;
+        let beat_path = files.path("beat.json");
+        let raw = match fs::read(&beat_path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(CoreError::io(beat_path, io::Error::new(io::ErrorKind::NotFound, "no beat.json")));
+            }
+            Err(e) => return Err(CoreError::io(beat_path, e)),
+        };
+        let disk_signature = Some(crate::link::crypto::sha256(&raw));
+        let value: Value = serde_json::from_slice(&raw)
+            .map_err(|e| CoreError::Decode { file: "beat.json".into(), message: e.to_string() })?;
         guard_schema_version("beat.json", &value)?;
         let doc: BeatDocument = serde_json::from_value(value).map_err(|e| CoreError::Decode { file: "beat.json".into(), message: e.to_string() })?;
         let doc = doc.sanitized();
+        files.mark_seen("beat.json");
         let proposals = files.read_checked::<BeatProposalsFile>("beat_proposals.json")?.unwrap_or(BeatProposalsFile {
             schema_version: Some(SCHEMA_VERSION), proposals: vec![], extra: BTreeMap::new(),
         });
@@ -91,7 +103,7 @@ impl BeatApp {
                 m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect()
             }).unwrap_or_default();
         let mixer = Arc::new(Mutex::new(BeatMixer::new(doc.clone())));
-        Ok(BeatApp { root: root.to_path_buf(), meta, doc, proposals, files, undo: vec![], redo: vec![], mixer, looked: Instant::now(), output: None, handled })
+        Ok(BeatApp { root: root.to_path_buf(), meta, doc, proposals, files, undo: vec![], redo: vec![], mixer, looked: Instant::now(), output: None, handled, disk_signature, last_conflict_backup: None })
     }
 
     pub fn state_json(&self) -> Value {
@@ -128,45 +140,116 @@ impl BeatApp {
 
     pub fn output_format(&self) -> Option<OutputFormat> { self.output.as_ref().map(|o| o.format()) }
 
-    fn write_document(&mut self) -> Result<()> {
-        self.doc = self.doc.clone().sanitized();
-        self.doc.updated = iso::now();
-        self.files.write("beat.json", &self.doc)
+    fn keep_conflict_copy(&self, bytes: &[u8]) -> Result<PathBuf> {
+        let base = format!("beat.conflict-{}", conflict_stamp(SystemTime::now()));
+        for n in 1..=1000usize {
+            let name = if n == 1 { format!("{base}.json") } else { format!("{base}-{n}.json") };
+            let path = self.root.join(name);
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut f) => {
+                    f.write_all(bytes).and_then(|_| f.flush()).map_err(|e| CoreError::io(&path, e))?;
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(CoreError::io(&path, e)),
+            }
+        }
+        Err(CoreError::io(self.root.join(format!("{base}.json")), io::Error::new(io::ErrorKind::AlreadyExists, "too many conflict backups")))
     }
 
-    fn persist_mix(&mut self, id: Option<&str>) -> Result<()> {
-        self.write_document()?;
-        BeatMixer::mix_shared(&self.mixer, self.doc.clone(), id);
+    fn write_document(&mut self, next: &BeatDocument) -> Result<()> {
+        let text = crate::files::atomic::to_json_text("beat.json", next)?;
+        let data = text.as_bytes();
+        let path = self.files.path("beat.json");
+        let mut kept = None;
+        match fs::read(&path) {
+            Ok(existing) => {
+                if let Ok(val) = serde_json::from_slice::<Value>(&existing) {
+                    guard_schema_version("beat.json", &val)?;
+                }
+                if self.disk_signature.is_some_and(|sig| sig != crate::link::crypto::sha256(&existing))
+                    && existing != data
+                {
+                    kept = Some(self.keep_conflict_copy(&existing)?);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CoreError::io(&path, e)),
+        }
+        crate::files::atomic::write_atomic(&path, data)?;
+        self.files.mark_seen("beat.json");
+        self.disk_signature = Some(crate::link::crypto::sha256(data));
+        if let Some(backup) = kept {
+            self.last_conflict_backup = Some(backup);
+        }
+        Ok(())
+    }
+
+    /// Reloads `beat.json` from disk when an external writer modified it. Clears stale local undo/redo history.
+    pub fn reload_from_disk(&mut self) -> bool {
+        let path = self.files.path("beat.json");
+        let Ok(raw) = fs::read(&path) else { return false };
+        let sig = crate::link::crypto::sha256(&raw);
+        if self.disk_signature == Some(sig) {
+            return false;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(&raw) else { return false };
+        if guard_schema_version("beat.json", &value).is_err() {
+            return false;
+        }
+        let Ok(doc) = serde_json::from_value::<BeatDocument>(value) else { return false };
+        self.doc = doc.sanitized();
+        self.disk_signature = Some(sig);
+        self.files.mark_seen("beat.json");
+        self.undo.clear();
+        self.redo.clear();
+        self.sync_mixer();
+        true
+    }
+
+    fn apply_edit(&mut self, mix_id: Option<&str>, full_sync: bool, edit: impl FnOnce(&mut BeatDocument)) -> Result<()> {
+        let mut next = self.doc.clone();
+        edit(&mut next);
+        next = next.sanitized();
+        next.updated = iso::now();
+        self.write_document(&next)?;
+        let previous = std::mem::replace(&mut self.doc, next);
+        self.record_undo(previous);
+        if full_sync {
+            self.sync_mixer();
+        } else {
+            BeatMixer::mix_shared(&self.mixer, self.doc.clone(), mix_id);
+        }
         Ok(())
     }
 
     pub fn persist(&mut self) -> Result<()> {
-        self.write_document()?;
+        let mut next = self.doc.clone().sanitized();
+        next.updated = iso::now();
+        self.write_document(&next)?;
+        self.doc = next;
         self.sync_mixer();
         Ok(())
     }
 
     pub fn set_tempo(&mut self, tempo: f64) -> Result<()> {
-        self.edit(|d| if tempo.is_finite() { d.tempo = tempo.clamp(50.0, 200.0); });
-        self.persist()
+        self.apply_edit(None, true, |d| if tempo.is_finite() { d.tempo = tempo.clamp(50.0, 200.0); })
     }
 
     pub fn set_swing(&mut self, swing: f64) -> Result<()> {
-        self.edit(|d| if swing.is_finite() { d.swing = swing.clamp(0.5, 0.75); });
-        self.persist()
+        self.apply_edit(None, true, |d| if swing.is_finite() { d.swing = swing.clamp(0.5, 0.75); })
     }
 
     pub fn set_key(&mut self, root: i64, mode: &str) -> Result<()> {
-        self.edit(|d| { d.key.root = root.rem_euclid(12); d.key.mode = if mode == "minor" { "minor" } else { "major" }.into(); });
-        self.persist()
+        self.apply_edit(None, true, |d| { d.key.root = root.rem_euclid(12); d.key.mode = if mode == "minor" { "minor" } else { "major" }.into(); })
     }
 
     pub fn set_humanize(&mut self, on: bool) -> Result<()> {
-        self.edit(|d| d.humanize = on); self.persist()
+        self.apply_edit(None, true, |d| d.humanize = on)
     }
 
     pub fn set_room(&mut self, amount: f64) -> Result<()> {
-        self.edit(|d| if amount.is_finite() { d.room = Some(amount.clamp(0.0, 1.0)); }); self.persist_mix(None)
+        self.apply_edit(None, false, |d| if amount.is_finite() { d.room = Some(amount.clamp(0.0, 1.0)); })
     }
 
     pub fn toggle_hit(&mut self, section_id: &str, track_id: &str, step: usize) -> Result<()> {
@@ -174,13 +257,13 @@ impl BeatApp {
             .ok_or_else(|| invalid("unknown beat section"))?;
         if !self.doc.tracks.iter().any(|track| track.id == track_id) { return Err(invalid("unknown drum track")); }
         if step >= section.pattern.bars.clamp(1, 4) as usize * 16 { return Err(invalid("drum step is outside the pattern")); }
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             let section = d.sections.iter_mut().find(|s| s.id == section_id).expect("validated section");
             let step = step as i64;
             let row = section.pattern.hits.entry(track_id.into()).or_default();
             if row.iter().any(|h| h.step == step) { row.retain(|h| h.step != step); }
             else { row.push(StepHit { step, vel: 0.85, offset: None, ratchet: None, prob: None, extra: BTreeMap::new() }); row.sort_by_key(|h| h.step); }
-        }); self.persist()
+        })
     }
 
     pub fn set_hit_velocity(&mut self, section_id: &str, track_id: &str, step: usize, vel: Option<f64>) -> Result<()> {
@@ -188,7 +271,7 @@ impl BeatApp {
             .ok_or_else(|| invalid("unknown beat section"))?;
         if !self.doc.tracks.iter().any(|track| track.id == track_id) { return Err(invalid("unknown drum track")); }
         if step >= section.pattern.bars.clamp(1, 4) as usize * 16 { return Err(invalid("drum step is outside the pattern")); }
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             let section = d.sections.iter_mut().find(|s| s.id == section_id).expect("validated section");
             let row = section.pattern.hits.entry(track_id.into()).or_default();
             let step = step as i64;
@@ -199,43 +282,40 @@ impl BeatApp {
                 row.push(StepHit { step, vel: v.clamp(0.05, 1.0), offset: None, ratchet: None, prob: None, extra: BTreeMap::new() });
                 row.sort_by_key(|h| h.step);
             }
-        }); self.persist()
+        })
     }
 
     pub fn set_track_mix(&mut self, id: &str, gain_db: Option<f64>, pan: Option<f64>, mute: Option<bool>, solo: Option<bool>, room_send: Option<f64>) -> Result<()> {
         if !row_exists(&self.doc, id) { return Err(invalid("unknown BeatMixer row")); }
-        self.edit(|d| update_mix(d, id, gain_db, pan, mute, solo, room_send));
-        self.persist_mix(Some(id))
+        self.apply_edit(Some(id), false, |d| update_mix(d, id, gain_db, pan, mute, solo, room_send))
     }
 
     pub fn set_track_sound(&mut self, id: &str, sound: &str) -> Result<()> {
         if !row_exists(&self.doc, id) { return Err(invalid("unknown BeatMixer row")); }
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             if let Some(t) = d.tracks.iter_mut().find(|t| t.id == id) { t.sound = sound.into(); }
             if id == "keys" { d.keys.sound = sound.into(); }
             if id == "bass" { d.bass.sound = sound.into(); }
             if let Some(t) = d.instruments.as_mut().and_then(|xs| xs.iter_mut().find(|t| t.id == id)) { t.sound = sound.into(); }
-        }); self.persist()
+        })
     }
 
     pub fn set_keys(&mut self, sound: Option<String>, rhythm: Option<String>, gain: Option<f64>, pan: Option<f64>, room: Option<f64>, muted: Option<bool>) -> Result<()> {
         let mix_only = sound.is_none() && rhythm.is_none();
-        self.edit(|d| {
+        self.apply_edit(mix_only.then_some("keys"), !mix_only, |d| {
             if let Some(v) = sound { d.keys.sound = v; }
             if let Some(v) = rhythm { d.keys.rhythm = v; }
             update_mix(d, "keys", gain, pan, muted, None, room);
-        });
-        if mix_only { self.persist_mix(Some("keys")) } else { self.persist() }
+        })
     }
 
     pub fn set_bass(&mut self, sound: Option<String>, rhythm: Option<String>, gain: Option<f64>, pan: Option<f64>, room: Option<f64>, muted: Option<bool>) -> Result<()> {
         let mix_only = sound.is_none() && rhythm.is_none();
-        self.edit(|d| {
+        self.apply_edit(mix_only.then_some("bass"), !mix_only, |d| {
             if let Some(v) = sound { d.bass.sound = v; }
             if let Some(v) = rhythm { d.bass.rhythm = v; }
             update_mix(d, "bass", gain, pan, muted, None, room);
-        });
-        if mix_only { self.persist_mix(Some("bass")) } else { self.persist() }
+        })
     }
 
     pub fn add_section(&mut self, name: Option<String>, bars: Option<i64>, preset: Option<&str>) -> Result<String> {
@@ -244,33 +324,34 @@ impl BeatApp {
         while self.doc.sections.iter().any(|section| section.id == format!("section-{serial}")) { serial += 1; }
         let id = format!("section-{serial}");
         let section_id = id.clone();
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             let mut pattern = drum_preset_pattern(preset.unwrap_or("none"));
             if preset.is_none() { pattern.hits.clear(); }
             d.sections.push(crate::model::beat::BeatSection { id: section_id, name: name.unwrap_or_else(|| "구간".into()),
                 bars: bars.unwrap_or(4).clamp(1, 64), pattern, chords: vec![None], mute: vec![], fills: None, extra: BTreeMap::new() });
-        }); self.persist()?; Ok(id)
+        })?;
+        Ok(id)
     }
 
     pub fn remove_section(&mut self, id: &str) -> Result<()> {
         if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
         if self.doc.sections.len() <= 1 { return Err(invalid("a beat must keep at least one section")); }
-        self.edit(|d| d.sections.retain(|s| s.id != id)); self.persist()
+        self.apply_edit(None, true, |d| d.sections.retain(|s| s.id != id))
     }
 
     pub fn set_section(&mut self, id: &str, name: Option<String>, bars: Option<i64>, pattern_bars: Option<i64>, chords: Option<Vec<Option<String>>>) -> Result<()> {
         if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
-        self.edit(|d| if let Some(s) = d.sections.iter_mut().find(|s| s.id == id) {
+        self.apply_edit(None, true, |d| if let Some(s) = d.sections.iter_mut().find(|s| s.id == id) {
             if let Some(v) = name { s.name = v; }
             if let Some(v) = bars { s.bars = v.clamp(1, 64); }
             if let Some(v) = pattern_bars { s.pattern.bars = v; }
             if let Some(v) = chords { s.chords = v; }
-        }); self.persist()
+        })
     }
 
     pub fn apply_drum_preset(&mut self, id: &str, preset: &str) -> Result<()> {
         if !self.doc.sections.iter().any(|section| section.id == id) { return Err(invalid("unknown beat section")); }
-        self.edit(|d| if let Some(s) = d.sections.iter_mut().find(|s| s.id == id) { s.pattern = drum_preset_pattern(preset); }); self.persist()
+        self.apply_edit(None, true, |d| if let Some(s) = d.sections.iter_mut().find(|s| s.id == id) { s.pattern = drum_preset_pattern(preset); })
     }
 
     pub fn add_instrument(&mut self, name: String, sound: Option<String>) -> Result<String> {
@@ -280,11 +361,12 @@ impl BeatApp {
         while instruments.iter().any(|item| item.id == format!("instrument-{serial}")) { serial += 1; }
         let id = format!("instrument-{serial}");
         let next = id.clone();
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             let items = d.instruments.get_or_insert_with(Vec::new);
             items.push(InstrumentTrack { id: next, name: name.clone(), sound: sound.unwrap_or_else(|| "lead".into()),
                 gain_db: 0.0, pan: 0.0, room_send: 0.3, octave: None, color: None, muted: None, au_instrument: None, extra: BTreeMap::new() });
-        }); self.persist()?; Ok(id)
+        })?;
+        Ok(id)
     }
 
     pub fn set_midi_note(&mut self, clip_id: Option<String>, track_id: String, note: MidiNote) -> Result<String> {
@@ -297,7 +379,7 @@ impl BeatApp {
             return Err(invalid("a Beat supports at most 128 MIDI clips"));
         }
         let result_id = id.clone();
-        self.edit(|d| {
+        self.apply_edit(None, true, |d| {
             let clips = d.clips.get_or_insert_with(Vec::new);
             let existing = clips.iter().position(|c| c.id == id);
             let clip_idx = if let Some(idx) = existing { Some(idx) } else if clips.len() < 128 {
@@ -309,24 +391,39 @@ impl BeatApp {
                 if let Some(old) = clip.notes.iter_mut().find(|n| n.id == note.id) { *old = note; }
                 else { clip.notes.push(note); }
             }
-        }); self.persist()?; Ok(result_id)
+        })?;
+        Ok(result_id)
     }
 
     pub fn remove_midi_note(&mut self, clip_id: &str, note_id: &str) -> Result<()> {
         if !self.doc.clips.as_deref().unwrap_or_default().iter().any(|clip| clip.id == clip_id) {
             return Err(invalid("unknown MIDI clip"));
         }
-        self.edit(|d| if let Some(c) = d.clips.as_mut().and_then(|cs| cs.iter_mut().find(|c| c.id == clip_id)) { c.notes.retain(|n| n.id != note_id); }); self.persist()
+        self.apply_edit(None, true, |d| if let Some(c) = d.clips.as_mut().and_then(|cs| cs.iter_mut().find(|c| c.id == clip_id)) { c.notes.retain(|n| n.id != note_id); })
     }
 
     pub fn undo_once(&mut self) -> Result<bool> {
-        let Some(previous) = self.undo.pop() else { return Ok(false); };
-        self.redo.push(self.doc.clone()); self.doc = previous; self.persist()?; Ok(true)
+        let Some(mut target) = self.undo.last().cloned() else { return Ok(false); };
+        target = target.sanitized();
+        target.updated = iso::now();
+        self.write_document(&target)?;
+        let _ = self.undo.pop();
+        let current = std::mem::replace(&mut self.doc, target);
+        self.redo.push(current);
+        self.sync_mixer();
+        Ok(true)
     }
 
     pub fn redo_once(&mut self) -> Result<bool> {
-        let Some(next) = self.redo.pop() else { return Ok(false); };
-        self.undo.push(self.doc.clone()); self.doc = next; self.persist()?; Ok(true)
+        let Some(mut target) = self.redo.last().cloned() else { return Ok(false); };
+        target = target.sanitized();
+        target.updated = iso::now();
+        self.write_document(&target)?;
+        let _ = self.redo.pop();
+        let current = std::mem::replace(&mut self.doc, target);
+        self.undo.push(current);
+        self.sync_mixer();
+        Ok(true)
     }
 
     pub fn handle_proposal(&mut self, id: &str, apply: bool) -> Result<()> {
@@ -361,12 +458,11 @@ impl BeatApp {
                 .map_err(|e| invalid(format!("invalid beat proposal: {e}")))?.sanitized();
             updated.updated.clone_from(&self.doc.updated);
             if updated == self.doc { return Err(invalid("beat proposal contains no changes")); }
+            updated.updated = iso::now();
+            self.write_document(&updated)?;
             let previous = std::mem::replace(&mut self.doc, updated);
-            if let Err(error) = self.persist() {
-                self.doc = previous;
-                return Err(error);
-            }
             self.record_undo(previous);
+            self.sync_mixer();
         }
         handled.insert(id.into(), if apply { "applied" } else { "dismissed" }.into());
         app["handled_proposals"] = json!(&handled);
@@ -381,18 +477,30 @@ impl BeatApp {
         self.redo.clear();
     }
 
-    fn edit(&mut self, edit: impl FnOnce(&mut BeatDocument)) {
-        self.record_undo(self.doc.clone());
-        edit(&mut self.doc);
-        self.doc = self.doc.clone().sanitized();
-    }
-
     pub(crate) fn sync_mixer(&self) {
         BeatMixer::replace_shared(&self.mixer, self.doc.clone());
     }
 }
 
 fn invalid(message: impl Into<String>) -> CoreError { CoreError::InvalidArgument { message: message.into() } }
+
+fn conflict_stamp(now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (hour, minute, sec) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{sec:02}")
+}
 
 fn update_mix(doc: &mut BeatDocument, id: &str, gain: Option<f64>, pan: Option<f64>,
               mute: Option<bool>, solo: Option<bool>, room: Option<f64>) {
@@ -616,5 +724,57 @@ mod tests {
         let doc = BeatApp::open(&dir).unwrap().doc;
         assert_eq!((doc.tracks[0].gain_db, doc.tracks[0].pan, doc.tracks[0].room_send), (0.0, 0.5, Some(0.25)));
         assert_eq!(doc.mixer.unwrap()["kick"], json!({"fx":"keep"}));
+    }
+
+    #[test]
+    fn external_edit_writes_conflict_copy_reload_clears_history_and_errors_roll_back() {
+        let temp = TestDir::new("beat-p03");
+        let dir = BeatApp::create("Conflict", Some("trap"), None, temp.path()).unwrap();
+        let mut app = BeatApp::open(&dir).unwrap();
+        app.set_tempo(128.0).unwrap();
+
+        // 1. External edit before poll + local edit -> conflict backup keeps exact external bytes
+        let mut ext = app.doc.clone();
+        ext.tempo = 77.0;
+        let ext_text = crate::files::atomic::to_json_text("beat.json", &ext).unwrap();
+        crate::files::atomic::write_atomic(&dir.join("beat.json"), ext_text.as_bytes()).unwrap();
+
+        app.set_tempo(136.0).unwrap();
+        assert_eq!(app.doc.tempo, 136.0);
+        let backup = app.last_conflict_backup.clone().expect("conflict backup written");
+        assert!(backup.file_name().unwrap().to_string_lossy().starts_with("beat.conflict-"));
+        assert_eq!(fs::read(&backup).unwrap(), ext_text.as_bytes());
+        let saved: BeatDocument = app.files.read("beat.json").unwrap();
+        assert_eq!(saved.tempo, 136.0);
+
+        // 2. External edit + reload_from_disk clears undo/redo so undo cannot clobber external state
+        assert!(!app.undo.is_empty());
+        let mut ext2 = saved;
+        ext2.tempo = 94.0;
+        let ext2_text = crate::files::atomic::to_json_text("beat.json", &ext2).unwrap();
+        crate::files::atomic::write_atomic(&dir.join("beat.json"), ext2_text.as_bytes()).unwrap();
+        assert!(app.reload_from_disk());
+        assert_eq!(app.doc.tempo, 94.0);
+        assert!(app.undo.is_empty());
+        assert!(app.redo.is_empty());
+        assert!(!app.undo_once().unwrap());
+
+        // 3. Persist failure (newer schema_version) rolls back set_tempo, undo_once, and redo_once atomically
+        app.set_tempo(142.0).unwrap();
+        app.set_tempo(148.0).unwrap();
+        assert!(app.undo_once().unwrap());
+        assert_eq!(app.doc.tempo, 142.0);
+        crate::files::atomic::write_atomic(&dir.join("beat.json"), br#"{"schema_version":99}"#).unwrap();
+
+        let before = app.doc.clone();
+        let before_undo = app.undo.clone();
+        let before_redo = app.redo.clone();
+        assert!(app.set_tempo(160.0).is_err());
+        assert!(app.undo_once().is_err());
+        assert!(app.redo_once().is_err());
+        assert_eq!(app.doc, before);
+        assert_eq!(app.undo, before_undo);
+        assert_eq!(app.redo, before_redo);
+        assert_eq!(app.mixer.lock().unwrap().document(), &before);
     }
 }

@@ -42,6 +42,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private string? _projectDir;
     private int _projectVersion;
     private bool _blockingCommand;
+    private bool _forceClosing;
     private string? _selectedMark;
     private bool _easy;
     private bool _disposed;
@@ -78,6 +79,19 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         ShowLibrary();
         _pump.Start();
         Shortcuts.Attach(this, _timeline);
+        AppWindow.Closing += OnWindowClosing;
+    }
+
+    private async void OnWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_disposed || _forceClosing || _projectDir is null) return;
+        args.Cancel = true;
+        await CloseProjectAsync();
+        if (_projectDir is null && !_disposed)
+        {
+            _forceClosing = true;
+            Close();
+        }
     }
 
     public void Dispose()
@@ -344,8 +358,27 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         await Safe(async () =>
         {
+            string? previousDir = _projectDir;
+            while (true)
+            {
+                try
+                {
+                    await _core.CommandAsync(new { type = "OpenProject", dir = folder });
+                    break;
+                }
+                catch (CoreException ex) when (previousDir is not null && ex.Message.Contains("marks.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    int choice = await ConfirmUnsavedLeaveAsync();
+                    if (choice == 1) continue;
+                    if (choice == 2)
+                    {
+                        await _core.CommandAsync(new { type = "OpenProject", dir = folder, force = true });
+                        break;
+                    }
+                    return;
+                }
+            }
             _projectDir = null;
-            await _core.CommandAsync(new { type = "OpenProject", dir = folder });
             _projectVersion++;
             _viewKind = WorkbenchView.None;
             ResetSongShell();
@@ -387,12 +420,55 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         await Safe(async () =>
         {
-            await _core.CommandAsync(new { type = "CloseProject" });
+            while (true)
+            {
+                try
+                {
+                    await _core.CommandAsync(new { type = "CloseProject" });
+                    break;
+                }
+                catch (CoreException)
+                {
+                    int choice = await ConfirmUnsavedLeaveAsync();
+                    if (choice == 1) continue;
+                    if (choice == 2)
+                    {
+                        await _core.CommandAsync(new { type = "CloseProject", force = true });
+                        break;
+                    }
+                    return;
+                }
+            }
             _projectDir = null; _state = null; _speedIndex = 3; _timeline.ClearPeaks();
             _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
             _projectVersion++;
             ShowLibrary();
         });
+    }
+
+    // 1 = Retry, 2 = Discard & Close, 0 = Cancel
+    private async Task<int> ConfirmUnsavedLeaveAsync()
+    {
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = Ui.T("편집 내용을 저장하지 못했어요", "편집 내용을 저장하지 못했어요"),
+                Content = new TextBlock
+                {
+                    Text = Ui.T("변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.", "변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하세요."),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = Ui.T("다시 시도", "다시 시도"),
+                SecondaryButtonText = Ui.T("지우고 닫기", "지우고 닫기"),
+                CloseButtonText = Ui.T("취소", "취소"),
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = _root.XamlRoot,
+            };
+            var result = await dialog.ShowAsync();
+            return result == ContentDialogResult.Primary ? 1 : result == ContentDialogResult.Secondary ? 2 : 0;
+        }
+        catch { return 0; }
     }
 
     private async Task LoadComparisonPeaksAsync(int version)

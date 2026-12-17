@@ -180,13 +180,15 @@ impl Pcm {
     pub fn load_with(audio: &Path, cache_dir: &Path, ffmpeg: Option<&Path>) -> Result<Pcm> {
         let meta = fs::metadata(audio).map_err(|e| CoreError::io(audio, e))?;
         let mtime = meta.modified().map_err(|e| CoreError::io(audio, e))?;
-        fs::create_dir_all(cache_dir).map_err(|e| CoreError::io(cache_dir, e))?;
+        cache::ensure_safe_cache_dir(cache_dir)?;
 
         match wav::probe(audio) {
             Ok(Some(fmt)) => {
                 let key = CacheKey::for_source(audio, cache_dir, meta.len(), mtime, fmt.channels as u32);
                 let cached = key.path_in(cache_dir);
-                if !cached.exists() {
+                cache::ensure_not_link(&cached)?;
+                let created = !cached.exists();
+                if created {
                     let part = cache::part_path(&cached);
                     if let Err(e) = wav::decode(audio, &fmt, &part) {
                         let _ = fs::remove_file(&part);
@@ -196,7 +198,9 @@ impl Pcm {
                 }
                 // mapped before anything is cleaned up: a mapping holds its file even if another load removes it later
                 let pcm = Pcm::map_cache(&cached, fmt.channels, f64::from(fmt.sample_rate), audio)?;
-                cache::sweep(cache_dir, &key, SystemTime::now());
+                if created {
+                    cache::sweep(cache_dir, &key, SystemTime::now());
+                }
                 Ok(pcm)
             }
             // not a WAV, or one this reader does not take: ffmpeg
@@ -213,6 +217,7 @@ impl Pcm {
         for channels in 1..=8u32 {
             let key = CacheKey::for_source(audio, cache_dir, size, mtime, channels);
             let cached = key.path_in(cache_dir);
+            cache::ensure_not_link(&cached)?;
             if let (true, Some(rate)) = (cached.exists(), read_info(&cached)) {
                 return Pcm::map_cache(&cached, channels as usize, rate, audio);
             }
@@ -228,18 +233,24 @@ impl Pcm {
             let fmt = wav::probe(&wav_tmp)?.ok_or_else(|| unreadable(audio, "ffmpeg did not write a WAV this reader takes"))?;
             let key = CacheKey::for_source(audio, cache_dir, size, mtime, fmt.channels as u32);
             let cached = key.path_in(cache_dir);
-            if !cached.exists() || read_info(&cached).is_none() {
+            cache::ensure_not_link(&cached)?;
+            let info = info_path(&cached);
+            cache::ensure_not_link(&info)?;
+            let created = !cached.exists() || read_info(&cached).is_none();
+            if created {
                 let part = cache::part_path(&cached);
                 if let Err(e) = wav::decode(&wav_tmp, &fmt, &part) {
                     let _ = fs::remove_file(&part);
                     return Err(e);
                 }
                 // the rate first: a cache file without it is decoded again, one with it is whole
-                crate::files::write_atomic(&info_path(&cached), format!("{}\n", fmt.sample_rate).as_bytes())?;
+                crate::files::write_atomic(&info, format!("{}\n", fmt.sample_rate).as_bytes())?;
                 cache::publish_part(&part, &cached)?;
             }
             let pcm = Pcm::map_cache(&cached, fmt.channels, f64::from(fmt.sample_rate), audio)?;
-            cache::sweep(cache_dir, &key, SystemTime::now());
+            if created {
+                cache::sweep(cache_dir, &key, SystemTime::now());
+            }
             Ok(pcm)
         })();
         let _ = fs::remove_file(&wav_tmp);
@@ -248,6 +259,7 @@ impl Pcm {
 
     /// Maps a cache file: whole frames as far as it goes (the Mac app's `mapCache` drops a cut-off last frame).
     fn map_cache(cache_file: &Path, channels: usize, sample_rate: f64, source: &Path) -> Result<Pcm> {
+        cache::ensure_not_link(cache_file)?;
         if channels == 0 || !(sample_rate > 0.0) {
             return Err(unreadable(source, format!("{channels} channels at {sample_rate} Hz")));
         }

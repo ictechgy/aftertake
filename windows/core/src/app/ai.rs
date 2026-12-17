@@ -179,6 +179,7 @@ impl SongApp {
         if receipts == 0 {
             return;
         }
+        self.marks_dirty = true;
         self.write_marks();
         self.after_marks_changed();
         if made.is_empty() {

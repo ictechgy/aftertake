@@ -4,11 +4,22 @@ extension AppModel {
     // MARK: beats
 
     /// A beat opens on its own screen: the song that was open is saved and closed (its player let go).
-    func openBeat(_ url: URL, title: String, showVibePicker: Bool = false) {
+    @discardableResult
+    func openBeat(_ url: URL, title: String, showVibePicker: Bool = false, force: Bool = false) -> Bool {
+        if !force, files != nil || beat != nil {
+            guard flush() else {
+                presentUnsavedLeaveError()
+                return false
+            }
+        }
         navigationGeneration &+= 1
         dismissError()
         cancelProjectJobs()
-        if files != nil { flush() }
+        if force {
+            sessionWork?.cancel()
+            marksWork?.cancel()
+            if files != nil { writeSession(open: false) }
+        }
         marksWork = nil
         sessionWork = nil
         stop()
@@ -33,7 +44,7 @@ extension AppModel {
         undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
         staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
         syncCanUndo()
-        beat?.close()
+        beat?.close(force: true)
         let b = BeatModel(root: url, title: title, showVibePicker: showVibePicker)
         b.undoManager = undoManager
         beat = b
@@ -52,6 +63,7 @@ extension AppModel {
         }
         status = String(localized: "\(title) 열림")
         linkServer?.broadcastChange(slug: nil)
+        return true
     }
 
     func sendSongToBeat(original: Bool, midi: Bool) {

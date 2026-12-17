@@ -9,24 +9,34 @@ extension AppModel {
         var title: String?
     }
 
-    func open(_ url: URL) {
+    @discardableResult
+    func open(_ url: URL, force: Bool = false) -> Bool {
         // the new song is read first: one that cannot be opened leaves the song on screen as it was (still playing,
         // its session still saying open, its 0.5 s check still taking AI marks)
         let f = ProjectFiles(root: url)
         if let k = f.read(ProjectKind.self, "project.json"), k.kind == "beat" {
-            openBeat(url, title: k.title ?? url.lastPathComponent)
-            return
+            return openBeat(url, title: k.title ?? url.lastPathComponent, force: force)
         }
         guard let m = f.read(ProjectMeta.self, "project.json") else {
             let msg = String(localized: "프로젝트를 열 수 없어요: \(url.lastPathComponent)")
             presentError(title: String(localized: "프로젝트를 열지 못했어요"), summary: msg)
-            return
+            return false
+        }
+        if !force, files != nil || beat != nil {
+            guard flush() else {
+                presentUnsavedLeaveError()
+                return false
+            }
         }
         navigationGeneration &+= 1
         dismissError()
         cancelProjectJobs()
-        if files != nil { flush() }
-        beat?.close()
+        if force {
+            sessionWork?.cancel()
+            marksWork?.cancel()
+            if files != nil { writeSession(open: false) }
+        }
+        beat?.close(force: true)
         beat = nil
         marksWork = nil
         sessionWork = nil
@@ -97,6 +107,7 @@ extension AppModel {
         }
         writeSession()
         linkServer?.broadcastChange(slug: url.lastPathComponent)
+        return true
     }
 
     func openLastOrFirst() {

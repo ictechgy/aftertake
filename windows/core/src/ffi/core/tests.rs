@@ -39,7 +39,7 @@ fn stale_load_cannot_publish_audio_or_analysis_after_close_and_reopen() {
     core.open_project(project.path()).unwrap();
     let (generation, pcm) = core.begin_load(|s| s.slot(0)).unwrap();
     let peaks = Arc::new(Peaks::compute(pcm.samples(), pcm.channels(), 128).unwrap());
-    core.close_project();
+    core.close_project(false).unwrap();
     assert!(core.with_current(generation, |_| Ok(())).is_err());
     core.open_project(project.path()).unwrap();
     assert!(core.with_current(generation, |s| {

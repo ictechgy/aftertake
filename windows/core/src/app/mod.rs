@@ -173,6 +173,7 @@ pub struct SongApp {
     pub(crate) marks_on_disk: Vec<Mark>,
     /// marks.json is there but did not decode: nothing writes it until it reads again.
     pub(crate) marks_unreadable: bool,
+    pub(crate) marks_dirty: bool,
     pub(crate) taken_ai_marks: BTreeMap<String, String>,
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) numbers: BTreeMap<String, i64>,
@@ -282,6 +283,7 @@ impl SongApp {
             marks: Vec::new(),
             marks_on_disk: Vec::new(),
             marks_unreadable: false,
+            marks_dirty: false,
             taken_ai_marks: BTreeMap::new(),
             candidates: Vec::new(),
             numbers: BTreeMap::new(),
@@ -453,12 +455,24 @@ impl SongApp {
 
     /// Opens a song folder. One that cannot be opened leaves the song on screen as it was.
     pub fn open(&mut self, dir: &Path, deck: &mut dyn Deck) -> Result<()> {
+        self.open_with_force(dir, deck, false)
+    }
+
+    /// Opens a song folder, flushing any unsaved edits first unless `force` discards them.
+    pub fn open_with_force(&mut self, dir: &Path, deck: &mut dyn Deck, force: bool) -> Result<()> {
         let f = ProjectFiles::new(dir);
         let meta: ProjectMeta = f.read_checked("project.json")?.ok_or_else(|| {
             CoreError::io(f.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a song folder"))
         })?;
-        if self.files.is_some() {
-            self.flush(deck);
+        if let Some(files) = self.files.as_ref() {
+            let path = files.path("marks.json");
+            if !force {
+                if !self.flush(deck) {
+                    return Err(CoreError::io(path, std::io::Error::other("marks.json을 저장하지 못했어요")));
+                }
+            } else {
+                self.write_session(deck, false);
+            }
         }
         self.files = Some(f);
         self.root = Some(dir.to_path_buf());
@@ -524,6 +538,7 @@ impl SongApp {
         self.lyrics_offset = 0.0;
         self.taken_ai_marks.clear();
         self.marks_unreadable = false;
+        self.marks_dirty = false;
         self.marks_on_disk.clear();
         self.numbers.clear();
         self.candidates.clear();
@@ -573,20 +588,44 @@ impl SongApp {
     /// The player is about to be replaced (the shell opens a song with a player of its own): the song is
     /// saved with the old player's playhead, and what opening the same song again keeps (undo, the deleted
     /// marker, the folds) stays for [`SongApp::open`].
-    pub fn release(&mut self, deck: &dyn Deck) {
-        if self.files.is_some() {
-            self.flush(deck);
+    pub fn release(&mut self, deck: &dyn Deck) -> Result<()> {
+        self.release_with_force(deck, false)
+    }
+
+    pub fn release_with_force(&mut self, deck: &dyn Deck, force: bool) -> Result<()> {
+        if let Some(files) = self.files.as_ref() {
+            let path = files.path("marks.json");
+            if !force {
+                if !self.flush(deck) {
+                    return Err(CoreError::io(path, std::io::Error::other("marks.json을 저장하지 못했어요")));
+                }
+            } else {
+                self.write_session(deck, false);
+            }
         }
         self.files = None;
+        Ok(())
+    }
+
+    /// True when the open project has unsaved marker changes in memory.
+    pub fn has_unsaved_marks(&self) -> bool {
+        self.files.is_some() && (self.marks_dirty || self.marks != self.marks_on_disk)
     }
 
     /// 곡 목록: the song is saved and let go. Opening it again brings back every marker and fixed version.
-    pub fn close_project(&mut self, deck: &mut dyn Deck) {
+    pub fn close_project(&mut self, deck: &mut dyn Deck, force: bool) -> Result<()> {
         if self.root.is_none() {
-            return;
+            return Ok(());
         }
-        if self.files.is_some() {
-            self.flush(deck);
+        if let Some(files) = self.files.as_ref() {
+            let path = files.path("marks.json");
+            if !force {
+                if !self.flush(deck) {
+                    return Err(CoreError::io(path, std::io::Error::other("marks.json을 저장하지 못했어요")));
+                }
+            } else {
+                self.write_session(deck, false);
+            }
         }
         deck.stop();
         self.reset_view();
@@ -599,12 +638,20 @@ impl SongApp {
         self.shown_root = None;
         self.status = None;
         self.session_dirty = false;
+        Ok(())
     }
 
     /// On quit and on leaving the project: marks.json and session.json (saying it is closed) now.
-    pub fn flush(&mut self, deck: &dyn Deck) {
-        self.write_marks();
+    pub fn flush(&mut self, deck: &dyn Deck) -> bool {
+        if self.has_unsaved_marks() {
+            if !self.write_marks() {
+                return false;
+            }
+        } else {
+            let _ = self.marks_broke_unseen();
+        }
         self.write_session(deck, false);
+        true
     }
 
     // MARK: the project's files
@@ -831,6 +878,7 @@ impl SongApp {
             }
             // the file that did not read was moved away: the marks kept meanwhile are the only copy
             self.marks_unreadable = false;
+            self.marks_dirty = true;
             if !self.write_marks() {
                 return;
             }
@@ -848,6 +896,7 @@ impl SongApp {
             self.taken_ai_marks.entry(k).or_insert(v);
         }
         if recovered && (self.marks != file.marks || self.taken_ai_marks != file.taken_ai_marks.clone().unwrap_or_default()) {
+            self.marks_dirty = true;
             self.write_marks();
         }
         self.after_marks_changed();
@@ -879,6 +928,7 @@ impl SongApp {
 
     /// Saves the marks (the Mac app waits 0.25 s; here it is written at once, which the next read sees the same).
     pub(crate) fn save_marks(&mut self) {
+        self.marks_dirty = true;
         self.write_marks();
         self.session_dirty = true;
     }
@@ -886,8 +936,13 @@ impl SongApp {
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
         self.link_revision += 1;
+        if self.files.is_none() { return false; }
+        if self.marks_unreadable {
+            self.reload_marks();
+            if self.marks_unreadable { return false; }
+            if !self.marks_dirty && self.marks == self.marks_on_disk { return true; }
+        }
         let Some(files) = self.files.as_ref() else { return false };
-        if self.marks_unreadable { return false; }
         // A polling interval may not have elapsed yet. Read once, even if the stamp and
         // length are unchanged. Use the same three-way conflict policy as recovery.
         let disk = match files.read_checked::<MarksFile>("marks.json") {
@@ -913,6 +968,7 @@ impl SongApp {
         let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
         if ok {
             self.marks_on_disk = self.marks.clone();
+            self.marks_dirty = false;
         } else {
             self.say_key("marks.json을 저장하지 못했어요");
         }

@@ -33,30 +33,75 @@ extension AppModel {
                             updated: ISO.now()), "session.json")
     }
 
+    var hasUnsavedEdits: Bool {
+        (files != nil && (marksDirty || marks != marksOnDisk)) || beat?.isDirty == true
+    }
+
     /// On quit and on leaving the project for another: cancel the debounced writes and write the current state now.
-    func flush() {
-        beat?.flush()
-        sessionWork?.cancel()
-        // only what changed here is written. With nothing changed marks.json is left alone: what another program
-        // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
-        if marksDirty || marks != marksOnDisk {
-            writeMarks()
-        } else {
-            marksWork?.cancel()
-            _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+    @discardableResult
+    func flush() -> Bool {
+        var ok = true
+        if let b = beat, b.isDirty {
+            if !b.flush() { ok = false }
         }
-        writeSession(open: false)
+        sessionWork?.cancel()
+        if files != nil {
+            // only what changed here is written. With nothing changed marks.json is left alone: what another program
+            // (or the phone, or a newer app) put there is never replaced by this app's unchanged copy.
+            if marksDirty || marks != marksOnDisk {
+                if !writeMarks() { ok = false }
+            } else {
+                marksWork?.cancel()
+                _ = marksBrokeUnseen()   // nothing to write, but a file that broke meanwhile is still noticed here
+            }
+            if ok {
+                writeSession(open: false)
+            }
+        }
+        return ok
+    }
+
+    @discardableResult
+    func saveRecoveryCopy(to url: URL) -> Bool {
+        if let b = beat, b.isDirty {
+            guard let data = ProjectFiles.encoded(b.doc) else { return false }
+            return (try? data.write(to: url, options: .atomic)) != nil
+        }
+        if files != nil {
+            let file = MarksFile(marks: marks, taken_ai_marks: takenAIMarks.isEmpty ? nil : takenAIMarks)
+            guard let data = ProjectFiles.encoded(file) else { return false }
+            return (try? data.write(to: url, options: .atomic)) != nil
+        }
+        return false
+    }
+
+    func presentUnsavedLeaveError() {
+        presentError(
+            title: String(localized: "편집 내용을 저장하지 못했어요"),
+            summary: String(localized: "변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.")
+        )
     }
 
     /// 곡 목록 (2026-12-13): the song or beat on screen is saved and let go, and the start screen comes back with the
     /// recent work on it. Nothing is lost: opening it again brings back every marker and fixed version. The last
     /// project is still remembered, so the next launch opens it as before.
-    func closeProject() {
-        guard root != nil else { return }
+    @discardableResult
+    func closeProject(force: Bool = false) -> Bool {
+        guard root != nil else { return true }
+        if !force, files != nil || beat != nil {
+            guard flush() else {
+                presentUnsavedLeaveError()
+                return false
+            }
+        }
         navigationGeneration &+= 1
         dismissError()
         cancelProjectJobs()
-        if files != nil { flush() } else { beat?.flush() }
+        if force {
+            sessionWork?.cancel()
+            marksWork?.cancel()
+            if files != nil { writeSession(open: false) }
+        }
         marksWork = nil
         sessionWork = nil
         stop()
@@ -87,7 +132,7 @@ extension AppModel {
         undoManager?.removeAllActions(withTarget: self)
         staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
         syncCanUndo()
-        beat?.close()
+        beat?.close(force: true)
         beat = nil
         root = nil
         shownRoot = nil
@@ -95,5 +140,6 @@ extension AppModel {
         projectList = Paths.listProjects()
         status = ""
         linkServer?.broadcastChange(slug: nil)
+        return true
     }
 }

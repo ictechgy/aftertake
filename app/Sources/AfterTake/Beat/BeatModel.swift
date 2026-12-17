@@ -234,18 +234,23 @@ final class BeatModel: ObservableObject {
         return doc.sectionIndex(targetID)
     }
 
-    func close() {
+    @discardableResult
+    func close(force: Bool = false) -> Bool {
+        if isDirty && !force {
+            guard flush() else { return false }
+        }
+        saveWork?.cancel()
+        saveWork = nil
         stopRecording(synchronously: true)
         auWindow.close()
         stopMIDIHardware()
         closed = true
         let root = root
         buildQueue.async { BeatAudioClipLoader.shared.prune(in: root, keeping: []) }
-        // only an edit made here is written: a beat that was only opened leaves beat.json as it is
-        if isDirty { flush() }
         timer?.invalidate()
         player.shutDown()
         undoManager?.removeAllActions(withTarget: self)
+        return true
     }
 
     // MARK: editing

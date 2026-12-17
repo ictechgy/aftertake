@@ -1162,3 +1162,55 @@ int main(int argc, char **argv) {
         assert!(checked.status.success(), "c++: {}", String::from_utf8_lossy(&checked.stderr));
     }
 }
+
+#[test]
+fn close_and_open_project_preserve_unsaved_marks_until_saved_or_forced() {
+    let dir = TempDir::new("p0-unsaved-close");
+    let root_a = dir.0.join("song-a");
+    let root_b = dir.0.join("song-b");
+    make_project(&root_a);
+    make_project(&root_b);
+    let config = CString::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+    // SAFETY: valid headless config paired with aftertake_core_destroy below.
+    let handle = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    assert!(!handle.is_null());
+
+    ok(handle, json!({"type": "OpenProject", "dir": root_a}));
+    ok(handle, json!({"type": "Seek", "time": 0.4}));
+    ok(handle, json!({"type": "AddMark"}));
+    let first_id = ok(handle, json!({"type": "GetAppState"}))["marks"][0]["id"].as_str().unwrap().to_string();
+
+    // Block marks.json writes cross-platform by replacing marks.json with a directory
+    let marks_a = root_a.join("marks.json");
+    std::fs::remove_file(&marks_a).unwrap();
+    std::fs::create_dir(&marks_a).unwrap();
+    ok(handle, json!({"type": "Seek", "time": 0.8}));
+    ok(handle, json!({"type": "AddMark"}));
+    ok(handle, json!({"type": "SetKind", "id": first_id, "kind": "ending"}));
+
+    refused(handle, json!({"type": "CloseProject"}), "io");
+    refused(handle, json!({"type": "OpenProject", "dir": root_b}), "io");
+
+    // Session, unsaved marks, and undo stack must all remain intact
+    let state = ok(handle, json!({"type": "GetAppState"}));
+    assert_eq!(state["marks"].as_array().unwrap().len(), 2);
+    assert_eq!(state["undo"]["can_undo"], true);
+
+    // Restoring writability lets CloseProject flush and close cleanly
+    std::fs::remove_dir(&marks_a).unwrap();
+    ok(handle, json!({"type": "CloseProject"}));
+    let saved: Value = serde_json::from_slice(&std::fs::read(&marks_a).unwrap()).unwrap();
+    assert_eq!(saved["marks"].as_array().unwrap().len(), 2);
+
+    // Reopen, block again, and verify force=true closes cleanly without stalling
+    ok(handle, json!({"type": "OpenProject", "dir": root_a}));
+    std::fs::remove_file(&marks_a).unwrap();
+    std::fs::create_dir(&marks_a).unwrap();
+    ok(handle, json!({"type": "Seek", "time": 1.2}));
+    ok(handle, json!({"type": "AddMark"}));
+    refused(handle, json!({"type": "CloseProject"}), "io");
+    ok(handle, json!({"type": "CloseProject", "force": true}));
+    let _ = std::fs::remove_dir(&marks_a);
+    // SAFETY: handle created cleanly and never double-destroyed.
+    unsafe { aftertake_core_destroy(handle); }
+}

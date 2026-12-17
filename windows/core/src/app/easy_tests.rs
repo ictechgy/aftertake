@@ -222,7 +222,7 @@ fn closing_a_song_goes_back_to_the_list_and_keeps_its_work() {
     write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
     let mut model = Model::easy(&d);
     model.select(Some("m1"));
-    model.app.close_project(&mut model.deck);
+    model.app.close_project(&mut model.deck, false).unwrap();
     assert_eq!(model.app.root(), None); // the start screen
     assert!(model.app.marks().is_empty());
     assert_eq!(model.app.selected_mark_id(), None);
@@ -230,7 +230,7 @@ fn closing_a_song_goes_back_to_the_list_and_keeps_its_work() {
     assert!(model.app.easy_places().is_empty());
     let saved: SessionFile = crate::files::ProjectFiles::new(d.path()).read("session.json").unwrap();
     assert_eq!(saved.open, Some(false)); // an AI reading the folder sees it is closed
-    model.app.close_project(&mut model.deck); // nothing open: nothing to do
+    model.app.close_project(&mut model.deck, false).unwrap(); // nothing open: nothing to do
     model.open(&d);
     let ids: Vec<&str> = model.app.marks().iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["m1"]); // the work is as it was left

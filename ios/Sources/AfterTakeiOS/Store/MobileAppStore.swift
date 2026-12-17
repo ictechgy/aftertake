@@ -150,6 +150,7 @@ final class MobileAppStore: ObservableObject {
     @Published private(set) var projectState: LinkProjectState?
     @Published private(set) var localPeaks: LinkPeaks?
     @Published private(set) var pendingOpsBySlug: [String: [LinkOp]] = [:]
+    @Published private(set) var pendingOpsRecoveryBlocked = false
     @Published private(set) var isSyncingOps = false
     @Published var toastMessage: String?
 
@@ -215,6 +216,7 @@ final class MobileAppStore: ObservableObject {
     private var stateSlug: String?
     private var isFlushingAll = false
     private var pendingFlushRescan = false
+    private var pendingOpsJournalBlocked = false
     private var lastSceneActive = true
     private var wasPlayingBeforeInterruption = false
 
@@ -252,17 +254,19 @@ final class MobileAppStore: ObservableObject {
     private static let serverNameKey = "afterTakeLink.serverName"
     private static let allowLANKey = "afterTakeLink.allowLAN"
 
-    init() {
-        let baseSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let baseCache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        self.appSupportRoot = baseSupport.appendingPathComponent("AfterTakeLink", isDirectory: true)
-        self.cacheRoot = baseCache.appendingPathComponent("AfterTakeLink", isDirectory: true)
+    init(appSupportRoot: URL? = nil, cacheRoot: URL? = nil) {
+        let baseSupport = appSupportRoot
+            ?? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory).appendingPathComponent("AfterTakeLink", isDirectory: true)
+        let baseCache = cacheRoot
+            ?? (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory).appendingPathComponent("AfterTakeLink", isDirectory: true)
+        self.appSupportRoot = baseSupport
+        self.cacheRoot = baseCache
         self.deviceID = KeychainTokenStore.loadOrCreateDeviceID()
 
-        try? FileManager.default.createDirectory(at: appSupportRoot, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: baseSupport, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: baseCache, withIntermediateDirectories: true)
 
         self.pairedHost = defaults.string(forKey: Self.hostKey) ?? ""
         let storedPort = defaults.integer(forKey: Self.portKey)
@@ -317,6 +321,10 @@ final class MobileAppStore: ObservableObject {
 
     private var pendingOpsURL: URL {
         serverSupportDir.appendingPathComponent("pending_ops.json")
+    }
+
+    private var pendingOpsJournalURL: URL {
+        serverSupportDir.appendingPathComponent("pending_ops.recovery.json")
     }
 
     private var projectsCacheURL: URL {
@@ -599,6 +607,8 @@ final class MobileAppStore: ObservableObject {
         localPeaks = nil
         projects = []
         pendingOpsBySlug = [:]
+        pendingOpsRecoveryBlocked = false
+        pendingOpsJournalBlocked = false
         selectedMarkID = nil
         selectedAssetID = "original"
         comparisonAssetID = nil
@@ -1270,9 +1280,10 @@ final class MobileAppStore: ObservableObject {
             note: note,
             amount: .normal
         )
-        enqueueAndApply(op, slug: slug)
-        selectedMarkID = id
-        showToast("\(Fmt.time(compensated))에 마커 추가됨")
+        if enqueueAndApply(op, slug: slug) {
+            selectedMarkID = id
+            showToast("\(Fmt.time(compensated))에 마커 추가됨")
+        }
     }
 
     func markLyricRange(start: Double, end: Double, kind: MarkKind = .noise, note: String = "") {
@@ -1291,9 +1302,10 @@ final class MobileAppStore: ObservableObject {
             note: note,
             amount: .normal
         )
-        enqueueAndApply(op, slug: slug)
-        selectedMarkID = id
-        showToast("가사 구간 마커 추가됨")
+        if enqueueAndApply(op, slug: slug) {
+            selectedMarkID = id
+            showToast("가사 구간 마커 추가됨")
+        }
     }
 
     func updateMark(_ id: String, start: Double? = nil, end: Double? = nil,
@@ -1305,11 +1317,12 @@ final class MobileAppStore: ObservableObject {
 
     func deleteMark(_ id: String) {
         guard let slug = activeSlug, stateSlug == slug else { return }
-        if selectedMarkID == id {
-            selectedMarkID = nil
-            looping = false
+        if enqueueAndApply(LinkOp(type: .deleteMark, mark_id: id), slug: slug) {
+            if selectedMarkID == id {
+                selectedMarkID = nil
+                looping = false
+            }
         }
-        enqueueAndApply(LinkOp(type: .deleteMark, mark_id: id), slug: slug)
     }
 
     func chooseCandidate(markID: String, candidateID: String?) {
@@ -1333,6 +1346,9 @@ final class MobileAppStore: ObservableObject {
         let own = fixes(for: markID)
         let next = own.first { $0.number > (own.first { $0.fix.id == candidateID }?.number ?? 0) && $0.fix.id != candidateID }
             ?? own.first { $0.fix.id != candidateID }
+        guard enqueueAndApply(LinkOp(type: .archiveCandidate, mark_id: markID, candidate_id: candidateID), slug: slug) else {
+            return
+        }
         let wasHeard = selectedAssetID == "cand:\(candidateID)"
         let wasCompared = comparisonAssetID == "cand:\(candidateID)"
         if wasHeard || wasCompared {
@@ -1343,7 +1359,6 @@ final class MobileAppStore: ObservableObject {
                 comparisonAssetID = next.map { "cand:\($0.fix.id)" }
             }
         }
-        enqueueAndApply(LinkOp(type: .archiveCandidate, mark_id: markID, candidate_id: candidateID), slug: slug)
         showToast("보관했어요. Mac에서 다시 꺼낼 수 있어요")
     }
 
@@ -1359,33 +1374,36 @@ final class MobileAppStore: ObservableObject {
 
     func triggerMaster() {
         guard let slug = activeSlug, stateSlug == slug else { return }
-        enqueueAndApply(LinkOp(type: .triggerMaster), slug: slug)
-        showToast("Mac에 완성본 생성을 요청했어요")
+        if enqueueAndApply(LinkOp(type: .triggerMaster), slug: slug) {
+            showToast("Mac에 완성본 생성을 요청했어요")
+        }
     }
 
     func triggerRender(markID: String) {
         guard let slug = activeSlug, stateSlug == slug else { return }
-        enqueueAndApply(LinkOp(type: .triggerRender, mark_id: markID), slug: slug)
-        showToast("Mac에 이펙트 수정본 생성을 요청했어요")
+        if enqueueAndApply(LinkOp(type: .triggerRender, mark_id: markID), slug: slug) {
+            showToast("Mac에 이펙트 수정본 생성을 요청했어요")
+        }
     }
 
-    private func enqueueAndApply(_ op: LinkOp, slug: String) {
+    @discardableResult
+    private func enqueueAndApply(_ op: LinkOp, slug: String) -> Bool {
         #if DEBUG
         if isDemo {
-            guard stateSlug == slug, var state = projectState else { return }
+            guard stateSlug == slug, var state = projectState else { return false }
             applyOp(op, to: &state)
             projectState = state
             demoStates[slug] = state
             updateStrip(slug: slug, state: state)
             if looping && selectedMarkID == op.mark_id { applyLoop() }
-            return
+            return true
         }
         #endif
         var nextMap = pendingOpsBySlug
         nextMap[slug, default: []].append(op)
-        guard savePendingOpsToDisk(nextMap) else {
+        guard savePendingOpsToDisk(&nextMap) else {
             showToast("기기에 변경을 저장하지 못했어요")
-            return
+            return false
         }
         pendingOpsBySlug = nextMap
         if stateSlug == slug, var state = projectState {
@@ -1400,6 +1418,7 @@ final class MobileAppStore: ObservableObject {
         Task {
             await flushPendingOps(for: slug)
         }
+        return true
     }
 
     private func applyOp(_ op: LinkOp, to state: inout LinkProjectState) {
@@ -1475,6 +1494,9 @@ final class MobileAppStore: ObservableObject {
         guard !isFlushingAll else { return }
         isFlushingAll = true
         defer { isFlushingAll = false }
+        if pendingOpsRecoveryBlocked, let recovered = tryRecoverPrimaryPendingOps(merging: pendingOpsBySlug) {
+            pendingOpsBySlug = recovered
+        }
         let slugs = Array(pendingOpsBySlug.keys).sorted()
         for slug in slugs where !(pendingOpsBySlug[slug]?.isEmpty ?? true) {
             await flushPendingOps(for: slug)
@@ -1483,8 +1505,11 @@ final class MobileAppStore: ObservableObject {
 
     func flushPendingOps(for slug: String) async {
         guard isPaired, !pairedServerID.isEmpty,
-              let token = linkToken(),
-              !(pendingOpsBySlug[slug]?.isEmpty ?? true) else { return }
+              let token = linkToken() else { return }
+        if pendingOpsRecoveryBlocked, let recovered = tryRecoverPrimaryPendingOps(merging: pendingOpsBySlug) {
+            pendingOpsBySlug = recovered
+        }
+        guard !(pendingOpsBySlug[slug]?.isEmpty ?? true) else { return }
         if isSyncingOps {
             pendingFlushRescan = true
             return
@@ -1562,7 +1587,7 @@ final class MobileAppStore: ObservableObject {
                 }
                 isOnline = true
                 // the queue on disk could not be rewritten: the same ops would go out again at once, for ever
-                guard savePendingOpsToDisk(nextMap) else {
+                guard savePendingOpsToDisk(&nextMap) else {
                     showToast("기기에 변경을 저장하지 못했어요")
                     break
                 }
@@ -1585,7 +1610,7 @@ final class MobileAppStore: ObservableObject {
                 let dropped = before - remaining.count
                 var nextMap = pendingOpsBySlug
                 nextMap[slug] = remaining.isEmpty ? nil : remaining
-                guard savePendingOpsToDisk(nextMap) else {
+                guard savePendingOpsToDisk(&nextMap) else {
                     showToast("기기에 변경을 저장하지 못했어요")
                     return
                 }
@@ -2039,13 +2064,115 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
+    private enum PendingOpsLoad {
+        case missing
+        case loaded([String: [LinkOp]])
+        case failed
+    }
+
+    private static func isNoSuchFileError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoSuchFileError {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isNoSuchFileError(underlying)
+        }
+        return false
+    }
+
+    private func readPendingOpsFile(at url: URL) -> PendingOpsLoad {
+        do {
+            let data = try Data(contentsOf: url)
+            let dict = try JSONDecoder().decode([String: [LinkOp]].self, from: data)
+            return .loaded(dict)
+        } catch {
+            if Self.isNoSuchFileError(error) {
+                return .missing
+            }
+            return .failed
+        }
+    }
+
+    private static func mergePendingOps(_ primary: [String: [LinkOp]], with secondary: [String: [LinkOp]]) -> [String: [LinkOp]] {
+        var out = primary
+        for (slug, extra) in secondary {
+            var existing = out[slug] ?? []
+            var seen = Set(existing.map(\.op_id))
+            for op in extra where seen.insert(op.op_id).inserted {
+                existing.append(op)
+            }
+            if !existing.isEmpty {
+                out[slug] = existing
+            }
+        }
+        return out
+    }
+
+    private func writePendingOpsFile(_ dict: [String: [LinkOp]], to url: URL) -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: serverSupportDir, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(dict)
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    private func tryRecoverPrimaryPendingOps(merging pending: [String: [LinkOp]]) -> [String: [LinkOp]]? {
+        guard pendingOpsRecoveryBlocked, !pairedServerID.isEmpty else { return nil }
+        switch readPendingOpsFile(at: pendingOpsURL) {
+        case .loaded(let primary):
+            let merged = Self.mergePendingOps(primary, with: pending)
+            guard writePendingOpsFile(merged, to: pendingOpsURL) else { return nil }
+            pendingOpsRecoveryBlocked = false
+            if !pendingOpsJournalBlocked {
+                try? FileManager.default.removeItem(at: pendingOpsJournalURL)
+            }
+            return merged
+        case .missing:
+            guard writePendingOpsFile(pending, to: pendingOpsURL) else { return nil }
+            pendingOpsRecoveryBlocked = false
+            if !pendingOpsJournalBlocked {
+                try? FileManager.default.removeItem(at: pendingOpsJournalURL)
+            }
+            return pending
+        case .failed:
+            return nil
+        }
+    }
+
     private func restoreServerLocalState() {
         pendingOpsBySlug = [:]
+        pendingOpsRecoveryBlocked = false
+        pendingOpsJournalBlocked = false
         projects = []
         guard !pairedServerID.isEmpty else { return }
-        if let opsData = try? Data(contentsOf: pendingOpsURL),
-           let dict = try? JSONDecoder().decode([String: [LinkOp]].self, from: opsData) {
+        switch readPendingOpsFile(at: pendingOpsURL) {
+        case .loaded(let dict):
             pendingOpsBySlug = dict
+        case .missing:
+            break
+        case .failed:
+            pendingOpsRecoveryBlocked = true
+        }
+        switch readPendingOpsFile(at: pendingOpsJournalURL) {
+        case .loaded(let journal):
+            pendingOpsBySlug = Self.mergePendingOps(pendingOpsBySlug, with: journal)
+            if !pendingOpsRecoveryBlocked, !journal.isEmpty {
+                if writePendingOpsFile(pendingOpsBySlug, to: pendingOpsURL) {
+                    try? FileManager.default.removeItem(at: pendingOpsJournalURL)
+                }
+            }
+        case .missing:
+            break
+        case .failed:
+            pendingOpsJournalBlocked = true
         }
         if let projData = try? Data(contentsOf: projectsCacheURL),
            let list = try? JSONDecoder().decode([LinkProjectSummary].self, from: projData) {
@@ -2078,16 +2205,21 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
-    private func savePendingOpsToDisk(_ dict: [String: [LinkOp]]) -> Bool {
+    private func savePendingOpsToDisk(_ dict: inout [String: [LinkOp]]) -> Bool {
         guard !pairedServerID.isEmpty else { return false }
-        do {
-            try FileManager.default.createDirectory(at: serverSupportDir, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(dict)
-            try data.write(to: pendingOpsURL, options: .atomic)
-            return true
-        } catch {
-            return false
+        if pendingOpsRecoveryBlocked {
+            if let recovered = tryRecoverPrimaryPendingOps(merging: dict) {
+                dict = recovered
+                return true
+            }
+            guard !pendingOpsJournalBlocked else { return false }
+            return writePendingOpsFile(dict, to: pendingOpsJournalURL)
         }
+        guard writePendingOpsFile(dict, to: pendingOpsURL) else { return false }
+        if !pendingOpsJournalBlocked {
+            try? FileManager.default.removeItem(at: pendingOpsJournalURL)
+        }
+        return true
     }
 
     private static func safeFilename(_ s: String) -> String {

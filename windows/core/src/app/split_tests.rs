@@ -126,7 +126,7 @@ fn closing_the_song_forgets_the_running_job() {
     let mut m = Model::new();
     m.open(&p);
     m.app.separate_local_stems("vocals", "fast", true).unwrap();
-    m.app.close_project(&mut m.deck);
+    m.app.close_project(&mut m.deck, false).unwrap();
     assert_eq!(m.app.stem_job(), None);
 }
 

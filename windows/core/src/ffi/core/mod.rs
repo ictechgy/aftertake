@@ -261,6 +261,8 @@ impl Drop for Core {
             let _ = thread.join();
         }
         self.discard_retake_jobs();
-        self.close_project();
+        if self.close_project(false).is_err() {
+            let _ = self.close_project(true);
+        }
     }
 }

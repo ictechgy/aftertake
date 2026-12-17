@@ -24,11 +24,16 @@ use super::poll::WATCHED_FILES;
 use super::{invalid, Core};
 
 impl Core {
+    #[allow(dead_code)]
     pub(super) fn open_project(&self, dir: &Path) -> Result<Value> {
+        self.open_project_with_force(dir, false)
+    }
+
+    pub(super) fn open_project_with_force(&self, dir: &Path, force: bool) -> Result<Value> {
         let files = ProjectFiles::new(dir);
         let kind = files.read_checked::<ProjectKind>("project.json")?;
         if kind.as_ref().is_some_and(ProjectKind::is_beat) {
-            return self.open_beat_project(dir);
+            return self.open_beat_project(dir, force);
         }
         let meta: ProjectMeta = files.read_checked("project.json")?.ok_or_else(|| CoreError::io(files.path("project.json"), std::io::Error::new(std::io::ErrorKind::NotFound, "no project.json: not a project folder")))?;
         if !(1..=384_000).contains(&meta.sample_rate) || !(1..=8).contains(&meta.channels) {
@@ -55,18 +60,21 @@ impl Core {
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
         // the song screen reads its files (markers, fixes, the 완성본); the audio it asks for is read below.
         // It is the same screen as before: the same song opened again keeps its undo, as on the Mac.
-        let mut app = match self.lock().session.as_mut() {
-            Some(old) => {
-                old.app.release(&old.transport);
-                std::mem::take(&mut old.app)
+        let mut app = {
+            let mut inner = self.lock();
+            match inner.session.as_mut() {
+                Some(old) => {
+                    old.app.release_with_force(&old.transport, force)?;
+                    std::mem::take(&mut old.app)
+                }
+                None => SongApp::new(),
             }
-            None => SongApp::new(),
         };
-        if let Err(e) = app.open(dir, &mut transport) {
+        if let Err(e) = app.open_with_force(dir, &mut transport, force) {
             // the song on screen stays: its screen goes back to it
             if let Some(old) = self.lock().session.as_mut() {
                 let root = old.root.clone();
-                let _ = app.open(&root, &mut old.transport);
+                let _ = app.open_with_force(&root, &mut old.transport, true);
                 old.app = app;
             }
             self.drain_app();
@@ -100,8 +108,8 @@ impl Core {
         };
         drop(old_beat);
         if let Some(mut old) = old {
-            // the song left is saved (its markers, its session) before its player ends, outside the lock
-            old.app.close_project(&mut old.transport);
+            // already flushed in release_with_force: tear down cleanly without re-failing
+            let _ = old.app.close_project(&mut old.transport, true);
             if let Some(server) = self.link_server() {
                 server.broadcast_change(Some(&slug_of(&old.root)));
             }
@@ -111,7 +119,7 @@ impl Core {
         Ok(reply)
     }
 
-    fn open_beat_project(&self, dir: &Path) -> Result<Value> {
+    fn open_beat_project(&self, dir: &Path, force: bool) -> Result<Value> {
         let mut beat = BeatApp::open(dir)?;
         if !(1..=384_000).contains(&beat.meta.sample_rate) || !(1..=8).contains(&beat.meta.channels) {
             return Err(CoreError::InvalidAudio { message: format!("beat project.json says {} Hz and {} channels", beat.meta.sample_rate, beat.meta.channels) });
@@ -120,21 +128,31 @@ impl Core {
         let state = beat.state_json();
         let project = state["project"].clone();
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
-        self.close_project_locked();
+        self.close_project_locked(force)?;
         self.lock().beat = Some(beat);
         self.drain_app();
         self.sync_link();
         Ok(json!({"project": project, "kind": "beat", "beat": state}))
     }
 
-    pub(super) fn close_project(&self) {
+    pub(super) fn close_project(&self, force: bool) -> Result<()> {
         let _transition = self.project_access.transition.write().unwrap_or_else(|e| e.into_inner());
-        self.close_project_locked();
+        self.close_project_locked(force)
     }
 
-    fn close_project_locked(&self) {
+    fn close_project_locked(&self, force: bool) -> Result<()> {
         let (old, old_beat) = {
             let mut inner = self.lock();
+            if !force {
+                if let Some(s) = inner.session.as_mut() {
+                    if !s.app.flush(&s.transport) {
+                        return Err(CoreError::io(
+                            s.files.path("marks.json"),
+                            std::io::Error::other("marks.json을 저장하지 못했어요"),
+                        ));
+                    }
+                }
+            }
             inner.session_gen += 1;
             (inner.session.take(), inner.beat.take())
         };
@@ -143,12 +161,13 @@ impl Core {
             drop(beat);
         }
         if let Some(mut s) = old {
-            s.app.close_project(&mut s.transport);
+            let _ = s.app.close_project(&mut s.transport, true);
             s.transport.stop();
             if let Some(server) = self.link_server() {
                 server.broadcast_change(Some(&slug_of(&s.root)));
             }
         }
+        Ok(())
     }
 
     /// Decodes or maps a project audio file with the lock let go.

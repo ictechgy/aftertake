@@ -81,14 +81,7 @@ impl Core {
                 beat.looked = Instant::now();
                 let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| beat.files.changed(name)).collect();
                 if changed.contains(&"beat.json") {
-                    if let Some(value) = beat.files.read::<Value>("beat.json") {
-                        if crate::model::guard_schema_version("beat.json", &value).is_ok() {
-                            if let Ok(doc) = serde_json::from_value::<crate::model::beat::BeatDocument>(value) {
-                                beat.doc = doc.sanitized();
-                                beat.sync_mixer();
-                            }
-                        }
-                    }
+                    beat.reload_from_disk();
                 }
                 if changed.contains(&"beat_proposals.json") {
                     if let Some(file) = beat.files.read::<crate::model::beat::BeatProposalsFile>("beat_proposals.json") {

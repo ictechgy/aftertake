@@ -17,14 +17,172 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::atomic::{replace, token};
+use super::atomic::{replace, token, write_atomic};
 use crate::error::{CoreError, Result};
 
 /// The folder in a project that is the app's to fill.
 pub const CACHE_DIR: &str = ".cache";
+/// Marker file written atomically inside an AfterTake-owned `.cache` folder before eviction can delete entries.
+pub const OWNER_MARKER: &str = ".aftertake-cache-owner";
+const OWNER_MARKER_BYTES: &[u8] = b"aftertake-pcm-cache-v1\n";
 
 pub fn cache_dir(project_root: &Path) -> PathBuf {
     project_root.join(CACHE_DIR)
+}
+
+fn is_link_meta(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (meta.file_attributes() & 0x0400) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_link_or_reparse(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(is_link_meta(&meta)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn ensure_not_link(path: &Path) -> Result<()> {
+    if is_link_or_reparse(path).map_err(|e| CoreError::io(path, e))? {
+        return Err(CoreError::io(
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "symlinks and junctions are not allowed in cache"),
+        ));
+    }
+    Ok(())
+}
+
+fn is_lower_hex16(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_aftertake_cache_stem(base: &str) -> bool {
+    if base.len() < 24 || base.as_bytes().get(16) != Some(&b'-') || !is_lower_hex16(&base[..16]) {
+        return false;
+    }
+    let Some(no_ch) = base[17..].strip_suffix("ch") else { return false };
+    let Some((before_ch, ch)) = no_ch.rsplit_once('-') else { return false };
+    if ch.len() != 1 || !matches!(ch.as_bytes()[0], b'1'..=b'8') {
+        return false;
+    }
+    let trimmed_mtime = before_ch.trim_end_matches(|c: char| c.is_ascii_digit());
+    if trimmed_mtime.len() == before_ch.len() {
+        return false;
+    }
+    let before_mtime = if let Some(neg) = trimmed_mtime.strip_suffix("--") {
+        neg
+    } else if let Some(pos) = trimmed_mtime.strip_suffix('-') {
+        pos
+    } else {
+        return false;
+    };
+    let Some((stem, size)) = before_mtime.rsplit_once('-') else { return false };
+    !stem.is_empty() && !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_aftertake_cache_f32(name: &str) -> bool {
+    name.strip_suffix(".f32").is_some_and(is_aftertake_cache_stem)
+}
+
+fn is_aftertake_cache_info(name: &str) -> bool {
+    name.strip_suffix(".f32.info").is_some_and(is_aftertake_cache_stem)
+}
+
+fn is_aftertake_part(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".part") else { return false };
+    let body = stem.strip_prefix('.').unwrap_or(stem);
+    body.len() > 17 && body.as_bytes().get(16) == Some(&b'-') && is_lower_hex16(&body[..16])
+}
+
+fn is_marker_temp(name: &str) -> bool {
+    name.starts_with(&format!(".{OWNER_MARKER}.")) && name.ends_with(".tmp")
+}
+
+/// Ensures `cache_dir` is a real directory (never a symlink/junction) and stamps [`OWNER_MARKER`]
+/// when empty or containing only AfterTake cache entries. Foreign files prevent adopting ownership.
+pub fn ensure_safe_cache_dir(cache_dir: &Path) -> Result<()> {
+    ensure_not_link(cache_dir)?;
+    let meta = match fs::symlink_metadata(cache_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(cache_dir).map_err(|e| CoreError::io(cache_dir, e))?;
+            let created = fs::symlink_metadata(cache_dir).map_err(|e| CoreError::io(cache_dir, e))?;
+            if is_link_meta(&created) || !created.is_dir() {
+                return Err(CoreError::io(
+                    cache_dir,
+                    io::Error::new(io::ErrorKind::InvalidInput, "cache dir must be a real directory"),
+                ));
+            }
+            let marker = cache_dir.join(OWNER_MARKER);
+            ensure_not_link(&marker)?;
+            return match fs::read(&marker) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => write_atomic(&marker, OWNER_MARKER_BYTES),
+                Err(e) => Err(CoreError::io(&marker, e)),
+            };
+        }
+        Err(e) => return Err(CoreError::io(cache_dir, e)),
+    };
+    if is_link_meta(&meta) || !meta.is_dir() {
+        return Err(CoreError::io(
+            cache_dir,
+            io::Error::new(io::ErrorKind::InvalidInput, "cache dir must be a real directory"),
+        ));
+    }
+    let marker = cache_dir.join(OWNER_MARKER);
+    ensure_not_link(&marker)?;
+    match fs::read(&marker) {
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(CoreError::io(&marker, e)),
+    }
+    let Ok(items) = fs::read_dir(cache_dir) else { return Ok(()) };
+    for entry in items {
+        let Ok(entry) = entry else { return Ok(()) };
+        let path = entry.path();
+        let Ok(emeta) = fs::symlink_metadata(&path) else { return Ok(()) };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == OWNER_MARKER || is_marker_temp(&name) {
+            if is_link_meta(&emeta) {
+                return Ok(());
+            }
+            continue;
+        }
+        if is_link_meta(&emeta) || !emeta.is_file() {
+            return Ok(());
+        }
+        if !(is_aftertake_cache_f32(&name)
+            || is_aftertake_cache_info(&name)
+            || is_aftertake_part(&name)
+            || name == ".DS_Store")
+        {
+            return Ok(());
+        }
+    }
+    write_atomic(&marker, OWNER_MARKER_BYTES)
+}
+
+fn is_verified_owned_cache_dir(cache_dir: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(cache_dir) else { return false };
+    if is_link_meta(&meta) || !meta.is_dir() {
+        return false;
+    }
+    let marker = cache_dir.join(OWNER_MARKER);
+    let Ok(mmeta) = fs::symlink_metadata(&marker) else { return false };
+    if is_link_meta(&mmeta) || !mmeta.is_file() {
+        return false;
+    }
+    fs::read(&marker).is_ok_and(|bytes| bytes == OWNER_MARKER_BYTES)
 }
 
 /// Names a cached copy by what it was made from, so a changed source gets a new copy.
@@ -99,6 +257,8 @@ pub fn part_path(cache_file: &Path) -> PathBuf {
 /// Puts a finished temp file in place. When another load got there first, its file stays and ours is
 /// removed (both hold the same audio); either way the cache file exists afterwards.
 pub fn publish_part(part: &Path, cache_file: &Path) -> Result<()> {
+    ensure_not_link(part)?;
+    ensure_not_link(cache_file)?;
     if cache_file.exists() {
         let _ = fs::remove_file(part);
         return Ok(());
@@ -128,6 +288,9 @@ pub fn sweep(cache_dir: &Path, key: &CacheKey, now: SystemTime) {
 }
 
 pub fn sweep_with_budget(cache_dir: &Path, key: &CacheKey, now: SystemTime, max_bytes: u64) {
+    if !is_verified_owned_cache_dir(cache_dir) {
+        return;
+    }
     let Ok(items) = fs::read_dir(cache_dir) else { return };
     let prefix = key.prefix();
     let keep = format!("{}.f32", key.name());
@@ -137,36 +300,41 @@ pub fn sweep_with_budget(cache_dir: &Path, key: &CacheKey, now: SystemTime, max_
     let mut total_bytes: u64 = 0;
 
     for item in items.filter_map(|e| e.ok()) {
+        let path = item.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if is_link_meta(&meta) || !meta.is_file() {
+            continue;
+        }
         let name = item.file_name().to_string_lossy().into_owned();
+        if name == OWNER_MARKER {
+            continue;
+        }
+        let is_own_f32 = is_aftertake_cache_f32(&name);
+        let is_own_info = is_aftertake_cache_info(&name);
+        let is_own_part = is_aftertake_part(&name);
         // a decoded copy, and the note beside it that says what it holds (`<name>.f32.info`)
         let copy = name.strip_suffix(".info").unwrap_or(&name);
-        let stale = name.starts_with(&prefix) && copy.ends_with(".f32") && copy != keep;
-        let meta = item.metadata().ok();
-        let leftover = (name.starts_with(&prefix) || name.starts_with(&format!(".{prefix}")))
-            && name.ends_with(".part")
-            && match (meta.as_ref().and_then(|m| m.modified().ok()), hour_ago) {
+        let stale = (is_own_f32 || is_own_info) && name.starts_with(&prefix) && copy != keep;
+        let leftover = is_own_part
+            && (name.starts_with(&prefix) || name.starts_with(&format!(".{prefix}")))
+            && match (meta.modified().ok(), hour_ago) {
                 (Some(modified), Some(limit)) => modified < limit,
                 _ => false,
             };
         if stale || leftover {
-            let _ = fs::remove_file(item.path());
-            continue;
-        }
-        let Some(meta) = meta else { continue };
-        if !meta.is_file() {
+            let _ = fs::remove_file(&path);
             continue;
         }
         let size = meta.len();
-        if let Some(base) = name.strip_suffix(".info") {
-            if base.ends_with(".f32") {
-                total_bytes = total_bytes.saturating_add(size);
-                infos.insert(base.to_string(), (item.path(), size));
-            }
-        } else if name.ends_with(".f32") {
+        if is_own_info {
+            let base = name.strip_suffix(".info").unwrap_or(&name);
+            total_bytes = total_bytes.saturating_add(size);
+            infos.insert(base.to_string(), (path, size));
+        } else if is_own_f32 {
             total_bytes = total_bytes.saturating_add(size);
             if name != keep {
                 let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
-                evictable.push((mtime, name, item.path(), size));
+                evictable.push((mtime, name, path, size));
             }
         }
     }
@@ -204,8 +372,9 @@ pub fn mirror_f32(source: &Path, cache_dir: &Path, channels: u32) -> Result<Path
     if key.size == 0 || key.size % frame_bytes != 0 {
         return Err(CoreError::InvalidAudio { message: format!("{} bytes is not whole {channels}-channel float32 frames", key.size) });
     }
-    fs::create_dir_all(cache_dir).map_err(|e| CoreError::io(cache_dir, e))?;
+    ensure_safe_cache_dir(cache_dir)?;
     let cached = key.path_in(cache_dir);
+    ensure_not_link(&cached)?;
     if cached.exists() {
         return Ok(cached);
     }
@@ -229,7 +398,11 @@ mod tests {
     use super::*;
 
     fn names(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n != OWNER_MARKER)
+            .collect();
         v.sort();
         v
     }
@@ -295,6 +468,7 @@ mod tests {
         let dir = TestDir::new("sweep");
         let cache = dir.path();
         let key = CacheKey::new("audio", 10, UNIX_EPOCH + Duration::from_secs(50), 2);
+        ensure_safe_cache_dir(cache).unwrap();
         let now = SystemTime::now();
         let old = now - Duration::from_secs(2 * 3600);
         let fresh_part = format!(".{}.f32.aaaaaaaa.part", key.name());
@@ -313,6 +487,8 @@ mod tests {
             set_mtime(&cache.join(name), mtime);
         }
         sweep(cache, &key, now);
+        // Wait: ensure_safe_cache_dir marks this directory as AfterTake-owned before sweeping.
+        let _ = cache;
         let mut want = vec![".vocals-1-1-2ch.f32.cccccccc.part".to_string(), fresh_part, format!("{}.f32", key.name()),
                             "audiobook-1-1-2ch.f32".into(), "vocals-1-1-2ch.f32".into()];
         want.sort();
@@ -362,6 +538,7 @@ mod tests {
     fn sweep_with_budget_evicts_oldest_other_sources_and_keeps_current() {
         let dir = TestDir::new("budget");
         let cache = dir.path();
+        ensure_safe_cache_dir(cache).unwrap();
         let now = UNIX_EPOCH + Duration::from_secs(10_000);
         let current = CacheKey::new("current", 60, now, 2);
         let current_name = format!("{}.f32", current.name());
@@ -393,5 +570,82 @@ mod tests {
         // Even if the current file alone exceeds max_bytes, it is never evicted by its own sweep
         sweep_with_budget(cache, &current, now, 10);
         assert_eq!(names(cache), vec![current_name]);
+    }
+
+    #[test]
+    fn sweep_refuses_unowned_directory_and_foreign_f32_files() {
+        let dir = TestDir::new("unowned-sweep");
+        let cache = dir.path();
+        let now = UNIX_EPOCH + Duration::from_secs(20_000);
+        let current = CacheKey::new("current", 60, now, 2);
+        let current_name = format!("{}.f32", current.name());
+        let old = CacheKey::new("old-fix", 50, now - Duration::from_secs(300), 2);
+        let old_name = format!("{}.f32", old.name());
+
+        fs::write(cache.join(&current_name), vec![1u8; 60]).unwrap();
+        fs::write(cache.join(&old_name), vec![2u8; 50]).unwrap();
+        fs::write(cache.join("unrelated.f32"), vec![9u8; 80]).unwrap();
+        fs::write(cache.join("unrelated.f32.info"), b"foreign").unwrap();
+
+        // Without OWNER_MARKER, sweep_with_budget must not delete anything even when budget is 0
+        sweep_with_budget(cache, &current, now, 0);
+        assert!(cache.join(&old_name).exists());
+        assert!(cache.join("unrelated.f32").exists());
+        assert!(cache.join("unrelated.f32.info").exists());
+
+        // With foreign files present, ensure_safe_cache_dir refuses to stamp OWNER_MARKER onto the folder
+        ensure_safe_cache_dir(cache).unwrap();
+        assert!(!cache.join(OWNER_MARKER).exists());
+        sweep_with_budget(cache, &current, now, 0);
+        assert!(cache.join("unrelated.f32").exists());
+        assert!(cache.join("unrelated.f32.info").exists());
+
+        // In an explicitly AfterTake-owned cache dir over budget, owned old entries are evicted
+        // while foreign .f32/.info files and symlinks remain untouched.
+        let owned = TestDir::new("owned-foreign");
+        let owned_cache = owned.path();
+        ensure_safe_cache_dir(owned_cache).unwrap();
+        assert!(owned_cache.join(OWNER_MARKER).is_file());
+        fs::write(owned_cache.join(&current_name), vec![1u8; 60]).unwrap();
+        fs::write(owned_cache.join(&old_name), vec![2u8; 50]).unwrap();
+        fs::write(owned_cache.join("unrelated.f32"), vec![9u8; 80]).unwrap();
+        fs::write(owned_cache.join("unrelated.f32.info"), b"foreign").unwrap();
+        set_mtime(&owned_cache.join(&old_name), now - Duration::from_secs(300));
+        set_mtime(&owned_cache.join("unrelated.f32"), now - Duration::from_secs(600));
+
+        sweep_with_budget(owned_cache, &current, now, 60);
+        assert!(!owned_cache.join(&old_name).exists());
+        assert!(owned_cache.join(&current_name).exists());
+        assert!(owned_cache.join("unrelated.f32").exists());
+        assert!(owned_cache.join("unrelated.f32.info").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_dir_symlink_is_refused_without_touching_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("symlink-cache");
+        let external = dir.path().join("external");
+        fs::create_dir_all(&external).unwrap();
+        let victim = external.join("victim.f32");
+        let victim_owned_name = format!("{}.f32", CacheKey::new("old-fix", 50, UNIX_EPOCH + Duration::from_secs(100), 2).name());
+        fs::write(&victim, vec![7u8; 100]).unwrap();
+        fs::write(external.join(&victim_owned_name), vec![8u8; 100]).unwrap();
+
+        let project_root = dir.path().join("proj");
+        fs::create_dir_all(&project_root).unwrap();
+        let link_cache = cache_dir(&project_root);
+        symlink(&external, &link_cache).unwrap();
+
+        let src = project_root.join("src.f32");
+        fs::write(&src, [0u8; 16]).unwrap();
+        assert!(ensure_safe_cache_dir(&link_cache).is_err());
+        assert!(mirror_f32(&src, &link_cache, 2).is_err());
+        let current = CacheKey::new("src", 16, UNIX_EPOCH + Duration::from_secs(500), 2);
+        sweep_with_budget(&link_cache, &current, UNIX_EPOCH + Duration::from_secs(500), 0);
+
+        assert!(victim.exists());
+        assert!(external.join(&victim_owned_name).exists());
     }
 }

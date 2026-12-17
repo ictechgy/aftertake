@@ -1404,3 +1404,47 @@ fn stale_chosen_mark_tracked_on_move_and_cleared_on_render_or_reopen() {
     model.app.choose(None, Some(id));
     assert!(!model.app.stale_chosen_marks().contains(id));
 }
+
+#[test]
+fn unsaved_marks_block_close_and_switch_while_clean_unreadable_closes_cleanly() {
+    let d1 = make_project("dirty-close");
+    let d2 = make_project("other-switch");
+    write_marks5(&d1, &[("m1", 0.2, 0.4, "open", None)]);
+
+    let mut model = Model::new();
+    model.open(&d1);
+    // Add a second mark so memory differs from disk and undo is non-empty, then block writes by replacing marks.json with a directory.
+    let marks_path = d1.join("marks.json");
+    std::fs::remove_file(&marks_path).unwrap();
+    std::fs::create_dir(&marks_path).unwrap();
+
+    model.deck.seek(0.6);
+    model.app.add_mark(&mut model.deck);
+    model.app.set_kind("m1", MarkKind::Ending);
+    assert!(model.app.has_unsaved_marks());
+    assert!(model.app.can_undo());
+
+    assert!(!model.app.flush(&model.deck));
+    assert!(model.app.close_project(&mut model.deck, false).is_err());
+    assert_eq!(model.app.root(), Some(d1.path()));
+    assert_eq!(model.app.marks().len(), 2);
+    assert!(model.app.can_undo());
+    assert!(model.app.open(d2.path(), &mut model.deck).is_err());
+    assert_eq!(model.app.root(), Some(d1.path()));
+
+    // Restoring writability lets close_project save the buffered edits cleanly
+    std::fs::remove_dir(&marks_path).unwrap();
+    assert!(model.app.close_project(&mut model.deck, false).is_ok());
+    assert_eq!(model.app.root(), None);
+    assert_eq!(saved(&d1).len(), 2);
+
+    // Clean unreadable marks.json still closes cleanly without overwriting
+    let clean_bad = make_project("clean-bad");
+    std::fs::write(clean_bad.join("marks.json"), b"{not valid json").unwrap();
+    let mut clean_model = Model::new();
+    clean_model.open(&clean_bad);
+    assert!(!clean_model.app.has_unsaved_marks());
+    assert!(clean_model.app.close_project(&mut clean_model.deck, false).is_ok());
+    assert_eq!(clean_model.app.root(), None);
+    assert_eq!(std::fs::read(clean_bad.join("marks.json")).unwrap(), b"{not valid json");
+}
