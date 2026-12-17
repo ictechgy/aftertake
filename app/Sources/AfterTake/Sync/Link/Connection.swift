@@ -9,15 +9,9 @@ extension AfterTakeLinkServer {
     private static let framingDeadlineSeconds: TimeInterval = 10
 
     /// The address a connection comes from, as text (`peerAddressForTesting` in tests).
-    private func peerAddressLocked(_ endpoint: NWEndpoint) -> String? {
-        if let fake = peerAddressForTesting { return fake(endpoint) }
-        guard case .hostPort(let host, _) = endpoint else { return nil }
-        switch host {
-        case .ipv4(let a): return Self.numericAddress(a.rawValue)
-        case .ipv6(let a): return Self.numericAddress(a.rawValue)
-        case .name(let name, _): return name
-        @unknown default: return nil
-        }
+    private func peerAddressLocked(_ conn: LinkClientSocket) -> String? {
+        if let fake = peerAddressForTesting { return fake(conn.endpoint) }
+        return conn.peerAddress
     }
 
     /// 4 or 16 address bytes as numbers and dots or colons, with no interface suffix.
@@ -29,31 +23,27 @@ extension AfterTakeLinkServer {
         return ok ? String(cString: text) : nil
     }
 
-    func acceptLocked(_ conn: NWConnection) {
+    func acceptLocked(_ conn: LinkClientSocket) {
         // Who is connecting comes first, from the socket itself and not from anything the request says: a peer
         // outside the policy is told 403 and closed before a byte of its request is read.
-        let peer = peerAddressLocked(conn.endpoint)
+        let peer = peerAddressLocked(conn)
         guard let peer, LinkValidation.peerAllowed(peer, allowLAN: allowLAN) else {
-            conn.start(queue: queue)
             let body = Data("{\"error\":\"Peer not permitted\"}".utf8)
             var packet = Self.formatHeaderBlock(status: 403, reason: "Forbidden",
                                                 headers: ["Content-Type": "application/json; charset=utf-8",
                                                           "Content-Length": "\(body.count)", "Connection": "close"])
             packet.append(body)
-            conn.send(content: packet, contentContext: .finalMessage, isComplete: true,
-                      completion: .contentProcessed { _ in conn.cancel() })
-            queue.asyncAfter(deadline: .now() + 1) { conn.cancel() }   // a peer that never reads is not waited for
+            conn.sendLocked(packet, closeAfter: true)
+            queue.asyncAfter(deadline: .now() + 1) { conn.cancelLocked() }   // a peer that never reads is not waited for
             return
         }
         let remoteKey = Self.remoteIdentifier(conn.endpoint)
         let nonSSECount = activeConnections.values.filter { !$0.isSSE }.count
         let perIPCount = activeConnections.values.filter { !$0.isSSE && $0.remoteKey == remoteKey }.count
         if nonSSECount >= Self.maxConcurrentConnections || perIPCount >= Self.maxConnectionsPerIP {
-            conn.start(queue: queue)
             let packet = Self.formatHeaderBlock(status: 503, reason: "Service Unavailable",
                                                 headers: ["Content-Length": "0", "Connection": "close"])
-            conn.send(content: packet, contentContext: .finalMessage, isComplete: true,
-                      completion: .contentProcessed { _ in conn.cancel() })
+            conn.sendLocked(packet, closeAfter: true)
             return
         }
 
@@ -62,22 +52,15 @@ extension AfterTakeLinkServer {
         timer.schedule(deadline: .now() + Self.framingDeadlineSeconds)
         timer.setEventHandler { [weak self] in
             guard let self, let entry = self.activeConnections[key], !entry.isSSE else { return }
-            entry.conn.cancel()
+            entry.conn.cancelLocked()
             self.removeConnectionLocked(key)
         }
         timer.resume()
 
         activeConnections[key] = ActiveConn(conn: conn, remoteKey: remoteKey, deadlineTimer: timer, isSSE: false)
-        conn.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .failed, .cancelled:
-                self.removeConnectionLocked(key)
-            default:
-                break
-            }
+        conn.onClosed = { [weak self] in
+            self?.removeConnectionLocked(key)
         }
-        conn.start(queue: queue)
         readHTTPRequestLocked(conn, key: key, remoteKey: remoteKey, buffer: Data())
     }
 
@@ -95,12 +78,12 @@ extension AfterTakeLinkServer {
         }
     }
 
-    private func readHTTPRequestLocked(_ conn: NWConnection, key: ObjectIdentifier,
+    private func readHTTPRequestLocked(_ conn: LinkClientSocket, key: ObjectIdentifier,
                                        remoteKey: String, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
+        conn.receiveLocked(maxLength: 64 * 1024) { [weak self] data, isComplete, error in
             guard let self else { return }
             if error != nil {
-                conn.cancel()
+                conn.cancelLocked()
                 self.removeConnectionLocked(key)
                 return
             }

@@ -1,11 +1,6 @@
-# The Mac app's Swift package (`app/`): AfterTakeCore, the AfterTake app target and their unit tests
-# (`app/Tests/AfterTakeTests`), with `swift test` on macOS.
-#
-# The iPhone app (`ios/`) is NOT built or tested here. It is an Xcode project (`ios/AfterTakeiOS.xcodeproj`)
-# with no Swift package target and no tests of its own; what it shares with the Mac app is the AfterTakeCore
-# library of `app/`, and that library is what this workflow builds and tests. A change under `ios/` starts
-# the workflow for that shared code only: it does not show that the iPhone app compiles.
-# `contract/` holds the fixtures the contract tests read.
+# The Mac app (`app/`: AfterTakeCore, AfterTake app, and `swift test`) and the iPhone app
+# (`ios/AfterTakeiOS.xcodeproj`: Release device build and Debug simulator `AfterTakeiOSTests` via `xcodebuild`)
+# on macOS. `contract/` holds the fixtures the contract tests read.
 name: mac-app
 
 on:
@@ -47,3 +42,50 @@ jobs:
           swift --version
       - name: Test
         run: swift test --package-path app
+
+  ios:
+    name: xcodebuild (ios/)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log the toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Build iOS (Release iphoneos)
+        run: |
+          xcodebuild build \
+            -project ios/AfterTakeiOS.xcodeproj \
+            -scheme AfterTakeiOS \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Test iOS Simulator
+        run: |
+          SIM_ID=$(python3 - <<'PY'
+          import json, re, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "SimRuntime.iOS" not in runtime:
+                  continue
+              nums = tuple(int(x) for x in re.findall(r"\d+", runtime))
+              for d in devs:
+                  name = d.get("name", "")
+                  if d.get("isAvailable") and "iPhone" in name:
+                      candidates.append((nums, 1 if re.fullmatch(r"iPhone \d+", name) else 0, name, d["udid"]))
+          candidates.sort(reverse=True)
+          assert candidates, "No available iPhone simulator found"
+          print(candidates[0][3])
+          PY
+          )
+          echo "Using simulator: $SIM_ID"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcodebuild test \
+            -project ios/AfterTakeiOS.xcodeproj \
+            -scheme AfterTakeiOS \
+            -destination "id=$SIM_ID" \
+            DEVELOPMENT_TEAM="" \
+            -parallel-testing-enabled NO

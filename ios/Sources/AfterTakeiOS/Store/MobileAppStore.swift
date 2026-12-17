@@ -652,23 +652,26 @@ final class MobileAppStore: ObservableObject {
             port: port,
             token: token,
             onStateChange: { [weak self] connected in
+                guard let store = self else { return }
                 await MainActor.run {
-                    guard let self, self.sessionGeneration == sGen else { return }
-                    self.isOnline = connected
+                    guard store.sessionGeneration == sGen else { return }
+                    store.isOnline = connected
                 }
             },
             onUnauthorized: { [weak self] in
+                guard let store = self else { return }
                 await MainActor.run {
-                    guard let self, self.sessionGeneration == sGen else { return }
-                    self.handleUnauthorizedError()
+                    guard store.sessionGeneration == sGen else { return }
+                    store.handleUnauthorizedError()
                 }
             },
             // A Tailscale address does not move, so a failed stream only waits for its own retry (1, 2, 5, 10 s).
             onConnectionFailure: { _ in },
             onEvent: { [weak self] event in
+                guard let store = self else { return }
                 await MainActor.run {
-                    guard let self, self.sessionGeneration == sGen else { return }
-                    self.handleSSEEvent(event)
+                    guard store.sessionGeneration == sGen else { return }
+                    store.handleSSEEvent(event)
                 }
             }
         )
@@ -1218,14 +1221,14 @@ final class MobileAppStore: ObservableObject {
             let r0 = box.p0.rms(a, b)
             let r1 = box.p1.rms(a, b)
             let gain1: Float = (r0 > 1e-6 && r1 > 1e-6) ? Float(min(4.0, max(0.25, r0 / r1))) : 1.0
+            guard let store = self else { return }
             await MainActor.run {
-                guard let self,
-                      self.sessionGeneration == sGen,
-                      self.loudnessMatch,
-                      self.slot0CacheKey == expectedSlot0,
-                      self.slot1CacheKey == expectedSlot1 else { return }
-                self.player?.setGain(0, 1)
-                self.player?.setGain(1, gain1)
+                guard store.sessionGeneration == sGen,
+                      store.loudnessMatch,
+                      store.slot0CacheKey == expectedSlot0,
+                      store.slot1CacheKey == expectedSlot1 else { return }
+                store.player?.setGain(0, 1)
+                store.player?.setGain(1, gain1)
             }
         }
     }

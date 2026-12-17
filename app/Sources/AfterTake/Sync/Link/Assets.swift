@@ -1,10 +1,9 @@
 import Foundation
-import Network
 
 extension AfterTakeLinkServer {
     // MARK: - Asset Streaming & App-Owned ALAC Cache
 
-    func handleAsset(_ req: HTTPRequest, slug: String, assetID: String, on conn: NWConnection) async {
+    func handleAsset(_ req: HTTPRequest, slug: String, assetID: String, on conn: LinkClientSocket) async {
         guard let projectDir = await projectDirProvider(slug) else {
             sendErrorAndClose(conn, status: 404, text: "Project not found")
             return

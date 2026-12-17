@@ -1,6 +1,5 @@
 import AfterTakeCore
 import Foundation
-import Network
 
 extension AfterTakeLinkServer {
     /// Coalesces rapid change events over a 250ms window before notifying connected iOS clients.
@@ -33,7 +32,7 @@ extension AfterTakeLinkServer {
 
     // MARK: - SSE
 
-    func upgradeToSSE(_ conn: NWConnection, sessionGen: Int) {
+    func upgradeToSSE(_ conn: LinkClientSocket, sessionGen: Int) {
         let helloEvt = LinkEvent(event: "hello")
         let helloData = (try? JSONEncoder().encode(helloEvt)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let head = "HTTP/1.1 200 OK\r\n"
@@ -45,7 +44,7 @@ extension AfterTakeLinkServer {
         queue.async { [weak self] in
             guard let self else { return }
             guard self._sessionGeneration == sessionGen else {
-                conn.cancel()
+                conn.cancelLocked()
                 return
             }
             guard self.sseClients.count < Self.maxSSEConnections else {
@@ -56,24 +55,24 @@ extension AfterTakeLinkServer {
             self.activeConnections[key]?.isSSE = true
             self.sseClients[key] = conn
             self.onClientsChanged?(self.sseClients.count)
-            conn.send(content: Data(head.utf8), completion: .contentProcessed { [weak self] error in
+            conn.sendLocked(Data(head.utf8), closeAfter: false) { [weak self] error in
                 guard let self else { return }
                 if error != nil {
                     self.queue.async {
-                        conn.cancel()
+                        conn.cancelLocked()
                         self.removeConnectionLocked(key)
                     }
                 }
-            })
+            }
             self.watchSSEDisconnectLocked(conn, key: key)
         }
     }
 
-    private func watchSSEDisconnectLocked(_ conn: NWConnection, key: ObjectIdentifier) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] _, _, isComplete, error in
+    private func watchSSEDisconnectLocked(_ conn: LinkClientSocket, key: ObjectIdentifier) {
+        conn.receiveLocked(maxLength: 1024) { [weak self] _, isComplete, error in
             guard let self else { return }
             if error != nil || isComplete {
-                conn.cancel()
+                conn.cancelLocked()
                 self.removeConnectionLocked(key)
                 return
             }
@@ -83,15 +82,15 @@ extension AfterTakeLinkServer {
 
     func sendSSEFrameToAllLocked(_ frame: Data) {
         for (key, conn) in sseClients {
-            conn.send(content: frame, completion: .contentProcessed { [weak self] error in
+            conn.sendLocked(frame, closeAfter: false) { [weak self] error in
                 guard let self else { return }
                 if error != nil {
                     self.queue.async {
-                        conn.cancel()
+                        conn.cancelLocked()
                         self.removeConnectionLocked(key)
                     }
                 }
-            })
+            }
         }
     }
 }

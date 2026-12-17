@@ -3,6 +3,7 @@ import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Darwin
+import dnssd
 import Foundation
 import Network
 
@@ -131,23 +132,21 @@ extension AfterTakeLinkServer {
         broadcastTimer = nil
         hasPendingBroadcast = false
         pendingBroadcastSlug = nil
-        listenerGeneration &+= 1
-        listener?.stateUpdateHandler = nil
-        listener?.newConnectionHandler = nil
-        listener?.cancel()
+        if let service = bonjourService {
+            DNSServiceRefDeallocate(service)
+            bonjourService = nil
+        }
+        listener?.cancelLocked()
         listener = nil
         for (_, l) in tailnetListeners {
-            l.stateUpdateHandler = nil
-            l.newConnectionHandler = nil
-            l.cancel()
+            l.cancelLocked()
         }
         tailnetListeners.removeAll()
         tailnetReady.removeAll()
-        tailnetStarting = 0
         _actualPort = 0
         for (_, item) in activeConnections {
             item.deadlineTimer?.cancel()
-            item.conn.cancel()
+            item.conn.cancelLocked()
         }
         activeConnections.removeAll()
         sseClients.removeAll()
@@ -167,68 +166,26 @@ extension AfterTakeLinkServer {
         heartbeatTimer = timer
     }
 
-    /// start() answers: the port is bound and, without `allowLAN`, every Tailscale address has settled.
-    func finishStartIfSettledLocked() {
-        guard _actualPort > 0, allowLAN || tailnetStarting == 0 else { return }
-        finishStartLocked()
-    }
-
-    func finishStartLocked() {
-        guard _actualPort > 0, let cont = startContinuation else { return }
-        startContinuation = nil
-        cont.resume(returning: _actualPort)
-    }
-
     /// One listener per Tailscale address of this Mac, on the port already bound; one whose address is gone is
     /// closed. An address that cannot be bound (the port is taken there) is tried again at the next check.
     func syncTailnetListenersLocked() {
-        guard !allowLAN, listener != nil, _actualPort > 0,
-              let port = NWEndpoint.Port(rawValue: UInt16(clamping: _actualPort)) else { return }
+        guard !allowLAN, listener != nil, _actualPort > 0, _actualPort <= Int(UInt16.max) else { return }
+        let port = UInt16(_actualPort)
         let wanted = Set(Self.tailscaleIPv4Addresses().map(\.ip))
         for (ip, l) in tailnetListeners where !wanted.contains(ip) {
-            l.stateUpdateHandler = nil
-            l.newConnectionHandler = nil
-            l.cancel()
+            l.cancelLocked()
             tailnetListeners.removeValue(forKey: ip)
             tailnetReady.remove(ip)
         }
-        let gen = listenerGeneration
         for ip in wanted.sorted() where tailnetListeners[ip] == nil {
-            guard let address = IPv4Address(ip) else { continue }
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true   // beside the 127.0.0.1 listener on this port (see start())
-            params.requiredLocalEndpoint = .hostPort(host: .ipv4(address), port: port)
-            guard let l = try? NWListener(using: params) else { continue }
-            tailnetListeners[ip] = l
-            tailnetStarting += 1
-            var settled = false
-            l.stateUpdateHandler = { [weak self, weak l] state in
-                guard let self, let l, self.listenerGeneration == gen, self.tailnetListeners[ip] === l else { return }
-                let settle = {
-                    guard !settled else { return }
-                    settled = true
-                    self.tailnetStarting = max(0, self.tailnetStarting - 1)
-                    self.finishStartIfSettledLocked()
-                }
-                switch state {
-                case .ready:
-                    self.tailnetReady.insert(ip)
-                    settle()
-                case .waiting, .failed, .cancelled:
-                    l.stateUpdateHandler = nil
-                    l.newConnectionHandler = nil
-                    l.cancel()
-                    self.tailnetListeners.removeValue(forKey: ip)
-                    self.tailnetReady.remove(ip)
-                    settle()
-                default:
-                    break
-                }
+            guard let l = try? LinkTCPListener.bindIPv4(address: ip, port: port, reuseAddr: true, queue: queue) else {
+                continue
             }
-            l.newConnectionHandler = { [weak self] conn in
+            tailnetListeners[ip] = l
+            tailnetReady.insert(ip)
+            l.start { [weak self] conn in
                 self?.acceptLocked(conn)
             }
-            l.start(queue: queue)
         }
     }
 }

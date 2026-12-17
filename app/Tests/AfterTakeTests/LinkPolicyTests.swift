@@ -232,10 +232,12 @@ final class LinkPolicyTests: XCTestCase {
         let closed = makeServer()
         let port = try await closed.start()
         XCTAssertNotNil(connect("127.0.0.1", port: port), "this Mac itself is always served")
-        // this Mac's Tailscale addresses are listened on, on the same port (none when Tailscale is off). Not
-        // connected to from here: a Mac does not reach its own Tailscale address through the tunnel.
+        // this Mac's Tailscale addresses are listened on, on the same port (none when Tailscale is off).
         let tailscale = AfterTakeLinkServer.tailscaleIPv4Addresses().map(\.ip)
         XCTAssertEqual(Set(closed.boundTailscaleHosts), Set(tailscale))
+        if let ts = tailscale.first {
+            XCTAssertEqual(request("GET /api/v1/info HTTP/1.1\r\nHost: \(ts):\(port)\r\n\r\n", to: ts, port: port), 200)
+        }
         guard let lan = lanAddress else {
             throw XCTSkip("this Mac has no private address outside Tailscale to try")
         }

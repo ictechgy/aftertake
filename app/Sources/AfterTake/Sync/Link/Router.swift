@@ -1,6 +1,5 @@
 import AfterTakeCore
 import Foundation
-import Network
 
 extension AfterTakeLinkServer {
     private static let maxPairFailuresPerIP = 5
@@ -10,7 +9,7 @@ extension AfterTakeLinkServer {
 
     // MARK: - Routing
 
-    func handleRequest(_ req: HTTPRequest, sessionGen: Int, on conn: NWConnection) async {
+    func handleRequest(_ req: HTTPRequest, sessionGen: Int, on conn: LinkClientSocket) async {
         // Host header check against DNS rebinding
         if let hostHeader = req.headers["host"] {
             let bareHost = Self.extractHostWithoutPort(hostHeader)
@@ -121,7 +120,7 @@ extension AfterTakeLinkServer {
         sendErrorAndClose(conn, status: 404, text: "Not Found")
     }
 
-    private func handlePair(_ req: HTTPRequest, on conn: NWConnection) async {
+    private func handlePair(_ req: HTTPRequest, on conn: LinkClientSocket) async {
         enum PairCheck {
             case pairingClosed
             case rateLimited

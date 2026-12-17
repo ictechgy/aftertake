@@ -1,12 +1,11 @@
 import Foundation
-import Network
 
 extension AfterTakeLinkServer {
     private static let streamChunkSize = 256 * 1024
 
     // MARK: - Response Senders
 
-    func sendJSONAndClose<T: Encodable>(_ conn: NWConnection, status: Int, value: T) {
+    func sendJSONAndClose<T: Encodable>(_ conn: LinkClientSocket, status: Int, value: T) {
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
         guard let data = try? enc.encode(value) else {
@@ -17,7 +16,7 @@ extension AfterTakeLinkServer {
                              headers: ["Content-Type": "application/json; charset=utf-8"], body: data)
     }
 
-    func sendErrorAndClose(_ conn: NWConnection, status: Int, text: String, extraHeaders: [String: String] = [:]) {
+    func sendErrorAndClose(_ conn: LinkClientSocket, status: Int, text: String, extraHeaders: [String: String] = [:]) {
         struct ErrorPayload: Encodable { let error: String }
         let data = (try? JSONEncoder().encode(ErrorPayload(error: text))) ?? Data("{\"error\":\"error\"}".utf8)
         var headers = ["Content-Type": "application/json; charset=utf-8"]
@@ -25,22 +24,20 @@ extension AfterTakeLinkServer {
         sendResponseAndClose(conn, status: status, reason: Self.reasonPhrase(status), headers: headers, body: data)
     }
 
-    func sendEmptyResponseAndClose(_ conn: NWConnection, status: Int, reason: String, headers: [String: String]) {
+    func sendEmptyResponseAndClose(_ conn: LinkClientSocket, status: Int, reason: String, headers: [String: String]) {
         var allHeaders = headers
         allHeaders["Connection"] = "close"
         let headerBytes = Self.formatHeaderBlock(status: status, reason: reason, headers: allHeaders)
         queue.async { [weak self] in
             let key = ObjectIdentifier(conn)
-            conn.send(content: headerBytes, contentContext: .defaultMessage, isComplete: true,
-                      completion: .contentProcessed { [weak self] _ in
-                conn.cancel()
-                self?.removeConnectionLocked(key)
-            })
+            conn.sendLocked(headerBytes, closeAfter: true) { [weak self] _ in
+                self?.queue.async { self?.removeConnectionLocked(key) }
+            }
         }
     }
 
-    func sendResponseAndClose(_ conn: NWConnection, status: Int, reason: String,
-                                      headers: [String: String], body: Data) {
+    func sendResponseAndClose(_ conn: LinkClientSocket, status: Int, reason: String,
+                              headers: [String: String], body: Data) {
         var allHeaders = headers
         allHeaders["Content-Length"] = "\(body.count)"
         allHeaders["Connection"] = "close"
@@ -49,16 +46,14 @@ extension AfterTakeLinkServer {
         packet.append(body)
         queue.async { [weak self] in
             let key = ObjectIdentifier(conn)
-            conn.send(content: packet, contentContext: .defaultMessage, isComplete: true,
-                      completion: .contentProcessed { [weak self] _ in
-                conn.cancel()
-                self?.removeConnectionLocked(key)
-            })
+            conn.sendLocked(packet, closeAfter: true) { [weak self] _ in
+                self?.queue.async { self?.removeConnectionLocked(key) }
+            }
         }
     }
 
-    func streamFileRangeAndClose(_ conn: NWConnection, status: Int, reason: String,
-                                         headers: [String: String], handle: FileHandle, start: Int64, length: Int64) {
+    func streamFileRangeAndClose(_ conn: LinkClientSocket, status: Int, reason: String,
+                                 headers: [String: String], handle: FileHandle, start: Int64, length: Int64) {
         var allHeaders = headers
         allHeaders["Connection"] = "close"
         let headerBytes = Self.formatHeaderBlock(status: status, reason: reason, headers: allHeaders)
@@ -75,7 +70,7 @@ extension AfterTakeLinkServer {
                 return
             }
             let key = ObjectIdentifier(conn)
-            conn.send(content: headerBytes, completion: .contentProcessed { [weak self] error in
+            conn.sendLocked(headerBytes, closeAfter: false) { [weak self] error in
                 guard let self, error == nil else {
                     try? handle.close()
                     conn.cancel()
@@ -85,18 +80,15 @@ extension AfterTakeLinkServer {
                 self.fileIOQueue.async {
                     self.sendNextFileChunk(conn, key: key, handle: handle, remaining: length)
                 }
-            })
+            }
         }
     }
 
-    private func sendNextFileChunk(_ conn: NWConnection, key: ObjectIdentifier, handle: FileHandle, remaining: Int64) {
+    private func sendNextFileChunk(_ conn: LinkClientSocket, key: ObjectIdentifier, handle: FileHandle, remaining: Int64) {
         if remaining <= 0 {
             try? handle.close()
-            queue.async { [weak self] in
-                conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-                    conn.cancel()
-                    self?.removeConnectionLocked(key)
-                })
+            conn.send(Data(), closeAfter: true) { [weak self] _ in
+                self?.queue.async { self?.removeConnectionLocked(key) }
             }
             return
         }
@@ -105,15 +97,14 @@ extension AfterTakeLinkServer {
         if chunk.isEmpty {
             try? handle.close()
             queue.async {
-                conn.cancel()
+                conn.cancelLocked()
                 self.removeConnectionLocked(key)
             }
             return
         }
         let nextRemaining = remaining - Int64(chunk.count)
         let isFinal = nextRemaining <= 0
-        conn.send(content: chunk, contentContext: isFinal ? .finalMessage : .defaultMessage,
-                  isComplete: isFinal, completion: .contentProcessed { [weak self] error in
+        conn.send(chunk, closeAfter: isFinal) { [weak self] error in
             guard let self else {
                 try? handle.close()
                 return
@@ -121,7 +112,7 @@ extension AfterTakeLinkServer {
             if error != nil || isFinal {
                 try? handle.close()
                 self.queue.async {
-                    conn.cancel()
+                    if error != nil { conn.cancelLocked() }
                     self.removeConnectionLocked(key)
                 }
             } else {
@@ -129,7 +120,7 @@ extension AfterTakeLinkServer {
                     self.sendNextFileChunk(conn, key: key, handle: handle, remaining: nextRemaining)
                 }
             }
-        })
+        }
     }
 
     static func formatHeaderBlock(status: Int, reason: String, headers: [String: String]) -> Data {
