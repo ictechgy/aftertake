@@ -2,6 +2,7 @@
 tested here on any system by handing the functions a platform, a fake `msvcrt` or a fake `kernel32`; what only a
 real Windows shows (the lock itself, a held file, cp949 pipes) runs in CI (.github/workflows/engine.yml)."""
 import ast
+import ctypes
 import errno
 import io
 import os
@@ -469,6 +470,75 @@ def test_pid_alive_here():
     child = subprocess.Popen([sys.executable, "-c", "pass"])
     child.wait()
     assert _os.pid_alive(child.pid) is False
+
+
+def test_windows_job_object_attaches_terminates_and_closes(monkeypatch):
+    assert ctypes.sizeof(_os._JOBOBJECT_EXTENDED_LIMIT_INFORMATION) in (112, 144)
+
+    class FakeJobKernel32:
+        def __init__(self, *, job_handle=88, set_ok=1, assign_ok=1, term_ok=1):
+            self.job_handle = job_handle
+            self.set_ok = set_ok
+            self.assign_ok = assign_ok
+            self.term_ok = term_ok
+            self.info_calls = []
+            self.assigned = []
+            self.terminated = []
+            self.closed = []
+
+        def CreateJobObjectW(self, sec, name):
+            assert sec is None and name is None
+            return self.job_handle
+
+        def SetInformationJobObject(self, job, info_class, info_ptr, size):
+            flags = info_ptr._obj.BasicLimitInformation.LimitFlags
+            self.info_calls.append((job, info_class, flags, size))
+            return self.set_ok
+
+        def AssignProcessToJobObject(self, job, proc_handle):
+            self.assigned.append((job, proc_handle))
+            return self.assign_ok
+
+        def TerminateJobObject(self, job, exit_code):
+            self.terminated.append((job, exit_code))
+            return self.term_ok
+
+        def CloseHandle(self, handle):
+            self.closed.append(handle)
+            return 1
+
+    proc = SimpleNamespace(_handle=901)
+    k_ok = FakeJobKernel32()
+    assert _os._attach_job_object_windows(proc, k_ok) == 88
+    assert proc._aftertake_job == 88
+    assert k_ok.info_calls == [(88, 9, 0x2000, ctypes.sizeof(_os._JOBOBJECT_EXTENDED_LIMIT_INFORMATION))]
+    assert k_ok.assigned == [(88, 901)]
+
+    assert _os._terminate_job_object_windows(proc, k_ok) is True
+    assert proc._aftertake_job is None
+    assert k_ok.terminated == [(88, 1)]
+    assert k_ok.closed == [88]
+    # Idempotent once cleared
+    assert _os._terminate_job_object_windows(proc, k_ok) is False
+    _os._close_job_object_windows(proc, k_ok)
+
+    # Normal exit cleanup closes handle without TerminateJobObject
+    proc2 = SimpleNamespace(_handle=902)
+    k_close = FakeJobKernel32(job_handle=99)
+    assert _os._attach_job_object_windows(proc2, k_close) == 99
+    _os._close_job_object_windows(proc2, k_close)
+    assert proc2._aftertake_job is None and k_close.terminated == [] and k_close.closed == [99]
+
+    # AssignProcessToJobObject failure cleans up the job handle and returns None
+    proc3 = SimpleNamespace(_handle=903)
+    k_fail = FakeJobKernel32(job_handle=77, assign_ok=0)
+    assert _os._attach_job_object_windows(proc3, k_fail) is None
+    assert getattr(proc3, "_aftertake_job", None) is None
+    assert k_fail.closed == [77]
+
+    # close_tree is a no-op outside Windows
+    monkeypatch.setattr(_os, "IS_WINDOWS", False)
+    _os.close_tree(SimpleNamespace(_aftertake_job=123))
 
 
 def test_helper_programs_start_without_a_window_and_are_read_as_utf8(monkeypatch):

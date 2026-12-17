@@ -402,6 +402,7 @@ def run_custom_stem_runner(
                 detail = next((line for line in reversed(tail) if line.strip()), f"exit {rc}")
                 raise ProjectError(tr("커스텀 스템 러너가 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
         finally:
+            _os.close_tree(proc)
             if stems._audio_sha256(audio_path) != before_sha:
                 raise ProjectError(tr("커스텀 스템 러너 실행 중 원본 오디오가 바뀌었어요."))
 

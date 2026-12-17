@@ -8,6 +8,7 @@ Functions that pick by platform take it as an argument, so the Windows side is t
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import errno
 import os
 import shutil
@@ -276,10 +277,47 @@ def publish_mode(path, mode: int = 0o644) -> None:
 _QUERY_LIMITED = 0x1000           # PROCESS_QUERY_LIMITED_INFORMATION
 _STILL_ACTIVE = 259
 _ACCESS_DENIED = 5
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_uint64),
+        ("WriteOperationCount", ctypes.c_uint64),
+        ("OtherOperationCount", ctypes.c_uint64),
+        ("ReadTransferCount", ctypes.c_uint64),
+        ("WriteTransferCount", ctypes.c_uint64),
+        ("OtherTransferCount", ctypes.c_uint64),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
 
 
 def _kernel32():
-    import ctypes
     from ctypes import wintypes
 
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -287,20 +325,70 @@ def _kernel32():
     k32.OpenProcess.restype = wintypes.HANDLE
     k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
     k32.GetExitCodeProcess.restype = wintypes.BOOL
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.SetInformationJobObject.restype = wintypes.BOOL
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.AssignProcessToJobObject.restype = wintypes.BOOL
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.TerminateJobObject.restype = wintypes.BOOL
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
     k32.CloseHandle.restype = wintypes.BOOL
     return k32
 
 
 def _last_error() -> int:
-    import ctypes
-
     return ctypes.get_last_error()
 
 
-def _pid_alive_windows(pid: int, k32, last_error) -> bool:
-    import ctypes
+def _attach_job_object_windows(proc, k32) -> int | None:
+    proc_handle = getattr(proc, "_handle", None)
+    if not proc_handle:
+        return None
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    try:
+        if not k32.SetInformationJobObject(
+            job,
+            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        ):
+            k32.CloseHandle(job)
+            return None
+        if not k32.AssignProcessToJobObject(job, int(proc_handle)):
+            k32.CloseHandle(job)
+            return None
+    except OSError:
+        k32.CloseHandle(job)
+        return None
+    proc._aftertake_job = job
+    return job
 
+
+def _terminate_job_object_windows(proc, k32) -> bool:
+    job = getattr(proc, "_aftertake_job", None)
+    if not job:
+        return False
+    proc._aftertake_job = None
+    try:
+        return bool(k32.TerminateJobObject(job, 1))
+    finally:
+        k32.CloseHandle(job)
+
+
+def _close_job_object_windows(proc, k32) -> None:
+    job = getattr(proc, "_aftertake_job", None)
+    if job:
+        proc._aftertake_job = None
+        k32.CloseHandle(job)
+
+
+def _pid_alive_windows(pid: int, k32, last_error) -> bool:
     handle = k32.OpenProcess(_QUERY_LIMITED, False, pid)
     if not handle:
         return last_error() == _ACCESS_DENIED       # there, but not ours to open
@@ -356,31 +444,56 @@ def popen_tree(cmd, **kw) -> subprocess.Popen:
         kw["creationflags"] = kw.get("creationflags", 0) | CREATE_NO_WINDOW | new_group
     else:
         kw.setdefault("start_new_session", True)
-    return subprocess.Popen(cmd, **kw)
+    proc = subprocess.Popen(cmd, **kw)
+    if IS_WINDOWS:
+        try:
+            _attach_job_object_windows(proc, _kernel32())
+        except OSError:
+            pass
+    return proc
+
+
+def close_tree(proc) -> None:
+    """Release any OS tree-tracking handle (e.g. a Windows Job Object) associated with `proc`."""
+    if IS_WINDOWS:
+        try:
+            _close_job_object_windows(proc, _kernel32())
+        except OSError:
+            pass
 
 
 def terminate_tree(proc, grace: float = 1.0, kill_wait: float = 2.0) -> None:
     """Terminate `proc` and any descendant processes started inside its process group/session."""
     if IS_WINDOWS:
         try:
-            subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=CREATE_NO_WINDOW,
-                timeout=kill_wait,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        if proc.poll() is None:
+            job_killed = _terminate_job_object_windows(proc, _kernel32())
+        except OSError:
+            job_killed = False
+        if job_killed:
             try:
-                proc.kill()
-            except OSError:
+                proc.wait(timeout=min(0.5, kill_wait))
+            except (OSError, subprocess.TimeoutExpired):
                 pass
-        try:
-            proc.wait(timeout=kill_wait)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+        if not job_killed or proc.poll() is None:
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=CREATE_NO_WINDOW,
+                    timeout=kill_wait,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=kill_wait)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         return
 
     import signal

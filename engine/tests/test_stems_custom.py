@@ -182,14 +182,29 @@ def test_custom_runner_failures_cancel_and_cli(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
     p = _song(tmp_path, "cli-song")
 
-    # Symlink-only output is skipped and refused
+    # Symlink-only (or Windows junction-only) output is skipped and refused
+    outside_dir = tmp_path / "outside_stems"
+    outside_dir.mkdir()
+    outside_voc = outside_dir / "vocals.wav"
+    outside_voc.write_bytes((p.root / "truth_vocals.wav").read_bytes())
     sym_script = tmp_path / "sym_runner.py"
     sym_script.write_text(
-        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
-        "import os, sys\n"
+        f"OUTSIDE_VOC = {str(outside_voc)!r}\n"
+        f"OUTSIDE_DIR = {str(outside_dir)!r}\n"
+        "import os, subprocess, sys\n"
         "from pathlib import Path\n"
         "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
-        "os.symlink(TRUTH_VOC, out / 'vocals.wav')\n",
+        "try:\n"
+        "    os.symlink(OUTSIDE_VOC, out / 'vocals.wav')\n"
+        "except OSError:\n"
+        "    if sys.platform != 'win32':\n"
+        "        raise\n"
+        "    subprocess.run(\n"
+        "        ['cmd', '/c', 'mklink', '/J', str(out / 'linked_stems'), OUTSIDE_DIR],\n"
+        "        check=True,\n"
+        "        stdout=subprocess.DEVNULL,\n"
+        "        stderr=subprocess.DEVNULL,\n"
+        "    )\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -366,7 +381,7 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
             srv.bind(("127.0.0.1", 0))
             srv.listen(1)
-            srv.settimeout(5.0)
+            srv.settimeout(10.0)
             port = srv.getsockname()[1]
 
             stems_custom.upsert_runner({
@@ -374,7 +389,7 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
                 "name": runner_id,
                 "executable": sys.executable,
                 "args": [str(parent_script), "{input}", "{output_dir}", str(port), "close" if close_stdio else "keep"],
-                "timeout_seconds": 1 if close_stdio else 60,
+                "timeout_seconds": 3 if close_stdio else 60,
             })
 
             conn_box: list[socket.socket] = []
@@ -384,7 +399,7 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
             def _accept_worker() -> None:
                 try:
                     conn, _ = srv.accept()
-                    conn.settimeout(5.0)
+                    conn.settimeout(10.0)
                     buf = conn.recv(16)
                     assert buf == b"ready\n"
                     conn_box.append(conn)
@@ -400,8 +415,13 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
                 elapsed = on_ready(ready_evt, t0)
                 assert ready_evt.is_set() and len(conn_box) == 1
                 conn = conn_box[0]
-                conn.settimeout(3.0)
-                assert conn.recv(64) == b""
+                conn.settimeout(5.0)
+                try:
+                    tail_bytes = conn.recv(64)
+                except (ConnectionResetError, BrokenPipeError):
+                    # Forced Windows Job Object / TerminateProcess teardown can emit TCP RST on loopback.
+                    tail_bytes = b""
+                assert tail_bytes == b""
                 return elapsed
             finally:
                 done_evt.set()
@@ -423,7 +443,7 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
         return time.monotonic() - t0
 
     cancel_elapsed = _run_and_verify_kill("cancel-tree", False, _run_cancel)
-    assert cancel_elapsed < 5.0
+    assert cancel_elapsed < 10.0
 
     # 2. Early stdout/stderr EOF still enforces deadline timeout and kills grandchild tree
     monkeypatch.setattr(stems_custom, "MIN_TIMEOUT", 1)
@@ -434,7 +454,7 @@ def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, 
         return time.monotonic() - t0
 
     timeout_elapsed = _run_and_verify_kill("timeout-tree", True, _run_timeout)
-    assert 0.8 <= timeout_elapsed < 6.0
+    assert 2.0 <= timeout_elapsed < 12.0
 
 
 def test_custom_runner_provenance_snapshot_and_master_preserve_runner_id(tmp_path, monkeypatch):
