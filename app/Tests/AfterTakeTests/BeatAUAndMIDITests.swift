@@ -241,14 +241,37 @@ final class BeatAUAndMIDITests: XCTestCase {
     }
 
     @MainActor
-    func testInsertWindowSharesLiveUnitAndRestoresSeparateUndoGestures() async throws {
+    private func spinMain(_ seconds: TimeInterval) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            RunLoop.main.run(until: min(deadline, Date().addingTimeInterval(0.01)))
+        }
+    }
+
+    @MainActor
+    private func eventuallySync(_ predicate: @MainActor () -> Bool) {
+        for _ in 0..<250 {
+            if predicate() { return }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTFail("Timed out waiting for the synthetic Beat build or edit")
+    }
+
+    @MainActor
+    private func waitForPlanSync(_ model: BeatModel) throws -> BeatSnapshot {
+        eventuallySync { model.recordingPlan != nil }
+        return try XCTUnwrap(model.recordingPlan?.snap)
+    }
+
+    @MainActor
+    func testInsertWindowSharesLiveUnitAndRestoresSeparateUndoGestures() throws {
         let descriptor = TestEditableAudioUnit.register(0x65646974)
         let slot = BeatAUSlot.insert("kick", 0)
         var doc = beatFixture()
         doc.mixer = ["kick": ChannelStrip(au_inserts: [descriptor])]
         let model = try modelFixture(doc)
         defer { model.close() }
-        let plan = try await waitForPlan(model)
+        let plan = try waitForPlanSync(model)
         let undo = UndoManager()
         undo.groupsByEvent = false
         model.attachUndo(undo)
@@ -263,15 +286,15 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertNil(window.customView)
         let reply = try XCTUnwrap(au.viewRequests.popLast())
         staleReply(NSViewController())
-        try await Task.sleep(for: .milliseconds(25))
+        spinMain(0.025)
         XCTAssertNil(window.customView)
         let current = NSViewController()
         reply(current)
-        try await eventually { window.customView === current }
+        eventuallySync { window.customView === current }
 
         let revision = window.revision
         au.meter.value = 0.7
-        try await Task.sleep(for: .milliseconds(25))
+        spinMain(0.025)
         XCTAssertEqual(window.revision, revision)
         XCTAssertEqual(window.parameters.map(\.address), [au.level.address])
         XCTAssertEqual(au.level.value, 0.5)
@@ -280,14 +303,14 @@ final class BeatAUAndMIDITests: XCTestCase {
             undo.beginUndoGrouping()
             au.level.value = value
             XCTAssertEqual(model.liveAU(at: slot, matching: descriptor)?.unit.auAudioUnit.parameterTree?.parameter(withAddress: 1)?.value, value)
-            try await eventually {
+            eventuallySync {
                 guard let encoded = model.auDescriptor(at: slot)?.state_b64 else { return false }
                 return (try? BeatAUHost.decodeState(encoded)["level"] as? NSNumber)?.floatValue == value
             }
             undo.endUndoGrouping()
-            try await Task.sleep(for: .milliseconds(300))
+            spinMain(0.300)
         }
-        let updatedPlan = try await waitForPlan(model)
+        let updatedPlan = try waitForPlanSync(model)
         XCTAssertGreaterThan(updatedPlan.id, plan.id)
         XCTAssertEqual(updatedPlan.renderPlan.rowEffects?[0], plan.renderPlan.rowEffects?[0])
         XCTAssertTrue(window.unit === live.unit)
@@ -316,7 +339,7 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertTrue(window.bypass)
         XCTAssertEqual(au.level.value, 0.3)
         XCTAssertTrue(window.unit === live.unit)
-        _ = try await waitForPlan(model)
+        _ = try waitForPlanSync(model)
         XCTAssertTrue(model.liveAU(at: slot, matching: descriptor) === live)
 
         undo.beginUndoGrouping()

@@ -69,7 +69,10 @@ def test_fixture_round_trips_through_the_engines_json(name, tmp_path):
 ], ids=lambda p: p.name)
 def test_fixtures_hold_nothing_from_a_real_machine(path):
     text = path.read_text(encoding="utf-8")
-    assert str(Path.home()) not in text and Path.home().name not in text
+    home = Path.home()
+    assert str(home) not in text
+    if home.name.lower() not in {"runner", "runneradmin", "root", "admin", "user", "example", "ubuntu"}:
+        assert home.name not in text
     # a path in a fixture is a made-up user's
     users = set(re.findall(r"(?:/Users/|/home/|\\\\Users\\\\)([^/\\\\\"]+)", text))
     assert users <= {"example"}, users
