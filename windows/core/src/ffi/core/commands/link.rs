@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::files::Host;
 use crate::ffi::core::link_host::{link_print, status_value, CoreLinkHost};
 use crate::ffi::core::{invalid, seconds, Core};
-use crate::link::{self, DeviceStore, LinkOptions, LinkServer, Tool};
+use crate::link::{self, DeviceStore, LinkHost, LinkOptions, LinkServer, Tool};
 
 /// `StartLink`'s fields, as the command has them.
 pub(super) struct StartLink {
@@ -28,14 +28,62 @@ pub(super) struct StartLink {
 }
 
 impl Core {
+    fn build_link_host(&self, host: &Host) -> Arc<dyn LinkHost> {
+        Arc::new(CoreLinkHost {
+            project_access: self.project_access.clone(),
+            inner: self.inner.clone(),
+            shared: self.shared.clone(),
+            projects_dir: Some(self.config.projects_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| host.projects_dir())),
+            master: self.link_master.clone(),
+        })
+    }
+
+    fn reconcile_link_bind(&self, server: Arc<LinkServer>) -> Arc<LinkServer> {
+        let tailscale = link::net::tailscale_tunnel_addresses();
+        let Some(new_ip) = server.needs_rebind(&tailscale) else {
+            return server;
+        };
+        let mut new_opts = server.options().clone();
+        new_opts.bind_host = new_ip;
+        new_opts.server_id = Some(server.server_id().to_string());
+        new_opts.pairing_window = server.remaining_pairing_window();
+        let host = Host::current();
+        let Ok(replacement) = LinkServer::start_with_pin(new_opts, self.build_link_host(&host), Some(server.pin())) else {
+            return server;
+        };
+        let replacement = Arc::new(replacement);
+        let swapped = {
+            let mut slot = self.link.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &server)) {
+                *slot = Some(replacement.clone());
+                Ok(replacement.clone())
+            } else {
+                Err(slot.clone())
+            }
+        };
+        match swapped {
+            Ok(active) => {
+                server.stop();
+                self.shared.push(json!({"type": "link_changed", "what": "rebound", "port": active.port()}));
+                active
+            }
+            Err(current) => {
+                replacement.stop();
+                current.unwrap_or(server)
+            }
+        }
+    }
+
     pub(super) fn start_link(&self, request: StartLink) -> Result<Value> {
         let StartLink { bind_host, allow_lan, port, token_store_path, cache_dir, server_name, pairing_seconds, keepalive_seconds, transcoder } = request;
         if let Some(server) = self.link_server() {
-            return Ok(status_value(&server.status()));
+            let active = self.reconcile_link_bind(server);
+            return Ok(status_value(&active.status()));
         }
         let host = Host::current();
         let mut options = LinkOptions::new(&cache_dir.map(PathBuf::from).unwrap_or_else(|| host.user_cache_dir().join("mobile-alac")));
         options.allow_lan = allow_lan.unwrap_or(false);
+        options.auto_bind_tailscale = bind_host.is_none() && !options.allow_lan;
         if let Some(h) = bind_host {
             options.bind_host = h.trim().parse::<IpAddr>().map_err(|_| invalid(format!("bind_host {h:?} is not an IP address")))?;
         } else if options.allow_lan {
@@ -55,14 +103,8 @@ impl Core {
             Some(p) => Some(Tool::at(Path::new(&p))),
             None => Tool::find(),
         };
-        let link_host = CoreLinkHost {
-            project_access: self.project_access.clone(),
-            inner: self.inner.clone(),
-            shared: self.shared.clone(),
-            projects_dir: Some(self.config.projects_dir.as_ref().map(PathBuf::from).unwrap_or_else(|| host.projects_dir())),
-            master: self.link_master.clone(),
-        };
-        let server = Arc::new(LinkServer::start(options, Arc::new(link_host))?);
+        let link_host = self.build_link_host(&host);
+        let server = Arc::new(LinkServer::start(options, link_host)?);
         *self.link_store.lock().unwrap_or_else(|e| e.into_inner()) = Some(store);
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.clone());
         // what the phone is shown of the open project is news from here on
@@ -85,7 +127,7 @@ impl Core {
 
     pub(super) fn get_link_status(&self) -> Result<Value> {
         Ok(match self.link_server() {
-            Some(server) => status_value(&server.status()),
+            Some(server) => status_value(&self.reconcile_link_bind(server).status()),
             None => self.stopped_link_status(),
         })
     }

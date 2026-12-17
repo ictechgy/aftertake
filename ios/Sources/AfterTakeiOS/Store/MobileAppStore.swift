@@ -138,6 +138,7 @@ final class MobileAppStore: ObservableObject {
     @Published var allowLAN = false {
         didSet {
             guard allowLAN != oldValue else { return }
+            client.allowLAN = allowLAN
             defaults.set(allowLAN, forKey: Self.allowLANKey)
             connectionPolicyChanged()
         }
@@ -275,7 +276,9 @@ final class MobileAppStore: ObservableObject {
         self.pairedServerName = defaults.string(forKey: Self.serverNameKey) ?? ""
         let savedID = defaults.string(forKey: Self.serverIDKey) ?? ""
         self.pairedServerID = savedID.isEmpty ? (pairedHost.isEmpty ? "" : "legacy-\(pairedHost)") : savedID
-        self.allowLAN = defaults.bool(forKey: Self.allowLANKey)   // no didSet inside init
+        let allowLANValue = defaults.bool(forKey: Self.allowLANKey)
+        self.allowLAN = allowLANValue   // no didSet inside init
+        self.client.allowLAN = allowLANValue
 
         self.isPaired = !pairedServerID.isEmpty && !pairedHost.isEmpty
             && (KeychainTokenStore.loadToken(forServerID: pairedServerID) != nil)
@@ -515,19 +518,13 @@ final class MobileAppStore: ObservableObject {
 
     /// This device itself (the simulator talking to the Mac it runs on).
     nonisolated static func isLoopbackHost(_ rawHost: String) -> Bool {
-        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-        if host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" { return true }
-        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        let octets = parts.compactMap { UInt8($0) }
-        return parts.count == 4 && octets.count == 4 && octets[0] == 127
+        LinkClient.isLoopbackHost(rawHost)
     }
 
     /// Whether this app connects to the address: Tailscale and this device always, any other private-network
     /// address only with 같은 Wi-Fi 주소 허용 on. An internet address never.
     nonisolated static func hostPermitted(_ host: String, allowLAN: Bool) -> Bool {
-        if LinkValidation.isTailscaleHost(host) || isLoopbackHost(host) { return true }
-        return allowLAN && LinkValidation.isAllowedLocalHost(host)
+        LinkClient.isHostPermitted(host, allowLAN: allowLAN)
     }
 
     /// Whether a token already held may be pointed at the address without a new pairing: only where the network

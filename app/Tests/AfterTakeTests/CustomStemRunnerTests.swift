@@ -132,4 +132,88 @@ final class CustomStemRunnerTests: XCTestCase {
         let slug = CustomStemRunnerStore.slugify(String(repeating: "a", count: 65))
         XCTAssertEqual(slug.count, 64)
     }
+
+    func testSymlinkedLockIsRefusedAndConcurrentUpsertsAreSafe() throws {
+        let target = tmpDir.appendingPathComponent("real.lock")
+        try Data().write(to: target)
+        let lockDir = tmpDir.appendingPathComponent("locked", isDirectory: true)
+        try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+        let storeWithBadLock = lockDir.appendingPathComponent("stem_runners.json")
+        let lockLink = lockDir.appendingPathComponent(".stem_runners.lock")
+        try FileManager.default.createSymbolicLink(at: lockLink, withDestinationURL: target)
+
+        XCTAssertThrowsError(try CustomStemRunnerStore.upsert(CustomStemRunner.demucsPreset, to: storeWithBadLock)) { err in
+            XCTAssertEqual(err as? CustomStemRunnerError, .symlinkRefused(lockLink.path))
+        }
+
+        let concurrentURL = tmpDir.appendingPathComponent("concurrent/stem_runners.json")
+        let errorsLock = NSLock()
+        var errors: [Error] = []
+        DispatchQueue.concurrentPerform(iterations: 8) { i in
+            do {
+                _ = try CustomStemRunnerStore.upsert(
+                    CustomStemRunner(
+                        id: "worker-\(i)",
+                        name: "Worker \(i)",
+                        executable: "tool",
+                        args: ["{input}", "{output_dir}"]
+                    ),
+                    to: concurrentURL
+                )
+            } catch {
+                errorsLock.lock()
+                errors.append(error)
+                errorsLock.unlock()
+            }
+        }
+        XCTAssertTrue(errors.isEmpty, "Unexpected concurrent upsert errors: \(errors)")
+        XCTAssertEqual(try CustomStemRunnerStore.load(from: concurrentURL).count, 8)
+    }
+
+    func testSharedContractCases() throws {
+        let contractURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("contract/cases/stem-runners.json")
+        let rawData = try Data(contentsOf: contractURL)
+        let rootObj = try XCTUnwrap(JSONSerialization.jsonObject(with: rawData) as? [String: Any])
+
+        let slugs = try XCTUnwrap(rootObj["slugs"] as? [[String: String]])
+        for item in slugs {
+            let input = try XCTUnwrap(item["input"])
+            let expected = try XCTUnwrap(item["expected"])
+            XCTAssertEqual(CustomStemRunnerStore.slugify(input), expected)
+        }
+
+        let valids = try XCTUnwrap(rootObj["valid_runners"] as? [[String: Any]])
+        for item in valids {
+            let inputData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(item["input"]))
+            let expectedData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(item["expected"]))
+            let decoded = try JSONDecoder().decode(CustomStemRunner.self, from: inputData)
+            let expected = try JSONDecoder().decode(CustomStemRunner.self, from: expectedData)
+            XCTAssertEqual(try CustomStemRunnerStore.validate(decoded), expected)
+        }
+
+        let invalids = try XCTUnwrap(rootObj["invalid_runners"] as? [[String: Any]])
+        for item in invalids {
+            let caseName = item["case"] as? String ?? "unknown"
+            let runnerObj = try XCTUnwrap(item["runner"])
+            let data = try JSONSerialization.data(withJSONObject: runnerObj)
+            XCTAssertThrowsError(try {
+                let decoded = try JSONDecoder().decode(CustomStemRunner.self, from: data)
+                _ = try CustomStemRunnerStore.validate(decoded)
+            }(), "Expected invalid runner case \(caseName) to fail")
+        }
+
+        let invalidDocs = try XCTUnwrap(rootObj["invalid_docs"] as? [[String: Any]])
+        let cfgURL = tmpDir.appendingPathComponent("contract_runners.json")
+        for item in invalidDocs {
+            let caseName = item["case"] as? String ?? "unknown"
+            let docData = try JSONSerialization.data(withJSONObject: try XCTUnwrap(item["doc"]))
+            try docData.write(to: cfgURL)
+            XCTAssertThrowsError(try CustomStemRunnerStore.load(from: cfgURL), "Expected invalid doc case \(caseName) to fail")
+        }
+    }
 }

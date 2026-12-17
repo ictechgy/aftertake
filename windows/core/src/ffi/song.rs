@@ -298,6 +298,23 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::InvalidArgument { message: message.into() }
 }
 
+fn stem_refusal_error(why: StemRefusal, mode: Option<&str>, quality: Option<&str>, model: Option<&str>) -> CoreError {
+    let mode = mode.unwrap_or("vocals");
+    let quality = quality.unwrap_or("fast");
+    match why {
+        StemRefusal::Mode => invalid(format!("mode {mode:?} (vocals, 4stems or 6stems)")),
+        StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
+        StemRefusal::Model => invalid(format!("model {model:?} (4stems: subroformer, scnet, hybrid, htdemucs)")),
+        StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
+        StemRefusal::EmptyPaths => invalid("ImportStems needs at least one file or folder path"),
+        StemRefusal::Runner => invalid("invalid custom stem runner id"),
+        StemRefusal::SampleLock => invalid("sample_locked must be auto, require, or off"),
+        StemRefusal::NoBackup => invalid("no stems kept in stems/.backup"),
+        StemRefusal::Busy => invalid("a stem split, restore or import is running"),
+        StemRefusal::NoProject => CoreError::NoProject,
+    }
+}
+
 fn finite(name: &str, v: f64) -> Result<f64> {
     if v.is_finite() {
         Ok(v)
@@ -647,20 +664,13 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         C::SeparateLocalStems { mode, quality, model, accept_research_weights } => {
             let mode = mode.as_deref().unwrap_or("vocals");
             let quality = quality.as_deref().unwrap_or("fast");
-            app.separate_local_stems_with_model(mode, quality, model.as_deref(), accept_research_weights.unwrap_or(false)).map_err(|why| match why {
-                StemRefusal::Mode => invalid(format!("mode {mode:?} (vocals, 4stems or 6stems)")),
-                StemRefusal::Quality => invalid(format!("quality {quality:?} (fast or precise)")),
-                StemRefusal::Model => invalid(format!("model {model:?} (4stems: subroformer, scnet, hybrid, htdemucs)")),
-                StemRefusal::Consent => invalid(format!("{mode} needs accept_research_weights: the research-weights notice agreed to")),
-                StemRefusal::Busy | StemRefusal::NoBackup | StemRefusal::EmptyPaths | StemRefusal::Runner | StemRefusal::SampleLock => invalid("a stem split, restore or import is running"),
-            })?;
+            app.separate_local_stems_with_model(mode, quality, model.as_deref(), accept_research_weights.unwrap_or(false))
+                .map_err(|why| stem_refusal_error(why, Some(mode), Some(quality), model.as_deref()))?;
             json!({"started": true})
         }
         C::RestoreStemsBackup => {
-            app.restore_stems_backup().map_err(|why| match why {
-                StemRefusal::NoBackup => invalid("no stems kept in stems/.backup"),
-                _ => invalid("a stem split, restore or import is running"),
-            })?;
+            app.restore_stems_backup()
+                .map_err(|why| stem_refusal_error(why, None, None, None))?;
             json!({"started": true})
         }
         C::ImportStems { paths, provider, tool, terms_url, commercial_cleared, sample_locked } => {
@@ -672,19 +682,12 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
                 commercial_cleared.unwrap_or(false),
                 sample_locked.unwrap_or(false),
             )
-            .map_err(|why| match why {
-                StemRefusal::EmptyPaths => invalid("ImportStems needs at least one file or folder path"),
-                _ => invalid("a stem split, restore or import is running"),
-            })?;
+            .map_err(|why| stem_refusal_error(why, None, None, None))?;
             json!({"started": true})
         }
         C::RunCustomStemRunner { runner_id, sample_locked } => {
             app.run_custom_stem_runner(&runner_id, sample_locked.as_deref())
-                .map_err(|why| match why {
-                    StemRefusal::Runner => invalid("invalid custom stem runner id"),
-                    StemRefusal::SampleLock => invalid("sample_locked must be auto, require, or off"),
-                    _ => invalid("a stem split, restore or import is running"),
-                })?;
+                .map_err(|why| stem_refusal_error(why, None, None, None))?;
             json!({"started": true})
         }
         C::SetCard { mark, kind, on, amount, cents, shift_ms, formant, render } => {

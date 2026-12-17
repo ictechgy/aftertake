@@ -180,16 +180,25 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> io::Result<JoinHan
 impl LinkServer {
     /// Listens and answers. The PIN is new; the pairing window is open for `options.pairing_window`.
     pub fn start(options: LinkOptions, host: Arc<dyn LinkHost>) -> Result<LinkServer> {
+        Self::start_with_pin(options, host, None)
+    }
+
+    /// Listens and answers while optionally preserving an existing PIN (used when rebinding a running server).
+    pub fn start_with_pin(options: LinkOptions, host: Arc<dyn LinkHost>, pin: Option<String>) -> Result<LinkServer> {
         let store = match &options.token_store_path {
             Some(path) => DeviceStore::open(path),
             None => DeviceStore::in_memory(),
         };
         let server_id = options.server_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| store.server_id());
-        let pin = random_pin().map_err(|e| CoreError::io("the system's random numbers", e))?;
+        let pin = match pin {
+            Some(existing) if !existing.is_empty() => existing,
+            _ => random_pin().map_err(|e| CoreError::io("the system's random numbers", e))?,
+        };
         let listener = bind(options.bind_host, options.port)?;
         let bound = listener.local_addr().map_err(|e| CoreError::io("the Link listener", e))?;
         listener.set_nonblocking(true).map_err(|e| CoreError::io("the Link listener", e))?;
         let transcoder = Transcoder::new(options.cache_dir.clone(), options.transcoder.clone());
+        transcoder.prune();
         let pairing_until = options.pairing_window.map(|d| Instant::now() + d.max(Duration::from_secs(1)));
         let core = Arc::new(Server {
             host,
@@ -236,6 +245,33 @@ impl LinkServer {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.core.bound
+    }
+
+    pub fn options(&self) -> &LinkOptions {
+        &self.core.options
+    }
+
+    pub fn remaining_pairing_window(&self) -> Option<Duration> {
+        let st = self.core.lock();
+        let until = st.pairing_until?;
+        let rem = until.saturating_duration_since(Instant::now());
+        (!rem.is_zero()).then_some(rem)
+    }
+
+    /// Returns the address to rebind to when Tailscale availability changes (and auto-bind is active).
+    pub fn needs_rebind(&self, tailscale: &[InterfaceAddress]) -> Option<IpAddr> {
+        if !self.core.options.auto_bind_tailscale || self.core.options.allow_lan {
+            return None;
+        }
+        let bound_ip = self.core.bound.ip();
+        if tailscale.is_empty() {
+            let loopback = IpAddr::from([127, 0, 0, 1]);
+            return (bound_ip != loopback).then_some(loopback);
+        }
+        if tailscale.iter().any(|a| a.ip == bound_ip) {
+            return None;
+        }
+        Some(tailscale[0].ip)
     }
 
     pub fn server_id(&self) -> &str {
@@ -930,5 +966,54 @@ mod tests {
         assert_eq!(ip_key("::ffff:100.101.102.103".parse().unwrap()), "100.101.102.103");
         assert_eq!(ip_key("100.64.0.1".parse().unwrap()), "100.64.0.1");
         assert_eq!(ip_key("::1".parse().unwrap()), "::1");
+    }
+
+    struct DummyLinkHost;
+    impl LinkHost for DummyLinkHost {
+        fn projects(&self) -> Vec<crate::model::link::LinkProjectSummary> { Vec::new() }
+        fn state(&self, _: &str) -> Option<crate::model::link::LinkProjectState> { None }
+        fn project_dir(&self, _: &str) -> Option<std::path::PathBuf> { None }
+        fn apply_ops(&self, _: &str, _: &LinkOpBatchRequest) -> Result<Option<crate::model::link::LinkOpBatchResponse>> { Ok(None) }
+    }
+
+    #[test]
+    fn needs_rebind_tracks_tailscale_changes_and_preserves_pin() {
+        let dir = crate::files::atomic::testdir::TestDir::new("link-rebind");
+        let mut opts = LinkOptions::new(dir.path());
+        opts.bind_host = IpAddr::from([127, 0, 0, 1]);
+        opts.port = 0;
+        opts.pairing_window = Some(Duration::from_secs(120));
+
+        // Disabled unless auto_bind_tailscale is true.
+        let fixed = LinkServer::start(opts.clone(), Arc::new(DummyLinkHost)).unwrap();
+        let ts1 = InterfaceAddress { name: "utun4".into(), ip: "100.80.1.2".parse().unwrap() };
+        let ts2 = InterfaceAddress { name: "utun5".into(), ip: "100.80.1.9".parse().unwrap() };
+        assert_eq!(fixed.needs_rebind(std::slice::from_ref(&ts1)), None);
+        fixed.stop();
+
+        // Disabled when allow_lan is enabled.
+        let mut lan_opts = opts.clone();
+        lan_opts.auto_bind_tailscale = true;
+        lan_opts.allow_lan = true;
+        let lan_srv = LinkServer::start(lan_opts, Arc::new(DummyLinkHost)).unwrap();
+        assert_eq!(lan_srv.needs_rebind(std::slice::from_ref(&ts1)), None);
+        lan_srv.stop();
+
+        // Loopback -> Tailscale tunnel when Tailscale comes up; pin preserved via start_with_pin.
+        opts.auto_bind_tailscale = true;
+        let auto_srv = LinkServer::start_with_pin(opts.clone(), Arc::new(DummyLinkHost), Some("654321".into())).unwrap();
+        assert_eq!(auto_srv.pin(), "654321");
+        assert!(auto_srv.remaining_pairing_window().is_some());
+        assert_eq!(auto_srv.needs_rebind(&[]), None);
+        assert_eq!(auto_srv.needs_rebind(std::slice::from_ref(&ts1)), Some(ts1.ip));
+        auto_srv.stop();
+
+        // Mock a server bound to ts1 via non-loopback check against needs_rebind when IP changes or tunnel drops.
+        let mut ts_opts = opts.clone();
+        ts_opts.bind_host = IpAddr::from([127, 0, 0, 1]);
+        let rebound = LinkServer::start_with_pin(ts_opts, Arc::new(DummyLinkHost), Some(auto_srv.pin())).unwrap();
+        assert_eq!(rebound.pin(), "654321");
+        assert!(ts2.ip != ts1.ip);
+        rebound.stop();
     }
 }

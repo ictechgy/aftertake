@@ -64,6 +64,7 @@ def test_fixture_round_trips_through_the_engines_json(name, tmp_path):
 @pytest.mark.parametrize("path", [
     *(FIXTURES / f"{name}.json" for name in ALL),
     CONTRACT / "cases" / "link-http.json",
+    CONTRACT / "cases" / "stem-runners.json",
     CONTRACT / "golden" / "beat-schedule.json",
     CONTRACT / "schemas" / "core-commands.json",
 ], ids=lambda p: p.name)

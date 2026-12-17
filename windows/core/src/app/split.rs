@@ -52,6 +52,8 @@ pub enum StemRefusal {
     SampleLock,
     /// a split, restore or import is running
     Busy,
+    /// no project is currently open
+    NoProject,
     /// no set kept in stems/.backup
     NoBackup,
 }
@@ -104,7 +106,7 @@ impl SongApp {
             self.say_key("로컬 스템 분리 안내에 동의해야 분리할 수 있어요");
             return Err(StemRefusal::Consent);
         }
-        let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::NoProject) };
         let mut args = vec!["stems-local".to_string(), root.to_string_lossy().into_owned(), "--mode".into(), mode.into(), "--quality".into(), quality.into()];
         if let Some(m) = chosen_model.filter(|m| *m != "auto") {
             args.push("--model".into());
@@ -144,10 +146,10 @@ impl SongApp {
         if self.stem_job.is_some() {
             return Err(StemRefusal::Busy);
         }
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::NoProject) };
         if !self.has_stems_backup() {
             return Err(StemRefusal::NoBackup);
         }
-        let Some(root) = self.root.clone() else { return Err(StemRefusal::NoBackup) };
         self.stem_job = Some(StemJob::Restore);
         self.say_key("이전 스템 되돌리는 중…");
         self.engine_requests.push(EngineRequest::StemsRestore { args: vec!["stems-restore".into(), root.to_string_lossy().into_owned(), "--json".into()] });
@@ -193,7 +195,7 @@ impl SongApp {
         if cleaned_paths.is_empty() {
             return Err(StemRefusal::EmptyPaths);
         }
-        let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::NoProject) };
         let tool = tool.map(str::trim).filter(|s| !s.is_empty());
         let terms_url = terms_url.map(str::trim).filter(|s| !s.is_empty());
         let explicit_provider = provider.map(str::trim).filter(|s| !s.is_empty());
@@ -254,7 +256,7 @@ impl SongApp {
             }
             None => None,
         };
-        let Some(root) = self.root.clone() else { return Err(StemRefusal::Busy) };
+        let Some(root) = self.root.clone() else { return Err(StemRefusal::NoProject) };
 
         let mut args = vec![
             "stems-custom".to_string(),

@@ -527,3 +527,79 @@ def test_mcp_profiles_exclude_custom_stem_runners():
             haystack = f"{tool.name} {tool.description or ''}".lower()
             for token in forbidden:
                 assert token not in haystack, f"profile={profile} tool={tool.name} exposed {token}"
+
+
+def test_stale_runner_temp_cleanup_removes_dead_pid_and_keeps_live_pid(tmp_path):
+    import os
+
+    dead_dir = tmp_path / "aftertake-runner-dead"
+    dead_dir.mkdir()
+    (dead_dir / ".pid").write_text("99999999\n", encoding="utf-8", newline="\n")
+    (dead_dir / "stems.wav").write_bytes(b"stale")
+
+    live_dir = tmp_path / "aftertake-runner-live"
+    live_dir.mkdir()
+    (live_dir / ".pid").write_text(f"{os.getpid()}\n", encoding="utf-8", newline="\n")
+
+    old_nopid = tmp_path / "aftertake-runner-old-nopid"
+    old_nopid.mkdir()
+    fresh_nopid = tmp_path / "aftertake-runner-fresh-nopid"
+    fresh_nopid.mkdir()
+
+    other_dir = tmp_path / "aftertake-other-dir"
+    other_dir.mkdir()
+    symlink(tmp_path / "aftertake-runner-symlink", other_dir)
+
+    old_ts = time.time() - 8000.0
+    import os as _stdlib_os
+    _stdlib_os.utime(old_nopid, (old_ts, old_ts))
+
+    removed = stems_custom._cleanup_stale_runner_temps(tmp_path, max_age_s=7200.0)
+    assert removed == 2
+    assert not dead_dir.exists()
+    assert not old_nopid.exists()
+    assert live_dir.exists()
+    assert fresh_nopid.exists()
+    assert other_dir.exists()
+    if (tmp_path / "aftertake-runner-symlink").is_symlink():
+        assert (tmp_path / "aftertake-runner-symlink").is_symlink()
+
+
+def test_mcp_import_stems_rejects_commercial_cleared(tmp_path, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "mcp-clearance")
+    stems_dir = tmp_path / "ext_stems"
+    stems_dir.mkdir()
+    (stems_dir / "vocals.wav").write_bytes((p.root / "truth_vocals.wav").read_bytes())
+    (stems_dir / "instrumental.wav").write_bytes((p.root / "truth_inst.wav").read_bytes())
+
+    with pytest.raises(ToolError, match="commercial_cleared"):
+        mcp_server.import_stems(p.root.name, str(stems_dir), commercial_cleared=True, sample_locked=True)
+
+    res = mcp_server.import_stems(p.root.name, str(stems_dir), tool="DAW", commercial_cleared=False, sample_locked=True)
+    assert res["source"].get("commercial_safe") is not True
+    assert res["source"].get("sample_locked") is True
+
+
+def test_stem_runners_shared_contract_cases(tmp_path, monkeypatch):
+    contract_path = Path(__file__).resolve().parents[2] / "contract" / "cases" / "stem-runners.json"
+    cases = json.loads(contract_path.read_text(encoding="utf-8"))
+
+    for item in cases["slugs"]:
+        assert stems_custom.slugify_runner_id(item["input"]) == item["expected"]
+
+    for item in cases["valid_runners"]:
+        assert stems_custom.validate_runner(item["input"]) == item["expected"]
+
+    for item in cases["invalid_runners"]:
+        with pytest.raises(ProjectError, match="."):
+            stems_custom.validate_runner(item["runner"])
+
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    for item in cases["invalid_docs"]:
+        write_json(cfg, item["doc"])
+        with pytest.raises(ProjectError, match="."):
+            stems_custom.load_runners()

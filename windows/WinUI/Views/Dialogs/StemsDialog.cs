@@ -414,7 +414,7 @@ internal sealed class StemsDialog
         var pDemucs = new Button { Content = "Demucs CLI" };
         pDemucs.Click += (_, _) => ApplyPreset("Demucs CLI", "demucs", new[] { "-o", "{output_dir}", "{input}" });
         var pPy = new Button { Content = "Python 스크립트" };
-        pPy.Click += (_, _) => ApplyPreset("Python 스크립트", "python", new[] { "my_split.py", "{input}", "{output_dir}" });
+        pPy.Click += (_, _) => ApplyPreset("Python 스크립트", "python", new[] { @"C:\path\to\my_split.py", "{input}", "{output_dir}" });
         presetRow.Children.Add(pSep);
         presetRow.Children.Add(pDemucs);
         presetRow.Children.Add(pPy);

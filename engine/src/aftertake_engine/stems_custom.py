@@ -31,6 +31,8 @@ MIN_TIMEOUT = 10
 MAX_TIMEOUT = 7200
 RUNNER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PLACEHOLDER_RE = re.compile(r"\{(input|output_dir|sample_rate|channels)\}")
+_RUNNER_TMP_PREFIX = "aftertake-runner-"
+_STALE_RUNNER_TMP_AGE_S = 7200.0
 
 
 def runners_path() -> Path:
@@ -271,6 +273,48 @@ def _collect_outputs(tmp_dir: Path) -> tuple[list[Path], list[Path]]:
     return audio_files, midi_files
 
 
+def _cleanup_stale_runner_temps(
+    base_dir: Path | None = None,
+    *,
+    now: float | None = None,
+    max_age_s: float = _STALE_RUNNER_TMP_AGE_S,
+) -> int:
+    """Remove leftover `aftertake-runner-*` scratch folders whose owning engine exited (e.g. Job kill on Windows)."""
+    root = base_dir if base_dir is not None else Path(tempfile.gettempdir())
+    if _os.is_link(root) or not root.is_dir():
+        return 0
+    now_ts = time.time() if now is None else float(now)
+    removed = 0
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.name.startswith(_RUNNER_TMP_PREFIX):
+            continue
+        if _os.is_link(entry) or not entry.is_dir():
+            continue
+        pid_file = entry / ".pid"
+        should_remove = False
+        if not _os.is_link(pid_file) and pid_file.is_file():
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                pid = 0
+            should_remove = not _os.pid_alive(pid)
+        else:
+            try:
+                age = now_ts - entry.stat().st_mtime
+            except OSError:
+                continue
+            should_remove = age >= max_age_s
+        if should_remove:
+            shutil.rmtree(entry, ignore_errors=True)
+            if not entry.exists():
+                removed += 1
+    return removed
+
+
 def run_custom_stem_runner(
     project: Project,
     runner_id: str,
@@ -294,8 +338,10 @@ def run_custom_stem_runner(
     sr = int(meta["sample_rate"])
     ch = int(meta["channels"])
 
-    with tempfile.TemporaryDirectory(prefix="aftertake-runner-", ignore_cleanup_errors=True) as tmp_out:
+    _cleanup_stale_runner_temps()
+    with tempfile.TemporaryDirectory(prefix=_RUNNER_TMP_PREFIX, ignore_cleanup_errors=True) as tmp_out:
         tmp_dir = Path(tmp_out)
+        (tmp_dir / ".pid").write_text(f"{os.getpid()}\n", encoding="utf-8", newline="\n")
         in_dir = tmp_dir / "input"
         out_dir = tmp_dir / "output"
         in_dir.mkdir(parents=True, exist_ok=True)

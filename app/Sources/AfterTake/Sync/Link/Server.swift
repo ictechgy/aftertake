@@ -239,6 +239,10 @@ public final class AfterTakeLinkServer: @unchecked Sendable {
                     if !self.allowLAN {
                         self.syncTailnetListenersLocked()
                     }
+                    let cacheDir = self.alacCacheDir
+                    self.transcodeQueue.async {
+                        Self.pruneALACCache(in: cacheDir)
+                    }
                     continuation.resume(returning: self._actualPort)
                 } catch {
                     self.cleanupListenerLocked()

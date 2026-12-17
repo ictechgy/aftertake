@@ -153,7 +153,18 @@ final class AfterTakeiOSTests: XCTestCase {
         XCTAssertThrowsError(try LinkClient.validateEndpoint(host: "100.64.0.1", port: 0))
         XCTAssertThrowsError(try LinkClient.validateEndpoint(host: "100.64.0.1", port: 70_000))
 
+        // Transport-level allowLAN policy blocks private LAN hosts unless explicitly enabled.
+        XCTAssertThrowsError(try LinkClient.validateEndpoint(host: "192.168.1.5", port: 48120))
+        let lanAllowed = try LinkClient.validateEndpoint(host: "192.168.1.5", port: 48120, allowLAN: true)
+        XCTAssertEqual(lanAllowed.cleanHost, "192.168.1.5")
+        XCTAssertEqual(try LinkClient.validateEndpoint(host: "127.0.0.1", port: 48120).cleanHost, "127.0.0.1")
+
         let client = LinkClient()
+        XCTAssertFalse(client.allowLAN)
+        do {
+            _ = try await client.fetchInfo(host: "192.168.1.5", port: 48120)
+            XCTFail("Expected LinkClientError.invalidURL for LAN host while allowLAN is false")
+        } catch LinkClientError.invalidURL {}
         do {
             _ = try await client.fetchInfo(host: "8.8.8.8", port: 48120)
             XCTFail("Expected LinkClientError.invalidURL")
@@ -684,5 +695,111 @@ final class AfterTakeiOSTests: XCTestCase {
         XCTAssertEqual(mock.requestCount(), stableCount + 1)
         XCTAssertNil(store.pendingOpsBySlug["song-a"])
         XCTAssertEqual(mock.lastOpsRequest()?.ops.first?.mark_id, "canon-1")
+    }
+
+    func testLinkClientDownloadAssetEnforcesByteCap() async throws {
+        final class OversizeAssetServer: @unchecked Sendable {
+            private let queue = DispatchQueue(label: "test.ios.oversize.asset")
+            private let listener: NWListener
+            private let modeLock = NSLock()
+            private var useContentLength = true
+
+            init() throws {
+                self.listener = try NWListener(using: .tcp, on: .any)
+            }
+
+            func setUseContentLength(_ value: Bool) {
+                modeLock.withLock { useContentLength = value }
+            }
+
+            func start() async throws -> Int {
+                try await withCheckedThrowingContinuation { cont in
+                    let lock = NSLock()
+                    var resumed = false
+                    listener.stateUpdateHandler = { [weak self] state in
+                        guard let self else { return }
+                        if case .ready = state, let port = self.listener.port?.rawValue {
+                            let ok = lock.withLock {
+                                guard !resumed else { return false }
+                                resumed = true
+                                return true
+                            }
+                            if ok { cont.resume(returning: Int(port)) }
+                        } else if case .failed(let err) = state {
+                            let ok = lock.withLock {
+                                guard !resumed else { return false }
+                                resumed = true
+                                return true
+                            }
+                            if ok { cont.resume(throwing: err) }
+                        }
+                    }
+                    listener.newConnectionHandler = { [weak self] conn in
+                        self?.serve(conn)
+                    }
+                    listener.start(queue: queue)
+                }
+            }
+
+            func stop() {
+                listener.cancel()
+            }
+
+            private func serve(_ conn: NWConnection) {
+                conn.start(queue: queue)
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] _, _, _, _ in
+                    guard let self else { conn.cancel(); return }
+                    let includeLen = self.modeLock.withLock { self.useContentLength }
+                    let body = Data(repeating: 0x41, count: 512)
+                    var head = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n"
+                    if includeLen {
+                        head += "Content-Length: \(body.count)\r\n"
+                    }
+                    head += "Connection: close\r\n\r\n"
+                    var packet = Data(head.utf8)
+                    packet.append(body)
+                    conn.send(content: packet, completion: .contentProcessed { _ in
+                        conn.cancel()
+                    })
+                }
+            }
+        }
+
+        let srv = try OversizeAssetServer()
+        defer { srv.stop() }
+        let port = try await srv.start()
+        let client = LinkClient()
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertake-dl-cap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        // 1. Oversized Content-Length header is refused immediately.
+        let dest1 = tmpRoot.appendingPathComponent("out1.wav")
+        srv.setUseContentLength(true)
+        do {
+            _ = try await client.downloadAsset(
+                host: "127.0.0.1", port: port, token: "tok", slug: "song",
+                assetID: "original", preferALAC: false, destinationBaseURL: dest1, maxBytes: 128
+            )
+            XCTFail("Expected downloadAsset to refuse oversized Content-Length")
+        } catch let LinkClientError.serverError(code, _) {
+            XCTAssertEqual(code, 0)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dest1.path))
+
+        // 2. Unbounded response without Content-Length is refused during streaming.
+        let dest2 = tmpRoot.appendingPathComponent("out2.wav")
+        srv.setUseContentLength(false)
+        do {
+            _ = try await client.downloadAsset(
+                host: "127.0.0.1", port: port, token: "tok", slug: "song",
+                assetID: "original", preferALAC: false, destinationBaseURL: dest2, maxBytes: 128
+            )
+            XCTFail("Expected downloadAsset to refuse unbounded body past maxBytes")
+        } catch let LinkClientError.serverError(code, _) {
+            XCTAssertEqual(code, 0)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dest2.path))
     }
 }

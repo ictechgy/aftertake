@@ -60,6 +60,7 @@ jobs:
   core:
     name: core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -136,6 +137,7 @@ jobs:
   winui-binding:
     name: WinUI binding (.NET 8, windows-latest)
     runs-on: windows-latest
+    timeout-minutes: 25
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -171,6 +173,7 @@ jobs:
   windows-bundle:
     name: Windows bundle (win-x64, ml-onnx)
     runs-on: windows-latest
+    timeout-minutes: 45
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"

@@ -89,6 +89,8 @@ pub enum LinkNotice {
 pub struct LinkOptions {
     /// Defaults to the first Tailscale address, or IPv4 loopback when disconnected.
     pub bind_host: IpAddr,
+    /// When true (and `!allow_lan`), automatically rebind between loopback and active Tailscale tunnel IPs.
+    pub auto_bind_tailscale: bool,
     /// Permit plaintext private LAN clients in addition to Tailscale and loopback.
     pub allow_lan: bool,
     /// 48120; 0 for any free one. A port taken falls back to any free one, as on the Mac.
@@ -114,6 +116,7 @@ impl LinkOptions {
     pub fn new(cache_dir: &Path) -> LinkOptions {
         LinkOptions {
             bind_host: server::default_bind_host(),
+            auto_bind_tailscale: false,
             allow_lan: false,
             port: DEFAULT_PORT,
             server_name: default_server_name(),

@@ -5,6 +5,7 @@
 use super::split::{StemJob, StemRefusal};
 use super::test_support::*;
 use super::EngineRequest;
+use crate::app::SongApp;
 use crate::model::text::Text;
 
 const HYBRID: &str = r#"{"schema_version":1,"generation":"hybrid1","at":"2026-12-14T10:00:00Z","parts":[{"part":"drums","name":"드럼","file":"stems/drums.wav","fix":true,"pitch_ok":true}],
@@ -260,4 +261,11 @@ fn external_stems_import_builds_flags_guards_busy_and_reads_provenance() {
     );
     m.app.stems_import_finished(true, false, "", &mut m.deck);
     assert_eq!(m.app.stems_state()["runner_id"].as_str(), Some("my-sep"));
+
+    // Closed project reports NoProject rather than Busy
+    let mut closed = SongApp::default();
+    assert_eq!(closed.separate_local_stems("vocals", "fast", true), Err(StemRefusal::NoProject));
+    assert_eq!(closed.restore_stems_backup(), Err(StemRefusal::NoProject));
+    assert_eq!(closed.import_external_stems(&["vocals.wav".into()], None, None, None, false, false), Err(StemRefusal::NoProject));
+    assert_eq!(closed.run_custom_stem_runner("my-sep", None), Err(StemRefusal::NoProject));
 }

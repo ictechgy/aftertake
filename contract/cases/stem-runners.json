@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "slugs": [
+    {
+      "input": "My Audio Separator",
+      "expected": "my-audio-separator"
+    },
+    {
+      "input": "  UVR 5 / BS-RoFormer!!  ",
+      "expected": "uvr-5-bs-roformer"
+    },
+    {
+      "input": "!!!",
+      "expected": "custom-runner"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "input": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "valid_runners": [
+    {
+      "input": {
+        "name": "  Audio Separator  ",
+        "executable": " audio-separator ",
+        "args": ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"]
+      },
+      "expected": {
+        "id": "audio-separator",
+        "name": "Audio Separator",
+        "executable": "audio-separator",
+        "args": ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"],
+        "sample_locked": "auto",
+        "terms_url": "",
+        "commercial_cleared": false,
+        "timeout_seconds": 1800
+      }
+    },
+    {
+      "input": {
+        "id": " Demucs_HQ ",
+        "name": "Demucs CLI",
+        "executable": "demucs",
+        "args": ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+        "sample_locked": "REQUIRE",
+        "terms_url": " https://example.com/terms ",
+        "commercial_cleared": true,
+        "timeout_seconds": 600
+      },
+      "expected": {
+        "id": "demucs_hq",
+        "name": "Demucs CLI",
+        "executable": "demucs",
+        "args": ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+        "sample_locked": "require",
+        "terms_url": "https://example.com/terms",
+        "commercial_cleared": true,
+        "timeout_seconds": 600
+      }
+    }
+  ],
+  "invalid_runners": [
+    {
+      "case": "empty_name",
+      "runner": {
+        "name": "   ",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"]
+      }
+    },
+    {
+      "case": "bad_explicit_id",
+      "runner": {
+        "id": "../bad",
+        "name": "Bad ID",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"]
+      }
+    },
+    {
+      "case": "empty_executable",
+      "runner": {
+        "name": "No Exe",
+        "executable": "",
+        "args": ["{input}", "{output_dir}"]
+      }
+    },
+    {
+      "case": "executable_newline",
+      "runner": {
+        "name": "Newline Exe",
+        "executable": "tool\n--bad",
+        "args": ["{input}", "{output_dir}"]
+      }
+    },
+    {
+      "case": "empty_args",
+      "runner": {
+        "name": "Empty Args",
+        "executable": "tool",
+        "args": []
+      }
+    },
+    {
+      "case": "arg_nul_byte",
+      "runner": {
+        "name": "Nul Arg",
+        "executable": "tool",
+        "args": ["a\u0000b", "{input}", "{output_dir}"]
+      }
+    },
+    {
+      "case": "missing_input_placeholder",
+      "runner": {
+        "name": "Missing Input",
+        "executable": "tool",
+        "args": ["{output_dir}"]
+      }
+    },
+    {
+      "case": "missing_output_dir_placeholder",
+      "runner": {
+        "name": "Missing Output",
+        "executable": "tool",
+        "args": ["{input}"]
+      }
+    },
+    {
+      "case": "invalid_sample_locked",
+      "runner": {
+        "name": "Bad SampleLocked",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "sample_locked": "invalid"
+      }
+    },
+    {
+      "case": "non_http_terms_url",
+      "runner": {
+        "name": "File URL",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "terms_url": "file:///etc/passwd"
+      }
+    },
+    {
+      "case": "timeout_below_min",
+      "runner": {
+        "name": "Timeout Too Low",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "timeout_seconds": 9
+      }
+    },
+    {
+      "case": "timeout_above_max",
+      "runner": {
+        "name": "Timeout Too High",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "timeout_seconds": 7201
+      }
+    },
+    {
+      "case": "timeout_boolean",
+      "runner": {
+        "name": "Timeout Bool",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "timeout_seconds": true
+      }
+    },
+    {
+      "case": "non_boolean_commercial_cleared",
+      "runner": {
+        "name": "String Bool",
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"],
+        "commercial_cleared": "false"
+      }
+    },
+    {
+      "case": "non_string_name",
+      "runner": {
+        "name": 123,
+        "executable": "tool",
+        "args": ["{input}", "{output_dir}"]
+      }
+    }
+  ],
+  "invalid_docs": [
+    {
+      "case": "schema_version_zero",
+      "doc": {
+        "schema_version": 0,
+        "runners": []
+      }
+    },
+    {
+      "case": "schema_version_future",
+      "doc": {
+        "schema_version": 2,
+        "runners": []
+      }
+    },
+    {
+      "case": "schema_version_string",
+      "doc": {
+        "schema_version": "1",
+        "runners": []
+      }
+    },
+    {
+      "case": "duplicate_runner_id",
+      "doc": {
+        "schema_version": 1,
+        "runners": [
+          {
+            "id": "dup",
+            "name": "First",
+            "executable": "tool1",
+            "args": ["{input}", "{output_dir}"]
+          },
+          {
+            "id": "dup",
+            "name": "Second",
+            "executable": "tool2",
+            "args": ["{input}", "{output_dir}"]
+          }
+        ]
+      }
+    }
+  ]
+}

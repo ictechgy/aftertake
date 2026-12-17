@@ -442,4 +442,33 @@ final class LinkPolicyTests: XCTestCase {
         XCTAssertEqual(filtered.map(\.name), ["utun4"])
         XCTAssertEqual(filtered.map(\.ip), ["100.88.1.2"])
     }
+
+    func testALACCachePruneEvictsOldestWhileKeepingNewestAndNonAudioFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertake-alac-prune-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let oldM4a = dir.appendingPathComponent("aaa.m4a")
+        let midM4a = dir.appendingPathComponent("bbb.m4a")
+        let keepM4a = dir.appendingPathComponent("ccc.m4a")
+        let staleTmp = dir.appendingPathComponent(".dead.tmp.m4a")
+        let freshTmp = dir.appendingPathComponent(".live.tmp.m4a")
+        let unrelated = dir.appendingPathComponent("notes.txt")
+        for u in [oldM4a, midM4a, keepM4a, staleTmp, freshTmp, unrelated] {
+            try Data(repeating: 0x41, count: 100).write(to: u)
+        }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: oldM4a.path)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-1800)], ofItemAtPath: midM4a.path)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-1200)], ofItemAtPath: staleTmp.path)
+
+        AfterTakeLinkServer.pruneALACCache(in: dir, maxBytes: 200, keepURL: keepM4a, staleTempAge: 600)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldM4a.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: midM4a.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: keepM4a.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staleTmp.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshTmp.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelated.path))
+    }
 }

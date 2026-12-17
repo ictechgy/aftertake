@@ -882,8 +882,12 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
     backing_vocals, instrumental, drums, bass, guitar [merges complementary electric_guitar + acoustic_guitar], keyboard, percussion, strings, synth, fx, brass,
     woodwinds, other). Each is lined up with the original (delay, level), the better-fitting take of each part is kept,
     near-silent parts are dropped. Set sample_locked=True for lossless external WAV stems that sum cleanly to the mix (verifies uniform lag and residual). Writes stems/ and stems.json; the app shows them as lanes the user can
-    hear alone or leave out, and marks can then be fixed on one instrument. Also measures the vocal and bass notes (melody.json, shown as a piano roll)."""
+    hear alone or leave out, and marks can then be fixed on one instrument. Also measures the vocal and bass notes (melody.json, shown as a piano roll).
+    Note: commercial_cleared cannot be enabled through MCP; only the desktop UI or CLI may mark commercial clearance."""
     from .stems import import_stems as _import
+
+    if commercial_cleared:
+        raise ProjectError(tr("상업 이용 확인(commercial_cleared)은 MCP 에이전트가 아닌 앱이나 CLI에서 사용자가 직접 지정해야 해요."))
 
     logs: list[str] = []
     source = {k: v for k, v in (
@@ -894,8 +898,6 @@ def import_stems(project: str, folder: str, clip_id: str | None = None, mode: st
         ("terms_url", terms_url),
         ("clips", clips),
     ) if v is not None}
-    if commercial_cleared:
-        source["commercial_safe"] = True
     data = _import(
         _song(project),
         folder,

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A user-configured external stem separation runner stored globally in `stem_runners.json`.
@@ -70,7 +71,7 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         id: "",
         name: "Python 스크립트",
         executable: "python3",
-        args: ["my_split.py", "{input}", "{output_dir}"],
+        args: ["/path/to/my_split.py", "{input}", "{output_dir}"],
         sample_locked: "auto"
     )
 }
@@ -244,12 +245,43 @@ public enum CustomStemRunnerStore {
         )
     }
 
-    public static func load(from url: URL) throws -> [CustomStemRunner] {
+    private static func withRunnersLock<T>(for url: URL, _ body: () throws -> T) throws -> T {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockURL = dir.appendingPathComponent(".stem_runners.lock")
+        try ensureNoSymlink(at: lockURL)
+        let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        if fd < 0 {
+            let err = errno
+            if err == ELOOP {
+                throw CustomStemRunnerError.symlinkRefused(lockURL.path)
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+        }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            Darwin.close(fd)
+            throw CustomStemRunnerError.symlinkRefused(lockURL.path)
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            let err = errno
+            if err == EINTR { continue }
+            Darwin.close(fd)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
+        }
+        defer {
+            _ = flock(fd, LOCK_UN)
+            Darwin.close(fd)
+        }
+        return try body()
+    }
+
+    private static func loadUnlocked(from url: URL) throws -> [CustomStemRunner] {
         try ensureNoSymlink(at: url)
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data = try Data(contentsOf: url)
         let doc = try JSONDecoder().decode(FileDoc.self, from: data)
-        if let v = doc.schema_version, v > schemaVersion {
+        if let v = doc.schema_version, v < 1 || v > schemaVersion {
             throw CustomStemRunnerError.unsupportedSchema(v)
         }
         var seen: Set<String> = []
@@ -263,7 +295,7 @@ public enum CustomStemRunnerStore {
     }
 
     @discardableResult
-    public static func save(_ runners: [CustomStemRunner], to url: URL) throws -> [CustomStemRunner] {
+    private static func saveUnlocked(_ runners: [CustomStemRunner], to url: URL) throws -> [CustomStemRunner] {
         try ensureNoSymlink(at: url)
         var seen: Set<String> = []
         var cleanList: [CustomStemRunner] = []
@@ -281,17 +313,32 @@ public enum CustomStemRunnerStore {
         return cleanList
     }
 
-    public static func upsert(_ runner: CustomStemRunner, to url: URL) throws -> CustomStemRunner {
-        var current = try load(from: url)
-        let existing = Set(current.map(\.id))
-        let clean = try validate(runner, existingIDs: existing)
-        if let idx = current.firstIndex(where: { $0.id == clean.id }) {
-            current[idx] = clean
-        } else {
-            current.append(clean)
+    public static func load(from url: URL) throws -> [CustomStemRunner] {
+        try loadUnlocked(from: url)
+    }
+
+    @discardableResult
+    public static func save(_ runners: [CustomStemRunner], to url: URL) throws -> [CustomStemRunner] {
+        try ensureNoSymlink(at: url)
+        return try withRunnersLock(for: url) {
+            try saveUnlocked(runners, to: url)
         }
-        try save(current, to: url)
-        return clean
+    }
+
+    public static func upsert(_ runner: CustomStemRunner, to url: URL) throws -> CustomStemRunner {
+        try ensureNoSymlink(at: url)
+        return try withRunnersLock(for: url) {
+            var current = try loadUnlocked(from: url)
+            let existing = Set(current.map(\.id))
+            let clean = try validate(runner, existingIDs: existing)
+            if let idx = current.firstIndex(where: { $0.id == clean.id }) {
+                current[idx] = clean
+            } else {
+                current.append(clean)
+            }
+            try saveUnlocked(current, to: url)
+            return clean
+        }
     }
 
     @discardableResult
@@ -300,11 +347,13 @@ public enum CustomStemRunnerStore {
         guard !rid.isEmpty else { return false }
         try ensureNoSymlink(at: url)
         guard FileManager.default.fileExists(atPath: url.path) else { return false }
-        var current = try load(from: url)
-        let before = current.count
-        current.removeAll { $0.id == rid }
-        guard current.count != before else { return false }
-        try save(current, to: url)
-        return true
+        return try withRunnersLock(for: url) {
+            var current = try loadUnlocked(from: url)
+            let before = current.count
+            current.removeAll { $0.id == rid }
+            guard current.count != before else { return false }
+            try saveUnlocked(current, to: url)
+            return true
+        }
     }
 }

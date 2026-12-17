@@ -148,6 +148,15 @@ final class LinkClient: @unchecked Sendable {
     private static let maxResponseHeaderBytes = 64 * 1024
     private static let maxResponseBodyBytes = 16 * 1024 * 1024
     private static let maxErrorBodyBytes = 64 * 1024
+    static let maxDownloadBytes: Int64 = 512 * 1024 * 1024
+
+    private let policyLock = NSLock()
+    private var _allowLAN = false
+
+    var allowLAN: Bool {
+        get { policyLock.withLock { _allowLAN } }
+        set { policyLock.withLock { _allowLAN = newValue } }
+    }
 
     private static let pathSegmentAllowed: CharacterSet = {
         var cs = CharacterSet.alphanumerics
@@ -157,7 +166,21 @@ final class LinkClient: @unchecked Sendable {
 
     init() {}
 
-    static func validateEndpoint(host: String, port: Int) throws -> ValidatedEndpoint {
+    static func isLoopbackHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        if host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" { return true }
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        return parts.count == 4 && octets.count == 4 && octets[0] == 127
+    }
+
+    static func isHostPermitted(_ cleanHost: String, allowLAN: Bool) -> Bool {
+        if LinkValidation.isTailscaleHost(cleanHost) || isLoopbackHost(cleanHost) { return true }
+        return allowLAN && LinkValidation.isAllowedLocalHost(cleanHost)
+    }
+
+    static func validateEndpoint(host: String, port: Int, allowLAN: Bool = false) throws -> ValidatedEndpoint {
         guard !host.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
             throw LinkClientError.invalidURL
         }
@@ -170,7 +193,7 @@ final class LinkClient: @unchecked Sendable {
               port <= 65535,
               let nwPort = NWEndpoint.Port(rawValue: UInt16(port)),
               !hasDisallowedHostCharacters(cleanHost),
-              LinkValidation.isAllowedLocalHost(cleanHost) else {
+              isHostPermitted(cleanHost, allowLAN: allowLAN) else {
             throw LinkClientError.invalidURL
         }
         let hostHeader = cleanHost.contains(":") ? "[\(cleanHost)]:\(port)" : "\(cleanHost):\(port)"
@@ -396,7 +419,7 @@ final class LinkClient: @unchecked Sendable {
                                 headers: [(String, String)], body: Data? = nil,
                                 requestTimeout: TimeInterval = 12,
                                 resourceTimeout: TimeInterval = 20) async throws -> (HTTPResponseHead, Data) {
-        let endpoint = try Self.validateEndpoint(host: host, port: port)
+        let endpoint = try Self.validateEndpoint(host: host, port: port, allowLAN: self.allowLAN)
         let reqData = try buildRequestData(method: method, target: target, hostHeader: endpoint.hostHeader,
                                            headers: headers, body: body, connectionHeader: "close")
         let deadline = Date().addingTimeInterval(resourceTimeout)
@@ -497,8 +520,9 @@ final class LinkClient: @unchecked Sendable {
 
     /// Downloads an asset atomically to `destinationBaseURL`. Adapts extension to served representation.
     func downloadAsset(host: String, port: Int, token: String, slug: String,
-                       assetID: String, preferALAC: Bool, destinationBaseURL: URL) async throws -> URL {
-        let endpoint = try Self.validateEndpoint(host: host, port: port)
+                       assetID: String, preferALAC: Bool, destinationBaseURL: URL,
+                       maxBytes: Int64 = LinkClient.maxDownloadBytes) async throws -> URL {
+        let endpoint = try Self.validateEndpoint(host: host, port: port, allowLAN: self.allowLAN)
         let sSlug = try encodeSegment(slug)
         let sAsset = try encodeSegment(assetID)
         let query = preferALAC ? "?format=alac" : ""
@@ -531,6 +555,9 @@ final class LinkClient: @unchecked Sendable {
         }
 
         let expectedLen = head.contentLength
+        if let expectedLen, expectedLen > maxBytes {
+            throw LinkClientError.serverError(0, "Asset download exceeds maximum allowed size")
+        }
         var receivedBytes: Int64 = 0
         let handle = try FileHandle(forWritingTo: tempURL)
         do {
@@ -543,6 +570,9 @@ final class LinkClient: @unchecked Sendable {
                     slice = prefix
                 }
                 if !slice.isEmpty {
+                    if receivedBytes + Int64(slice.count) > maxBytes {
+                        throw LinkClientError.serverError(0, "Asset download exceeds maximum allowed size")
+                    }
                     try handle.write(contentsOf: slice)
                     receivedBytes += Int64(slice.count)
                 }
@@ -563,6 +593,9 @@ final class LinkClient: @unchecked Sendable {
                     Data(chunk.prefix(Int(min(Int64(chunk.count), max(0, exp - receivedBytes)))))
                 } ?? chunk
                 if !slice.isEmpty {
+                    if receivedBytes + Int64(slice.count) > maxBytes {
+                        throw LinkClientError.serverError(0, "Asset download exceeds maximum allowed size")
+                    }
                     try handle.write(contentsOf: slice)
                     receivedBytes += Int64(slice.count)
                 }
@@ -609,7 +642,7 @@ final class LinkClient: @unchecked Sendable {
             var attempt = 0
             while !Task.isCancelled {
                 do {
-                    let endpoint = try Self.validateEndpoint(host: host, port: port)
+                    let endpoint = try Self.validateEndpoint(host: host, port: port, allowLAN: self.allowLAN)
                     let reqData = try self.buildRequestData(method: "GET",
                                                             target: "/api/v1/events",
                                                             hostHeader: endpoint.hostHeader,

@@ -3,6 +3,59 @@ import Foundation
 extension AfterTakeLinkServer {
     // MARK: - Asset Streaming & App-Owned ALAC Cache
 
+    static let alacCacheBudgetBytes: Int64 = 512 * 1024 * 1024
+
+    static func pruneALACCache(in cacheDir: URL,
+                               maxBytes: Int64 = alacCacheBudgetBytes,
+                               keepURL: URL? = nil,
+                               staleTempAge: TimeInterval = 600) {
+        let fm = FileManager.default
+        guard let rootAttrs = try? fm.attributesOfItem(atPath: cacheDir.path),
+              (rootAttrs[.type] as? FileAttributeType) == .typeDirectory else {
+            return
+        }
+        guard let items = try? fm.contentsOfDirectory(
+            at: cacheDir,
+            includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+            options: []
+        ) else {
+            return
+        }
+        let now = Date()
+        let keepPath = keepURL?.standardizedFileURL.path
+        var totalBytes: Int64 = 0
+        var evictable: [(url: URL, size: Int64, mtime: Date)] = []
+
+        for item in items {
+            guard let rv = try? item.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                  rv.isSymbolicLink != true,
+                  rv.isRegularFile == true else {
+                continue
+            }
+            let name = item.lastPathComponent
+            let mtime = rv.contentModificationDate ?? Date.distantPast
+            let size = Int64(rv.fileSize ?? 0)
+            if name.hasPrefix(".") && name.hasSuffix(".tmp.m4a") {
+                if now.timeIntervalSince(mtime) >= staleTempAge {
+                    try? fm.removeItem(at: item)
+                }
+                continue
+            }
+            guard item.pathExtension.lowercased() == "m4a", !name.hasPrefix(".") else { continue }
+            totalBytes += size
+            if item.standardizedFileURL.path != keepPath {
+                evictable.append((url: item, size: size, mtime: mtime))
+            }
+        }
+        guard totalBytes > maxBytes else { return }
+        evictable.sort { $0.mtime < $1.mtime }
+        for entry in evictable where totalBytes > maxBytes {
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                totalBytes -= entry.size
+            }
+        }
+    }
+
     func handleAsset(_ req: HTTPRequest, slug: String, assetID: String, on conn: LinkClientSocket) async {
         guard let projectDir = await projectDirProvider(slug) else {
             sendErrorAndClose(conn, status: 404, text: "Project not found")
@@ -199,6 +252,7 @@ extension AfterTakeLinkServer {
                     try? fm.removeItem(at: tmpURL)
                 }
                 if fm.isReadableFile(atPath: destURL.path) {
+                    Self.pruneALACCache(in: cacheDir, keepURL: destURL)
                     return destURL
                 }
             } else {

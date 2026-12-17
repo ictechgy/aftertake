@@ -52,6 +52,10 @@ fn schema_matches_the_serde_commands() {
             } else {
                 let command = serde_json::from_value::<Command>(example.clone())
                     .unwrap_or_else(|e| panic!("{tag}: {e}"));
+                if tag == "SaveStemRunner" {
+                    aftertake_core::files::runners::validate_runner_value(&example["runner"], None)
+                        .unwrap_or_else(|e| panic!("SaveStemRunner schema example invalid: {e}"));
+                }
                 if matches!(command, Command::Song(_)) {
                     assert_eq!(name, "SongCommand", "{tag}");
                     serde_json::from_value::<SongCommand>(example.clone())

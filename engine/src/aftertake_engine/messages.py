@@ -940,6 +940,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "外部分離の実行ファイルを開始できませんでした: {error}",
         "zh-Hans": "无法启动外部分离可执行文件：{error}",
     },
+    "상업 이용 확인(commercial_cleared)은 MCP 에이전트가 아닌 앱이나 CLI에서 사용자가 직접 지정해야 해요.": {
+        "en": "commercial_cleared must be confirmed by the user in the app or CLI, not by an MCP agent.",
+        "ja": "commercial_cleared は MCP エージェントではなく、アプリまたは CLI でユーザーが直接指定する必要があります。",
+        "zh-Hans": "commercial_cleared 必须由用户在应用或 CLI 中亲自确认，不能由 MCP 代理设置。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

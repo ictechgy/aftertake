@@ -210,6 +210,11 @@ pub fn validate_runner_value(raw: &Value, existing_ids: Option<&BTreeSet<String>
 
 pub fn load_runners(path: &Path) -> Result<Vec<StemRunner>> {
     ensure_no_symlink(path)?;
+    load_runners_unlocked(path)
+}
+
+fn load_runners_unlocked(path: &Path) -> Result<Vec<StemRunner>> {
+    ensure_no_symlink(path)?;
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -223,7 +228,7 @@ pub fn load_runners(path: &Path) -> Result<Vec<StemRunner>> {
         file: file_name.clone(),
         message: e.to_string(),
     })?;
-    if parsed.schema_version > SCHEMA_VERSION {
+    if !(1..=SCHEMA_VERSION).contains(&parsed.schema_version) {
         return Err(CoreError::UnsupportedSchemaVersion {
             file: file_name,
             found: parsed.schema_version,
@@ -242,7 +247,33 @@ pub fn load_runners(path: &Path) -> Result<Vec<StemRunner>> {
     Ok(out)
 }
 
-pub fn save_runners(path: &Path, runners: &[StemRunner]) -> Result<Vec<StemRunner>> {
+fn with_runners_lock<T>(path: &Path, op: impl FnOnce() -> Result<T>) -> Result<T> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+    let lock_path = parent.join(".stem_runners.lock");
+    ensure_no_symlink(&lock_path)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+    }
+    let lock_file = opts.open(&lock_path).map_err(|e| CoreError::io(&lock_path, e))?;
+    let meta = lock_file.metadata().map_err(|e| CoreError::io(&lock_path, e))?;
+    if !meta.is_file() {
+        return Err(invalid(format!("lock path is not a regular file: {}", lock_path.display())));
+    }
+    lock_file.lock().map_err(|e| CoreError::io(&lock_path, e))?;
+    let out = op();
+    let _ = lock_file.unlock();
+    out
+}
+
+fn save_runners_unlocked(path: &Path, runners: &[StemRunner]) -> Result<Vec<StemRunner>> {
     ensure_no_symlink(path)?;
     let mut seen = BTreeSet::new();
     let mut clean_list = Vec::with_capacity(runners.len());
@@ -267,17 +298,25 @@ pub fn save_runners(path: &Path, runners: &[StemRunner]) -> Result<Vec<StemRunne
     Ok(clean_list)
 }
 
+pub fn save_runners(path: &Path, runners: &[StemRunner]) -> Result<Vec<StemRunner>> {
+    ensure_no_symlink(path)?;
+    with_runners_lock(path, || save_runners_unlocked(path, runners))
+}
+
 pub fn upsert_runner(path: &Path, raw: &Value) -> Result<StemRunner> {
-    let mut current = load_runners(path)?;
-    let existing: BTreeSet<String> = current.iter().map(|r| r.id.clone()).collect();
-    let clean = validate_runner_value(raw, Some(&existing))?;
-    if let Some(slot) = current.iter_mut().find(|r| r.id == clean.id) {
-        *slot = clean.clone();
-    } else {
-        current.push(clean.clone());
-    }
-    save_runners(path, &current)?;
-    Ok(clean)
+    ensure_no_symlink(path)?;
+    with_runners_lock(path, || {
+        let mut current = load_runners_unlocked(path)?;
+        let existing: BTreeSet<String> = current.iter().map(|r| r.id.clone()).collect();
+        let clean = validate_runner_value(raw, Some(&existing))?;
+        if let Some(slot) = current.iter_mut().find(|r| r.id == clean.id) {
+            *slot = clean.clone();
+        } else {
+            current.push(clean.clone());
+        }
+        save_runners_unlocked(path, &current)?;
+        Ok(clean)
+    })
 }
 
 pub fn remove_runner(path: &Path, runner_id: &str) -> Result<bool> {
@@ -289,14 +328,16 @@ pub fn remove_runner(path: &Path, runner_id: &str) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
-    let mut current = load_runners(path)?;
-    let before = current.len();
-    current.retain(|r| r.id != rid);
-    if current.len() == before {
-        return Ok(false);
-    }
-    save_runners(path, &current)?;
-    Ok(true)
+    with_runners_lock(path, || {
+        let mut current = load_runners_unlocked(path)?;
+        let before = current.len();
+        current.retain(|r| r.id != rid);
+        if current.len() == before {
+            return Ok(false);
+        }
+        save_runners_unlocked(path, &current)?;
+        Ok(true)
+    })
 }
 
 #[cfg(test)]
@@ -365,5 +406,71 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(load_runners(&link).is_err());
         assert!(upsert_runner(&link, &json!({"name": "x", "executable": "y", "args": ["{input}", "{output_dir}"]})).is_err());
+
+        // Symlinked lock file is also refused cleanly.
+        let path2 = dir.path().join("sub").join("stem_runners.json");
+        std::fs::create_dir_all(path2.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, path2.with_file_name(".stem_runners.lock")).unwrap();
+        assert!(upsert_runner(&path2, &json!({"name": "x", "executable": "y", "args": ["{input}", "{output_dir}"]})).is_err());
+    }
+
+    #[test]
+    fn concurrent_upserts_preserve_all_runners() {
+        let dir = TestDir::new("runners-lock");
+        let path = std::sync::Arc::new(dir.path().join("stem_runners.json"));
+        let mut handles = Vec::new();
+        for tid in 0..6 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                for j in 0..2 {
+                    let id = format!("r-{tid}-{j}");
+                    upsert_runner(
+                        &p,
+                        &json!({
+                            "id": id,
+                            "name": format!("Worker {tid}-{j}"),
+                            "executable": "tool",
+                            "args": ["{input}", "{output_dir}"],
+                        }),
+                    )
+                    .unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(load_runners(&path).unwrap().len(), 12);
+    }
+
+    #[test]
+    fn stem_runners_shared_contract_cases() {
+        let raw = include_str!("../../../../contract/cases/stem-runners.json");
+        let doc: Value = serde_json::from_str(raw).unwrap();
+        for item in doc["slugs"].as_array().unwrap() {
+            assert_eq!(
+                slugify_runner_id(item["input"].as_str().unwrap()),
+                item["expected"].as_str().unwrap()
+            );
+        }
+        for item in doc["valid_runners"].as_array().unwrap() {
+            let got = validate_runner_value(&item["input"], None).unwrap();
+            let got_json = serde_json::to_value(&got).unwrap();
+            assert_eq!(got_json, item["expected"]);
+        }
+        for item in doc["invalid_runners"].as_array().unwrap() {
+            let case = item["case"].as_str().unwrap();
+            assert!(
+                validate_runner_value(&item["runner"], None).is_err(),
+                "expected invalid runner case {case} to fail"
+            );
+        }
+        let dir = TestDir::new("runners-contract");
+        let cfg = dir.path().join("stem_runners.json");
+        for item in doc["invalid_docs"].as_array().unwrap() {
+            let case = item["case"].as_str().unwrap();
+            std::fs::write(&cfg, serde_json::to_string(&item["doc"]).unwrap()).unwrap();
+            assert!(load_runners(&cfg).is_err(), "expected invalid doc case {case} to fail");
+        }
     }
 }
