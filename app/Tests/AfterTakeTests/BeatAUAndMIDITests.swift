@@ -263,7 +263,7 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertNil(window.customView)
         let reply = try XCTUnwrap(au.viewRequests.popLast())
         staleReply(NSViewController())
-        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        try await Task.sleep(for: .milliseconds(25))
         XCTAssertNil(window.customView)
         let current = NSViewController()
         reply(current)
@@ -271,7 +271,7 @@ final class BeatAUAndMIDITests: XCTestCase {
 
         let revision = window.revision
         au.meter.value = 0.7
-        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        try await Task.sleep(for: .milliseconds(25))
         XCTAssertEqual(window.revision, revision)
         XCTAssertEqual(window.parameters.map(\.address), [au.level.address])
         XCTAssertEqual(au.level.value, 0.5)

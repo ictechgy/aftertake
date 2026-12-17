@@ -38,6 +38,8 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
     private var gesture: Int?
     private var generation = 0
 
+    deinit {}
+
     func open(_ slot: BeatAUSlot, of beat: BeatModel) {
         guard !beat.isPreviewingProposal, let descriptor = beat.auDescriptor(at: slot) else { return }
         if self.slot == slot, self.beat === beat {
