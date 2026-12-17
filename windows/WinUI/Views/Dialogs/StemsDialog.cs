@@ -224,18 +224,22 @@ internal sealed class StemsDialog
         content.Children.Add(toolBox);
         content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
         content.Children.Add(termsBox);
+        content.Children.Add(new TextBlock { Text = "제한 시간 (초, 10~7200)" });
+        content.Children.Add(timeoutBox);
         content.Children.Add(clearedCheck);
         dialog.Content = new ScrollViewer { Content = content, MaxHeight = 520 };
 
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || picked.Count == 0) return;
         await _host.Safe(async () =>
         {
-            _core.ImportStems(
+            _jobs.Begin("외부 스템 가져오는 중…");
+            JsonObject job = _core.ImportStems(
                 picked,
                 tool: string.IsNullOrWhiteSpace(toolBox.Text) ? null : toolBox.Text.Trim(),
                 termsUrl: string.IsNullOrWhiteSpace(termsBox.Text) ? null : termsBox.Text.Trim(),
                 commercialCleared: clearedCheck.IsChecked == true,
                 sampleLocked: sampleLockedCheck.IsChecked == true);
+            _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
     }
@@ -278,6 +282,7 @@ internal sealed class StemsDialog
             SelectedIndex = 0,
         };
         var termsBox = new TextBox { PlaceholderText = "이용 약관 / 모델 카드 URL (선택, https://...)" };
+        var timeoutBox = new TextBox { PlaceholderText = "1800", Text = "1800" };
         var clearedCheck = new CheckBox { Content = "상업 사용 조건이 직접 확인된 러너로 표시" };
         var statusText = new TextBlock
         {
@@ -294,6 +299,7 @@ internal sealed class StemsDialog
             argsBox.Text = "--output_dir\n{output_dir}\n{input}";
             sampleLockBox.SelectedIndex = 0;
             termsBox.Text = "";
+            timeoutBox.Text = "1800";
             clearedCheck.IsChecked = false;
             deleteBtn.IsEnabled = false;
         }
@@ -309,6 +315,8 @@ internal sealed class StemsDialog
             int slIdx = Array.IndexOf(sampleLockModes, sl);
             sampleLockBox.SelectedIndex = slIdx >= 0 ? slIdx : 0;
             termsBox.Text = r["terms_url"]?.GetValue<string>() ?? "";
+            long timeoutVal = r["timeout_seconds"]?.GetValue<long>() ?? 1800;
+            timeoutBox.Text = timeoutVal.ToString(System.Globalization.CultureInfo.InvariantCulture);
             clearedCheck.IsChecked = r["commercial_cleared"]?.GetValue<bool>() == true;
             deleteBtn.IsEnabled = !string.IsNullOrEmpty(currentId);
         }
@@ -397,6 +405,7 @@ internal sealed class StemsDialog
             int slIdx = Array.IndexOf(sampleLockModes, sl);
             sampleLockBox.SelectedIndex = slIdx >= 0 ? slIdx : 0;
             termsBox.Text = "";
+            timeoutBox.Text = "1800";
             clearedCheck.IsChecked = false;
             statusText.Visibility = Visibility.Collapsed;
         }
@@ -414,6 +423,14 @@ internal sealed class StemsDialog
 
         string? SaveCurrent(bool showSavedNote)
         {
+            if (!int.TryParse(timeoutBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int timeoutSeconds)
+                || timeoutSeconds < 10 || timeoutSeconds > 7200)
+            {
+                statusText.Foreground = Ui.Brush("AfterTakeDangerBrush", 196, 43, 28);
+                statusText.Text = "제한 시간은 10~7200초 사이의 정수여야 해요.";
+                statusText.Visibility = Visibility.Visible;
+                return null;
+            }
             var argArray = new JsonArray();
             foreach (string rawLine in argsBox.Text.Replace("\r\n", "\n").Split('\n'))
             {
@@ -428,6 +445,7 @@ internal sealed class StemsDialog
                 ["sample_locked"] = sampleLockModes[Math.Clamp(sampleLockBox.SelectedIndex, 0, sampleLockModes.Length - 1)],
                 ["terms_url"] = termsBox.Text.Trim(),
                 ["commercial_cleared"] = clearedCheck.IsChecked == true,
+                ["timeout_seconds"] = timeoutSeconds,
             };
             if (!string.IsNullOrEmpty(currentId)) payload["id"] = currentId;
 
@@ -438,6 +456,7 @@ internal sealed class StemsDialog
                 ReloadRunners(savedId);
                 if (showSavedNote)
                 {
+                    statusText.Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110);
                     statusText.Text = $"저장했어요: {savedId}";
                     statusText.Visibility = Visibility.Visible;
                 }
@@ -449,6 +468,7 @@ internal sealed class StemsDialog
             }
             catch (Exception ex)
             {
+                statusText.Foreground = Ui.Brush("AfterTakeDangerBrush", 196, 43, 28);
                 statusText.Text = ex.Message;
                 statusText.Visibility = Visibility.Visible;
                 return null;
@@ -478,6 +498,8 @@ internal sealed class StemsDialog
         content.Children.Add(sampleLockBox);
         content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
         content.Children.Add(termsBox);
+        content.Children.Add(new TextBlock { Text = "제한 시간 (초, 10~7200)" });
+        content.Children.Add(timeoutBox);
         content.Children.Add(clearedCheck);
         content.Children.Add(statusText);
 
@@ -511,7 +533,9 @@ internal sealed class StemsDialog
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrEmpty(runId)) return;
         await _host.Safe(async () =>
         {
-            _core.RunCustomStemRunner(runId);
+            _jobs.Begin("커스텀 스템 러너 실행 중…");
+            JsonObject job = _core.RunCustomStemRunner(runId);
+            _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
     }

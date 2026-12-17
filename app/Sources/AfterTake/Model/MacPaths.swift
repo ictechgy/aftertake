@@ -4,6 +4,14 @@ enum Paths {
     /// The environment for engine commands the app runs: the engine words its errors in the app's language.
     static var engineEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        let extraBins = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.cargo/bin"]
+        var seen: Set<String> = []
+        var dirs: [String] = []
+        for entry in (env["PATH"]?.split(separator: ":").map(String.init) ?? []) + extraBins where !entry.isEmpty {
+            if seen.insert(entry).inserted { dirs.append(entry) }
+        }
+        env["PATH"] = dirs.joined(separator: ":")
         env["AFTERTAKE_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
         env["PYTHONUNBUFFERED"] = "1"
         return env

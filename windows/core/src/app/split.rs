@@ -234,7 +234,8 @@ impl SongApp {
         Ok(())
     }
 
-    /// 커스텀 외부 스템 러너 실행: runs `stems-custom <project> --runner <id> [--sample-locked ...] --json`.
+    /// 커스텀 외부 스템 러너 실행: runs `stems-custom <project> --runner <id> [--sample-locked ...]`
+    /// without `--json` so progress lines stream cleanly to the desktop UI.
     pub fn run_custom_stem_runner(&mut self, runner_id: &str, sample_locked: Option<&str>) -> Result<(), StemRefusal> {
         if self.stem_job.is_some() {
             return Err(StemRefusal::Busy);
@@ -265,7 +266,6 @@ impl SongApp {
             args.push("--sample-locked".into());
             args.push(sl);
         }
-        args.push("--json".into());
 
         self.stem_job = Some(StemJob::Import);
         self.say_key("외부 스템 가져오는 중…");

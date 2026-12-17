@@ -258,7 +258,13 @@ extension AppModel {
     }
 
     func reloadCustomStemRunners() {
-        customStemRunners = (try? CustomStemRunnerStore.load(from: Paths.stemRunnersURL)) ?? []
+        do {
+            customStemRunners = try CustomStemRunnerStore.load(from: Paths.stemRunnersURL)
+            customStemRunnersError = nil
+        } catch {
+            customStemRunners = []
+            customStemRunnersError = error.localizedDescription
+        }
     }
 
     func presentCustomStemRunners() {

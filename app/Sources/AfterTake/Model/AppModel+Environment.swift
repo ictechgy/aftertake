@@ -130,7 +130,7 @@ extension AppModel {
         if p.isRunning {
             p.terminate()
             let pid = p.processIdentifier
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
                 if let active = self?.runningProcesses[id], active === p, active.isRunning {
                     kill(pid, SIGKILL)
                 }
@@ -205,12 +205,20 @@ extension AppModel {
                     if let self, self.cancelledJobIDs.contains(jobID), p.isRunning { p.terminate() }
                 }
                 let handle = out.fileHandleForReading
+                let maxAccBytes = 1_048_576
+                let maxLineBytes = 65_536
                 while true {
                     let chunk = handle.availableData
                     if chunk.isEmpty { break }
                     acc.append(chunk)
+                    if acc.count > maxAccBytes {
+                        acc.removeFirst(acc.count - maxAccBytes)
+                    }
                     if args.contains("--json") || args.contains("--preview") { continue }
                     lineBuf.append(chunk)
+                    if lineBuf.count > maxLineBytes {
+                        lineBuf.removeFirst(lineBuf.count - maxLineBytes)
+                    }
                     while let idx = lineBuf.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
                         let lineData = lineBuf.prefix(upTo: idx)
                         lineBuf.removeSubrange(...idx)

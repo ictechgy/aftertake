@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+@testable import AfterTake
 @testable import AfterTakeCore
 
 final class CustomStemRunnerTests: XCTestCase {
@@ -119,5 +120,16 @@ final class CustomStemRunnerTests: XCTestCase {
         XCTAssertEqual(source.runner_id, "my-audio-separator")
         XCTAssertTrue(source.isExternalSplit)
         XCTAssertEqual(source.licenseTier, .unverified)
+    }
+
+    func testEngineEnvironmentAugmentsPATHAndSlug65Parity() throws {
+        let env = Paths.engineEnvironment
+        let pathParts = Set((env["PATH"] ?? "").split(separator: ":").map(String.init))
+        XCTAssertTrue(pathParts.contains("/opt/homebrew/bin"))
+        XCTAssertTrue(pathParts.contains("/usr/local/bin"))
+        XCTAssertTrue(pathParts.contains("\(NSHomeDirectory())/.local/bin"))
+
+        let slug = CustomStemRunnerStore.slugify(String(repeating: "a", count: 65))
+        XCTAssertEqual(slug.count, 64)
     }
 }

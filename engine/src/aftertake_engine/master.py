@@ -713,7 +713,7 @@ def _build(live: Project) -> dict:
             seen_sources: set[tuple] = set()
             for p in cand_provs:
                 p_tier = models.classify_license(p)
-                key = (p.get("provider"), p.get("model"), p.get("weights_license"), p_tier, p.get("generation"))
+                key = (p.get("provider"), p.get("model"), p.get("weights_license"), p_tier, p.get("generation"), p.get("runner_id"))
                 if key not in seen_sources:
                     seen_sources.add(key)
                     src_entry = {
@@ -721,7 +721,7 @@ def _build(live: Project) -> dict:
                         "license_tier": p_tier,
                         "commercial_safe": p_tier == "cleared",
                     }
-                    for fk in ("model", "weights_license", "generation", "part", "tool", "terms_url"):
+                    for fk in ("model", "weights_license", "generation", "part", "tool", "runner_id", "terms_url"):
                         if (val := p.get(fk)) is not None:
                             src_entry[fk] = val
                     distinct_sources.append(src_entry)
@@ -733,6 +733,7 @@ def _build(live: Project) -> dict:
                 "commercial_safe": tier == "cleared",
                 "used_stems": used_stems,
                 "used_in_master": True,
+                **{k: primary[k] for k in ("tool", "runner_id", "terms_url") if primary.get(k) is not None},
                 **({"sources": distinct_sources} if len(distinct_sources) > 1 else {}),
             }
         elif has_stems:

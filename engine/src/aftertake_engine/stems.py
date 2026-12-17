@@ -89,16 +89,30 @@ LOSSLESS_STEM_EXTENSIONS = {".wav", ".flac", ".aiff", ".aif"}
 
 def _split_stem_part_detail(name: str) -> tuple[str, str, int, str | None] | None:
     """Return title, canonical part, take, and distinguishing subpart when complementary."""
-    stem = Path(name).stem.strip()
+    raw_stem = Path(name).stem.strip()
+    for m in re.finditer(r"\(([^()]+)\)", raw_stem):
+        raw_key = re.sub(r"[\s_-]+", "_", m.group(1).strip().casefold())
+        key = _canonical_part(raw_key)
+        canonical = _ALIASES.get(key, key)
+        if canonical in PARTS:
+            title = raw_stem[:m.start()].rstrip(" -_")
+            suffix = raw_stem[m.end():].strip()
+            take = 1
+            if suffix and (tm := re.fullmatch(
+                r"(?:[\s_-]*\(\s*(?:take\s*)?(\d+)\s*\)|[\s_-]*take[\s_-]*(\d+)|[\s_-]+(\d+))",
+                suffix,
+                re.I,
+            )):
+                take = int(tm[1] or tm[2] or tm[3])
+            return title, canonical, take, _SUBPART_ALIASES.get(raw_key)
+
+    stem = raw_stem
     take = 1
     if match := re.search(r"(?:[\s_-]*\(\s*(?:take\s*)?(\d+)\s*\)|[\s_-]*(?:take[\s_-]*)?(\d+))$", stem, re.I):
         take = int(match[1] or match[2])
         stem = stem[:match.start()].strip()
     labels = [("", stem)]
-    if paren := re.fullmatch(r"(.*?)\s*\(([^()]+)\)", stem):
-        labels.append((paren[1].rstrip(" -_"), paren[2]))
     labels.extend((stem[:m.start()], stem[m.end():]) for m in re.finditer(r"\s*[_–—-]\s*", stem))
-    labels.extend((stem[:m.start()].rstrip(" -_"), m.group(1)) for m in re.finditer(r"\(([^()]+)\)", stem))
     for title, label in labels:
         raw_key = re.sub(r"[\s_-]+", "_", label.strip().casefold())
         key = _canonical_part(raw_key)
@@ -505,7 +519,7 @@ def provenance_snapshot(
         out["generation"] = gen
     if part:
         out["part"] = part
-    for key in ("model", "model_sha", "weights_license", "tool", "terms_url", "confirmed_at", "sample_locked", "remainder_folded"):
+    for key in ("model", "model_sha", "weights_license", "tool", "runner_id", "terms_url", "confirmed_at", "sample_locked", "remainder_folded"):
         if (val := src.get(key)) is not None:
             out[key] = val
     return out
@@ -623,7 +637,7 @@ def _part_wavs(stem_dir: Path) -> list[Path]:
 
 
 def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray], source_version: tuple, *,
-             replace_midi: bool | str, log) -> None:
+             replace_midi: bool | str, log, expected_audio_sha256: str | None = None) -> None:
     """Publish a complete generation before retiring its predecessor. When the predecessor is worth keeping
     (`_needs_backup`), it goes to stems/.backup/ first, and the new stems.json says so in `backup`."""
     from . import melody
@@ -642,6 +656,8 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
             old = None
         old = old if isinstance(old, dict) and isinstance(old.get("parts"), list) else None
         audio_sha = _audio_sha256(source_version[0])
+        if expected_audio_sha256 is not None and audio_sha != expected_audio_sha256:
+            raise ProjectError(tr("스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요."))
         staging = None
         data.pop("backup", None)
         if old is not None and stems_match_audio(project, old):
@@ -816,6 +832,7 @@ def _try_sample_locked_import(
     source_version: tuple[Path, int, int, int, int],
     skipped: list[str],
     log,
+    expected_audio_sha256: str | None = None,
 ) -> dict:
     """Verify and publish lossless sample-locked external WAV stems without altering source audio unless within threshold."""
     from . import stems_local
@@ -952,7 +969,7 @@ def _try_sample_locked_import(
         "residual_rms_db": residual_db,
     })
     data = {"schema_version": 1, "source": normalized_source, "parts": parts, "leftover_db": residual_db}
-    _publish(project, sr, data, aligned, source_version, replace_midi="stem", log=log)
+    _publish(project, sr, data, aligned, source_version, replace_midi="stem", log=log, expected_audio_sha256=expected_audio_sha256)
     log(f"외부 무손실 스템 {len(aligned)}개 검증 완료, 합친 것과 원본의 차이 {residual_db}dB")
     return {**data, "skipped": skipped}
 
@@ -963,18 +980,19 @@ def import_stems(
     source: dict | None = None,
     *,
     sample_locked: bool | None = None,
+    expected_audio_sha256: str | None = None,
     log=print,
 ) -> dict:
     """Read stem files (`<part>[-<take>].wav|mp3`, e.g. vocals-1.wav, instrumental-2.wav) from `folder`, line
     each up with the original, keep the better-matching take of each part, drop parts the song doesn't have,
     and write generation-tagged WAVs (shifted and level-matched, float) and stems.json."""
     if isinstance(folder, list):
-        return _import_stem_files(project, folder, source, log, sample_locked=sample_locked)
+        return _import_stem_files(project, folder, source, log, sample_locked=sample_locked, expected_audio_sha256=expected_audio_sha256)
     from . import importer, melody
     with tempfile.TemporaryDirectory(prefix="aftertake-stems-", ignore_cleanup_errors=True) as tmp:
         files = importer._bundle_files([Path(folder).expanduser().absolute()], Path(tmp))
         midis = [p for p in files if p.suffix.casefold() in (".mid", ".midi")]
-        result = _import_stem_files(project, [p for p in files if p not in midis], source, log, sample_locked=sample_locked)
+        result = _import_stem_files(project, [p for p in files if p not in midis], source, log, sample_locked=sample_locked, expected_audio_sha256=expected_audio_sha256)
         if midis:
             melody.import_midi(project, midis, log=log, skipped=result["skipped"])
         return result
@@ -987,6 +1005,7 @@ def _import_stem_files(
     log,
     *,
     sample_locked: bool | None = None,
+    expected_audio_sha256: str | None = None,
 ) -> dict:
     parsed_files: list[tuple[Path, str, int, str | None]] = []
     skipped: list[str] = []
@@ -1010,12 +1029,15 @@ def _import_stem_files(
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
     source_version = _source_version(project)
+    if expected_audio_sha256 is not None and _audio_sha256(source_version[0]) != expected_audio_sha256:
+        raise ProjectError(tr("스템을 만드는 동안 원곡 파일이 바뀌었어요. 다시 실행해 주세요."))
     mix = decode(source_version[0], sr, ch)
     mix_db = db(mix)
 
     if want_sample_locked:
         return _try_sample_locked_import(
-            project, mix, mix_db, sr, ch, part_groups, normalized_source, source_version, skipped, log
+            project, mix, mix_db, sr, ch, part_groups, normalized_source, source_version, skipped, log,
+            expected_audio_sha256=expected_audio_sha256,
         )
 
     keys = ("part", "take", "source_file", "lag", "r", "rival", "locked", "flip", "pieces", "gain", "mag_r",
@@ -1094,7 +1116,7 @@ def _import_stem_files(
             # how much of the mix the kept stems leave unexplained (dB under the mix; lower is a closer sum)
             "leftover_db": round(db(mix - total) - mix_db, 1)}
     # MIDI transcriptions from stem-clock splits become stale on new stems; song-clock MIDI stays usable
-    _publish(project, sr, data, audio, source_version, replace_midi="stem", log=log)
+    _publish(project, sr, data, audio, source_version, replace_midi="stem", log=log, expected_audio_sha256=expected_audio_sha256)
     log(f"스템 {len(audio)}개, 합친 것과 원본의 차이 {data['leftover_db']}dB")
     return {**data, "skipped": skipped}
 

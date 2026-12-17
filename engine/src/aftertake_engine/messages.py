@@ -925,6 +925,21 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "ロスレス・サンプル同期の条件を満たさなかったため、通常の外部ステムとして取り込みます。",
         "zh-Hans": "未满足无损采样锁定条件，将作为普通外部分轨导入。",
     },
+    "상업 사용 여부(commercial_cleared)는 true 또는 false여야 해요.": {
+        "en": "commercial_cleared must be true or false.",
+        "ja": "commercial_cleared は true または false である必要があります。",
+        "zh-Hans": "commercial_cleared 必须为 true 或 false。",
+    },
+    "이 버전이 지원하지 않는 커스텀 러너 설정 버전이에요: {version}": {
+        "en": "This custom runner config version is not supported: {version}",
+        "ja": "このカスタムランナー設定バージョンはサポートされていません: {version}",
+        "zh-Hans": "不支持此自定义运行器配置版本：{version}",
+    },
+    "외부 분리 실행 파일을 실행하지 못했어요: {error}": {
+        "en": "Couldn't start external separation executable: {error}",
+        "ja": "外部分離の実行ファイルを開始できませんでした: {error}",
+        "zh-Hans": "无法启动外部分离可执行文件：{error}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

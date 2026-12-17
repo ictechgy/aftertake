@@ -1,15 +1,21 @@
 """Tests for user-configured custom external stem runners (Option A)."""
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from aftertake_engine import cli, stems, stems_custom
+from aftertake_engine import candidates, cli, master, mcp_server, stems, stems_custom
 from aftertake_engine.project import Project, ProjectError, decode, encode, read_json, write_json
+from aftertake_engine.stems_local import StemsCancelled
 from oshelp import symlink
 
 SR = 48000
@@ -99,13 +105,15 @@ def test_custom_runner_execution_lossless_nested_backup_and_modes(tmp_path, monk
     # Runner 1: nested Demucs-like output dir with `vocals.wav` + `no_vocals.wav`, lossless exact sum
     lossless_script = tmp_path / "lossless_runner.py"
     lossless_script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
         "import shutil, sys\n"
         "from pathlib import Path\n"
         "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
         "sub = out / 'htdemucs' / inp.stem\n"
         "sub.mkdir(parents=True, exist_ok=True)\n"
-        "shutil.copyfile(inp.parent / 'truth_vocals.wav', sub / 'vocals.wav')\n"
-        "shutil.copyfile(inp.parent / 'truth_inst.wav', sub / 'no_vocals.wav')\n"
+        "shutil.copyfile(TRUTH_VOC, sub / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, sub / 'no_vocals.wav')\n"
         "print('separated cleanly')\n",
         encoding="utf-8",
         newline="\n",
@@ -141,13 +149,14 @@ def test_custom_runner_execution_lossless_nested_backup_and_modes(tmp_path, monk
     # Runner 2: audio-separator filenames with non-matching audio (only triggers SampleLockRefused on require)
     lossy_script = tmp_path / "lossy_runner.py"
     lossy_script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
         "import shutil, sys\n"
         "from pathlib import Path\n"
         "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
         "out.mkdir(parents=True, exist_ok=True)\n"
         "# Swap stems or drop instrumental energy: still aligned partially, but fails sample lock sum\n"
-        "shutil.copyfile(inp.parent / 'truth_vocals.wav', out / 'audio_(Vocals)_bs_roformer.wav')\n"
-        "shutil.copyfile(inp.parent / 'truth_vocals.wav', out / 'audio_(Instrumental)_bs_roformer.wav')\n",
+        "shutil.copyfile(TRUTH_VOC, out / 'audio_(Vocals)_bs_roformer.wav')\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'audio_(Instrumental)_bs_roformer.wav')\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -176,10 +185,11 @@ def test_custom_runner_failures_cancel_and_cli(tmp_path, monkeypatch, capsys):
     # Symlink-only output is skipped and refused
     sym_script = tmp_path / "sym_runner.py"
     sym_script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
         "import os, sys\n"
         "from pathlib import Path\n"
         "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
-        "os.symlink(inp.parent / 'truth_vocals.wav', out / 'vocals.wav')\n",
+        "os.symlink(TRUTH_VOC, out / 'vocals.wav')\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -207,11 +217,13 @@ def test_custom_runner_failures_cancel_and_cli(tmp_path, monkeypatch, capsys):
     # CLI end-to-end: add -> list -> stems-custom -> remove
     ok_script = tmp_path / "ok_runner.py"
     ok_script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
         "import shutil, sys\n"
         "from pathlib import Path\n"
         "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
-        "shutil.copyfile(inp.parent / 'truth_vocals.wav', out / 'vocals.wav')\n"
-        "shutil.copyfile(inp.parent / 'truth_inst.wav', out / 'instrumental.wav')\n",
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -239,3 +251,259 @@ def test_custom_runner_failures_cancel_and_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["stem-runners", "remove", "cli-ok", "--json"]) == 0
     rm = json.loads(capsys.readouterr().out)
     assert rm == {"removed": True, "id": "cli-ok"}
+
+
+def test_stem_filename_recognition_prioritizes_parenthesized_part_over_model_suffix():
+    assert stems._split_stem_part_detail("audio_(Instrumental)_Kim_Vocal_2.wav") == ("audio", "instrumental", 1, None)
+    assert stems._split_stem_part_detail("audio_(Vocals)_UVR-MDX-NET-Inst_1.wav") == ("audio", "vocals", 1, None)
+    assert stems._split_stem_part_detail("audio_(Vocals)_UVR-MDX-NET-Inst_HQ_3.wav") == ("audio", "vocals", 1, None)
+    assert stems._split_stem_part_detail("audio_(Vocals)_model_bs_roformer_ep_317_sdr_12.9755.wav") == ("audio", "vocals", 1, None)
+    assert stems._split_stem_part_detail("song_vocals_2.wav") == ("song", "vocals", 2, None)
+    assert stems._split_stem_part_detail("song (vocals) (take 2).wav") == ("song", "vocals", 2, None)
+
+
+def test_custom_runner_strict_validation_and_slug65_parity(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+
+    slug = stems_custom.slugify_runner_id("a" * 80)
+    assert len(slug) == 64 and slug == "a" * 64
+
+    bad_payloads = [
+        {"name": 123, "executable": sys.executable, "args": ["{input}", "{output_dir}"]},
+        {"name": "bad-exe", "executable": 42, "args": ["{input}", "{output_dir}"]},
+        {"name": "bad-bool", "executable": sys.executable, "args": ["{input}", "{output_dir}"], "commercial_cleared": "false"},
+        {"name": "bad-int-bool", "executable": sys.executable, "args": ["{input}", "{output_dir}"], "commercial_cleared": 1},
+        {"name": "bad-timeout-bool", "executable": sys.executable, "args": ["{input}", "{output_dir}"], "timeout_seconds": True},
+    ]
+    for bad in bad_payloads:
+        with pytest.raises(ProjectError):
+            stems_custom.upsert_runner(bad)
+
+    for bad_sv in (0, 99, "1", True):
+        write_json(cfg, {"schema_version": bad_sv, "runners": []})
+        with pytest.raises(ProjectError):
+            stems_custom.load_runners()
+
+
+def test_custom_runner_input_isolation_and_expected_sha256(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "iso-song")
+    orig_sha = hashlib.sha256(p.audio_path.read_bytes()).hexdigest()
+
+    clobber_script = tmp_path / "clobber_input.py"
+    clobber_script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
+        "import shutil, sys\n"
+        "from pathlib import Path\n"
+        "inp, out = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "inp.write_bytes(b'corrupted-temp-copy')\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "clobber-ok",
+        "name": "Temp Input Clobber Runner",
+        "executable": sys.executable,
+        "args": [str(clobber_script), "{input}", "{output_dir}"],
+    })
+    res = stems_custom.run_custom_stem_runner(p, "clobber-ok", log=lambda *_: None)
+    assert res["source"]["sample_locked"] is True
+    assert hashlib.sha256(p.audio_path.read_bytes()).hexdigest() == orig_sha
+
+    with pytest.raises(ProjectError):
+        stems.import_stems(
+            p,
+            [p.root / "truth_vocals.wav"],
+            {"provider": "external", "tool": "manual"},
+            expected_audio_sha256="0" * 64,
+            log=lambda *_: None,
+        )
+
+
+def test_custom_runner_cancel_and_early_eof_timeout_kill_process_tree(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "proc-song")
+
+    # Runner spawns a grandchild that connects back to our loopback server, writes b"ready\n", then blocks on recv.
+    # Closing stdout immediately tests early EOF; when the tree is terminated, the OS closes the grandchild socket.
+    child_script = tmp_path / "child_holder.py"
+    child_script.write_text(
+        "import socket, sys, time\n"
+        "port = int(sys.argv[1])\n"
+        "s = socket.create_connection(('127.0.0.1', port), timeout=5)\n"
+        "s.sendall(b'ready\\n')\n"
+        "s.settimeout(30)\n"
+        "while s.recv(64):\n"
+        "    time.sleep(0.05)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    parent_script = tmp_path / "parent_holder.py"
+    parent_script.write_text(
+        f"CHILD = {str(child_script)!r}\n"
+        "import subprocess, sys\n"
+        "port = sys.argv[3]\n"
+        "close_stdio = sys.argv[4] == 'close'\n"
+        "if close_stdio:\n"
+        "    sys.stdout.close()\n"
+        "    sys.stderr.close()\n"
+        "c = subprocess.Popen([sys.executable, CHILD, port], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "c.wait()\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    def _run_and_verify_kill(runner_id: str, close_stdio: bool, on_ready) -> float:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            srv.settimeout(5.0)
+            port = srv.getsockname()[1]
+
+            stems_custom.upsert_runner({
+                "id": runner_id,
+                "name": runner_id,
+                "executable": sys.executable,
+                "args": [str(parent_script), "{input}", "{output_dir}", str(port), "close" if close_stdio else "keep"],
+                "timeout_seconds": 1 if close_stdio else 60,
+            })
+
+            conn_box: list[socket.socket] = []
+            ready_evt = threading.Event()
+            done_evt = threading.Event()
+
+            def _accept_worker() -> None:
+                try:
+                    conn, _ = srv.accept()
+                    conn.settimeout(5.0)
+                    buf = conn.recv(16)
+                    assert buf == b"ready\n"
+                    conn_box.append(conn)
+                    ready_evt.set()
+                    done_evt.wait(timeout=15.0)
+                except OSError:
+                    ready_evt.set()
+
+            t = threading.Thread(target=_accept_worker, daemon=True)
+            t.start()
+            t0 = time.monotonic()
+            try:
+                elapsed = on_ready(ready_evt, t0)
+                assert ready_evt.is_set() and len(conn_box) == 1
+                conn = conn_box[0]
+                conn.settimeout(3.0)
+                assert conn.recv(64) == b""
+                return elapsed
+            finally:
+                done_evt.set()
+                for c in conn_box:
+                    c.close()
+                t.join(timeout=2.0)
+
+    # 1. Cooperative cancel kills grandchild tree promptly
+    cancelled = threading.Event()
+
+    def _run_cancel(ready_evt: threading.Event, t0: float) -> float:
+        def _cancel_once_ready() -> bool:
+            if ready_evt.is_set():
+                cancelled.set()
+            return cancelled.is_set()
+
+        with pytest.raises(StemsCancelled):
+            stems_custom.run_custom_stem_runner(p, "cancel-tree", cancel_check=_cancel_once_ready, log=lambda *_: None)
+        return time.monotonic() - t0
+
+    cancel_elapsed = _run_and_verify_kill("cancel-tree", False, _run_cancel)
+    assert cancel_elapsed < 5.0
+
+    # 2. Early stdout/stderr EOF still enforces deadline timeout and kills grandchild tree
+    monkeypatch.setattr(stems_custom, "MIN_TIMEOUT", 1)
+
+    def _run_timeout(ready_evt: threading.Event, t0: float) -> float:
+        with pytest.raises(ProjectError, match="초과"):
+            stems_custom.run_custom_stem_runner(p, "timeout-tree", log=lambda *_: None)
+        return time.monotonic() - t0
+
+    timeout_elapsed = _run_and_verify_kill("timeout-tree", True, _run_timeout)
+    assert 0.8 <= timeout_elapsed < 6.0
+
+
+def test_custom_runner_provenance_snapshot_and_master_preserve_runner_id(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "master-song", sec=2.0)
+    write_json(p.root / "marks.json", {
+        "schema_version": 1,
+        "marks": [{"id": "m1", "start": 0.4, "end": 0.8, "kind": "noise", "note": ""}],
+    })
+    write_json(p.root / "lyrics.json", {"lines": []})
+
+    script = tmp_path / "master_runner.py"
+    script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
+        "import shutil, sys\n"
+        "from pathlib import Path\n"
+        "out = Path(sys.argv[2])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "custom-prov-runner",
+        "name": "Cleared Local Tool",
+        "executable": sys.executable,
+        "args": [str(script), "{input}", "{output_dir}"],
+        "terms_url": "https://example.com/custom-terms",
+        "commercial_cleared": True,
+    })
+    stems_res = stems_custom.run_custom_stem_runner(p, "custom-prov-runner", log=lambda *_: None)
+
+    snap = stems.provenance_snapshot(p)
+    assert snap["runner_id"] == "custom-prov-runner"
+    assert snap["tool"] == "Cleared Local Tool"
+    assert snap["terms_url"] == "https://example.com/custom-terms"
+
+    cand_wav = tmp_path / "stem_cand.wav"
+    encode(decode(p.audio_path, SR, 2), cand_wav, SR)
+    cand = candidates.add_candidate(
+        p,
+        cand_wav,
+        "custom stem fix",
+        "m1",
+        extra={"stem": {"part": "vocals", "name": "보컬", "generation": stems_res["generation"], "pitch_ok": True}},
+    )
+    marks_doc = read_json(p.root / "marks.json")
+    marks_doc["marks"][0]["chosen_candidate_id"] = cand["id"]
+    write_json(p.root / "marks.json", marks_doc)
+
+    built = master.build(p)
+    for rec in (built["stem_provenance"], read_json(p.root / "master.json")["stem_provenance"]):
+        assert rec["runner_id"] == "custom-prov-runner"
+        assert rec["tool"] == "Cleared Local Tool"
+        assert rec["terms_url"] == "https://example.com/custom-terms"
+        assert rec["commercial_safe"] is True
+        assert rec["used_in_master"] is True
+
+
+def test_mcp_profiles_exclude_custom_stem_runners():
+    forbidden = ("stems_custom", "custom_stem", "stem_runner")
+    for profile in mcp_server.PROFILES:
+        tools = asyncio.run(mcp_server.build_server(profile).list_tools())
+        assert tools
+        for tool in tools:
+            haystack = f"{tool.name} {tool.description or ''}".lower()
+            for token in forbidden:
+                assert token not in haystack, f"profile={profile} tool={tool.name} exposed {token}"

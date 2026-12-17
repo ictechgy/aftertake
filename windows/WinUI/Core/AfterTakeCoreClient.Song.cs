@@ -252,7 +252,7 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Imports external stem files, folders, or Suno ZIPs onto the open song (engine
     /// <c>import --attach-to --stems-only</c>); its end is an <c>engine_done</c> event with
     /// <c>"app": "stems_import"</c>.</summary>
-    public void ImportStems(
+    public JsonObject ImportStems(
         IReadOnlyList<string> paths,
         string? provider = null,
         string? tool = null,
@@ -276,7 +276,7 @@ public sealed partial class AfterTakeCoreClient
 
     public bool DeleteStemRunner(string id) => Command(new { type = "DeleteStemRunner", id })["removed"]?.GetValue<bool>() == true;
 
-    public void RunCustomStemRunner(string runnerId, string? sampleLocked = null) =>
+    public JsonObject RunCustomStemRunner(string runnerId, string? sampleLocked = null) =>
         Command(new { type = "RunCustomStemRunner", runner_id = runnerId, sample_locked = sampleLocked });
 
     // cards

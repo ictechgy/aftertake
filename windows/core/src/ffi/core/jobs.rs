@@ -55,9 +55,10 @@ impl Core {
 
     /// What the song screen asked for meanwhile: audio read into slots (with the lock let go while it is
     /// read), then the engine commands started.
-    pub(super) fn drain_app(&self) {
+    pub(super) fn drain_app(&self) -> Vec<u64> {
+        let mut started = Vec::new();
         for _ in 0..LOAD_ROUNDS {
-            let Ok((generation, loads)) = self.begin_load(|s| Ok(s.app.take_loads())) else { return };
+            let Ok((generation, loads)) = self.begin_load(|s| Ok(s.app.take_loads())) else { return started };
             if loads.is_empty() {
                 break;
             }
@@ -68,8 +69,8 @@ impl Core {
                 }
                 let read = self.read_audio(generation, &load.file, load.raw.map(|r| r.0), load.raw.map(|r| r.1));
                 let mut inner = self.lock();
-                if inner.session_gen != generation { return; }
-                let Some(s) = inner.session.as_mut() else { return };
+                if inner.session_gen != generation { return started; }
+                let Some(s) = inner.session.as_mut() else { return started };
                 match read {
                     // a newer ask for the slot meanwhile: this audio is not what it wants now
                     Ok(pcm) if s.app.wants_load(load.slot, &load.file) => {
@@ -85,7 +86,7 @@ impl Core {
                 s.absorb_own_writes();
             }
         }
-        let Ok((generation, requests)) = self.begin_load(|s| Ok(s.app.take_engine_requests())) else { return };
+        let Ok((generation, requests)) = self.begin_load(|s| Ok(s.app.take_engine_requests())) else { return started };
         for request in requests {
             let (args, job) = match request {
                 EngineRequest::Render { mark_id, args } => (args, AppJob::Render { mark_id }),
@@ -101,9 +102,12 @@ impl Core {
                 s.app_jobs.insert(id, job);
                 s.absorb_own_writes();
                 Ok(())
-            }).is_err() { return; }
-            let _ = self.spawn_registered(generation, id, args);
+            }).is_err() { return started; }
+            if self.spawn_registered(generation, id, args).is_ok() {
+                started.push(id);
+            }
         }
+        started
     }
 
     fn app_job_done(s: &mut Session, job: &AppJob, ok: bool, cancelled: bool, output: &str) {

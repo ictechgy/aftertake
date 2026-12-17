@@ -11,12 +11,14 @@ struct CustomStemRunnersSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedID: String = ""
+    @State private var suppressSelectionChange = false
     @State private var name = ""
     @State private var executable = ""
     @State private var argsText = "--output_dir\n{output_dir}\n{input}"
     @State private var sampleLocked = "auto"
     @State private var termsURL = ""
     @State private var commercialCleared = false
+    @State private var timeoutSeconds = CustomStemRunnerStore.defaultTimeoutSeconds
     @State private var errorMessage: String?
     @State private var savedNotice: String?
 
@@ -134,8 +136,8 @@ struct CustomStemRunnersSheet: View {
             }
             .frame(maxHeight: 430)
 
-            if let errorMessage {
-                Text(verbatim: errorMessage)
+            if let loadError = model.customStemRunnersError ?? errorMessage {
+                Text(verbatim: loadError)
                     .font(.system(size: 12))
                     .foregroundStyle(Color(Theme.accentText))
                     .fixedSize(horizontal: false, vertical: true)
@@ -154,13 +156,14 @@ struct CustomStemRunnersSheet: View {
                     _ = saveDraft(showNotice: true)
                 }
                 .buttonStyle(OutlineButtonStyle(tall: true))
+                .disabled(model.customStemRunnersError != nil)
                 Button("저장 후 실행") {
                     guard let saved = saveDraft(showNotice: false) else { return }
                     dismiss()
                     model.runCustomStemRunner(saved)
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(model.meta == nil || busy)
+                .disabled(model.meta == nil || busy || model.customStemRunnersError != nil)
             }
         }
         .padding(20)
@@ -176,6 +179,10 @@ struct CustomStemRunnersSheet: View {
             }
         }
         .onChange(of: selectedID) { _, newID in
+            if suppressSelectionChange {
+                suppressSelectionChange = false
+                return
+            }
             errorMessage = nil
             savedNotice = nil
             if let match = model.customStemRunners.first(where: { $0.id == newID }) {
@@ -205,6 +212,7 @@ struct CustomStemRunnersSheet: View {
         sampleLocked = "auto"
         termsURL = ""
         commercialCleared = false
+        timeoutSeconds = CustomStemRunnerStore.defaultTimeoutSeconds
     }
 
     private func loadRunner(_ r: CustomStemRunner) {
@@ -214,16 +222,21 @@ struct CustomStemRunnersSheet: View {
         sampleLocked = CustomStemRunnerStore.sampleLockedModes.contains(r.sample_locked) ? r.sample_locked : "auto"
         termsURL = r.terms_url
         commercialCleared = r.commercial_cleared
+        timeoutSeconds = r.timeout_seconds
     }
 
     private func applyPreset(_ preset: CustomStemRunner) {
-        selectedID = ""
+        if !selectedID.isEmpty {
+            suppressSelectionChange = true
+            selectedID = ""
+        }
         name = preset.name
         executable = preset.executable
         argsText = preset.args.joined(separator: "\n")
         sampleLocked = preset.sample_locked
         termsURL = preset.terms_url
         commercialCleared = preset.commercial_cleared
+        timeoutSeconds = preset.timeout_seconds
         errorMessage = nil
         savedNotice = nil
     }
@@ -251,7 +264,8 @@ struct CustomStemRunnersSheet: View {
             args: args,
             sample_locked: sampleLocked,
             terms_url: termsURL,
-            commercial_cleared: commercialCleared
+            commercial_cleared: commercialCleared,
+            timeout_seconds: timeoutSeconds
         )
         do {
             let saved = try model.saveCustomStemRunner(draft)

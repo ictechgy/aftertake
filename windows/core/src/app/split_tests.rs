@@ -251,7 +251,6 @@ fn external_stems_import_builds_flags_guards_busy_and_reads_provenance() {
                 "my-sep".into(),
                 "--sample-locked".into(),
                 "require".into(),
-                "--json".into(),
             ]
         }]
     );

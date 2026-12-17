@@ -737,7 +737,9 @@ fn local_stems_through_the_c_abi() {
 
     // external sample-locked WAV import: empty paths refused, then valid import sets provenance and reloads stems
     refused(handle, json!({"type": "ImportStems", "paths": []}), "invalid_argument");
-    assert_eq!(ok(handle, json!({"type": "ImportStems", "paths": ["vocals.wav", "instrumental.wav"], "tool": "Logic Pro", "terms_url": "https://example.com/terms", "commercial_cleared": true, "sample_locked": true}))["started"], true);
+    let imp = ok(handle, json!({"type": "ImportStems", "paths": ["vocals.wav", "instrumental.wav"], "tool": "Logic Pro", "terms_url": "https://example.com/terms", "commercial_cleared": true, "sample_locked": true}));
+    assert_eq!(imp["started"], true);
+    assert!(imp["job"].as_u64().is_some(), "{imp}");
     assert_eq!(stems(handle)["running"], "import");
     refused(handle, json!({"type": "SeparateLocalStems", "accept_research_weights": true}), "invalid_argument");
     let seen = until_done(handle, 60);
@@ -769,12 +771,14 @@ fn local_stems_through_the_c_abi() {
     assert_eq!(ok(handle, json!({"type": "ListStemRunners"}))["runners"].as_array().unwrap().len(), 1);
     refused(handle, json!({"type": "RunCustomStemRunner", "runner_id": "../bad"}), "invalid_argument");
     refused(handle, json!({"type": "RunCustomStemRunner", "runner_id": "my-cli-separator", "sample_locked": "bogus"}), "invalid_argument");
-    assert_eq!(ok(handle, json!({"type": "RunCustomStemRunner", "runner_id": "my-cli-separator", "sample_locked": "require"}))["started"], true);
+    let custom = ok(handle, json!({"type": "RunCustomStemRunner", "runner_id": "my-cli-separator", "sample_locked": "require"}));
+    assert_eq!(custom["started"], true);
+    assert!(custom["job"].as_u64().is_some(), "{custom}");
     let seen = until_done(handle, 60);
     let done: Vec<&Value> = seen.iter().filter(|e| e["type"] == "engine_done").collect();
     assert_eq!((done.len(), done[0]["ok"].as_bool(), done[0]["app"].as_str()), (1, Some(true), Some("stems_import")), "{seen:?}");
     let custom_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("stems-custom-args.json")).unwrap()).unwrap();
-    assert_eq!(&custom_args[2..], ["--runner", "my-cli-separator", "--sample-locked", "require", "--json"]);
+    assert_eq!(&custom_args[2..], ["--runner", "my-cli-separator", "--sample-locked", "require"]);
     assert_eq!(stems(handle)["runner_id"].as_str(), Some("my-cli-separator"));
     assert_eq!(ok(handle, json!({"type": "DeleteStemRunner", "id": "my-cli-separator"}))["removed"], true);
     assert_eq!(ok(handle, json!({"type": "ListStemRunners"}))["runners"].as_array().unwrap().len(), 0);

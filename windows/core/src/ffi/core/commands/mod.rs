@@ -308,13 +308,18 @@ impl Core {
     // MARK: the song screen
 
     fn song(&self, command: SongCommand) -> Result<Value> {
-        let reply = self.with_session(|s| {
+        let mut reply = self.with_session(|s| {
             let reply = song::run(&mut s.app, &mut s.transport, command);
             s.app.write_session_if_needed(&s.transport);
             s.absorb_own_writes();
             reply
         })?;
-        self.drain_app();
+        let jobs = self.drain_app();
+        if jobs.len() == 1 {
+            if let Some(map) = reply.as_object_mut() {
+                map.entry("job").or_insert_with(|| json!(jobs[0]));
+            }
+        }
         self.sync_link();
         Ok(reply)
     }

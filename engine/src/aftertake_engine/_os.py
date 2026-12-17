@@ -349,6 +349,59 @@ def popen(cmd, **kw) -> subprocess.Popen:
     return subprocess.Popen(cmd, **kw)
 
 
+def popen_tree(cmd, **kw) -> subprocess.Popen:
+    """`subprocess.Popen` in its own session / process group so the entire child tree can be reaped."""
+    if IS_WINDOWS:
+        new_group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        kw["creationflags"] = kw.get("creationflags", 0) | CREATE_NO_WINDOW | new_group
+    else:
+        kw.setdefault("start_new_session", True)
+    return subprocess.Popen(cmd, **kw)
+
+
+def terminate_tree(proc, grace: float = 1.0, kill_wait: float = 2.0) -> None:
+    """Terminate `proc` and any descendant processes started inside its process group/session."""
+    if IS_WINDOWS:
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=CREATE_NO_WINDOW,
+                timeout=kill_wait,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=kill_wait)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return
+
+    import signal
+
+    alive = proc.poll() is None
+    if alive:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=grace)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=kill_wait)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 @contextlib.contextmanager
 def stop_on_terminate(make_error):
     """Inside the block a SIGTERM (the app's 취소 stops an engine job with one) raises `make_error()` in the

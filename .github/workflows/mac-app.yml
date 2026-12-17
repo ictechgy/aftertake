@@ -8,12 +8,14 @@ on:
     paths:
       - "app/**"
       - "contract/**"
+      - "engine/src/**"
       - "ios/**"
       - ".github/workflows/mac-app.yml"
   pull_request:
     paths:
       - "app/**"
       - "contract/**"
+      - "engine/src/**"
       - "ios/**"
       - ".github/workflows/mac-app.yml"
   workflow_dispatch:

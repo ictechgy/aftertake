@@ -271,7 +271,7 @@ def _bundle_files(inputs: list[Path], scratch: Path) -> list[Path]:
     """Only use the selected files. Never scan the siblings of a loose file or follow folder links."""
     files = []
     for i, src in enumerate(inputs):
-        if src.is_symlink() or not src.exists():
+        if _os.is_link(src) or not src.exists():
             raise ProjectError(tr("파일이나 폴더를 찾지 못했어요: {path}", path=src))
         if src.is_file() and src.suffix.casefold() == ".zip":
             root = scratch / str(i)
@@ -282,13 +282,13 @@ def _bundle_files(inputs: list[Path], scratch: Path) -> list[Path]:
             # song.md folders often have large build trees unrelated to the song.
             items = list(root.iterdir())
             for sub in list(items):
-                if (not sub.is_symlink() and sub.is_dir()
+                if (not _os.is_link(sub) and sub.is_dir()
                         and re.search(r"(?:^|[\s_-])(stems?|midi|midis|tracks|audio)$", sub.name, re.I)):
                     items.extend(sub.rglob("*"))
         else:
             files.append(src)
             continue
-        files.extend(p for p in sorted(items) if not p.is_symlink() and p.is_file()
+        files.extend(p for p in sorted(items) if not _os.is_link(p) and p.is_file()
                      and not any(s.startswith(".") or s == "__MACOSX" for s in p.relative_to(root).parts))
     return list(dict.fromkeys(files))
 
