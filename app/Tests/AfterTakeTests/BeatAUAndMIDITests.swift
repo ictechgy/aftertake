@@ -307,8 +307,12 @@ final class BeatAUAndMIDITests: XCTestCase {
                 guard let encoded = model.auDescriptor(at: slot)?.state_b64 else { return false }
                 return (try? BeatAUHost.decodeState(encoded)["level"] as? NSNumber)?.floatValue == value
             }
-            undo.endUndoGrouping()
+            // The edit's after-work stays in its own group, as the app's event grouping keeps it: the window's gesture
+            // ends 0.28 s after the last change and the plan built from the edit is installed. With the group closed
+            // first, a slow runner (macos-15 CI) had that work register undo outside any group (an exception).
             spinMain(0.300)
+            _ = try waitForPlanSync(model)
+            undo.endUndoGrouping()
         }
         let updatedPlan = try waitForPlanSync(model)
         XCTAssertGreaterThan(updatedPlan.id, plan.id)

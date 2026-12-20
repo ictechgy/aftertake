@@ -354,17 +354,22 @@ final class SpotlightOnboardingTests: XCTestCase {
         XCTAssertEqual(folded.visibleStemsGutterRect, CGRect(x: 0, y: 432, width: 196, height: 28))
     }
 
+    /// Whether the scrim covers a point, under both fill rules (the hole is cut out under either), asked of CoreGraphics:
+    /// the path the renderer fills. SwiftUI's own `Path.contains(_:eoFill:)` on macOS 15 (the CI runner) said the
+    /// hole's centre was covered under either rule while the same path's `cgPath` said it was not.
+    private func covers(_ path: Path, _ point: CGPoint, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let evenOdd = path.cgPath.contains(point, using: .evenOdd)
+        XCTAssertEqual(evenOdd, path.cgPath.contains(point, using: .winding), "\(point)", file: file, line: line)
+        return evenOdd
+    }
+
     func testScrimAnimatesTheEvenOddHoleAndClipsItToTheWindow() {
         let bounds = CGRect(x: 0, y: 0, width: 600, height: 400)
         var scrim = SpotlightScrimShape(cutout: CGRect(x: 10, y: 20, width: 200, height: 100), cornerRadius: 10)
         let start = scrim.path(in: bounds)
         XCTAssertFalse(start.isEmpty)
-        XCTAssertTrue(start.contains(CGPoint(x: 11, y: 21), eoFill: true))
-        XCTAssertFalse(start.contains(CGPoint(x: 110, y: 70), eoFill: true))
-        // a hole under either fill rule: it does not hang on how a SwiftUI release reads the rounded rect
-        XCTAssertTrue(start.contains(CGPoint(x: 11, y: 21), eoFill: false))
-        XCTAssertFalse(start.contains(CGPoint(x: 110, y: 70), eoFill: false))
-        XCTAssertFalse(start.cgPath.contains(CGPoint(x: 110, y: 70), using: .evenOdd))
+        XCTAssertTrue(covers(start, CGPoint(x: 11, y: 21)))
+        XCTAssertFalse(covers(start, CGPoint(x: 110, y: 70)))
 
         let end = SpotlightScrimShape(cutout: CGRect(x: 490, y: 300, width: 140, height: 120), cornerRadius: 10)
         var delta = end.animatableData - scrim.animatableData
@@ -372,13 +377,40 @@ final class SpotlightOnboardingTests: XCTestCase {
         scrim.animatableData += delta
         XCTAssertEqual(scrim.cutout, CGRect(x: 250, y: 160, width: 170, height: 110))
         let middle = scrim.path(in: bounds)
-        XCTAssertTrue(middle.contains(CGPoint(x: 110, y: 70), eoFill: true))
-        XCTAssertFalse(middle.contains(CGPoint(x: 335, y: 215), eoFill: true))
-        XCTAssertFalse(middle.contains(CGPoint(x: 335, y: 215), eoFill: false))
+        XCTAssertTrue(covers(middle, CGPoint(x: 110, y: 70)))
+        XCTAssertFalse(covers(middle, CGPoint(x: 335, y: 215)))
 
         scrim.animatableData = end.animatableData
         XCTAssertEqual(scrim.cutout, end.cutout)
         XCTAssertEqual(scrim.path(in: bounds).boundingRect, bounds)
+    }
+
+    /// The scrim as SwiftUI draws it (even-odd fill, as the backdrop does): the hole is clear and the rest is dark.
+    @MainActor
+    func testScrimIsDrawnWithItsHoleClear() throws {
+        let scrim = SpotlightScrimShape(cutout: CGRect(x: 10, y: 20, width: 200, height: 100), cornerRadius: 10)
+            .fill(Color.black, style: FillStyle(eoFill: true))
+            .frame(width: 600, height: 400)
+        let renderer = ImageRenderer(content: scrim)
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        let (width, height) = (image.width, image.height)
+        XCTAssertEqual([width, height], [600, 400])
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        func alpha(_ x: Int, _ y: Int) -> UInt8 { rgba[(y * width + x) * 4 + 3] }   // rows top down, as laid out
+        XCTAssertEqual(alpha(110, 70), 0, "the hole's centre")
+        XCTAssertEqual(alpha(20, 60), 0, "inside the hole by its left edge")
+        XCTAssertEqual(alpha(110, 200), 255, "below the hole")
+        XCTAssertEqual(alpha(400, 300), 255, "the far side of the window")
+        XCTAssertEqual(alpha(5, 70), 255, "left of the hole")
     }
 
     private func checkArtwork(_ name: String, width: Int, height: Int, expectedHero: Double? = nil) throws {

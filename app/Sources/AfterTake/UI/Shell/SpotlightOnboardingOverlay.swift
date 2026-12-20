@@ -395,9 +395,8 @@ struct SpotlightScrimShape: Shape {
     }
 
     /// The window with the cutout as a hole. The hole is plain path elements wound against the window's rectangle, so
-    /// it is cut out under the even-odd rule the backdrop fills with and under the non-zero rule too. On macOS 15 (the
-    /// CI runner) a `.continuous` rounded rect added with `addRoundedRect` to a SwiftUI path already holding the
-    /// window's rect was no hole: its centre tested as filled with `contains(_:eoFill: true)`.
+    /// it is cut out under the even-odd rule the backdrop fills with and under the non-zero rule too, whatever a SwiftUI
+    /// release makes of a `.continuous` rounded rect added into a path that already holds another shape.
     func path(in rect: CGRect) -> Path {
         let hole = cutout.intersection(rect)
         guard !hole.isEmpty else { return Path(rect) }
