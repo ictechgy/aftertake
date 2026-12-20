@@ -382,8 +382,13 @@ final class NumberingTests: ProjectTestCase {
             XCTAssertEqual(model.player?.source(2)?.frames, 48000)
             model.pressDigit(2)
             XCTAssertEqual(model.candidate(slot: model.activeSlot)?.id, "a2")
+            // ↑ does not stop the read ↓ started for B's fix: it decodes on in the background and puts its cache in
+            // place (a later ↓ maps it). Its temp file is there until then, so the leak check waits for every read the
+            // model started (a barrier on its concurrent decode queue) instead of racing the one still writing.
+            model.work.sync(flags: .barrier) {}
             let cache = (try? FileManager.default.contentsOfDirectory(atPath: d.appendingPathComponent(".cache").path)) ?? []
             XCTAssertEqual(cache.filter { $0.hasSuffix(".part") }, [], "run \(run)")
+            XCTAssertTrue(cache.contains { $0.hasPrefix("b1-") && $0.hasSuffix(".f32") }, "run \(run): \(cache)")
         }
     }
 

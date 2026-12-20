@@ -769,7 +769,7 @@ final class BeatTests: XCTestCase {
 
     @MainActor
     func testExportStatusTracksWhetherTheBeatChangedSinceSave() {
-        let dir = tempBeat()
+        let dir = tempBeat(barsPerSection: 1)
         let m = BeatModel(root: dir, title: "t")
         defer { m.close() }
         XCTAssertFalse(m.isCurrentExported)
@@ -1138,7 +1138,7 @@ final class BeatTests: XCTestCase {
 
     @MainActor
     func testCopyPromptsIncludeSlugPathAndExportFilename() {
-        let dir = tempBeat()
+        let dir = tempBeat(barsPerSection: 1)
         let m = BeatModel(root: dir, title: "새벽 산책")
         defer { m.close() }
         m.exportBase()
@@ -1413,10 +1413,15 @@ final class BeatTests: XCTestCase {
         return d
     }
 
-    private func tempBeat() -> URL {
+    /// `barsPerSection`: every section this many bars long. A test that only follows an export's bookkeeping needs
+    /// no 86-second render: the full template takes 5 s in a debug build here and over 10 s on the macos-15 runner.
+    private func tempBeat(barsPerSection: Int? = nil) -> URL {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("beat-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         var doc = BeatDocument.template(.boomBap, seed: 11)
+        if let barsPerSection {
+            for i in doc.sections.indices { doc.sections[i].bars = barsPerSection }
+        }
         doc.updated = ISO.now()
         ProjectFiles(root: d).write(doc, "beat.json")
         addTeardownBlock { try? FileManager.default.removeItem(at: d) }

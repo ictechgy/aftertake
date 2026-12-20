@@ -394,15 +394,41 @@ struct SpotlightScrimShape: Shape {
         }
     }
 
+    /// The window with the cutout as a hole. The hole is plain path elements wound against the window's rectangle, so
+    /// it is cut out under the even-odd rule the backdrop fills with and under the non-zero rule too. On macOS 15 (the
+    /// CI runner) a `.continuous` rounded rect added with `addRoundedRect` to a SwiftUI path already holding the
+    /// window's rect was no hole: its centre tested as filled with `contains(_:eoFill: true)`.
     func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
         let hole = cutout.intersection(rect)
-        if !hole.isEmpty {
-            path.addRoundedRect(in: hole, cornerSize: CGSize(width: cornerRadius, height: cornerRadius),
-                                style: .continuous)
+        guard !hole.isEmpty else { return Path(rect) }
+        let corners = CGSize(width: cornerRadius, height: cornerRadius)
+        let holePath = Path(roundedRect: hole, cornerSize: corners, style: .continuous).cgPath
+        let scrim = CGMutablePath()
+        // the window's corners in the turn opposite to the hole's
+        let window = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                      CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
+        scrim.addLines(between: Self.signedArea(holePath) > 0 ? window.reversed() : window)
+        scrim.closeSubpath()
+        scrim.addPath(holePath)
+        return Path(scrim)
+    }
+
+    /// Twice the signed area of the polygon through a path's on-curve points: its sign is the path's turn (for the
+    /// one convex subpath a rounded rect is).
+    static func signedArea(_ path: CGPath) -> CGFloat {
+        var points: [CGPoint] = []
+        path.applyWithBlock { element in
+            let e = element.pointee
+            switch e.type {
+            case .moveToPoint, .addLineToPoint: points.append(e.points[0])
+            case .addQuadCurveToPoint: points.append(e.points[1])
+            case .addCurveToPoint: points.append(e.points[2])
+            case .closeSubpath: break
+            @unknown default: break
+            }
         }
-        return path
+        guard points.count > 2 else { return 0 }
+        return zip(points, points.dropFirst() + [points[0]]).reduce(0) { $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y }
     }
 }
 

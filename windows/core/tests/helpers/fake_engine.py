@@ -31,10 +31,32 @@ FLOOD_UTF8_LINE = "가나다 é ü 日本語 🎵🎸 한글-ㅅㅆ 끝\n"
 FLOOD_UTF8_LINES = 6000
 
 
+# The Windows errors that mean "held by someone else for a moment" (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION,
+# ERROR_USER_MAPPED_FILE), and how long a rename tries again: the engine's `_os.replace` and the core's
+# `files::atomic::replace` use the same codes and the same 40 x 50 ms.
+HELD_WINERRORS = (5, 32, 1224)
+REPLACE_TRIES = 40
+REPLACE_WAIT = 0.05
+
+
+def replace(src, dst):
+    """`os.replace`, tried again while Windows says the target is held: the core under test looks at the
+    project's files every millisecond or so (poll_ms 1), and a virus scanner may open a new file too. Any
+    other error, and every error on macOS, is raised at once."""
+    for left in range(REPLACE_TRIES - 1, -1, -1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            if left == 0 or getattr(exc, "winerror", None) not in HELD_WINERRORS:
+                raise
+        time.sleep(REPLACE_WAIT)
+
+
 def write_json(path, data):
     with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    replace(path + ".tmp", path)
 
 
 def main(argv):
@@ -106,7 +128,7 @@ def main(argv):
         path = os.path.join(argv[1], "checkup.json")
         with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
             json.dump(found, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        replace(path + ".tmp", path)
         print("점검 끝: 1곳", flush=True)
         return 0
     if mode == "master":
@@ -119,7 +141,7 @@ def main(argv):
         wav = os.path.join(project, "master-fake.wav")
         with open(wav + ".tmp", "wb") as f:
             f.write(audio)
-        os.replace(wav + ".tmp", wav)
+        replace(wav + ".tmp", wav)
         made = {"schema_version": 1, "created": "2026-12-14T10:00:00.000+09:00", "file": "master-fake.wav",
                 "sample_rate": meta["sample_rate"], "channels": meta["channels"], "duration": meta["duration"],
                 "inputs": {"fixes": [], "bases": [], "settings": {"denoise": False, "soften": False, "loudness": True,
@@ -130,7 +152,7 @@ def main(argv):
         path = os.path.join(project, "master.json")
         with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
             json.dump(made, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        replace(path + ".tmp", path)
         print("완성본: master-fake.wav", flush=True)
         return 0
     if mode == "stems-local":
@@ -404,7 +426,7 @@ def main(argv):
         time.sleep(retake_delay_ms / 1000)
         with open(wav_src, "rb") as src, open(out_abs + ".tmp", "wb") as dst:
             dst.write(src.read())
-        os.replace(out_abs + ".tmp", out_abs)
+        replace(out_abs + ".tmp", out_abs)
         cand_path = os.path.join(project, "candidates.json")
         doc = {"schema_version": 1, "candidates": []}
         if os.path.exists(cand_path):

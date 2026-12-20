@@ -166,6 +166,7 @@ pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<L
     let mut out = Vec::new();
     let mut id_map: HashMap<String, String> = HashMap::new();
     let (mut any_applied, mut marks_changed, mut settings_changed) = (false, false, false);
+    let project = ClosedProject { files: &f, lyrics: lyrics.as_ref(), lyrics_offset, candidates: &candidates, max_dur, nyquist };
     for raw_op in &request.ops {
         if let Some(dup) = receipts.duplicate(raw_op) {
             record_id_remap(raw_op, dup.mark_id.as_deref(), &mut id_map);
@@ -173,7 +174,7 @@ pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<L
             continue;
         }
         let op = remap_op(raw_op, &id_map);
-        let r = apply_closed_op(&op, &f, &mut marks_file.marks, lyrics.as_ref(), lyrics_offset, &candidates, max_dur, nyquist);
+        let r = apply_closed_op(&op, &project, &mut marks_file.marks);
         if r.status == "applied" {
             record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
@@ -289,7 +290,18 @@ fn candidate_version_matches(op: &LinkOp, c: &Candidate, f: &ProjectFiles) -> bo
     }
 }
 
-fn apply_closed_op(op: &LinkOp, f: &ProjectFiles, marks: &mut Vec<Mark>, lyrics: Option<&LyricsFile>, lyrics_offset: f64, candidates: &[Candidate], max_dur: f64, nyquist: f64) -> LinkOpReceipt {
+/// What a batch for a project that is not open reads and never changes while its ops are applied.
+struct ClosedProject<'a> {
+    files: &'a ProjectFiles,
+    lyrics: Option<&'a LyricsFile>,
+    lyrics_offset: f64,
+    candidates: &'a [Candidate],
+    max_dur: f64,
+    nyquist: f64,
+}
+
+fn apply_closed_op(op: &LinkOp, project: &ClosedProject<'_>, marks: &mut Vec<Mark>) -> LinkOpReceipt {
+    let ClosedProject { files: f, lyrics, lyrics_offset, candidates, max_dur, nyquist } = *project;
     let found = |marks: &[Mark]| op.mark_id.as_deref().and_then(|id| marks.iter().position(|m| m.id == id));
     let not_found = || rejected(op, op.mark_id.as_deref(), "mark_not_found");
     let of_mark = |cid: &str, id: &str| candidates.iter().any(|c| c.id == cid && c.mark_id.as_deref() == Some(id));

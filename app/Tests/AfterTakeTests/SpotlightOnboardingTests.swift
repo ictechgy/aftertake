@@ -361,6 +361,10 @@ final class SpotlightOnboardingTests: XCTestCase {
         XCTAssertFalse(start.isEmpty)
         XCTAssertTrue(start.contains(CGPoint(x: 11, y: 21), eoFill: true))
         XCTAssertFalse(start.contains(CGPoint(x: 110, y: 70), eoFill: true))
+        // a hole under either fill rule: it does not hang on how a SwiftUI release reads the rounded rect
+        XCTAssertTrue(start.contains(CGPoint(x: 11, y: 21), eoFill: false))
+        XCTAssertFalse(start.contains(CGPoint(x: 110, y: 70), eoFill: false))
+        XCTAssertFalse(start.cgPath.contains(CGPoint(x: 110, y: 70), using: .evenOdd))
 
         let end = SpotlightScrimShape(cutout: CGRect(x: 490, y: 300, width: 140, height: 120), cornerRadius: 10)
         var delta = end.animatableData - scrim.animatableData
@@ -370,6 +374,7 @@ final class SpotlightOnboardingTests: XCTestCase {
         let middle = scrim.path(in: bounds)
         XCTAssertTrue(middle.contains(CGPoint(x: 110, y: 70), eoFill: true))
         XCTAssertFalse(middle.contains(CGPoint(x: 335, y: 215), eoFill: true))
+        XCTAssertFalse(middle.contains(CGPoint(x: 335, y: 215), eoFill: false))
 
         scrim.animatableData = end.animatableData
         XCTAssertEqual(scrim.cutout, end.cutout)

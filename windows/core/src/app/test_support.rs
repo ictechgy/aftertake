@@ -36,7 +36,8 @@ impl Project {
         }
         let tmp = path.with_extension(format!("tmp-{}", crate::files::atomic::token()));
         std::fs::write(&tmp, text).unwrap();
-        std::fs::rename(&tmp, &path).unwrap();
+        // tried again while Windows holds the target (a scanner opening the file), as the engine's rename is
+        crate::files::atomic::replace(&tmp, &path).unwrap();
     }
 
     pub fn read(&self, name: &str) -> String {
