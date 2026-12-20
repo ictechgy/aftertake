@@ -255,6 +255,30 @@ def _expand_args(args: list[str], tokens: dict[str, str]) -> list[str]:
     return [PLACEHOLDER_RE.sub(lambda m: tokens[m.group(0)], arg) for arg in args]
 
 
+def _inferred_restricted_tier(exe_path: Path, run_args: list[str]) -> str | None:
+    """Direct Demucs (default/htdemucs/mdx weights) or DeFormer binaries stay author_restricted even if renamed."""
+    stem = exe_path.stem.lower()
+    if stem.startswith("deformer"):
+        return "author_restricted"
+    if stem == "demucs":
+        model_name: str | None = None
+        i = 0
+        while i < len(run_args):
+            tok = str(run_args[i])
+            if tok in ("-n", "--name") and i + 1 < len(run_args):
+                model_name = str(run_args[i + 1]).strip().lower()
+                i += 2
+                continue
+            if tok.startswith("--name="):
+                model_name = tok.split("=", 1)[1].strip().lower()
+            elif tok.startswith("-n") and len(tok) > 2:
+                model_name = tok[2:].strip().lower()
+            i += 1
+        if not model_name or model_name.startswith(("htdemucs", "mdx")):
+            return "author_restricted"
+    return None
+
+
 def _collect_outputs(tmp_dir: Path) -> tuple[list[Path], list[Path]]:
     audio_files: list[Path] = []
     midi_files: list[Path] = []
@@ -497,11 +521,11 @@ def run_custom_stem_runner(
             source["terms_url"] = runner["terms_url"]
         if runner["commercial_cleared"]:
             source["commercial_safe"] = True
-        # a runner AfterTake installed (DeFormer, the Demucs CLI) keeps its weights' terms whatever it is named or
-        # marked: the tier is recorded explicitly, which commercial_cleared cannot lift
+        # a runner AfterTake installed (DeFormer, the Demucs CLI) — or a direct Demucs/DeFormer executable using
+        # research-only weights — keeps its weights' terms whatever it is named or marked
         from .stems_runner_install import managed_tier_for_executable
 
-        managed_tier = managed_tier_for_executable(exe)
+        managed_tier = managed_tier_for_executable(exe) or _inferred_restricted_tier(exe, runner["args"])
         if managed_tier in ("author_restricted", "dataset_notice"):
             source["license_tier"] = managed_tier
             source.pop("commercial_safe", None)

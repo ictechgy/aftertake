@@ -174,7 +174,7 @@ struct UpdateAvailableBadge: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Color(Theme.hudInk))
                 .lineLimit(1)
-            Button(String(localized: "업데이트"), action: onUpdate)
+            Button(String(localized: "업데이트하기"), action: onUpdate)
                 .buttonStyle(.plain)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Color.white)

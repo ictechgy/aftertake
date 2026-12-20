@@ -132,6 +132,32 @@ final class RunnerInstallerTests: XCTestCase {
             status("restricted-weights", tier: "author_restricted")), .consent)
         XCTAssertEqual(CustomStemRunnersSheet.systemRunnerRoute(
             status("audio-separator", entry: "audio-separator")), .register)
+        XCTAssertTrue(StemsFile.isRestrictedRunnerID("system-demucs-cli"))
+        XCTAssertTrue(StemsFile.isRestrictedRunnerID("system-deformer-m"))
+    }
+
+    @MainActor
+    func testRegisterDetectedSystemDemucsSucceedsAfterConsent() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("at-sys-demucs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let runnersFile = tmp.appendingPathComponent("stem_runners.json")
+        setenv("AFTERTAKE_STEM_RUNNERS", runnersFile.path, 1)
+        defer { unsetenv("AFTERTAKE_STEM_RUNNERS") }
+
+        let model = AppModel()
+        let demucs = ManagedStemRunnerStatus(
+            id: "demucs-cli", name: "Demucs CLI", stems_label: "4·6 stems", code_license: "MIT",
+            weights_license: "Research / MUSDB18 (#327)", license_tier: "author_restricted",
+            non_commercial_only: true, approx_size_mb: 1600, venv_group: "demucs-cli", entrypoint: "demucs",
+            terms_url: "https://github.com/facebookresearch/demucs", source_url: "https://github.com/facebookresearch/demucs",
+            summary: "", installed: false, registered: false,
+            default_args: ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+            system_executable: "/opt/homebrew/bin/demucs", sample_locked: "auto"
+        )
+        model.registerDetectedSystemRunner(demucs, consented: true)
+        XCTAssertNil(model.runnerInstallError)
+        XCTAssertEqual(model.customStemRunners.first?.id, "demucs-cli")
     }
 
     /// The sheet's quick-run and remove buttons act on the entry the engine says it wrote, and only while that entry

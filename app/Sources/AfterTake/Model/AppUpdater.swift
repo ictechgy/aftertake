@@ -25,11 +25,11 @@ final class AppUpdater: ObservableObject {
     @Published private(set) var canCheckForUpdates = true
     /// A scheduled update waiting for the user's attention (cleared once Sparkle takes focus or finishes the session).
     @Published private(set) var availableUpdate: AvailableUpdate?
-    /// Display version of the update badge the user dismissed with × (so the same version stays quiet).
-    @Published private(set) var dismissedUpdateVersion: String?
-    /// The badge to show at the bottom-right, or nil when there is no update or this version was dismissed.
+    /// Specific update (display + build version) dismissed with × so a newer build of the same version still shows.
+    @Published private(set) var dismissedUpdate: AvailableUpdate?
+    /// The badge to show at the bottom-right, or nil when there is no update or this exact build was dismissed.
     var visibleUpdateBadge: AvailableUpdate? {
-        guard let update = availableUpdate, dismissedUpdateVersion != update.displayVersion else { return nil }
+        guard let update = availableUpdate, dismissedUpdate != update else { return nil }
         return update
     }
     /// Sparkle's own saved setting (its user defaults); only meaningful when `isConfigured`.
@@ -137,21 +137,22 @@ final class AppUpdater: ObservableObject {
         #endif
     }
 
-    /// Record a scheduled update reported by Sparkle's gentle reminder delegate. A newer version clears any earlier
-    /// dismissal so it surfaces again.
+    /// Record a scheduled update reported by Sparkle's gentle reminder delegate. A newer version or build clears any
+    /// earlier dismissal so it surfaces again.
     func noteScheduledUpdateFound(displayVersion: String, buildVersion: String) {
         let trimmedDisplay = displayVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBuild = buildVersion.trimmingCharacters(in: .whitespacesAndNewlines)
         let display = trimmedDisplay.isEmpty ? trimmedBuild : trimmedDisplay
-        availableUpdate = AvailableUpdate(displayVersion: display, buildVersion: trimmedBuild)
-        if dismissedUpdateVersion != display {
-            dismissedUpdateVersion = nil
+        let update = AvailableUpdate(displayVersion: display, buildVersion: trimmedBuild)
+        availableUpdate = update
+        if dismissedUpdate != update {
+            dismissedUpdate = nil
         }
     }
 
-    /// Hide the badge for the current version until a newer version is announced.
+    /// Hide the badge for this exact update until a newer version or build is announced.
     func dismissUpdateBadge() {
-        dismissedUpdateVersion = availableUpdate?.displayVersion
+        dismissedUpdate = availableUpdate
     }
 
     /// Clear the pending update badge once Sparkle has received attention or finished the update session.

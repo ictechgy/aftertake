@@ -511,7 +511,14 @@ final class BeatAudioClipLoader: @unchecked Sendable {
             return decoder.stamp
         }
         let asset = Asset(voice: voice, peaks: Self.peaks(for: voice))
-        lock.withLock {
+        return lock.withLock {
+            if let existing = clips[key], existing.clip == content, existing.frames == frames,
+               existing.stamps == stamps,
+               existing.asset.residentBytes <= byteLimit, existing.asset.mappedBytes <= mappedLimit {
+                clipOrder.removeAll { $0 == key }
+                clipOrder.append(key)
+                return existing.asset
+            }
             let cached = CachedClip(clip: content, frames: frames, stamps: stamps, asset: asset)
             let old = clips.updateValue(cached, forKey: key)?.asset
             clipBytes += asset.residentBytes - (old?.residentBytes ?? 0)
@@ -525,8 +532,8 @@ final class BeatAudioClipLoader: @unchecked Sendable {
                     mappedBytes -= old.mappedBytes
                 }
             }
+            return asset
         }
-        return asset
     }
 
     func flatten(_ clip: AudioClip, secondsPerBar: Double, in root: URL) throws -> VoiceBuffer? {

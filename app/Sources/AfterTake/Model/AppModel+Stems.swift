@@ -551,7 +551,7 @@ extension AppModel {
             runnerInstallError = String(localized: "연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요.")
             return
         }
-        if runner.non_commercial_only && runner.checkpoint_path == nil {
+        if runner.kindIsDeFormer && runner.checkpoint_path == nil {
             runnerInstallError = String(localized: "체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요.")
             return
         }

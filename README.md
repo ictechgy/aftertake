@@ -19,7 +19,7 @@ aftertake/
 ## Requirements
 
 - **A Mac with Apple Silicon (M1 or later) and macOS 15.0 or later.** Intel Macs are not supported (the DMG's engine, its ffmpeg and the MLX stem split are arm64 only).
-- There is no public download yet. You build `build/AfterTake.app` yourself and keep it inside the clone, next to `engine/`, or make a self-contained DMG with `scripts/package-dmg.sh` (see [Self-contained DMG](#self-contained-dmg))
+- Download the notarized Apple Silicon DMG from the [latest GitHub release](https://github.com/ictechgy/aftertake/releases/latest), or build `build/AfterTake.app` yourself inside the clone (next to `engine/`) and make a self-contained DMG with `scripts/package-dmg.sh` (see [Self-contained DMG](#self-contained-dmg)).
 - Xcode with Swift 6 (for `swift build` and `xcstringstool`)
 - [uv](https://docs.astral.sh/uv/) for the Python engine (Python 3.12+ and ffmpeg come with it). The app looks for `uv` in `~/.local/bin` (the official installer), `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`, because an app started from the Dock does not get your shell's `PATH`
 - Optional: an AI coding tool with MCP support, and the Suno MCP server for stems, MIDI and lyric alignment
@@ -52,7 +52,7 @@ Korean text in the code is the key. After adding or changing text, run `scripts/
 3. Projects live in `~/AfterTake/Projects`. Projects you made with a source build elsewhere still open (파일 → 프로젝트 열기…); the start screen points to the last one.
 
 - **Updates:** a release DMG built with a Sparkle key checks for a new version once a day with [Sparkle 2](https://sparkle-project.org) (MIT): it reads the GitHub release's `appcast.xml`, sends no system profile, asks before downloading, and installs only an update whose EdDSA signature and code signature match. 설정 → 업데이트 turns the automatic check off; AfterTake → 업데이트 확인… (or 도움말 → 업데이트 확인…) checks now. A source build, or a DMG built without a key, never checks: 업데이트 확인… opens the [releases page](https://github.com/ictechgy/aftertake/releases), and you update by quitting AfterTake and replacing the app in Applications. Projects and settings stay either way.
-- **Bug reports:** 도움말 → 문제 제보… opens [the issue tracker](https://github.com/ictechgy/aftertake/issues). Say the version from 도움말 → 이용 안내 (`v0.1.0 (build 2)`) and what you did; don't attach songs you can't share.
+- **Bug reports:** 도움말 → 문제 제보… opens [the issue tracker](https://github.com/ictechgy/aftertake/issues). Say the version from 도움말 → 이용 안내 (`v0.1.0 (build 5)`) and what you did; don't attach songs you can't share.
 - **Rolling back:** keep the previous DMG. Quit AfterTake, drag the older app from its DMG into Applications (replace), and start it. Projects stay in `~/AfterTake/Projects`; a project file written by a newer version may need that version again.
 
 ### Self-contained DMG
@@ -67,7 +67,7 @@ Update checks (Sparkle 2) need one EdDSA key pair, made once; the private key st
 
 ```bash
 scripts/make-appcast.sh --init-key          # prints the public key only (back the private key up in Keychain Access)
-scripts/package-dmg.sh --version 0.1.0 --build 4 --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg \
+scripts/package-dmg.sh --version 0.1.0 --build 5 --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg \
     --sparkle-public-key <public key> --notarize --keychain-profile <profile>
 scripts/make-appcast.sh --dmg build/AfterTake-0.1.0-arm64.dmg \
     --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v0.1.0/ --out build/appcast.xml

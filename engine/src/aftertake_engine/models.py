@@ -60,9 +60,16 @@ _RESTRICTED_MODEL_IDS: frozenset[str] = frozenset(
         "managed-deformer-s",
     }
 )
-# A runner ID that starts with one of these is a managed DeFormer / Demucs CLI install (managed-deformer-m-2 …):
-# author_restricted whatever its name says or how it is marked.
-_RESTRICTED_RUNNER_PREFIXES: tuple[str, ...] = ("managed-deformer", "managed-demucs", "deformer-", "demucs-cli")
+# A runner ID that starts with one of these is a managed or system DeFormer / Demucs CLI install
+# (managed-deformer-m-2, system-demucs-cli …): author_restricted whatever its name says or how it is marked.
+_RESTRICTED_RUNNER_PREFIXES: tuple[str, ...] = (
+    "managed-deformer",
+    "managed-demucs",
+    "system-deformer",
+    "system-demucs",
+    "deformer-",
+    "demucs-cli",
+)
 
 
 def _restricted_runner_id(runner_id: str) -> bool:

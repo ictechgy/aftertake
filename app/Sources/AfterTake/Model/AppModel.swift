@@ -743,6 +743,8 @@ final class AppModel: ObservableObject {
     @Published var showFirstLaunchLanguageSheet = false
     /// 언어를 변경할까요? after a language that needs the app opened again was picked from the start screen or a menu.
     @Published var showLanguageRelaunchAlert = false
+    /// Prevents starting a second copy while a language-change relaunch is already underway.
+    @Published var languageRelaunchInProgress = false
 
     static var savedLanguage: AppLanguage {
         guard !underTest else { return .system }

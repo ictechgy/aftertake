@@ -400,6 +400,83 @@ def test_uninstall_keeps_entry_the_user_pointed_elsewhere(tmp_path: Path, monkey
     assert out["removed_venv"] is True
 
 
+def test_manual_entry_inside_runners_root_is_never_claimed_by_another_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    other_exe = runner_root / "custom-user-tool" / "audio-separator"
+    other_exe.parent.mkdir(parents=True, exist_ok=True)
+    other_exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    before = stems_custom.upsert_runner({
+        "id": "audio-separator",
+        "name": "Custom inside runners root",
+        "executable": str(other_exe),
+        "args": ["--output_dir", "{output_dir}", "{input}"],
+    })
+    res = installer.install_managed_runner("audio-separator", accept_terms=True)
+    assert res["runner"]["id"] == "managed-audio-separator"
+    assert stems_custom.get_runner("audio-separator") == before
+    out = installer.uninstall_managed_runner("audio-separator")
+    assert out["removed_registration"] is True
+    assert stems_custom.get_runner("audio-separator") == before
+
+
+def test_system_demucs_cli_id_and_direct_demucs_stay_author_restricted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+    from aftertake_engine import models
+    from aftertake_engine.project import Project, encode, write_json
+
+    assert models.classify_license(
+        {"provider": "external", "commercial_safe": True, "tool": "My Splitter", "runner_id": "system-demucs-cli"}
+    ) == "author_restricted"
+    assert models.classify_license(
+        {"provider": "external", "commercial_safe": True, "tool": "My Splitter", "runner_id": "system-deformer-m"}
+    ) == "author_restricted"
+    assert stems_custom._inferred_restricted_tier(Path("/opt/bin/demucs"), ["-o", "{output_dir}", "{input}"]) == "author_restricted"
+    assert stems_custom._inferred_restricted_tier(Path("/opt/bin/demucs"), ["-n", "htdemucs_ft", "-o", "{output_dir}", "{input}"]) == "author_restricted"
+    assert stems_custom._inferred_restricted_tier(Path("/opt/bin/demucs"), ["-n", "custom-cleared", "-o", "{output_dir}", "{input}"]) is None
+    assert stems_custom._inferred_restricted_tier(Path("/opt/bin/deformer-separate"), ["--ckpt", "x"]) == "author_restricted"
+
+    if sys.platform == "win32":
+        return
+
+    # Direct renamed demucs executable with htdemucs and commercial_cleared=True still records author_restricted
+    root = tmp_path / "projects" / "song"
+    sr = 48000
+    t = np.arange(int(0.5 * sr)) / sr
+    mix = np.stack([0.2 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1).astype(np.float32)
+    encode(mix, root / "audio.wav", sr)
+    write_json(root / "project.json", {
+        "schema_version": 1, "title": "demucs-tier-test", "slug": "song",
+        "audio": "audio.wav", "sample_rate": sr, "channels": 2, "duration": 0.5,
+    })
+    write_json(root / "marks.json", {"schema_version": 1, "marks": []})
+    proj = Project(root)
+    src_wav = root / "audio.wav"
+    fake_demucs = tmp_path / "demucs"
+    fake_demucs.write_text(
+        "#!/bin/sh\nout=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = '-o' ]; then out=\"$2\"; shift 2; else shift; fi; done\n"
+        f"mkdir -p \"$out\"\ncp '{src_wav}' \"$out/vocals.wav\"\ncp '{src_wav}' \"$out/no_vocals.wav\"\n",
+        encoding="utf-8",
+    )
+    fake_demucs.chmod(0o755)
+    _setup_isolated_env(tmp_path, monkeypatch)
+    stems_custom.upsert_runner({
+        "id": "my-splitter",
+        "name": "My Renamed Tool",
+        "executable": str(fake_demucs),
+        "args": ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+        "commercial_cleared": True,
+    })
+    res = stems_custom.run_custom_stem_runner(proj, "my-splitter")
+    assert res["source"]["license_tier"] == "author_restricted"
+    assert "commercial_safe" not in res["source"] or res["source"]["commercial_safe"] is False
+
+
 def test_reinstall_verifies_checkpoint_sha256(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
     _fake_pypi_env(tmp_path, monkeypatch)

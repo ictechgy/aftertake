@@ -1411,9 +1411,11 @@ public struct StemsFile: Codable, Equatable, Sendable {
         "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
         "demucs-cli", "managed-demucs-cli", "managed-deformer-m", "managed-deformer-s",
     ]
-    /// Registry IDs of managed DeFormer / Demucs CLI installs (`managed-deformer-m-2` …): author_restricted whatever
-    /// the runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
-    public static let restrictedRunnerPrefixes = ["managed-deformer", "managed-demucs", "deformer-", "demucs-cli"]
+    /// Registry IDs of managed or system DeFormer / Demucs CLI installs (`managed-deformer-m-2`, `system-demucs-cli` …):
+    /// author_restricted whatever the runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
+    public static let restrictedRunnerPrefixes = [
+        "managed-deformer", "managed-demucs", "system-deformer", "system-demucs", "deformer-", "demucs-cli",
+    ]
 
     public static func isRestrictedRunnerID(_ runnerID: String?) -> Bool {
         let rid = (runnerID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

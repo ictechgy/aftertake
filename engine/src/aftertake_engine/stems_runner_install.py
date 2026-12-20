@@ -270,22 +270,13 @@ def _path_inside(path: Path, root: Path) -> bool:
 
 
 def _is_managed_entry(entry: dict[str, Any] | None, receipt: dict[str, Any] | None) -> bool:
-    """A registry entry AfterTake's installer owns: it still runs the receipt's executable, or an executable
-    inside `runners_root()`. Anything else in `stem_runners.json` is the user's own and is left alone."""
-    if not isinstance(entry, dict):
+    """A registry entry AfterTake's installer owns: it has a receipt recording the exact executable this entry runs.
+    Anything else in `stem_runners.json` — even another path inside `runners_root()` — is preserved."""
+    if not isinstance(entry, dict) or not isinstance(receipt, dict):
         return False
     exe = str(entry.get("executable") or "").strip()
-    if not exe:
-        return False
-    if isinstance(receipt, dict) and receipt.get("executable") and exe == str(receipt["executable"]):
-        return True
-    if "/" not in exe and "\\" not in exe:
-        return False   # a bare command (demucs, audio-separator) is found on PATH: never ours
-    try:
-        root = runners_root()
-    except ProjectError:
-        return False
-    return _path_inside(Path(exe), root)
+    rec_exe = str(receipt.get("executable") or "").strip()
+    return bool(exe and rec_exe and exe == rec_exe)
 
 
 def _registry_by_id() -> dict[str, dict[str, Any]]:
@@ -1033,12 +1024,11 @@ def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = pri
                 else:
                     kept_registration = reg_id
         else:
-            # no readable receipt (a stopped install): only an entry that runs this runner's own managed executable
+            # no readable receipt (a stopped install): only an entry matching this runner's exact own executable
             for reg_id, entry in registry.items():
                 if reg_id == rid or reg_id.startswith(f"managed-{rid}"):
-                    exe = str(entry.get("executable") or "")
-                    if exe and ("/" in exe or "\\" in exe) and _path_inside(Path(exe), venv_dir) \
-                            and Path(exe).name == own_exe.name:
+                    exe = str(entry.get("executable") or "").strip()
+                    if exe and exe == str(own_exe):
                         removed_registration = stems_custom.remove_runner(reg_id) or removed_registration
         if kept_registration:
             log(tr("직접 고친 러너 ‘{id}’ 등록은 그대로 남겨요.", id=kept_registration))

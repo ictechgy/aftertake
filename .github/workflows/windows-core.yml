@@ -216,7 +216,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Build the bundle
         shell: pwsh
-        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip
+        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests
       # -SkipTests left the bundle's smoke test out of the build (and the core's tests, which the core job runs)
       - name: Check the bundle and run it
         run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke
@@ -231,11 +231,4 @@ jobs:
           $proc = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
           Write-Host "AfterTake.exe --self-check: exit 0"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aftertake-bundle-win-x64
-          path: |
-            windows/dist/AfterTake-win-x64.zip
-            windows/dist/AfterTake-win-x64.zip.sha256
-            windows/dist/AfterTake-win-x64/bundle-manifest.json
-          if-no-files-found: error
+      # Windows bundle artifact upload is intentionally omitted until it ships with a verified LGPL FFmpeg build.

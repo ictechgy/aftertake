@@ -146,4 +146,13 @@ final class LanguageTests: XCTestCase {
         XCTAssertFalse(model.finishFirstLaunchLanguage(AppLanguage(code: AppLanguage.active) ?? .ko))
         XCTAssertFalse(model.showFirstLaunchLanguageSheet)
     }
+
+    func testRelaunchIsBlockedWhileRecordingOrAlreadyRelaunching() {
+        XCTAssertNil(AppModel.relaunchBlockReason(recordingBusy: false, relaunchInProgress: false))
+        let recordingMsg = AppModel.relaunchBlockReason(recordingBusy: true, relaunchInProgress: false)
+        XCTAssertNotNil(recordingMsg)
+        XCTAssertFalse(recordingMsg?.isEmpty ?? true)
+        XCTAssertEqual(AppModel.relaunchBlockReason(recordingBusy: false, relaunchInProgress: true), "")
+        XCTAssertEqual(AppModel.relaunchBlockReason(recordingBusy: true, relaunchInProgress: true), "")
+    }
 }

@@ -108,9 +108,16 @@ pub const RESTRICTED_MODEL_IDS: [&str; 15] = [
     "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
     "demucs-cli", "managed-demucs-cli", "managed-deformer-m", "managed-deformer-s",
 ];
-/// Registry IDs of managed DeFormer / Demucs CLI installs (`managed-deformer-m-2` …): author_restricted whatever the
-/// runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
-pub const RESTRICTED_RUNNER_PREFIXES: [&str; 4] = ["managed-deformer", "managed-demucs", "deformer-", "demucs-cli"];
+/// Registry IDs of managed or system DeFormer / Demucs CLI installs (`managed-deformer-m-2`, `system-demucs-cli` …):
+/// author_restricted whatever the runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
+pub const RESTRICTED_RUNNER_PREFIXES: [&str; 6] = [
+    "managed-deformer",
+    "managed-demucs",
+    "system-deformer",
+    "system-demucs",
+    "deformer-",
+    "demucs-cli",
+];
 
 pub fn is_restricted_runner_id(runner_id: Option<&str>) -> bool {
     let rid = runner_id.unwrap_or("").trim().to_lowercase();
@@ -601,7 +608,11 @@ mod tests {
 
     #[test]
     fn managed_runner_ids_stay_author_restricted_when_renamed() {
-        for rid in ["demucs-cli", "managed-demucs-cli", "managed-demucs-cli-2", "managed-deformer-m", "managed-deformer-s"] {
+        for rid in [
+            "demucs-cli", "managed-demucs-cli", "managed-demucs-cli-2",
+            "system-demucs-cli", "system-deformer-m",
+            "managed-deformer-m", "managed-deformer-s",
+        ] {
             assert_eq!(
                 classify_license_with_context(None, None, None, Some("external"), Some(true), Some("My Splitter"), Some(rid), None),
                 LicenseTier::AuthorRestricted,

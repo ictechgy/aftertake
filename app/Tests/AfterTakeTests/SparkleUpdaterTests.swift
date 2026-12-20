@@ -122,9 +122,12 @@ final class SparkleUpdaterTests: XCTestCase {
         updater.dismissUpdateBadge()
         XCTAssertNil(updater.visibleUpdateBadge)
 
-        // Same version stays dismissed if reported again; a newer version re-shows the badge.
+        // Same display version and build stays dismissed; a newer build of the same version re-shows the badge.
         updater.noteScheduledUpdateFound(displayVersion: "0.2.0", buildVersion: "5")
         XCTAssertNil(updater.visibleUpdateBadge)
+
+        updater.noteScheduledUpdateFound(displayVersion: "0.2.0", buildVersion: "6")
+        XCTAssertEqual(updater.visibleUpdateBadge, .init(displayVersion: "0.2.0", buildVersion: "6"))
 
         updater.noteScheduledUpdateFound(displayVersion: "0.3.0", buildVersion: "7")
         XCTAssertEqual(updater.visibleUpdateBadge, .init(displayVersion: "0.3.0", buildVersion: "7"))

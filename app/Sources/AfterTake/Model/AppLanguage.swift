@@ -153,11 +153,24 @@ extension AppModel {
         }
     }
 
+    /// Why a language-change relaunch cannot start right now, or nil when it is safe to proceed.
+    /// An empty string suppresses duplicate launches without replacing the current status message.
+    nonisolated static func relaunchBlockReason(recordingBusy: Bool, relaunchInProgress: Bool) -> String? {
+        if relaunchInProgress { return "" }
+        if recordingBusy { return String(localized: "녹음이 끝난 뒤에 앱을 다시 열어 주세요.") }
+        return nil
+    }
+
     /// 지금 다시 열기: saves every edit, opens a new copy of the app (it starts in the saved language) and quits this
     /// one through the usual `applicationShouldTerminate`. Whether a new copy is on its way.
     @discardableResult
     func relaunchForLanguageChange() -> Bool {
         guard Self.relaunchAllowed else { return false }
+        if let reason = Self.relaunchBlockReason(recordingBusy: beat?.recordingBusy == true,
+                                                 relaunchInProgress: languageRelaunchInProgress) {
+            if !reason.isEmpty { status = reason }
+            return false
+        }
         guard Self.canRelaunchFromBundle else {
             status = String(localized: "앱을 다시 열면 선택한 언어가 적용돼요.")
             return false
@@ -167,14 +180,16 @@ extension AppModel {
             status = String(localized: "편집 내용을 저장하지 못해서 앱을 다시 열지 않았어요.")
             return false
         }
+        languageRelaunchInProgress = true
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         config.activates = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
-            DispatchQueue.main.async { [weak self] in
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { [weak self] _, error in
+            DispatchQueue.main.async {
                 if error == nil {
                     NSApp.terminate(nil)
                 } else {
+                    self?.languageRelaunchInProgress = false
                     self?.status = String(localized: "앱을 다시 열지 못했어요. 직접 다시 열면 선택한 언어가 적용돼요.")
                 }
             }
