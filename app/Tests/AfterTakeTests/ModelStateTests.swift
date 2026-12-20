@@ -255,7 +255,9 @@ final class ModelStateTests: XCTestCase {
         try writeCodec(allRows)
         let model = AppModel()
         model.open(d)
-        wait { [11, 12, 13, 14].allSatisfy { model.loadedSlots.contains($0) } }
+        // the original too (slot 0): the loudness match, ` and 0 below need it, and its WAV decode can come in after
+        // the mapped codec versions (it did on the macos-15 runner: gains all 1, ` stayed on the 완성본)
+        wait { [0, 11, 12, 13, 14].allSatisfy { model.loadedSlots.contains($0) } }
         XCTAssertEqual(model.codec?.versions.map(\.preset), ["apple", "youtube", "spotify"])
         // each name on its own audio
         for (slot, (p, _, _, _, level)) in zip(12...14, presets) {
