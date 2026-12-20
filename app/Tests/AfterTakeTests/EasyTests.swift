@@ -1,3 +1,5 @@
+import AppKit
+import AVFoundation
 import XCTest
 @testable import AfterTake
 @testable import AfterTakeCore
@@ -8,29 +10,54 @@ final class EasyTests: ProjectTestCase {
     private func easyModel(_ d: URL) -> AppModel {
         let model = AppModel()
         model.open(d)
-        model.songEasy = true
+        model.showDetailStage = false
         return model
     }
 
-    func testTestsStartOnTheDetailedSideAndTheChoiceIsNotSaved() throws {
-        let key = "songEasy"
+    func testTestsStartWithDetailStageOpenAndDoNotWriteDefaults() throws {
+        let key = "showDetailStage"
         let before = UserDefaults.standard.object(forKey: key)
         let model = AppModel()
-        XCTAssertFalse(model.songEasy)                                   // the other tests were written for this side
-        model.songEasy = true
+        XCTAssertTrue(model.showDetailStage)
+        model.showDetailStage = false
         XCTAssertEqual(UserDefaults.standard.object(forKey: key) as? Bool, before as? Bool)
     }
 
-    func testTheSideIsChosenOnceNotFlippedInTheBar() throws {
-        let model = AppModel()
-        XCTAssertFalse(model.askSide)                                    // a test run is never asked
-        model.askSide = true                                             // a first launch
-        model.chooseSide(easy: true)
-        XCTAssertTrue(model.songEasy)
-        XCTAssertFalse(model.askSide)
-        model.chooseSide(easy: false)                                    // 설정, later
-        XCTAssertFalse(model.songEasy)
-        XCTAssertFalse(model.askSide)
+    func testDetailStageDefaultAndLegacySongEasyMigration() {
+        // Fresh install: closed whole-song overview by default
+        XCTAssertFalse(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: nil, legacyEasy: nil, underTestOrDebug: false))
+        // Legacy "songEasy" migration
+        XCTAssertFalse(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: nil, legacyEasy: true, underTestOrDebug: false))
+        XCTAssertTrue(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: nil, legacyEasy: false, underTestOrDebug: false))
+        // Explicit "showDetailStage" wins over legacy key
+        XCTAssertTrue(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: true, legacyEasy: true, underTestOrDebug: false))
+        XCTAssertFalse(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: false, legacyEasy: false, underTestOrDebug: false))
+        // Environment overrides and test default
+        XCTAssertTrue(AppModel.resolveInitialDetailStage(envDetail: "1", envEasy: "1", savedDetail: false, legacyEasy: true, underTestOrDebug: false))
+        XCTAssertFalse(AppModel.resolveInitialDetailStage(envDetail: "0", envEasy: "0", savedDetail: true, legacyEasy: false, underTestOrDebug: true))
+        XCTAssertFalse(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: "1", savedDetail: true, legacyEasy: false, underTestOrDebug: true))
+        XCTAssertTrue(AppModel.resolveInitialDetailStage(envDetail: nil, envEasy: nil, savedDetail: false, legacyEasy: true, underTestOrDebug: true))
+    }
+
+    func testEasyMarkPageHeardRangeUsesActualLoopWhenLooping() {
+        let mid = Mark(id: "m1", start: 10.0, end: 10.2, kind: .noise, note: "", amount: .normal,
+                       keep: [], anchor: nil, status: "open", chosen_candidate_id: nil,
+                       created: "", updated: "", requested: nil)
+        let r1 = EasyMarkPage.heardRange(mark: mid, loopRange: 8.6...11.6, looping: true)
+        XCTAssertEqual(r1.lowerBound, 8.6, accuracy: 0.001)
+        XCTAssertEqual(EasyMarkPage.seconds(r1), "3")
+
+        let edge = Mark(id: "m2", start: 0.0, end: 0.2, kind: .noise, note: "", amount: .normal,
+                        keep: [], anchor: nil, status: "open", chosen_candidate_id: nil,
+                        created: "", updated: "", requested: nil)
+        let r2 = EasyMarkPage.heardRange(mark: edge, loopRange: 0.0...0.8, looping: true)
+        XCTAssertEqual(r2.lowerBound, 0.0, accuracy: 0.001)
+        XCTAssertEqual(EasyMarkPage.seconds(r2), "0.8")
+
+        let stopped = EasyMarkPage.heardRange(mark: mid, loopRange: 8.6...11.6, looping: false)
+        XCTAssertEqual(stopped.lowerBound, 10.0, accuracy: 0.001)
+        XCTAssertEqual(stopped.upperBound, 10.2, accuracy: 0.001)
+        XCTAssertEqual(EasyMarkPage.seconds(stopped), "0.2")
     }
 
     func testADraggedStretchBecomesAMarkerAndRepeats() throws {
@@ -139,11 +166,17 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(m.start, 0.4, accuracy: 0.001)                    // the marker keeps the finding's span
         XCTAssertEqual(m.end, 0.58, accuracy: 0.001)
         XCTAssertTrue(model.looping)
-        // 0.18 s is a stutter: the easy side repeats it with what is around it (here the whole 1 s song)
+        // 0.18 s is a stutter: padded out to 3 s regardless of detail stage, toggleable back to the exact range
         XCTAssertEqual(model.loopRange, 0...1)
-        model.songEasy = false
-        XCTAssertEqual(try XCTUnwrap(model.loopRange).lowerBound, 0.4, accuracy: 0.001)   // the detailed side: the marker itself
+        model.showDetailStage = true
+        XCTAssertEqual(model.loopRange, 0...1)
+        XCTAssertTrue(model.canToggleLoopPadding)
+        model.toggleLoopPadding()
+        XCTAssertFalse(model.padShortLoop)
+        XCTAssertEqual(try XCTUnwrap(model.loopRange).lowerBound, 0.4, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(model.loopRange).upperBound, 0.58, accuracy: 0.001)
+        model.toggleLoopPadding()
+        XCTAssertEqual(model.loopRange, 0...1)
     }
 
     func testEveryCheckHasPlainWords() {
@@ -159,17 +192,54 @@ final class EasyTests: ProjectTestCase {
         XCTAssertNil(AppModel.easyText(Finding(id: "x", check: "new-check", scope: "song", kind: .other, title: "t", detail: "d")))
     }
 
-    func testOpeningAMarkerRepeatsItOnlyOnTheEasySide() throws {
+    func testOpeningAMarkerRepeatsOnlyWithListeningIntentAndRespectsUserLoopOff() throws {
         let d = try makeProject("easy-open")
-        try writeMarks(d, [markRow("m1", 0.2, 0.7)])
+        try writeMarks(d, [markRow("m1", 0.2, 0.7), markRow("m2", 0.75, 0.95)])
+        let d2 = try makeProject("easy-open-other")
+        try writeMarks(d2, [markRow("m3", 0.1, 0.5)])
         let model = AppModel()
         model.open(d)
+        // Plain selectMark does NOT auto-enable looping in either mode
         model.selectMark("m1")
-        XCTAssertFalse(model.looping)                                    // the detailed side: as before
+        XCTAssertFalse(model.looping)
         model.selectMark(nil)
-        model.songEasy = true
+        model.showDetailStage = false
         model.selectMark("m1")
+        XCTAssertFalse(model.looping)
+
+        // Listening intent auto-enables looping regardless of detail stage
+        model.showDetailStage = true
+        model.selectMark(nil)
+        model.openMarkToListen("m1")
         XCTAssertTrue(model.looping)
+        model.stop()
+
+        // Session-scoped user loop off suppresses auto-loop on listen/open/listenAt until turned back on
+        model.toggleLoopingByUser()
+        XCTAssertFalse(model.looping)
+        XCTAssertTrue(model.userDisabledLoop)
+        model.easyOpen("m2")
+        XCTAssertFalse(model.looping)
+        model.listen(to: nil, at: "m1")
+        XCTAssertFalse(model.looping)
+        model.listenAt(0.1, 0.3)
+        XCTAssertFalse(model.looping)
+        model.stop()
+
+        // Turning loop back on clears suppression
+        model.setLoopingByUser(true)
+        XCTAssertFalse(model.userDisabledLoop)
+        XCTAssertTrue(model.looping)
+
+        // Another song resets both userDisabledLoop and padShortLoop
+        model.toggleLoopPadding()
+        model.setLoopingByUser(false)
+        model.open(d2)
+        XCTAssertFalse(model.userDisabledLoop)
+        XCTAssertTrue(model.padShortLoop)
+        model.openMarkToListen("m3")
+        XCTAssertTrue(model.looping)
+        model.stop()
     }
 
     func testPlacesOverTheWaveformAreMarkersAndFoundPlaces() throws {
@@ -222,4 +292,1027 @@ final class EasyTests: ProjectTestCase {
         model.open(d)
         XCTAssertEqual(model.marks.map(\.id), ["m1"])                    // the work is as it was left
     }
+
+    func testLosslessBaselineStrengthRoundTripAndReopenRecovery() throws {
+        let d = try makeProject("easy-lossless")
+        try #"""
+        {"schema_version":1,"checks":[{"check":"sibilance","name":"ㅅ·ㅈ·ㅊ 소리","found":1,"ran":true}],"findings":[
+          {"id":"sibilance-0.4","check":"sibilance","scope":"place","start":0.4,"end":0.58,"fmin":5000,"fmax":10000,"score":7,
+           "kind":"noise","title":"t","detail":"d",
+           "chain":[{"kind":"deess","on":true,"amount":0.80}]}]}
+        """#.write(to: d.appendingPathComponent("checkup.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        let f = try XCTUnwrap(model.shownFindings.first)
+        let id = try XCTUnwrap(model.acceptFinding(f))
+        model.renderWork.values.forEach { $0.cancel() }
+
+        let amountOfDeess = { (m: Mark) -> Double in
+            model.cards(for: m).first { $0.kind == CardKind.deess.rawValue }?.amount ?? -1
+        }
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark(id))), .preset(.normal))
+        model.setEasyLevel(id, .hard)                                    // 0.80 * 0.8 / 0.5 = 1.28 -> clamped 1.00
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(amountOfDeess(try XCTUnwrap(model.mark(id))), 1.0, accuracy: 0.001)
+
+        // Switching back to 알맞게 restores exact 0.80 (not 0.63)
+        model.setEasyLevel(id, .normal)
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(amountOfDeess(try XCTUnwrap(model.mark(id))), 0.80, accuracy: 0.001)
+
+        // Rapid switching .hard -> .soft -> .normal preserves exact 0.80
+        model.setEasyLevel(id, .hard)
+        model.setEasyLevel(id, .soft)
+        XCTAssertEqual(amountOfDeess(try XCTUnwrap(model.mark(id))), 0.48, accuracy: 0.001)
+        model.setEasyLevel(id, .normal)
+        XCTAssertEqual(amountOfDeess(try XCTUnwrap(model.mark(id))), 0.80, accuracy: 0.001)
+
+        // Reopen recovery while checkup.json exists at .hard
+        model.setEasyLevel(id, .hard)
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertTrue(model.flush())
+        let reopened = AppModel()
+        reopened.open(d)
+        let mReopened = try XCTUnwrap(reopened.mark(id))
+        XCTAssertEqual(reopened.strengthState(for: mReopened), .preset(.hard))
+        reopened.setEasyLevel(id, .normal)
+        reopened.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(reopened.cards(for: try XCTUnwrap(reopened.mark(id))).first { $0.kind == CardKind.deess.rawValue }?.amount ?? -1, 0.80, accuracy: 0.001)
+
+        // Deleting checkup.json removes the deterministic baseline -> .custom (no guessing)
+        try FileManager.default.removeItem(at: d.appendingPathComponent("checkup.json"))
+        let withoutCheckup = AppModel()
+        withoutCheckup.open(d)
+        XCTAssertEqual(withoutCheckup.strengthState(for: try XCTUnwrap(withoutCheckup.mark(id))), .custom)
+    }
+
+    func testDirectEditInvalidatesStrengthBaseline() throws {
+        let d = try makeProject("easy-custom-edit")
+        try writeMarks(d, [markRow("m1", 0.2, 0.7)])
+        let model = AppModel()
+        model.open(d)
+        model.easyFix("m1", .hiss)
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .preset(.normal))
+
+        // Slider tweak -> .custom, setEasyLevel becomes a no-op
+        model.setCard("m1", .denoise, amount: 0.91, render: false)
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .custom)
+        model.setEasyLevel("m1", .soft)
+        XCTAssertEqual(model.mark("m1")?.amount, .normal)
+        XCTAssertEqual(model.cards(for: try XCTUnwrap(model.mark("m1"))).first { $0.kind == CardKind.denoise.rawValue }?.amount ?? -1, 0.91, accuracy: 0.001)
+
+        // Harmonics edit -> .custom
+        model.easyFix("m1", .hiss)
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .preset(.normal))
+        model.setHarmonics("m1", "gaps")
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .custom)
+
+        // Reference change -> .custom
+        model.easyFix("m1", .hiss)
+        model.renderWork.values.forEach { $0.cancel() }
+        model.setCardReference("m1", "repeat")
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .custom)
+
+        // Stem target change -> .custom
+        model.easyFix("m1", .hiss)
+        model.renderWork.values.forEach { $0.cancel() }
+        model.setMarkStem("m1", "vocals")
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .custom)
+    }
+
+    func testSingleStepUndoOnEasyFixAndSetEasyLevel() throws {
+        let d = try makeProject("easy-undo")
+        try writeMarks(d, [markRow("m1", 0.2, 0.7)])
+        let model = AppModel()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        model.open(d)
+
+        undo.beginUndoGrouping(); model.easyFix("m1", .hiss); undo.endUndoGrouping()
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.mark("m1")?.note, EasySound.hiss.label)
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .preset(.normal))
+
+        undo.beginUndoGrouping(); model.setEasyLevel("m1", .hard); undo.endUndoGrouping()
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.mark("m1")?.amount, .hard)
+
+        // Switch sound to outside (.lyrics) in one step, then undo all back cleanly step by step
+        undo.beginUndoGrouping(); model.easyFix("m1", .lyrics); undo.endUndoGrouping()
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .outside(.lyrics))
+
+        undo.undo()
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.mark("m1")?.note, EasySound.hiss.label)
+        XCTAssertEqual(model.mark("m1")?.amount, .hard)
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .preset(.hard))
+
+        undo.undo()
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.mark("m1")?.amount, .normal)
+
+        undo.undo()
+        XCTAssertNil(model.mark("m1")?.chain)
+        XCTAssertEqual(model.mark("m1")?.note, "")
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .none)
+
+        undo.redo()
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertEqual(model.mark("m1")?.note, EasySound.hiss.label)
+        XCTAssertEqual(model.strengthState(for: try XCTUnwrap(model.mark("m1"))), .preset(.normal))
+    }
+
+    func testStaleRenderCompletionIsIgnored() throws {
+        let d = try makeProject("easy-stale-render")
+        try writeMarks(d, [markRow("m1", 0.2, 0.7)])
+        try writeFixes(d, [("cards-m1", 1, "m1")])
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        model.setActive(0)
+        model.choose(model.cardCandidate(for: "m1"), for: "m1")
+
+        model.easyFix("m1", .hiss)
+        model.renderWork.values.forEach { $0.cancel() }
+        XCTAssertTrue(model.staleChosenMarks.contains("m1"))
+        let staleGen = model.renderGeneration["m1"] ?? 0
+
+        // Newer edit bumps generation before old render reports back
+        model.setEasyLevel("m1", .hard)
+        model.renderWork.values.forEach { $0.cancel() }
+        model.renderFinished("m1", generation: staleGen, ok: true, text: "")
+        XCTAssertTrue(model.staleChosenMarks.contains("m1"))
+        XCTAssertEqual(model.activeSlot, 0)
+        model.stop()
+    }
+
+    func testMarkRangeSubFiftyMsSelectsWithGuidance() throws {
+        let d = try makeProject("easy-sub50ms")
+        let model = AppModel()
+        model.open(d)
+        model.markRange(0.5...0.52)
+        XCTAssertTrue(model.marks.isEmpty)
+        XCTAssertEqual(model.selection, 0.5...0.52)
+        XCTAssertEqual(model.cursor, 0.5, accuracy: 0.001)
+        XCTAssertEqual(model.status, "50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요")
+    }
+
+    func testLoudnessMatchUpdatesWhenTogglingLoopPadding() throws {
+        let d = try makeProject("easy-pad-gains")
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        // Original: 0.2 inside 0.4...0.6, 0.8 outside
+        let origBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        origBuf.frameLength = 48000
+        for ch in 0..<2 {
+            let ptr = origBuf.floatChannelData![ch]
+            for i in 0..<48000 { ptr[i] = (i >= 19200 && i < 28800) ? 0.2 : 0.8 }
+        }
+        let origFile = try AVAudioFile(forWriting: d.appendingPathComponent("audio.wav"), settings: fmt.settings)
+        try origFile.write(from: origBuf)
+        origFile.close()
+
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("candidates"), withIntermediateDirectories: true)
+        let candBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48000)!
+        candBuf.frameLength = 48000
+        for ch in 0..<2 {
+            let ptr = candBuf.floatChannelData![ch]
+            for i in 0..<48000 { ptr[i] = 0.4 }
+        }
+        let candFile = try AVAudioFile(forWriting: d.appendingPathComponent("candidates/c1.wav"), settings: fmt.settings)
+        try candFile.write(from: candBuf)
+        candFile.close()
+        try #"{"schema_version":1,"candidates":[{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m1","created":"2026-11-23T10:00:00.000+09:00"}]}"#
+            .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        try writeMarks(d, [markRow("m1", 0.4, 0.6)])
+
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        let paddedGain = model.appliedGains[1]
+        XCTAssertGreaterThan(paddedGain, 1.5)
+
+        model.toggleLoopPadding()
+        XCTAssertEqual(model.appliedGains[1], 0.5, accuracy: 0.02)
+        XCTAssertNotEqual(paddedGain, model.appliedGains[1])
+        model.stop()
+    }
+
+    func testAutoCheckupEligibilityIsModeIndependent() throws {
+        let d1 = try makeProject("easy-autocheck-1")
+        let d2 = try makeProject("easy-autocheck-2")
+        let model = AppModel()
+        model.open(d1)
+        model.showDetailStage = true
+        XCTAssertTrue(model.shouldAutoRunCheckup)
+        model.showDetailStage = false
+        XCTAssertTrue(model.shouldAutoRunCheckup)
+
+        model.autoCheckupTriedRoot = d1
+        XCTAssertFalse(model.shouldAutoRunCheckup)
+
+        model.open(d2)
+        XCTAssertNil(model.autoCheckupTriedRoot)
+        XCTAssertTrue(model.shouldAutoRunCheckup)
+    }
+
+    func testListeningNeverChoosesFix() throws {
+        let d = try makeProject("easy-listen-no-choose")
+        try writeMarks(d, [markRow("m1", 0.2, 0.7)])
+        try writeFixes(d, [("c1", 1, "m1")])
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        wait { model.loadedSlots.contains(0) && model.loadedSlots.contains(1) }
+        let cand = try XCTUnwrap(model.candidates.first)
+        model.listen(to: cand, at: "m1")
+        XCTAssertEqual(model.activeSlot, 1)
+        XCTAssertNil(model.mark("m1")?.chosen_candidate_id)
+        XCTAssertEqual(model.mark("m1")?.status, "open")
+        model.stop()
+    }
+
+    func testWaveformAndRulerDragUnifiedAndEscCancelsDrag() throws {
+        let d = try makeProject("easy-drag-rules")
+        let model = AppModel()
+        model.open(d)
+        let size = CGSize(width: 1000, height: 600)
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        let timeline = TimelineContentView(model: model)
+        timeline.frame = NSRect(origin: .zero, size: size)
+        let root = NSView(frame: NSRect(origin: .zero, size: size))
+        root.addSubview(timeline)
+        win.contentView = root
+        timeline.fitAll()
+
+        func drag(_ a: CGPoint, to b: CGPoint, cancelWithEsc: Bool = false) {
+            let p1 = timeline.convert(a, to: nil)
+            let p2 = timeline.convert(b, to: nil)
+            timeline.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: p1, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            timeline.mouseDragged(with: NSEvent.mouseEvent(with: .leftMouseDragged, location: p2, modifierFlags: [], timestamp: 0.1, windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            if cancelWithEsc {
+                press(53, on: timeline)
+                return
+            }
+            timeline.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: p2, modifierFlags: [], timestamp: 0.2, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!)
+        }
+
+        // Detail stage open: ruler drag selects range without marking; waveform drag creates marker
+        model.showDetailStage = true
+        let rulerY = timeline.layout.rulerLane.midY
+        drag(CGPoint(x: timeline.x(0.2), y: rulerY), to: CGPoint(x: timeline.x(0.4), y: rulerY))
+        XCTAssertTrue(model.marks.isEmpty)
+        XCTAssertNotNil(model.selection)
+
+        let waveY = timeline.layout.wave.midY
+        drag(CGPoint(x: timeline.x(0.2), y: waveY), to: CGPoint(x: timeline.x(0.5), y: waveY))
+        XCTAssertEqual(model.marks.count, 1)
+
+        // Esc during drag cancels without adding a marker
+        drag(CGPoint(x: timeline.x(0.6), y: waveY), to: CGPoint(x: timeline.x(0.8), y: waveY), cancelWithEsc: true)
+        XCTAssertEqual(model.marks.count, 1)
+
+        // Detail stage closed (full overview): ruler drag selects range without marking; waveform drag creates marker
+        model.showDetailStage = false
+        timeline.fitAll()
+        let easyRulerY = timeline.easyStage.rulerY + 4
+        drag(CGPoint(x: timeline.overviewX(0.1), y: easyRulerY), to: CGPoint(x: timeline.overviewX(0.3), y: easyRulerY))
+        XCTAssertEqual(model.marks.count, 1)
+        XCTAssertNotNil(model.selection)
+
+        let easyWaveY = timeline.easyStage.wave.midY
+        drag(CGPoint(x: timeline.overviewX(0.6), y: easyWaveY), to: CGPoint(x: timeline.overviewX(0.8), y: easyWaveY))
+        XCTAssertEqual(model.marks.count, 2)
+        model.stop()
+    }
+
+    // MARK: - Phase 2: Unified MarkDetail & DecisionBar
+
+    func testMarkEntryModeFiveTierPriority() throws {
+        let d = try makeProject("entry-mode")
+        try writeMarks(d, [markRow("m1", 0.2, 0.8)])
+        let model = AppModel()
+        model.open(d)
+        let base = try XCTUnwrap(model.mark("m1"))
+
+        // Tier 5: fresh noise mark
+        XCTAssertEqual(MarkDetail.entryMode(model, base), .ask)
+
+        // Tier 4: direct edit triggers
+        var bandMark = base; bandMark.fmin = 2000; bandMark.fmax = 4000
+        XCTAssertEqual(MarkDetail.entryMode(model, bandMark), .directEdit)
+        var pitchMark = base; pitchMark.pitch = 60; pitchMark.pitch_part = "vocals"
+        XCTAssertEqual(MarkDetail.entryMode(model, pitchMark), .directEdit)
+        var stemMark = base; stemMark.stem = "vocals"
+        XCTAssertEqual(MarkDetail.entryMode(model, stemMark), .directEdit)
+        var harmMark = base; harmMark.harmonics = "gaps"
+        XCTAssertEqual(MarkDetail.entryMode(model, harmMark), .directEdit)
+        var chainMark = base; chainMark.chain = [ChainCard(kind: "denoise", on: true, amount: 0.4)]
+        XCTAssertEqual(MarkDetail.entryMode(model, chainMark), .directEdit)
+        var endingMark = base; endingMark.kind = .ending
+        XCTAssertEqual(MarkDetail.entryMode(model, endingMark), .directEdit)
+
+        // Tier 3: outside (lyrics / melody)
+        var lyricsMark = base; lyricsMark.kind = .other; lyricsMark.note = EasySound.lyrics.label
+        XCTAssertEqual(MarkDetail.entryMode(model, lyricsMark), .outside(.lyrics))
+        var melodyMark = base; melodyMark.kind = .melody
+        XCTAssertEqual(MarkDetail.entryMode(model, melodyMark), .outside(.melody))
+
+        // Tier 2: working (requested / pending render / failed render)
+        var requestedMark = base; requestedMark.requested = "2026-12-19T00:00:00Z"; requestedMark.kind = .melody
+        XCTAssertEqual(MarkDetail.entryMode(model, requestedMark), .working)
+        model.renderFailed["m1"] = "failed"
+        XCTAssertEqual(MarkDetail.entryMode(model, lyricsMark), .working)
+        model.renderFailed = [:]
+        model.renderWork["m1"] = DispatchWorkItem {}
+        XCTAssertEqual(MarkDetail.entryMode(model, lyricsMark), .working)
+        model.renderWork.values.forEach { $0.cancel() }
+        model.renderWork = [:]
+
+        // Tier 1: compare (keptOriginal / chosenMissing / shelved-only candidate)
+        var kept = requestedMark; kept.status = "resolved"; kept.chosen_candidate_id = "original"
+        XCTAssertEqual(MarkDetail.entryMode(model, kept), .compare)
+        var missing = requestedMark; missing.status = "resolved"; missing.chosen_candidate_id = "deleted-c"
+        XCTAssertEqual(MarkDetail.entryMode(model, missing), .compare)
+
+        let cand = try JSONDecoder().decode(Candidate.self, from: Data(#"{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m1","created":""}"#.utf8))
+        model.candidates = [cand]
+        model.archived = ["c1"]
+        XCTAssertTrue(model.shownCandidates(for: "m1").isEmpty)
+        XCTAssertEqual(model.archivedCandidates(for: "m1").count, 1)
+        XCTAssertEqual(MarkDetail.entryMode(model, requestedMark), .compare)
+    }
+
+    func testLateCandidateUpdatesDecisionAvailabilityWithoutChangingFixedEntryMode() throws {
+        let d = try makeProject("late-cand")
+        try writeMarks(d, [markRow("m1", 0.2, 0.8)])
+        let model = AppModel()
+        model.open(d)
+        let openedMark = try XCTUnwrap(model.mark("m1"))
+        let fixedEntry = MarkDetail.entryMode(model, openedMark)
+        XCTAssertEqual(fixedEntry, .ask)
+        XCTAssertFalse(MarkDetail.opensToCompare(model, openedMark))
+
+        // Late candidate arrives on disk
+        try FileManager.default.createDirectory(at: d.appendingPathComponent("candidates"), withIntermediateDirectories: true)
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48_000)!
+        buf.frameLength = 48_000
+        let f = try AVAudioFile(forWriting: d.appendingPathComponent("candidates/c1.wav"), settings: fmt.settings)
+        try f.write(from: buf)
+        try #"{"schema_version":1,"candidates":[{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m1","created":"2026-12-19T00:00:00.000+09:00"}]}"#
+            .write(to: d.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        model.reloadCandidates()
+
+        let updatedMark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertTrue(MarkDetail.opensToCompare(model, updatedMark))
+        XCTAssertEqual(fixedEntry, .ask)
+        // Reopening later enters compare directly.
+        XCTAssertEqual(MarkDetail.entryMode(model, updatedMark), .compare)
+    }
+
+    func testRenderFailureTrackingClearedOnRetrySuccessAndProjectSwitch() throws {
+        let d1 = try makeProject("rf-1")
+        let d2 = try makeProject("rf-2")
+        try writeMarks(d1, [markRow("m1", 0.2, 0.6), markRow("m2", 0.7, 1.0)])
+        try writeMarks(d2, [markRow("m1", 0.2, 0.6)])
+        let model = AppModel()
+        model.open(d1)
+
+        // Matching-generation failure sets renderFailed
+        model.renderFinished("m1", generation: 0, ok: false, text: "boom")
+        XCTAssertNotNil(model.renderFailed["m1"])
+
+        // Stale-generation failure is ignored
+        model.renderFailed.removeValue(forKey: "m1")
+        model.renderGeneration["m1"] = 2
+        model.renderFinished("m1", generation: 1, ok: false, text: "stale boom")
+        XCTAssertNil(model.renderFailed["m1"])
+
+        // Direct edit / easyFix clears renderFailed
+        model.renderFinished("m1", generation: 2, ok: false, text: "boom again")
+        XCTAssertNotNil(model.renderFailed["m1"])
+        model.setCard("m1", .denoise, on: true)
+        model.renderWork.values.forEach { $0.cancel() }
+        model.renderWork = [:]
+        XCTAssertNil(model.renderFailed["m1"])
+
+        // Successful render completion clears renderFailed
+        let curGen = model.renderGeneration["m1"] ?? 0
+        model.renderFinished("m1", generation: curGen, ok: false, text: "err")
+        XCTAssertNotNil(model.renderFailed["m1"])
+        model.renderFinished("m1", generation: curGen, ok: true, text: "ok")
+        XCTAssertNil(model.renderFailed["m1"])
+
+        // deleteMark clears renderFailed
+        model.renderFinished("m1", generation: curGen, ok: false, text: "err")
+        XCTAssertNotNil(model.renderFailed["m1"])
+        model.deleteMark("m1")
+        XCTAssertNil(model.renderFailed["m1"])
+
+        // open(other) and closeProject() clear renderFailed
+        model.renderFinished("m2", generation: 0, ok: false, text: "err")
+        XCTAssertNotNil(model.renderFailed["m2"])
+        model.open(d2)
+        XCTAssertTrue(model.renderFailed.isEmpty)
+        model.renderFinished("m1", generation: 0, ok: false, text: "err")
+        XCTAssertNotNil(model.renderFailed["m1"])
+        model.closeProject()
+        XCTAssertTrue(model.renderFailed.isEmpty)
+    }
+
+    func testVocalRetakeReadinessStates() throws {
+        let d = try makeProject("vr-ready")
+        try writeMarks(d, [markRow("p1", 0.4, 0.4), markRow("r1", 0.2, 0.8)])
+        let model = AppModel()
+        model.open(d)
+        let point = try XCTUnwrap(model.mark("p1"))
+        let range = try XCTUnwrap(model.mark("r1"))
+
+        XCTAssertEqual(model.vocalRetakeReadiness(for: point), .needsRange)
+        XCTAssertEqual(model.vocalRetakeReadiness(for: range), .needsSplit)
+
+        model.splittingStems = true
+        XCTAssertEqual(model.vocalRetakeReadiness(for: range), .splitting)
+        model.splittingStems = false
+
+        model.stems = StemsFile(
+            parts: [
+                StemPart(part: "vocals", name: "Lead", file: "stems/vocals-demo.wav", fix: true, pitch_ok: true),
+                StemPart(part: "instrumental", name: "Music", file: "stems/instrumental-demo.wav", fix: true, pitch_ok: true),
+            ],
+            source: .init(provider: "local-mlx", mode: "vocals", model: "kim-melband-roformer",
+                          weights_license: "MIT", sample_locked: true, residual_rms_db: -137)
+        )
+        XCTAssertEqual(model.vocalRetakeReadiness(for: range), .ready)
+    }
+
+    func testDecisionBarArchiveVisibilityAndMidClickTargetGuard() {
+        XCTAssertFalse(DecisionBar.shouldShowArchive(shownCount: 0, shelvedCount: 0))
+        XCTAssertFalse(DecisionBar.shouldShowArchive(shownCount: 1, shelvedCount: 0))
+        XCTAssertTrue(DecisionBar.shouldShowArchive(shownCount: 2, shelvedCount: 0))
+        XCTAssertTrue(DecisionBar.shouldShowArchive(shownCount: 1, shelvedCount: 1))
+        XCTAssertFalse(DecisionBar.shouldShowArchive(shownCount: 0, shelvedCount: 1))
+
+        XCTAssertTrue(DecisionBar.canCommit(targetMarkID: "m1", targetCandidateID: "c1", currentSelectedMarkID: "m1", currentHeardCandidateID: "c1"))
+        XCTAssertTrue(DecisionBar.canCommit(targetMarkID: "m1", targetCandidateID: nil, currentSelectedMarkID: "m1", currentHeardCandidateID: nil))
+        XCTAssertFalse(DecisionBar.canCommit(targetMarkID: "m1", targetCandidateID: "c1", currentSelectedMarkID: "m2", currentHeardCandidateID: "c1"))
+        XCTAssertFalse(DecisionBar.canCommit(targetMarkID: "m1", targetCandidateID: "c1", currentSelectedMarkID: "m1", currentHeardCandidateID: "c2"))
+        XCTAssertFalse(DecisionBar.canCommit(targetMarkID: "m1", targetCandidateID: "c1", currentSelectedMarkID: "m1", currentHeardCandidateID: nil))
+    }
+
+    func testClearEasyOutsideSingleUndoStep() throws {
+        let d = try makeProject("clear-outside")
+        try writeMarks(d, [markRow("m1", 0.2, 0.8)])
+        let model = AppModel()
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.undoManager = undo
+        model.open(d)
+
+        undo.beginUndoGrouping()
+        model.easyFix("m1", .lyrics)
+        undo.endUndoGrouping()
+        XCTAssertEqual(model.easyOutside(try XCTUnwrap(model.mark("m1"))), .lyrics)
+
+        undo.beginUndoGrouping()
+        model.clearEasyOutside("m1")
+        undo.endUndoGrouping()
+        let cleared = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(cleared.kind, .noise)
+        XCTAssertEqual(cleared.note, "")
+        XCTAssertNil(model.easyOutside(cleared))
+
+        undo.undo()
+        let restored = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(restored.kind, .other)
+        XCTAssertEqual(restored.note, EasySound.lyrics.label)
+        XCTAssertEqual(model.easyOutside(restored), .lyrics)
+    }
+
+    func testDecisionBarFourLanguageWidthsFit344pt() throws {
+        let catalogURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Localizable.xcstrings")
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: catalogURL)) as? [String: Any])
+        let strings = try XCTUnwrap(raw["strings"] as? [String: [String: Any]])
+        let chooseEntry = try XCTUnwrap(strings["이걸로 선택"])
+        let keepEntry = try XCTUnwrap(strings["mark.decision.keepOriginal"])
+
+        func localized(_ entry: [String: Any], key: String, lang: String) -> String {
+            let locs = entry["localizations"] as? [String: [String: Any]]
+            let unit = locs?[lang]?["stringUnit"] as? [String: String]
+            return unit?["value"] ?? key
+        }
+
+        let font = NSFont.systemFont(ofSize: DecisionBar.buttonFontSize, weight: .semibold)
+        let innerWidth = 344 - DecisionBar.horizontalPadding * 2
+        for lang in ["ko", "en", "ja", "zh-Hans"] {
+            let chooseText = localized(chooseEntry, key: "이걸로 선택", lang: lang)
+            let keepText = localized(keepEntry, key: "원본 유지", lang: lang)
+            let chooseW = ceil((chooseText as NSString).size(withAttributes: [.font: font]).width) + DecisionBar.buttonPadding * 2
+            let keepW = ceil((keepText as NSString).size(withAttributes: [.font: font]).width) + DecisionBar.buttonPadding * 2
+            let total = chooseW + keepW + DecisionBar.archiveIconSize + DecisionBar.buttonSpacing * 2
+            XCTAssertLessThanOrEqual(total, innerWidth, "\(lang) DecisionBar overflow: \(total) > \(innerWidth) (\(chooseText) / \(keepText))")
+        }
+    }
+
+    // MARK: - Phase 3: Unified TopBar, PaneTools & Project List Summary Cache
+
+    func testTopBar960ptFourLanguageBudget() throws {
+        let catalogURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Localizable.xcstrings")
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: catalogURL)) as? [String: Any])
+        let strings = try XCTUnwrap(rootStrings(raw))
+        let listEntry = try XCTUnwrap(strings["곡 목록"])
+        let shortSaveEntry = try XCTUnwrap(strings["topbar.save.short"])
+
+        func localized(_ entry: [String: Any], key: String, lang: String) -> String {
+            let locs = entry["localizations"] as? [String: [String: Any]]
+            let unit = locs?[lang]?["stringUnit"] as? [String: String]
+            return unit?["value"] ?? key
+        }
+
+        XCTAssertEqual(TopBar.speedMenuWidth, 64)
+        let listFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        let saveFont = NSFont.systemFont(ofSize: TopBar.saveFontSize, weight: .semibold)
+        let innerWidth = 960 - TopBar.outerPadding * 2
+
+        for lang in ["ko", "en", "ja", "zh-Hans"] {
+            let listText = localized(listEntry, key: "곡 목록", lang: lang)
+            let saveText = localized(shortSaveEntry, key: "저장…", lang: lang)
+            let listW = 5 + 5 + ceil((listText as NSString).size(withAttributes: [.font: listFont]).width) + 16
+            let saveW = ceil((saveText as NSString).size(withAttributes: [.font: saveFont]).width) + TopBar.saveHorizontalPadding * 2
+            let baseTotal = listW
+                + (TopBar.transportBackWidth + 4 + TopBar.transportPlayWidth)
+                + TopBar.timeReadoutWidth
+                + TopBar.iconButtonWidth          // loop icon
+                + TopBar.speedMenuWidth
+                + TopBar.iconButtonWidth * 3      // undo + settings + overflow
+                + saveW
+                + TopBar.itemSpacing * 9
+            XCTAssertLessThanOrEqual(baseTotal, innerWidth, "\(lang) TopBar 960pt base overflow: \(baseTotal) > \(innerWidth) (\(listText) / \(saveText))")
+
+            // Level 6 keeps divider + titleMax(88) visible in the 960pt bar
+            let withTitleTotal = baseTotal + (1 + 12 + TopBar.itemSpacing) + (88 + TopBar.itemSpacing)
+            XCTAssertLessThanOrEqual(withTitleTotal, innerWidth, "\(lang) TopBar 960pt level-6 title overflow: \(withTitleTotal) > \(innerWidth)")
+        }
+    }
+
+    private func rootStrings(_ raw: [String: Any]) -> [String: [String: Any]]? {
+        raw["strings"] as? [String: [String: Any]]
+    }
+
+    func testPaneToolStripAlwaysExposesAllToolsAndSwitchesCleanly() throws {
+        let d = try makeProject("pane-tools")
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(PanePage.allCases, [.checkup, .stems, .master])
+        for page in PanePage.allCases {
+            XCTAssertFalse(page.title.isEmpty)
+            XCTAssertFalse(page.stripTitle.isEmpty)
+        }
+        XCTAssertNil(model.activePanePage)
+
+        model.openTool(.stems)
+        XCTAssertEqual(model.activePanePage, .stems)
+        model.openTool(.stems)
+        XCTAssertEqual(model.activePanePage, .stems)
+
+        model.showTool(.checkup)
+        XCTAssertEqual(model.activePanePage, .checkup)
+        model.showTool(.checkup)
+        XCTAssertEqual(model.activePanePage, .checkup)
+        model.showTool(.master)
+        XCTAssertEqual(model.activePanePage, .master)
+
+        model.closeTool()
+        XCTAssertNil(model.activePanePage)
+
+        model.showTool(.stems)
+        XCTAssertEqual(model.activePanePage, .stems)
+        model.open(d)
+        XCTAssertNil(model.activePanePage)
+    }
+
+    func testProjectListSummaryCacheAccuracyCorruptionAndInvalidation() throws {
+        let cache = ProjectListSummaryCache()
+
+        // 1. Fresh song
+        let fresh = try makeProject("sum-fresh")
+        XCTAssertEqual(cache.summary(for: fresh).status, .fresh)
+        let missesAfterFresh = cache.missCount
+        // Repeated call hits cache
+        XCTAssertEqual(cache.summary(for: fresh).status, .fresh)
+        XCTAssertEqual(cache.missCount, missesAfterFresh)
+
+        // 2. Waiting (1 shown fix + 1 chosenMissing = 2; archived-only does not wait)
+        let waiting = try makeProject("sum-waiting")
+        try writeMarks(waiting, [
+            markRow("m1", 0.1, 0.4),
+            #"{"id":"m2","start":0.5,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"missing","created":"","updated":""}"#,
+            markRow("m3", 0.9, 1.0),
+        ])
+        try #"{"schema_version":1,"candidates":[{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m1","created":""},{"id":"c2","number":2,"label":"c2","file":"candidates/c2.wav","mark_id":"m3","created":""}]}"#
+            .write(to: waiting.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        try #"{"schema_version":1,"lyrics_offset":0,"archived_candidates":["c2"]}"#
+            .write(to: waiting.appendingPathComponent("app.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: waiting).status, .waiting(2))
+
+        // Invalidating via app.json stamp change updates archived exclusion
+        let missBeforeAppChange = cache.missCount
+        try #"{"schema_version":1,"lyrics_offset":0,"archived_candidates":[]}"#
+            .write(to: waiting.appendingPathComponent("app.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: waiting).status, .waiting(3))
+        XCTAssertGreaterThan(cache.missCount, missBeforeAppChange)
+
+        // 3. All done
+        let done = try makeProject("sum-done")
+        try writeMarks(done, [
+            #"{"id":"m1","start":0.1,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"original","created":"","updated":""}"#,
+            #"{"id":"m2","start":0.5,"end":0.8,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"c1","created":"","updated":""}"#,
+        ])
+        try #"{"schema_version":1,"candidates":[{"id":"c1","number":1,"label":"c1","file":"candidates/c1.wav","mark_id":"m2","created":""}]}"#
+            .write(to: done.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: done).status, .allDone(2))
+
+        // 4. In progress (fresh mark, no fixes)
+        let prog = try makeProject("sum-prog")
+        try writeMarks(prog, [markRow("m1", 0.1, 0.4)])
+        XCTAssertEqual(cache.summary(for: prog).status, .inProgress(1))
+
+        // 5. Beat project
+        let beatDir = fresh.deletingLastPathComponent().appendingPathComponent("sum-beat")
+        try FileManager.default.createDirectory(at: beatDir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: beatDir) }
+        try #"{"kind":"beat","title":"My Beat"}"#
+            .write(to: beatDir.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        let beatSummary = cache.summary(for: beatDir)
+        XCTAssertEqual(beatSummary.kind, .beat)
+        XCTAssertEqual(beatSummary.title, "My Beat")
+        XCTAssertEqual(beatSummary.status, .beat)
+
+        // 6. Unreadable marks / candidates / project
+        let badMarks = try makeProject("sum-bad-marks")
+        try "{not json".write(to: badMarks.appendingPathComponent("marks.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: badMarks).status, .unreadable)
+
+        let badCands = try makeProject("sum-bad-cands")
+        try "{not json".write(to: badCands.appendingPathComponent("candidates.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: badCands).status, .unreadable)
+
+        let badProj = fresh.deletingLastPathComponent().appendingPathComponent("sum-bad-proj")
+        try FileManager.default.createDirectory(at: badProj, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: badProj) }
+        try "{not json".write(to: badProj.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(cache.summary(for: badProj).status, .unreadable)
+    }
+
+    func testLoadRecentSummariesSummarizesAllProjects() async throws {
+        var urls: [URL] = []
+        for i in 0..<6 {
+            urls.append(try makeProject("vis-\(i)"))
+        }
+        let model = AppModel()
+        model.loadRecentSummaries(for: urls)
+        await model.recentSummaryTask?.value
+
+        XCTAssertEqual(model.recentSummaries.count, 6)
+        XCTAssertEqual(model.projectSummaryCache.missCount, 6)
+        for i in 0..<6 {
+            XCTAssertNotNil(model.recentSummaries[urls[i].standardizedFileURL])
+        }
+    }
+
+    // MARK: - Phase 4: Dual-stage timeline, TakeBar budget, DiffPeaks, and mode retirement
+
+    func testDualStageOverviewHorizontalInvarianceAndSplitHeights() throws {
+        let d = try makeProject("dual-layout")
+        let model = AppModel()
+        model.open(d)
+        let timeline = TimelineContentView(model: model)
+
+        // 960x540 window -> 615x484 timeline bounds
+        timeline.frame = NSRect(x: 0, y: 0, width: 615, height: 484)
+        model.showDetailStage = false
+        let closedX0 = timeline.overviewX(0)
+        let closedX1 = timeline.overviewX(model.duration)
+        XCTAssertEqual(closedX0, EasyStage.margin)
+        XCTAssertEqual(closedX1, 615 - EasyStage.margin)
+
+        model.showDetailStage = true
+        timeline.fitAll()
+        XCTAssertEqual(timeline.overviewX(0), TimelineLayout.gutterPlain, accuracy: 1e-6)
+        XCTAssertEqual(timeline.overviewX(model.duration), 615, accuracy: 1e-6)
+        XCTAssertEqual(timeline.overviewX(model.duration * 0.4), timeline.x(model.duration * 0.4), accuracy: 1e-6)
+        XCTAssertEqual(timeline.layout.overviewHeight, 120)
+        XCTAssertEqual(timeline.layout.pinnedHeight, 172)
+
+        // Banner-squeezed 960x540 (615x448) clamps overview to 84pt to preserve 312pt detail room
+        let squeezed = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 615, height: 448), showSpectrum: true,
+                                      gutter: TimelineLayout.gutterPlain, takeCount: 1, pairedSpectrum: true, detailOpen: true)
+        XCTAssertEqual(squeezed.overviewHeight, 84)
+        XCTAssertEqual(squeezed.pinnedHeight, 136)
+        XCTAssertEqual(squeezed.bounds.height - squeezed.pinnedHeight, 312)
+
+        // Default 1180x780 (835x724)
+        let regular = TimelineLayout(bounds: CGRect(x: 0, y: 0, width: 835, height: 724), showSpectrum: true,
+                                     gutter: TimelineLayout.gutterPlain, takeCount: 1, pairedSpectrum: true, detailOpen: true)
+        XCTAssertEqual(regular.overviewHeight, 120)
+        XCTAssertEqual(regular.pinnedHeight, 172)
+
+        // Sticky takeHeader + diff + dual spectrogram fit inside 615x484 after revealSpectrum()
+        try writeMarks(d, [markRow("m1", 0.1, 0.5)])
+        try writeFixes(d, [("c1", 1, "m1")])
+        model.open(d)
+        timeline.frame = NSRect(x: 0, y: 0, width: 615, height: 484)
+        model.showDetailStage = true
+        model.selectMark("m1")
+        model.showSpectrum = true
+        timeline.revealSpectrum()
+        let L = timeline.layout
+        XCTAssertTrue(L.isTakeHeaderStuck)
+        XCTAssertEqual(L.takeHeaderRect.minY, L.pinnedHeight, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(L.diffRect.minY, L.takeHeaderRect.maxY - 0.5)
+        XCTAssertLessThanOrEqual(L.spectro.maxY, 484.5)
+        XCTAssertEqual(L.spectroLanes.count, 2)
+        XCTAssertGreaterThanOrEqual(L.spectroLanes[0].height, 112)
+        XCTAssertGreaterThanOrEqual(L.spectroLanes[1].height, 112)
+    }
+
+    func testDualStageIndependentCoordsViewportHandleAndZoomOpensDetail() throws {
+        let d = try makeProject("dual-coords")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        let size = CGSize(width: 615, height: 484)
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        let timeline = TimelineContentView(model: model)
+        timeline.frame = NSRect(origin: .zero, size: size)
+        let root = NSView(frame: NSRect(origin: .zero, size: size))
+        root.addSubview(timeline)
+        win.contentView = root
+
+        // Closed detail stage: opening a mark does NOT auto-open detail stage
+        model.showDetailStage = false
+        model.openMarkToListen("m1")
+        XCTAssertFalse(model.showDetailStage)
+
+        // Zoom-in opens detail stage and zooms around cursor
+        timeline.zoomInFromUser(by: 4.0, around: timeline.overviewX(0.5))
+        XCTAssertTrue(model.showDetailStage)
+        XCTAssertLessThan(timeline.visibleSeconds, timeline.duration)
+        let beforePan = timeline.viewStart
+        let countBefore = model.marks.count
+
+        // Dragging the dedicated viewport handle pans detail viewport without adding a marker
+        let S = timeline.easyStage
+        let handle = try XCTUnwrap(timeline.overviewViewportHandle(in: S))
+        func drag(_ a: CGPoint, to b: CGPoint) {
+            let p1 = timeline.convert(a, to: nil)
+            let p2 = timeline.convert(b, to: nil)
+            timeline.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: p1, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            timeline.mouseDragged(with: NSEvent.mouseEvent(with: .leftMouseDragged, location: p2, modifierFlags: [], timestamp: 0.1, windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+            timeline.mouseUp(with: NSEvent.mouseEvent(with: .leftMouseUp, location: p2, modifierFlags: [], timestamp: 0.2, windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!)
+        }
+        drag(CGPoint(x: handle.midX, y: handle.midY), to: CGPoint(x: handle.midX + 120, y: handle.midY))
+        XCTAssertEqual(model.marks.count, countBefore)
+        XCTAssertNotEqual(timeline.viewStart, beforePan)
+
+        // Dragging top overview waveform BELOW handle creates marker at overviewT even while detail is zoomed
+        timeline.setView(0.4, 0.5)   // 10x zoom on detail
+        let ovY = S.wave.maxY - 12
+        drag(CGPoint(x: timeline.overviewX(0.65), y: ovY), to: CGPoint(x: timeline.overviewX(0.85), y: ovY))
+        XCTAssertEqual(model.marks.count, countBefore + 1)
+        let added = try XCTUnwrap(model.selectedMark)
+        XCTAssertEqual(added.start, 0.65 * model.duration, accuracy: 0.03)
+        XCTAssertEqual(added.end, 0.85 * model.duration, accuracy: 0.03)
+
+        // ⌘2 helper opens detail stage if closed and enables spectrogram
+        model.showDetailStage = false
+        model.showSpectrum = false
+        model.setSpectrumVisible(true)
+        XCTAssertTrue(model.showDetailStage)
+        XCTAssertTrue(model.spectrumShown)
+        model.stop()
+    }
+
+    func testTakeBarFourLanguageBudgetWithin419pt() throws {
+        let catalogURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Localizable.xcstrings")
+        let data = try Data(contentsOf: catalogURL)
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(root["strings"] as? [String: Any])
+
+        func loc(_ key: String, _ lang: String) -> String {
+            guard lang != "ko" else { return key }
+            let entry = strings[key] as? [String: Any]
+            let locs = entry?["localizations"] as? [String: Any]
+            let unit = (locs?[lang] as? [String: Any])?["stringUnit"] as? [String: Any]
+            return unit?["value"] as? String ?? key
+        }
+        func width(_ s: String, size: CGFloat, weight: NSFont.Weight = .semibold) -> CGFloat {
+            (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width
+        }
+
+        let budget: CGFloat = 419
+        for lang in ["ko", "en", "ja", "zh-Hans"] {
+            let orig = loc("원본", lang)
+            let fix = loc("수정본 %lld", lang).replacingOccurrences(of: "%lld", with: "7")
+            let diff = loc("차이 듣기", lang)
+            let ret = loc("수정본 듣기", lang)
+            let segW = width(orig, size: 12) + width(fix, size: 12) + TakeBar.segmentedChrome
+            let diffW = max(width(diff, size: 12), width(ret, size: 12)) + TakeBar.diffTextPadding
+            let noKeysTotal = TakeBar.horizontalPadding * 2 + segW + TakeBar.groupSpacing + diffW
+            XCTAssertLessThanOrEqual(noKeysTotal, budget, "\(lang) TakeBar noKeys overflow: \(noKeysTotal) > \(budget)")
+        }
+    }
+
+    func testDiffPeaksDoesNotCancelStereoAntiPhase() throws {
+        let frames = 128
+        var sa = [Float](repeating: 0, count: frames * 2)
+        for f in 0..<frames {
+            sa[f * 2] = 0.5
+            sa[f * 2 + 1] = -0.5
+        }
+        let sb = [Float](repeating: 0, count: frames * 2)
+        let a = PCM(frames: frames, channels: 2, sampleRate: 48_000, data: sa.withUnsafeBytes { Data($0) })
+        let b = PCM(frames: frames, channels: 2, sampleRate: 48_000, data: sb.withUnsafeBytes { Data($0) })
+        let peaks = DiffPeaks(original: a, fixed: b, frames: 0..<frames)
+        XCTAssertEqual(peaks.top, 0.5, accuracy: 1e-5)
+    }
+
+    func testStageShortcutsWorkWithoutModeBlockingAndRespectDataAvailability() throws {
+        let d = try makeProject("stage-shortcuts")
+        try writeMarks(d, [markRow("m1", 0.1, 0.4)])
+        try writeFixes(d, [("c1", 1, "m1"), ("c2", 2, "m1")])
+        let model = AppModel()
+        model.open(d)
+        model.showDetailStage = false
+        XCTAssertFalse(model.hasNotes)
+        XCTAssertFalse(model.hasStems)
+        XCTAssertFalse(model.canFoldTakes)
+
+        model.selectMark("m1")
+        XCTAssertTrue(model.canFoldTakes)
+
+        model.setTakesExpandedFromMenu(true)
+        XCTAssertTrue(model.showDetailStage)
+        XCTAssertFalse(model.takesFolded)
+
+        model.setDetailStage(false)
+        model.setSpectrumVisible(true)
+        XCTAssertTrue(model.showDetailStage)
+        XCTAssertTrue(model.spectrumShown)
+
+        model.setDetailStage(false)
+        model.setStemsVisibleFromMenu(true)
+        XCTAssertTrue(model.showDetailStage)
+        XCTAssertTrue(model.showStems)
+
+        model.setDetailStage(false)
+        model.setNotesVisibleFromMenu(true)
+        XCTAssertTrue(model.showDetailStage)
+    }
+
+    func testOpenToolPreservesSelectedMarkAndCloseToolReturns() throws {
+        let d = try makeProject("tool-overlay")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        XCTAssertEqual(model.selectedMarkID, "m1")
+
+        model.openTool(.stems)
+        XCTAssertEqual(model.activePanePage, .stems)
+        XCTAssertEqual(model.selectedMarkID, "m1")
+
+        model.closeTool()
+        XCTAssertNil(model.activePanePage)
+        XCTAssertEqual(model.selectedMarkID, "m1")
+    }
+
+    func testAskEntryHidesDecisionBarUntilFixExists() throws {
+        let d = try makeProject("ask-hides-bar")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        let mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertTrue(MarkDetail.hidesDecisionBar(model, mark))
+
+        try writeFixes(d, [("c1", 1, "m1")])
+        model.poll()
+        XCTAssertFalse(MarkDetail.hidesDecisionBar(model, mark))
+    }
+
+    func testDeleteMarkHidesOrphanedCandidatesAndResetsPlayingSlot() throws {
+        let d = try makeProject("orphan-hide")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        try writeFixes(d, [("c1", 1, "m1")])
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        wait { model.loadedSlots.contains(1) }
+        model.setActive(1)
+        XCTAssertEqual(model.activeSlot, 1)
+
+        model.deleteMark("m1")
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertTrue(model.visibleComparisonFixes.isEmpty)
+        XCTAssertEqual(model.orphanedCandidates.map(\.id), ["c1"])
+
+        model.undoDelete()
+        XCTAssertTrue(model.orphanedCandidates.isEmpty)
+        XCTAssertEqual(model.shownCandidates(for: "m1").map(\.id), ["c1"])
+    }
+
+    func testAdHocFourSecondLoopDoesNotPolluteSelectionOrMark() throws {
+        let d = try makeProject("adhoc-loop")
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let f = try AVAudioFile(forWriting: d.appendingPathComponent("audio.wav"), settings: fmt.settings)
+        let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 48_000 * 10)!
+        buf.frameLength = 48_000 * 10
+        try f.write(from: buf)
+        f.close()
+        let meta = #"{"schema_version":1,"title":"adhoc-loop","slug":"adhoc-loop","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":10.0}"#
+        try meta.write(to: d.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+
+        let model = AppModel()
+        model.open(d)
+        model.seek(5.0)
+        model.setLoopingByUser(true)
+
+        XCTAssertTrue(model.looping)
+        XCTAssertNil(model.selection)
+        let ad = try XCTUnwrap(model.adHocLoopRange)
+        XCTAssertEqual(ad.lowerBound, 3.0, accuracy: 0.05)
+        XCTAssertEqual(ad.upperBound, 7.0, accuracy: 0.05)
+
+        // M creates a point mark without absorbing adHocLoopRange
+        model.addMark()
+        let m = try XCTUnwrap(model.marks.first)
+        XCTAssertTrue(m.isPoint)
+        XCTAssertEqual(m.start, 5.0, accuracy: 0.05)
+
+        // Seeking outside clears adHocLoopRange
+        model.selectMark(nil)
+        model.seek(5.0)
+        model.setLoopingByUser(true)
+        XCTAssertNotNil(model.adHocLoopRange)
+        model.seek(9.0)
+        XCTAssertNil(model.adHocLoopRange)
+
+        // Failure on a song shorter than 0.02s does not clobber userDisabledLoop
+        let empty = AppModel()
+        empty.userDisabledLoop = true
+        empty.setLoopingByUser(true)
+        XCTAssertTrue(empty.userDisabledLoop)
+        XCTAssertFalse(empty.looping)
+        XCTAssertNil(empty.adHocLoopRange)
+        model.stop()
+    }
+
+    func testIsLibraryWarningLineFiltersHFHubNotice() {
+        XCTAssertTrue(AppModel.isLibraryWarningLine("Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads."))
+        XCTAssertFalse(AppModel.isLibraryWarningLine("모델 내려받는 중… (subroformer, 약 207 MB)"))
+    }
+
+    func testValidAndMissingChosenFixesSeparation() throws {
+        let d = try makeProject("chosen-valid")
+        try writeMarks(d, [
+            #"{"id":"m1","start":0.1,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"c1","created":"","updated":""}"#,
+            #"{"id":"m2","start":0.4,"end":0.6,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"original","created":"","updated":""}"#,
+            #"{"id":"m3","start":0.6,"end":0.9,"kind":"noise","note":"","amount":"normal","keep":["melody"],"status":"resolved","chosen_candidate_id":"missing-id","created":"","updated":""}"#,
+        ])
+        try writeFixes(d, [("c1", 1, "m1")])
+
+        let model = AppModel()
+        model.open(d)
+        XCTAssertEqual(model.validChosenFixes.map(\.number), [1])
+        XCTAssertEqual(model.validChosenFixes.map(\.candidate.id), ["c1"])
+        XCTAssertEqual(model.missingChosenMarks, [3])
+        model.stop()
+    }
+}
+
+private extension AppModel {
+    func mark(_ id: String) -> Mark? { marks.first { $0.id == id } }
 }

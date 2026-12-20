@@ -197,6 +197,7 @@ extension AppModel {
         // only its own words: a warning or news said meanwhile (marks.json, AI marks) stays
         if slot == 0, status == String(localized: "오디오 읽는 중…") { status = "" }
         applyGains()
+        if slot == 0 { autoCheckupIfNeeded() }
         if slot == Player.spareSlot, let id = spareCandidateID, spareLoadingID == id {
             spareLoadingID = nil
             if let w = spareListen, let c = candidates.first(where: { $0.id == id }) {

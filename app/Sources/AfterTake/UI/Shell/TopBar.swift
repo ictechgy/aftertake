@@ -1,40 +1,58 @@
 import SwiftUI
 
-// MARK: top bar
+// MARK: - Unified 56pt TopBar
 
 private struct SongTimeLabel: View {
     @ObservedObject var clock: PlayClock
     var body: some View {
         Text(Fmt.time(clock.time))
-            .font(Theme.digits(18, weight: .bold))
+            .font(Theme.digits(15.5, weight: .bold))
             .foregroundStyle(Color(Theme.ink))
-            .frame(width: 66, alignment: .leading)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
-/// The control bar (2026-12-12): the song's name, the transport, one readout (the time, what is heard, the range
-/// worked on), 구간 반복 and the level, then the tools. The transport and the readout keep their place whether a
-/// marker is open or not; at an open marker the 원본 | 수정본 switch is on the timeline, over its fixed versions.
+/// Unified control bar for the song workbench (56pt height, 960pt 4-language budget).
+/// Transport and the two-line readout keep fixed widths so playing or toggling shortcuts never shifts controls.
 struct TopBar: View {
     @ObservedObject var model: AppModel
     @AppStorage("abHintSeen") private var abHintSeen = false
+    @State private var speedHover = false
 
-    /// The bar at one level of detail. A narrower window drops, in turn: the speed's four buttons for a menu, the
-    /// shortcut letters and the zoom icons, the level and what-is-heard, then the song's name, 구간 반복's word and
-    /// the second 고친 곡 저장… (the panel has one, and ⌘S).
+    static let barHeight: CGFloat = 56
+    static let outerPadding: CGFloat = 16
+    static let itemSpacing: CGFloat = 6
+    static let transportBackWidth: CGFloat = 34
+    static let transportPlayWidth: CGFloat = 44
+    static let timeReadoutWidth: CGFloat = 128
+    static let rangeReadoutWidth: CGFloat = 132
+    static let meterWidth: CGFloat = 68
+    static let iconButtonWidth: CGFloat = 34
+    static let speedMenuWidth: CGFloat = 64
+    static let saveFontSize: CGFloat = 13
+    static let saveHorizontalPadding: CGFloat = 12
+
+    fileprivate enum PillMode { case full, compact, none }
+
     fileprivate struct Detail {
-        var speedMenu = false, keys = true, zoom = true, meter = true, heard = true, title = true, save = true
-        var loopWord = true, compactPill = false
+        var titleMax: CGFloat = 160
+        var zoom = true
+        var range = true
+        var meter = true
+        var loopWord = true
+        var pill: PillMode = .full
+        var shortSave = false
+
         static let levels: [Detail] = [
             Detail(),
-            Detail(speedMenu: true, compactPill: true),
-            // the key hints go before the zoom buttons: with the 원본 | 완성본 switch in the bar a 1440-pt window
-            // has no room for both, and the hints are also in the buttons' help
-            Detail(speedMenu: true, keys: false, compactPill: true),
-            Detail(speedMenu: true, keys: false, zoom: false, compactPill: true),
-            Detail(speedMenu: true, keys: false, zoom: false, meter: false, heard: false, compactPill: true),
-            Detail(speedMenu: true, keys: false, zoom: false, meter: false, heard: false, title: false, save: false,
-                   loopWord: false, compactPill: true),
+            Detail(loopWord: false, pill: .compact),
+            Detail(loopWord: false, pill: .none),
+            Detail(meter: false, loopWord: false, pill: .none),
+            Detail(zoom: false, meter: false, loopWord: false, pill: .none),
+            Detail(titleMax: 110, zoom: false, meter: false, loopWord: false, pill: .none, shortSave: true),
+            Detail(titleMax: 88, zoom: false, range: false, meter: false, loopWord: false, pill: .none, shortSave: true),
+            Detail(titleMax: 0, zoom: false, range: false, meter: false, loopWord: false, pill: .none, shortSave: true),
         ]
     }
 
@@ -42,140 +60,406 @@ struct TopBar: View {
         ViewThatFits(in: .horizontal) {
             ForEach(Detail.levels.indices, id: \.self) { bar(Detail.levels[$0]) }
         }
-        .padding(.horizontal, 16)
-        .frame(height: 54)
+        .padding(.horizontal, Self.outerPadding)
+        .frame(height: Self.barHeight)
         .studioBar()
+        .sheet(isPresented: $model.showHelpSheet) {
+            EasyHelpSheet(model: model) { model.showHelpSheet = false }
+        }
     }
 
     private func bar(_ d: Detail) -> some View {
-        // the timeline's fold row holds the switch while a marker's fixed versions are open
-        let lanes = model.selectedMark != nil && model.compareFix != nil
-        return HStack(spacing: 10) {
-            // left: the way back to the song list, and what is open
+        let lanes = model.showDetailStage && model.selectedMark != nil && model.compareFix != nil
+        return HStack(spacing: Self.itemSpacing) {
             SongListButton(model: model, size: 12.5)
-            if d.title {
+                .frame(height: 34)
+
+            if d.titleMax > 0 {
+                Rectangle()
+                    .fill(Color(Theme.edge))
+                    .frame(width: 1, height: 18)
+                    .padding(.horizontal, 6)
                 Text(model.title)
                     .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(Color(Theme.ink))
                     .lineLimit(1)
-                    .frame(maxWidth: 150, alignment: .leading)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: d.titleMax, alignment: .leading)
+                    .help(model.title)
             }
 
             HStack(spacing: 4) {
-                IconButton(symbol: "backward.end.fill", help: String(localized: "처음으로 (Home)")) { model.goToStart() }
+                Button { model.goToStart() } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.ink))
+                        .frame(width: Self.transportBackWidth, height: 34)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "처음으로 (Home)"))
+                .accessibilityLabel(String(localized: "처음으로"))
+
                 Button { model.togglePlay() } label: {
                     PlayGlyph(playing: model.isPlaying)
                         .fill(Color(Theme.primaryInk))
                         .frame(width: 12, height: 12)
-                        .frame(width: 40, height: 30)
+                        .frame(width: Self.transportPlayWidth, height: 34)
                         .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.ink)))
                 }
                 .buttonStyle(.plain)
                 .help(model.isPlaying ? String(localized: "일시정지 (Space)") : String(localized: "재생 (Space)"))
                 .accessibilityLabel(model.isPlaying ? String(localized: "일시정지") : String(localized: "재생"))
             }
+            .fixedSize()
 
-            Readout(model: model, heardCell: d.heard)
+            Readout(model: model, showRange: d.range)
 
-            Button { model.looping.toggle() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "repeat").font(.system(size: 12, weight: .bold))
-                    if d.loopWord { Text("구간 반복").lineLimit(1) }
-                    if d.keys { KeyHint(key: "L", ink: model.looping ? Theme.ink : Theme.sub) }
-                }
+            if d.meter {
+                LevelMeter(model: model, clock: model.clock)
+                    .frame(width: Self.meterWidth, alignment: .leading)
             }
-            .buttonStyle(ToggleButtonStyle(on: model.looping))
-            .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "선택한 구간이나 마커를 반복 재생 (L)"))
+
+            Button { model.toggleLoopingByUser() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "repeat").font(.system(size: 12, weight: .bold))
+                    if d.loopWord { Text("구간 반복").lineLimit(1).fixedSize() }
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(model.looping ? Theme.ink : Theme.sub))
+                .padding(.horizontal, d.loopWord ? 10 : 0)
+                .frame(width: d.loopWord ? nil : Self.iconButtonWidth, height: 34)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                    .fill(Color(model.looping ? Theme.selected : Theme.lane)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                    .strokeBorder(Color(model.looping ? Theme.ink : Theme.edge), lineWidth: model.looping ? 1.5 : 1))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(model.looping ? String(localized: "구간 반복 끄기 (L)") : String(localized: "구간 반복 (L) · 구간이 없으면 현재 위치 앞뒤 2초를 반복해요"))
             .accessibilityLabel(model.looping ? String(localized: "구간 반복, 켜짐") : String(localized: "구간 반복, 꺼짐"))
             .fixedSize()
 
-            if d.meter { LevelMeter(model: model, clock: model.clock) }
+            speedControl
 
-            // the 완성본, a codec preview or a fixed version without a marker against the original (` flips them).
-            // At an open marker this switch is on the timeline, over that marker's fixed versions.
+            activeShortcutPills
+
             if !lanes {
-                if let c = model.codecPair, let v = model.codecVersion(slot: c) {
-                    // 코덱 미리듣기: the 완성본 against one codec version (` flips them; 0 and 1–9 leave the pair)
-                    Segmented(items: [(0, String(localized: "완성본")),
-                                      (1, model.activeSlot == c ? model.activeLabel : AppModel.codecName(v))],
-                              selection: Binding(get: { model.activeSlot == Player.masterSlot ? 0 : 1 },
-                                                 set: { s in if (s == 0) != (model.activeSlot == Player.masterSlot) { model.toggleAB() } }),
-                              compact: true)
-                    .frame(maxWidth: 220, alignment: .leading)
-                    .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요")
-                } else if model.master != nil || model.activeSlot != 0 || model.candidates.contains(where: { $0.mark_id == nil }) {
-                    Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
-                              selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
-                                                 set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
-                              compact: true, keys: d.keys ? [0: "0"] : [:], tints: [1: Theme.candidate])
-                    .frame(maxWidth: 220, alignment: .leading)
-                    .help("원본과 수정본 전환 (` 키). 마커를 열면 그 마커의 수정본이 타임라인에 줄로 놓이고, 숫자 키로 골라 들어요")
-                    .anchorPreference(key: ABSwitchAnchor.self, value: .bounds) { $0 }
-                    .onChange(of: model.activeSlot) { _, _ in if !AppModel.debugRun { abHintSeen = true } }
-                }
-            }
-            if d.heard, let band = model.bandSolo ? model.soloBand : nil {
-                Text("\(Fmt.band(band))만").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
+                abSwitch
             }
 
             Spacer(minLength: 4)
 
-            if model.linkedBeatURL != nil {
-                Button {
-                    model.openLinkedBeat()
-                } label: {
-                    Label("비트 편곡", systemImage: "arrow.left.arrow.right")
+            if d.zoom {
+                HStack(spacing: 2) {
+                    if model.showDetailStage {
+                        IconButton(symbol: "arrow.left.and.right", help: String(localized: "곡 전체 보기 (F)")) { model.zoom(.fit) }
+                        IconButton(symbol: "minus.magnifyingglass", help: String(localized: "축소 (−)")) { model.zoom(.zoomOut) }
+                    }
+                    IconButton(symbol: "plus.magnifyingglass", help: model.showDetailStage ? String(localized: "확대 (+)") : String(localized: "정밀 보기로 확대 (+)")) { model.zoom(.zoomIn) }
                 }
-                .buttonStyle(OutlineButtonStyle())
+                .fixedSize()
             }
 
-            controls(d)
+            if d.pill != .none {
+                ConnectionStatusPill(model: model, compact: d.pill == .compact)
+            }
+
+            rightCluster(shortSave: d.shortSave)
         }
-        .preference(key: BarHasSave.self, value: d.save)
+    }
+
+    private var speedControl: some View {
+        let modified = abs(model.speed - 1.0) > 0.01
+        return Menu {
+            Picker(String(localized: "재생 속도"), selection: $model.speed) {
+                ForEach(AppModel.speeds, id: \.self) { r in
+                    Text(r == 1.0 ? String(localized: "1× (원래 속도)") : Fmt.speed(r)).tag(r)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 4) {
+                Text(Fmt.speed(model.speed))
+                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color(modified ? Theme.waveNow : Theme.ink))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color(modified ? Theme.waveNow : Theme.sub))
+            }
+            .frame(width: Self.speedMenuWidth, height: 34)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                .fill(Color(modified ? Theme.waveFill : (speedHover ? Theme.well : Theme.lane))))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                .strokeBorder(Color(modified ? Theme.waveNow : (speedHover ? Theme.ink.withAlphaComponent(0.28) : Theme.edge)), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .onHover { speedHover = $0 }
+        .fixedSize()
+        .help(String(localized: "재생 속도 바꾸기 · 음높이는 그대로 ([ ] 키)"))
+        .accessibilityLabel(String(localized: "재생 속도"))
+        .accessibilityValue(Fmt.speed(model.speed))
+    }
+
+    @ViewBuilder
+    private var activeShortcutPills: some View {
+        if model.hearingRemoved {
+            shortcutPill(String(localized: "차이 듣기"), help: String(localized: "차이 듣기 끄기 (R)")) {
+                model.toggleRemoved()
+            }
+        }
+        if model.bandSolo {
+            shortcutPill(String(localized: "대역만"), help: String(localized: "대역만 듣기 끄기 (B)")) {
+                model.bandSolo = false
+            }
+        }
+        if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
+            shortcutPill(String(localized: "솔로·뮤트"), help: model.stemListening ?? String(localized: "솔로·뮤트 해제")) {
+                model.hearAllStems()
+            }
+        }
+    }
+
+    private func shortcutPill(_ label: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.waveNow))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                    .fill(Color(Theme.waveFill)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                    .strokeBorder(Color(Theme.waveNow), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(help)
+    }
+
+    @ViewBuilder
+    private var abSwitch: some View {
+        if let c = model.codecPair, let v = model.codecVersion(slot: c) {
+            Segmented(items: [(0, String(localized: "완성본")),
+                              (1, model.activeSlot == c ? model.activeLabel : AppModel.codecName(v))],
+                      selection: Binding(get: { model.activeSlot == Player.masterSlot ? 0 : 1 },
+                                         set: { s in if (s == 0) != (model.activeSlot == Player.masterSlot) { model.toggleAB() } }),
+                      compact: true)
+            .frame(maxWidth: 180, alignment: .leading)
+            .help("완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요")
+        } else if model.master != nil || model.activeSlot != 0 || !model.visibleComparisonFixes.isEmpty || model.compareFix != nil {
+            Segmented(items: [(0, String(localized: "원본")), (1, model.fixedLabel)],
+                      selection: Binding(get: { model.activeSlot == 0 ? 0 : 1 },
+                                         set: { v in if (v == 0) != (model.activeSlot == 0) { model.toggleAB() } }),
+                      compact: true, tints: [1: Theme.candidate])
+            .frame(maxWidth: 180, alignment: .leading)
+            .help("원본과 수정본 전환 (` 키). 마커를 열면 그 마커의 수정본이 타임라인에 줄로 놓이고, 숫자 키로 골라 들어요")
+            .anchorPreference(key: ABSwitchAnchor.self, value: .bounds) { $0 }
+            .onChange(of: model.activeSlot) { _, _ in if !AppModel.debugRun { abHintSeen = true } }
+        }
+    }
+
+    private func rightCluster(shortSave: Bool) -> some View {
+        let primarySave = !model.chosenFixes.isEmpty && model.markCounts.toChoose == 0
+        let saveLabel = shortSave
+            ? String(localized: "topbar.save.short", defaultValue: "저장…", comment: "Short save button label in narrow bar")
+            : String(localized: "고친 곡 저장…")
+        return HStack(spacing: Self.itemSpacing) {
+            Button { model.performUndo() } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color(Theme.ink))
+                    .frame(width: Self.iconButtonWidth, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canUndo)
+            .opacity(model.canUndo ? 1 : 0.35)
+            .help(String(localized: "방금 작업 되돌리기 (⌘Z)"))
+            .accessibilityLabel(String(localized: "되돌리기"))
+
+            SettingsButton()
+                .frame(width: Self.iconButtonWidth, height: 34)
+
+            overflowMenu
+
+            Button { model.showSaveSheet = true } label: {
+                Text(saveLabel)
+                    .font(.system(size: Self.saveFontSize, weight: .semibold))
+                    .foregroundStyle(Color(primarySave ? Theme.primaryInk : Theme.ink))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, Self.saveHorizontalPadding)
+                    .frame(height: 34)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                        .fill(Color(primarySave ? Theme.ink : Theme.lane)))
+                    .overlay {
+                        if !primarySave {
+                            RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                                .strokeBorder(Color(Theme.edge), lineWidth: 1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.masterWork != nil)
+            .opacity(model.masterWork != nil ? 0.4 : 1)
+            .help(String(localized: "지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)"))
+            .accessibilityLabel(String(localized: "고친 곡 저장…"))
+            .anchorPreference(key: SaveButtonAnchor.self, value: .bounds) { $0 }
+            .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.saveButton: $0] }
+        }
+        .fixedSize()
+    }
+
+    private var overflowMenu: some View {
+        let badgeColor: NSColor? = !model.engineReady
+            ? Theme.accentText
+            : (model.linkRunning || model.mcpStatus.isConnected) ? Theme.fixed : nil
+        return Menu {
+            Button("곡 점검") { model.showTool(.checkup) }
+            Button("스템 분리") { model.showTool(.stems) }
+            Button("완성본") { model.showTool(.master) }
+            Divider()
+            Button("마커 추가") { model.addMark() }
+            Button(model.showDetailStage ? String(localized: "정밀 보기 닫기 (⌘0)") : String(localized: "정밀 보기 열기 (⌘0)")) {
+                model.setDetailStage(!model.showDetailStage)
+            }
+            Button("곡 전체 보기 (F)") { model.zoom(.fit) }
+            Button("확대 (+)") { model.zoom(.zoomIn) }
+            Button("축소 (−)") { model.zoom(.zoomOut) }
+            if !model.orphanedCandidates.isEmpty {
+                Divider()
+                Menu(String(localized: "연결 끊긴 수정본 (\(model.orphanedCandidates.count))")) {
+                    ForEach(model.orphanedCandidates) { c in
+                        let name = model.title(of: c)
+                        let isArchived = model.archived.contains(c.id)
+                        Button(isArchived ? "\(name) · 꺼내기" : "\(name) · 듣기") {
+                            if isArchived { model.unarchive([c]) }
+                            model.listen(to: c, at: nil, removed: false, focus: false)
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("발매 전 점검표…") { model.showReleaseChecklist = true }
+            Button(model.linkRunning
+                   ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
+                   : String(localized: "iPhone 연결")) {
+                model.showLinkSheet = true
+            }
+            Button(!model.engineReady
+                   ? String(localized: "엔진 설정 필요")
+                   : model.mcpStatus.isConnected
+                     ? String(localized: "AI 연결됨")
+                     : String(localized: "AI 연결")) {
+                model.refreshEnvironmentStatus(force: true)
+                model.showSetupGuide = true
+            }
+            if model.linkedBeatURL != nil {
+                Button("비트 편곡") { model.openLinkedBeat() }
+            }
+            Divider()
+            Menu("화면 테마") {
+                Picker("화면 테마", selection: $model.appearance) {
+                    ForEach(AppModel.AppAppearance.allCases, id: \.self) { mode in
+                        Label(mode.menuLabel, systemImage: mode.symbol).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            Divider()
+            Button("사용법") { model.showHelpSheet = true }
+            Button("안내 말풍선 다시 보기") { model.replayOnboarding() }
+            Button("단축키 보기 (⌘/)") { model.showShortcuts = true }
+            Button("이용 안내 · 모델 고지…") { model.showNoticesSheet = true }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .frame(width: Self.iconButtonWidth, height: 34)
+                    .contentShape(Rectangle())
+                if let badgeColor {
+                    Circle()
+                        .fill(Color(badgeColor))
+                        .frame(width: 6, height: 6)
+                        .offset(x: -5, y: 6)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: Self.iconButtonWidth, height: 34)
+        .accessibilityLabel(String(localized: "더 보기"))
+        .help(String(localized: "더 보기"))
     }
 }
 
-/// Whether the top bar, at the width it has, still shows 고친 곡 저장… (ViewThatFits draws one level only).
-struct BarHasSave: PreferenceKey {
-    static var defaultValue = true
-    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value && nextValue() }
-}
-
-/// The bar's one readout, as plain text on the bar: the time and the song's length, what is heard, and the
-/// range being worked on (the open marker's, a selection's, the loop's). Its width never changes, so the transport
-/// beside it stays put.
+/// Fixed-width two-line readout inside the 56pt bar so playback never shifts surrounding controls.
 private struct Readout: View {
     @ObservedObject var model: AppModel
-    /// 듣는 중; a narrow window leaves it out (the timeline's lanes show it too).
-    var heardCell = true
+    var showRange = true
 
     var body: some View {
-        HStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                SongTimeLabel(clock: model.clock)
-                Text(verbatim: "/ \(Fmt.clock(model.duration))").font(Theme.digits(12)).foregroundStyle(Color(Theme.sub))
-                    .lineLimit(1).frame(width: 50, alignment: .leading)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    SongTimeLabel(clock: model.clock)
+                    Text(verbatim: "/ \(Fmt.clock(model.duration))")
+                        .font(Theme.digits(11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                }
+                Text(heard.0)
+                    .font(.system(size: 11.5, weight: model.activeSlot == 0 ? .regular : .semibold))
+                    .foregroundStyle(Color(heard.1))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .padding(.leading, 6).padding(.trailing, 2)
-            if heardCell {
-                cell(String(localized: "듣는 중"), heard.0, color: heard.1).frame(width: 106, alignment: .leading)
+            .frame(width: TopBar.timeReadoutWidth, alignment: .leading)
+
+            if showRange {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(range.0)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
+                        if model.looping && model.loopRange != nil {
+                            Image(systemName: "repeat")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color(Theme.cycle))
+                        }
+                    }
+                    Text(range.1)
+                        .font(Theme.digits(12, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(width: TopBar.rangeReadoutWidth, alignment: .leading)
             }
-            cell(range.0, range.1, color: Theme.ink, loop: model.looping && model.loopRange != nil)
-                .frame(width: 136, alignment: .leading)
         }
-        .frame(height: 34)
         .fixedSize()
         .accessibilityElement(children: .combine)
     }
 
-    /// What is heard: the original, a marker's fixed version by its number, what that one took out, or the 완성본.
     private var heard: (String, NSColor) {
-        guard model.activeSlot != 0 else { return (String(localized: "원본"), Theme.ink) }
+        guard model.activeSlot != 0 else { return (String(localized: "원본"), Theme.sub) }
         let removed = model.hearingRemoved
         if let c = model.candidate(slot: model.activeSlot), c.mark_id == model.selectedMarkID, let n = model.number(of: c) {
-            return (removed ? String(localized: "차이: 수정본 \(n)") : String(localized: "수정본 \(n)"), removed ? Theme.diff : Theme.heardText)
+            return (removed ? String(localized: "차이: 수정본 \(n)") : String(localized: "수정본 \(n)"), Theme.heardText)
         }
-        return (model.activeLabel, removed ? Theme.diff : Theme.heardText)
+        return (model.activeLabel, Theme.heardText)
     }
 
     private var range: (String, String) {
@@ -184,43 +468,28 @@ private struct Readout: View {
         let point = r.upperBound - r.lowerBound < 0.005
         return (name, point ? Fmt.cs(r.lowerBound) : "\(Fmt.cs(r.lowerBound))–\(Fmt.cs(r.upperBound))")
     }
-
-    private func cell(_ label: String, _ value: String, color: NSColor, loop: Bool = false) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 4) {
-                    Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
-                    if loop {
-                        Image(systemName: "repeat").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Color(Theme.cycle))
-                    }
-                }
-                Text(value).font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(color)).lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 10)
-        }
-    }
 }
 
-/// The level of what is playing, left and right: read from the sound at the playhead (the next few hundredths of
-/// a second), so it stands still while paused.
+/// Stereo level readout for what is playing right now.
 private struct LevelMeter: View {
     @ObservedObject var model: AppModel
     @ObservedObject var clock: PlayClock
-    private static let width: CGFloat = 58
+    private static let barWidth: CGFloat = 54
 
     var body: some View {
         let levels = model.isPlaying ? model.levels(at: clock.time) : [0, 0]
         VStack(alignment: .leading, spacing: 4) {
             ForEach(0..<2, id: \.self) { c in
-                HStack(spacing: 5) {
-                    Text(verbatim: c == 0 ? "L" : "R").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color(Theme.sub))
+                HStack(spacing: 4) {
+                    Text(verbatim: c == 0 ? "L" : "R")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(Theme.sub))
                         .frame(width: 8)
                     ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 2).fill(Color(Theme.hairline)).frame(width: Self.width, height: 5)
+                        RoundedRectangle(cornerRadius: 2).fill(Color(Theme.hairline)).frame(width: Self.barWidth, height: 5)
                         RoundedRectangle(cornerRadius: 2)
                             .fill(Color(levels[c] > 0.97 ? Theme.accent : levels[c] > 0.85 ? Theme.caution : Theme.candidate))
-                            .frame(width: Self.width * levels[c], height: 5)
+                            .frame(width: Self.barWidth * levels[c], height: 5)
                     }
                 }
             }
@@ -228,78 +497,5 @@ private struct LevelMeter: View {
         .fixedSize()
         .help("재생 중인 소리의 좌우 레벨")
         .accessibilityHidden(true)
-    }
-}
-
-extension TopBar {
-    @ViewBuilder fileprivate func controls(_ d: Detail) -> some View {
-        let keys = d.keys, zoom = d.zoom
-        HStack(spacing: 8) {
-            Group {
-                if d.speedMenu {
-                    Menu {
-                        ForEach(AppModel.speeds, id: \.self) { r in
-                            Button(Fmt.speed(r)) { model.speed = r }
-                        }
-                    } label: {
-                        Text(Fmt.speed(model.speed)).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                } else {
-                    HStack(spacing: 6) {
-                        if keys { Text("속도").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)) }
-                        Segmented(items: AppModel.speeds.map { ($0, Fmt.speed($0)) },
-                                  selection: Binding(get: { model.speed }, set: { model.speed = $0 }), compact: true)
-                    }
-                }
-            }
-            .help("음높이는 그대로 두고 느리게 재생 ([ ] 키)")
-            if zoom {
-                HStack(spacing: 2) {
-                    IconButton(symbol: "arrow.left.and.right", help: String(localized: "곡 전체 보기 (F)")) { model.zoom(.fit) }
-                    IconButton(symbol: "minus.magnifyingglass", help: String(localized: "축소 (−)")) { model.zoom(.zoomOut) }
-                    IconButton(symbol: "plus.magnifyingglass", help: String(localized: "확대 (+)")) { model.zoom(.zoomIn) }
-                }
-            }
-            IconButton(symbol: "arrow.uturn.backward", help: String(localized: "방금 작업 되돌리기 (⌘Z)")) { model.performUndo() }
-                .disabled(!model.canUndo)
-                .opacity(model.canUndo ? 1 : 0.35)
-            Button { model.addMark() } label: {
-                HStack(spacing: 6) {
-                    Text("마커 추가").lineLimit(1)
-                    if keys { KeyHint(key: "M") }
-                }
-            }
-            .buttonStyle(OutlineButtonStyle(tall: true))
-            .help("재생 위치나 선택한 구간에 마커 추가 (M)")
-            // the same sheet as the panel's 고친 곡 저장… (⌘S), within reach of the transport
-            if d.save {
-                Button { model.showSaveSheet = true } label: { Text("고친 곡 저장…").lineLimit(1) }
-                    .buttonStyle(OutlineButtonStyle(tall: true))
-                    .help("지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)")
-                    .disabled(model.masterWork != nil)
-            }
-            IconButton(symbol: "questionmark.circle", help: String(localized: "단축키 보기 (⌘/)")) { model.showShortcuts = true }
-            SettingsButton()
-            Button { model.showLinkSheet = true } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "iphone")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(Color(Theme.ink))
-                        .frame(width: 28, height: 26)
-                    if model.linkRunning {
-                        LED(color: Theme.candidate, on: true).offset(x: 2, y: -2)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .help(model.linkRunning
-                  ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
-                  : String(localized: "iPhone 연결 (AfterTake Link)"))
-            .accessibilityLabel(String(localized: "iPhone 연결"))
-            ConnectionStatusPill(model: model, compact: d.compactPill)
-        }
-        .fixedSize()
     }
 }

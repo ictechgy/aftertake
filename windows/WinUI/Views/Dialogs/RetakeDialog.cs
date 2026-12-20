@@ -74,7 +74,7 @@ internal sealed class RetakeDialog
 
             var statusLabel = new TextBlock { Text = "준비됨", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
             var peakBar = new ProgressBar { Minimum = 0, Maximum = 1, Value = 0, Height = 8 };
-            var errorLabel = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeMarkRedBrush", 185, 50, 60) };
+            var errorLabel = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeAccentTextBrush") };
             var recordBtn = new Button { Content = "녹음" };
             var importBtn = new Button { Content = "WAV 테이크 가져오기…" };
             var takePicker = new ComboBox { MinWidth = 240, Header = "녹음한 테이크" };
@@ -289,14 +289,14 @@ internal sealed class RetakeDialog
                 editor.IsEnabled = false;
             });
 
-            content.Children.Add(new TextBlock { Text = $"구간: {Ui.Time(targetStart)} ~ {Ui.Time(targetEnd)} (앞 2초·뒤 1초 포함 합성)", Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) });
+            content.Children.Add(new TextBlock { Text = $"구간: {Ui.Time(targetStart)} ~ {Ui.Time(targetEnd)} (앞 2초·뒤 1초 포함 합성)", Foreground = Ui.Brush("AfterTakeSubBrush") });
             if (tier != "cleared")
             {
                 content.Children.Add(new TextBlock
                 {
                     Text = "참고: 현재 스템은 데이터셋·미확인 등급입니다. 상업 음원 발매 전 이용 조건을 확인하세요.",
                     TextWrapping = TextWrapping.Wrap,
-                    Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+                    Foreground = Ui.Brush("AfterTakeSubBrush"),
                     FontSize = 12,
                 });
             }

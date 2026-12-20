@@ -289,6 +289,10 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
     /// false for an AI's draft that can be opened as cards.
     public var chain: [ChainCard]? = nil
     public var cards: Bool? = nil
+    /// The user's own card fix: the mark it was made from (engine `chain.rendered_mark_of`). A mark moved or
+    /// changed since makes the chosen fix stale (`RenderedMark.staleReasons`), also after reopening. Older
+    /// fixes have none.
+    public var rendered_mark: RenderedMark? = nil
     /// Made on one instrument's stem: which, how much of the song there it is, and a warning when too little.
     public var stem: StemFit? = nil
     /// Provenance snapshot captured when this candidate rendered or recorded from stems.
@@ -315,14 +319,14 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
                 melody: MelodyCheck? = nil, band: [Double]? = nil, chain: [ChainCard]? = nil, cards: Bool? = nil,
                 stem: StemFit? = nil, stem_provenance: MasterFile.StemProvenance? = nil, donor: DonorUse? = nil,
                 harmonics: String? = nil, tones: ToneReport? = nil,
-                intended: [IntendedPitch]? = nil, number: Int? = nil) {
+                intended: [IntendedPitch]? = nil, number: Int? = nil, rendered_mark: RenderedMark? = nil) {
         self.id = id; self.slot = slot; self.label = label; self.file = file; self.mark_id = mark_id
         self.note = note; self.base = base; self.region = region; self.changed = changed
         self.duration = duration; self.created = created; self.group = group; self.strength = strength
         self.melody = melody; self.band = band; self.chain = chain; self.cards = cards; self.stem = stem
         self.stem_provenance = stem_provenance
         self.donor = donor; self.harmonics = harmonics; self.tones = tones; self.intended = intended
-        self.number = number
+        self.number = number; self.rendered_mark = rendered_mark
     }
 
     public var strengthLevel: MarkAmount? { strength.flatMap(MarkAmount.init(rawValue:)) }
@@ -365,6 +369,131 @@ public struct Candidate: Codable, Equatable, Identifiable, Sendable {
 /// (`ref` "near" | "repeat") and, for 다른 반복, `offset`: seconds from the mark to the repetition it uses.
 /// 음정/박자 (`pitch`) also keeps `cents` (how far the note moves, ±200) and `shift_ms` (how far it moves in time,
 /// ±120); both are read leniently: an odd value there is dropped, not a broken marks.json or candidates.json.
+/// The mark a card fix was made from (candidates.json `rendered_mark`). Read leniently: a field of the wrong type
+/// reads as none, and a value that is not an object reads as no record (`isRecord` false), as the engine treats it.
+public struct RenderedMark: Codable, Equatable, Sendable {
+    public var start: Double?
+    public var end: Double?
+    public var fmin: Double?
+    public var fmax: Double?
+    public var stem: String?
+    public var harmonics: String?
+    public var chain: [ChainCard]?
+    /// The record held a `chain` key (the engine compares the cards only then).
+    public var hasChain: Bool
+    /// The value was an object. Not encoded.
+    public var isRecord: Bool
+
+    /// A mark start or end moved more than this (seconds) is a new place (engine `master.SPAN_TOL`).
+    public static let spanTolerance = 0.01
+    /// The engine rounds a candidate region to 1 ms and its window reaches this far past it (`master.EDGE`).
+    public static let regionEdge = 0.005
+
+    public init(start: Double?, end: Double?, fmin: Double? = nil, fmax: Double? = nil, stem: String? = nil,
+                harmonics: String? = nil, chain: [ChainCard]? = nil) {
+        self.start = start; self.end = end; self.fmin = fmin; self.fmax = fmax; self.stem = stem
+        self.harmonics = harmonics; self.chain = chain; self.hasChain = chain != nil; self.isRecord = true
+    }
+
+    private enum CodingKeys: String, CodingKey { case start, end, fmin, fmax, stem, harmonics, chain }
+
+    public init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+            start = nil; end = nil; fmin = nil; fmax = nil; stem = nil; harmonics = nil; chain = nil
+            hasChain = false; isRecord = false
+            return
+        }
+        start = (try? c.decodeIfPresent(Double.self, forKey: .start)) ?? nil
+        end = (try? c.decodeIfPresent(Double.self, forKey: .end)) ?? nil
+        fmin = (try? c.decodeIfPresent(Double.self, forKey: .fmin)) ?? nil
+        fmax = (try? c.decodeIfPresent(Double.self, forKey: .fmax)) ?? nil
+        stem = (try? c.decodeIfPresent(String.self, forKey: .stem)) ?? nil
+        harmonics = (try? c.decodeIfPresent(String.self, forKey: .harmonics)) ?? nil
+        chain = (try? c.decodeIfPresent([ChainCard].self, forKey: .chain)) ?? nil
+        hasChain = c.contains(.chain)
+        isRecord = true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(start, forKey: .start)
+        try c.encodeIfPresent(end, forKey: .end)
+        try c.encodeIfPresent(fmin, forKey: .fmin)
+        try c.encodeIfPresent(fmax, forKey: .fmax)
+        try c.encodeIfPresent(stem, forKey: .stem)
+        try c.encodeIfPresent(harmonics, forKey: .harmonics)
+        try c.encodeIfPresent(chain, forKey: .chain)
+    }
+
+    /// What a chain does (engine `master.chain_signature`): its active cards with the settings that change the
+    /// sound. Off cards, a strength of 0 and missing cards do nothing, so chains that differ only there match.
+    public struct CardSignature: Equatable, Sendable {
+        public var kind: String
+        public var amount: Double
+        public var ref: String?
+        public var offset: Double?
+        public var cents: Double?
+        public var shiftMs: Double?
+        public var formant: Bool?
+    }
+
+    public static func chainSignature(_ chain: [ChainCard]?) -> [CardSignature] {
+        func r(_ v: Double, _ places: Double) -> Double { (v * places).rounded() / places }
+        return (chain ?? []).filter(\.isActive).map { c in
+            var s = CardSignature(kind: c.kind, amount: r(c.amount, 1000))
+            if c.kind == CardKind.attenuate.rawValue {
+                let ref = c.ref ?? "near"
+                s.ref = ref
+                if ref == "repeat", let o = c.offset { s.offset = r(o, 1000) }
+            }
+            if c.kind == CardKind.pitch.rawValue {
+                s.cents = r(c.cents ?? 0, 100)
+                s.shiftMs = r(c.shift_ms ?? 0, 100)
+                s.formant = c.formant ?? true
+            }
+            return s
+        }.sorted { $0.kind < $1.kind }
+    }
+
+    private static func harmonicsMode(_ v: String?) -> String? { v == "partials" || v == "gaps" ? v : nil }
+
+    private static func bandDiffers(_ a: Double?, _ b: Double?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return false
+        case let (x?, y?): return abs(x - y) > 0.5
+        default: return true
+        }
+    }
+
+    /// Why a card fix no longer matches its mark (engine `master.stale_reasons`): "span", "band", "stem",
+    /// "harmonics", "chain" from a record; for an older fix without one, "outside" when the mark reaches past the
+    /// stretch that was rendered (`region`, the mark plus the engine's padding). `currentChain` is the chain the
+    /// mark renders with now (its own, or its defaults).
+    public static func staleReasons(record: RenderedMark?, region: [Double]?, start: Double, end: Double,
+                                    fmin: Double?, fmax: Double?, stem: String?, harmonics: String?,
+                                    currentChain: [ChainCard]) -> [String] {
+        var out: [String] = []
+        if let rm = record, rm.isRecord {
+            if let s = rm.start, let e = rm.end {
+                if abs(s - start) > spanTolerance || abs(e - end) > spanTolerance { out.append("span") }
+            } else {
+                out.append("span")
+            }
+            if bandDiffers(rm.fmin, fmin) || bandDiffers(rm.fmax, fmax) { out.append("band") }
+            let a = (rm.stem?.isEmpty == false) ? rm.stem : nil, b = (stem?.isEmpty == false) ? stem : nil
+            if a != b { out.append("stem") }
+            if harmonicsMode(rm.harmonics) != harmonicsMode(harmonics) { out.append("harmonics") }
+            if rm.hasChain, chainSignature(rm.chain) != chainSignature(currentChain) { out.append("chain") }
+            return out
+        }
+        if let r = region, r.count == 2 {
+            let tol = spanTolerance + regionEdge
+            if start < r[0] - tol || end > r[1] + tol { out.append("outside") }
+        }
+        return out
+    }
+}
+
 public struct ChainCard: Codable, Equatable, Identifiable, Sendable {
     public var kind: String
     public var on: Bool
@@ -1274,32 +1403,54 @@ public struct StemsFile: Codable, Equatable, Sendable {
 
     /// Canonical markers aligned with Python `models.py` and Rust `stems.rs`.
     public static let restrictedMarkers = ["#327", "research", "non-commercial", "noncommercial",
-                                           "non commercial", "cc-by-nc", "연구용", "비상업"]
+                                           "non commercial", "cc-by-nc", "cc by-nc", "연구용", "비상업"]
     public static let datasetNoticeMarkers = ["musdb18", "moisesdb", "dataset_notice"]
-    public static let restrictedModelIds: Set<String> = ["htdemucs", "htdemucs_6s"]
+    public static let restrictedModelIds: Set<String> = [
+        "htdemucs", "htdemucs_6s",
+        "deformer", "deformer_s", "deformer_m", "deformer_paper", "deformer_paper_adv",
+        "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
+    ]
     public static let datasetNoticeModelIds: Set<String> = [
         "kim-melband-roformer", "kim-melband-roformer-onnx", "mel-roformer-kim-vocal-2",
         "scnet", "scnet-onnx", "scnet-large", "scnet-large-onnx",
         "kim-melband-roformer+scnet-large", "subroformer",
     ]
 
+    private static func mentionsDeFormer(_ lower: String) -> Bool {
+        if lower.contains("facebook/deformer") || lower.contains("facebookresearch/deformer") {
+            return true
+        }
+        return lower.range(
+            of: "(?<![a-z0-9])deformer(?:[_-](?:s|m|paper(?:[_-]adv)?))?(?![a-z0-9])",
+            options: .regularExpression
+        ) != nil
+    }
+
     public static func classifyLicense(
         licenseTier: String? = nil,
         weightsLicense: String? = nil,
         model: String? = nil,
         provider: String? = nil,
-        commercialSafe: Bool? = nil
+        commercialSafe: Bool? = nil,
+        tool: String? = nil,
+        runnerID: String? = nil,
+        termsURL: String? = nil
     ) -> LicenseTier {
         if let raw = licenseTier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            let parsed = LicenseTier(rawValue: raw) {
             return parsed
         }
-        let text = (weightsLicense ?? "").lowercased()
+        let text = [weightsLicense, tool, runnerID, termsURL]
+            .compactMap { $0 }
+            .joined(separator: " ")
+            .lowercased()
         let modelName = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let tokens = Set(modelName.split(whereSeparator: { $0 == "+" || $0 == "," }).map { $0.trimmingCharacters(in: .whitespaces) })
         if restrictedMarkers.contains(where: text.contains)
             || !tokens.isDisjoint(with: restrictedModelIds)
-            || modelName.contains("htdemucs") {
+            || modelName.contains("htdemucs")
+            || mentionsDeFormer(modelName)
+            || mentionsDeFormer(text) {
             return .authorRestricted
         }
         if datasetNoticeMarkers.contains(where: text.contains)
@@ -1366,7 +1517,10 @@ public struct StemsFile: Codable, Equatable, Sendable {
                 weightsLicense: weights_license,
                 model: model,
                 provider: provider,
-                commercialSafe: commercial_safe
+                commercialSafe: commercial_safe,
+                tool: tool,
+                runnerID: runner_id,
+                termsURL: terms_url
             )
         }
         /// Weights requiring license/dataset review before commercial release (`dataset_notice` or `author_restricted`).

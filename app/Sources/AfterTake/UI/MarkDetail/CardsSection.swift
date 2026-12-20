@@ -60,6 +60,9 @@ struct CardsSection: View {
                     Text(why).font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            } else if model.stems?.present.isEmpty ?? true {
+                Button("스템이 없어요 · 스템 분리…") { model.openTool(.stems) }
+                    .buttonStyle(TextButtonStyle(size: 12))
             }
             HarmonicsRow(model: model, mark: mark)
             if mark.kind != .noise {
@@ -88,8 +91,8 @@ struct CardsSection: View {
                     Text("스펙트로그램에 네모를 그려 대역 마커를 만들면 그 대역만 수정해요.")
                         .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
-                    if !model.showSpectrum {
-                        Button("스펙트로그램 켜기") { model.showSpectrum = true }
+                    if !model.spectrumShown {
+                        Button("스펙트로그램 켜기") { model.setSpectrumVisible(true) }
                             .buttonStyle(TextButtonStyle(size: 11))
                             .help("주파수별로 소리를 보여 줘요. 그 위에서 네모를 드래그해 대역 마커를 만들어요 (⌘2)")
                     }

@@ -13,10 +13,10 @@ struct ReleaseChecklistSheet: View {
     @State private var reference: AVAudioPlayer?
     @State private var playingOwn = false
 
-    private var stale: Bool { model.masterOutOfDate || !model.staleChosenMarks.isEmpty }
+    private var stale: Bool { model.masterOutOfDate || !model.staleChosenMarkIDs.isEmpty }
     private var summary: ReleaseChecklist {
         ReleaseChecklist(checkup: model.checkup, remaining: model.shownFindings.count,
-                         chosen: model.chosenFixes.map(\.candidate), stale: !model.staleChosenMarks.isEmpty,
+                         chosen: model.chosenFixes.map(\.candidate), stale: !model.staleChosenMarkIDs.isEmpty,
                          master: model.master, outdated: model.masterOutOfDate, codec: model.codec, comparison: result)
     }
 
@@ -111,7 +111,7 @@ struct ReleaseChecklistSheet: View {
 
     private func qualityDetail(_ s: ReleaseChecklist) -> String {
         if model.chosenFixes.isEmpty { return String(localized: "고른 수정본이 없어요.") }
-        if !model.staleChosenMarks.isEmpty { return String(localized: "바뀐 마커의 수정본을 다시 만들어 주세요.") }
+        if !model.staleChosenMarkIDs.isEmpty { return String(localized: "바뀐 마커의 수정본을 다시 만들어 주세요.") }
         let count = model.chosenFixes.count
         return String(localized: "선택 \(count)개 · 멜로디 변화 \(s.melodyWarnings)개 · 이음새 주의 \(s.seamWarnings)곳 · 미점검 \(s.unchecked)개")
     }
@@ -143,7 +143,9 @@ struct ReleaseChecklistSheet: View {
                 return String(localized: "\(name) 분리 모델은 오픈 가중치지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB 등)이 포함되어 있어요. 상업 발매 전 확인하세요.")
             }
             return String(localized: "\(name) 분리 모델에 연구용 또는 비상업용 조건이 있어요. 사용 범위를 확인하세요.")
-        case .checked: return String(localized: "기록된 스템 제한이 없어요. 원곡과 음원의 권리는 별도로 확인하세요.")
+        case .checked:
+            // two separate things: what this app can check (the stems' weights) and what it cannot (the song itself)
+            return String(localized: "확인됨: 완성본에 제한된 스템 가중치(연구·비상업 전용)를 쓴 기록이 없어요. 확인 필요: 원곡과 Suno 이용 조건(상업 이용·크레딧 표기 등)은 이 점검표가 확인하지 않으니 별도로 확인하세요.")
         case .pending: return String(localized: "완성본의 스템 출처와 모델 이용 조건을 확인하세요.")
         }
     }

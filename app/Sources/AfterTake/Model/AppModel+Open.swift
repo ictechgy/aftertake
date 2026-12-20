@@ -52,11 +52,15 @@ extension AppModel {
         pendingSpectrogramPaths.removeAll()
         spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
+        activePanePage = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
         // a deleted marker belongs to the project it came from: never bring it back into another one
         let another = url != shownRoot
-        if another { deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:] }
+        if another {
+            deletedMark = nil; undoManager?.removeAllActions(withTarget: self); analysed = [:]
+            padShortLoop = true; userDisabledLoop = false; autoCheckupTriedRoot = nil
+        }
         shownRoot = url
-        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false
         syncCanUndo()
         // the previous project's marks and offset must be gone before the new lyrics load: rebuilding the
         // words re-anchors marks and saves them, which would write them into this project
@@ -75,6 +79,7 @@ extension AppModel {
         tempo = nil; analyzingBeats = false
         master = nil; masterSettings = MasterSettings(); masterWork = nil; lastExport = nil
         codec = nil; codecPartner = nil
+        adHocLoopRange = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
@@ -192,6 +197,32 @@ extension AppModel {
         guard let inc = incomingProject else { return }
         incomingProject = incomingQueue.isEmpty ? nil : incomingQueue.removeFirst()
         open(inc.url)
+    }
+
+    func loadRecentSummaries(for urls: [URL], invalidate: URL? = nil) {
+        if let invalidate { projectSummaryCache.invalidate(invalidate) }
+        let visible = urls
+        let visibleKeys = Set(visible.map(\.standardizedFileURL))
+        recentSummaries = recentSummaries.filter { visibleKeys.contains($0.key) }
+        recentSummaryTask?.cancel()
+        guard !visible.isEmpty else { return }
+        let cache = projectSummaryCache
+        recentSummaryTask = Task.detached(priority: .utility) { [weak self] in
+            var loaded: [URL: ProjectListSummary] = [:]
+            for url in visible {
+                if Task.isCancelled { return }
+                let key = url.standardizedFileURL
+                loaded[key] = cache.summary(for: url)
+            }
+            let snapshot = loaded
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                if self.recentSummaries != snapshot {
+                    self.recentSummaries = snapshot
+                }
+            }
+        }
     }
 
     func dismissIncomingProject() {

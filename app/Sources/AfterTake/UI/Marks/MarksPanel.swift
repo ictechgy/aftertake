@@ -1,129 +1,105 @@
 import SwiftUI
 
-// MARK: right panel
+// MARK: - Unified right panel
 
-/// The right panel, one job at a time (2026-12-13, after the owner's "뭐가 많아서 뭐가 뭔지 모르겠다"): at rest the
-/// marker list, grouped by where each marker stands, with the song's three tools (곡 점검, 스템, 완성본) as one
-/// line each at the bottom; a tool's line opens it as a page; an open marker is a page too, with the list folded
-/// into the heading (‹ back, "1 / 6" that opens the whole list, ∧ ∨). On 12-12 the list stayed in view over an
-/// open marker and the three tools were folds under it: the panel then showed three jobs at once.
+/// Unified right panel for the song workbench (344pt):
+/// - Permanent 34pt 3-tab bar at the top (`마커 N · 곡 점검 · 완성본 · ?`).
+/// - Removes redundant 44pt heading on `곡 점검` / `완성본`; shows compact 36pt back bar on auxiliary `.stems` page.
 struct MarksPanel: View {
     @ObservedObject var model: AppModel
-    var barHasSave = true
-    @State private var page: PanePage? = MasterSection.debugOpen ? .master : nil
-    /// With a marker open: the whole list let down over its page from the heading's "1 / 6".
-    @State private var listShown = false
 
     var body: some View {
         let open = model.selectedMark
+        let toolOpen = model.activePanePage != nil
+        let isStemsPage = model.activePanePage == .stems
         VStack(spacing: 0) {
-            MarksHeading(model: model, page: $page, listShown: $listShown)
+            PaneToolStrip(model: model)
             Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            if !toolOpen {
+                MarksHeading(model: model)
+                Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            } else if isStemsPage {
+                StemsBackBar(model: model)
+                Rectangle().fill(Color(Theme.line2)).frame(height: 1)
+            }
             ZStack(alignment: .top) {
-                // the resting panel stays under an open marker, so its scroll and folds are where they were
                 GeometryReader { g in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 0) {
-                            if model.markCounts.toChoose > 0 {
-                                Button { model.openNextToChoose() } label: {
-                                    HStack(spacing: 8) {
-                                        Text("다음 고를 곳").lineLimit(1).fixedSize()
-                                        // where it goes: the marker's number and name
-                                        if let next = model.nextToChoose(after: nil) {
-                                            Text(verbatim: "\(model.number(of: next)) \(model.markName(next))")
-                                                .fontWeight(.medium).opacity(0.72).lineLimit(1).truncationMode(.tail)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                }
-                                .buttonStyle(PrimaryButtonStyle())
-                                .help("수정본을 골라야 하는 마커를 차례로 열어요")
-                                .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
-                            }
-                            MarkList(model: model)
-                            LooseFixes(model: model).padding(.horizontal, 14).padding(.top, 16)
-                            Spacer(minLength: 20)
-                        }
-                        .frame(minHeight: g.size.height, alignment: .top)
-                        .opacity(page == nil ? 1 : 0)
-                        .allowsHitTesting(page == nil)
-                        .accessibilityHidden(page != nil)
-                        .disabled(page != nil)
-                    }
-                    // a tool's page over the list: the three stay alive under it (a checkup or a split that runs
-                    // keeps its state), only the one asked for shows
-                    .overlay {
+                    ScrollViewReader { proxy in
                         ScrollView {
-                            ZStack(alignment: .top) {
-                                ForEach(PanePage.allCases, id: \.self) { p in
-                                    Group {
-                                        switch p {
-                                        case .checkup: CheckupSection(model: model)
-                                        case .stems: StemsSection(model: model)
-                                        case .master: MasterSection(model: model)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .opacity(page == p ? 1 : 0)
-                                    .allowsHitTesting(page == p)
-                                    .accessibilityHidden(page != p)
-                                    .disabled(page != p)
+                            VStack(alignment: .leading, spacing: 0) {
+                                if !model.staleChosenMarkNumbers.isEmpty {
+                                    staleBanner
+                                        .padding(.horizontal, 14).padding(.top, 12)
+                                }
+                                if !model.marks.isEmpty {
+                                    MarkList(model: model, highlightedID: model.lastClosedMarkID)
+                                }
+                                restingCheckup
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, model.marks.isEmpty ? 14 : 6)
+                                LooseFixes(model: model)
+                                    .padding(.horizontal, 14)
+                                    .padding(.top, 12)
+                                Spacer(minLength: 20)
+                            }
+                            .frame(minHeight: g.size.height, alignment: .top)
+                        }
+                        .onChange(of: model.selectedMarkID) { old, id in
+                            if old != nil, id == nil, let target = model.lastClosedMarkID {
+                                DispatchQueue.main.async {
+                                    proxy.scrollTo("row-" + target, anchor: .center)
                                 }
                             }
-                            .padding(14)
                         }
-                        .background(Color(Theme.panel))
-                        .opacity(page == nil ? 0 : 1)
-                        .allowsHitTesting(page != nil)
                     }
                 }
-                .id(model.root)   // another song: its own folds, scroll and checkup state
-                .opacity(open == nil ? 1 : 0)
-                .allowsHitTesting(open == nil)
-                .accessibilityHidden(open != nil)
-                .disabled(open != nil)   // out of the Tab loop too
+                .id(model.root)
+                .opacity(open == nil && !toolOpen ? 1 : 0)
+                .allowsHitTesting(open == nil && !toolOpen)
+                .accessibilityHidden(open != nil || toolOpen)
+                .disabled(open != nil || toolOpen)
+
                 if let m = open {
                     ScrollView {
-                        MarkDetail(model: model, mark: m).padding(.horizontal, 14).padding(.vertical, 12)
+                        MarkDetail(model: model, mark: m)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                     }
-                    .id(m.id)   // the next marker starts at the top
+                    .id("\(model.navigationGeneration)-\(m.id)")
                     .background(Color(Theme.panel))
-                    if listShown {
-                        // straight to any marker without going back first; the page under it waits, dimmed
-                        VStack(spacing: 0) {
-                            ScrollView { MarkList(model: model) { listShown = false } }
-                                .frame(height: min(MarkList.height(model), 336))
-                                .background(Color(Theme.panel))
-                            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
-                            Color.black.opacity(0.38)
-                                .contentShape(Rectangle())
-                                .onTapGesture { listShown = false }
-                                .accessibilityHidden(true)
+                    .opacity(toolOpen ? 0 : 1)
+                    .allowsHitTesting(!toolOpen)
+                    .accessibilityHidden(toolOpen)
+                    .disabled(toolOpen)
+                }
+
+                // Render only the active tool page so scroll height matches its content and resets on tab switch.
+                if let p = model.activePanePage {
+                    ScrollView {
+                        Group {
+                            switch p {
+                            case .checkup: CheckupSection(model: model)
+                            case .stems: StemsSection(model: model)
+                            case .master: MasterSection(model: model)
+                            }
                         }
-                        .transition(.opacity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                     }
+                    .id(p)
+                    .background(Color(Theme.panel))
                 }
             }
         }
-        // under the list and the page, not over them: their last rows scroll out above the notices instead of
-        // staying covered for as long as saving is stopped
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 SavingStoppedBar(model: model)
                 DeletedBar(model: model)
-                if let m = model.selectedMark {
-                    // the choice stays in reach however long the page under it is (Codex 18차)
-                    if MarkDetail.opensToCompare(model, m) { DecisionBar(model: model, mark: m) }
-                    // the bar's own save is gone in a narrow window: without this one only ⌘S would save
-                    if !barHasSave { SaveFooterBar(model: model) }
-                } else {
-                    if page == nil { PaneTools(model: model, page: $page) }
-                    SaveFooterBar(model: model)
+                if !toolOpen, let m = model.selectedMark, !MarkDetail.hidesDecisionBar(model, m) {
+                    DecisionBar(model: model, mark: m)
                 }
             }
         }
-        // a page that changed under a memo being typed (⌘Z bringing a marker back) leaves the keys nowhere:
-        // give them back to the timeline
         .onChange(of: model.selectedMarkID) { _, _ in
             DispatchQueue.main.async {
                 guard let t = TimelineContentView.keys, let w = t.window else { return }
@@ -131,174 +107,527 @@ struct MarksPanel: View {
             }
         }
         .background(Color(Theme.panel))
-        .onChange(of: model.root) { _, _ in page = nil; listShown = false }
-        .onChange(of: model.selectedMarkID) { _, id in if id == nil { listShown = false } }
     }
-}
 
-/// The song's three tools, each a page of the right panel.
-private enum PanePage: CaseIterable {
-    case checkup, stems, master
-    var title: String {
-        switch self {
-        case .checkup: return String(localized: "곡 점검")
-        case .stems: return String(localized: "스템")
-        case .master: return String(localized: "완성본")
+    private var staleBanner: some View {
+        Button {
+            if let m = model.marks.first(where: { model.staleChosenMarkIDs.contains($0.id) }) {
+                model.openMarkToListen(m.id)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.accentText))
+                Text("마커 \(MasterSection.list(model.staleChosenMarkNumbers)) 위치 변경됨, 다시 만들기 필요")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.accentText))
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                    .frame(width: 5, height: 9)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.accent).opacity(0.09)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.accent).opacity(0.3), lineWidth: 1))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
-}
 
-/// 곡 점검, 스템, 완성본 as one line each under the marker list: the name, where it stands, and the way in. Only a
-/// line with something to look at is in ink; the rest stay quiet.
-private struct PaneTools: View {
-    @ObservedObject var model: AppModel
-    @Binding var page: PanePage?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle().fill(Color(Theme.line2)).frame(height: 1)
-            ForEach(Array(PanePage.allCases.enumerated()), id: \.element) { i, p in
-                if i > 0 { Rectangle().fill(Color(Theme.line)).frame(height: 1).padding(.leading, 14) }
-                let s = Self.state(p, model)
-                Button { page = p } label: {
+    @ViewBuilder
+    private var restingCheckup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.checkingUp {
+                EasyGroup {
                     HStack(spacing: 8) {
-                        Text(p.title).font(.system(size: 12.5, weight: s.calls ? .semibold : .regular))
-                            .foregroundStyle(Color(Theme.ink)).lineLimit(1).fixedSize()
-                        Spacer(minLength: 8)
-                        if s.busy { ProgressView().controlSize(.mini) }
-                        Text(s.text).font(Theme.digits(11.5, weight: s.calls ? .semibold : .regular))
-                            .foregroundStyle(Color(s.calls ? Theme.accentText : Theme.sub)).lineLimit(1)
-                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 6, height: 8)
+                        ProgressView().controlSize(.small)
+                        Text("곡 점검 중…")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(p.title), \(s.text)")
-                .accessibilityHint(String(localized: "열기"))
+            } else if let c = model.checkup {
+                let places = model.shownFindings.filter(\.isPlace)
+                let notes = model.shownFindings.filter { !$0.isPlace }
+                if model.marks.isEmpty && !places.isEmpty {
+                    EasyGroup {
+                        RestingFindingRow(model: model, f: places[0])
+                    }
+                    if places.count > 1 {
+                        Button { model.openTool(.checkup) } label: {
+                            HStack(spacing: 6) {
+                                Text("앱이 찾은 곳 \(places.count)개 모두 보기")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Color(Theme.sub))
+                                Spacer(minLength: 6)
+                                Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    .frame(width: 5, height: 9)
+                            }
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else if !places.isEmpty || !notes.isEmpty {
+                    Button { model.showTool(.checkup) } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .strokeBorder(Color(Theme.markTone), lineWidth: 1.4)
+                                .frame(width: 8, height: 8)
+                            if !places.isEmpty && !notes.isEmpty {
+                                Text(String(localized: "앱이 찾은 곳 \(places.count) · 참고 \(notes.count)"))
+                                    .font(Theme.digits(13, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.ink))
+                            } else if !places.isEmpty {
+                                Text("앱이 찾은 곳 \(places.count)")
+                                    .font(Theme.digits(13, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.ink))
+                            } else {
+                                Text(String(localized: "곡 전체 참고 \(notes.count)"))
+                                    .font(Theme.digits(13, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.ink))
+                            }
+                            Spacer(minLength: 6)
+                            Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                .frame(width: 5, height: 9)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.well)))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if let fid = model.focusedFindingID, let focused = places.first(where: { $0.id == fid }) {
+                        EasyGroup {
+                            RestingFindingRow(model: model, f: focused)
+                        }
+                    }
+                } else if model.marks.isEmpty && notes.isEmpty && c.findings.isEmpty {
+                    emptyHintCard
+                } else if model.marks.isEmpty && notes.isEmpty {
+                    emptyHintCard
+                }
+                if model.marks.isEmpty {
+                    ForEach(notes) { f in
+                        EasyGroup {
+                            RestingSongNote(model: model, f: f)
+                        }
+                    }
+                }
+            } else if model.marks.isEmpty {
+                emptyHintCard
             }
         }
+    }
+
+    /// The empty list's animation runs only while the list is what the panel shows.
+    static func emptyHintAnimates(_ model: AppModel) -> Bool {
+        model.activePanePage == nil && model.selectedMark == nil
+    }
+
+    private var emptyHintCard: some View {
+        EasyGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                // the list layer stays in the panel (opacity 0) under an open marker or a tool page: paused there,
+                // so a hidden animation does not redraw at the display's refresh rate
+                LottieView(name: "onboarding-mark", playing: Self.emptyHintAnimates(model))
+                    .frame(height: 116)
+                    .frame(maxWidth: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(Theme.canvas)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+                Text("파형에서 거슬리는 부분을 끌어 표시하세요.")
+                    .font(.system(size: Easy.body))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button("곡 점검 시작") { model.runCheckup() }
+                        .buttonStyle(EasyButtonStyle(kind: .plain))
+                    Button("사용법") { model.replayOnboarding() }
+                        .buttonStyle(EasyButtonStyle(kind: .quiet))
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Compact 36pt back bar shown only for auxiliary `.stems` settings opened from the left stage bar.
+private struct StemsBackBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { model.closeTool() } label: {
+                HStack(spacing: 5) {
+                    Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                        .frame(width: 6, height: 9).rotationEffect(.degrees(180))
+                    Text("돌아가기")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "돌아가기 (Esc)"))
+            Spacer(minLength: 6)
+            Text("스템 설정")
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(Color(Theme.ink))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(Color(Theme.panel))
+    }
+}
+
+/// Permanent 34pt 3-tab bar at the top of the right panel: `마커 N · 곡 점검 · 완성본 · ?`.
+private struct PaneToolStrip: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            markersTab
+            toolButton(.checkup)
+            toolButton(.master)
+            Spacer(minLength: 4)
+            Button { model.replayOnboarding() } label: {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.sub))
+                    .frame(width: 24, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "사용법"))
+            .accessibilityLabel(String(localized: "사용법"))
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 34)
         .background(Color(Theme.panel))
     }
 
-    /// Where a tool stands, in a few words. `calls`: something there waits for the user.
-    static func state(_ p: PanePage, _ model: AppModel) -> (text: String, calls: Bool, busy: Bool) {
+    private var markersTab: some View {
+        let active = model.activePanePage == nil
+        let count = model.marks.count
+        let label = count > 0 ? String(localized: "마커 \(count)") : String(localized: "마커")
+        return Button { model.closeTool() } label: {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Text(label)
+                    .font(.system(size: 13, weight: active ? .bold : .medium))
+                    .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 0)
+                Rectangle()
+                    .fill(active ? Color(Theme.ink) : Color.clear)
+                    .frame(height: 2)
+            }
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityLabel(count > 0 ? String(localized: "마커 \(count)개") : String(localized: "마커"))
+    }
+
+    private func toolButton(_ p: PanePage) -> some View {
+        let active = model.activePanePage == p
+        let s = Self.status(p, model)
+        return Button { model.showTool(p) } label: {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                HStack(spacing: 4) {
+                    Text(p.stripTitle)
+                        .font(.system(size: 13, weight: active ? .bold : .medium))
+                        .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
+                        .lineLimit(1)
+                        .fixedSize()
+                    if s.busy {
+                        ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 10, height: 10)
+                    } else if s.dot {
+                        Circle()
+                            .fill(Color(s.calls ? Theme.accentText : Theme.markTone))
+                            .frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    }
+                }
+                Spacer(minLength: 0)
+                Rectangle()
+                    .fill(active ? Color(Theme.ink) : Color.clear)
+                    .frame(height: 2)
+            }
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityLabel(p.title)
+    }
+
+    private static func status(_ p: PanePage, _ model: AppModel) -> (busy: Bool, dot: Bool, calls: Bool) {
         switch p {
         case .checkup:
-            if model.checkingUp { return (String(localized: "점검 중…"), false, true) }
-            guard let c = model.checkup else { return (String(localized: "아직 안 함"), false, false) }
+            if model.checkingUp { return (true, false, false) }
             let n = model.shownFindings.count
-            if n > 0 { return (String(localized: "원곡에서 확인할 것 \(n)개"), true, false) }
-            return (c.findings.isEmpty ? String(localized: "문제 없음") : String(localized: "모두 확인함"), false, false)
+            return (false, n > 0, false)
         case .stems:
-            if model.splittingStems { return (String(localized: "나누는 중…"), false, true) }
-            let n = model.stems?.present.count ?? 0
-            return (n == 0 ? String(localized: "없음") : String(localized: "\(n)개"), false, false)
+            if model.splittingStems { return (true, false, false) }
+            return (false, false, false)
         case .master:
-            if model.masterWork != nil { return (String(localized: "만드는 중…"), false, true) }
-            if let m = model.master {
-                if model.masterOutOfDate { return (String(localized: "선택이나 설정이 바뀌었어요"), true, false) }
-                return ("\(Fmt.clock(m.duration)), \(MasterSection.lufs(m.loudness.after.i))", false, false)
-            }
-            let n = model.chosenFixes.count
-            return (n == 0 ? String(localized: "선택한 수정본 없음") : String(localized: "선택한 수정본 \(n)개"), false, false)
+            if model.masterWork != nil { return (true, false, false) }
+            return (false, model.masterOutOfDate, model.masterOutOfDate)
         }
     }
 }
 
-/// At rest: "마커 목록 6" and how far along the song is ("6곳 중 2곳 끝남"). Over a tool's page or an open marker:
-/// the way back to the list; with a marker open also 다음 고를 곳, "1 / 6" (the whole list in a popover, for going
-/// straight to another marker) and ∧ ∨.
+private struct RestingFindingRow: View {
+    @ObservedObject var model: AppModel
+    let f: Finding
+
+    var body: some View {
+        let text = AppModel.easyText(f)
+        let title = text?.title ?? f.shownTitle
+        let heard = f.start.map { s in model.isHearing(s, min(f.end ?? s, s + 6)) } ?? false
+        let listenBtn = Button(heard && model.isPlaying ? String(localized: "듣는 중") : String(localized: "들어 보기")) {
+            model.listenFinding(f)
+        }
+        .buttonStyle(EasyButtonStyle())
+        .fixedSize()
+        .help("이 자리의 원본을 되풀이해 들려줘요")
+        let fixBtn = Button(AppModel.easyFixable(f) ? String(localized: "수정본 만들기") : String(localized: "마커로 남기기")) {
+            if AppModel.easyFixable(f) { model.easyAccept(f) } else { model.acceptFinding(f) }
+        }
+            .buttonStyle(EasyButtonStyle(kind: .primary))
+            .fixedSize()
+            .help(AppModel.easyFixable(f)
+                  ? String(localized: "이 자리에 마커를 붙이고 수정본을 만들어 들려줘요")
+                  : String(localized: "이 곳에 마커를 추가해 AI 요청이나 직접 수정으로 다듬어요"))
+        let okBtn = Button("괜찮아요") { model.dismissFinding(f) }
+            .buttonStyle(EasyButtonStyle(kind: .quiet))
+            .fixedSize()
+            .help("문제로 보지 않고 목록에서 숨겨요")
+
+        return HStack(alignment: .top, spacing: 10) {
+            Circle()
+                .strokeBorder(Color(Theme.markTone), lineWidth: 1.4)
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(String(localized: "\(Fmt.clock(f.start ?? 0))쯤 \(title)"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(text?.detail ?? f.shownDetail)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+                if !AppModel.easyFixable(f) {
+                    Text("앱이 바로 고쳐 주지는 못하는 곳이에요.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        listenBtn
+                        if AppModel.easyFixable(f) { fixBtn }
+                        okBtn
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            listenBtn
+                            if AppModel.easyFixable(f) { fixBtn }
+                        }
+                        okBtn
+                    }
+                }
+                .padding(.top, 6)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct RestingSongNote: View {
+    @ObservedObject var model: AppModel
+    let f: Finding
+
+    var body: some View {
+        let text = AppModel.easyText(f)
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(text?.title ?? f.shownTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(text?.detail ?? f.shownDetail)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("괜찮아요") { model.dismissFinding(f) }
+                .buttonStyle(EasyButtonStyle(kind: .quiet))
+                .padding(.top, -6).padding(.trailing, -8)
+                .help("문제로 보지 않고 목록에서 숨겨요")
+        }
+        .padding(14)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 private struct MarksHeading: View {
     @ObservedObject var model: AppModel
-    @Binding var page: PanePage?
-    @Binding var listShown: Bool
 
     var body: some View {
         let n = model.markCounts
         let open = model.selectedMark
-        let i = open.flatMap { m in model.marks.firstIndex { $0.id == m.id } }
-        HStack(spacing: 6) {
-            if open != nil || page != nil {
-                // back to what is under this page: the list, or the tool the marker was opened from
-                let under = open != nil ? (page?.title ?? String(localized: "마커 목록")) : String(localized: "마커 목록")
-                Button { if open != nil { model.closeMark() } else { page = nil } } label: {
-                    HStack(spacing: 6) {
+        let openIdx = open.flatMap { m in model.marks.firstIndex { $0.id == m.id } }
+        HStack(spacing: 8) {
+            if let page = model.activePanePage {
+                let backLabel: String = {
+                    if let idx = openIdx { return String(localized: "마커 \(idx + 1)") }
+                    return String(localized: "마커 목록")
+                }()
+                Button { model.closeTool() } label: {
+                    HStack(spacing: 5) {
                         Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
                             .frame(width: 6, height: 9).rotationEffect(.degrees(180))
-                        Text(under).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(Theme.ink)).lineLimit(1)
+                        Text(backLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
                     }
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(open != nil ? String(localized: "목록으로 (Esc)") : String(localized: "마커 목록으로"))
-                .accessibilityLabel(String(localized: "돌아가기: \(under)"))
-            } else {
-                Text("마커 목록").font(.system(size: 13, weight: .bold)).foregroundStyle(Color(Theme.ink))
-                if !model.marks.isEmpty {
-                    Text(verbatim: "\(model.marks.count)").font(Theme.digits(12.5, weight: .semibold)).foregroundStyle(Color(Theme.sub))
-                }
-            }
-            Spacer(minLength: 8)
-            if let open, let i {
-                if model.nextToChoose(after: open.id) != nil {
-                    Button("다음 고를 곳") { model.openNextToChoose() }
-                        .buttonStyle(TextButtonStyle(size: 11.5))
-                        .help("수정본을 골라야 하는 다음 마커를 열어요")
-                        .padding(.trailing, 4)
-                }
-                Button { withAnimation(.easeOut(duration: 0.12)) { listShown.toggle() } } label: {
+                .help(String(localized: "돌아가기 (Esc)"))
+                .accessibilityLabel(String(localized: "돌아가기: \(backLabel)"))
+                Spacer(minLength: 6)
+                Text(page.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+            } else if open != nil, let i = openIdx {
+                Button { model.closeMark() } label: {
                     HStack(spacing: 5) {
-                        Text(verbatim: "\(i + 1) / \(model.marks.count)").font(Theme.digits(11.5, weight: .semibold))
+                        Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                            .frame(width: 6, height: 9).rotationEffect(.degrees(180))
+                        Text("마커 목록")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
-                        Chevron().stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 5, height: 7).rotationEffect(.degrees(listShown ? -90 : 90))
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 7).frame(height: 22)
-                    .studioWell(radius: 6)
+                    .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("마커 목록을 펼쳐 바로 골라요")
-                .accessibilityLabel(String(localized: "마커 \(i + 1) / \(model.marks.count), 목록 펼치기"))
-                .accessibilityValue(listShown ? String(localized: "펼쳐짐") : String(localized: "접힘"))
-                StepButton(up: true, enabled: i > 0) { model.openAdjacentMark(-1) }
-                    .help("이전 마커 (↑)")
-                StepButton(up: false, enabled: i < model.marks.count - 1) { model.openAdjacentMark(1) }
-                    .help("다음 마커 (↓)")
-            } else if page != nil {
-                EmptyView()
-            } else if !model.marks.isEmpty {
-                Text("\(model.marks.count)곳 중 \(n.done)곳 끝남")
-                    .font(Theme.digits(11.5, weight: .medium)).foregroundStyle(Color(Theme.sub))
-                    .lineLimit(1)
+                .help(String(localized: "목록으로 (Esc)"))
+                .accessibilityLabel(String(localized: "마커 목록으로 돌아가기"))
+                Spacer(minLength: 6)
+                // Grouped 3-part navigation: [ ↑ 이전 | 2 / 3 | 다음 ↓ ] (count is plain read-only text).
+                HStack(spacing: 0) {
+                    HeadingNavButton(symbol: "arrow.up", title: String(localized: "이전"), enabled: i > 0) {
+                        model.openAdjacentMark(-1)
+                    }
+                    .help(String(localized: "이전 마커 (↑)"))
+                    Rectangle().fill(Color(Theme.line2)).frame(width: 1, height: 16)
+                    Text(verbatim: "\(i + 1) / \(model.marks.count)")
+                        .font(Theme.digits(12, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                        .padding(.horizontal, 8)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Rectangle().fill(Color(Theme.line2)).frame(width: 1, height: 16)
+                    HeadingNavButton(symbol: "arrow.down", title: String(localized: "다음"), enabled: i < model.marks.count - 1) {
+                        model.openAdjacentMark(1)
+                    }
+                    .help(String(localized: "다음 마커 (↓)"))
+                }
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Color(Theme.lane)))
+                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
+                .fixedSize()
+            } else {
+                HStack(spacing: 8) {
+                    Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(Color(Theme.ink))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if n.toChoose > 0 {
+                        Button(String(localized: "선택 필요 \(n.toChoose)")) {
+                            model.openNextToChoose()
+                        }
+                        .buttonStyle(TextButtonStyle(size: 12))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .help(String(localized: "수정본을 골라야 하는 마커를 차례로 열어요"))
+                    }
+                }
+                Spacer(minLength: 8)
+                Button { model.addMark() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("마커 추가")
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .fixedSize()
+                .help("재생 위치나 선택한 구간에 마커 추가 (M)")
+                .accessibilityLabel(String(localized: "마커 추가"))
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 38)
+        .frame(height: 44)
     }
 }
 
-/// ∧ or ∨ in the marker page's header: the previous or next marker.
-private struct StepButton: View {
-    let up: Bool
+private struct HeadingNavButton: View {
+    let symbol: String
+    let title: String
     let enabled: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                .frame(width: 6, height: 10)
-                .rotationEffect(.degrees(up ? -90 : 90))
-                .frame(width: 26, height: 22)
-                .contentShape(Rectangle())
+            HStack(spacing: 3) {
+                if symbol == "arrow.up" {
+                    Image(systemName: symbol).font(.system(size: 10.5, weight: .bold))
+                }
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                if symbol == "arrow.down" {
+                    Image(systemName: symbol).font(.system(size: 10.5, weight: .bold))
+                }
+            }
+            .foregroundStyle(Color(Theme.ink))
+            .padding(.horizontal, 8)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
-        .accessibilityLabel(up ? String(localized: "이전 마커") : String(localized: "다음 마커"))
+        .fixedSize()
+        .accessibilityLabel(title)
     }
 }

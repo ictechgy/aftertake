@@ -21,6 +21,7 @@ struct ShortcutsSheet: View {
                 Item(key: "0 / 1–9", title: String(localized: "바로 골라 듣기"), detail: String(localized: "0은 원본, 1–9는 열린 마커의 수정본 번호를 바로 재생해요")),
                 Item(key: "R", title: String(localized: "바뀐 소리만 듣기"), detail: String(localized: "수정본에서 빠지거나 바뀐 부분의 차이만 들어요")),
                 Item(key: "B", title: String(localized: "선택한 주파수 대역만 듣기"), detail: String(localized: "스펙트로그램에서 고른 주파수 대역만 남기고 들어요")),
+                Item(key: "⌘0", title: String(localized: "정밀 보기 열기/닫기"), detail: String(localized: "곡 전체 파형 아래에 확대 파형·비교 줄·스펙트로그램을 열거나 닫아요")),
                 Item(key: "⌘1", title: String(localized: "수정본 줄 접기/펼치기"), detail: String(localized: "열린 마커의 수정본을 모두 보거나, 비교하는 것 하나만 남겨요")),
                 Item(key: "⌘2", title: String(localized: "스펙트로그램 켜기/끄기"), detail: String(localized: "주파수 그림을 열어 대역을 드래그할 수 있어요")),
                 Item(key: "⌘3", title: String(localized: "음표 줄 접기/펼치기"), detail: String(localized: "악기의 음표를 피아노 롤로 보거나 한 줄로 접어요")),

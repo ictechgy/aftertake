@@ -58,8 +58,9 @@ use crate::error::{CoreError, Result};
 use crate::files::ProjectFiles;
 use crate::model::text::{self, Arg, Text};
 use crate::model::{
-    AppSettingsFile, Candidate, CandidatesFile, CheckupFile, CodecFile, DonorSearch, LyricLine, LyricsFile, MarkKind,
-    MarksFile, MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange, SimilarSearch, StemsFile,
+    AppSettingsFile, Candidate, CandidatesFile, ChainCard, CheckupFile, CodecFile, DonorSearch, LyricLine,
+    LyricsFile, MarkAmount, MarkKind, MarksFile, MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange,
+    SimilarSearch, StemsFile,
 };
 use crate::model::{iso, Mark};
 
@@ -90,6 +91,15 @@ pub struct LineSpan {
     pub s: f64,
     pub e: f64,
     pub words: std::ops::Range<usize>,
+}
+
+/// Baseline chain recorded when an easy preset or simple checkup finding is chosen, for lossless strength scaling.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrengthBaseline {
+    pub base_amount: MarkAmount,
+    pub chain: Vec<ChainCard>,
+    pub harmonics: Option<String>,
+    pub stem: Option<String>,
 }
 
 /// The note picked in the 음표 lane. It counts only while the selection is still its span.
@@ -203,6 +213,12 @@ pub struct SongApp {
     pub(crate) mark_focused: bool,
     pub(crate) last_kind: MarkKind,
     pub(crate) song_easy: bool,
+    pub(crate) pad_short_loop: bool,
+    pub(crate) user_disabled_loop: bool,
+    pub(crate) auto_checkup_tried_root: Option<PathBuf>,
+    pub(crate) strength_baselines: BTreeMap<String, StrengthBaseline>,
+    pub(crate) render_generation: BTreeMap<String, u64>,
+    pub(crate) rendering_generation: Option<u64>,
     pub(crate) band_solo: bool,
     pub(crate) show_spectrum: bool,
     pub(crate) spectrum_pref_rest: bool,
@@ -306,6 +322,12 @@ impl SongApp {
             mark_focused: false,
             last_kind: MarkKind::Noise,
             song_easy: false,
+            pad_short_loop: true,
+            user_disabled_loop: false,
+            auto_checkup_tried_root: None,
+            strength_baselines: BTreeMap::new(),
+            render_generation: BTreeMap::new(),
+            rendering_generation: None,
             band_solo: false,
             show_spectrum: false,
             spectrum_pref_rest: false,
@@ -484,6 +506,9 @@ impl SongApp {
             self.deleted_mark = None;
             self.undo.clear();
             self.reset_folds();
+            self.pad_short_loop = true;
+            self.user_disabled_loop = false;
+            self.auto_checkup_tried_root = None;
         }
         self.shown_root = Some(dir.to_path_buf());
         if let Some(f) = self.files.as_mut() {
@@ -534,6 +559,9 @@ impl SongApp {
         self.last_heard = None;
         self.slot_owner = None;
         self.stale_chosen_marks.clear();
+        self.strength_baselines.clear();
+        self.render_generation.clear();
+        self.rendering_generation = None;
         self.marks.clear();
         self.lyrics_offset = 0.0;
         self.taken_ai_marks.clear();
@@ -631,6 +659,9 @@ impl SongApp {
         self.reset_view();
         self.deleted_mark = None;
         self.reset_folds();
+        self.pad_short_loop = true;
+        self.user_disabled_loop = false;
+        self.auto_checkup_tried_root = None;
         self.undo.clear();
         self.files = None;
         self.meta = None;
@@ -1115,14 +1146,15 @@ impl SongApp {
         self.say(Text::with("%@만 재생 중 (B로 해제)", vec![Arg::Text(Text::plain(text::fmt::band(lo, hi)))]));
     }
 
-    /// The selected mark's span goes to the deck (its loop), and the easy side's wider loop.
+    /// The selected mark's span goes to the deck (its loop), and short-loop padding state.
     pub(crate) fn push_mark_to_deck(&self, deck: &mut dyn Deck) {
         deck.set_easy(self.song_easy);
+        deck.set_pad_short_loop(self.pad_short_loop);
         deck.set_mark(self.selected_mark().map(|m| (m.start, m.end)));
     }
 
-    /// The range that repeats: the selection, else the open marker (a point ±0.2 s; on the easy side a short
-    /// place with what is around it).
+    /// The range that repeats: the selection, else the open marker (a point ±0.2 s; a short range marker
+    /// padded out to 3 s when `pad_short_loop` is enabled).
     pub fn loop_range(&self) -> Option<(f64, f64)> {
         if let Some((a, b)) = self.selection {
             if b - a > 0.02 {
@@ -1133,13 +1165,37 @@ impl SongApp {
         if m.is_point() {
             return Some(((m.start - 0.2).max(0.0), m.start + 0.2));
         }
-        if self.song_easy && m.end - m.start < easy::EASY_LOOP {
+        if self.pad_short_loop && m.end - m.start < easy::EASY_LOOP {
             let pad = (easy::EASY_LOOP - (m.end - m.start)) / 2.0;
             let lo = (m.start - pad).max(0.0);
             let d = self.duration();
             return Some((lo, if d > 0.0 { d.min(m.end + pad) } else { m.end + pad }));
         }
         Some((m.start, m.end))
+    }
+
+    pub fn pad_short_loop(&self) -> bool {
+        self.pad_short_loop
+    }
+
+    pub fn user_disabled_loop(&self) -> bool {
+        self.user_disabled_loop
+    }
+
+    pub fn can_toggle_loop_padding(&self) -> bool {
+        if self.selection.is_some_and(|(a, b)| b - a > 0.02) {
+            return false;
+        }
+        self.selected_mark().is_some_and(|m| !m.is_point() && m.end - m.start < easy::EASY_LOOP)
+    }
+
+    pub fn set_pad_short_loop(&mut self, on: bool, deck: &mut dyn Deck) {
+        if self.pad_short_loop == on {
+            return;
+        }
+        self.pad_short_loop = on;
+        deck.set_pad_short_loop(on);
+        self.session_dirty = true;
     }
 
     /// The range the top bar spells out: the selection (also while dragging), else the open marker.
@@ -1163,9 +1219,15 @@ impl SongApp {
         Some((if from_selection { None } else { self.selected_mark().map(|m| self.number_of_mark(m)) }, r))
     }
 
-    /// Turns the loop on or off (a loop with no range turns itself off).
+    /// Turns the loop on or off (a loop with no range turns itself off), recording user-off intent for the song session.
     pub fn set_looping(&mut self, on: bool, deck: &mut dyn Deck) {
-        deck.set_looping(on && self.loop_range().is_some());
+        if on {
+            self.user_disabled_loop = false;
+            deck.set_looping(self.loop_range().is_some());
+        } else {
+            self.user_disabled_loop = true;
+            deck.set_looping(false);
+        }
         self.session_dirty = true;
     }
 

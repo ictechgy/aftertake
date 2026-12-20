@@ -42,12 +42,12 @@ fn folded_fixed_versions_leave_one_lane_and_give_their_room_to_the_spectrogram()
     assert_eq!(one.diff_rect().min_y(), one.take_rect(0).max_y()); // 차이 right under the one lane
     assert_eq!(one.diff_rect().height, L::DIFF_ROW);
     assert_eq!(seven.spectro().min_y() - one.spectro().min_y(), 6.0 * L::TAKE_ROW); // 240 points higher
-    // a laptop-sized window: each spectrogram 112 → 216 points
+    // a laptop-sized window: each spectrogram 112 → 178 points (dual-stage top overview is 120pt)
     let heights = |l: &L| l.spectro_lanes().iter().map(|r| r.height).collect::<Vec<_>>();
     assert_eq!(heights(&plain(1440.0, 850.0, 7)), [112.0, 112.0]);
-    assert_eq!(heights(&plain(1440.0, 850.0, 1)), [216.0, 216.0]);
+    assert_eq!(heights(&plain(1440.0, 850.0, 1)), [178.0, 178.0]);
     // with 음표 and the instruments open under it, their strip stays at the bottom
-    assert_eq!(heights(&layout(1440.0, 850.0, 1, 4, 16, false, false, true)), [199.0, 199.0]);
+    assert_eq!(heights(&layout(1440.0, 850.0, 1, 4, 16, false, false, true)), [161.0, 161.0]);
 }
 
 #[test]
@@ -89,19 +89,20 @@ fn pinned_lanes_with_nothing_to_show_take_no_room() {
     let bounds = Rect::new(0.0, 0.0, 1200.0, 700.0);
     let full = L::new(bounds, false);
     assert_eq!(full.pinned_height(), L::PINNED);
-    assert_eq!(full.wave().min_y(), L::PINNED);
-    // no section names: 마커 moves up under the ruler
+    assert_eq!(full.sections_lane().min_y(), L::PINNED);
+    assert_eq!(full.wave().min_y(), L::PINNED + L::SECTIONS + L::LYRICS);
+    // no section names: scrollable 가사 moves up under pinned 마커
     let no_sections = L { has_sections: false, ..L::new(bounds, false) };
     assert_eq!(no_sections.sections_lane().height, 0.0);
-    assert_eq!(no_sections.markers_lane().min_y(), L::OVERVIEW + L::RULER);
-    assert_eq!(no_sections.wave().min_y(), L::PINNED - 24.0);
+    assert_eq!(no_sections.markers_lane().min_y(), L::OVERVIEW_IDEAL + L::RULER);
+    assert_eq!(no_sections.wave().min_y(), L::PINNED + L::LYRICS);
     assert_eq!(no_sections.lyrics_lane().height, L::LYRICS);
-    // no lyrics either: 곡 전체, the ruler and 마커
+    // no lyrics either: 곡 전체, the ruler and 마커 stay pinned
     let bare = L { has_sections: false, has_lyrics: false, ..L::new(bounds, false) };
-    assert_eq!(bare.pinned_height(), 96.0);
+    assert_eq!(bare.pinned_height(), L::PINNED);
     assert_eq!(bare.lyrics_lane().height, 0.0);
-    assert_eq!(bare.lyrics_lane().max_y(), 96.0); // still where the pinned lanes end
-    assert_eq!(bare.wave().min_y(), 96.0);
+    assert_eq!(bare.lyrics_lane().max_y(), L::PINNED);
+    assert_eq!(bare.wave().min_y(), L::PINNED);
     // the room goes to the lanes under them
     assert_eq!(bare.spectro_fold_lane().min_y(), bare.wave().max_y());
     assert_eq!(full.wave().height, L::WAVE_MAX);
@@ -131,10 +132,10 @@ fn group_headers_are_the_header_columns_cell_folded_and_open() {
     assert!(shut.header_is_row(Group::Spectrum));
     // no marker open: no fixed versions' header
     assert_eq!(plain(w, h, 0).header_rect(Group::Takes), Rect::ZERO);
-    // 쉽게 다듬기 has none of the groups
-    let easy = L { easy: true, ..L::new(Rect::new(0.0, 0.0, w, h), false) };
+    // with the detail stage closed, none of the groups are shown
+    let closed = L { detail_open: false, ..L::new(Rect::new(0.0, 0.0, w, h), false) };
     for g in [Group::Takes, Group::Spectrum, Group::Notes, Group::Stems] {
-        assert_eq!(easy.header_rect(g), Rect::ZERO);
+        assert_eq!(closed.header_rect(g), Rect::ZERO);
     }
 }
 
@@ -399,15 +400,81 @@ fn a_song_without_sections_or_lyrics_has_no_lane_for_them() {
     let l = model.app.timeline_layout(bounds, L::GUTTER_STEMS, 0.0);
     assert!(!l.has_lyrics);
     assert!(!l.has_sections);
-    assert_eq!(l.pinned_height(), 96.0);
-    assert_eq!(l.wave().min_y(), 96.0);
-    // 쉽게 다듬기 keeps its own stage
+    assert_eq!(l.pinned_height(), L::PINNED);
+    assert_eq!(l.wave().min_y(), L::PINNED);
+    // closing the detail stage gives the whole window to the overview lane
     model.app.set_song_easy(true, &mut model.deck);
     let l = model.app.timeline_layout(bounds, L::GUTTER_STEMS, 0.0);
-    assert_eq!(l.pinned_height(), L::PINNED);
+    assert!(!l.detail_open);
+    assert_eq!(l.pinned_height(), bounds.height);
+    assert_eq!(l.overview_lane(), bounds);
+    assert_eq!(l.ruler_lane(), Rect::ZERO);
+    assert_eq!(l.markers_lane(), Rect::ZERO);
+    assert_eq!(l.wave(), Rect::ZERO);
+    assert_eq!(l.takes_lane(), Rect::ZERO);
+    assert_eq!(l.spectro(), Rect::ZERO);
     for g in [Group::Takes, Group::Spectrum, Group::Notes, Group::Stems] {
         assert_eq!(l.header_rect(g), Rect::ZERO);
     }
+    assert!(!model.app.can_fold_takes());
+}
+
+#[test]
+fn dual_stage_elastic_overview_sticky_header_and_invariant_viewport() {
+    use crate::layout::Viewport;
+    let std_h = L::new(Rect::new(0.0, 0.0, 615.0, 484.0), false);
+    assert_eq!(std_h.overview_height(), L::OVERVIEW_IDEAL);
+    assert_eq!(std_h.pinned_height(), L::PINNED);
+
+    let squeezed = L::new(Rect::new(0.0, 0.0, 615.0, 448.0), false);
+    assert_eq!(squeezed.overview_height(), L::OVERVIEW_MIN);
+    assert_eq!(squeezed.pinned_height(), L::OVERVIEW_MIN + L::DETAIL_PINNED);
+
+    let closed = L { detail_open: false, ..L::new(Rect::new(0.0, 0.0, 615.0, 484.0), true) };
+    assert_eq!(closed.overview_lane(), Rect::new(0.0, 0.0, 615.0, 484.0));
+    assert_eq!(closed.ruler_lane(), Rect::ZERO);
+    assert_eq!(closed.markers_lane(), Rect::ZERO);
+    assert_eq!(closed.wave(), Rect::ZERO);
+    assert_eq!(closed.takes_lane(), Rect::ZERO);
+    assert_eq!(closed.spectro(), Rect::ZERO);
+    assert_eq!(closed.max_scroll_y(), 0.0);
+
+    let mut sticky = layout(615.0, 484.0, 4, 4, 16, false, false, true);
+    assert!(!sticky.is_take_header_stuck());
+    assert_eq!(sticky.diff_base_min_y(), sticky.diff_rect().min_y());
+    assert_eq!(sticky.spectro_base_min_y(), sticky.spectro().min_y());
+    sticky.scroll_y = sticky.takes_lane().min_y() - sticky.pinned_height() + 40.0;
+    assert!(sticky.is_take_header_stuck());
+    assert_eq!(sticky.take_header_rect().min_y(), sticky.pinned_height());
+    sticky.scroll_y = sticky.max_scroll_y();
+    let group_bottom = sticky.spectro().max_y();
+    assert!(sticky.take_header_rect().min_y() <= group_bottom - L::TAKE_HEADER + 0.001);
+
+    let mut v_plain = Viewport::new(615.0, 120.0);
+    let v_easy = Viewport::easy(615.0, 120.0);
+    assert_eq!(v_plain.overview_x(30.0), v_easy.overview_x(30.0));
+    assert!((v_plain.overview_x_for(0.0, false) - Viewport::OVERVIEW_PAD).abs() < 1e-6);
+    assert!((v_plain.overview_x_for(120.0, false) - (615.0 - Viewport::OVERVIEW_PAD)).abs() < 1e-6);
+    v_plain.fit_all();
+    assert!((v_plain.overview_x_for(0.0, true) - L::GUTTER_PLAIN).abs() < 1e-6);
+    assert!((v_plain.overview_x_for(120.0, true) - 615.0).abs() < 1e-6);
+    assert!((v_plain.overview_x_for(42.5, true) - v_plain.x(42.5)).abs() < 1e-6);
+    assert!((v_plain.overview_t_for(v_plain.overview_x_for(42.5, true), true) - 42.5).abs() < 1e-6);
+    assert!((v_plain.overview_t(v_plain.overview_x(42.5)) - 42.5).abs() < 1e-6);
+    assert_eq!(v_plain.overview_t(0.0), 0.0);
+    assert_eq!(v_plain.overview_t(999.0), 120.0);
+}
+
+#[test]
+fn can_fold_takes_depends_only_on_fix_count_even_with_detail_stage_closed() {
+    let d = fold_project("fold-compat");
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m3")); // 3 fixes
+    assert!(model.app.can_fold_takes());
+    model.app.set_song_easy(true, &mut model.deck);
+    assert!(model.app.can_fold_takes());
+    model.select(Some("m1")); // 1 fix
     assert!(!model.app.can_fold_takes());
 }
 

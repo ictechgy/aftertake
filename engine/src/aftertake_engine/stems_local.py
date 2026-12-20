@@ -861,6 +861,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
             vocal_id,
             allow_download=allow_download,
             accept_non_commercial_notice=accept_research_weights,
+            log=log,
         )
         pipeline.append({
             "stage": 1,
@@ -879,6 +880,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
         weights_id,
         allow_download=allow_download,
         accept_non_commercial_notice=accept_research_weights,
+        log=log,
     )
     if hybrid:
         pipeline.append({

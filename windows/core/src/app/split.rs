@@ -6,7 +6,7 @@
 use serde_json::{json, Value};
 
 use super::{Deck, EngineRequest, SongApp};
-use crate::model::text::Text;
+use crate::model::text::{Arg, Text};
 
 /// The engine's local split modes (`stems_local.MODES`).
 pub const STEM_MODES: [&str; 3] = ["vocals", "4stems", "6stems"];
@@ -130,7 +130,13 @@ impl SongApp {
         if cancelled {
             self.say_key("스템 분리를 취소했어요");
         } else if ok {
-            self.say_key("로컬 스템을 나눴어요");
+            // the Mac's revealStemsAfterSplit: how many stems the lanes on the left now hold
+            let count = self.stems.as_ref().map_or(0, |s| s.present().len());
+            if count > 0 {
+                self.say(Text::with("스템 %lld개가 왼쪽 줄에 생겼어요", vec![Arg::Int(count as i64)]));
+            } else {
+                self.status = None;
+            }
         } else {
             let last = last_line(output);
             self.say(if last.is_empty() {

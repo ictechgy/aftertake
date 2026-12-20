@@ -700,7 +700,7 @@ fn local_stems_through_the_c_abi() {
     assert_eq!((after["model"].as_str(), after["quality"].as_str()), (Some("kim-melband-roformer+scnet-large"), Some("precise")));
     assert_eq!((after["can_restore_backup"].as_bool(), after["backup"]["provider"].as_str()), (Some(true), Some("suno")));
     assert_eq!((state["folds"]["has_stems"].as_bool(), state["folds"]["has_notes"].as_bool()), (Some(true), Some(true)));
-    assert_eq!(state["status"]["key"], "로컬 스템을 나눴어요");
+    assert_eq!(state["status"]["key"], "스템 %lld개가 왼쪽 줄에 생겼어요");
 
     // the kept Suno set comes back
     assert_eq!(ok(handle, json!({"type": "RestoreStemsBackup"}))["started"], true);

@@ -37,7 +37,7 @@ internal sealed class LinkDialog
         bool[,]? matrix = null;
         var info = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, FontSize = 16 };
         var uriText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        var warning = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
+        var warning = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush") };
         var devices = new TextBlock { TextWrapping = TextWrapping.Wrap };
         qr.Draw += (_, e) =>
         {

@@ -729,3 +729,142 @@ def test_master_tracks_historical_and_ancestor_stem_provenance_without_faking_su
     assert spv2["license_tier"] == "unverified"
     assert spv2["commercial_safe"] is False
     assert spv2["used_in_master"] is True and spv2["used_stems"] == ["vocals"]
+
+
+# -- a chosen card fix made before its mark moved or changed (stale) -------------------------------
+def _move(p: Project, mark_id: str, **changes):
+    data = read_json(p.root / "marks.json")
+    for m in data["marks"]:
+        if m["id"] == mark_id:
+            m.update(changes)
+    write_json(p.root / "marks.json", data)
+
+
+def _card_fix(p: Project, mark_id: str = "m1", chain=None):
+    from aftertake_engine.chain import render
+    _move(p, mark_id, chain=chain if chain is not None else [{"kind": "eq", "on": True, "amount": 0.5}])
+    c = render(p, mark_id)
+    _choose(p, **{mark_id: c["id"]})
+    return c
+
+
+def test_a_card_render_records_the_mark_it_was_made_from(song):
+    _move(song, "m1", fmin=800.0, fmax=2500.0)
+    c = _card_fix(song)
+    rm = next(x for x in song.candidates if x["id"] == c["id"])["rendered_mark"]
+    assert rm["start"] == 1.0 and rm["end"] == 1.2 and rm["fmin"] == 800.0 and rm["fmax"] == 2500.0
+    assert rm["stem"] is None and rm["harmonics"] is None
+    assert [x["kind"] for x in rm["chain"] if x["on"]] == ["eq"]
+    assert M.stale_chosen_marks(song) == []              # just made: matches its mark, padding and all
+
+
+def test_an_ai_draft_carries_no_rendered_mark(song):
+    from aftertake_engine.chain import render
+    d = render(song, "m2", [{"kind": "eq", "on": True, "amount": 0.4}], draft=True)
+    assert "rendered_mark" not in next(x for x in song.candidates if x["id"] == d["id"])
+
+
+def test_a_card_render_on_the_default_chain_is_not_stale(song):
+    from aftertake_engine.chain import render
+    c = render(song, "m3")                               # no chain on the mark: its defaults
+    _choose(song, m3=c["id"])
+    assert M.stale_chosen_marks(song) == []
+
+
+@pytest.mark.parametrize("changes, why", [
+    ({"start": 1.5, "end": 1.7}, "span"),
+    ({"end": 1.25}, "span"),
+    ({"fmin": 500.0, "fmax": 4000.0}, "band"),
+    ({"stem": "vocals"}, "stem"),
+    ({"harmonics": "gaps"}, "harmonics"),
+    ({"chain": [{"kind": "eq", "on": True, "amount": 0.8}]}, "chain"),
+])
+def test_a_mark_moved_or_changed_after_its_card_fix_is_stale(song, changes, why):
+    c = _card_fix(song)
+    _move(song, "m1", **changes)
+    stale = M.stale_chosen_marks(song)
+    assert [(s["mark_id"], s["number"], s["candidate_id"]) for s in stale] == [("m1", 1, c["id"])]
+    assert why in stale[0]["why"]
+
+
+def test_changes_that_do_nothing_or_stay_within_tolerance_are_not_stale(song):
+    _card_fix(song)
+    # 5 ms nudge, an off card added, the same card written with more cards off: the same fix
+    _move(song, "m1", start=1.005, chain=[{"kind": "declick", "on": False, "amount": 0.5},
+                                          {"kind": "eq", "on": True, "amount": 0.5},
+                                          {"kind": "tonal", "on": True, "amount": 0.0}])
+    assert M.stale_chosen_marks(song) == []
+
+
+def test_master_and_export_refuse_a_stale_card_fix_unless_allowed(song, tmp_path):
+    _card_fix(song)
+    M.build(song)
+    _move(song, "m1", start=2.0, end=2.2)               # moved after the fix (and after a current 완성본)
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.build(song)
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.make_master(song)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.export(song, dest)                             # the 완성본 on disk is current by its inputs: still refused
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.export_master(song, dest)
+    assert list(dest.iterdir()) == []
+    out = M.build(song, allow_stale=True)
+    assert {"key": "stale", "marks": [1]} in out["warnings"]
+    r = M.export_master(song, dest, allow_stale=True)
+    assert "Effect fix kept as made at an earlier marker place" in (Path(r["folder"]) / "README.md").read_text(encoding="utf-8")
+
+
+def test_remaking_the_card_fix_clears_stale(song):
+    from aftertake_engine.chain import render
+    _card_fix(song)
+    _move(song, "m1", start=2.0, end=2.2)
+    assert M.stale_chosen_marks(song)
+    render(song, "m1")                                   # same id, made at the new place
+    assert M.stale_chosen_marks(song) == []
+    M.build(song)
+
+
+def test_an_older_card_fix_without_rendered_mark_is_stale_only_outside_its_padded_region(song):
+    from aftertake_engine.chain import PAD
+    c = _card_fix(song)
+    data = read_json(song.root / "candidates.json")
+    for x in data["candidates"]:
+        if x["id"] == c["id"]:
+            x.pop("rendered_mark")
+            assert x["region"][0] <= 1.0 - PAD + 0.01 and x["region"][1] >= 1.2 + PAD - 0.01
+    write_json(song.root / "candidates.json", data)
+    assert M.stale_chosen_marks(song) == []              # the normal padded render
+    _move(song, "m1", start=1.5, end=1.7)               # moved, still inside the rendered stretch: not told apart
+    assert M.stale_chosen_marks(song) == []
+    _move(song, "m1", chain=[{"kind": "eq", "on": True, "amount": 0.9}])
+    assert M.stale_chosen_marks(song) == []              # no record of the cards: not called stale
+    _move(song, "m1", start=3.0, end=3.2)               # outside it: cannot have been rendered here
+    assert [s["why"] for s in M.stale_chosen_marks(song)] == [["outside"]]
+    with pytest.raises(ProjectError):
+        M.build(song)
+
+
+def test_cli_master_and_export_take_allow_stale(song, tmp_path, capsys):
+    from aftertake_engine import cli
+    _card_fix(song)
+    _move(song, "m1", start=2.0, end=2.2)
+    assert cli.main(["master", "p"]) == 1
+    assert "마커 1" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--allow-stale"]) == 0
+    dest = tmp_path / "out"
+    dest.mkdir()
+    assert cli.main(["export", "p", str(dest)]) == 1
+    assert cli.main(["export", "p", str(dest), "--allow-stale"]) == 0
+
+
+def test_mcp_make_master_refuses_stale_unless_allowed(song):
+    from aftertake_engine import mcp_server
+    _card_fix(song)
+    mcp_server.make_master("p")
+    _move(song, "m1", start=2.0, end=2.2)
+    with pytest.raises(Exception, match="마커 1"):
+        mcp_server.make_master("p")
+    assert mcp_server.make_master("p", allow_stale=True)["master"]["exists"]

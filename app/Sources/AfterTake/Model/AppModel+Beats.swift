@@ -42,7 +42,8 @@ extension AppModel {
         tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
-        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false
+        padShortLoop = true; userDisabledLoop = false; autoCheckupTriedRoot = nil
         syncCanUndo()
         beat?.close(force: true)
         let b = BeatModel(root: url, title: title, showVibePicker: showVibePicker)

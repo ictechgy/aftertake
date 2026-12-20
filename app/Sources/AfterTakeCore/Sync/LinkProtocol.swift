@@ -215,13 +215,16 @@ public struct LinkOp: Codable, Equatable, Sendable {
     public var keep_original: Bool?
     public var requested: Bool?
     public var created: String?
+    /// choose_candidate: the `cache_key` of the candidate's audio the phone loaded and heard. The Mac refuses
+    /// the choice (`candidate_version_changed`) when that fix was made again since. Older clients send none.
+    public var expected_cache_key: String? = nil
 
     public init(op_id: String = UUID().uuidString.lowercased(), type: OpType,
                 mark_id: String? = nil, start: Double? = nil, end: Double? = nil,
                 kind: MarkKind? = nil, note: String? = nil, amount: MarkAmount? = nil,
                 fmin: Double? = nil, fmax: Double? = nil, clear_band: Bool? = nil,
                 candidate_id: String? = nil, keep_original: Bool? = nil,
-                requested: Bool? = nil, created: String? = ISO.now()) {
+                requested: Bool? = nil, created: String? = ISO.now(), expected_cache_key: String? = nil) {
         self.op_id = op_id
         self.type = type
         self.mark_id = mark_id
@@ -237,6 +240,7 @@ public struct LinkOp: Codable, Equatable, Sendable {
         self.keep_original = keep_original
         self.requested = requested
         self.created = created
+        self.expected_cache_key = expected_cache_key
     }
 }
 

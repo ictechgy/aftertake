@@ -45,7 +45,7 @@ struct ListenRow: View {
         HStack(alignment: .top, spacing: 10) {
             // the number key that plays this row, or ▶ for one without a key: a button, so the keyboard (Tab) and
             // VoiceOver can play a row too; a click anywhere on the row does the same
-            Button { if ready { model.listen(to: c, at: markID) } } label: {
+            Button { model.listen(to: c, at: markID) } label: {
                 Group {
                     if let key = model.rowKey(c, at: markID) {
                         KeyCap(key: "\(key)", color: Color(heard ? Theme.ink : Theme.sub))
@@ -59,22 +59,22 @@ struct ListenRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "듣기: \(title)"))
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 13, weight: heard ? .semibold : .regular))
+                Text(title).font(.system(size: 14.5, weight: heard ? .semibold : .regular))
                     .foregroundStyle(Color(shelved && !heard ? Theme.sub : Theme.ink)).lineLimit(3)
                 if playing {   // under the title, so the actions below keep the row's width
                     Text(removed ? String(localized: "차이 듣는 중") : String(localized: "재생 중"))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                 }
                 // what the fix did, under its name: one line until it is the one heard
                 if bar, let n = c?.shownNote, !n.isEmpty {
-                    Text(n).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Text(n).font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                         .lineLimit(heard ? 4 : 1).fixedSize(horizontal: false, vertical: true)
                 }
                 if group, let c { strengths(c, heard: heard, chosenMember: chosenMember) }
                 if heard { actions(c, removed: removed, chosen: isChoice) }
                 if let c, c.melodyChanged {
                     Text(Self.melodyWarning(c))
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Color(Theme.accentText))
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.accentText))
                         .fixedSize(horizontal: false, vertical: true)
                         .help("바뀐 구간에서 원본과 음높이를 비교하니 달라요. 이 수정본은 음이 바뀌었을 수 있어요")
                 }
@@ -100,11 +100,11 @@ struct ListenRow: View {
             }
             .frame(minHeight: 17)
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
+        .padding(.horizontal, 12).padding(.vertical, 10)
         .background(chosen && choose != nil && !bar ? Color(c == nil ? Theme.sub : Theme.fixed).opacity(0.08) : Color.clear)
         .rowState(heard: heard)
         .contentShape(Rectangle())
-        .onTapGesture { if ready { model.listen(to: c, at: markID) } }
+        .onTapGesture { model.listen(to: c, at: markID) }
         .contextMenu {
             if !shelved, c != nil, chosenMember == nil { Button("보관") { model.archive(members) } }
             if shelved { Button("꺼내기") { model.unarchive(members) } }
@@ -113,7 +113,7 @@ struct ListenRow: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibility(title, playing: playing, removed: removed, chosen: isChoice, original: c == nil))
         .accessibilityAddTraits(heard ? .isSelected : [])   // the heard row, also while paused
-        .accessibilityAction(named: Text("듣기")) { if ready { model.listen(to: c, at: markID) } }
+        .accessibilityAction(named: Text("듣기")) { model.listen(to: c, at: markID) }
     }
 
     /// 약하게 | 보통 | 세게 on the heard row (keys included when they fit); a quiet count on the others.
@@ -133,10 +133,10 @@ struct ListenRow: View {
             .help("강도만 바꿔 들어요. 숫자 키로도 골라요. 차이를 듣는 중이면 차이로 계속 들어요")
             if let other = chosenMember, other.id != c.id {
                 Text("선택됨: \(other.strengthLevel?.label ?? other.shownLabel)")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
             }
         } else if chosenMember == nil {
-            Text("강도 \(members.count)가지").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+            Text("강도 \(members.count)가지").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
         }
     }
 
@@ -165,12 +165,12 @@ struct ListenRow: View {
         if let c {
             if removed {
                 Text("목소리나 악기가 들리면 너무 강하게 수정한 거예요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if !c.melodyChanged, !c.soundRemoved.isEmpty {
                 Text(Self.removedNote(c))
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
                     .help("음은 그대로이고 원본에 있던 소리가 빠졌어요. 지우려던 소리면 괜찮아요. 차이 듣기로 무엇이 빠졌는지 들어 보세요")
             }
@@ -184,7 +184,8 @@ struct ListenRow: View {
 
     @ViewBuilder private func choiceButton(_ c: Candidate?, pick: ((Candidate?) -> Void)?) -> some View {
         if let pick {
-            Button(c == nil ? String(localized: "원본 유지") : String(localized: "이걸로 선택")) { pick(c) }
+            let keepTitle = String(localized: "mark.decision.keepOriginal", defaultValue: "원본 유지", comment: "Action button to keep the original audio without applying a fix")
+            Button(c == nil ? keepTitle : String(localized: "이걸로 선택")) { pick(c) }
                 .buttonStyle(OutlineButtonStyle())
                 .fixedSize()
                 .help(c == nil ? String(localized: "수정하지 않고 원본 유지") : String(localized: "이 수정본으로 선택"))

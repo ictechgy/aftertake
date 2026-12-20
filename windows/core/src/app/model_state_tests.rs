@@ -1406,6 +1406,100 @@ fn stale_chosen_mark_tracked_on_move_and_cleared_on_render_or_reopen() {
 }
 
 #[test]
+fn choosing_the_same_card_fix_again_keeps_it_stale() {
+    let d = make_project("stale-rechoose");
+    let (id, card) = ("m1", "cards-m1");
+    d.write("marks.json", r#"{"schema_version":1,"marks":[{"id":"m1","start":0.1,"end":0.4,"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"open","created":"","updated":""}]}"#);
+    write_candidates(&d, &[(card, None, Some(id)), ("c2", None, Some(id))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some(id));
+    model.app.choose(Some(card), Some(id));
+    model.app.nudge_selected_mark(0.1, &mut model.deck);
+    assert!(model.app.stale_chosen_marks().contains(id));
+    // the old render does not fit the new place any better for being chosen again
+    model.app.choose(Some(card), Some(id));
+    assert!(model.app.stale_chosen_marks().contains(id));
+    assert_eq!(model.app.release_checklist(None).quality, super::checklist::CheckState::Review);
+    // another fix of the marker is not the stale render
+    model.app.choose(Some("c2"), Some(id));
+    assert!(!model.app.stale_chosen_marks().contains(id));
+}
+
+/// A card fix with `rendered_mark`, chosen in marks.json: what the files say counts after reopening.
+fn write_rendered_card(d: &Project, mark: &str, rendered: &str, region: &str) {
+    std::fs::create_dir_all(d.join("candidates")).unwrap();
+    std::fs::copy(d.join("audio.wav"), d.join("candidates/cards-m1.wav")).unwrap();
+    d.write("marks.json", &format!(r#"{{"schema_version":1,"marks":[{mark}]}}"#));
+    d.write(
+        "candidates.json",
+        &format!(r#"{{"schema_version":1,"candidates":[{{"id":"cards-m1","label":"이펙트","file":"candidates/cards-m1.wav","mark_id":"m1","region":{region},"cards":true{rendered}}}]}}"#),
+    );
+}
+
+#[test]
+fn a_rendered_mark_that_no_longer_matches_is_stale_after_reopening() {
+    let mark = |start: f64, end: f64, fmax: u32| {
+        format!(r#"{{"id":"m1","start":{start},"end":{end},"fmin":800,"fmax":{fmax},"stem":"vocals","harmonics":"partials","kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}}"#)
+    };
+    let record = r#","rendered_mark":{"start":0.1,"end":0.4,"fmin":800.0,"fmax":2500.0,"stem":"vocals","harmonics":"partials"}"#;
+    let open = |d: &Project| {
+        let mut model = Model::new();
+        model.open(d);
+        model
+    };
+    // the same place and settings: not stale
+    let d = make_project("rendered-same");
+    write_rendered_card(&d, &mark(0.1, 0.4, 2500), record, "[0.0,1.15]");
+    let model = open(&d);
+    assert!(model.app.stale_chosen_marks().is_empty());
+    assert!(model.app.persistent_stale_marks().is_empty());
+    // within the tolerance (5 ms, 0.3 Hz): still not stale
+    let d = make_project("rendered-tol");
+    write_rendered_card(&d, &mark(0.105, 0.4, 2500), record, "[0.0,1.15]");
+    assert!(open(&d).app.stale_chosen_marks().is_empty());
+    // moved after the render: stale, on reopening too, and choosing it again does not clear it
+    let d = make_project("rendered-moved");
+    write_rendered_card(&d, &mark(0.3, 0.6, 2500), record, "[0.0,1.35]");
+    let mut model = open(&d);
+    assert!(model.app.persistent_stale_marks().contains("m1"));
+    assert!(model.app.stale_chosen_marks().contains("m1"));
+    model.app.choose(Some("cards-m1"), Some("m1"));
+    assert!(model.app.stale_chosen_marks().contains("m1"));
+    let state = model.app.state_json(&model.deck);
+    assert_eq!(state["marks"][0]["stale"], serde_json::json!(true));
+    // another band: stale
+    let d = make_project("rendered-band");
+    write_rendered_card(&d, &mark(0.1, 0.4, 4000), record, "[0.0,1.15]");
+    assert!(open(&d).app.stale_chosen_marks().contains("m1"));
+    // the chain asked for differs from what the marker renders with now: stale
+    let d = make_project("rendered-chain");
+    let with_chain = r#","rendered_mark":{"start":0.1,"end":0.4,"fmin":800.0,"fmax":2500.0,"stem":"vocals","harmonics":"partials","chain":[{"kind":"deess","on":true,"amount":0.9}]}"#;
+    write_rendered_card(&d, &mark(0.1, 0.4, 2500), with_chain, "[0.0,1.15]");
+    assert!(open(&d).app.stale_chosen_marks().contains("m1"));
+}
+
+#[test]
+fn an_older_card_fix_without_rendered_mark_is_stale_only_outside_its_region() {
+    let mark = |start: f64, end: f64| {
+        format!(r#"{{"id":"m1","start":{start},"end":{end},"kind":"noise","note":"","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}}"#)
+    };
+    let stale = |name: &str, start: f64, end: f64| {
+        let d = make_project(name);
+        write_rendered_card(&d, &mark(start, end), "", "[0.2,0.8]");
+        let mut model = Model::new();
+        model.open(&d);
+        model.app.stale_chosen_marks().contains("m1")
+    };
+    // the padded render covers the mark (no false positive from the padding), and a small move inside it
+    assert!(!stale("legacy-inside", 0.4, 0.6));
+    assert!(!stale("legacy-moved-inside", 0.25, 0.79));
+    // the mark reaching past the stretch that was rendered
+    assert!(stale("legacy-outside", 0.5, 0.95));
+    assert!(stale("legacy-before", 0.05, 0.3));
+}
+
+#[test]
 fn unsaved_marks_block_close_and_switch_while_clean_unreadable_closes_cleanly() {
     let d1 = make_project("dirty-close");
     let d2 = make_project("other-switch");

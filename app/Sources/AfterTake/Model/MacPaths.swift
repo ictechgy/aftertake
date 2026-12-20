@@ -14,6 +14,9 @@ enum Paths {
         env["PATH"] = dirs.joined(separator: ":")
         env["AFTERTAKE_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
         env["PYTHONUNBUFFERED"] = "1"
+        if env["HF_HUB_VERBOSITY"] == nil { env["HF_HUB_VERBOSITY"] = "error" }
+        if env["HF_HUB_DISABLE_PROGRESS_BARS"] == nil { env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1" }
+        if env["HF_HUB_DISABLE_TELEMETRY"] == nil { env["HF_HUB_DISABLE_TELEMETRY"] = "1" }
         return env
     }
 
@@ -57,6 +60,19 @@ enum Paths {
     }
 
     static var engineDir: URL { repoRoot.appendingPathComponent("engine") }
+
+    /// Look in the app or test bundle first, then the source tree for SwiftPM runs.
+    static func resourceFileURL(_ relativePath: String) -> URL? {
+        let roots = [Bundle.main.resourceURL, Bundle(for: AppModel.self).resourceURL,
+                     repoRoot.appendingPathComponent("app/Resources")]
+        for root in roots {
+            if let url = root?.appendingPathComponent(relativePath),
+               FileManager.default.isReadableFile(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
+    }
 
     /// Locate a bundled or repo-root documentation file (`LICENSE`, `THIRD_PARTY_NOTICES.md`).
     static func noticeFileURL(_ name: String) -> URL? {

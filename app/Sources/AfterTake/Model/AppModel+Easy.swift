@@ -78,7 +78,16 @@ extension AppModel {
     func markRange(_ r: ClosedRange<Double>) {
         guard files != nil, duration > 0 else { return }
         let start = max(0, r.lowerBound), end = min(duration, r.upperBound)
-        guard end - start > 0.05 else { return }
+        guard end - start > 0.05 else {
+            if end - start > 0.005 {
+                selection = start...end
+                selectionBand = nil
+                seek(start)
+                selectionChanged()
+                status = String(localized: "50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요")
+            }
+            return
+        }
         selection = start...end
         selectionBand = nil
         let before = Set(marks.map(\.id))
@@ -111,45 +120,154 @@ extension AppModel {
         return nil
     }
 
-    /// The sound was named: turn on its card at the marker's strength and make the fixed version; or, for what is
-    /// Suno's to redo, only say so on the marker.
-    func easyFix(_ markID: String, _ sound: EasySound) {
+    /// Return from 가사/멜로디 to sound picking as a single ⌘Z undo step. Only the app's own sound label
+    /// (an `EasySound` label in the current language) is taken off the memo: words the user wrote stay.
+    func clearEasyOutside(_ markID: String) {
         guard let m = marks.first(where: { $0.id == markID }) else { return }
-        let named = EasySound.allCases.map(\.label)
-        let rename = m.note.isEmpty || named.contains(m.note)
-        if sound.outside {
-            updateMark(markID) {
-                $0.kind = sound == .melody ? .melody : .other
-                $0.chain = nil
-                if rename { $0.note = sound.label }
-            }
-            return
-        }
-        var probe = m
-        probe.kind = .noise; probe.chain = nil
-        var chain = Self.defaultChain(for: probe)
-        if let k = sound.card {
-            chain = chain.map { var c = $0; c.on = c.kind == k.rawValue; return c }
-        }
-        applyEasy(markID) {
-            $0.kind = .noise
-            $0.chain = chain
-            if rename { $0.note = sound == .unsure ? "" : sound.label }
-        }
+        let trimmed = m.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let autoLabel = trimmed.isEmpty || EasySound.allCases.map(\.label).contains(trimmed)
+        let next = EasyMarkSnapshot(kind: .noise, amount: m.amount, chain: nil, note: autoLabel ? "" : m.note, baseline: nil)
+        applyEasySnapshot(markID, to: next, render: false, actionName: String(localized: "소리 바꾸기"))
     }
 
-    /// 약하게 / 알맞게 / 세게: the cards that are on move together, by the ratio between the two strengths (a finding's
-    /// own amounts are its 알맞게), and the fixed version is made again.
-    func setEasyLevel(_ markID: String, _ level: MarkAmount) {
-        guard let m = marks.first(where: { $0.id == markID }), m.amount != level else { return }
-        let ratio = Self.easyFactor(level) / Self.easyFactor(m.amount)
-        let chain = cards(for: m).map { c -> ChainCard in
+    enum VocalRetakeReadiness: Equatable {
+        case ready, needsRange, splitting, needsSplit
+    }
+
+    func vocalRetakeReadiness(for mark: Mark) -> VocalRetakeReadiness {
+        if mark.isPoint { return .needsRange }
+        if splittingStems { return .splitting }
+        if SongVocalRetake.Split(stems, audioHash: meta?.audio_sha256) == nil { return .needsSplit }
+        return .ready
+    }
+
+    func sunoMemo(for mark: Mark, sound: EasySound? = nil) -> String {
+        let detail = sound?.label ?? Self.memoTitle(mark) ?? mark.kind.label
+        return mark.anchor == nil
+            ? String(localized: "\(Fmt.clock(mark.start))쯤: \(detail)")
+            : String(localized: "\(Fmt.clock(mark.start))쯤, \(describe(mark)): \(detail)")
+    }
+
+    enum EasyStrengthState: Equatable {
+        case none
+        case outside(EasySound)
+        case preset(MarkAmount)
+        case custom
+    }
+
+    static func scaledChain(_ base: [ChainCard], from baseAmount: MarkAmount, to level: MarkAmount) -> [ChainCard] {
+        guard level != baseAmount else { return base }
+        let ratio = easyFactor(level) / easyFactor(baseAmount)
+        return base.map { c in
             guard c.on, c.kind != CardKind.pitch.rawValue else { return c }
             var c = c
             c.amount = (min(1, max(0.05, c.amount * ratio)) * 100).rounded() / 100
             return c
         }
-        applyEasy(markID) { $0.amount = level; $0.chain = chain }
+    }
+
+    static func easyPresetBaseline(for m: Mark, sound: EasySound) -> [ChainCard] {
+        var probe = m
+        probe.kind = .noise
+        probe.chain = nil
+        probe.amount = .normal
+        var chain = defaultChain(for: probe)
+        if let k = sound.card {
+            chain = chain.map { var c = $0; c.on = c.kind == k.rawValue; return c }
+        }
+        return chain
+    }
+
+    static func isSingleNonPitchChain(_ chain: [ChainCard]) -> Bool {
+        let active = chain.filter(\.isActive)
+        return active.count == 1
+            && active[0].kind != CardKind.pitch.rawValue
+            && active[0].ref == nil
+            && active[0].offset == nil
+    }
+
+    func resolvedStrengthBaseline(for m: Mark) -> StrengthBaseline? {
+        guard let chain = m.chain else { return nil }
+        if let b = strengthBaselines[m.id],
+           b.harmonics == m.harmonics, b.stem == m.stem,
+           Self.scaledChain(b.chain, from: b.baseAmount, to: m.amount) == chain {
+            return b
+        }
+        if m.harmonics == nil, m.stem == nil, m.kind == .noise {
+            for s in [EasySound.hiss, .click, .tone, .sibilant, .metallic, .unsure] {
+                let base = Self.easyPresetBaseline(for: m, sound: s)
+                if Self.isSingleNonPitchChain(base),
+                   Self.scaledChain(base, from: .normal, to: m.amount) == chain {
+                    return StrengthBaseline(baseAmount: .normal, chain: base, harmonics: nil, stem: nil)
+                }
+            }
+        }
+        if m.harmonics == nil, let findings = checkup?.findings {
+            for f in findings where f.isPlace {
+                guard let fs = f.start, let fe = f.end,
+                      abs(fs - m.start) < 0.01, abs(fe - m.end) < 0.01 else { continue }
+                let expectedStem: String? = (f.from_mix != true && f.pitch != nil)
+                    ? f.pitch_part.flatMap { part in fixableStems.contains(where: { $0.part == part }) ? part : nil }
+                    : nil
+                guard m.stem == expectedStem else { continue }
+                let proposed = f.chain ?? []
+                let fChain = CardKind.allCases.map { k in proposed.first { $0.kind == k.rawValue } ?? Self.missingCard(k) }
+                if Self.isSingleNonPitchChain(fChain),
+                   Self.scaledChain(fChain, from: .normal, to: m.amount) == chain {
+                    return StrengthBaseline(baseAmount: .normal, chain: fChain, harmonics: m.harmonics, stem: m.stem)
+                }
+            }
+        }
+        return nil
+    }
+
+    func strengthState(for m: Mark) -> EasyStrengthState {
+        if let out = easyOutside(m) { return .outside(out) }
+        if m.chain == nil { return .none }
+        if resolvedStrengthBaseline(for: m) != nil { return .preset(m.amount) }
+        return .custom
+    }
+
+    /// The sound was named: turn on its card at the marker's strength and make the fixed version; or, for what is
+    /// Suno's to redo, only say so on the marker. Recorded as one ⌘Z undo step.
+    func easyFix(_ markID: String, _ sound: EasySound) {
+        guard let m = marks.first(where: { $0.id == markID }) else { return }
+        let named = EasySound.allCases.map(\.label)
+        let rename = m.note.isEmpty || named.contains(m.note)
+        let nextNote = rename ? (sound == .unsure ? "" : sound.label) : m.note
+        if sound.outside {
+            let next = EasyMarkSnapshot(
+                kind: sound == .melody ? .melody : .other,
+                amount: m.amount,
+                chain: nil,
+                note: nextNote,
+                baseline: nil
+            )
+            applyEasySnapshot(markID, to: next, render: false, actionName: String(localized: "소리 바꾸기"))
+            return
+        }
+        let base = Self.easyPresetBaseline(for: m, sound: sound)
+        let baseline = StrengthBaseline(baseAmount: .normal, chain: base, harmonics: m.harmonics, stem: m.stem)
+        let next = EasyMarkSnapshot(kind: .noise, amount: .normal, chain: base, note: nextNote, baseline: baseline)
+        applyEasySnapshot(markID, to: next, render: true, actionName: String(localized: "소리 바꾸기"))
+    }
+
+    /// 약하게 / 알맞게 / 세게: recomputed directly from the marker's baseline chain (no chained ratio drift),
+    /// recorded as one ⌘Z undo step.
+    func setEasyLevel(_ markID: String, _ level: MarkAmount) {
+        guard let m = marks.first(where: { $0.id == markID }), m.amount != level else { return }
+        let baseline: StrengthBaseline
+        if let resolved = resolvedStrengthBaseline(for: m) {
+            baseline = resolved
+        } else if m.chain == nil, m.kind == .noise, easyOutside(m) == nil {
+            // Backward-compatible direct strength call before EasyFix sets a card chain.
+            baseline = StrengthBaseline(baseAmount: .normal, chain: Self.easyPresetBaseline(for: m, sound: .unsure), harmonics: m.harmonics, stem: m.stem)
+        } else {
+            return
+        }
+        let chain = Self.scaledChain(baseline.chain, from: baseline.baseAmount, to: level)
+        let next = EasyMarkSnapshot(kind: m.kind, amount: level, chain: chain, note: m.note, baseline: baseline)
+        applyEasySnapshot(markID, to: next, render: true, actionName: String(localized: "강도 바꾸기"))
     }
 
     /// The card a marker's own fixed version was made with (the first one on), for saying what it did.
@@ -258,9 +376,21 @@ extension AppModel {
         return out.sorted { $0.start < $1.start }
     }
 
-    /// The easy side opened on a song: the app listens first, once (a song never checked).
-    func easyOpened() {
-        guard songEasy, beat == nil, files != nil, checkup == nil, !checkingUp, !Self.debugRun else { return }
+    /// Eligible to auto-run the initial song checkup once per project load, regardless of UI mode.
+    var shouldAutoRunCheckup: Bool {
+        beat == nil && files != nil && root != nil && checkup == nil && !checkingUp && autoCheckupTriedRoot != root && !Self.debugRun
+    }
+
+    func autoCheckupIfNeeded(allowInTests: Bool = false) {
+        guard shouldAutoRunCheckup, allowInTests || !Self.underTest, let root else { return }
+        refreshEnvironmentStatus(force: false)
+        guard Paths.uv != nil, engineDirPresent else { return }
+        autoCheckupTriedRoot = root
         runCheckup()
+    }
+
+    /// Compatibility entry point: now delegates to the mode-independent project-load checkup.
+    func easyOpened() {
+        autoCheckupIfNeeded()
     }
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use super::lenient::{lenient, lenient_f64, opt_int, LenientInt};
 use super::song::{ChainCard, MarkAmount};
@@ -83,11 +84,129 @@ pub struct Candidate {
     /// the engine, never changed or reused. A "3" or a 2.5 reads as none, not as a broken file.
     #[serde(default, skip_serializing_if = "LenientInt::is_none")]
     pub number: LenientInt,
+    /// A card render (`cards-<mark>`): the mark it was made from (start, end, band, stem, 배음 제한 and the
+    /// chain asked for; engine `chain.rendered_mark_of`). Kept as written; read with [`Candidate::stale_reasons`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_mark: Option<Value>,
     #[serde(flatten)]
     pub extra: Extra,
 }
 
+/// A mark start or end moved more than this (seconds) since its card fix was made is a new place
+/// (engine `master.SPAN_TOL`).
+pub const STALE_SPAN_TOL: f64 = 0.01;
+/// The app stores a band in whole Hz (engine `master.BAND_TOL`).
+pub const STALE_BAND_TOL: f64 = 0.5;
+/// The engine rounds a region to 1 ms and its composite window reaches this far past it (`master.EDGE`).
+pub const REGION_EDGE: f64 = 0.005;
+
+/// The mark as it is now, for [`Candidate::stale_reasons`]: `chain` is the one it renders with now (its own,
+/// or its defaults).
+pub struct MarkNow<'a> {
+    pub start: f64,
+    pub end: f64,
+    pub fmin: Option<f64>,
+    pub fmax: Option<f64>,
+    pub stem: Option<&'a str>,
+    pub harmonics: Option<&'a str>,
+    pub chain: &'a [ChainCard],
+}
+
+/// One active card of a chain with the settings that change the sound (engine `master.chain_signature`).
+#[derive(Debug, Clone, PartialEq)]
+struct CardSignature {
+    kind: String,
+    amount: f64,
+    reference: Option<String>,
+    offset: Option<f64>,
+    cents: Option<f64>,
+    shift_ms: Option<f64>,
+    formant: Option<bool>,
+}
+
+fn round_to(v: f64, places: f64) -> f64 {
+    (v * places).round() / places
+}
+
+/// What a chain does: its active cards, sorted by kind. Off cards, a strength of 0 and missing cards do
+/// nothing, so chains that differ only there match.
+fn chain_signature(chain: &[ChainCard]) -> Vec<CardSignature> {
+    let mut out: Vec<CardSignature> = chain
+        .iter()
+        .filter(|c| c.is_active())
+        .map(|c| {
+            let mut s = CardSignature { kind: c.kind.clone(), amount: round_to(c.amount, 1000.0), reference: None, offset: None, cents: None, shift_ms: None, formant: None };
+            if c.kind == "attenuate" {
+                let r = c.reference.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| "near".to_string());
+                if r == "repeat" {
+                    s.offset = c.offset.map(|o| round_to(o, 1000.0));
+                }
+                s.reference = Some(r);
+            }
+            if c.kind == "pitch" {
+                s.cents = Some(round_to(c.cents.unwrap_or(0.0), 100.0));
+                s.shift_ms = Some(round_to(c.shift_ms.unwrap_or(0.0), 100.0));
+                s.formant = Some(c.formant.unwrap_or(true));
+            }
+            s
+        })
+        .collect();
+    out.sort_by(|a, b| a.kind.cmp(&b.kind));
+    out
+}
+
+fn harmonics_mode(v: Option<&str>) -> Option<&str> {
+    v.filter(|h| *h == "partials" || *h == "gaps")
+}
+
+fn band_differs(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (None, None) => false,
+        (Some(x), Some(y)) => (x - y).abs() > STALE_BAND_TOL,
+        _ => true,
+    }
+}
+
 impl Candidate {
+    /// Why this card fix no longer matches its mark (engine `master.stale_reasons`, Mac
+    /// `RenderedMark.staleReasons`): "span", "band", "stem", "harmonics", "chain" from `rendered_mark`; for an
+    /// older fix without one, "outside" when the mark reaches past the stretch that was rendered (`region`, the
+    /// mark plus the engine's padding). Empty when it still matches.
+    pub fn stale_reasons(&self, now: &MarkNow) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if let Some(Value::Object(rm)) = &self.rendered_mark {
+            let num = |k: &str| rm.get(k).and_then(Value::as_f64);
+            match (num("start"), num("end")) {
+                (Some(s), Some(e)) if (s - now.start).abs() <= STALE_SPAN_TOL && (e - now.end).abs() <= STALE_SPAN_TOL => {}
+                _ => out.push("span"),
+            }
+            if band_differs(num("fmin"), now.fmin) || band_differs(num("fmax"), now.fmax) {
+                out.push("band");
+            }
+            let stem = rm.get("stem").and_then(Value::as_str).filter(|s| !s.is_empty());
+            if stem != now.stem.filter(|s| !s.is_empty()) {
+                out.push("stem");
+            }
+            if harmonics_mode(rm.get("harmonics").and_then(Value::as_str)) != harmonics_mode(now.harmonics) {
+                out.push("harmonics");
+            }
+            if let Some(chain) = rm.get("chain") {
+                let made: Vec<ChainCard> = serde_json::from_value(chain.clone()).unwrap_or_default();
+                if chain_signature(&made) != chain_signature(now.chain) {
+                    out.push("chain");
+                }
+            }
+            return out;
+        }
+        if let Some(r) = self.region.as_ref().filter(|r| r.len() == 2) {
+            let tol = STALE_SPAN_TOL + REGION_EDGE;
+            if now.start < r[0] - tol || now.end > r[1] + tol {
+                out.push("outside");
+            }
+        }
+        out
+    }
+
     /// The stored number when the engine counts it as one (a whole number from 1): a 0 or a negative one is
     /// no number, and the fix is numbered as if it had none.
     pub fn stored_number(&self) -> Option<i64> {

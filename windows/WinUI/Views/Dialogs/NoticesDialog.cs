@@ -48,20 +48,20 @@ internal static class NoticesDialog
                 {
                     Text = "AfterTake 앱과 오디오 엔진은 MIT 라이선스 오픈소스로 제공되며, 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.",
                     TextWrapping = TextWrapping.Wrap,
-                    Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+                    Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });
                 bodyPanel.Children.Add(new TextBlock { Text = "2. AI 모델 온디맨드 다운로드 고지", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
                 bodyPanel.Children.Add(new TextBlock
                 {
                     Text = "AfterTake 설치 파일 안에는 AI 모델 가중치가 들어 있지 않습니다. 로컬 AI 기능을 처음 실행할 때 제3자 저장소(Hugging Face 등)에서 SHA-256 검증을 거쳐 사용자 캐시 폴더(%LOCALAPPDATA%\\AfterTake\\models\\)로 직접 내려받습니다.",
                     TextWrapping = TextWrapping.Wrap,
-                    Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+                    Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });
                 bodyPanel.Children.Add(new TextBlock
                 {
                     Text = "• Kim MelBand RoFormer (ONNX 보컬 분리 · 약 464 MB): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.\n• SubRoformer 48k (DirectML / CPU 4스템 · 약 207 MB): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 안내 동의가 필요합니다.\n• SCNet Base / SCNet-large (ONNX 4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.\n• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 기능 실행 시 자동 다운로드됩니다.",
                     TextWrapping = TextWrapping.Wrap,
-                    Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+                    Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });
                 var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 links.Children.Add(new HyperlinkButton { Content = "Kim 모델 카드", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
@@ -75,7 +75,7 @@ internal static class NoticesDialog
                 {
                     Text = "원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘외부 스템 가져오기’) 사용을 권장합니다.",
                     TextWrapping = TextWrapping.Wrap,
-                    Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+                    Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });
             }
             else

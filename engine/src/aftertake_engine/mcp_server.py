@@ -803,28 +803,31 @@ def extract_region(project: str, start: float | None = None, end: float | None =
 
 @mcp.tool()
 def make_master(project: str, export_dir: str | None = None, rebuild: bool = False,
-                export_daw: str | None = None, export_format: str | None = None) -> dict:
+                export_daw: str | None = None, export_format: str | None = None,
+                allow_stale: bool = False) -> dict:
     """Make the 완성본 (finished song) from the fixes the user chose on the marks, with the app's settings
     (song pass, loudness). Only when the user asks. It is rebuilt when missing, out of date or `rebuild`.
     `export_dir`: a folder the user named; writes <title>-<date>/ there with the WAV, lyrics (TXT, LRC, TTML)
     and how it was made. `export_daw`: optional "reaper" to also write a REAPER `.rpp` project + muted stems
     in the exported folder (requires `export_dir`). `export_format`: optional "wav", "alac" (Apple Lossless
-    24-bit `.m4a`), or "aac" (Apple Digital Masters 256 kbps `.m4a`). Returns the master's summary (and the
-    export folder)."""
-    from .master import build, export, status
+    24-bit `.m4a`), or "aac" (Apple Digital Masters 256 kbps `.m4a`). Refused while a chosen card fix was made
+    before its mark moved or changed; `allow_stale` only when the user says to keep that old fix as it is.
+    Returns the master's summary (and the export folder)."""
+    from .master import build, export, refuse_stale, status
 
     if (export_daw is not None or export_format is not None) and export_dir is None:
         raise ProjectError(tr("export_daw를 쓰려면 export_dir도 함께 지정해 주세요."))
     p = _song(project)
+    refuse_stale(p, allow_stale)         # also when the 완성본 on disk is current: it holds the older card fix
     if export_dir is not None:
         dest = _validate_export_dir(export_dir)
         if rebuild:
-            build(p)
-        r = export(p, str(dest), export_daw=export_daw, export_format=export_format)
+            build(p, allow_stale=allow_stale)
+        r = export(p, str(dest), export_daw=export_daw, export_format=export_format, allow_stale=allow_stale)
         return {"export_folder": r["folder"], "files": r["files"], "master": _master_summary(p)}
     st = status(p)
     if st is None or st["out_of_date"] or rebuild:
-        build(p)
+        build(p, allow_stale=allow_stale)
     return {"master": _master_summary(p)}
 
 

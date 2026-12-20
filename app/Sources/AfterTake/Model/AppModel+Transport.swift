@@ -26,6 +26,7 @@ extension AppModel {
             if !looping { p.seek(cursor) }
             p.play()
             isPlaying = true
+            hasPlayedCurrentSong = true
         }
     }
 
@@ -43,7 +44,12 @@ extension AppModel {
         // it alone meanwhile): a render between the two could wrap the place into the old loop, or stop at the end
         // of an old loop that ran to the song's end
         seekingWithLoop = true
-        if looping, let r = loopRange, !r.contains(c) { looping = false }
+        if looping, let r = loopRange, !r.contains(c) {
+            looping = false
+            adHocLoopRange = nil
+        } else if let ad = adHocLoopRange, !ad.contains(c) {
+            adHocLoopRange = nil
+        }
         seekingWithLoop = false
         // the loudness-match levels for there go in with the move (after it, the new place started at the old level)
         let g = loudnessMatch ? computeGains() : nil
@@ -276,21 +282,74 @@ extension AppModel {
         return (fromSelection ? nil : selectedMark.map { number(of: $0) }, r)
     }
 
-    /// The range to repeat: the selection, else the selected mark (a point gets ±0.2 s).
+    /// Default centered temporary loop window (seconds) created when `구간 반복` / `L` is pressed with no selection or mark.
+    static let adHocLoopSeconds: Double = 4.0
+
+    /// The range to repeat: explicit selection, else the open marker (clamped to song bounds), else temporary `adHocLoopRange`.
     var loopRange: ClosedRange<Double>? {
         if let s = selection, s.upperBound - s.lowerBound > 0.02 { return s }
         if let m = selectedMark {
-            if m.isPoint { return max(0, m.start - 0.2)...(m.start + 0.2) }
-            // the easy side: a place shorter than a phrase repeats with what is sung around it, or it is a stutter
-            // nobody can judge (a 0.2 s ㅅ). Only what is heard widens: the marker and its fix keep their span
-            if songEasy, m.end - m.start < Self.easyLoop {
+            if m.isPoint {
+                let lo = max(0, m.start - 0.2)
+                let hi = duration > 0 ? min(duration, m.start + 0.2) : (m.start + 0.2)
+                return hi > lo ? lo...hi : nil
+            }
+            // Only what is heard widens when padShortLoop is on: the marker and its fix keep their span
+            if padShortLoop, m.end - m.start < Self.easyLoop {
                 let pad = (Self.easyLoop - (m.end - m.start)) / 2
                 let lo = max(0, m.start - pad)
                 return lo...(duration > 0 ? min(duration, m.end + pad) : m.end + pad)
             }
             return m.start...m.end
         }
+        if let ad = adHocLoopRange {
+            let lo = max(0, ad.lowerBound)
+            let hi = duration > 0 ? min(duration, ad.upperBound) : ad.upperBound
+            if hi - lo > 0.02 { return lo...hi }
+        }
         return nil
+    }
+
+    var canToggleLoopPadding: Bool {
+        guard !(selection.map { $0.upperBound - $0.lowerBound > 0.02 } ?? false),
+              let m = selectedMark, !m.isPoint else { return false }
+        return m.end - m.start < Self.easyLoop
+    }
+
+    func toggleLoopPadding() {
+        padShortLoop.toggle()
+    }
+
+    func setLoopingByUser(_ on: Bool) {
+        if on {
+            let hasExplicitRange = (selection.map { $0.upperBound - $0.lowerBound > 0.02 } ?? false) || selectedMark != nil
+            if !hasExplicitRange {
+                let songDur = max(duration, player?.source(0)?.duration ?? 0)
+                if songDur > 0.02 {
+                    let d = min(Self.adHocLoopSeconds, songDur)
+                    let a = min(max(0, cursor - d / 2), max(0, songDur - d))
+                    adHocLoopRange = a...(a + d)
+                    status = String(localized: "지금 위치 앞뒤 2초를 반복해요 · 눈금 줄을 끌면 구간을 바꿔요")
+                } else {
+                    status = String(localized: "반복할 구간이 너무 짧아요")
+                    return
+                }
+            }
+            guard let r = loopRange, r.upperBound - r.lowerBound > 0.02 else {
+                status = String(localized: "반복할 구간이 너무 짧아요")
+                return
+            }
+            userDisabledLoop = false
+            looping = true
+        } else {
+            adHocLoopRange = nil
+            userDisabledLoop = true
+            looping = false
+        }
+    }
+
+    func toggleLoopingByUser() {
+        setLoopingByUser(!looping)
     }
 
     func applyLoop() {

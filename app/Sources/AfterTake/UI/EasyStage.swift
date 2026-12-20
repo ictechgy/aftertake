@@ -1,38 +1,50 @@
 import AfterTakeCore
 import AppKit
 
-/// 쉽게 다듬기's centre (2026-12-13): the whole song as one waveform on the white ground, nothing else to read.
-/// No lane names, no 곡 전체 strip, no marker flags: a place to look at is a soft red band over its stretch with
-/// two or three words above it, and the bars inside it in the same red (grey once it is finished). Under the
-/// waveform, one quiet row of lyrics; the line being sung is in ink. The owner asked for exactly this much: the
-/// waveform stays large in the middle ("가운데에 파형은 그래도 전체적으로 보여야지"), and nothing decorates it
-/// ("오히려 정신없어 ; 깔끔해야지", no pen circles: "동그라미는 좀 요상해").
+/// The whole-song overview pane at the top of the unified song stage.
+/// When the bottom detail stage is closed (`isCompact == false`), this fills the whole stage with a ruler,
+/// 2-row place labels, a large waveform, and a single lyric row.
+/// When the detail stage is open (`isCompact == true`), it compacts cleanly to 120pt (minimum 84pt on squeezed
+/// windows) and aligns horizontally to `detailGutter ... bounds.width` so playheads match at fit-all.
 struct EasyStage {
-    /// The side margins: the waveform does not touch the window's edge or the side panel's line.
+    /// Fixed horizontal margins so opening/closing the detail stage never shifts the whole-song waveform.
     static let margin: CGFloat = 36
     static let barPitch: CGFloat = 4
     static let barWidth: CGFloat = 2
 
-    /// The time labels' top.
+    let isCompact: Bool
+    /// Top strip reserved for the overview title/duration (compact) and the top-right stage toggle pill.
+    let header: CGRect
+    /// The time labels' top in full mode (header top in compact mode).
     let rulerY: CGFloat
-    /// Two rows for the places' labels, right over the waveform.
+    /// Two rows for the places' labels in full mode (`.zero` in compact mode).
     let labels: CGRect
     let wave: CGRect
     let lyrics: CGRect
 
-    init(bounds: CGRect, left: CGFloat, width: CGFloat) {
-        let rulerH: CGFloat = 44, labelH: CGFloat = 46, lyricH: CGFloat = 60
-        let room = bounds.height - rulerH - labelH - lyricH - 12
-        let h = max(120, min(440, room))
-        let top = rulerH + min(56, max(0, room - h) * 0.3)
-        rulerY = 20
-        labels = CGRect(x: left, y: top, width: width, height: labelH)
-        wave = CGRect(x: left, y: labels.maxY, width: width, height: h)
-        lyrics = CGRect(x: left, y: wave.maxY, width: width, height: lyricH)
+    init(bounds: CGRect, left: CGFloat, width: CGFloat, compact: Bool = false) {
+        isCompact = compact
+        if compact {
+            header = CGRect(x: left, y: 4, width: width, height: 20)
+            rulerY = 4
+            labels = .zero
+            wave = CGRect(x: left, y: 24, width: width, height: max(48, bounds.height - 32))
+            lyrics = .zero
+        } else {
+            header = CGRect(x: 0, y: 0, width: bounds.width, height: 40)
+            rulerY = 40
+            let rulerH: CGFloat = 62, labelH: CGFloat = 46, lyricH: CGFloat = 60
+            let room = bounds.height - rulerH - labelH - lyricH - 12
+            let h = max(120, min(440, room))
+            let top = rulerH + min(56, max(0, room - h) * 0.3)
+            labels = CGRect(x: left, y: top, width: width, height: labelH)
+            wave = CGRect(x: left, y: labels.maxY, width: width, height: h)
+            lyrics = CGRect(x: left, y: wave.maxY, width: width, height: lyricH)
+        }
     }
 }
 
-/// A place as it was last drawn: what a click on it opens.
+/// A place as it was last drawn on the whole-song overview: what a click on it opens.
 struct EasyPlaceHit {
     let place: AppModel.EasyPlace
     let band: CGRect
@@ -40,7 +52,22 @@ struct EasyPlaceHit {
 }
 
 extension TimelineContentView {
-    var easyStage: EasyStage { EasyStage(bounds: bounds, left: gutter, width: contentWidth) }
+    var easyStage: EasyStage {
+        let ovBounds = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
+        return EasyStage(bounds: ovBounds, left: overviewLeft, width: overviewWidth, compact: isDetailOpen)
+    }
+
+    /// Dedicated top grab handle on the overview's detail-viewport frame.
+    /// Dragging this handle pans the detail stage's viewport without creating a marker.
+    func overviewViewportHandle(in S: EasyStage) -> CGRect? {
+        guard isDetailOpen, visibleSeconds < duration * 0.999 else { return nil }
+        let right = overviewLeft + overviewWidth
+        let a = overviewX(viewStart), b = overviewX(min(duration, viewStart + visibleSeconds))
+        let w = min(overviewWidth, max(28, b - a))
+        let mid = (a + b) / 2
+        let x0 = min(max(mid - w / 2, overviewLeft), max(overviewLeft, right - w))
+        return CGRect(x: x0, y: S.wave.minY - 1, width: w, height: 11)
+    }
 
     /// The place that is open: the open marker, or the found place being heard.
     private func easyOpenPlace(_ places: [AppModel.EasyPlace], _ model: AppModel) -> String? {
@@ -51,91 +78,151 @@ extension TimelineContentView {
         }?.id
     }
 
-    func drawEasy(_ ctx: CGContext, _ model: AppModel) {
+    /// Draws the top whole-song overview pane using `overviewLeft`, `overviewWidth`, and `overviewX` exclusively.
+    func drawOverviewStage(_ ctx: CGContext, _ model: AppModel) {
         let S = easyStage
+        let left = overviewLeft
+        let right = left + overviewWidth
+        let paneRect = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
         ctx.setFillColor(Theme.canvas.cgColor)
-        ctx.fill(bounds)
-        let right = gutter + contentWidth
-        drawEasyRuler(ctx, S, right: right)
+        ctx.fill(paneRect)
+        if S.isCompact {
+            ctx.setFillColor(Theme.surface.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: detailGutter, height: layout.overviewHeight))
+        }
+
+        if S.isCompact {
+            drawCompactOverviewHeader(ctx, S, left: left, right: right, model: model)
+        } else {
+            drawEasyRuler(ctx, S, left: left, right: right, model: model)
+        }
 
         let places = model.easyPlaces
         let open = easyOpenPlace(places, model)
         // the bands, under the bars
         var hits: [EasyPlaceHit] = []
         for p in places {
-            let a = x(p.start), b = x(p.end)
-            guard b >= gutter - 20, a <= right + 20 else { continue }
-            let w = max(14, b - a + 6), mid = (a + b) / 2
-            let band = CGRect(x: mid - w / 2, y: S.wave.minY, width: w, height: S.wave.height)
+            let a = overviewX(p.start), b = overviewX(p.end)
+            guard b >= left - 20, a <= right + 20 else { continue }
+            let w = max(S.isCompact ? 8 : 14, b - a + (S.isCompact ? 4 : 6))
+            let mid = (a + b) / 2
+            let band = CGRect(x: max(left - 2, mid - w / 2), y: S.wave.minY, width: min(w, overviewWidth + 4), height: S.wave.height)
             let strong = p.id == open, faded = open != nil && !strong
+            let isFindingOnly = p.finding != nil && p.markID == nil
             let tone = p.done ? Theme.ink : Theme.markTone
-            let alpha: CGFloat = p.done ? (faded ? 0.025 : 0.055) : strong ? 0.17 : faded ? 0.045 : 0.10
-            ctx.setFillColor(tone.withAlphaComponent(alpha).cgColor)
-            ctx.addPath(CGPath(roundedRect: band, cornerWidth: 7, cornerHeight: 7, transform: nil))
-            ctx.fillPath()
+            let radius: CGFloat = S.isCompact ? 4 : 7
+            let path = CGPath(roundedRect: band, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            if isFindingOnly {
+                ctx.setFillColor(tone.withAlphaComponent(faded ? 0.02 : 0.04).cgColor)
+                ctx.addPath(path); ctx.fillPath()
+                ctx.setStrokeColor(tone.withAlphaComponent(strong ? 0.85 : faded ? 0.25 : 0.55).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.addPath(path); ctx.strokePath()
+            } else {
+                let alpha: CGFloat = p.done ? (faded ? 0.025 : 0.055) : strong ? 0.17 : faded ? 0.045 : 0.10
+                ctx.setFillColor(tone.withAlphaComponent(alpha).cgColor)
+                ctx.addPath(path); ctx.fillPath()
+            }
             hits.append(EasyPlaceHit(place: p, band: band, label: .zero))
         }
+
         // the stretch being dragged: the same red as a place that is open
         var dragBand: CGRect?
         if let d = easyDrag {
-            let a = max(gutter, x(d.lowerBound)), b = min(right, x(d.upperBound))
+            let a = max(left, overviewX(d.lowerBound)), b = min(right, overviewX(d.upperBound))
             let band = CGRect(x: a, y: S.wave.minY, width: max(2, b - a), height: S.wave.height)
-            let r = min(7, band.width / 2)
+            let r = min(S.isCompact ? 4 : 7, band.width / 2)
             ctx.setFillColor(Theme.markTone.withAlphaComponent(0.17).cgColor)
             ctx.addPath(CGPath(roundedRect: band, cornerWidth: r, cornerHeight: r, transform: nil))
             ctx.fillPath()
             dragBand = band
         }
 
-        // the song, as thin bars on a grid that starts at the song's start (so it scrolls without crawling)
+        // the whole song as thin bars spanning 0 ... duration across overviewWidth
         var bars: [(rect: CGRect, plain: Bool)] = []
-        if let pk = model.peaks[0], let sr = model.player?.source(0)?.sampleRate, !pk.mins.isEmpty, pps > 0 {
+        if let pk = model.peaks[0], let sr = model.player?.source(0)?.sampleRate, !pk.mins.isEmpty, duration > 0 {
             let pitch = EasyStage.barPitch
             let half = S.wave.height / 2 * 0.94 / CGFloat(max(pk.top, 1e-4))
-            let perBar = Double(pitch) / pps
-            let k0 = max(0, Int((viewStart / perBar).rounded(.down))), k1 = Int(((viewStart + Double(contentWidth) / pps) / perBar).rounded(.up))
+            let barCount = max(1, Int((overviewWidth / pitch).rounded(.down)))
+            let perBar = duration / Double(max(1, barCount))
             let blocks = Double(pk.blockSize) / sr
-            if k1 >= k0 {
-                for k in k0...k1 {
-                    let t0 = Double(k) * perBar
-                    guard t0 < duration else { break }
-                    let px = x(t0)
-                    guard px >= gutter - 0.5, px + EasyStage.barWidth <= right + 0.5 else { continue }
-                    let i0 = min(pk.mins.count - 1, max(0, Int(t0 / blocks))), i1 = min(pk.mins.count - 1, max(i0, Int((t0 + perBar) / blocks)))
-                    var amp: Float = 0
-                    for i in i0...i1 { amp = max(amp, max(-pk.mins[i], pk.maxs[i])) }
-                    let h = max(2, CGFloat(amp) * half * 2)
-                    let r = CGRect(x: px, y: S.wave.midY - h / 2, width: EasyStage.barWidth, height: h)
-                    // a bar belongs to a place while its middle is on the place's band
-                    let tc = px + EasyStage.barWidth / 2
-                    let hit = hits.last { $0.band.minX <= tc && tc <= $0.band.maxX }
-                    var color = Theme.wave
-                    var plain = true
-                    if let hit {
-                        let strong = hit.place.id == open, faded = open != nil && !strong
-                        // a long place (a whole section said to be loud) keeps its bars: the band alone says where
-                        let long = hit.place.end - hit.place.start > 20 && !strong
-                        if !faded, !long {
-                            color = hit.place.done ? Theme.dim : Theme.markTone
-                            plain = false
-                        }
-                    }
-                    if let dragBand, dragBand.minX <= tc, tc <= dragBand.maxX {
-                        color = Theme.markTone
+            for k in 0..<barCount {
+                let t0 = Double(k) * perBar
+                let px = overviewX(t0)
+                guard px >= left - 0.5, px + EasyStage.barWidth <= right + 0.5 else { continue }
+                let i0 = min(pk.mins.count - 1, max(0, Int(t0 / blocks)))
+                let i1 = min(pk.mins.count - 1, max(i0, Int((t0 + perBar) / blocks)))
+                var amp: Float = 0
+                for i in i0...i1 { amp = max(amp, max(-pk.mins[i], pk.maxs[i])) }
+                let h = max(2, CGFloat(amp) * half * 2)
+                let r = CGRect(x: px, y: S.wave.midY - h / 2, width: EasyStage.barWidth, height: h)
+                let tc = px + EasyStage.barWidth / 2
+                let hit = hits.last { $0.band.minX <= tc && tc <= $0.band.maxX }
+                var color = Theme.wave
+                var plain = true
+                if let hit {
+                    let strong = hit.place.id == open, faded = open != nil && !strong
+                    let long = hit.place.end - hit.place.start > 20 && !strong
+                    if !faded, !long {
+                        color = hit.place.done ? Theme.dim : Theme.markTone
                         plain = false
                     }
-                    ctx.setFillColor(color.cgColor)
-                    ctx.addPath(CGPath(roundedRect: r, cornerWidth: 1, cornerHeight: 1, transform: nil))
-                    ctx.fillPath()
-                    bars.append((r, plain))
                 }
+                if let dragBand, dragBand.minX <= tc, tc <= dragBand.maxX {
+                    color = Theme.markTone
+                    plain = false
+                }
+                ctx.setFillColor(color.cgColor)
+                ctx.addPath(CGPath(roundedRect: r, cornerWidth: 1, cornerHeight: 1, transform: nil))
+                ctx.fillPath()
+                bars.append((r, plain))
             }
         } else if model.root != nil {
-            drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: gutter, y: S.wave.midY - 8), color: Theme.sub, size: 13)
+            drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: left, y: S.wave.midY - 8), color: Theme.sub, size: 13)
         }
         easyBars = bars
 
-        // the labels: the lower row first; one that would run into its neighbour goes up a row, or is left out
+        if S.isCompact {
+            // marker dots along the bottom edge of the compact overview waveform
+            for m in model.marks {
+                let done = model.isFinished(m)
+                let dot = CGRect(x: overviewX(m.start) - 3, y: S.wave.maxY - 6, width: 6, height: 6)
+                ctx.setFillColor(Theme.canvas.cgColor)
+                ctx.fillEllipse(in: dot.insetBy(dx: -1, dy: -1))
+                ctx.setFillColor((done ? Theme.faint : Theme.markTone).cgColor)
+                ctx.fillEllipse(in: dot)
+            }
+            // zoom viewport frame drawn at true [a, b] bounds; grab handle centered independently
+            if let handle = overviewViewportHandle(in: S) {
+                let a = max(left, overviewX(viewStart))
+                let b = min(right, overviewX(min(duration, viewStart + visibleSeconds)))
+                let fw = max(2, b - a)
+                let frame = CGRect(x: a + 0.5, y: S.wave.minY + 0.75, width: max(1, fw - 1), height: max(8, S.wave.height - 1.5))
+                let path = CGPath(roundedRect: frame, cornerWidth: min(5, frame.width / 2), cornerHeight: 5, transform: nil)
+                ctx.setFillColor(Theme.ink.withAlphaComponent(0.05).cgColor)
+                ctx.addPath(path); ctx.fillPath()
+                ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.75).cgColor)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(path); ctx.strokePath()
+
+                let handlePath = CGPath(roundedRect: handle.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4.5, cornerHeight: 4.5, transform: nil)
+                ctx.setFillColor(Theme.ink.withAlphaComponent(0.14).cgColor)
+                ctx.addPath(handlePath); ctx.fillPath()
+                ctx.setStrokeColor(Theme.ink.withAlphaComponent(0.65).cgColor)
+                ctx.setLineWidth(1)
+                ctx.addPath(handlePath); ctx.strokePath()
+                let gripW = min(22, max(10, handle.width - 10))
+                let grip = CGRect(x: handle.midX - gripW / 2, y: handle.midY - 1.5, width: gripW, height: 3)
+                ctx.setFillColor(Theme.ink.withAlphaComponent(0.75).cgColor)
+                ctx.addPath(CGPath(roundedRect: grip, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+                ctx.fillPath()
+            }
+            easyHits = hits
+            easyLyricRow = []
+            return
+        }
+
+        // Full mode: two-row place labels right over the waveform
         var free: [CGFloat] = [-.infinity, -.infinity]
         for i in hits.indices {
             let p = hits[i].place
@@ -144,8 +231,8 @@ extension TimelineContentView {
             let attrs = textAttrs(color: color, size: 13, weight: .semibold, mono: true)
             let size = (p.label as NSString).size(withAttributes: attrs)
             let w = min(size.width, 150)
-            let x0 = min(max(hits[i].band.midX - w / 2, gutter), right - w)
-            guard x0 >= gutter - 1, hits[i].band.maxX >= gutter, hits[i].band.minX <= right else { continue }
+            let x0 = min(max(hits[i].band.midX - w / 2, left), right - w)
+            guard x0 >= left - 1, hits[i].band.maxX >= left, hits[i].band.minX <= right else { continue }
             guard let row = [1, 0].first(where: { x0 >= free[$0] }) else { continue }
             let y = S.labels.minY + (row == 1 ? 24 : 3)
             let rect = CGRect(x: x0, y: y, width: w, height: size.height + 1)
@@ -154,55 +241,121 @@ extension TimelineContentView {
             hits[i].label = rect.insetBy(dx: -4, dy: -3)
         }
         easyHits = hits
-        // where the dragged stretch starts and ends, over whatever label is there
+
         if let d = easyDrag, let band = dragBand {
             let attrs = textAttrs(color: Theme.markTone, size: 13, weight: .semibold, mono: true)
             let text = "\(Fmt.clock(d.lowerBound))–\(Fmt.clock(d.upperBound))" as NSString
             let size = text.size(withAttributes: attrs)
-            let x0 = min(max(band.midX - size.width / 2, gutter), right - size.width)
+            let x0 = min(max(band.midX - size.width / 2, left), right - size.width)
             let rect = CGRect(x: x0, y: S.labels.minY + 24, width: size.width, height: size.height + 1)
             ctx.setFillColor(Theme.canvas.cgColor)
             ctx.fill(rect.insetBy(dx: -6, dy: -2))
             text.draw(at: rect.origin, withAttributes: attrs)
         }
-        easyLyricRow = easyLyricLayout(model, S, right: right)
+        easyLyricRow = easyLyricLayout(model, left: left, right: right)
     }
 
-    /// The time, every so often: the song's start, round times, and its end at the right edge.
-    private func drawEasyRuler(_ ctx: CGContext, _ S: EasyStage, right: CGFloat) {
-        let attrs = textAttrs(color: Theme.sub, size: 12, mono: true)
-        let steps: [Double] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
-        let step = steps.first { $0 * pps >= 120 } ?? 600
-        let visible = Double(contentWidth) / pps
-        let endX = x(duration)
-        let endText = Fmt.clock(duration) as NSString
-        let endW = endText.size(withAttributes: attrs).width
-        let showsEnd = endX <= right + 1 && endX >= gutter + endW
-        if showsEnd { endText.draw(at: CGPoint(x: endX - endW, y: S.rulerY), withAttributes: attrs) }
-        var tt = (viewStart / step).rounded(.up) * step
-        while tt <= viewStart + visible + 1e-6, tt < duration {
-            let text = Fmt.clock(tt) as NSString
-            let w = text.size(withAttributes: attrs).width
-            // the first label starts at the waveform's edge; the rest sit on their time
-            let x0 = min(max(x(tt) - w / 2, gutter), right - w)
-            if !showsEnd || x0 + w + 26 <= endX - endW { text.draw(at: CGPoint(x: x0, y: S.rulerY), withAttributes: attrs) }
-            tt += step
+    private func drawCompactOverviewHeader(_ ctx: CGContext, _ S: EasyStage, left: CGFloat, right: CGFloat, model: AppModel) {
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: 0, y: 0, width: max(0, detailGutter - 1), height: layout.overviewHeight))
+        // Divider between the fixed top-left 40pt control row and the whole-song label below it.
+        ctx.setFillColor(Theme.hairline.cgColor)
+        ctx.fill(CGRect(x: 0, y: 40, width: detailGutter, height: 1))
+        let title = String(localized: "곡 전체") as NSString
+        let titleAttrs = textAttrs(color: Theme.soft, size: 11.5, weight: .semibold)
+        let titleSize = title.size(withAttributes: titleAttrs)
+        title.draw(at: CGPoint(x: 14, y: 48), withAttributes: titleAttrs)
+        if model.duration > 0 {
+            let dur = Fmt.clock(model.duration) as NSString
+            let durAttrs = textAttrs(color: Theme.sub, size: 11, weight: .regular, mono: true)
+            dur.draw(at: CGPoint(x: 14 + titleSize.width + 6, y: 48.5), withAttributes: durAttrs)
+        }
+        ctx.restoreGState()
+
+        // Section names now span the full overview time strip without a floating pill competing on the right.
+        let maxX = right - 8
+        guard left < maxX else { return }
+        let secAttrs = textAttrs(color: Theme.sub, size: 10.5, weight: .medium)
+        var free = left
+        for s in sectionSpans(model) {
+            let x0 = max(free, overviewX(s.start) + 2)
+            let name = s.name as NSString
+            let w = name.size(withAttributes: secAttrs).width
+            guard x0 + w <= maxX else { continue }
+            name.draw(at: CGPoint(x: x0, y: 5.5), withAttributes: secAttrs)
+            free = x0 + w + 10
         }
     }
 
-    /// The lyric row: as many lines as fit side by side, each where it is sung.
-    private func easyLyricLayout(_ model: AppModel, _ S: EasyStage, right: CGFloat) -> [(line: LineSpan, x: CGFloat, width: CGFloat)] {
+    /// The time ruler for full overview mode: stays below the top-right stage toggle pill,
+    /// with the selection/loop brace positioned between the ruler labels and the place labels.
+    private func drawEasyRuler(_ ctx: CGContext, _ S: EasyStage, left: CGFloat, right: CGFloat, model: AppModel) {
+        let attrs = textAttrs(color: Theme.sub, size: 12, mono: true)
+        let ppsOverview = Double(overviewWidth) / max(duration, 0.1)
+        let steps: [Double] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
+        let step = steps.first { $0 * ppsOverview >= 120 } ?? 600
+        let endX = overviewX(duration)
+        let endText = Fmt.clock(duration) as NSString
+        let endW = endText.size(withAttributes: attrs).width
+        let showsEnd = endX <= right + 1 && endX >= left + endW
+        if showsEnd { endText.draw(at: CGPoint(x: endX - endW, y: S.rulerY), withAttributes: attrs) }
+        var tt = 0.0
+        while tt < duration {
+            let text = Fmt.clock(tt) as NSString
+            let w = text.size(withAttributes: attrs).width
+            let x0 = min(max(overviewX(tt) - w / 2, left), right - w)
+            if !showsEnd || x0 + w + 26 <= endX - endW {
+                text.draw(at: CGPoint(x: x0, y: S.rulerY), withAttributes: attrs)
+            }
+            tt += step
+        }
+        let looping = model.looping && model.loopRange != nil
+        let isAdHoc = looping && model.adHocLoopRange != nil
+            && (model.selection.map { $0.upperBound - $0.lowerBound <= 0.02 } ?? true)
+            && model.selectedMark == nil
+        guard let span = model.selection.flatMap({ $0.upperBound - $0.lowerBound > 0.005 ? $0 : nil })
+                ?? (looping ? model.loopRange : nil) else { return }
+        let a = max(left, overviewX(span.lowerBound)), b = min(right, max(overviewX(span.upperBound), a + 2))
+        guard b > a else { return }
+        let braceTop = S.rulerY + 16
+        if isAdHoc {
+            ctx.saveGState()
+            ctx.setStrokeColor(Theme.cycle.cgColor)
+            ctx.setLineWidth(2)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            ctx.move(to: CGPoint(x: a, y: braceTop + 4))
+            ctx.addLine(to: CGPoint(x: a, y: braceTop + 1))
+            ctx.addLine(to: CGPoint(x: b, y: braceTop + 1))
+            ctx.addLine(to: CGPoint(x: b, y: braceTop + 4))
+            ctx.strokePath()
+            ctx.restoreGState()
+        } else {
+            ctx.setFillColor((looping ? Theme.cycle : Theme.sub.withAlphaComponent(0.7)).cgColor)
+            let brace = CGMutablePath()
+            brace.move(to: CGPoint(x: a, y: braceTop))
+            brace.addLine(to: CGPoint(x: b, y: braceTop))
+            brace.addLine(to: CGPoint(x: b, y: braceTop + 3))
+            brace.addQuadCurve(to: CGPoint(x: b - min(3, (b - a) / 2), y: braceTop + 5), control: CGPoint(x: b, y: braceTop + 5))
+            brace.addLine(to: CGPoint(x: a + min(3, (b - a) / 2), y: braceTop + 5))
+            brace.addQuadCurve(to: CGPoint(x: a, y: braceTop + 3), control: CGPoint(x: a, y: braceTop + 5))
+            brace.closeSubpath()
+            ctx.addPath(brace)
+            ctx.fillPath()
+        }
+    }
+
+    /// The lyric row in full overview mode: as many lines as fit side by side, each where it is sung.
+    private func easyLyricLayout(_ model: AppModel, left: CGFloat, right: CGFloat) -> [(line: LineSpan, x: CGFloat, width: CGFloat)] {
         let attrs = textAttrs(color: Theme.lyricInk, size: 13.5, weight: .semibold)
-        let v0 = viewStart, v1 = viewStart + Double(contentWidth) / pps
         var out: [(line: LineSpan, x: CGFloat, width: CGFloat)] = []
         var free: CGFloat = -.infinity
-        for line in model.lineSpans where line.e >= v0 && line.s <= v1 && !line.text.isEmpty {
+        for line in model.lineSpans where line.e >= 0 && line.s <= duration && !line.text.isEmpty {
             let w: CGFloat
             if let cached = easyLyricWidths[line.text] { w = cached } else {
                 w = (line.text as NSString).size(withAttributes: attrs).width
                 easyLyricWidths[line.text] = w
             }
-            let x0 = max(x(line.s), gutter)
+            let x0 = max(overviewX(line.s), left)
             guard x0 >= free, x0 + w <= right else { continue }
             out.append((line, x0, w))
             free = x0 + w + 22
@@ -211,15 +364,15 @@ extension TimelineContentView {
         return out
     }
 
-    /// The place under a point: its band, or its label.
+    /// The place under a point on the whole-song overview: its label or its band.
     func easyPlace(at p: CGPoint) -> EasyPlaceHit? {
         easyHits.last { $0.label.contains(p) } ?? easyHits.last { $0.band.insetBy(dx: -3, dy: 0).contains(p) }
     }
 
-    /// A place clicked: a marker opens, a found place is heard.
+    /// A place clicked on the overview: a marker opens, a found place is heard.
     func easyOpen(_ hit: EasyPlaceHit, _ model: AppModel) {
         if let id = hit.place.markID {
-            model.easyOpen(id)
+            model.openMarkToListen(id)
         } else if let f = hit.place.finding {
             model.listenFinding(f)
         }
@@ -227,43 +380,47 @@ extension TimelineContentView {
 }
 
 extension PlayheadOverlay {
-    /// Over the easy side's waveform: the part already played in the stronger blue, the play line, and the lyric
-    /// row (here, not in the content view: the line being sung changes as the song plays).
-    func drawEasy(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel) {
+    /// Over the top whole-song overview pane: played bars, optional full-mode lyric row, and the play line.
+    func drawOverviewPlayhead(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel) {
         let S = c.easyStage
-        let right = c.gutter + c.contentWidth
-        let x = c.x(model.cursor)
-        if x > c.gutter {
+        let left = c.overviewLeft
+        let right = left + c.overviewWidth
+        let ox = c.overviewX(model.cursor)
+        if ox > left {
             ctx.setFillColor(Theme.waveNow.cgColor)
-            for b in c.easyBars where b.plain && b.rect.midX <= x {
+            for b in c.easyBars where b.plain && b.rect.midX <= ox {
                 ctx.addPath(CGPath(roundedRect: b.rect, cornerWidth: 1, cornerHeight: 1, transform: nil))
             }
             ctx.fillPath()
         }
-        // lyrics: the stable row, with the line being sung in ink; a sung line the row had no room for takes the
-        // place of the ones it overlaps while it is sung
-        let now = model.lineSpan(at: model.cursor)
-        var row = c.easyLyricRow
-        var sung: (x: CGFloat, width: CGFloat)?
-        let nowAttrs = c.textAttrs(color: Theme.ink, size: 13.5, weight: .semibold)
-        if let now, !now.text.isEmpty {
-            if let i = row.firstIndex(where: { $0.line.index == now.index }) {
-                sung = (row[i].x, row[i].width)
-                row.remove(at: i)
-            } else if now.e >= c.t(c.gutter), now.s <= c.t(right) {
-                let w = (now.text as NSString).size(withAttributes: nowAttrs).width
-                let x0 = min(max(c.x(now.s), c.gutter), max(c.gutter, right - w))
-                sung = (x0, w)
-                row.removeAll { $0.x < x0 + w + 16 && x0 < $0.x + $0.width + 16 }
+        if !S.isCompact {
+            let now = model.lineSpan(at: model.cursor)
+            var row = c.easyLyricRow
+            var sung: (x: CGFloat, width: CGFloat)?
+            let nowAttrs = c.textAttrs(color: Theme.ink, size: 13.5, weight: .semibold)
+            if let now, !now.text.isEmpty {
+                if let i = row.firstIndex(where: { $0.line.index == now.index }) {
+                    sung = (row[i].x, row[i].width)
+                    row.remove(at: i)
+                } else if now.e >= 0, now.s <= c.duration {
+                    let w = (now.text as NSString).size(withAttributes: nowAttrs).width
+                    let x0 = min(max(c.overviewX(now.s), left), max(left, right - w))
+                    sung = (x0, w)
+                    row.removeAll { $0.x < x0 + w + 16 && x0 < $0.x + $0.width + 16 }
+                }
             }
+            let y = S.lyrics.minY + 26
+            let attrs = c.textAttrs(color: Theme.lyricInk, size: 13.5, weight: .regular)
+            for l in row { (l.line.text as NSString).draw(at: CGPoint(x: l.x, y: y), withAttributes: attrs) }
+            if let now, let sung { (now.text as NSString).draw(at: CGPoint(x: sung.x, y: y), withAttributes: nowAttrs) }
         }
-        let y = S.lyrics.minY + 26
-        let attrs = c.textAttrs(color: Theme.lyricInk, size: 13.5, weight: .regular)
-        for l in row { (l.line.text as NSString).draw(at: CGPoint(x: l.x, y: y), withAttributes: attrs) }
-        if let now, let sung { (now.text as NSString).draw(at: CGPoint(x: sung.x, y: y), withAttributes: nowAttrs) }
 
-        guard x >= c.gutter - 1, x <= right + 1 else { return }
+        guard ox >= left - 1, ox <= right + 1 else { return }
         ctx.setFillColor(Theme.playhead.cgColor)
-        ctx.fill(CGRect(x: x - 0.75, y: S.wave.minY - 12, width: 1.5, height: S.wave.height + 30))
+        if S.isCompact {
+            ctx.fill(CGRect(x: ox - 0.75, y: S.wave.minY - 2, width: 1.5, height: S.wave.height + 4))
+        } else {
+            ctx.fill(CGRect(x: ox - 0.75, y: S.wave.minY - 12, width: 1.5, height: S.wave.height + 30))
+        }
     }
 }

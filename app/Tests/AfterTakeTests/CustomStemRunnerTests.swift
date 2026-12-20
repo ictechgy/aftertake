@@ -216,4 +216,43 @@ final class CustomStemRunnerTests: XCTestCase {
             XCTAssertThrowsError(try CustomStemRunnerStore.load(from: cfgURL), "Expected invalid doc case \(caseName) to fail")
         }
     }
+
+    func testDeFormerPresetAndAuthorRestrictedClassification() throws {
+        let validated = try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset)
+        XCTAssertFalse(validated.commercial_cleared)
+        XCTAssertEqual(validated.terms_url, "https://huggingface.co/facebook/DeFormer")
+        XCTAssertTrue(validated.args.contains("{input}"))
+        XCTAssertTrue(validated.args.contains("{output_dir}"))
+        XCTAssertTrue(validated.args.contains("--manifest-path"))
+
+        XCTAssertEqual(
+            StemsFile.classifyLicense(model: "deformer_m", provider: "external", commercialSafe: true),
+            .authorRestricted
+        )
+        XCTAssertEqual(
+            StemsFile.classifyLicense(provider: "external", commercialSafe: true, tool: "DeFormer CLI (비상업·연구용)"),
+            .authorRestricted
+        )
+        XCTAssertEqual(
+            StemsFile.classifyLicense(provider: "external", commercialSafe: true, runnerID: "deformer-cli"),
+            .authorRestricted
+        )
+        XCTAssertEqual(
+            StemsFile.classifyLicense(provider: "external", commercialSafe: true, termsURL: "https://huggingface.co/facebook/DeFormer"),
+            .authorRestricted
+        )
+        XCTAssertEqual(
+            StemsFile.classifyLicense(weightsLicense: "CC BY-NC 4.0", provider: "external", commercialSafe: true),
+            .authorRestricted
+        )
+        let source = StemsFile.Source(
+            provider: "external",
+            commercial_safe: true,
+            tool: "DeFormer CLI",
+            runner_id: "deformer-cli",
+            terms_url: "https://huggingface.co/facebook/DeFormer"
+        )
+        XCTAssertEqual(source.licenseTier, .authorRestricted)
+        XCTAssertTrue(source.isResearchWeights)
+    }
 }

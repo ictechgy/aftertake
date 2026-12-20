@@ -170,6 +170,11 @@ final class MobileAppStore: ObservableObject {
             updateNowPlayingInfo()
         }
     }
+    @Published var padShortLoop = true {
+        didSet {
+            applyLoop()
+        }
+    }
     @Published var selectedMarkID: String? {
         didSet {
             applyLoudnessGains()
@@ -1151,10 +1156,49 @@ final class MobileAppStore: ObservableObject {
         speed = Self.speeds[(i + 1) % Self.speeds.count]
     }
 
+    func setPadShortLoop(_ on: Bool) {
+        padShortLoop = on
+    }
+
+    nonisolated static func loopRange(for mark: Mark, duration: Double, padShortLoop: Bool) -> ClosedRange<Double>? {
+        guard !mark.isPoint else { return nil }
+        let span = mark.end - mark.start
+        guard padShortLoop, span < 3.0 else { return mark.start...mark.end }
+        let upper = max(duration, mark.end)
+        guard upper > 3.0 else { return 0...upper }
+        let mid = (mark.start + mark.end) / 2.0
+        var lo = mid - 1.5
+        var hi = mid + 1.5
+        if lo < 0 {
+            lo = 0
+            hi = min(upper, 3.0)
+        } else if hi > upper {
+            hi = upper
+            lo = max(0, upper - 3.0)
+        }
+        return lo...hi
+    }
+
+    nonisolated static func defaultCompareCandidate(for mark: Mark, candidates: [Candidate], assets: [LinkAsset]) -> Candidate? {
+        let assetIDs = Set(assets.map(\.asset_id))
+        if let chosen = mark.chosen_candidate_id,
+           assetIDs.contains("cand:\(chosen)"),
+           let match = candidates.first(where: { $0.id == chosen }) {
+            return match
+        }
+        let numbers = CandidatesFile(candidates: candidates).numbers
+        let ordered = candidates.filter { $0.mark_id == mark.id }
+            .enumerated()
+            .map { (number: numbers[$0.element.id] ?? ($0.offset + 1), fix: $0.element) }
+            .sorted { $0.number < $1.number }
+        return ordered.first { assetIDs.contains("cand:\($0.fix.id)") }?.fix
+    }
+
     func selectMark(_ mark: Mark, seekToStart: Bool = true, loop: Bool = true) {
         selectedMarkID = mark.id
-        let lead = seekToStart ? (mark.isPoint ? max(0, mark.start - 1.5) : mark.start) : currentTime
-        let range: ClosedRange<Double>? = (loop && !mark.isPoint) ? (mark.start...mark.end) : nil
+        let duration = projectState?.project.duration ?? mark.end
+        let range = loop ? Self.loopRange(for: mark, duration: duration, padShortLoop: padShortLoop) : nil
+        let lead = seekToStart ? (mark.isPoint ? max(0, mark.start - 1.5) : (range?.lowerBound ?? mark.start)) : currentTime
         if seekToStart {
             currentTime = lead
             player?.seek(lead, loop: range)
@@ -1166,13 +1210,11 @@ final class MobileAppStore: ObservableObject {
 
     private func updateComparisonForSelectedMark(_ mark: Mark) {
         guard let state = projectState else { return }
-        let markCands = state.candidates.filter { $0.mark_id == mark.id }
-        if let chosen = mark.chosen_candidate_id,
-           let asset = state.assets.first(where: { $0.asset_id == "cand:\(chosen)" }) {
+        guard let target = Self.defaultCompareCandidate(for: mark, candidates: state.candidates, assets: state.assets),
+              let asset = state.assets.first(where: { $0.asset_id == "cand:\(target.id)" }) else { return }
+        if mark.chosen_candidate_id == target.id {
             selectSource(assetID: asset.asset_id)
-        } else if let latest = markCands.last,
-                  let asset = state.assets.first(where: { $0.asset_id == "cand:\(latest.id)" }),
-                  let slug = stateSlug {
+        } else if let slug = stateSlug {
             comparisonAssetID = asset.asset_id
             ensureAssetLoaded(asset, intoSlot: 1, state: state, slug: slug, switchToWhenReady: false)
         }
@@ -1182,12 +1224,12 @@ final class MobileAppStore: ObservableObject {
         guard let player else { return }
         guard looping,
               let id = selectedMarkID,
-              let m = projectState?.marks.first(where: { $0.id == id }),
-              !m.isPoint else {
+              let m = projectState?.marks.first(where: { $0.id == id }) else {
             player.setLoop(nil)
             return
         }
-        player.setLoop(m.start...m.end)
+        let duration = projectState?.project.duration ?? m.end
+        player.setLoop(Self.loopRange(for: m, duration: duration, padShortLoop: padShortLoop))
     }
 
     private func applyLoudnessGains() {
@@ -1323,14 +1365,44 @@ final class MobileAppStore: ObservableObject {
         }
     }
 
-    func chooseCandidate(markID: String, candidateID: String?) {
-        guard let slug = activeSlug, stateSlug == slug else { return }
-        let op = LinkOp(
+    /// 이걸로 선택 only for the fixed version this phone actually has loaded and is playing: it is the one
+    /// picked to hear, slot 1 holds it, its load finished, and what was loaded is the version the Mac lists now
+    /// (its `cache_key`). While it is still loading (or failed to) the phone is playing the original.
+    func isCandidateReadyToChoose(_ candidateID: String) -> Bool {
+        Self.candidateReady(candidateID, selectedAssetID: selectedAssetID, slot1AssetID: slot1AssetID,
+                            slot1CacheKey: slot1CacheKey, loadedAssetIDs: loadedAssetIDs,
+                            assets: projectState?.assets ?? [])
+    }
+
+    nonisolated static func candidateReady(_ candidateID: String, selectedAssetID: String, slot1AssetID: String?,
+                                           slot1CacheKey: String?, loadedAssetIDs: Set<String>,
+                                           assets: [LinkAsset]) -> Bool {
+        let assetID = "cand:\(candidateID)"
+        guard selectedAssetID == assetID, slot1AssetID == assetID, loadedAssetIDs.contains(assetID),
+              let key = slot1CacheKey,
+              let asset = assets.first(where: { $0.asset_id == assetID }) else { return false }
+        return asset.cache_key == key
+    }
+
+    /// The choose_candidate op: a fixed version carries the `cache_key` that was heard (the Mac refuses it
+    /// when that fix was made again since); 원본 유지 carries none.
+    nonisolated static func chooseCandidateOp(markID: String, candidateID: String?, heardCacheKey: String?) -> LinkOp {
+        LinkOp(
             type: .chooseCandidate,
             mark_id: markID,
             candidate_id: candidateID,
-            keep_original: candidateID == nil
+            keep_original: candidateID == nil,
+            expected_cache_key: candidateID == nil ? nil : heardCacheKey
         )
+    }
+
+    func chooseCandidate(markID: String, candidateID: String?) {
+        guard let slug = activeSlug, stateSlug == slug else { return }
+        if let candidateID, !isCandidateReadyToChoose(candidateID) {
+            showToast("수정본을 다 불러와 들은 뒤에 고를 수 있어요")
+            return
+        }
+        let op = Self.chooseCandidateOp(markID: markID, candidateID: candidateID, heardCacheKey: slot1CacheKey)
         enqueueAndApply(op, slug: slug)
     }
 
@@ -1795,6 +1867,27 @@ final class MobileAppStore: ObservableObject {
                         mono: WaveBins(mins: monoMin, maxs: monoMax), top: max(top, 1e-6))
     }
 
+    nonisolated static func dominantChannelDiff(
+        orig: UnsafeBufferPointer<Float>,
+        fix: UnsafeBufferPointer<Float>,
+        frame: Int,
+        origChannels: Int,
+        fixChannels: Int
+    ) -> Float {
+        if origChannels == fixChannels, origChannels > 1 {
+            var best: Float = 0
+            for c in 0..<origChannels {
+                let d = orig[frame * origChannels + c] - fix[frame * fixChannels + c]
+                if abs(d) > abs(best) { best = d }
+            }
+            return best
+        }
+        var o: Float = 0, x: Float = 0
+        for c in 0..<origChannels { o += orig[frame * origChannels + c] }
+        for c in 0..<fixChannels { x += fix[frame * fixChannels + c] }
+        return o / Float(origChannels) - x / Float(fixChannels)
+    }
+
     nonisolated static func makeFixWave(original: PCM, fixed: PCM, span: ClosedRange<Double>, bins: Int,
                                         cacheKey: String) -> FixWave {
         let sr = original.sampleRate
@@ -1805,7 +1898,8 @@ final class MobileAppStore: ObservableObject {
         var dMin = sMin, dMax = sMin
         var dTop: Float = 0
         let oc = max(1, original.channels), fc = max(1, fixed.channels)
-        let ob = original.base, fb = fixed.base
+        let ob = UnsafeBufferPointer(start: original.base, count: frames * oc)
+        let fb = UnsafeBufferPointer(start: fixed.base, count: frames * fc)
         let total = Double(Int(span.upperBound * sr) - Int(span.lowerBound * sr))
         let origin = Int(span.lowerBound * sr)
         for b in 0..<bins where total > 0 {
@@ -1816,11 +1910,10 @@ final class MobileAppStore: ObservableObject {
             var dlo: Float = .greatestFiniteMagnitude, dhi: Float = -.greatestFiniteMagnitude
             var f = fa
             while f < fe {
-                var o: Float = 0, x: Float = 0
-                for c in 0..<oc { o += ob[f * oc + c] }
+                var x: Float = 0
                 for c in 0..<fc { x += fb[f * fc + c] }
-                o /= Float(oc); x /= Float(fc)
-                let d = o - x
+                x /= Float(fc)
+                let d = dominantChannelDiff(orig: ob, fix: fb, frame: f, origChannels: oc, fixChannels: fc)
                 if x < lo { lo = x }
                 if x > hi { hi = x }
                 if d < dlo { dlo = d }

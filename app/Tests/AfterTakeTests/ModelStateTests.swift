@@ -1024,11 +1024,17 @@ final class ModelStateTests: XCTestCase {
         model.selectMark("mA")
         XCTAssertEqual(model.activeSlot, 0)
 
-        // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing (it
-        // moves out of key 1, which the other marker's fix takes)
+        // deleting a marker stops playing its hidden fix and returns to the original; if the user explicitly plays
+        // the orphaned fix later (e.g. from the ⋯ submenu), opening another marker leaves it playing (it moves out of
+        // key 1, which the other marker's fix takes)
         open("mA", fix: "a1")
         model.pressDigit(1)
-        model.deleteMark("mA")                     // the page closes; its fix still plays
+        model.deleteMark("mA")                     // the page closes and playback returns to the original
+        XCTAssertEqual(model.activeSlot, 0)
+        XCTAssertNil(heard())
+        let a1 = try XCTUnwrap(model.candidates.first { $0.id == "a1" })
+        model.listen(to: a1, at: nil)
+        model.stop()
         XCTAssertEqual(heard(), "a1")
         model.selectMark("mB")
         XCTAssertEqual(heard(), "a1")
@@ -2318,5 +2324,22 @@ final class ModelStateTests: XCTestCase {
         XCTAssertTrue(notices.contains("dataset_notice"))
         let license = try XCTUnwrap(Paths.loadNoticeText("LICENSE"))
         XCTAssertTrue(license.contains("MIT License"))
+    }
+
+    @MainActor
+    func testAppAppearanceResolutionAndSwitching() {
+        XCTAssertNil(AppModel.resolveNSAppearance(for: .system, envOverride: nil))
+        XCTAssertEqual(AppModel.resolveNSAppearance(for: .light, envOverride: nil)?.name, .aqua)
+        XCTAssertEqual(AppModel.resolveNSAppearance(for: .dark, envOverride: nil)?.name, .darkAqua)
+        XCTAssertEqual(AppModel.resolveNSAppearance(for: .light, envOverride: "dark")?.name, .darkAqua)
+        XCTAssertEqual(AppModel.resolveNSAppearance(for: .dark, envOverride: "light")?.name, .aqua)
+
+        let model = AppModel()
+        model.appearance = .dark
+        XCTAssertEqual(model.appearance, .dark)
+        model.appearance = .light
+        XCTAssertEqual(model.appearance, .light)
+        model.appearance = .system
+        XCTAssertEqual(model.appearance, .system)
     }
 }

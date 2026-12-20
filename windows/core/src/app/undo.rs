@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 use crate::model::text::Text;
-use crate::model::{ChainCard, Mark, MarkKind};
+use crate::model::{ChainCard, Mark, MarkAmount, MarkKind};
 
 /// The marker just deleted, for the panel's 되돌리기 (the same as Ctrl+Z) while it shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +52,16 @@ pub enum Step {
     PutBackAIMarks { marks: Vec<Mark> },
     /// fixes put away (`archive` true) or taken out
     Archive { ids: Vec<String>, archive: bool },
+    /// Easy preset/strength snapshot restored in one undo/redo step
+    EasyMark {
+        id: String,
+        kind: MarkKind,
+        amount: MarkAmount,
+        chain: Option<Vec<ChainCard>>,
+        note: String,
+        baseline: Option<super::StrengthBaseline>,
+        render: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

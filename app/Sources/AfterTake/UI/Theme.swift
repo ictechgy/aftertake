@@ -120,8 +120,8 @@ enum Theme {
     static let markTone = dyn(0xE5655B, 0xFF8073)
     static let markInk = dyn(0xFFFFFF, 0x1C1C1E)
     static let markSoft = dyn(0xE5655B, 0.08, 0xFF8073, 0.13)
-    /// What a fixed version took out (the 차이 lane).
-    static let diff = dyn(0xE5655B, 0xFF8073)
+    /// What a fixed version took out (the 차이 lane): neutral grey so red stays reserved for pending markers and alerts.
+    static let diff = dyn(0x6E6E73, 0x98989F)
     /// 구간 반복 on: the loop button and the brace on the ruler. Amber, with its own dark ink.
     static let cycle = dyn(0x5B7FD6, 0x8FA8F0)
     static let cycleInk = dyn(0xFFFFFF, 0x1C1C1E)
@@ -144,8 +144,8 @@ enum Theme {
     static let keyWhite = dyn(0xFFFFFF, 0xD6D9E0)
     static let keyBlack = dyn(0x2A2C33, 0x0E0F12)
     static let keyInk = dyn(0x17181C, 0x17181C)
-    /// Amber: a caution that is not an error (a meter's upper range, an offset or a ratchet on a step).
-    static let caution = dyn(0xB86A14, 0xF0A64A)
+    /// Amber: a caution that is not an error (a meter's upper range, an offset or a ratchet on a step; darkened on light for AA text contrast).
+    static let caution = dyn(0x8F500E, 0xF0A64A)
 
     /// A marker's colour says where it stands, not what kind it is (2026-12-12): coral while it waits on the
     /// user, grey once finished. Its kind is a word in the list.

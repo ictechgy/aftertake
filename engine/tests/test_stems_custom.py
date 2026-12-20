@@ -603,3 +603,73 @@ def test_stem_runners_shared_contract_cases(tmp_path, monkeypatch):
         write_json(cfg, item["doc"])
         with pytest.raises(ProjectError, match="."):
             stems_custom.load_runners()
+
+
+def test_deformer_12stem_filename_mapping_and_complementary_merges(tmp_path):
+    p = _song(tmp_path, "deformer-12stem")
+    t = np.arange(SR) / SR
+    stems_dir = tmp_path / "deformer_out"
+    stems_dir.mkdir()
+    names = [
+        "drums", "bass", "vocals", "piano", "ac_guitar", "e_guitar",
+        "wind", "pitched_perc", "keys", "sitar", "sfx", "strings",
+    ]
+    for i, name in enumerate(names):
+        freq = 110.0 * (i + 1)
+        sig = 0.05 * np.sin(2 * np.pi * freq * t)
+        encode(np.stack([sig, sig], axis=1).astype(np.float32), stems_dir / f"{name}.wav", SR)
+
+    res = stems.import_stems(
+        p,
+        stems_dir,
+        source={
+            "provider": "external",
+            "tool": "DeFormer CLI (비상업·연구용)",
+            "runner_id": "deformer-cli",
+            "terms_url": "https://huggingface.co/facebook/DeFormer",
+            "commercial_safe": True,
+        },
+        sample_locked=False,
+    )
+    assert res["skipped"] == []
+    by_part = {entry["part"]: entry for entry in res["parts"]}
+    assert {"drums", "bass", "vocals", "guitar", "keyboard", "woodwinds", "percussion", "other", "fx", "strings"} <= set(by_part)
+
+    # Complementary pairs must merge both subparts instead of dropping one as a competing take.
+    guitar_files = {item["source_file"] for item in by_part["guitar"]["takes"]}
+    assert guitar_files == {"ac_guitar.wav", "e_guitar.wav"}
+    assert "ac_guitar.wav" in by_part["guitar"]["source_file"]
+    assert "e_guitar.wav" in by_part["guitar"]["source_file"]
+
+    keyboard_files = {item["source_file"] for item in by_part["keyboard"]["takes"]}
+    assert keyboard_files == {"piano.wav", "keys.wav"}
+    assert "piano.wav" in by_part["keyboard"]["source_file"]
+    assert "keys.wav" in by_part["keyboard"]["source_file"]
+
+    assert by_part["woodwinds"]["source_file"] == "wind.wav"
+    assert by_part["percussion"]["source_file"] == "pitched_perc.wav"
+    assert by_part["other"]["source_file"] == "sitar.wav"
+    assert by_part["fx"]["source_file"] == "sfx.wav"
+
+    # Even if commercial_safe=True was passed, DeFormer stays author_restricted / False.
+    assert res["source"]["license_tier"] == "author_restricted"
+    assert res["source"]["commercial_safe"] is False
+
+
+def test_deformer_license_classification_forces_author_restricted():
+    from aftertake_engine import models
+
+    assert models.classify_license("CC BY-NC 4.0") == "author_restricted"
+    assert models.classify_license("deformer_m") == "author_restricted"
+    for src in [
+        {"provider": "external", "model": "deformer_m", "commercial_safe": True},
+        {"provider": "external", "tool": "DeFormer CLI (비상업·연구용)", "commercial_safe": True},
+        {"provider": "external", "runner_id": "deformer-cli", "commercial_safe": True},
+        {"provider": "external", "terms_url": "https://huggingface.co/facebook/DeFormer", "commercial_safe": True},
+        {"provider": "external", "weights_license": "CC BY-NC 4.0", "commercial_safe": True},
+    ]:
+        assert models.classify_license(src) == "author_restricted", src
+        normalized = stems._normalize_import_source(src)
+        assert normalized["license_tier"] == "author_restricted", src
+        assert normalized["commercial_safe"] is False, src
+

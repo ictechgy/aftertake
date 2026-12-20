@@ -945,6 +945,16 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "commercial_cleared は MCP エージェントではなく、アプリまたは CLI でユーザーが直接指定する必要があります。",
         "zh-Hans": "commercial_cleared 必须由用户在应用或 CLI 中亲自确认，不能由 MCP 代理设置。",
     },
+    "모델 내려받는 중… ({name}, 약 {mb} MB)": {
+        "en": "Downloading model… ({name}, about {mb} MB)",
+        "ja": "モデルをダウンロード中…（{name}、約 {mb} MB）",
+        "zh-Hans": "正在下载模型…（{name}，约 {mb} MB）",
+    },
+    "마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.": {
+        "en": "Marker {marks} moved or changed after its effect fix was made, and the fix was not made again. Remake it on that marker before saving, or choose to keep the old fix as it is and try again.",
+        "ja": "マーカー {marks} の位置または設定が変わった後、エフェクト修正版が作り直されていません。そのマーカーで作り直してから保存するか、以前の修正版のまま保存することを選んでからもう一度試してください。",
+        "zh-Hans": "标记 {marks} 的位置或设置变更后，效果修正版尚未重新生成。请先在该标记上重新生成再保存，或选择按旧修正版保存后重试。",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

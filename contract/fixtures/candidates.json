@@ -116,6 +116,46 @@
         }
       ],
       "cards": true,
+      "rendered_mark": {
+        "start": 42.9,
+        "end": 44.3,
+        "fmin": 180.0,
+        "fmax": 3200.0,
+        "stem": "vocals",
+        "harmonics": "partials",
+        "chain": [
+          {
+            "kind": "declick",
+            "on": false,
+            "amount": 0.5
+          },
+          {
+            "kind": "tonal",
+            "on": true,
+            "amount": 0.6
+          },
+          {
+            "kind": "attenuate",
+            "on": true,
+            "amount": 0.5,
+            "ref": "repeat",
+            "offset": 78.5
+          },
+          {
+            "kind": "deess",
+            "on": true,
+            "amount": 0.3
+          },
+          {
+            "kind": "pitch",
+            "on": true,
+            "amount": 0.75,
+            "cents": -38.0,
+            "shift_ms": 20.0,
+            "formant": true
+          }
+        ]
+      },
       "stem": {
         "part": "vocals",
         "name": "보컬",

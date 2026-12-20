@@ -24,6 +24,7 @@ pub struct Transport {
     /// the selected mark's start and end (the same for a point)
     mark: Option<(f64, f64)>,
     easy: bool,
+    pad_short_loop: bool,
     looping: bool,
     loudness_match: bool,
     active_slot: usize,
@@ -47,6 +48,7 @@ impl Transport {
             selection: None,
             mark: None,
             easy: false,
+            pad_short_loop: true,
             looping: false,
             loudness_match: true,
             active_slot: 0,
@@ -210,6 +212,10 @@ impl Transport {
         self.easy = easy;
     }
 
+    pub fn set_pad_short_loop(&mut self, pad: bool) {
+        self.pad_short_loop = pad;
+    }
+
     pub fn selection_changed(&mut self) {
         if self.looping {
             self.apply_loop();
@@ -234,9 +240,8 @@ impl Transport {
         if end <= start {
             return Some(((start - 0.2).max(0.0), start + 0.2));
         }
-        // the easy side: a place shorter than a phrase repeats with what is sung around it, or it is a stutter
-        // nobody can judge. Only what is heard widens: the marker and its fix keep their span
-        if self.easy && end - start < EASY_LOOP {
+        // Only what is heard widens when pad_short_loop is true: the marker and its fix keep their span
+        if self.pad_short_loop && end - start < EASY_LOOP {
             let pad = (EASY_LOOP - (end - start)) / 2.0;
             let lo = (start - pad).max(0.0);
             return Some((lo, if self.duration > 0.0 { self.duration.min(end + pad) } else { end + pad }));

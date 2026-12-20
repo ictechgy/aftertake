@@ -66,13 +66,20 @@ struct CustomStemRunnersSheet: View {
                                 Text("템플릿 채우기")
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(Color(Theme.sub))
-                                HStack(spacing: 6) {
-                                    Button("audio-separator") { applyPreset(.audioSeparatorPreset) }
-                                        .buttonStyle(OutlineButtonStyle())
-                                    Button("Demucs CLI") { applyPreset(.demucsPreset) }
-                                        .buttonStyle(OutlineButtonStyle())
-                                    Button("Python 스크립트") { applyPreset(.pythonScriptPreset) }
-                                        .buttonStyle(OutlineButtonStyle())
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Button("audio-separator") { applyPreset(.audioSeparatorPreset) }
+                                            .buttonStyle(OutlineButtonStyle())
+                                        Button("Demucs CLI") { applyPreset(.demucsPreset) }
+                                            .buttonStyle(OutlineButtonStyle())
+                                        Button("Python 스크립트") { applyPreset(.pythonScriptPreset) }
+                                            .buttonStyle(OutlineButtonStyle())
+                                    }
+                                    HStack(spacing: 6) {
+                                        Button("DeFormer CLI (비상업)") { applyPreset(.deformerPreset) }
+                                            .buttonStyle(OutlineButtonStyle())
+                                            .help("facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). DeFormer 저장소 경로와 체크포인트 경로를 본인 환경에 맞게 바꿔 쓰세요")
+                                    }
                                 }
                             }
                             .padding(.horizontal, 14).padding(.bottom, 12)

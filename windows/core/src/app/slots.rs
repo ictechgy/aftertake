@@ -572,7 +572,7 @@ impl SongApp {
         // at its marker first: opening a marker gives its fixes the number keys
         if let Some(id) = mark_id {
             if self.selected_mark_id.as_deref() != Some(id) {
-                self.select_mark_with(Some(id), true, c.is_none(), deck);
+                self.select_mark_internal(Some(id), true, c.is_none(), true, deck);
             }
         }
         let to_spare = c.as_ref().is_some_and(|c| self.play_slot_of(c).is_none_or(|s| s == SPARE && !self.loaded.contains(&s)));
@@ -629,7 +629,7 @@ impl SongApp {
                 self.set_active(s, deck);
             }
         }
-        if mark_id.is_some() && !deck.looping() {
+        if mark_id.is_some() && !self.user_disabled_loop && !deck.looping() {
             deck.set_looping(true);
         }
         if !to_spare {

@@ -361,7 +361,7 @@ struct PlayerView: View {
                 if store.loadingAssetIDs.contains(asset.asset_id) { ProgressView().controlSize(.mini) }
                 Text(store.hearDifference ? "듣는 중 \(asset.label)의 차이" : "듣는 중 \(asset.label)")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(store.hearDifference ? StudioTheme.diff : StudioTheme.heardText)
+                    .foregroundStyle(store.hearDifference ? StudioTheme.fixed : StudioTheme.heardText)
                     .lineLimit(1)
             }
         }
@@ -1281,7 +1281,7 @@ struct MarkView: View {
         let phase = MarkPhase.of(mark, candidates: state.candidates)
         let heard = fixes.first { "cand:\($0.fix.id)" == store.selectedAssetID }
         let compare = heard ?? fixes.first { "cand:\($0.fix.id)" == store.comparisonAssetID }
-            ?? fixes.first { $0.fix.id == mark.chosen_candidate_id } ?? fixes.last
+            ?? fixes.first { $0.fix.id == mark.chosen_candidate_id } ?? fixes.first
         let window = store.markWindow(mark)
 
         StudioHeader(title: mark.shownTitle, lead: {
@@ -1308,6 +1308,18 @@ struct MarkView: View {
                 .foregroundStyle(StudioTheme.sub)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+            if !mark.isPoint && (mark.end - mark.start) < 3.0 && store.looping {
+                Button("앞뒤 3초 포함") {
+                    store.setPadShortLoop(!store.padShortLoop)
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(store.padShortLoop ? StudioTheme.heardInk : StudioTheme.ink)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(store.padShortLoop ? StudioTheme.fixed : StudioTheme.button))
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(store.padShortLoop ? .isSelected : [])
+            }
             Spacer(minLength: 4)
             SyncNote(store: store, slug: slug)
         }
@@ -1501,15 +1513,20 @@ struct MarkView: View {
 
             HStack(spacing: 8) {
                 let heardIsChosen = heard != nil && mark.chosen_candidate_id == heard?.fix.id
+                // picked to hear is not yet heard: until its audio has loaded (the version the Mac lists now) the
+                // phone plays the original, so it cannot be chosen
+                let heardReady = heard.map { store.isCandidateReadyToChoose($0.fix.id) } ?? false
+                let heardLoading = heard != nil && !heardReady && !heardIsChosen
                 // with no fixed version there is nothing to choose: 원본 유지 stands alone
                 if hasFixes {
-                    Button(heardIsChosen ? "선택됨" : "이걸로 선택") {
+                    Button(heardIsChosen ? "선택됨" : heardLoading ? "불러오는 중…" : "이걸로 선택") {
                         if let heard { store.chooseCandidate(markID: mark.id, candidateID: heard.fix.id) }
                     }
                     .buttonStyle(StudioPrimaryButtonStyle(fullWidth: true))
-                    .disabled(heard == nil || heardIsChosen)
+                    .disabled(heard == nil || heardIsChosen || !heardReady)
                     .accessibilityLabel(heard.map { "수정본 \($0.number), 이걸로 선택" } ?? "이걸로 선택")
-                    .accessibilityHint(heard == nil ? "수정본을 들으면 고를 수 있어요" : "")
+                    .accessibilityHint(heard == nil ? "수정본을 들으면 고를 수 있어요"
+                                       : heardLoading ? "수정본을 불러오는 중이에요. 다 불러와 들은 뒤에 고를 수 있어요" : "")
                 }
 
                 if phase.isDone {
@@ -1564,18 +1581,18 @@ private struct DecisionKeyStyle: ButtonStyle {
     }
 }
 
-/// 차이 듣기: ink on a faint plate; the difference's red on its own tint while it is on.
+/// 차이 듣기: ink on a faint plate; active blue while it is on.
 private struct DiffKeyStyle: ButtonStyle {
     var on: Bool
     func makeBody(configuration: Configuration) -> some View {
         StudioDimmed(pressed: configuration.isPressed) {
             configuration.label
                 .font(.system(size: 14, weight: on ? .bold : .semibold))
-                .foregroundStyle(on ? StudioTheme.diff : StudioTheme.ink)
+                .foregroundStyle(on ? StudioTheme.fixed : StudioTheme.ink)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(on ? StudioTheme.diff.opacity(0.16) : StudioTheme.selection))
+                    .fill(on ? StudioTheme.fixed.opacity(0.14) : StudioTheme.selection))
                 .frame(minHeight: 44)
         }
     }
@@ -1683,17 +1700,20 @@ private struct MarkTimeline: View {
             ctx.fill(path, with: .color(StudioTheme.diff))
             // the lane is drawn larger than the original above it, so a faint difference can be read: say how loud
             // it really is, as the Mac's 차이 lane does
+            let pillText: String
             if fix.removedTop > 1e-6 {
                 let db = Int((20 * log10(Double(fix.removedTop))).rounded())
-                let text = top < windowTop * 0.9 ? "최고 \(db) dB (확대)" : "최고 \(db) dB"
-                let resolved = ctx.resolve(Text(verbatim: text).font(StudioTheme.digits(10.5, weight: .semibold))
-                    .foregroundStyle(StudioTheme.sub))
-                let box = resolved.measure(in: CGSize(width: 200, height: 20))
-                let at = CGPoint(x: w - 8 - box.width, y: removedTop + 4)
-                ctx.fill(Path(roundedRect: CGRect(x: at.x - 4, y: at.y - 1, width: box.width + 8, height: box.height + 2),
-                              cornerRadius: 3), with: .color(StudioTheme.lane))
-                ctx.draw(resolved, at: at, anchor: .topLeading)
+                pillText = top < windowTop * 0.9 ? "최고 \(db) dB (확대)" : "최고 \(db) dB"
+            } else {
+                pillText = "차이 없음"
             }
+            let resolved = ctx.resolve(Text(verbatim: pillText).font(StudioTheme.digits(10.5, weight: .semibold))
+                .foregroundStyle(StudioTheme.sub))
+            let box = resolved.measure(in: CGSize(width: 200, height: 20))
+            let at = CGPoint(x: w - 8 - box.width, y: removedTop + 4)
+            ctx.fill(Path(roundedRect: CGRect(x: at.x - 4, y: at.y - 1, width: box.width + 8, height: box.height + 2),
+                          cornerRadius: 3), with: .color(StudioTheme.lane))
+            ctx.draw(resolved, at: at, anchor: .topLeading)
         }
         if compare != nil { label(ctx, "차이", color: StudioTheme.diff, at: CGPoint(x: 8, y: removedTop + 3)) }
 
@@ -1722,7 +1742,7 @@ private struct MarkTimeline: View {
 }
 
 /// One fixed version: its number, its name with its strength under it, and its sound around the marker once this
-/// phone has its audio. Green while it is the one being heard.
+/// phone has its audio. Blue while it is the one being heard.
 private struct FixRow: View {
     let number: Int
     let fix: Candidate

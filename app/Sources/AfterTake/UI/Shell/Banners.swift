@@ -93,6 +93,7 @@ struct GlobalActivityBanner: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(alignment: .leading) { Rectangle().fill(Color(Theme.loop)).frame(width: 3) }
             .studioBar()
+            .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.activityBanner: $0] }
         }
     }
 }
@@ -128,10 +129,12 @@ struct ErrorCardView: View {
                     // a line limit, not fixedSize: this banner sits above the window's minimum-size frame, so a
                     // text that must show whole is measured at no width (one letter a line) and the window's
                     // minimum height grew past the screen (1440 × 2227 for a one-line error)
+                    // selectable: a summary that names a terminal command (uv sync --extra …) can be copied
                     Text(error.summary)
                         .font(.system(size: 12))
                         .foregroundStyle(Color(Theme.sub))
                         .lineLimit(4)
+                        .textSelection(.enabled)
                 }
                 Spacer(minLength: 8)
                 Button("닫기") { model.dismissError() }

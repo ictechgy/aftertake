@@ -148,6 +148,21 @@ extension AppModel {
     /// Tailscale is up on this Mac (it has an address inside 100.64.0.0/10): the Link sheet's status pill.
     var linkTailscaleConnected: Bool { !linkAddresses.isEmpty }
 
+    /// Addresses the Link sheet can advertise under the current LAN policy.
+    /// Keeps `linkAddresses` strictly Tailscale-only while exposing private LAN IPv4 addresses when `linkAllowLAN` is on.
+    var linkUsableAddresses: [(name: String, ip: String)] {
+        guard linkAllowLAN else { return linkAddresses }
+        var out = linkAddresses
+        var seen = Set(linkAddresses.map(\.ip))
+        for entry in AfterTakeLinkServer.localIPv4Addresses() {
+            guard !LinkValidation.isTailscaleHost(entry.ip),
+                  LinkValidation.peerAllowed(entry.ip, allowLAN: true),
+                  seen.insert(entry.ip).inserted else { continue }
+            out.append(entry)
+        }
+        return out
+    }
+
     func refreshLinkNetworkInfo() {
         linkAddresses = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
@@ -383,7 +398,7 @@ extension AppModel {
     /// The pairing link for the QR. nil without an address to offer: with 같은 Wi-Fi 연결 허용 off that is a
     /// Tailscale address or nothing (the server refuses any other address it is asked for).
     func linkPairingURL(host: String? = nil) -> String? {
-        linkServer?.pairingURI(host: host ?? linkAddresses.first?.ip)
+        linkServer?.pairingURI(host: host ?? linkUsableAddresses.first?.ip)
     }
 
     /// 같은 Wi-Fi 연결 허용: remembered, and a running server starts again under the new rule (its listeners are
@@ -559,21 +574,34 @@ extension AppModel {
         )
     }
 
+    /// A project file as a Link asset sees it: its size, `cache_key` (path, size, modification time) and
+    /// extension. A fix made again under the same id gets a new file, so a new key.
+    nonisolated static func linkFileStats(in f: ProjectFiles, relPath: String) -> (size: Int, cacheKey: String, ext: String)? {
+        let fileURL = f.url(relPath)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let size = (attrs[.size] as? NSNumber)?.intValue,
+              let mtime = attrs[.modificationDate] as? Date else {
+            return nil
+        }
+        let mtimeMs = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
+        let ext = fileURL.pathExtension.lowercased()
+        let key = AfterTakeLinkServer.sha256Hex("\(relPath)|\(size)|\(mtimeMs)|\(ext)")
+        return (size, String(key.prefix(24)), ext)
+    }
+
+    /// choose_candidate with the `cache_key` the phone heard: false when the candidate's file is another one
+    /// now (made again since). No key (an older phone) passes.
+    nonisolated static func linkCandidateVersionMatches(_ op: LinkOp, candidate c: Candidate, in f: ProjectFiles) -> Bool {
+        guard let expected = op.expected_cache_key, !expected.isEmpty else { return true }
+        return linkFileStats(in: f, relPath: c.file)?.cacheKey == expected
+    }
+
     nonisolated static func buildLinkAssets(in f: ProjectFiles, meta: ProjectMeta, candidates: [Candidate],
                                             master: MasterFile?, codec: CodecFile?) -> [LinkAsset] {
         var assets: [LinkAsset] = []
 
         func fileStats(relPath: String) -> (size: Int, cacheKey: String, ext: String)? {
-            let fileURL = f.url(relPath)
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
-                  let size = (attrs[.size] as? NSNumber)?.intValue,
-                  let mtime = attrs[.modificationDate] as? Date else {
-                return nil
-            }
-            let mtimeMs = Int64((mtime.timeIntervalSince1970 * 1000).rounded())
-            let ext = fileURL.pathExtension.lowercased()
-            let key = AfterTakeLinkServer.sha256Hex("\(relPath)|\(size)|\(mtimeMs)|\(ext)")
-            return (size, String(key.prefix(24)), ext)
+            linkFileStats(in: f, relPath: relPath)
         }
 
         if let st = fileStats(relPath: meta.audio) {
@@ -811,7 +839,7 @@ extension AppModel {
                 let op = remapOpMarkID(rawOp, using: idMap)
                 let receipt = applyOpOnClosedProject(op, marks: &marksFile.marks, lyrics: lyrics,
                                                      lyricsOffset: lyrOffset, candidates: cands,
-                                                     maxDur: maxDur, maxNyquist: maxNyquist)
+                                                     maxDur: maxDur, maxNyquist: maxNyquist, files: f)
                 receiptsOut.append(receipt)
                 if receipt.status == "applied" {
                     if rawOp.type == .addMark, let prov = rawOp.mark_id, let canon = receipt.mark_id, prov != canon {
@@ -961,6 +989,10 @@ extension AppModel {
                   FileManager.default.fileExists(atPath: f.url(c.file).path) else {
                 return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_not_found")
             }
+            // the phone heard another version of this fix (made again since): it has to listen again
+            guard Self.linkCandidateVersionMatches(op, candidate: c, in: f) else {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_version_changed")
+            }
             choose(c, for: id)
             return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
 
@@ -1029,7 +1061,7 @@ extension AppModel {
 
     private func applyOpOnClosedProject(_ op: LinkOp, marks: inout [Mark], lyrics: LyricsFile?,
                                         lyricsOffset: Double, candidates: [Candidate],
-                                        maxDur: Double, maxNyquist: Double) -> LinkOpReceipt {
+                                        maxDur: Double, maxNyquist: Double, files: ProjectFiles? = nil) -> LinkOpReceipt {
         switch op.type {
         case .addMark:
             guard let rawStart = op.start, rawStart.isFinite else {
@@ -1130,8 +1162,11 @@ extension AppModel {
                 marks[idx].updated = ISO.now()
                 return LinkOpReceipt(op_id: op.op_id, status: "applied", mark_id: id)
             }
-            guard let cid = op.candidate_id, candidates.contains(where: { $0.id == cid && $0.mark_id == id }) else {
+            guard let cid = op.candidate_id, let c = candidates.first(where: { $0.id == cid && $0.mark_id == id }) else {
                 return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_not_found")
+            }
+            if let files, !Self.linkCandidateVersionMatches(op, candidate: c, in: files) {
+                return LinkOpReceipt(op_id: op.op_id, status: "rejected", mark_id: id, reason: "candidate_version_changed")
             }
             marks[idx].status = "resolved"
             marks[idx].chosen_candidate_id = cid

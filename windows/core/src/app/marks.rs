@@ -476,6 +476,10 @@ impl SongApp {
 
     /// `seek` false keeps the playhead where it is; `hear_choice` false for a caller that switches the sound itself.
     pub fn select_mark_with(&mut self, id: Option<&str>, seek: bool, hear_choice: bool, deck: &mut dyn Deck) {
+        self.select_mark_internal(id, seek, hear_choice, false, deck);
+    }
+
+    pub(crate) fn select_mark_internal(&mut self, id: Option<&str>, seek: bool, hear_choice: bool, auto_loop: bool, deck: &mut dyn Deck) {
         let id = id.filter(|i| self.marks.iter().any(|m| m.id == *i));
         let changed = id != self.selected_mark_id.as_deref();
         // a fix still loading for the marker that was open must not play, and reopen that marker, once it is in
@@ -496,12 +500,11 @@ impl SongApp {
             self.apply_band(deck);
         }
         deck.set_selection(None);
-        // the easy side: an open marker repeats (its page is for hearing it), from where its loop begins
-        if self.song_easy && !deck.looping() {
+        if auto_loop && !self.user_disabled_loop && !deck.looping() {
             deck.set_looping(true);
         }
         if seek {
-            let t = if self.song_easy {
+            let t = if deck.looping() || auto_loop {
                 self.loop_range().map_or(m.start, |r| r.0)
             } else if m.is_point() {
                 (m.start - 0.2).max(0.0)
@@ -551,6 +554,11 @@ impl SongApp {
         m.anchor = self.anchor_for(m.start);
         m.updated = iso::now();
         let spot_changed = (m.start - old.start).abs() > 1e-6 || (m.end - old.end).abs() > 1e-6 || m.fmin != old.fmin || m.fmax != old.fmax;
+        let chain_changed = m.chain != old.chain || m.harmonics != old.harmonics || m.stem != old.stem;
+        if spot_changed || chain_changed {
+            let gen = self.render_generation.entry(m.id.clone()).or_insert(0);
+            *gen = gen.wrapping_add(1);
+        }
         if spot_changed && m.chosen_candidate_id.as_deref() == Some(&format!("cards-{}", m.id)) {
             self.stale_chosen_marks.insert(m.id.clone());
         }
@@ -783,7 +791,11 @@ impl SongApp {
 
     fn set_mark_choice(&mut self, id: &str, status: &str, chosen: Option<String>, name: &'static str, toast: Option<Text>) {
         let Some(cur) = self.mark(id).cloned() else { return };
-        self.stale_chosen_marks.remove(id);
+        // choosing its own card fix again does not make an old render fit the marker's new place or settings:
+        // only a new render (or another choice) clears it (Mac `setMarkChoice`)
+        if chosen.as_deref() != Some(format!("cards-{id}").as_str()) {
+            self.stale_chosen_marks.remove(id);
+        }
         if cur.status == status && cur.chosen_candidate_id == chosen {
             return;
         }
@@ -871,6 +883,7 @@ impl SongApp {
         if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
+        self.strength_baselines.remove(mark_id);
         self.update_mark(mark_id, |m| m.chain = Some(chain));
         if render {
             self.schedule_render(mark_id);
@@ -890,6 +903,7 @@ impl SongApp {
         if cur.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
+        self.strength_baselines.remove(mark_id);
         self.update_mark(mark_id, |m| m.chain = chain);
         self.schedule_render(mark_id);
         self.register_field_undo(name, Step::Chain { id: mark_id.to_string(), chain: cur.chain });
@@ -921,17 +935,6 @@ impl SongApp {
         }
         let back = if cur.fmin.is_some() { Text::key("대역 복원됨") } else { Text::key("대역 지움") };
         self.register_field_undo(name, Step::Band { id: id.to_string(), fmin: cur.fmin, fmax: cur.fmax, toast: Some(back) });
-    }
-
-    /// 쉽게 다듬기 changing a marker's cards along with what goes with them (its kind, strength, name): saved and
-    /// rendered like any card change.
-    pub(crate) fn apply_easy(&mut self, mark_id: &str, body: impl FnOnce(&mut Mark)) {
-        let Some(m) = self.mark(mark_id) else { return };
-        if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
-            self.stale_chosen_marks.insert(mark_id.to_string());
-        }
-        self.update_mark(mark_id, body);
-        self.schedule_render(mark_id);
     }
 
     // MARK: rendering a marker's cards
@@ -973,6 +976,7 @@ impl SongApp {
         }
         let Some(root) = self.root.clone() else { return };
         self.rendering_mark_id = Some(mark_id.to_string());
+        self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
         if self.archived.remove(&format!("cards-{mark_id}")) {
             self.write_settings(); // changed cards are a live try again
         }
@@ -1002,7 +1006,15 @@ impl SongApp {
     /// A card render is over: what came of it, the new sound when the original is heard at that marker, then
     /// the next render waiting. `output` is what the engine wrote.
     pub fn render_finished(&mut self, mark_id: &str, ok: bool, output: &str, deck: &mut dyn Deck) {
+        let expected_gen = self.rendering_generation.take();
         self.rendering_mark_id = None;
+        if expected_gen.is_some_and(|g| g != self.render_generation.get(mark_id).copied().unwrap_or(0)) {
+            while self.rendering_mark_id.is_none() && !self.render_again.is_empty() {
+                let next = self.render_again.remove(0);
+                self.start_render(&next);
+            }
+            return;
+        }
         if ok && output.contains("모두 꺼서") {
             self.stale_chosen_marks.remove(mark_id);
             self.reload("candidates.json", deck);
@@ -1127,7 +1139,22 @@ impl SongApp {
             m.pitch_part = Some(part);
         }
         let proposed = f.chain.clone().unwrap_or_default();
-        m.chain = Some(CardKind::ALL.iter().map(|k| proposed.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k))).collect());
+        let chain: Vec<ChainCard> = CardKind::ALL
+            .iter()
+            .map(|k| proposed.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k)))
+            .collect();
+        if super::easy::is_single_non_pitch_chain(&chain) {
+            self.strength_baselines.insert(
+                m.id.clone(),
+                super::StrengthBaseline {
+                    base_amount: MarkAmount::Normal,
+                    chain: chain.clone(),
+                    harmonics: m.harmonics.clone(),
+                    stem: m.stem.clone(),
+                },
+            );
+        }
+        m.chain = Some(chain);
         self.marks.push(m.clone());
         self.sort_marks_stable();
         self.save_marks();
@@ -1253,6 +1280,9 @@ impl SongApp {
                 } else {
                     self.unarchive(&ids)
                 }
+            }
+            Step::EasyMark { id, kind, amount, chain, note, baseline, render } => {
+                self.apply_easy_snapshot(&id, kind, amount, chain, note, baseline, render, name);
             }
         }
     }

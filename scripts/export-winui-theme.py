@@ -34,10 +34,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 THEME = ROOT / "app" / "Sources" / "AfterTake" / "UI" / "Theme.swift"
-OUT = ROOT / "windows" / "WinUI" / "Themes" / "ThemeResources.xaml"
+IOS_THEME = ROOT / "ios" / "Sources" / "AfterTakeiOS" / "UI" / "StudioTheme.swift"
+WINUI_DIR = ROOT / "windows" / "WinUI"
+OUT = WINUI_DIR / "Themes" / "ThemeResources.xaml"
 PREFIX = "AfterTake"
 XAML = "http://schemas.microsoft.com/winfx/2006/xaml/presentation"
 X = "http://schemas.microsoft.com/winfx/2006/xaml"
+
+# 0bde36c baseline: existing exported names must never vanish silently.
+BASELINE_COLOR_TOKENS = {
+    "canvas", "surface", "elevated", "elevatedLow", "well", "rail", "hairline", "glowEdge", "edge",
+    "shadow", "wellShade", "hud", "hudInk", "lane", "panel", "line2", "button", "selected", "soft",
+    "bg", "line", "segOn", "groove", "ink", "primaryInk", "sub", "faint", "wave", "waveNow",
+    "groupLine", "textButton", "waveFill", "waveEdge", "candidate", "fixed", "heardWave", "heardFill",
+    "heardEdge", "heardInk", "heardText", "dim", "dimFill", "dimEdge", "markTone", "markInk",
+    "markSoft", "diff", "cycle", "cycleInk", "loop", "selection", "playhead", "lyricInk", "lyricBar",
+    "lyricNow", "specLabel", "accent", "accentText", "keyWhite", "keyBlack", "keyInk", "caution",
+}
+BASELINE_RADII = {"card", "tile", "control", "cell"}
+CONSUMER_KEY = re.compile(r"\bAfterTake[A-Z][A-Za-z0-9]*(?:Brush|Color)\b")
+IOS_LET = re.compile(r"^        static let (\w+)\s*=\s*(.+?)\s*(?://.*)?$")
 
 HEX = r"0x([0-9A-Fa-f]{6})"
 NUM = r"([0-9]*\.?[0-9]+)"
@@ -175,6 +191,64 @@ def verify(path: Path, tokens: list, radii: dict) -> list[str]:
     return problems
 
 
+def check_baseline(tokens: list, radii: dict) -> list[str]:
+    problems = []
+    names = {t[0] for t in tokens}
+    missing_colors = sorted(BASELINE_COLOR_TOKENS - names)
+    if missing_colors:
+        problems.append(f"Theme.swift dropped baseline color tokens: {', '.join(missing_colors)}")
+    missing_radii = sorted(BASELINE_RADII - set(radii))
+    if missing_radii:
+        problems.append(f"Theme.swift dropped baseline radii: {', '.join(missing_radii)}")
+    return problems
+
+
+def check_winui_consumers(tokens: list) -> list[str]:
+    want = {f"{PREFIX}{pascal(t[0])}{kind}" for t in tokens for kind in ("Color", "Brush")}
+    problems = []
+    if not WINUI_DIR.exists():
+        return problems
+    for path in sorted(WINUI_DIR.rglob("*")):
+        if path.suffix not in (".cs", ".xaml") or path == OUT:
+            continue
+        if any(part in ("bin", "obj") for part in path.parts):
+            continue
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for key in CONSUMER_KEY.findall(line):
+                if key not in want:
+                    problems.append(f"{path.relative_to(ROOT)}:{lineno}: unknown theme key {key}")
+    return problems
+
+
+def check_ios_parity(tokens: list) -> list[str]:
+    problems = []
+    if not IOS_THEME.exists():
+        return problems
+    mac_by_name = {t[0]: t[1:] for t in tokens}
+    lines = IOS_THEME.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r"^    enum UI\s*\{", line)), None)
+    if start is None:
+        return ["no `enum UI {` in StudioTheme.swift"]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("    }")), None)
+    if end is None:
+        return ["`enum UI` does not end in StudioTheme.swift"]
+    for line in lines[start + 1:end]:
+        m = IOS_LET.match(line)
+        if not m:
+            continue
+        name, value = m[1], m[2]
+        parsed = next((make(fm) for form, make in FORMS for fm in [form.match(value)] if fm), None)
+        if parsed is None:
+            problems.append(f"StudioTheme.UI.{name}: cannot parse {value!r}")
+            continue
+        if name not in mac_by_name:
+            problems.append(f"StudioTheme.UI.{name} has no matching token in Theme.swift")
+            continue
+        if parsed != mac_by_name[name]:
+            problems.append(f"StudioTheme.UI.{name} {parsed} != Theme.{name} {mac_by_name[name]}")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
     out = OUT
@@ -182,6 +256,7 @@ def main(argv: list[str]) -> int:
         out = Path(argv[argv.index("--out") + 1]).resolve()
     source = THEME.read_text(encoding="utf-8")
     tokens, radii, problems = parse(source)
+    problems += check_baseline(tokens, radii) + check_winui_consumers(tokens) + check_ios_parity(tokens)
     # every `dyn(` in the file is a token that was read (none hides in a form this script does not know)
     calls = len(re.findall(r"=\s*dyn\(", source))
     direct = sum(1 for line in theme_body(source) if re.match(r"^    static let \w+\s*=\s*dyn\(", line))

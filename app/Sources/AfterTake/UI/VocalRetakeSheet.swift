@@ -3,16 +3,40 @@ import SwiftUI
 struct VocalRetakeButton: View {
     @ObservedObject var model: AppModel
     let mark: Mark
+    var prominent = false
 
     var body: some View {
-        Button {
-            model.stop()
-            model.vocalRetakeMark = mark
-        } label: {
-            Label("직접 다시 부르기…", systemImage: "mic")
+        let readiness = model.vocalRetakeReadiness(for: mark)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                model.stop()
+                model.vocalRetakeMark = mark
+            } label: {
+                Label("직접 다시 부르기…", systemImage: "mic")
+                    .lineLimit(1)
+                    .frame(maxWidth: prominent ? .infinity : nil)
+            }
+            .buttonStyle(EasyButtonStyle(kind: prominent ? .primary : .plain, wide: prominent))
+            if let reason = Self.reasonText(readiness) {
+                Text(reason)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .buttonStyle(TextButtonStyle(size: model.songEasy ? Easy.body : 13))
-        .frame(minHeight: model.songEasy ? Easy.button : 24)
+    }
+
+    static func reasonText(_ readiness: AppModel.VocalRetakeReadiness) -> String? {
+        switch readiness {
+        case .ready:
+            return nil
+        case .needsRange:
+            return String(localized: "구간으로 표시한 마커에서 녹음할 수 있어요. 눌러서 안내를 볼 수 있어요.")
+        case .splitting:
+            return String(localized: "목소리와 반주를 나누고 있어요…")
+        case .needsSplit:
+            return String(localized: "녹음 전에 로컬 보컬 분리나 무손실 스템 준비가 필요해요.")
+        }
     }
 }
 
@@ -121,6 +145,7 @@ private struct VocalRetakeControls: View {
     @ObservedObject var deck: VocalRetakeDeck
     let lines: [LineSpan]
     @State private var confirmDiscard = false
+    @State private var pendingDeleteTake: (number: Int, take: AudioTake)? = nil
     private var window: SongVocalRetake.Window { deck.session.window }
     private var target: Range<Double> {
         (Double(window.target.lowerBound) / BeatMixer.sampleRate)..<(Double(window.target.upperBound) / BeatMixer.sampleRate)
@@ -152,6 +177,31 @@ private struct VocalRetakeControls: View {
         .confirmationDialog("녹음한 테이크를 지우고 닫을까요?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("지우고 닫기", role: .destructive) { model.vocalRetakeMark = nil }
             Button("취소", role: .cancel) {}
+        }
+        .confirmationDialog(
+            pendingDeleteTake.map { String(localized: "테이크 \($0.number)을(를) 지울까요?") } ?? String(localized: "테이크를 지울까요?"),
+            isPresented: Binding(
+                get: { pendingDeleteTake != nil },
+                set: { if !$0 { pendingDeleteTake = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("삭제", role: .destructive) {
+                if let target = pendingDeleteTake {
+                    deck.delete(target.take)
+                    pendingDeleteTake = nil
+                }
+            }
+            Button("취소", role: .cancel) { pendingDeleteTake = nil }
+        } message: {
+            let usedInComp = pendingDeleteTake.map { t in
+                deck.clip.comp?.contains(where: { $0.take_id == t.take.id }) == true
+            } ?? false
+            if usedInComp {
+                Text("이 테이크는 컴프에 쓰이고 있어요. 지우면 컴프에서 해당 구간이 빠지고 되돌릴 수 없어요.")
+            } else {
+                Text("지운 테이크는 되돌릴 수 없어요.")
+            }
         }
     }
 
@@ -244,7 +294,7 @@ private struct VocalRetakeControls: View {
                          target: target, select: select) { a, b in
                 if let next = deck.clip.swiping(take, fileStart: a, fileEnd: b) { deck.clip.comp = next }
             }
-            Button { deck.delete(take) } label: { Image(systemName: "trash") }
+            Button { pendingDeleteTake = (number, take) } label: { Image(systemName: "trash") }
                 .buttonStyle(TextButtonStyle()).help("테이크 삭제").accessibilityLabel("테이크 삭제")
         }.padding(.horizontal, 3)
     }

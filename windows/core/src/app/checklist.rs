@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 use super::SongApp;
 use crate::model::stems::LicenseTier;
 use crate::model::text::{Arg, Text};
-use crate::model::{Candidate, CheckupFile, CodecFile, CodecVersion, MasterFile};
+use crate::model::candidates::MarkNow;
+use crate::model::{Candidate, CheckupFile, CodecFile, CodecVersion, Mark, MasterFile};
 
 /// One row's state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,8 +191,35 @@ impl SongApp {
         self.marks.iter().enumerate().filter(|(_, m)| m.chosen_candidate_id.is_none() && !self.shown_candidates(Some(&m.id)).is_empty()).map(|(i, _)| i + 1).collect()
     }
 
-    pub fn stale_chosen_marks(&self) -> &BTreeSet<String> {
-        &self.stale_chosen_marks
+    /// Markers whose chosen card fix no longer matches the place or settings the marker has now: the changes seen
+    /// this session and what the files say ([`Self::persistent_stale_marks`]), so neither reopening the project
+    /// nor choosing the same fix again hides it (Mac `staleChosenMarkIDs`).
+    pub fn stale_chosen_marks(&self) -> BTreeSet<String> {
+        let mut out = self.stale_chosen_marks.clone();
+        out.extend(self.persistent_stale_marks());
+        out
+    }
+
+    /// Markers whose chosen `cards-<mark>` fix does not match the marker by the fix's `rendered_mark` (or, for
+    /// an older fix without one, the marker reaching outside the stretch that was rendered). The engine's
+    /// `master.stale_chosen_marks` decides the same way and refuses the 완성본 for them.
+    pub fn persistent_stale_marks(&self) -> BTreeSet<String> {
+        self.marks.iter().filter(|m| self.chosen_card_fix_is_stale(m)).map(|m| m.id.clone()).collect()
+    }
+
+    /// One marker of [`Self::persistent_stale_marks`].
+    pub fn chosen_card_fix_is_stale(&self, m: &Mark) -> bool {
+        let card = format!("cards-{}", m.id);
+        if m.chosen_candidate_id.as_deref() != Some(card.as_str()) {
+            return false;
+        }
+        let Some(c) = self.candidates.iter().find(|c| c.id == card) else { return false };
+        let chain = match m.chain.as_ref().filter(|c| !c.is_empty()) {
+            Some(own) => own.clone(),
+            None => super::marks::default_chain(m),
+        };
+        let now = MarkNow { start: m.start, end: m.end, fmin: m.fmin, fmax: m.fmax, stem: m.stem.as_deref(), harmonics: m.harmonics.as_deref(), chain: &chain };
+        !c.stale_reasons(&now).is_empty()
     }
 
     /// Made, but the choices, settings or source audio changed since (`AppModel.masterOutOfDate`).
@@ -233,13 +261,14 @@ impl SongApp {
     /// The checklist of the song open. `comparison`: passages found by 유사 구간 후보 비교 (None: not run).
     pub fn release_checklist(&self, comparison: Option<usize>) -> ReleaseChecklist {
         let chosen: Vec<Option<&Candidate>> = self.chosen_fixes().into_iter().map(|(_, _, c)| c).collect();
-        ReleaseChecklist::new(self.checkup.as_ref(), self.shown_findings().len(), &chosen, !self.stale_chosen_marks.is_empty(), self.master.as_ref(), self.master_out_of_date(), self.codec.as_ref(), comparison)
+        ReleaseChecklist::new(self.checkup.as_ref(), self.shown_findings().len(), &chosen, !self.stale_chosen_marks().is_empty(), self.master.as_ref(), self.master_out_of_date(), self.codec.as_ref(), comparison)
     }
 
     /// The sheet's six rows with their words.
     pub fn release_checklist_rows(&self, comparison: Option<usize>) -> Vec<ChecklistRow> {
         let s = self.release_checklist(comparison);
-        let stale = self.master_out_of_date() || !self.stale_chosen_marks.is_empty();
+        let any_stale = !self.stale_chosen_marks().is_empty();
+        let stale = self.master_out_of_date() || any_stale;
         let checkup_detail = match &self.checkup {
             None => Text::key("곡 전체에서 들어 볼 곳을 찾아요."),
             Some(c) => Text::with("찾은 곳 %lld개 · 남은 곳 %lld개", vec![Arg::Int(c.findings.len() as i64), Arg::Int(self.shown_findings().len() as i64)]),
@@ -247,7 +276,7 @@ impl SongApp {
         let chosen = self.chosen_fixes();
         let quality_detail = if chosen.is_empty() {
             Text::key("고른 수정본이 없어요.")
-        } else if !self.stale_chosen_marks.is_empty() {
+        } else if any_stale {
             Text::key("바뀐 마커의 수정본을 다시 만들어 주세요.")
         } else {
             Text::with(
@@ -295,7 +324,8 @@ impl SongApp {
                     Text::with("%@ 분리 모델에 연구용 또는 비상업용 조건이 있어요. 사용 범위를 확인하세요.", vec![Arg::Text(name)])
                 }
             }
-            CheckState::Checked => Text::key("기록된 스템 제한이 없어요. 원곡과 음원의 권리는 별도로 확인하세요."),
+            // what the checklist checked kept apart from what it does not check (the Mac's ReleaseChecklistSheet)
+            CheckState::Checked => Text::key("확인됨: 완성본에 제한된 스템 가중치(연구·비상업 전용)를 쓴 기록이 없어요. 확인 필요: 원곡과 Suno 이용 조건(상업 이용·크레딧 표기 등)은 이 점검표가 확인하지 않으니 별도로 확인하세요."),
             CheckState::Pending => Text::key("완성본의 스템 출처와 모델 이용 조건을 확인하세요."),
         };
         vec![

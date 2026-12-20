@@ -93,7 +93,7 @@ internal sealed class StemsDialog
         {
             Text = downloadNote,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+            Foreground = Ui.Brush("AfterTakeSubBrush"),
         });
         var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         if (!isFour)
@@ -154,7 +154,7 @@ internal sealed class StemsDialog
     public async Task ImportAsync()
     {
         var picked = new List<string>();
-        var selectedText = new TextBlock { Text = "선택한 파일·폴더가 없어요", TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) };
+        var selectedText = new TextBlock { Text = "선택한 파일·폴더가 없어요", TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush") };
         var sampleLockedCheck = new CheckBox { Content = "무손실 샘플 동기화 WAV로 검증", IsChecked = true };
         var toolBox = new TextBox { PlaceholderText = "분리 도구 / DAW 이름 (예: Logic Pro, Moises, LALAL.AI)" };
         var termsBox = new TextBox { PlaceholderText = "이용 약관 URL (선택)" };
@@ -215,7 +215,7 @@ internal sealed class StemsDialog
         {
             Text = "DAW나 상용 도구에서 내보낸 스템 WAV·폴더·ZIP을 가져와요. 무손실 WAV 합산 검증을 통과하면 음정/박자 수정과 직접 다시 부르기를 바로 쓸 수 있어요.",
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+            Foreground = Ui.Brush("AfterTakeSubBrush"),
         });
         content.Children.Add(pickButtons);
         content.Children.Add(selectedText);
@@ -285,7 +285,7 @@ internal sealed class StemsDialog
         var statusText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeDangerBrush", 196, 43, 28),
+            Foreground = Ui.Brush("AfterTakeAccentTextBrush"),
             Visibility = Visibility.Collapsed,
         };
 
@@ -390,7 +390,7 @@ internal sealed class StemsDialog
             if (file is not null) exeBox.Text = file.Path;
         };
 
-        void ApplyPreset(string name, string exe, string[] args, string sl = "auto")
+        void ApplyPreset(string name, string exe, string[] args, string sl = "auto", string termsUrl = "")
         {
             currentId = null;
             updatingList = true;
@@ -402,29 +402,45 @@ internal sealed class StemsDialog
             argsBox.Text = string.Join("\n", args);
             int slIdx = Array.IndexOf(sampleLockModes, sl);
             sampleLockBox.SelectedIndex = slIdx >= 0 ? slIdx : 0;
-            termsBox.Text = "";
+            termsBox.Text = termsUrl;
             timeoutBox.Text = "1800";
             clearedCheck.IsChecked = false;
             statusText.Visibility = Visibility.Collapsed;
         }
 
-        var presetRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var presetRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var pSep = new Button { Content = "audio-separator" };
         pSep.Click += (_, _) => ApplyPreset("audio-separator", "audio-separator", new[] { "--output_format", "WAV", "--output_dir", "{output_dir}", "{input}" });
         var pDemucs = new Button { Content = "Demucs CLI" };
         pDemucs.Click += (_, _) => ApplyPreset("Demucs CLI", "demucs", new[] { "-o", "{output_dir}", "{input}" });
         var pPy = new Button { Content = "Python 스크립트" };
         pPy.Click += (_, _) => ApplyPreset("Python 스크립트", "python", new[] { @"C:\path\to\my_split.py", "{input}", "{output_dir}" });
-        presetRow.Children.Add(pSep);
-        presetRow.Children.Add(pDemucs);
-        presetRow.Children.Add(pPy);
+        presetRow1.Children.Add(pSep);
+        presetRow1.Children.Add(pDemucs);
+        presetRow1.Children.Add(pPy);
+
+        var presetRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var pDeformer = new Button { Content = "DeFormer CLI (비상업)" };
+        pDeformer.Click += (_, _) => ApplyPreset(
+            "DeFormer CLI (비상업·연구용)",
+            "pixi",
+            new[] { "run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}" },
+            "auto",
+            "https://huggingface.co/facebook/DeFormer"
+        );
+        ToolTipService.SetToolTip(pDeformer, "facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). DeFormer 저장소 경로와 체크포인트 경로를 본인 환경에 맞게 바꿔 쓰세요.");
+        presetRow2.Children.Add(pDeformer);
+
+        var presetRow = new StackPanel { Spacing = 6 };
+        presetRow.Children.Add(presetRow1);
+        presetRow.Children.Add(presetRow2);
 
         string? SaveCurrent(bool showSavedNote)
         {
             if (!int.TryParse(timeoutBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int timeoutSeconds)
                 || timeoutSeconds < 10 || timeoutSeconds > 7200)
             {
-                statusText.Foreground = Ui.Brush("AfterTakeDangerBrush", 196, 43, 28);
+                statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
                 statusText.Text = "제한 시간은 10~7200초 사이의 정수여야 해요.";
                 statusText.Visibility = Visibility.Visible;
                 return null;
@@ -454,7 +470,7 @@ internal sealed class StemsDialog
                 ReloadRunners(savedId);
                 if (showSavedNote)
                 {
-                    statusText.Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110);
+                    statusText.Foreground = Ui.Brush("AfterTakeSubBrush");
                     statusText.Text = $"저장했어요: {savedId}";
                     statusText.Visibility = Visibility.Visible;
                 }
@@ -466,7 +482,7 @@ internal sealed class StemsDialog
             }
             catch (Exception ex)
             {
-                statusText.Foreground = Ui.Brush("AfterTakeDangerBrush", 196, 43, 28);
+                statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
                 statusText.Text = ex.Message;
                 statusText.Visibility = Visibility.Visible;
                 return null;
@@ -480,7 +496,7 @@ internal sealed class StemsDialog
         {
             Text = "사용자가 직접 설치한 로컬 스템 분리 CLI·스크립트를 실행해 스템을 가져와요. 셸 없이 인자 배열(argv)로 실행되며, 외부 도구·모델 라이선스 확인 책임은 사용자에게 있어요.",
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110),
+            Foreground = Ui.Brush("AfterTakeSubBrush"),
         });
         content.Children.Add(new TextBlock { Text = "등록된 러너" });
         content.Children.Add(selectorRow);

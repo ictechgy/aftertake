@@ -42,20 +42,20 @@ pub enum Group {
     Stems,
 }
 
-/// The workbench timeline's lanes, top to bottom, each with a header cell on the left.
+/// The workbench timeline's lanes, top to bottom, mirroring Mac's dual-stage `TimelineLayout`.
 ///
-/// Pinned: 곡 전체 (the whole song, with the part in view), the time ruler, 구간, 마커 and 가사; 구간 and 가사
-/// are left out while the song has none. Under them, scrolling, in groups: 원본; the open marker's fixed
-/// versions (a fold row, then one lane each, and 차이); the spectrogram (the original's and, at an open
-/// marker, the compared fixed version's under it); 음표; the instruments. With no marker open the
-/// spectrogram is the last group.
+/// Top pane: 곡 전체 (whole-song overview, full-height while `detail_open == false`, compact `120pt` / floor
+/// `84pt` while `detail_open == true`).
+/// Bottom detail stage (when `detail_open == true`): pinned `ruler` (24pt) and `markers` (28pt), followed by
+/// scrolling `sections`, `lyrics`, `wave`, the open marker's fixed versions (sticky `take_header_rect`, one
+/// lane each, and 차이), the spectrogram, 음표, and the instruments.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineLayout {
     pub bounds: Rect,
     pub show_spectrum: bool,
     /// The instruments' rows (0: none, or folded: see `stems_folded`).
     pub stem_count: usize,
-    /// The header column, left of the time area.
+    /// The header column, left of the detail time area.
     pub gutter: f64,
     /// 음표: semitone rows in the piano-roll lane (0: lane hidden, or folded: see `notes_folded`).
     pub note_rows: usize,
@@ -64,8 +64,8 @@ pub struct TimelineLayout {
     pub take_count: usize,
     /// Two spectrograms: the original over the fixed version it is compared with.
     pub paired_spectrum: bool,
-    /// 쉽게 다듬기: no spectrogram at all, not even its fold row.
-    pub easy: bool,
+    /// Whether the bottom detail stage is open.
+    pub detail_open: bool,
     /// 음표 has notes but shows no part: its header row alone.
     pub notes_folded: bool,
     /// The instruments are folded to their header row.
@@ -81,16 +81,20 @@ impl TimelineLayout {
     /// A group's header row.
     pub const GROUP_HEADER: f64 = 28.0;
     pub const STEM_HEADER: f64 = Self::GROUP_HEADER;
-    pub const OVERVIEW: f64 = 44.0;
+    pub const OVERVIEW_IDEAL: f64 = 120.0;
+    pub const OVERVIEW_MIN: f64 = 84.0;
+    pub const DETAIL_MIN_ROOM: f64 = 364.0;
+    pub const OVERVIEW: f64 = Self::OVERVIEW_IDEAL;
     pub const RULER: f64 = 24.0;
     pub const SECTIONS: f64 = 24.0;
     pub const MARKERS: f64 = 28.0;
     pub const LYRICS: f64 = 38.0;
-    /// Where the pinned lanes end and the scrolling ones begin, with every pinned lane there.
-    pub const PINNED: f64 = Self::OVERVIEW + Self::RULER + Self::SECTIONS + Self::MARKERS + Self::LYRICS;
+    /// Pinned rows at the top of the detail stage (`ruler` + `markers`).
+    pub const DETAIL_PINNED: f64 = Self::RULER + Self::MARKERS;
+    /// Where the pinned area ends and scrolling begins on standard-height windows (`120 + 24 + 28`).
+    pub const PINNED: f64 = Self::OVERVIEW_IDEAL + Self::DETAIL_PINNED;
 
     pub const WAVE_MAX: f64 = 260.0;
-    pub const WAVE_EASY: f64 = 380.0;
     pub const WAVE_WITH_SPECTRUM: f64 = 136.0;
     pub const WAVE_MIN: f64 = 96.0;
     pub const SPECTRO_MIN: f64 = 140.0;
@@ -112,7 +116,7 @@ impl TimelineLayout {
             scroll_y: 0.0,
             take_count: 0,
             paired_spectrum: false,
-            easy: false,
+            detail_open: true,
             notes_folded: false,
             stems_folded: false,
             has_sections: true,
@@ -124,30 +128,83 @@ impl TimelineLayout {
         Rect::new(0.0, y, self.bounds.width, height)
     }
 
+    pub fn overview_height(&self) -> f64 {
+        if !self.detail_open {
+            return self.bounds.height;
+        }
+        Self::OVERVIEW_MIN.max(Self::OVERVIEW_IDEAL.min(self.bounds.height - Self::DETAIL_MIN_ROOM))
+    }
+
     pub fn pinned_height(&self) -> f64 {
-        Self::OVERVIEW + Self::RULER + if self.has_sections { Self::SECTIONS } else { 0.0 } + Self::MARKERS + if self.has_lyrics { Self::LYRICS } else { 0.0 }
+        if self.detail_open {
+            self.overview_height() + Self::RULER + Self::MARKERS
+        } else {
+            self.bounds.height
+        }
     }
 
     pub fn overview_lane(&self) -> Rect {
-        self.row(0.0, Self::OVERVIEW)
+        self.row(0.0, self.overview_height())
     }
 
     pub fn ruler_lane(&self) -> Rect {
-        self.row(self.overview_lane().max_y(), Self::RULER)
-    }
-
-    /// No height while the song has no section names.
-    pub fn sections_lane(&self) -> Rect {
-        self.row(self.ruler_lane().max_y(), if self.has_sections { Self::SECTIONS } else { 0.0 })
+        if self.detail_open {
+            self.row(self.overview_lane().max_y(), Self::RULER)
+        } else {
+            Rect::ZERO
+        }
     }
 
     pub fn markers_lane(&self) -> Rect {
-        self.row(self.sections_lane().max_y(), Self::MARKERS)
+        if self.detail_open {
+            self.row(self.ruler_lane().max_y(), Self::MARKERS)
+        } else {
+            Rect::ZERO
+        }
     }
 
-    /// No height while the song has no lyrics; its bottom edge is still where the pinned lanes end.
+    fn sections_base(&self) -> Rect {
+        if self.detail_open {
+            self.row(self.pinned_height(), if self.has_sections { Self::SECTIONS } else { 0.0 })
+        } else {
+            Rect::ZERO
+        }
+    }
+
+    fn lyrics_base(&self) -> Rect {
+        if self.detail_open {
+            self.row(self.sections_base().max_y(), if self.has_lyrics { Self::LYRICS } else { 0.0 })
+        } else {
+            Rect::ZERO
+        }
+    }
+
+    /// Scrollable 구간 row right under pinned `markers_lane` (0 height while the song has no section names).
+    pub fn sections_lane(&self) -> Rect {
+        if !self.detail_open {
+            return Rect::ZERO;
+        }
+        if self.has_sections {
+            self.scrolled(self.sections_base())
+        } else {
+            self.row(self.pinned_height(), 0.0)
+        }
+    }
+
+    /// Scrollable 가사 row right under `sections_lane` (0 height while the song has no lyrics).
     pub fn lyrics_lane(&self) -> Rect {
-        self.row(self.markers_lane().max_y(), if self.has_lyrics { Self::LYRICS } else { 0.0 })
+        if !self.detail_open {
+            return Rect::ZERO;
+        }
+        if self.has_lyrics {
+            self.scrolled(self.lyrics_base())
+        } else {
+            self.row(self.sections_lane().max_y(), 0.0)
+        }
+    }
+
+    fn above_wave_height(&self) -> f64 {
+        (if self.has_sections { Self::SECTIONS } else { 0.0 }) + (if self.has_lyrics { Self::LYRICS } else { 0.0 })
     }
 
     fn rest(&self) -> f64 {
@@ -167,7 +224,7 @@ impl TimelineLayout {
     }
 
     fn has_stems_block(&self) -> bool {
-        self.stem_count > 0 || self.stems_folded
+        self.detail_open && (self.stem_count > 0 || self.stems_folded)
     }
 
     fn stems_height(&self) -> f64 {
@@ -182,7 +239,7 @@ impl TimelineLayout {
 
     /// 음표: one part's notes as a piano roll, about 8 points a semitone.
     pub fn show_notes(&self) -> bool {
-        self.note_rows > 0
+        self.detail_open && self.note_rows > 0
     }
 
     pub fn notes_height(&self) -> f64 {
@@ -190,7 +247,7 @@ impl TimelineLayout {
     }
 
     fn has_notes_block(&self) -> bool {
-        self.show_notes() || self.notes_folded
+        self.detail_open && (self.show_notes() || self.notes_folded)
     }
 
     fn notes_space(&self) -> f64 {
@@ -204,7 +261,7 @@ impl TimelineLayout {
     }
 
     fn takes_height(&self) -> f64 {
-        if self.take_count > 0 {
+        if self.detail_open && self.take_count > 0 {
             Self::TAKE_HEADER + self.take_count as f64 * Self::TAKE_ROW + Self::DIFF_ROW
         } else {
             0.0
@@ -212,36 +269,35 @@ impl TimelineLayout {
     }
 
     fn spectro_need(&self) -> f64 {
+        if !self.detail_open {
+            return 0.0;
+        }
         if self.show_spectrum {
             if self.paired_spectrum {
                 Self::SPECTRO_PAIR_MIN
             } else {
                 Self::SPECTRO_MIN
             }
-        } else if self.easy {
-            0.0
         } else {
             Self::SPECTRO_FOLD
         }
     }
 
     fn wave_base(&self) -> Rect {
-        // 쉽게 다듬기 has the one lane under the pinned ones: it may stand taller
-        let ideal = if self.show_spectrum {
-            Self::WAVE_WITH_SPECTRUM
-        } else if self.easy {
-            Self::WAVE_EASY
-        } else {
-            Self::WAVE_MAX
-        };
+        if !self.detail_open {
+            return Rect::ZERO;
+        }
+        let ideal = if self.show_spectrum { Self::WAVE_WITH_SPECTRUM } else { Self::WAVE_MAX };
         // at an open marker they follow the spectrogram
         let below = if self.take_count > 0 { 0.0 } else { self.stems_height() + self.notes_space() };
-        let h = (self.rest() - below - self.takes_height() - self.spectro_need()).min(ideal).max(Self::WAVE_MIN);
-        self.row(self.pinned_height(), h)
+        let h = (self.rest() - self.above_wave_height() - below - self.takes_height() - self.spectro_need())
+            .min(ideal)
+            .max(Self::WAVE_MIN);
+        self.row(self.lyrics_base().max_y(), h)
     }
 
     fn takes_base(&self) -> Rect {
-        if self.take_count == 0 {
+        if !self.detail_open || self.take_count == 0 {
             return Rect::ZERO;
         }
         self.row(self.wave_base().max_y(), self.takes_height())
@@ -250,7 +306,7 @@ impl TimelineLayout {
     /// With a marker's fixed versions open, the spectrogram comes right under 차이 (it is what they are
     /// compared on) and 음표 and the instruments follow below it; otherwise it is the last lane.
     fn spectro_first(&self) -> bool {
-        self.take_count > 0
+        self.detail_open && self.take_count > 0
     }
 
     fn spectro_top(&self) -> f64 {
@@ -267,7 +323,7 @@ impl TimelineLayout {
     }
 
     fn spectro_base(&self) -> Rect {
-        if !self.show_spectrum {
+        if !self.detail_open || !self.show_spectrum {
             return Rect::ZERO;
         }
         let y = self.spectro_top();
@@ -282,17 +338,18 @@ impl TimelineLayout {
     }
 
     fn fold_base(&self) -> Rect {
-        if self.show_spectrum || self.easy {
+        if !self.detail_open || self.show_spectrum {
             return Rect::ZERO;
         }
         self.row(self.spectro_top(), Self::SPECTRO_FOLD)
     }
 
     fn after_spectro(&self) -> f64 {
+        if !self.detail_open {
+            return 0.0;
+        }
         if self.show_spectrum {
             self.spectro_base().max_y()
-        } else if self.easy {
-            self.spectro_top()
         } else {
             self.fold_base().max_y()
         }
@@ -330,14 +387,30 @@ impl TimelineLayout {
     }
 
     fn stems_base(&self) -> Rect {
-        if self.stem_count == 0 {
+        if !self.detail_open || self.stem_count == 0 {
             return Rect::ZERO;
         }
         let b = self.stems_block();
         Rect::new(0.0, b.min_y() + Self::STEM_HEADER, b.width, b.height - Self::STEM_HEADER)
     }
 
+    pub fn diff_base_min_y(&self) -> f64 {
+        let base = self.takes_base();
+        if base.is_zero() {
+            0.0
+        } else {
+            base.max_y() - Self::DIFF_ROW
+        }
+    }
+
+    pub fn spectro_base_min_y(&self) -> f64 {
+        self.spectro_base().min_y()
+    }
+
     pub fn content_bottom(&self) -> f64 {
+        if !self.detail_open {
+            return 0.0;
+        }
         if !self.spectro_first() {
             return self.after_spectro();
         }
@@ -351,7 +424,11 @@ impl TimelineLayout {
     }
 
     pub fn max_scroll_y(&self) -> f64 {
-        (self.content_bottom() - self.bounds.height).max(0.0)
+        if self.detail_open {
+            (self.content_bottom() - self.bounds.height).max(0.0)
+        } else {
+            0.0
+        }
     }
 
     pub fn clamped_scroll_y(&self) -> f64 {
@@ -375,12 +452,19 @@ impl TimelineLayout {
         self.scrolled(self.takes_base())
     }
 
+    /// Sticky header for the open marker's takes + comparison bar: pins right below `pinned_height` while scrolled
+    /// through the takes/diff/spectrogram group so A/B and R stay visible during Ctrl+2 band editing.
     pub fn take_header_rect(&self) -> Rect {
-        if self.take_count > 0 {
-            self.row(self.takes_lane().min_y(), Self::TAKE_HEADER)
-        } else {
-            Rect::ZERO
+        if !self.detail_open || self.take_count == 0 {
+            return Rect::ZERO;
         }
+        let group_bottom = if self.show_spectrum { self.spectro().max_y() } else { self.diff_rect().max_y() };
+        let y = (group_bottom - Self::TAKE_HEADER).min(self.pinned_height().max(self.takes_lane().y));
+        self.row(y, Self::TAKE_HEADER)
+    }
+
+    pub fn is_take_header_stuck(&self) -> bool {
+        self.detail_open && self.take_count > 0 && self.take_header_rect().y > self.takes_lane().y + 0.5
     }
 
     pub fn take_rect(&self, i: usize) -> Rect {
@@ -388,7 +472,7 @@ impl TimelineLayout {
     }
 
     pub fn diff_rect(&self) -> Rect {
-        if self.take_count > 0 {
+        if self.detail_open && self.take_count > 0 {
             self.row(self.takes_lane().max_y() - Self::DIFF_ROW, Self::DIFF_ROW)
         } else {
             Rect::ZERO
@@ -401,7 +485,7 @@ impl TimelineLayout {
 
     /// 음표 folded to its header row (zero while a part is shown, or the song has no notes).
     pub fn notes_fold_lane(&self) -> Rect {
-        if self.show_notes() || !self.notes_folded {
+        if self.show_notes() || !self.notes_folded || !self.detail_open {
             Rect::ZERO
         } else {
             self.scrolled(self.notes_block())
@@ -414,7 +498,7 @@ impl TimelineLayout {
 
     /// The strip over the stem rows (zero while they are folded or there are none).
     pub fn stems_header_rect(&self) -> Rect {
-        if self.stem_count == 0 {
+        if !self.detail_open || self.stem_count == 0 {
             return Rect::ZERO;
         }
         self.row(self.stems_lane().min_y() - Self::STEM_HEADER, Self::STEM_HEADER)
@@ -422,7 +506,7 @@ impl TimelineLayout {
 
     /// The instruments folded to their header row (zero while their rows are shown, or there are none).
     pub fn stems_fold_lane(&self) -> Rect {
-        if self.stem_count > 0 || !self.stems_folded {
+        if self.stem_count > 0 || !self.stems_folded || !self.detail_open {
             Rect::ZERO
         } else {
             self.scrolled(self.stems_block())
@@ -460,6 +544,9 @@ impl TimelineLayout {
     /// stem rows, a folded group's row), or the top of an open spectrogram's or 음표's cell. Zero while the
     /// group is not there.
     pub fn header_rect(&self, g: Group) -> Rect {
+        if !self.detail_open {
+            return Rect::ZERO;
+        }
         let (y, h) = match g {
             Group::Takes => {
                 if self.take_count == 0 {
@@ -528,8 +615,10 @@ pub struct Viewport {
 impl Viewport {
     /// 1 ms = 40 points.
     pub const MAX_PPS: f64 = 40_000.0;
-    /// 쉽게 다듬기 has no header column, only this margin on each side of the waveform (`EasyStage.margin`).
-    pub const EASY_MARGIN: f64 = 36.0;
+    /// Margin on each side of the invariant whole-song overview (`EasyStage.margin`).
+    pub const OVERVIEW_PAD: f64 = 36.0;
+    /// 쉽게 다듬기 alias for `OVERVIEW_PAD`.
+    pub const EASY_MARGIN: f64 = Self::OVERVIEW_PAD;
     /// One step of 확대 / 축소.
     pub const ZOOM_STEP: f64 = 1.6;
 
@@ -569,6 +658,26 @@ impl Viewport {
         (self.width - self.gutter - self.right_margin).max(100.0)
     }
 
+    pub fn overview_left(&self, detail_open: bool) -> f64 {
+        if detail_open {
+            self.gutter
+        } else {
+            Self::OVERVIEW_PAD
+        }
+    }
+
+    pub fn overview_width(&self) -> f64 {
+        (self.width - Self::OVERVIEW_PAD * 2.0).max(1.0)
+    }
+
+    pub fn overview_width_for(&self, detail_open: bool) -> f64 {
+        if detail_open {
+            self.content_width()
+        } else {
+            self.overview_width()
+        }
+    }
+
     pub fn min_pps(&self) -> f64 {
         self.content_width() / self.duration
     }
@@ -581,9 +690,21 @@ impl Viewport {
         self.view_start + (x - self.gutter) / self.pps
     }
 
-    /// 곡 전체: the whole song across the time area, whatever the zoom.
+    /// 곡 전체: the whole song across the overview span (closed: `OVERVIEW_PAD..w-OVERVIEW_PAD`).
     pub fn overview_x(&self, t: f64) -> f64 {
-        self.gutter + t / self.duration * self.content_width()
+        Self::OVERVIEW_PAD + (t / self.duration.max(0.001)) * self.overview_width()
+    }
+
+    pub fn overview_x_for(&self, t: f64, detail_open: bool) -> f64 {
+        self.overview_left(detail_open) + (t / self.duration.max(0.001)) * self.overview_width_for(detail_open)
+    }
+
+    pub fn overview_t(&self, px: f64) -> f64 {
+        (((px - Self::OVERVIEW_PAD) / self.overview_width()) * self.duration).clamp(0.0, self.duration)
+    }
+
+    pub fn overview_t_for(&self, px: f64, detail_open: bool) -> f64 {
+        (((px - self.overview_left(detail_open)) / self.overview_width_for(detail_open)) * self.duration).clamp(0.0, self.duration)
     }
 
     pub fn visible_seconds(&self) -> f64 {
@@ -635,7 +756,7 @@ impl Viewport {
 
     /// A click or a drag in 곡 전체: the view's middle goes there, at the same zoom.
     pub fn scroll_overview_to(&mut self, px: f64) {
-        let time = (px - self.gutter) / self.content_width() * self.duration;
+        let time = self.overview_t(px);
         self.view_start = time - self.visible_seconds() / 2.0;
         self.clamp();
     }

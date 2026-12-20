@@ -30,8 +30,8 @@ internal sealed class ChecklistDialog
         foreach (JsonNode? row in sheet["rows"]?.AsArray() ?? [])
         {
             content.Children.Add(new TextBlock { Text = $"{Strings.Render(row?["title"])} · {Strings.Render(row?["state_label"] ?? row?["state"])}", TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            if (Strings.Render(row?["detail"]) is string detail) content.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush", 105, 105, 110) });
-            if (Strings.Render(row?["caution"]) is string caution) content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeMarkRedBrush", 185, 50, 60) });
+            if (Strings.Render(row?["detail"]) is string detail) content.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush") });
+            if (Strings.Render(row?["caution"]) is string caution) content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeAccentTextBrush") });
         }
         var dialog = new ContentDialog { Title = Ui.T("발매 전 점검표", "발매 전 점검표"), Content = new ScrollViewer { Content = content, MaxHeight = 520 }, PrimaryButtonText = "선택과 비교", CloseButtonText = "닫기", XamlRoot = _root.XamlRoot };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
@@ -49,7 +49,7 @@ internal sealed class ChecklistDialog
         {
             content.Children.Add(new TextBlock { Text = $"{Strings.Render(row?["title"])} · {Strings.Render(row?["state_label"] ?? row?["state"])}", TextWrapping = TextWrapping.Wrap });
             if (Strings.Render(row?["caution"]) is string caution)
-                content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeMarkRedBrush", 185, 50, 60) });
+                content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeAccentTextBrush") });
         }
         await new ContentDialog { Title = "비교 결과", Content = new ScrollViewer { Content = content, MaxHeight = 520 }, CloseButtonText = "닫기", XamlRoot = _root.XamlRoot }.ShowAsync();
     }

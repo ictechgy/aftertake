@@ -11,14 +11,31 @@ extension AppModel {
         var project_requests_seen: [String: String]?
     }
 
-    func refreshEnvironmentStatus(force: Bool = false, mcpURL: URL = Paths.mcpStateURL) {
+    /// How long after the AI last used a tool it still counts as connected.
+    static let mcpConnectedWindow: TimeInterval = 1800
+
+    /// Connected while the AI was seen within `mcpConnectedWindow`, else seen before.
+    static func mcpConnectionStatus(lastSeen: Date, profile: String?, now: Date = Date()) -> MCPConnectionStatus {
+        now.timeIntervalSince(lastSeen) <= mcpConnectedWindow
+            ? .connected(lastSeen: lastSeen, profile: profile)
+            : .seenBefore(lastSeen: lastSeen, profile: profile)
+    }
+
+    func refreshEnvironmentStatus(force: Bool = false, mcpURL: URL = Paths.mcpStateURL, now: Date = Date()) {
         let uv = Paths.uv
         if engineUVPath != uv { engineUVPath = uv }
         let dirOK = FileManager.default.fileExists(atPath: engineDirectory.appendingPathComponent("pyproject.toml").path)
         if engineDirPresent != dirOK { engineDirPresent = dirOK }
 
         let stamp = ProjectFiles.stamp(at: mcpURL)
-        guard force || stamp != lastMCPStamp else { return }
+        guard force || stamp != lastMCPStamp else {
+            // the file did not change, but time did: "AI 연결됨" turns into seen before 30 minutes after it
+            if case .connected(let seen, let profile) = mcpStatus {
+                let next = Self.mcpConnectionStatus(lastSeen: seen, profile: profile, now: now)
+                if mcpStatus != next { mcpStatus = next }
+            }
+            return
+        }
         lastMCPStamp = stamp
         guard stamp != nil,
               let data = try? Data(contentsOf: mcpURL),
@@ -29,9 +46,7 @@ extension AppModel {
             if !mcpRequestsSeen.isEmpty { mcpRequestsSeen = [:] }
             return
         }
-        let nextStatus: MCPConnectionStatus = Date().timeIntervalSince(seenDate) <= 1800
-            ? .connected(lastSeen: seenDate, profile: state.profile)
-            : .seenBefore(lastSeen: seenDate, profile: state.profile)
+        let nextStatus = Self.mcpConnectionStatus(lastSeen: seenDate, profile: state.profile, now: now)
         if mcpStatus != nextStatus { mcpStatus = nextStatus }
         var seenMap: [String: Date] = [:]
         for (slug, ts) in state.project_requests_seen ?? [:] {
@@ -112,8 +127,10 @@ extension AppModel {
             runCheckup()
         case .retryBuildMaster:
             buildMaster()
-        case .retryExport(let dir, let daw, let format):
-            exportMaster(to: dir, exportDAW: daw, exportFormat: format)
+        case .retryExport(let dir, let daw, let format, let allowStale):
+            exportMaster(to: dir, exportDAW: daw, exportFormat: format, allowStale: allowStale)
+        case .remakeStaleFixes:
+            remakeStaleChosenFixes()
         case .retryCodec:
             buildCodec()
         case .openSetupGuide:
@@ -151,11 +168,22 @@ extension AppModel {
         projectJobIDs.removeAll()
     }
 
+    /// Filters out third-party library warnings (such as Hugging Face Hub notices) so they never overwrite job progress.
+    nonisolated static func isLibraryWarningLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.hasPrefix("Warning:") || trimmed.contains("Warning:") { return true }
+        if trimmed.contains("HF_TOKEN") || trimmed.contains("unauthenticated requests to the HF Hub") { return true }
+        if trimmed.hasPrefix("Traceback") || trimmed.contains("UserWarning:") || trimmed.contains("FutureWarning:") { return true }
+        return false
+    }
+
     private func updateJobDetail(_ id: UUID, _ line: String) {
         guard let i = activeJobs.firstIndex(where: { $0.id == id }) else { return }
         if activeJobs[i].detail != line { activeJobs[i].detail = line }
     }
 
+    @discardableResult
     func launchEngineJob(
         kind: AppJob.Kind,
         title: String,
@@ -165,17 +193,17 @@ extension AppModel {
         cancellable: Bool = true,
         in projectFiles: ProjectFiles? = nil,
         done: @escaping (_ ok: Bool, _ cancelled: Bool, _ text: String) -> Void
-    ) {
+    ) -> Bool {
         refreshEnvironmentStatus(force: false)
         guard let uv = Paths.uv else {
             presentUVMissingError()
             done(false, false, "✗ " + String(localized: "uv를 찾지 못했어요"))
-            return
+            return false
         }
         guard engineDirPresent else {
             presentEngineMissingError()
             done(false, false, "✗ " + String(localized: "엔진 폴더를 찾지 못했어요"))
-            return
+            return false
         }
         dismissError()
         let jobID = UUID()
@@ -189,32 +217,68 @@ extension AppModel {
         var env = Paths.engineEnvironment
         for (k, v) in extraEnv { env[k] = v }
         p.environment = env
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
         runningProcesses[jobID] = p
 
+        let structuredOutput = args.contains("--json") || args.contains("--preview")
         work.async { [weak self] in
             var ok = false
-            var acc = Data()
-            var lineBuf = Data()
+            var outAcc = Data()
+            var errAcc = Data()
             var launchError: String?
+            let maxOutBytes = 1_048_576
+            let maxErrBytes = 524_288
+            let maxLineBytes = 65_536
+
+            let group = DispatchGroup()
             do {
                 try p.run()
                 DispatchQueue.main.async { [weak self] in
                     if let self, self.cancelledJobIDs.contains(jobID), p.isRunning { p.terminate() }
                 }
-                let handle = out.fileHandleForReading
-                let maxAccBytes = 1_048_576
-                let maxLineBytes = 65_536
-                while true {
-                    let chunk = handle.availableData
-                    if chunk.isEmpty { break }
-                    acc.append(chunk)
-                    if acc.count > maxAccBytes {
-                        acc.removeFirst(acc.count - maxAccBytes)
+
+                // Drain stderr concurrently into errAcc only (never into live progress banner).
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    defer { group.leave() }
+                    let errHandle = errPipe.fileHandleForReading
+                    while true {
+                        let chunk = errHandle.availableData
+                        if chunk.isEmpty { break }
+                        errAcc.append(chunk)
+                        if errAcc.count > maxErrBytes {
+                            errAcc.removeFirst(errAcc.count - maxErrBytes)
+                        }
                     }
-                    if args.contains("--json") || args.contains("--preview") { continue }
+                }
+
+                // Drain stdout and emit filtered live progress lines.
+                let outHandle = outPipe.fileHandleForReading
+                var lineBuf = Data()
+                func emitLine(_ data: Data) {
+                    guard let raw = String(data: data, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                          !raw.isEmpty,
+                          !raw.hasPrefix("프로젝트: "),
+                          !raw.hasPrefix("내보냄: "),
+                          !Self.isLibraryWarningLine(raw) else { return }
+                    let display = raw.hasPrefix("✗ ") ? String(raw.dropFirst(2)) : raw
+                    DispatchQueue.main.async { [weak self] in
+                        self?.updateJobDetail(jobID, display)
+                    }
+                }
+
+                while true {
+                    let chunk = outHandle.availableData
+                    if chunk.isEmpty { break }
+                    outAcc.append(chunk)
+                    if outAcc.count > maxOutBytes {
+                        outAcc.removeFirst(outAcc.count - maxOutBytes)
+                    }
+                    if structuredOutput { continue }
                     lineBuf.append(chunk)
                     if lineBuf.count > maxLineBytes {
                         lineBuf.removeFirst(lineBuf.count - maxLineBytes)
@@ -222,24 +286,28 @@ extension AppModel {
                     while let idx = lineBuf.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
                         let lineData = lineBuf.prefix(upTo: idx)
                         lineBuf.removeSubrange(...idx)
-                        if let raw = String(data: lineData, encoding: .utf8)?
-                            .trimmingCharacters(in: .whitespacesAndNewlines),
-                           !raw.isEmpty,
-                           !raw.hasPrefix("프로젝트: "),
-                           !raw.hasPrefix("내보냄: ") {
-                            let display = raw.hasPrefix("✗ ") ? String(raw.dropFirst(2)) : raw
-                            DispatchQueue.main.async { [weak self] in
-                                self?.updateJobDetail(jobID, display)
-                            }
-                        }
+                        emitLine(lineData)
                     }
                 }
+                if !structuredOutput && !lineBuf.isEmpty {
+                    emitLine(lineBuf)
+                }
+                group.wait()
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
             } catch {
                 launchError = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
             }
-            let text = launchError ?? (String(data: acc, encoding: .utf8) ?? "")
+
+            let outText = String(data: outAcc, encoding: .utf8) ?? ""
+            let errText = String(data: errAcc, encoding: .utf8) ?? ""
+            let text: String = {
+                if let launchError { return launchError }
+                if structuredOutput && ok { return outText }
+                if errText.isEmpty { return outText }
+                if outText.isEmpty { return errText }
+                return outText + "\n" + errText
+            }()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.runningProcesses.removeValue(forKey: jobID)
@@ -250,5 +318,6 @@ extension AppModel {
                 done(ok && !cancelled, cancelled, text)
             }
         }
+        return true
     }
 }

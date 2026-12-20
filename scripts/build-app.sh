@@ -35,6 +35,28 @@ xcrun xcstringstool compile "$ROOT/app/Localizable.xcstrings" --output-directory
 mkdir -p "$APP/Contents/Resources/ko.lproj"
 [ -s "$APP/Contents/Resources/ko.lproj/Localizable.strings" ] || \
     echo "/* Korean is the source language: the keys are the text. */" > "$APP/Contents/Resources/ko.lproj/Localizable.strings"
+# the permission prompts in each language (Info.plist holds the English, CFBundleDevelopmentRegion en)
+write_infoplist_strings() {   # <lproj> <local network text> <microphone text>
+    mkdir -p "$APP/Contents/Resources/$1.lproj"
+    printf '"NSLocalNetworkUsageDescription" = "%s";\n"NSMicrophoneUsageDescription" = "%s";\n' "$2" "$3" \
+        > "$APP/Contents/Resources/$1.lproj/InfoPlist.strings"
+}
+write_infoplist_strings ko \
+    "Tailscale로 연결한 iPhone AfterTake 앱과 곡, 마커, 수정본을 실시간으로 동기화하기 위해 네트워크 접근이 필요해요." \
+    "비트에 목소리나 악기 소리를 녹음하기 위해 마이크 접근이 필요해요."
+write_infoplist_strings en \
+    "AfterTake needs network access to sync songs, markers and fixes live with the AfterTake iPhone app over Tailscale." \
+    "AfterTake needs the microphone to record your voice or an instrument into a beat."
+write_infoplist_strings ja \
+    "Tailscale で接続した iPhone の AfterTake アプリと曲・マーカー・修正版をリアルタイムで同期するため、ネットワークへのアクセスが必要です。" \
+    "ビートに声や楽器の音を録音するため、マイクへのアクセスが必要です。"
+write_infoplist_strings zh-Hans \
+    "AfterTake 需要访问网络，以便通过 Tailscale 与 iPhone 上的 AfterTake 应用实时同步歌曲、标记和修正版。" \
+    "AfterTake 需要使用麦克风，以便将你的人声或乐器录入节拍。"
+for l in ko en ja zh-Hans; do
+    plutil -lint "$APP/Contents/Resources/$l.lproj/InfoPlist.strings" >/dev/null || {
+        echo "InfoPlist.strings for $l is not valid" >&2; exit 1; }
+done
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,8 +73,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleLocalizations</key><array><string>ko</string><string>en</string><string>ja</string><string>zh-Hans</string></array>
-  <key>NSLocalNetworkUsageDescription</key><string>Tailscale로 연결한 iPhone AfterTake 앱과 곡, 마커, 수정본을 실시간으로 동기화하기 위해 네트워크 접근이 필요해요.</string>
-  <key>NSMicrophoneUsageDescription</key><string>비트에 목소리나 악기 소리를 녹음하기 위해 마이크 접근이 필요해요.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>AfterTake needs network access to sync songs, markers and fixes live with the AfterTake iPhone app over Tailscale.</string>
+  <key>NSMicrophoneUsageDescription</key><string>AfterTake needs the microphone to record your voice or an instrument into a beat.</string>
   <key>NSBonjourServices</key><array><string>_aftertake._tcp</string></array>
 </dict></plist>
 PLIST

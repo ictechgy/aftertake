@@ -430,8 +430,7 @@ enum DebugScript {
                  "archived": model.archived.contains(c.id)] as [String: Any]
             },
             "windows": NSApp.orderedWindows.filter(\.isVisible).map { "\(type(of: $0)) \"\($0.title)\"" },
-            "easy": model.songEasy,
-            "ask_side": model.askSide,
+            "detail_stage": model.showDetailStage,
             "checked": model.checkup != nil && !model.checkingUp,
             "findings": model.shownFindings.map { ["check": $0.check, "start": $0.start ?? -1, "fixable": AppModel.easyFixable($0)] as [String: Any] },
             "rendering": model.renderingMarkID ?? "",

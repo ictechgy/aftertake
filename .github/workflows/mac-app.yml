@@ -1,6 +1,8 @@
 # The Mac app (`app/`: AfterTakeCore, AfterTake app, and `swift test`) and the iPhone app
 # (`ios/AfterTakeiOS.xcodeproj`: Release device build and Debug simulator `AfterTakeiOSTests` via `xcodebuild`)
-# on macOS. `contract/` holds the fixtures the contract tests read.
+# on macOS. `contract/` holds the fixtures the contract tests read. The generator `--check` runs catch
+# translations, WinUI strings/theme and the onboarding/spotlight Lottie files falling out of step with the Swift
+# sources (they write nothing).
 name: mac-app
 
 on:
@@ -10,6 +12,7 @@ on:
       - "contract/**"
       - "engine/src/**"
       - "ios/**"
+      - "scripts/**"
       - ".github/workflows/mac-app.yml"
   pull_request:
     paths:
@@ -17,6 +20,7 @@ on:
       - "contract/**"
       - "engine/src/**"
       - "ios/**"
+      - "scripts/**"
       - ".github/workflows/mac-app.yml"
   workflow_dispatch:
 
@@ -42,6 +46,13 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+      - name: Check generated files (translations, WinUI strings/theme, Lottie)
+        run: |
+          python3 scripts/apply-translations.py --check
+          python3 scripts/export-winui-theme.py --check
+          python3 scripts/export-winui-strings.py --check
+          python3 scripts/generate-onboarding-lottie.py --check
+          python3 scripts/generate-spotlight-lottie.py --check
       - name: Test
         run: swift test --package-path app
 

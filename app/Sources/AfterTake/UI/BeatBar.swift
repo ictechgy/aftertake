@@ -18,7 +18,7 @@ struct BeatBar: View {
     /// level, the readout's 빠르기 and 키 (the ⋯ menu opens them), then 구간 반복's word.
     fileprivate struct Detail {
         var title = true, tempoKey = true, words = true, loopWord = true, keys = true, meter = true
-        var midiButton = true, compactPill = false
+        var midiButton = true, compactPill = false, showSettings = true, showPill = true
         static let levels: [Detail] = [
             Detail(),
             Detail(compactPill: true),
@@ -31,6 +31,8 @@ struct BeatBar: View {
                    compactPill: true),
             Detail(title: false, tempoKey: false, words: false, loopWord: false, keys: false, meter: false,
                    midiButton: false, compactPill: true),
+            Detail(title: false, tempoKey: false, words: false, loopWord: false, keys: false, meter: false,
+                   midiButton: false, compactPill: true, showSettings: false, showPill: false),
         ]
     }
 
@@ -56,8 +58,15 @@ struct BeatBar: View {
 
     private func bar(_ d: Detail) -> some View {
         let detailed = beat.detailedMode
+        let leaveBusy = beat.recordingBusy || beat.bridgingSong || beat.exporting || beat.exportingMIDI || beat.exportingStems
         return HStack(spacing: 10) {
+            SongListButton(model: model, size: 12.5)
+                .disabled(leaveBusy)
+                .opacity(leaveBusy ? 0.35 : 1)
             if d.title {
+                Rectangle()
+                    .fill(Color(Theme.edge))
+                    .frame(width: 1, height: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(beat.title)
                         .font(.system(size: 14, weight: .bold))
@@ -155,7 +164,7 @@ struct BeatBar: View {
                         .disabled(!beat.canUndo)
                         .opacity(beat.canUndo ? 1 : 0.35)
                 }
-                if detailed || !d.midiButton || !d.tempoKey || (beat.currentExportURL ?? beat.lastExport) != nil {
+                if detailed || !d.midiButton || !d.tempoKey || !d.showSettings || !d.showPill || (beat.currentExportURL ?? beat.lastExport) != nil {
                     more(d)
                 }
                 if d.midiButton { BeatMIDIExportButton(beat: beat) }
@@ -170,7 +179,8 @@ struct BeatBar: View {
                 .help(beat.isPreviewingProposal
                       ? String(localized: "AI 제안을 적용하거나 '내 비트'로 돌아간 뒤 만들 수 있어요")
                       : String(localized: "Suno에 넘길 반주 WAV 파일을 만들어요"))
-                ConnectionStatusPill(model: model, compact: d.compactPill)
+                if d.showSettings { SettingsButton() }
+                if d.showPill { ConnectionStatusPill(model: model, compact: d.compactPill) }
             }
             .fixedSize()
         }
@@ -218,6 +228,28 @@ struct BeatBar: View {
             if let url = beat.currentExportURL ?? beat.lastExport {
                 Divider()
                 Button("만든 반주 파일 Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            if !d.showSettings || !d.showPill {
+                Divider()
+                if !d.showPill {
+                    Button(model.mcpStatus.isConnected ? String(localized: "AI 연결됨") : String(localized: "AI 연결")) {
+                        model.refreshEnvironmentStatus(force: true)
+                        model.showSetupGuide = true
+                    }
+                }
+                if !d.showSettings {
+                    Button("설정…") { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) }
+                }
+            }
+            Divider()
+            Menu("화면 테마") {
+                Picker("화면 테마", selection: $model.appearance) {
+                    ForEach(AppModel.AppAppearance.allCases, id: \.self) { mode in
+                        Label(mode.menuLabel, systemImage: mode.symbol).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
         } label: {
             Image(systemName: "ellipsis")

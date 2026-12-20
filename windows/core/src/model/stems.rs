@@ -96,13 +96,17 @@ impl LicenseTier {
 /// The engine's `LOCAL_PROVIDERS`.
 pub const LOCAL_PROVIDERS: [&str; 2] = ["local-mlx", "local-onnx"];
 /// Author-restricted markers (`author_restricted`).
-pub const RESTRICTED_MARKERS: [&str; 9] = [
+pub const RESTRICTED_MARKERS: [&str; 10] = [
     "author_restricted",
-    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc", "연구용", "비상업",
+    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc", "cc by-nc", "연구용", "비상업",
 ];
 /// Non-commercial training dataset markers (`dataset_notice`).
 pub const DATASET_NOTICE_MARKERS: [&str; 3] = ["musdb18", "moisesdb", "dataset_notice"];
-pub const RESTRICTED_MODEL_IDS: [&str; 2] = ["htdemucs", "htdemucs_6s"];
+pub const RESTRICTED_MODEL_IDS: [&str; 11] = [
+    "htdemucs", "htdemucs_6s",
+    "deformer", "deformer_s", "deformer_m", "deformer_paper", "deformer_paper_adv",
+    "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
+];
 pub const DATASET_NOTICE_MODEL_IDS: [&str; 9] = [
     "kim-melband-roformer",
     "kim-melband-roformer-onnx",
@@ -115,29 +119,49 @@ pub const DATASET_NOTICE_MODEL_IDS: [&str; 9] = [
     "subroformer",
 ];
 /// Combined markers for legacy standalone `is_research_weights(Option<&str>)` callers.
-pub const RESEARCH_MARKERS: [&str; 12] = [
+pub const RESEARCH_MARKERS: [&str; 13] = [
     "author_restricted",
-    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc",
+    "#327", "research", "non-commercial", "noncommercial", "non commercial", "cc-by-nc", "cc by-nc",
     "연구용", "비상업", "musdb18", "moisesdb", "dataset_notice",
 ];
 
-/// Classify stem source/provenance into the canonical 4-state tier.
-pub fn classify_license(
+fn mentions_deformer(lower: &str) -> bool {
+    if lower.contains("facebook/deformer") || lower.contains("facebookresearch/deformer") {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == "deformer")
+}
+
+/// Classify stem source/provenance into the canonical 4-state tier (including tool/runner/terms context).
+#[allow(clippy::too_many_arguments)]
+pub fn classify_license_with_context(
     license_tier: Option<&str>,
     weights_license: Option<&str>,
     model: Option<&str>,
     provider: Option<&str>,
     commercial_safe: Option<bool>,
+    tool: Option<&str>,
+    runner_id: Option<&str>,
+    terms_url: Option<&str>,
 ) -> LicenseTier {
     if let Some(parsed) = license_tier.and_then(LicenseTier::from_str_opt) {
         return parsed;
     }
-    let text = weights_license.unwrap_or("").to_lowercase();
+    let text = [weights_license, tool, runner_id, terms_url]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     let model_name = model.unwrap_or("").trim().to_lowercase();
     let mut tokens = model_name.split(['+', ',']).map(str::trim);
     if RESTRICTED_MARKERS.iter().any(|m| text.contains(m))
         || tokens.any(|t| RESTRICTED_MODEL_IDS.contains(&t))
         || model_name.contains("htdemucs")
+        || mentions_deformer(&model_name)
+        || mentions_deformer(&text)
     {
         return LicenseTier::AuthorRestricted;
     }
@@ -151,6 +175,26 @@ pub fn classify_license(
         return LicenseTier::Cleared;
     }
     LicenseTier::Unverified
+}
+
+/// Classify stem source/provenance into the canonical 4-state tier.
+pub fn classify_license(
+    license_tier: Option<&str>,
+    weights_license: Option<&str>,
+    model: Option<&str>,
+    provider: Option<&str>,
+    commercial_safe: Option<bool>,
+) -> LicenseTier {
+    classify_license_with_context(
+        license_tier,
+        weights_license,
+        model,
+        provider,
+        commercial_safe,
+        None,
+        None,
+        None,
+    )
 }
 
 /// Whether a weights licence text carries research or dataset-notice markers (case ignored).
@@ -176,12 +220,15 @@ impl StemsSource {
     }
 
     pub fn license_tier(&self) -> LicenseTier {
-        classify_license(
+        classify_license_with_context(
             self.license_tier.as_deref(),
             self.weights_license.as_deref(),
             self.model.as_deref(),
             self.provider.as_deref(),
             self.commercial_safe,
+            self.tool.as_deref(),
+            self.runner_id.as_deref(),
+            self.terms_url.as_deref(),
         )
     }
 
@@ -510,5 +557,34 @@ mod tests {
         assert_eq!(classify_license(None, Some("MUSDB18-HQ"), None, Some("aftertake-beat"), None), LicenseTier::DatasetNotice);
         assert_eq!(classify_license(None, None, None, Some("external"), Some(true)), LicenseTier::Cleared);
         assert_eq!(classify_license(None, None, None, Some("external"), None), LicenseTier::Unverified);
+        assert_eq!(
+            classify_license_with_context(None, None, Some("deformer_m"), Some("external"), Some(true), None, None, None),
+            LicenseTier::AuthorRestricted
+        );
+        assert_eq!(
+            classify_license_with_context(None, None, None, Some("external"), Some(true), Some("DeFormer CLI (비상업·연구용)"), None, None),
+            LicenseTier::AuthorRestricted
+        );
+        assert_eq!(
+            classify_license_with_context(None, None, None, Some("external"), Some(true), None, Some("deformer-cli"), None),
+            LicenseTier::AuthorRestricted
+        );
+        assert_eq!(
+            classify_license_with_context(None, None, None, Some("external"), Some(true), None, None, Some("https://huggingface.co/facebook/DeFormer")),
+            LicenseTier::AuthorRestricted
+        );
+        assert_eq!(
+            classify_license_with_context(None, Some("CC BY-NC 4.0"), None, Some("external"), Some(true), None, None, None),
+            LicenseTier::AuthorRestricted
+        );
+        let deformer_src = StemsSource {
+            provider: Some("external".to_string()),
+            commercial_safe: Some(true),
+            tool: Some("DeFormer CLI".to_string()),
+            terms_url: Some("https://huggingface.co/facebook/DeFormer".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(deformer_src.license_tier(), LicenseTier::AuthorRestricted);
+        assert!(deformer_src.is_research_weights());
     }
 }

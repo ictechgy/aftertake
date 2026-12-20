@@ -51,20 +51,31 @@ extension AppModel {
         if let shiftMs, shiftMs.isFinite { chain[i].shift_ms = (min(120, max(-120, shiftMs)) * 10).rounded() / 10 }
         if let formant { chain[i].formant = formant }
         if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
+        renderFailed.removeValue(forKey: markID)
         updateMark(markID) { $0.chain = chain }
         if markID == selectedMarkID { scheduleSession() }
         if render { scheduleRender(markID) }
     }
 
-    /// 쉽게 다듬기 changing a marker's cards along with what goes with them (its kind, strength, name): saved and
-    /// rendered like any card change (AppModel+Easy.swift).
-    /// The easy side opening a marker from its list: its place repeats and plays (that page is for hearing).
-    func easyOpen(_ id: String) {
-        selectMark(id)
+    struct EasyMarkSnapshot: Equatable {
+        let kind: MarkKind
+        let amount: MarkAmount
+        let chain: [ChainCard]?
+        let note: String
+        let baseline: StrengthBaseline?
+    }
+
+    /// Listening intent on a mark (opening from list/waveform to hear & loop it).
+    func openMarkToListen(_ id: String) {
+        selectMark(id, autoLoop: true)
         guard selectedMarkID == id else { return }
-        if !looping { looping = true }
+        if !userDisabledLoop, !looping { looping = true }
         playIfStopped()
     }
+
+    /// Compatibility wrapper: opening a marker from its list to listen now works identically in all modes.
+    func easyOpen(_ id: String) { openMarkToListen(id) }
 
     func applyEasy(_ markID: String, _ body: (inout Mark) -> Void) {
         guard let m = marks.first(where: { $0.id == markID }) else { return }
@@ -72,6 +83,40 @@ extension AppModel {
         updateMark(markID, body)
         if markID == selectedMarkID { scheduleSession() }
         scheduleRender(markID)
+    }
+
+    func applyEasySnapshot(_ markID: String, to next: EasyMarkSnapshot, render: Bool, actionName: String) {
+        guard let cur = marks.first(where: { $0.id == markID }) else { return }
+        let prev = EasyMarkSnapshot(
+            kind: cur.kind,
+            amount: cur.amount,
+            chain: cur.chain,
+            note: cur.note,
+            baseline: strengthBaselines[markID]
+        )
+        guard prev != next else { return }
+        if cur.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines[markID] = next.baseline
+        renderFailed.removeValue(forKey: markID)
+        updateMark(markID) {
+            $0.kind = next.kind
+            $0.amount = next.amount
+            $0.chain = next.chain
+            $0.note = next.note
+        }
+        if markID == selectedMarkID { scheduleSession() }
+        if render {
+            scheduleRender(markID)
+        } else {
+            // ⌘Z back to no effects (chain nil, nothing made yet): a render still waiting from the step undone
+            // must not run late and make the default cards' fix
+            cancelPendingRender(markID)
+        }
+        registerFieldUndo(named: actionName) { model in
+            let shouldRender = prev.chain?.contains(where: \.isActive) == true
+                || (model.cardCandidate(for: markID) != nil && prev.chain != next.chain)
+            model.applyEasySnapshot(markID, to: prev, render: shouldRender, actionName: actionName)
+        }
     }
 
     /// 처음대로: back to the defaults for this spot.
@@ -84,6 +129,8 @@ extension AppModel {
         let oldChain = cur.chain
         guard oldChain != chain else { return }
         if cur.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
+        renderFailed.removeValue(forKey: markID)
         updateMark(markID) { $0.chain = chain }
         if markID == selectedMarkID { scheduleSession() }
         scheduleRender(markID)
@@ -101,6 +148,8 @@ extension AppModel {
         chain[i].ref = ref
         chain[i].offset = nil
         if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
+        renderFailed.removeValue(forKey: markID)
         updateMark(markID) { $0.chain = chain }
         if markID == selectedMarkID { scheduleSession() }
         if ref == "repeat", donorSearch(for: m) == nil { findDonors(markID) }
@@ -116,6 +165,8 @@ extension AppModel {
         chain[i].offset = d.offset
         chain[i].on = true
         if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
+        renderFailed.removeValue(forKey: markID)
         updateMark(markID) { $0.chain = chain }
         if markID == selectedMarkID { scheduleSession() }
         scheduleRender(markID)
@@ -176,6 +227,8 @@ extension AppModel {
     func setHarmonics(_ markID: String, _ mode: String?) {
         guard let m = marks.first(where: { $0.id == markID }), m.harmonics != mode else { return }
         if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
+        renderFailed.removeValue(forKey: markID)
         updateMark(markID) { $0.harmonics = mode }
         if cards(for: m).contains(where: \.isActive) { scheduleRender(markID) }
     }
@@ -193,6 +246,7 @@ extension AppModel {
     /// 카드로 열기: take an AI draft's cards as this spot's own, to adjust. Nothing is rendered until a change.
     func openCards(from c: Candidate) {
         guard let id = c.mark_id, let chain = c.chain else { return }
+        strengthBaselines.removeValue(forKey: id)
         updateMark(id) { m in
             m.chain = chain
             m.harmonics = c.harmonics                         // the draft's 배음 제한 too (none when it had none)
@@ -201,12 +255,34 @@ extension AppModel {
         status = String(localized: "\(c.shownLabel)의 이펙트 설정을 불러왔어요. 강도를 바꾸면 다시 만들어요")
     }
 
+    /// True while a card render for `markID` is running, debounced, queued, or waiting for saving to resume.
+    func isRenderPending(for markID: String) -> Bool {
+        renderingMarkID == markID || renderWork[markID] != nil || renderAgain.contains(markID) || renderAfterStop.contains(markID)
+    }
+
     /// Debounced and coalesced: one render at a time; a change during a render renders once more after it.
+    /// The render belongs to the marker as it is now (its render generation): if the marker changes again
+    /// before it starts without asking for a new render (an undo, a move), it does not start.
     func scheduleRender(_ markID: String) {
         renderWork[markID]?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.startRender(markID) }
+        let expectedGen = renderGeneration[markID] ?? 0
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard (self.renderGeneration[markID] ?? 0) == expectedGen else {
+                self.renderWork[markID] = nil
+                return
+            }
+            self.startRender(markID)
+        }
         renderWork[markID] = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: w)
+    }
+
+    /// Drop a card render that has not started yet (debounced, queued behind another or waiting for saving).
+    func cancelPendingRender(_ markID: String) {
+        renderWork.removeValue(forKey: markID)?.cancel()
+        renderAgain.remove(markID)
+        renderAfterStop.remove(markID)
     }
 
     private func startRender(_ markID: String) {
@@ -224,21 +300,32 @@ extension AppModel {
         refreshEnvironmentStatus(force: false)
         guard engineDirPresent else { presentEngineMissingError(); return }
         renderingMarkID = markID
+        renderFailed.removeValue(forKey: markID)
+        let gen = renderGeneration[markID] ?? 0
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
         let engine = engineDirectory.path, root = f.root.path
+        // tracked like an engine job of this project: closing or switching the project stops it at once
+        // (cancelProjectJobs), so no render writes into a project that is no longer open
+        let jobID = UUID()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: uv)
+        p.arguments = ["run", "--project", engine, "aftertake-engine", "render", root, markID]
+        p.environment = Paths.engineEnvironment
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        runningProcesses[jobID] = p
+        projectJobIDs.insert(jobID)
         work.async { [weak self] in
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: uv)
-            p.arguments = ["run", "--project", engine, "aftertake-engine", "render", root, markID]
-            p.environment = Paths.engineEnvironment
-            let out = Pipe()
-            p.standardOutput = out
-            p.standardError = out
             var ok = false
             var text = ""
             do {
                 try p.run()
+                DispatchQueue.main.async { [weak self] in
+                    // closed or switched while it was starting
+                    if let self, self.cancelledJobIDs.contains(jobID), p.isRunning { p.terminate() }
+                }
                 text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
@@ -246,22 +333,35 @@ extension AppModel {
                 text = String(localized: "✗ 실행 실패: \(error.localizedDescription)")
             }
             DispatchQueue.main.async {
-                guard let self, self.files === f else { return }
-                self.renderFinished(markID, ok: ok, text: text)
+                guard let self else { return }
+                self.runningProcesses.removeValue(forKey: jobID)
+                self.projectJobIDs.remove(jobID)
+                let cancelled = self.cancelledJobIDs.remove(jobID) != nil
+                guard !cancelled, self.files === f else { return }
+                self.renderFinished(markID, generation: gen, ok: ok, text: text)
             }
         }
     }
 
     /// A card render is over: what came of it (a fix number is its marker's), the new sound when the original is heard
     /// at that marker, then the next render waiting.
-    func renderFinished(_ markID: String, ok: Bool, text: String) {
+    func renderFinished(_ markID: String, generation: UInt64? = nil, ok: Bool, text: String) {
         renderingMarkID = nil
+        if let generation, generation != (renderGeneration[markID] ?? 0) {
+            while renderingMarkID == nil, let next = renderAgain.first {
+                renderAgain.remove(next)
+                startRender(next)
+            }
+            return
+        }
         if ok, text.contains("모두 꺼서") {
             staleChosenMarks.remove(markID)
+            renderFailed.removeValue(forKey: markID)
             reloadCandidates()
             status = String(localized: "이펙트를 모두 꺼서 이펙트 수정본을 지웠어요")
         } else if ok {
             staleChosenMarks.remove(markID)
+            renderFailed.removeValue(forKey: markID)
             reloadCandidates()
             if let c = cardCandidate(for: markID) {
                 if selectedMark?.id != markID, let m = marks.first(where: { $0.id == markID }), let n = number(of: c) {
@@ -285,6 +385,7 @@ extension AppModel {
             // the previous render stays as it was
             let err = Self.lastError(text)
             let summary = String(localized: "만들지 못했어요: ") + err
+            renderFailed[markID] = summary
             presentError(title: String(localized: "수정본을 만들지 못했어요"), summary: summary, detail: text)
         }
         // the next one waiting; one that cannot start (nothing on, saving stopped) does not hold up the rest

@@ -9,21 +9,25 @@ struct LinkSheet: View {
     @State private var selectedHost: String?
     @State private var copiedLabel: String?
 
+    private var usableAddresses: [(name: String, ip: String)] {
+        model.linkUsableAddresses
+    }
+
     private var activeHost: String? {
-        if let selectedHost, model.linkAddresses.contains(where: { $0.ip == selectedHost }) {
+        if let selectedHost, usableAddresses.contains(where: { $0.ip == selectedHost }) {
             return selectedHost
         }
-        return model.linkAddresses.first?.ip
+        return usableAddresses.first?.ip
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerRow
-            if !model.linkTailscaleConnected {
+            if !model.linkTailscaleConnected && !model.linkAllowLAN {
                 tailscaleOffCard
             }
             serverControlCard
-            if model.linkRunning, model.linkTailscaleConnected {
+            if model.linkRunning, !usableAddresses.isEmpty {
                 pairingCard
             }
             pairedDevicesCard
@@ -38,7 +42,7 @@ struct LinkSheet: View {
                 model.openLinkPairingWindow()
             }
             if selectedHost == nil {
-                selectedHost = model.linkAddresses.first?.ip
+                selectedHost = usableAddresses.first?.ip
             }
         }
         .onDisappear {
@@ -76,14 +80,17 @@ struct LinkSheet: View {
         }
     }
 
-    /// "Tailscale 연결됨 · 100.x.y.z", or that it is off.
+    /// "Tailscale 연결됨 · 100.x.y.z", "같은 Wi-Fi · x.x.x.x", or that it is off.
     private var tailscalePill: some View {
         let on = model.linkTailscaleConnected
+        let lanHost = (!on && model.linkAllowLAN) ? activeHost : nil
         let color = on ? Theme.candidate : Theme.accent
         return HStack(spacing: 6) {
             LED(color: color, on: true)
             if let host = activeHost, on {
                 Text("Tailscale 연결됨 · \(host)")
+            } else if let lanHost {
+                Text("같은 Wi-Fi · \(lanHost)")
             } else {
                 Text("Tailscale 꺼짐")
             }
@@ -116,7 +123,7 @@ struct LinkSheet: View {
             Spacer(minLength: 8)
             Button("다시 확인") {
                 model.refreshLinkNetworkInfo()
-                selectedHost = model.linkAddresses.first?.ip
+                selectedHost = usableAddresses.first?.ip
             }
             .buttonStyle(OutlineButtonStyle())
         }
@@ -128,43 +135,72 @@ struct LinkSheet: View {
     }
 
     private var serverControlCard: some View {
-        HStack(spacing: 12) {
-            LED(color: Theme.candidate, on: model.linkRunning, size: 9)
-            VStack(alignment: .leading, spacing: 2) {
-                if model.linkRunning {
-                    Text("연결 서버 켜짐 · 포트 \(model.linkPort)")
-                        .font(Theme.digits(13.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                    Text("실시간 연결 \(model.linkConnectedCount)대")
-                        .font(Theme.digits(12))
-                        .foregroundStyle(Color(Theme.sub))
-                } else {
-                    Text("연결 서버 꺼짐")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                    Text("켜면 같은 Tailscale 네트워크의 iPhone AfterTake 앱에서 연결할 수 있어요.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(Theme.sub))
-                }
-            }
-            Spacer()
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { model.linkRunning },
-                    set: { on in
-                        if on {
-                            model.startLinkServer()
-                        } else {
-                            model.stopLinkServer()
-                        }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                LED(color: Theme.candidate, on: model.linkRunning, size: 9)
+                VStack(alignment: .leading, spacing: 2) {
+                    if model.linkRunning {
+                        Text("연결 서버 켜짐 · 포트 \(model.linkPort)")
+                            .font(Theme.digits(13.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        Text("실시간 연결 \(model.linkConnectedCount)대")
+                            .font(Theme.digits(12))
+                            .foregroundStyle(Color(Theme.sub))
+                    } else {
+                        Text("연결 서버 꺼짐")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        Text("켜면 같은 Tailscale 네트워크의 iPhone AfterTake 앱에서 연결할 수 있어요.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
                     }
+                }
+                Spacer()
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { model.linkRunning },
+                        set: { on in
+                            if on {
+                                model.startLinkServer()
+                            } else {
+                                model.stopLinkServer()
+                            }
+                        }
+                    )
                 )
-            )
-            .labelsHidden()
-            .toggleStyle(.switch)
-            .tint(Color(Theme.candidate))
-            .accessibilityLabel(Text("연결 서버"))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color(Theme.candidate))
+                .accessibilityLabel(Text("연결 서버"))
+            }
+            Rectangle().fill(Color(Theme.hairline)).frame(height: 1)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("같은 Wi-Fi 연결 허용 (비암호화)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                    Text("Tailscale 없이 같은 Wi-Fi에서 HTTP로 연결해요. 신뢰할 수 있는 네트워크에서만 켜세요.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { model.linkAllowLAN },
+                        set: { on in
+                            model.setLinkAllowLAN(on)
+                            selectedHost = model.linkUsableAddresses.first?.ip
+                        }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(Color(Theme.accent))
+                .accessibilityLabel(Text("같은 Wi-Fi 연결 허용"))
+            }
         }
         .padding(14)
         .studioCard()
@@ -222,15 +258,15 @@ struct LinkSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Tailscale 주소")
+                    Text(model.linkTailscaleConnected ? String(localized: "Tailscale 주소") : String(localized: "연결 주소 (같은 Wi-Fi)"))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(Color(Theme.sub))
-                    if model.linkAddresses.count > 1 {
+                    if usableAddresses.count > 1 {
                         Picker("주소", selection: Binding(
                             get: { activeHost ?? "" },
                             set: { selectedHost = $0 }
                         )) {
-                            ForEach(model.linkAddresses, id: \.ip) { entry in
+                            ForEach(usableAddresses, id: \.ip) { entry in
                                 Text("\(entry.ip) (\(entry.name))").tag(entry.ip)
                             }
                         }
@@ -327,7 +363,9 @@ struct LinkSheet: View {
             checkRow(1, String(localized: "Mac과 iPhone에서 같은 계정으로 Tailscale을 켜요."), done: model.linkTailscaleConnected)
             checkRow(2, String(localized: "위에서 연결 서버를 켜요."), done: model.linkRunning)
             checkRow(3, String(localized: "iPhone AfterTake 앱에서 QR을 스캔하거나 주소와 PIN을 입력해요."), done: !model.linkPairedDevices.isEmpty)
-            Text("페어링 창이 열려 있는 동안에만 새 기기를 등록할 수 있고, Tailscale 네트워크 밖에서는 접속할 수 없어요.")
+            Text(model.linkAllowLAN
+                 ? String(localized: "같은 Wi-Fi 연결이 켜져 있어 같은 네트워크의 기기도 비암호화 HTTP로 접속할 수 있어요.")
+                 : String(localized: "페어링 창이 열려 있는 동안에만 새 기기를 등록할 수 있고, Tailscale 네트워크 밖에서는 접속할 수 없어요."))
                 .font(.system(size: 11))
                 .foregroundStyle(Color(Theme.sub))
                 .fixedSize(horizontal: false, vertical: true)

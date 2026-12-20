@@ -46,7 +46,13 @@ final class TransportTests: ProjectTestCase {
         for size in [CGSize(width: 960, height: 540), CGSize(width: 1440, height: 850)] {
             var layout = TimelineLayout(bounds: CGRect(origin: .zero, size: size), showSpectrum: true, stemCount: 4,
                                         gutter: TimelineLayout.gutterStems, noteRows: 16, takeCount: 4, pairedSpectrum: true)
-            XCTAssertEqual(layout.wave.minY, TimelineLayout.pinned)
+            XCTAssertEqual(layout.overviewLane.minY, 0)
+            XCTAssertEqual(layout.overviewLane.height, TimelineLayout.overviewIdeal)
+            XCTAssertEqual(layout.rulerLane.minY, TimelineLayout.overviewIdeal)
+            XCTAssertEqual(layout.markersLane.minY, TimelineLayout.overviewIdeal + TimelineLayout.ruler)
+            XCTAssertEqual(layout.sectionsLane.minY, TimelineLayout.pinned)
+            XCTAssertEqual(layout.lyricsLane.minY, TimelineLayout.pinned + TimelineLayout.sections)
+            XCTAssertEqual(layout.wave.minY, TimelineLayout.pinned + TimelineLayout.sections + TimelineLayout.lyrics)
             XCTAssertGreaterThanOrEqual(layout.wave.height, TimelineLayout.waveMin)
             XCTAssertEqual(layout.takeHeaderRect.minY, layout.wave.maxY)
             for i in 0..<4 {
@@ -95,27 +101,28 @@ final class TransportTests: ProjectTestCase {
                 if size.height == 540 || noteRows > 0 {
                     XCTAssertGreaterThan(layout.maxScrollY, 0)
                 }
-                // the pinned lanes: 곡 전체, the ruler, 구간, 마커, 가사
+                // the pinned top area: overview, ruler, markers (sections & lyrics scroll below)
                 XCTAssertEqual(layout.overviewLane.minY, 0)
-                XCTAssertEqual(layout.rulerLane.minY, TimelineLayout.overview)
-                XCTAssertEqual(layout.lyricsLane.maxY, TimelineLayout.pinned)
+                XCTAssertEqual(layout.rulerLane.minY, TimelineLayout.overviewIdeal)
+                XCTAssertEqual(layout.markersLane.maxY, TimelineLayout.pinned)
+                XCTAssertEqual(layout.wave.minY, TimelineLayout.pinned + TimelineLayout.sections + TimelineLayout.lyrics)
 
-                // Every stem has easy-to-hit height and is reachable between pinned lyrics and window bottom
+                // Every stem has easy-to-hit height and is reachable between pinned markers and window bottom
                 for i in 0..<12 {
                     layout.scrollY = 0
                     let stem = layout.stemRect(i)
                     XCTAssertGreaterThanOrEqual(stem.height, 26)
-                    layout.scrollY = min(layout.maxScrollY, max(0, stem.minY - layout.lyricsLane.maxY))
+                    layout.scrollY = min(layout.maxScrollY, max(0, stem.minY - layout.pinnedHeight))
                     let scrolledStem = layout.stemRect(i)
-                    XCTAssertGreaterThanOrEqual(scrolledStem.minY, layout.lyricsLane.maxY - 0.5)
+                    XCTAssertGreaterThanOrEqual(scrolledStem.minY, layout.pinnedHeight - 0.5)
                     XCTAssertLessThanOrEqual(scrolledStem.maxY, size.height + 0.5)
                 }
 
                 // Scrolling to bottom reveals the entire spectrogram below pinned lanes
                 layout.scrollY = layout.maxScrollY
                 XCTAssertEqual(layout.overviewLane.minY, 0)
-                XCTAssertEqual(layout.lyricsLane.maxY, TimelineLayout.pinned)
-                XCTAssertGreaterThanOrEqual(layout.spectro.minY, layout.lyricsLane.maxY)
+                XCTAssertEqual(layout.markersLane.maxY, TimelineLayout.pinned)
+                XCTAssertGreaterThanOrEqual(layout.spectro.minY, layout.pinnedHeight)
                 XCTAssertLessThanOrEqual(layout.spectro.maxY, size.height + 0.5)
             }
         }

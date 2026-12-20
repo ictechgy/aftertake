@@ -6,11 +6,12 @@
 //! `chooseSide`), which the WinUI shell keeps in its own settings. The side starts detailed here too
 //! ([`SongApp::new`]), which the first test checks.
 
-use super::easy::{easy_text, EasySound};
+use super::easy::{easy_text, EasySound, EasyStrengthState};
+use super::marks::CardChange;
 use super::test_support::*;
 use super::SongApp;
 use crate::model::text::fmt;
-use crate::model::{Finding, MarkAmount, MarkKind, SessionFile};
+use crate::model::{CardKind, Finding, MarkAmount, MarkKind, SessionFile};
 
 fn on_kinds(m: &Model, id: &str) -> Vec<String> {
     let mark = m.app.mark(id).unwrap().clone();
@@ -138,12 +139,17 @@ fn a_found_place_is_named_in_plain_words_and_heard_with_what_is_around_it() {
     close(m.start, 0.4, 0.001); // the marker keeps the finding's span
     close(m.end, 0.58, 0.001);
     assert!(model.looping());
-    // 0.18 s is a stutter: the easy side repeats it with what is around it (here the whole 1 s song)
+    // 0.18 s is a stutter: padded out to 3 s in all modes by default, toggleable back to exact range
     assert_eq!(model.app.loop_range(), Some((0.0, 1.0)));
     model.app.set_song_easy(false, &mut model.deck);
-    let (a, b) = model.app.loop_range().unwrap(); // the detailed side: the marker itself
+    assert_eq!(model.app.loop_range(), Some((0.0, 1.0)));
+    assert!(model.app.can_toggle_loop_padding());
+    model.app.set_pad_short_loop(false, &mut model.deck);
+    let (a, b) = model.app.loop_range().unwrap();
     close(a, 0.4, 0.001);
     close(b, 0.58, 0.001);
+    model.app.set_pad_short_loop(true, &mut model.deck);
+    assert_eq!(model.app.loop_range(), Some((0.0, 1.0)));
 }
 
 #[test]
@@ -163,16 +169,52 @@ fn every_check_has_plain_words() {
 }
 
 #[test]
-fn opening_a_marker_repeats_it_only_on_the_easy_side() {
+fn opening_a_marker_repeats_only_with_listening_intent_and_respects_user_loop_off() {
     let d = make_project("easy-open");
-    write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
+    write_marks(&d, &[mark_row("m1", 0.2, 0.7), mark_row("m2", 0.75, 0.95)]);
+    let d2 = make_project("easy-open-other");
+    write_marks(&d2, &[mark_row("m3", 0.1, 0.5)]);
     let mut model = Model::new();
     model.open(&d);
+    // Plain select stays non-looping in both modes
     model.select(Some("m1"));
-    assert!(!model.looping()); // the detailed side: as before
+    assert!(!model.looping());
     model.select(None);
     model.app.set_song_easy(true, &mut model.deck);
     model.select(Some("m1"));
+    assert!(!model.looping());
+
+    // Listening intent turns on loop in both modes
+    model.app.set_song_easy(false, &mut model.deck);
+    model.select(None);
+    model.app.easy_open("m1", &mut model.deck);
+    assert!(model.looping());
+    model.app.stop(&mut model.deck);
+
+    // Session-scoped user loop off blocks auto-looping across open/listen/listen_at
+    model.app.set_looping(false, &mut model.deck);
+    assert!(!model.looping());
+    assert!(model.app.user_disabled_loop());
+    model.app.easy_open("m2", &mut model.deck);
+    assert!(!model.looping());
+    model.app.listen(None, Some("m1"), None, true, &mut model.deck);
+    assert!(!model.looping());
+    model.app.listen_at(0.1, 0.3, 0.2, &mut model.deck);
+    assert!(!model.looping());
+    model.app.stop(&mut model.deck);
+
+    // Turning loop back on clears user suppression
+    model.app.set_looping(true, &mut model.deck);
+    assert!(!model.app.user_disabled_loop());
+    assert!(model.looping());
+
+    // Opening another song resets user_disabled_loop and pad_short_loop
+    model.app.set_pad_short_loop(false, &mut model.deck);
+    model.app.set_looping(false, &mut model.deck);
+    model.open(&d2);
+    assert!(!model.app.user_disabled_loop());
+    assert!(model.app.pad_short_loop());
+    model.app.easy_open("m3", &mut model.deck);
     assert!(model.looping());
 }
 
@@ -257,4 +299,184 @@ fn a_sound_named_in_another_language_is_still_that_sound() {
     model.app.easy_fix("m2", EasySound::Click);
     model.cancel_renders();
     assert_eq!(model.app.mark("m2").unwrap().note, "톡, 틱 튀는 소리");
+}
+
+#[test]
+fn lossless_baseline_strength_round_trip_and_reopen_recovery() {
+    let d = make_project("easy-lossless");
+    d.write(
+        "checkup.json",
+        r#"{"schema_version":1,"checks":[{"check":"sibilance","name":"ㅅ·ㅈ·ㅊ 소리","found":1,"ran":true}],"findings":[
+  {"id":"sibilance-0.4","check":"sibilance","scope":"place","start":0.4,"end":0.58,"fmin":5000,"fmax":10000,"score":7,
+   "kind":"noise","title":"t","detail":"d","chain":[{"kind":"deess","on":true,"amount":0.80}]}]}"#,
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    let id = model.app.accept_finding("sibilance-0.4", None, &mut model.deck).unwrap();
+    model.cancel_renders();
+
+    let deess_amt = |m: &SongApp| m.cards(m.mark(&id).unwrap()).into_iter().find(|c| c.kind == CardKind::Deess.raw()).unwrap().amount;
+    assert_eq!(model.app.strength_state(model.app.mark(&id).unwrap()), EasyStrengthState::Preset(MarkAmount::Normal));
+    model.app.set_easy_level(&id, MarkAmount::Hard);
+    model.cancel_renders();
+    close(deess_amt(&model.app), 1.0, 0.001);
+
+    model.app.set_easy_level(&id, MarkAmount::Normal);
+    model.cancel_renders();
+    close(deess_amt(&model.app), 0.80, 0.001);
+
+    model.app.set_easy_level(&id, MarkAmount::Hard);
+    model.app.set_easy_level(&id, MarkAmount::Soft);
+    close(deess_amt(&model.app), 0.48, 0.001);
+    model.app.set_easy_level(&id, MarkAmount::Normal);
+    close(deess_amt(&model.app), 0.80, 0.001);
+
+    model.app.set_easy_level(&id, MarkAmount::Hard);
+    model.cancel_renders();
+    assert!(model.app.flush(&model.deck));
+
+    let mut reopened = Model::new();
+    reopened.open(&d);
+    assert_eq!(reopened.app.strength_state(reopened.app.mark(&id).unwrap()), EasyStrengthState::Preset(MarkAmount::Hard));
+    reopened.app.set_easy_level(&id, MarkAmount::Normal);
+    reopened.cancel_renders();
+    close(deess_amt(&reopened.app), 0.80, 0.001);
+
+    std::fs::remove_file(d.join("checkup.json")).unwrap();
+    let mut no_checkup = Model::new();
+    no_checkup.open(&d);
+    assert_eq!(no_checkup.app.strength_state(no_checkup.app.mark(&id).unwrap()), EasyStrengthState::Custom);
+}
+
+#[test]
+fn direct_edit_invalidates_strength_baseline() {
+    let d = make_project("easy-custom");
+    write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.easy_fix("m1", EasySound::Hiss);
+    model.cancel_renders();
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Preset(MarkAmount::Normal));
+
+    model.app.set_card("m1", CardKind::Denoise, &CardChange { amount: Some(0.91), ..Default::default() }, false);
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Custom);
+    model.app.set_easy_level("m1", MarkAmount::Soft);
+    assert_eq!(model.app.mark("m1").unwrap().amount, MarkAmount::Normal);
+    let amt = model.app.cards(model.app.mark("m1").unwrap()).into_iter().find(|c| c.kind == CardKind::Denoise.raw()).unwrap().amount;
+    close(amt, 0.91, 0.001);
+
+    model.app.easy_fix("m1", EasySound::Hiss);
+    model.cancel_renders();
+    model.app.set_harmonics("m1", Some("gaps"));
+    model.cancel_renders();
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Custom);
+
+    model.app.easy_fix("m1", EasySound::Hiss);
+    model.cancel_renders();
+    model.app.set_card_reference("m1", "repeat");
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Custom);
+}
+
+#[test]
+fn single_step_undo_on_easy_fix_and_level() {
+    let d = make_project("easy-undo");
+    write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    model.app.easy_fix("m1", EasySound::Hiss);
+    model.cancel_renders();
+    model.app.set_easy_level("m1", MarkAmount::Hard);
+    model.cancel_renders();
+    model.app.easy_fix("m1", EasySound::Lyrics);
+
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Outside(EasySound::Lyrics));
+    assert!(model.app.undo_step(&mut model.deck));
+    model.cancel_renders();
+    assert_eq!(model.app.mark("m1").unwrap().note, EasySound::Hiss.label().korean());
+    assert_eq!(model.app.mark("m1").unwrap().amount, MarkAmount::Hard);
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Preset(MarkAmount::Hard));
+
+    assert!(model.app.undo_step(&mut model.deck));
+    model.cancel_renders();
+    assert_eq!(model.app.mark("m1").unwrap().amount, MarkAmount::Normal);
+
+    assert!(model.app.undo_step(&mut model.deck));
+    assert!(model.app.mark("m1").unwrap().chain.is_none());
+    assert_eq!(model.app.mark("m1").unwrap().note, "");
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::None);
+
+    assert!(model.app.redo_step(&mut model.deck));
+    model.cancel_renders();
+    assert_eq!(model.app.mark("m1").unwrap().note, EasySound::Hiss.label().korean());
+    assert_eq!(model.app.strength_state(model.app.mark("m1").unwrap()), EasyStrengthState::Preset(MarkAmount::Normal));
+}
+
+#[test]
+fn stale_render_completion_is_ignored() {
+    let d = make_project("easy-stale");
+    write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
+    write_fixes(&d, &[("cards-m1", Some(1), Some("m1"))]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1"));
+    model.app.choose(Some("cards-m1"), Some("m1"));
+
+    model.app.easy_fix("m1", EasySound::Hiss);
+    let reqs = model.app.take_engine_requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(model.app.stale_chosen_marks.contains("m1"));
+
+    // Mutate mark while old render is in flight
+    model.app.set_easy_level("m1", MarkAmount::Hard);
+    let queued = model.app.take_engine_requests();
+    assert!(queued.is_empty());
+
+    model.app.render_finished("m1", true, "", &mut model.deck);
+    assert!(model.app.stale_chosen_marks.contains("m1"));
+    assert_eq!(model.app.active_slot(), 0);
+    assert_eq!(model.app.rendering_mark_id(), Some("m1"));
+}
+
+#[test]
+fn mark_range_sub_fifty_ms_selects_with_guidance() {
+    let d = make_project("easy-sub50");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.mark_range(0.5, 0.52, &mut model.deck);
+    assert!(model.app.marks().is_empty());
+    assert_eq!(model.app.selection(), Some((0.5, 0.52)));
+    assert_eq!(model.app.status().map(|s| s.korean()), Some("50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요".to_string()));
+}
+
+#[test]
+fn easy_opened_runs_once_regardless_of_mode() {
+    let d = make_project("easy-opened-any");
+    let mut model = Model::new();
+    model.open(&d);
+    assert!(!model.app.song_easy());
+    model.app.easy_opened();
+    let reqs = model.app.take_engine_requests();
+    assert_eq!(reqs.len(), 1);
+    model.app.checkup_finished(true, false, "", &mut model.deck);
+
+    // Calling again on the same project in easy mode does not re-run checkup
+    model.app.set_song_easy(true, &mut model.deck);
+    model.app.easy_opened();
+    assert!(model.app.take_engine_requests().is_empty());
+}
+
+#[test]
+fn listening_never_chooses_fix() {
+    let d = make_project("easy-listen");
+    write_marks(&d, &[mark_row("m1", 0.2, 0.7)]);
+    write_fixes(&d, &[("c1", Some(1), Some("m1"))]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m1"));
+    let cand = model.app.candidates()[0].clone();
+    model.app.listen(Some(&cand), Some("m1"), Some(false), true, &mut model.deck);
+    assert_eq!(model.app.active_slot(), 1);
+    assert_eq!(model.app.mark("m1").unwrap().chosen_candidate_id, None);
+    assert_eq!(model.app.mark("m1").unwrap().status, "open");
 }

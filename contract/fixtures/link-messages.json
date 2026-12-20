@@ -833,7 +833,8 @@
         "type": "choose_candidate",
         "mark_id": "m3f9a2c",
         "candidate_id": "cards-m3f9a2c",
-        "created": "2026-12-01T12:00:04.000+09:00"
+        "created": "2026-12-01T12:00:04.000+09:00",
+        "expected_cache_key": "cards-m3f9a2c-4b5d92.wav-54005804-1796082414052"
       },
       {
         "op_id": "0f7d4a52-0c8f-4f4e-9a1b-000000000005",

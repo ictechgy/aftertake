@@ -136,6 +136,7 @@ extension AppModel {
     func setMarkStem(_ markID: String, _ part: String?) {
         guard let m = marks.first(where: { $0.id == markID }), m.stem != part else { return }
         if m.chosen_candidate_id == "cards-\(markID)" { staleChosenMarks.insert(markID) }
+        strengthBaselines.removeValue(forKey: markID)
         updateMark(markID) { $0.stem = part }
         if cards(for: m).contains(where: \.isActive) { scheduleRender(markID) }
     }
@@ -143,7 +144,7 @@ extension AppModel {
     /// The sentence to give an AI so it makes the stems through Suno (the app never calls Suno itself).
     func stemsRequestText(mode: String) -> String {
         let slug = root?.lastPathComponent ?? ""
-        let what = mode == "twelve" ? String(localized: "12트랙(보컬, 코러스, 드럼, 베이스, 기타, 건반 등, 50크레딧)") : String(localized: "보컬·반주 2트랙(10크레딧)")
+        let what = mode == "twelve" ? String(localized: "12트랙(보컬, 코러스, 드럼, 베이스, 기타, 건반 등)") : String(localized: "보컬·반주 2트랙")
         return String(localized: "AfterTake 프로젝트 \(slug)(「\(title)」)의 원곡을 Suno에서 \(what)로 나눠 줘. 크레딧을 쓰기 전에 곡 ID와 비용을 나한테 확인하고, 받은 파일을 aftertake-engine stems로 가져와 줘.")
     }
 
@@ -175,9 +176,13 @@ extension AppModel {
         if acceptResearchWeights {
             args.append("--accept-research-weights")
         }
-        let jobTitle = mode == "vocals"
-            ? String(localized: "목소리와 반주 나누는 중…")
-            : String(localized: "로컬 4·6스템 나누는 중…")
+        let jobTitle: String = switch mode {
+        case "vocals": String(localized: "목소리와 반주 나누는 중…")
+        case "4stems": String(localized: "로컬 4스템 나누는 중…")
+        case "6stems": String(localized: "로컬 6스템 나누는 중…")
+        default: String(localized: "로컬 스템 나누는 중…")
+        }
+        localModelSplitRunning = true
         launchEngineJob(
             kind: .stems,
             title: jobTitle,
@@ -188,11 +193,12 @@ extension AppModel {
         ) { [weak self] ok, cancelled, text in
             guard let self else { return }
             self.splittingStems = false
+            self.localModelSplitRunning = false
             self.reloadStems(); self.reloadMelody()
             if cancelled {
                 self.status = String(localized: "스템 분리를 취소했어요")
             } else if ok {
-                self.status = String(localized: "로컬 스템을 나눴어요")
+                self.revealStemsAfterSplit()
             } else if let msg = Self.missingStemRuntime(text) {
                 self.presentError(
                     title: String(localized: "로컬 스템 분리 환경이 아직 준비되지 않았어요"),

@@ -9,6 +9,29 @@ extension AppModel {
         }
     }
 
+    /// Candidates created without a marker (`mark_id == nil`), excluding deleted-marker orphans.
+    var unassignedCandidates: [Candidate] {
+        candidates.filter { $0.mark_id == nil }
+    }
+
+    /// Candidates pointing at a marker ID not currently in `marks` (e.g. after deleting a marker).
+    var orphanedCandidates: [Candidate] {
+        candidates.filter { c in
+            guard let id = c.mark_id else { return false }
+            return !marks.contains { $0.id == id }
+        }
+    }
+
+    /// Active unassigned comparison versions shown in the collapsed resting row and TopBar A/B switch.
+    var visibleComparisonFixes: [Candidate] {
+        unassignedCandidates.filter { !archived.contains($0.id) }
+    }
+
+    /// Archived unassigned comparison versions.
+    var archivedComparisonFixes: [Candidate] {
+        unassignedCandidates.filter { archived.contains($0.id) }
+    }
+
     /// The fixed versions listed for a mark (`nil`: those tied to none), without the ones put away.
     func shownCandidates(for markID: String?) -> [Candidate] { candidates(for: markID).filter { !archived.contains($0.id) } }
     /// The ones put away (보관), folded under the list.
@@ -37,7 +60,7 @@ extension AppModel {
     /// focus: false for ` and R (listening, not working on the marker: ← → keep moving the playhead).
     func listen(to c: Candidate?, at markID: String?, removed: Bool? = false, focus: Bool = true) {
         // at its marker first: opening a marker gives its fixes the number keys
-        if let id = markID, selectedMarkID != id { selectMark(id, hearChoice: c == nil) }
+        if let id = markID, selectedMarkID != id { selectMark(id, hearChoice: c == nil, autoLoop: true) }
         let toSpare = c.map { c in playSlot(of: c).map { $0 == Player.spareSlot && !loadedSlots.contains($0) } ?? true } ?? false
         if toSpare, files == nil { return }
         if let c, toSpare, activeSlot != Player.spareSlot {
@@ -73,9 +96,20 @@ extension AppModel {
                 setActive(c.flatMap { playSlot(of: $0) } ?? 0)
             }
         }
-        if markID != nil, let loop = loopRange { moving(.back(loop), act) } else { act() }
+        if markID != nil, let loop = loopRange {
+            if !userDisabledLoop || looping {
+                moving(.back(loop), act)
+            } else if !loop.contains(cursor) {
+                cursor = loop.lowerBound
+                moving(.to(loop.lowerBound, loop: nil), act)
+            } else {
+                act()
+            }
+        } else {
+            act()
+        }
         if markID != nil {
-            if !looping { looping = true }   // the loop is in the player already: applyLoop changes nothing there
+            if !userDisabledLoop, !looping { looping = true }   // the loop is in the player already: applyLoop changes nothing there
             selectionChanged()
         }
         if !toSpare { playIfStopped() }

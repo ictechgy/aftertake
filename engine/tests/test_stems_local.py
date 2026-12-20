@@ -28,10 +28,10 @@ def model_file(tmp_path, monkeypatch):
     monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "model-cache"))
     resolve = models.resolve_model
 
-    def resolve_fixture(model_id, *, allow_download=True, accept_non_commercial_notice=False):
+    def resolve_fixture(model_id, *, allow_download=True, accept_non_commercial_notice=False, log=None):
         if not models.get_spec(model_id).get("commercial_safe", True) and not accept_non_commercial_notice:
             return resolve(model_id, allow_download=allow_download,
-                           accept_non_commercial_notice=accept_non_commercial_notice)
+                           accept_non_commercial_notice=accept_non_commercial_notice, log=log)
         return path
 
     monkeypatch.setattr(models, "resolve_model", resolve_fixture)

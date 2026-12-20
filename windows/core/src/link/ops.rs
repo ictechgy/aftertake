@@ -173,7 +173,7 @@ pub fn apply_closed(dir: &Path, request: &LinkOpBatchRequest) -> Result<Option<L
             continue;
         }
         let op = remap_op(raw_op, &id_map);
-        let r = apply_closed_op(&op, &mut marks_file.marks, lyrics.as_ref(), lyrics_offset, &candidates, max_dur, nyquist);
+        let r = apply_closed_op(&op, &f, &mut marks_file.marks, lyrics.as_ref(), lyrics_offset, &candidates, max_dur, nyquist);
         if r.status == "applied" {
             record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
@@ -280,7 +280,16 @@ fn update_fields(m: &mut Mark, op: &LinkOp, max_dur: f64) {
     }
 }
 
-fn apply_closed_op(op: &LinkOp, marks: &mut Vec<Mark>, lyrics: Option<&LyricsFile>, lyrics_offset: f64, candidates: &[Candidate], max_dur: f64, nyquist: f64) -> LinkOpReceipt {
+/// choose_candidate with the `cache_key` the phone heard: false when the fix's file is another version now (made
+/// again since). No key (an older phone) passes (Mac `linkCandidateVersionMatches`).
+fn candidate_version_matches(op: &LinkOp, c: &Candidate, f: &ProjectFiles) -> bool {
+    match op.expected_cache_key.as_deref().filter(|k| !k.is_empty()) {
+        None => true,
+        Some(expected) => super::project::file_stats(f, &c.file).is_some_and(|(_, key, _)| key == expected),
+    }
+}
+
+fn apply_closed_op(op: &LinkOp, f: &ProjectFiles, marks: &mut Vec<Mark>, lyrics: Option<&LyricsFile>, lyrics_offset: f64, candidates: &[Candidate], max_dur: f64, nyquist: f64) -> LinkOpReceipt {
     let found = |marks: &[Mark]| op.mark_id.as_deref().and_then(|id| marks.iter().position(|m| m.id == id));
     let not_found = || rejected(op, op.mark_id.as_deref(), "mark_not_found");
     let of_mark = |cid: &str, id: &str| candidates.iter().any(|c| c.id == cid && c.mark_id.as_deref() == Some(id));
@@ -332,7 +341,13 @@ fn apply_closed_op(op: &LinkOp, marks: &mut Vec<Mark>, lyrics: Option<&LyricsFil
                 "original".to_string()
             } else {
                 match op.candidate_id.as_deref().filter(|cid| of_mark(cid, &id)) {
-                    Some(cid) => cid.to_string(),
+                    Some(cid) => {
+                        let c = candidates.iter().find(|c| c.id == cid && c.mark_id.as_deref() == Some(id.as_str()));
+                        if c.is_some_and(|c| !candidate_version_matches(op, c, f)) {
+                            return rejected(op, Some(&id), "candidate_version_changed");
+                        }
+                        cid.to_string()
+                    }
                     None => return rejected(op, Some(&id), "candidate_not_found"),
                 }
             };
@@ -489,8 +504,12 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
                 return applied(op, Some(&id));
             }
             let fits = op.candidate_id.as_deref().and_then(|cid| app.candidates.iter().find(|c| c.id == cid && c.mark_id.as_deref() == Some(id.as_str())));
-            match fits.filter(|c| ProjectFiles::new(dir).path(&c.file).exists()).map(|c| c.id.clone()) {
-                Some(cid) => {
+            let files = ProjectFiles::new(dir);
+            match fits.filter(|c| files.path(&c.file).exists()) {
+                // the phone heard another version of this fix (made again since): it has to listen again
+                Some(c) if !candidate_version_matches(op, c, &files) => rejected(op, Some(&id), "candidate_version_changed"),
+                Some(c) => {
+                    let cid = c.id.clone();
                     app.choose(Some(&cid), Some(&id));
                     applied(op, Some(&id))
                 }

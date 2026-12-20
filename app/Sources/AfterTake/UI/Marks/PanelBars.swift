@@ -77,108 +77,198 @@ struct DecisionBar: View {
     @ObservedObject var model: AppModel
     let mark: Mark
 
+    static let buttonHeight: CGFloat = 38
+    static let buttonFontSize: CGFloat = 14.5
+    static let horizontalPadding: CGFloat = 12
+    static let buttonPadding: CGFloat = 14
+    static let buttonSpacing: CGFloat = 8
+    static let archiveIconSize: CGFloat = 38
+
+    static func shouldShowArchive(shownCount: Int, shelvedCount: Int) -> Bool {
+        shownCount >= 2 || (shownCount >= 1 && shelvedCount > 0)
+    }
+
+    static func canCommit(targetMarkID: String, targetCandidateID: String?, currentSelectedMarkID: String?, currentHeardCandidateID: String?) -> Bool {
+        currentSelectedMarkID == targetMarkID && currentHeardCandidateID == targetCandidateID
+    }
+
+    private func currentHeardCandidate() -> Candidate? {
+        model.activeSlot == 0 ? nil : model.candidate(slot: model.activeSlot).flatMap { $0.mark_id == mark.id ? $0 : nil }
+    }
+
     var body: some View {
-        let heard: Candidate? = model.activeSlot == 0 ? nil
-            : model.candidate(slot: model.activeSlot).flatMap { $0.mark_id == mark.id ? $0 : nil }
+        let fixes = model.shownCandidates(for: mark.id)
+        let shelved = model.archivedCandidates(for: mark.id)
+        let hasComparable = !fixes.isEmpty || !shelved.isEmpty || mark.status == "resolved"
+        let heard = currentHeardCandidate()
         let chosenID = mark.chosen_candidate_id
         let isChoice = heard != nil && heard?.id == chosenID
-        let shelved = model.archivedCandidates(for: mark.id)
+        let showArchive = Self.shouldShowArchive(shownCount: fixes.count, shelvedCount: shelved.count)
+        let archiveDisabled = heard == nil || isChoice || shelved.contains { $0.id == heard?.id }
+        let targetMarkID = mark.id
+        let targetHeardID = heard?.id
+        let hearingDiff = heard != nil && model.hearingRemoved
+        let buttonRowSpacing = Self.buttonSpacing
+
         VStack(spacing: 0) {
             Rectangle().fill(Color(Theme.line2)).frame(height: 1)
-            HStack(spacing: 7) {
-                if heard != nil, !isChoice {
-                    Button { model.choose(heard, for: mark.id) } label: { Text("이걸로 선택").lineLimit(1).frame(maxWidth: .infinity) }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .help(String(localized: "이 수정본으로 선택"))
-                } else {
-                    Button {} label: { Text("이걸로 선택").lineLimit(1).frame(maxWidth: .infinity) }
-                        .buttonStyle(OutlineButtonStyle(tall: true))
-                        .disabled(true)
-                        .help(isChoice ? String(localized: "지금 듣는 수정본이 선택돼 있어요") : String(localized: "수정본을 듣는 동안 그 수정본을 골라요"))
+            VStack(spacing: 6) {
+                if hearingDiff {
+                    Text("차이(빠진 소리)만 듣는 중")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if heard == nil && !isChoice && hasComparable {
+                    Text("수정본을 들으면 고를 수 있어요")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if heard == nil, chosenID == nil {
-                    Button { model.choose(nil, for: mark.id) } label: { Text("원본 유지").lineLimit(1) }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .help(String(localized: "수정하지 않고 원본 유지"))
+                if showArchive {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: buttonRowSpacing) {
+                            chooseSlot(heard: heard, isChoice: isChoice, hearingDiff: hearingDiff, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                            keepOriginalSlot(hasComparable: hasComparable, heard: heard, chosenID: chosenID, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                            archiveIconButton(heard: heard, disabled: archiveDisabled, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                        }
+                        VStack(spacing: 6) {
+                            HStack(spacing: buttonRowSpacing) {
+                                chooseSlot(heard: heard, isChoice: isChoice, hearingDiff: hearingDiff, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                                keepOriginalSlot(hasComparable: hasComparable, heard: heard, chosenID: chosenID, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                            }
+                            archiveFullButton(heard: heard, disabled: archiveDisabled, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                        }
+                    }
                 } else {
-                    Button { model.choose(nil, for: mark.id) } label: { Text("원본 유지").lineLimit(1) }
-                        .buttonStyle(OutlineButtonStyle(tall: true))
-                        .disabled(chosenID == "original")
-                        .help(String(localized: "수정하지 않고 원본 유지"))
+                    HStack(spacing: buttonRowSpacing) {
+                        chooseSlot(heard: heard, isChoice: isChoice, hearingDiff: hearingDiff, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                        keepOriginalSlot(hasComparable: hasComparable, heard: heard, chosenID: chosenID, targetMarkID: targetMarkID, targetHeardID: targetHeardID)
+                    }
                 }
-                Button { if let c = heard { model.archive([c]) } } label: { Text("보관").lineLimit(1) }
-                    .buttonStyle(OutlineButtonStyle(tall: true))
-                    .disabled(heard == nil || isChoice || shelved.contains { $0.id == heard?.id })
-                    .help("안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요")
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, Self.horizontalPadding).padding(.vertical, 10)
         }
         .background(Color(Theme.panel))
     }
-}
 
-struct SaveFooterBar: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(subtitle)
-                        .font(.system(size: 11.5, weight: model.staleChosenMarkNumbers.isEmpty ? .regular : .medium))
-                        .foregroundStyle(Color(model.staleChosenMarkNumbers.isEmpty ? Theme.sub : Theme.accentText))
-                        .lineLimit(1)
-                    if let e = model.lastExport {
-                        Text("최근 저장: \(e.lastPathComponent)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Color(Theme.sub))
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if model.masterWork != nil {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text("처리 중…").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                    }
-                } else {
-                    // the next thing to do is the one black button: choosing while markers wait, saving after
-                    let choosing = model.markCounts.toChoose > 0
-                    Button { model.showSaveSheet = true } label: {
-                        HStack(spacing: 5) {
-                            Text("고친 곡 저장…").lineLimit(1)
-                            KeyHint(key: "⌘S", ink: choosing ? Theme.sub : Theme.primaryInk)
-                        }
-                        .fixedSize()   // the line beside it gives way, not the button (English is wider)
-                    }
-                    .buttonStyle(SaveButtonStyle(primary: !choosing))
-                    .help("지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)")
-                }
+    @ViewBuilder
+    private func chooseSlot(heard: Candidate?, isChoice: Bool, hearingDiff: Bool, targetMarkID: String, targetHeardID: String?) -> some View {
+        if hearingDiff {
+            Button {
+                if let c = heard { model.listen(to: c, at: targetMarkID, removed: false) }
+            } label: {
+                Text("수정본 전체 듣기")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .studioBar(edge: .top)
+            .buttonStyle(DecisionButtonStyle(primary: true))
+            .help(String(localized: "빠진 소리가 아니라 완성된 수정본 소리를 듣고 선택하세요"))
+        } else if isChoice {
+            HStack(spacing: 6) {
+                CheckGlyph().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                    .frame(width: 11, height: 11)
+                Text("선택됨")
+                    .font(.system(size: Self.buttonFontSize, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.buttonHeight)
+            .accessibilityElement(children: .combine)
+        } else {
+            Button {
+                guard Self.canCommit(targetMarkID: targetMarkID, targetCandidateID: targetHeardID,
+                                     currentSelectedMarkID: model.selectedMarkID, currentHeardCandidateID: currentHeardCandidate()?.id),
+                      !model.hearingRemoved,
+                      let c = heard else { return }
+                model.choose(c, for: targetMarkID)
+            } label: {
+                Text("이걸로 선택")
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(DecisionButtonStyle(primary: heard != nil))
+            .disabled(heard == nil)
+            .help(heard != nil ? String(localized: "이 수정본으로 선택") : String(localized: "수정본을 듣는 동안 그 수정본을 골라요"))
         }
     }
 
-    private var subtitle: String {
-        if !model.staleChosenMarkNumbers.isEmpty {
-            return String(localized: "마커 \(MasterSection.list(model.staleChosenMarkNumbers)) 위치 변경됨, 다시 만들기 필요")
+    private func keepOriginalSlot(hasComparable: Bool, heard: Candidate?, chosenID: String?, targetMarkID: String, targetHeardID: String?) -> some View {
+        let keepTitle = String(localized: "mark.decision.keepOriginal", defaultValue: "원본 유지", comment: "Action button to keep the original audio without applying a fix")
+        let isPrimary = hasComparable && heard == nil && chosenID == nil
+        return Button {
+            guard Self.canCommit(targetMarkID: targetMarkID, targetCandidateID: targetHeardID,
+                                 currentSelectedMarkID: model.selectedMarkID, currentHeardCandidateID: currentHeardCandidate()?.id) else { return }
+            model.choose(nil, for: targetMarkID)
+        } label: {
+            Text(keepTitle)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        let n = model.chosenFixes.count
-        if n > 0 { return String(localized: "고른 수정 \(n)곳 적용해 저장") }
-        return String(localized: "원곡 다듬기, 파일로 저장")
+        .buttonStyle(DecisionButtonStyle(primary: isPrimary))
+        .disabled(chosenID == "original")
+        .help(String(localized: "수정하지 않고 원본 유지"))
+    }
+
+    private func archiveIconButton(heard: Candidate?, disabled: Bool, targetMarkID: String, targetHeardID: String?) -> some View {
+        Button {
+            guard Self.canCommit(targetMarkID: targetMarkID, targetCandidateID: targetHeardID,
+                                 currentSelectedMarkID: model.selectedMarkID, currentHeardCandidateID: currentHeardCandidate()?.id),
+                  let c = heard else { return }
+            model.archive([c])
+        } label: {
+            Image(systemName: "archivebox")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color(Theme.ink))
+                .frame(width: Self.archiveIconSize, height: Self.buttonHeight)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(Theme.lane)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .accessibilityLabel(String(localized: "보관"))
+        .help("안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요")
+    }
+
+    private func archiveFullButton(heard: Candidate?, disabled: Bool, targetMarkID: String, targetHeardID: String?) -> some View {
+        Button {
+            guard Self.canCommit(targetMarkID: targetMarkID, targetCandidateID: targetHeardID,
+                                 currentSelectedMarkID: model.selectedMarkID, currentHeardCandidateID: currentHeardCandidate()?.id),
+                  let c = heard else { return }
+            model.archive([c])
+        } label: {
+            Text("보관")
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(DecisionButtonStyle(primary: false))
+        .disabled(disabled)
+        .help("안 쓸 수정본을 접어 둬요. 번호와 숫자 키는 그대로예요")
     }
 }
 
-/// 고친 곡 저장… in the panel's footer: black once nothing waits for a choice, a grey button until then.
-private struct SaveButtonStyle: ButtonStyle {
+private struct DecisionButtonStyle: ButtonStyle {
     let primary: Bool
+    @Environment(\.isEnabled) private var enabled
+
     func makeBody(configuration: Configuration) -> some View {
-        if primary {
-            PrimaryButtonStyle().makeBody(configuration: configuration)
-        } else {
-            OutlineButtonStyle(tall: true).makeBody(configuration: configuration)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.72) {
+            configuration.label
+                .font(.system(size: DecisionBar.buttonFontSize, weight: .semibold))
+                .foregroundStyle(Color(primary ? Theme.primaryInk : Theme.ink))
+                .padding(.horizontal, DecisionBar.buttonPadding)
+                .frame(height: DecisionBar.buttonHeight)
+                .background(shape.fill(Color(primary ? Theme.ink : Theme.lane)))
+                .overlay { if !primary { shape.strokeBorder(Color(Theme.edge), lineWidth: 1) } }
+                .contentShape(Rectangle())
         }
+        .opacity(enabled ? 1 : 0.4)
     }
 }

@@ -141,6 +141,64 @@ final class FocusTests: XCTestCase {
         XCTAssertEqual(beat.keysBack, 2)
     }
 
+    func testUnifiedMarkDetailMemoClickAndEscFollowTimelineRules() throws {
+        let model = AppModel()
+        let mark = Mark(id: "m1", start: 0.2, end: 0.8, kind: .noise, note: "칙", amount: .normal,
+                        keep: ["melody", "timing"], anchor: nil, status: "open",
+                        chosen_candidate_id: nil, created: "", updated: "")
+        model.marks = [mark]
+        model.selectedMarkID = mark.id
+
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 1100), styleMask: [.titled],
+                           backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 1100))
+        let detail = NSHostingView(rootView: ScrollView {
+            MarkDetail(model: model, mark: mark)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+        }.frame(width: 344, height: 1100))
+        detail.frame = NSRect(x: 416, y: 0, width: 344, height: 1100)
+        let timeline = TimelineContentView(model: model)
+        timeline.frame = NSRect(x: 0, y: 0, width: 416, height: 1100)
+        root.addSubview(timeline)
+        root.addSubview(detail)
+        win.contentView = root
+        win.orderFront(nil)
+        detail.layoutSubtreeIfNeeded()
+
+        func click(_ p: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0,
+                               windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        func escKey() -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: win.windowNumber,
+                             context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false,
+                             keyCode: 53)!
+        }
+
+        let memoView = try XCTUnwrap(Self.textView(in: detail))
+        let memoCenter = memoView.convert(NSPoint(x: memoView.bounds.midX, y: memoView.bounds.midY), to: nil)
+        XCTAssertTrue(win.makeFirstResponder(memoView))
+        XCTAssertTrue(win.firstResponder is NSTextView)
+
+        // Clicking inside memo keeps focus; clicking timeline returns keys
+        AppDelegate.returnKeysToTimeline(after: click(memoCenter))
+        XCTAssertTrue(win.firstResponder is NSTextView)
+        AppDelegate.returnKeysToTimeline(after: click(NSPoint(x: 100, y: 300)))
+        XCTAssertTrue(win.firstResponder === timeline)
+
+        // Esc while composing Hangul belongs to IME; Esc after unmark returns keys to timeline
+        XCTAssertTrue(win.makeFirstResponder(memoView))
+        let text = try XCTUnwrap(win.firstResponder as? NSTextView)
+        text.setMarkedText("ㅎ", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(AppDelegate.escapeLeavesText(escKey()))
+        text.unmarkText()
+        XCTAssertTrue(AppDelegate.escapeLeavesText(escKey()))
+        XCTAssertTrue(win.firstResponder === timeline)
+    }
+
     private func tempBeat() -> URL {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("focus-beat-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)

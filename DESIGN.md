@@ -101,7 +101,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - `source`(2026-11-23): AI가 `add_marks`로 만든 마커면 `"ai"`, 사용자가 만든 것은 없음. `harmonics`처럼 문자열이라 모르는 값이 와도 파일 전체를 버리지 않는다. 앱은 회색 "AI"로 보인다(아래 "앱 화면").
 - 마커 N(사용자가 말하는 마커 번호)은 marks.json에서의 자리(1부터)다. 앞에 마커가 생기면 뒤의 번호가 바뀐다. 그래서 MCP 도구는 마커를 id로 받고, `get_marks`는 사용자의 "마커 3"을 알아듣도록 번호(`number`)를 함께 준다. 바뀌지 않는 마커 번호는 아직 없다(2026-11-22 패널 개편 때 따로 하기로 했다).
 
-**Candidate**: `{id, number, label, file, mark_id, note, base, region, changed, group, strength, melody, seams, band?, chain?, cards?, stem?, donor?, harmonics?, tones?, aligned_by_samples, duration, created}`(옛 파일에는 `slot`이 있다)
+**Candidate**: `{id, number, label, file, mark_id, note, base, region, changed, group, strength, melody, seams, band?, chain?, cards?, rendered_mark?, stem?, donor?, harmonics?, tones?, aligned_by_samples, duration, created}`(옛 파일에는 `slot`이 있다)
 - `donor`(2026-11-21): 기준만큼 줄이기(다른 반복)가 견준 반복 `{offset, start, end, score, auto, line, section, context_db, clean_db, flags}`. `auto`면 카드에 고른 반복이 없어 엔진이 골랐다. 이때 후보의 `chain`에도 쓴 `offset`이 들어가서 "이펙트로 열기"를 하면 같은 소리가 다시 만들어진다.
 - `harmonics`: 만들 때의 배음 제한("이펙트로 열기"는 이것도 그대로 가져온다. 없으면 제한 없음으로. Codex). 스템에서 클릭 제거가 켜져 마스크를 걸지 않았어도 표시의 설정을 적는다(같은 설정으로 다시 만들면 같은 소리다). `tones`: 고정음 제거가 깎은 높이 `cut`와, 노래 배음과 구별하지 못해 남긴 높이 중 배음 같지 않은 것 `left: [{hz, why: "partial"|"unknown"}]`(앱이 "그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요"라고 알린다). 둘 다 그 카드가 받은 소리(클릭 제거 뒤)에서 잰다(Grok).
 - `number`(2026-11-23): 수정본 번호. 사용자가 "3번 수정본"이라고 부르는 번호이고, 그 마커가 열려 있으면 숫자 키다. 마커마다 1부터 센다(묶음은 `mark_id`, 마커 없는 수정본은 그들끼리 묶음 `""`).
@@ -137,6 +137,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - `band`: 대역만 고친 후보(`band_only`)의 대역 `[fmin, fmax]`.
 - `stem`: 한 악기에서 고친 카드 소리. `{part, name, mag_r, overlap, ok, warn, why}`. `warn`이면 앱이 `why`를 보여 준다.
 - `chain`, `cards`: 처리 카드로 만든 후보. `cards: true`는 사용자의 카드 소리로, 표시마다 하나이고 id는 `cards-<mark_id>`로 고정된다(다시 만들 때마다 같은 id·같은 번호, 새 파일. 고른 것이 그대로 따라간다). `cards: false`는 AI 초안이고, 앱에서 "카드로 열기"를 누르면 그 `chain`이 표시의 카드로 복사된다.
+- `rendered_mark`(2026-12-20): 사용자 카드 소리(`cards-<mark_id>`)를 만들 때의 마커 `{start, end, fmin, fmax, stem, harmonics, chain}`(`start`/`end`는 0.1 ms까지, `chain`은 `check_chain` 형태, 다른 반복 offset을 채우기 전). 고른 카드 소리의 마커가 그 뒤 0.01초 넘게 옮겨졌거나 대역·스템·배음 제한·하는 일이 다른 카드(`master.chain_signature`: 켜져서 무언가 하는 카드만 견준다)로 바뀌면 `master.stale_chosen_marks`가 오래된 수정본으로 보고, 완성본(`master`)과 내보내기(`export`)는 `--allow-stale`(MCP `allow_stale`) 없이는 거절한다. `rendered_mark`가 없는 옛 카드 소리는 `region`(마커 ± `PAD`)이 지금 마커를 덮지 못할 때만 오래된 것으로 본다. 앱(Mac·Windows)도 같은 규칙으로 다시 열어도 경고를 유지하고, 허용해 만든 완성본에는 `warnings`의 `stale`이 남는다.
 
 **AI가 만든 마커** (`engine/src/aftertake_engine/ai_marks.py`, MCP `add_marks`, 2026-11-23)
 - 사용자: "mcp로 ai가 마커를 직접 못만드는 문제". marks.json은 앱만 쓰므로, AI의 마커는 엔진 파일 `ai_marks.json`에 들어가고 앱이 받아 marks.json에 진짜 마커로 넣는다(같은 id, `source: "ai"`).

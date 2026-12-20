@@ -19,6 +19,9 @@ struct SetupGuideSheet: View {
     }
 
     @State private var tool: AITool = .claude
+    @AppStorage("guideSeen.aiConnect") private var guideSeenAIConnect = false
+    @AppStorage("onboardingSkipped") private var onboardingSkipped = false
+    @State private var showGuideOverlay = false
 
     private var uvCmd: String { model.engineUVPath ?? "uv" }
     private var enginePath: String { Paths.engineDir.path }
@@ -47,6 +50,18 @@ struct SetupGuideSheet: View {
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Color(Theme.ink))
                 Spacer()
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { showGuideOverlay = true }
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.sub))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "AI 연결 안내 다시 보기"))
+                .accessibilityLabel(String(localized: "AI 연결 안내 다시 보기"))
                 Button("상태 다시 확인") { model.refreshEnvironmentStatus(force: true) }
                     .buttonStyle(OutlineButtonStyle())
             }
@@ -102,6 +117,7 @@ struct SetupGuideSheet: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .studioCard()
+            .anchorPreference(key: AISetupAnchorKey.self, value: .bounds) { [.engineCard: $0] }
 
             // 2. AI MCP setup
             VStack(alignment: .leading, spacing: 10) {
@@ -127,20 +143,23 @@ struct SetupGuideSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Segmented(items: AITool.allCases.map { ($0, $0.name) }, selection: $tool, compact: true)
+                VStack(alignment: .leading, spacing: 10) {
+                    Segmented(items: AITool.allCases.map { ($0, $0.name) }, selection: $tool, compact: true)
 
-                HStack(spacing: 8) {
-                    Text(verbatim: registerCommand)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(Color(Theme.ink))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("명령 복사") { copy(registerCommand) }
-                        .buttonStyle(OutlineButtonStyle())
+                    HStack(spacing: 8) {
+                        Text(verbatim: registerCommand)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Color(Theme.ink))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("명령 복사") { copy(registerCommand) }
+                            .buttonStyle(OutlineButtonStyle())
+                    }
+                    .padding(9)
+                    .studioWell(radius: 7)
                 }
-                .padding(9)
-                .studioWell(radius: 7)
+                .anchorPreference(key: AISetupAnchorKey.self, value: .bounds) { [.aiCommandBlock: $0] }
 
                 if tool == .codex {
                     Text("Codex를 쓸 때는 ~/.codex/config.toml의 [mcp_servers.aftertake] 아래에 tool_timeout_sec = 600을 넣어 두면 큰 곡 가져오기가 시간 초과로 끊기지 않아요.")
@@ -161,6 +180,41 @@ struct SetupGuideSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .studioCard()
 
+            // 3. Optional local AI packages (local stem split, pitch, search): where 설치 안내 on a missing
+            // stem runtime lands, so it is never a dead end
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("로컬 AI 선택 패키지 (스템 분리용)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                    Spacer()
+                    Text(Self.isAppleSilicon ? "ml-mlx" : "ml-onnx")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Color(Theme.sub))
+                }
+                Text(Self.isAppleSilicon
+                     ? String(localized: "로컬 스템 분리가 “MLX 모듈이 없어요”로 멈추면 터미널에 아래 명령을 한 번 붙여넣고 다시 시도하세요. Apple Silicon Mac용 패키지예요.")
+                     : String(localized: "로컬 스템 분리가 “ONNX Runtime이 없어요”로 멈추면 터미널에 아래 명령을 한 번 붙여넣고 다시 시도하세요."))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Text(verbatim: mlExtraCommand)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Color(Theme.ink))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("명령 복사") { copy(mlExtraCommand) }
+                        .buttonStyle(OutlineButtonStyle())
+                }
+                .padding(9)
+                .studioWell(radius: 7)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .studioCard()
+
             HStack {
                 Spacer()
                 Button("닫기") { dismiss() }
@@ -168,9 +222,54 @@ struct SetupGuideSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 580)
+        .frame(width: 620)
+        .frame(minHeight: 500, alignment: .topLeading)
         .background(Color(Theme.bg))
+        .overlayPreferenceValue(AISetupAnchorKey.self) { anchors in
+            if showGuideOverlay {
+                AISetupSpotlightOverlay(
+                    engineReady: model.engineReady,
+                    uvInstalled: model.engineUVPath != nil,
+                    anchors: anchors,
+                    onDismiss: {
+                        guideSeenAIConnect = true
+                        withAnimation(.easeOut(duration: 0.18)) { showGuideOverlay = false }
+                    },
+                    onDisableAll: {
+                        onboardingSkipped = true
+                        guideSeenAIConnect = true
+                        withAnimation(.easeOut(duration: 0.18)) { showGuideOverlay = false }
+                    }
+                )
+                .transition(.opacity)
+            }
+        }
+        .onAppear {
+            guard AppModel.showsHints, NSClassFromString("XCTestCase") == nil,
+                  !guideSeenAIConnect, !onboardingSkipped else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                guard !guideSeenAIConnect, !onboardingSkipped else { return }
+                withAnimation(.easeOut(duration: 0.22)) { showGuideOverlay = true }
+            }
+        }
     }
+
+    /// Apple silicon runs the MLX build of the local AI packages; an Intel Mac the ONNX Runtime one.
+    static var isAppleSilicon: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// The one-line install of the optional local AI packages for this Mac, in the engine folder.
+    static func mlExtraCommand(enginePath: String, uv: String = "uv", appleSilicon: Bool = isAppleSilicon) -> String {
+        let quotedUV = uv.contains(" ") ? "\"\(uv)\"" : uv
+        return "cd \"\(enginePath)\" && \(quotedUV) sync --extra \(appleSilicon ? "ml-mlx" : "ml-onnx")"
+    }
+
+    private var mlExtraCommand: String { Self.mlExtraCommand(enginePath: enginePath, uv: uvCmd) }
 
     private var mcpSummaryLabel: String {
         switch model.mcpStatus {

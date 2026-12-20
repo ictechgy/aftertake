@@ -87,6 +87,7 @@ struct TermsAndNoticesSheet: View {
                             Text("• SubRoformer 48k (4스템 고품질 · 약 207 MB MLX / ONNX): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 조건 안내 동의가 필요합니다.")
                             Text("• SCNet Base / SCNet-large (4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.")
                             Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)입니다. 상업 음원 제작에는 권장하지 않습니다.")
+                            Text("• DeFormer (12스템): 가중치가 CC-BY-NC-4.0(비상업)이라 AfterTake는 내려받거나 번들하지 않습니다. 사용자가 직접 설치한 외부 러너(사용자 지정 러너 프리셋)로만 실행되며, 그 결과는 비상업 조건이 붙은 스템으로 표시됩니다.")
                             Text("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.")
                         }
                         .font(.system(size: 11.5))
@@ -109,7 +110,21 @@ struct TermsAndNoticesSheet: View {
 
                 Card {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("3. 사용자 책임 및 상업 발매 안내")
+                        Text("3. Suno와의 관계 및 상표")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        Text("AfterTake는 독립 프로젝트로, Suno가 만들거나 제휴·보증한 제품이 아닙니다. Suno는 해당 권리자의 상표이며, 이름은 호환 대상을 설명하기 위해서만 씁니다. AfterTake는 사용자의 AI 도구와 사용자 본인의 Suno 계정으로 공식 Suno MCP/API만 사용하고, Suno 요청에 드는 크레딧과 이용 조건은 Suno가 정합니다.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Card {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("4. 사용자 책임 및 상업 발매 안내")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
                         Text("원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘외부 무손실 WAV 가져오기…’) 사용을 권장합니다.")

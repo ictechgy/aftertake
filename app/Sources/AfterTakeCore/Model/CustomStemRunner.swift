@@ -74,6 +74,23 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         args: ["/path/to/my_split.py", "{input}", "{output_dir}"],
         sample_locked: "auto"
     )
+
+    public static let deformerPreset = CustomStemRunner(
+        id: "",
+        name: "DeFormer CLI (비상업·연구용)",
+        executable: "pixi",
+        args: [
+            "run",
+            "--manifest-path", "/path/to/DeFormer/pixi.toml",
+            "separate",
+            "--ckpt", "/path/to/deformer_m.pt",
+            "{input}",
+            "-o", "{output_dir}",
+        ],
+        sample_locked: "auto",
+        terms_url: "https://huggingface.co/facebook/DeFormer",
+        commercial_cleared: false
+    )
 }
 
 public enum CustomStemRunnerError: LocalizedError, Equatable, Sendable {

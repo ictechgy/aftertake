@@ -56,10 +56,42 @@ internal sealed class Shortcuts
                 else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.BeatRedo(); else _core.BeatUndo(); _ = _host.RefreshStateAsync(); }
                 return;
             }
-            if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
+            if (ctrl && e.Key == Windows.System.VirtualKey.Number0) { _ = _host.ToggleDetailStageAsync(); }
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Number1) { _core.ToggleTakesFold(); _ = _host.RefreshStateAsync(); }
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Number2)
+            {
+                bool on = _host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
+                _core.SetShowSpectrum(on);
+                if (!on) _timeline.ClearSpectrum();
+                _ = _host.RefreshStateAsync();
+            }
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Number3)
+            {
+                if (_host.State?["folds"]?["has_notes"]?.GetValue<bool>() == true)
+                {
+                    bool notesShown = _host.State?["folds"]?["notes_shown"]?.GetValue<bool>() == true;
+                    _core.SetNotesShown(!notesShown);
+                    _ = _host.RefreshStateAsync();
+                }
+            }
+            else if (ctrl && e.Key == Windows.System.VirtualKey.Number4)
+            {
+                if (_host.State?["folds"]?["has_stems"]?.GetValue<bool>() == true)
+                {
+                    bool stemsShown = _host.State?["folds"]?["show_stems"]?.GetValue<bool>() == true;
+                    _core.SetShowStems(!stemsShown);
+                    _ = _host.RefreshStateAsync();
+                }
+            }
+            else if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
             else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.Redo(); else _core.Undo(); _ = _host.RefreshStateAsync(); }
             else if ((int)e.Key == 0xC0) _core.ToggleAB(); // VK_OEM_3: the backtick key
+            else if ((int)e.Key == 0xDB) _host.StepSpeed(-1); // VK_OEM_4: [
+            else if ((int)e.Key == 0xDD) _host.StepSpeed(1); // VK_OEM_6: ]
             else if (e.Key == Windows.System.VirtualKey.R) _core.ToggleRemoved();
+            else if (e.Key == Windows.System.VirtualKey.B) _core.ToggleBandSolo();
+            else if (e.Key == Windows.System.VirtualKey.F) _timeline.ResetZoom();
+            else if (e.Key == Windows.System.VirtualKey.Home) _core.SongSeek(0);
             else if (e.Key == Windows.System.VirtualKey.M) { _host.SelectMark(_core.AddMark()); _ = _host.RefreshStateAsync(); }
             else if (e.Key == Windows.System.VirtualKey.L && _core.TrySnapshot(out var s)) _core.SongSetLooping(!s.IsLooping);
             else if (e.Key == Windows.System.VirtualKey.Escape) { _core.CloseMark(); _ = _host.RefreshStateAsync(); }

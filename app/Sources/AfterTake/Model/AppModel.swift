@@ -22,6 +22,31 @@ struct LineSpan: Equatable {
     var words: Range<Int>   // indices into AppModel.words
 }
 
+/// The song's three tools, each a page of the right panel.
+enum PanePage: CaseIterable, Equatable {
+    case checkup, stems, master
+
+    var title: String {
+        switch self {
+        case .checkup: return String(localized: "곡 점검")
+        case .stems: return String(localized: "스템 분리")
+        case .master: return String(localized: "완성본")
+        }
+    }
+
+    /// Compact title for the permanent 32pt tool strip across all 4 languages.
+    var stripTitle: String {
+        switch self {
+        case .checkup:
+            return String(localized: "pane.tool.checkup", defaultValue: "곡 점검", comment: "Compact strip label for song checkup")
+        case .stems:
+            return String(localized: "pane.tool.stems", defaultValue: "스템 분리", comment: "Compact strip label for stem separation")
+        case .master:
+            return String(localized: "pane.tool.master", defaultValue: "완성본", comment: "Compact strip label for finished song")
+        }
+    }
+}
+
 /// The playhead, kept apart from AppModel so only the views that show time redraw at 60 Hz.
 @MainActor
 final class PlayClock: ObservableObject {
@@ -58,6 +83,9 @@ final class AppModel: ObservableObject {
     @Published var stems: StemsFile?
     /// A local split (stems-local) running.
     @Published var splittingStems = false
+    /// A local AI split (engine `stems-local`, which may download its model first) is running: the one stem job
+    /// the 스템 다운로드 안내 is about (not 이전 스템 되돌리기 or a custom runner, which also set `splittingStems`).
+    @Published var localModelSplitRunning = false
     @Published var vocalRetakeMark: Mark?
     /// A MIDI import running.
     @Published var importingMIDI = false
@@ -83,6 +111,8 @@ final class AppModel: ObservableObject {
     @Published var mutedStems: Set<String> = []
     /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
     @Published var renderingMarkID: String?
+    /// Latest card-render failure summary per marker ID for inline retry display in MarkDetail.
+    @Published var renderFailed: [String: String] = [:]
 
     // 완성본: the chosen fixes put together by the engine (master.json), played in its own slot
     @Published var master: MasterFile?
@@ -122,6 +152,30 @@ final class AppModel: ObservableObject {
     @Published var showShortcuts = false
     @Published var showLinkSheet = false
     @Published var showNoticesSheet = false
+    @Published var showHelpSheet = false
+    @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
+    @Published var lastClosedMarkID: String?
+    @Published var focusedFindingID: String?
+    @Published var hasPlayedCurrentSong = false
+    @Published var onboardingReplayToken = 0
+    @Published var revealStemsToken = 0
+    @Published var pendingStemAction: PendingStemAction? = nil
+    /// Non-persisted temporary loop window created when the user presses `구간 반복` / `L` with no selection or mark.
+    @Published var adHocLoopRange: ClosedRange<Double>? = nil
+    /// Live visible rects inside `TimelineContentView` (flipped local coordinates) for contextual spotlight cutouts.
+    @Published var timelineSpectroRect: CGRect = .zero
+    @Published var timelineStemsGutterRect: CGRect = .zero
+
+    enum PendingStemAction: String, Identifiable {
+        case localVocals
+        case localFourStems
+        case restoreBackup
+        var id: String { rawValue }
+    }
+
+    var hasActiveProjectJob: Bool {
+        activeJobs.contains { projectJobIDs.contains($0.id) }
+    }
     @Published var showingImportStemsSheet = false
     @Published var importStemsPresetSampleLocked = false
     @Published var showingCustomStemRunnersSheet = false
@@ -141,6 +195,9 @@ final class AppModel: ObservableObject {
     var linkServer: AfterTakeLinkServer?
     let linkDeviceStore = UserDefaultsLinkDeviceStore()
     let linkSummaryCache = LinkSummaryCache()
+    @Published var recentSummaries: [URL: ProjectListSummary] = [:]
+    let projectSummaryCache = ProjectListSummaryCache()
+    var recentSummaryTask: Task<Void, Never>?
     var linkServerID: String {
         if let existing = UserDefaults.standard.string(forKey: "afterTakeLink.serverID"), !existing.isEmpty {
             return existing
@@ -151,6 +208,15 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var canUndo = false
     @Published var staleChosenMarks: Set<String> = []
+    struct StrengthBaseline: Equatable {
+        let baseAmount: MarkAmount
+        let chain: [ChainCard]
+        let harmonics: String?
+        let stem: String?
+    }
+    var strengthBaselines: [String: StrengthBaseline] = [:]
+    var renderGeneration: [String: UInt64] = [:]
+    var autoCheckupTriedRoot: URL?
     @Published var engineUVPath: String?
     @Published var engineDirPresent = false
     @Published var mcpStatus: MCPConnectionStatus = .notConnected
@@ -173,8 +239,36 @@ final class AppModel: ObservableObject {
     private var undoObservers: [NSObjectProtocol] = []
     var markDragStart: [String: (start: Double, end: Double)] = [:]
 
+    /// Marks whose chosen fix is their own card fix made at another place or with other settings than the mark
+    /// has now: the changes seen this session (`staleChosenMarks`) and what the files say (`persistentStaleMarkIDs`),
+    /// so neither reopening the project nor choosing the same fix again hides it. The 완성본 and the export are
+    /// refused for these unless the user keeps the old fix on purpose (SaveSongSheet, engine `--allow-stale`).
+    var staleChosenMarkIDs: Set<String> { staleChosenMarks.union(persistentStaleMarkIDs) }
+
+    /// Marks whose chosen `cards-<mark>` fix does not match the mark by the candidate's `rendered_mark` (or, for
+    /// an older fix without one, the mark reaching outside the stretch that was rendered). Engine
+    /// `master.stale_chosen_marks` decides the same way.
+    var persistentStaleMarkIDs: Set<String> {
+        var out: Set<String> = []
+        for m in marks {
+            guard m.chosen_candidate_id == "cards-\(m.id)",
+                  let c = candidates.first(where: { $0.id == "cards-\(m.id)" }) else { continue }
+            if !Self.staleReasons(m, c).isEmpty { out.insert(m.id) }
+        }
+        return out
+    }
+
+    /// Why the card fix `c` no longer matches the mark `m` (empty when it does).
+    static func staleReasons(_ m: Mark, _ c: Candidate) -> [String] {
+        let current = (m.chain?.isEmpty == false) ? m.chain! : defaultChain(for: m)
+        return RenderedMark.staleReasons(record: c.rendered_mark, region: c.region, start: m.start, end: m.end,
+                                         fmin: m.fmin, fmax: m.fmax, stem: m.stem, harmonics: m.harmonics,
+                                         currentChain: current)
+    }
+
     var staleChosenMarkNumbers: [Int] {
-        marks.enumerated().compactMap { i, m in staleChosenMarks.contains(m.id) ? i + 1 : nil }
+        let ids = staleChosenMarkIDs
+        return marks.enumerated().compactMap { i, m in ids.contains(m.id) ? i + 1 : nil }
     }
 
     struct AppJob: Identifiable, Equatable {
@@ -206,7 +300,8 @@ final class AppModel: ObservableObject {
             case retryBeats(force: Bool)
             case retryCheckup
             case retryBuildMaster
-            case retryExport(dir: URL, exportDAW: String?, exportFormat: String?)
+            case retryExport(dir: URL, exportDAW: String?, exportFormat: String?, allowStale: Bool = false)
+            case remakeStaleFixes
             case retryCodec
             case openSetupGuide
         }
@@ -265,7 +360,14 @@ final class AppModel: ObservableObject {
         get { clock.time }
         set { clock.time = newValue }
     }
-    @Published var selection: ClosedRange<Double>? { didSet { if selection == nil, selectionBand != nil { selectionBand = nil } } }
+    @Published var selection: ClosedRange<Double>? {
+        didSet {
+            if selection == nil, selectionBand != nil { selectionBand = nil }
+            if let s = selection, s.upperBound - s.lowerBound > 0.02, adHocLoopRange != nil {
+                adHocLoopRange = nil
+            }
+        }
+    }
     /// A box dragged on the frequency view: the selection's frequency band (Hz). M makes a mark with it.
     @Published var selectionBand: ClosedRange<Double>? { didSet { applyBand() } }
     @Published var selectedMarkID: String? {
@@ -381,23 +483,106 @@ final class AppModel: ObservableObject {
     var analysedClock = 0
     static let analysedLimit = 12
     @Published var looping = false { didSet { applyLoop(); scheduleSession() } }
+    /// Phase 1 (2026-12-18): short range markers pad out to 3 s for context by default in all views;
+    /// toggled live via "구간만 듣기" / "앞뒤 3초 포함" without saving to disk.
+    @Published var padShortLoop = true {
+        didSet {
+            guard padShortLoop != oldValue else { return }
+            selectionChanged()
+        }
+    }
+    /// Session-scoped intent: user explicitly turned loop off via L / button, so listening/switching marks
+    /// won't auto-re-enable loop until the user turns loop back on or changes song.
+    @Published var userDisabledLoop = false
     /// 재생 속도 (0.5, 0.75, 1): slower with the pitch kept, for hearing a fast spot.
     @Published var speed: Float = 1 { didSet { player?.rate = speed } }
     static let speeds: [Float] = [0.25, 0.5, 0.75, 1]
 
-    /// 쉽게 다듬기 | 자세히 고치기 (2026-12-13): the song screen's easy side, for someone who has never used an audio
-    /// tool. The same song, markers and fixed versions as the detailed side; only what is shown and asked differs
-    /// (UI/EasyPanel.swift, AppModel+Easy.swift). On until turned off, like the beat screen's 쉽게 만들기.
-    @Published var songEasy: Bool = AppModel.easyAtStart {
+    /// Whether the bottom detail stage (zoomed waveform, take comparison lanes, spectrogram, notes, stems) is open.
+    /// Closed by default for new installs so the whole-song waveform fills the stage; toggled via 정밀 보기, ⌘0, or ⌘2.
+    @Published var showDetailStage: Bool = AppModel.detailStageAtStart {
         didSet {
-            guard songEasy != oldValue else { return }
-            if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(songEasy, forKey: "songEasy") }
-            if songEasy, pickedNote != nil { pickedNote = nil }
-            if looping { applyLoop() }   // a short marker's loop is wider on the easy side
+            guard showDetailStage != oldValue else { return }
+            if !Self.debugRun, !Self.underTest {
+                UserDefaults.standard.set(showDetailStage, forKey: "showDetailStage")
+            }
+            if !showDetailStage, pickedNote != nil { pickedNote = nil }
         }
     }
-    /// The spectrogram as the timeline draws it: the easy side has none.
-    var spectrumShown: Bool { showSpectrum && !songEasy }
+    /// Bumped when ⌘2 asks to reveal the spectrogram even though `showSpectrum` was already true in preferences.
+    @Published var spectrumRevealSerial = 0
+    /// The spectrogram as the timeline draws it: shown only while the detail stage is open.
+    var spectrumShown: Bool { showDetailStage && showSpectrum }
+
+    func setDetailStage(_ open: Bool) {
+        if showDetailStage != open { showDetailStage = open }
+        if open, showSpectrum { ensureLoadedSpectrograms() }
+    }
+
+    func openTool(_ page: PanePage) {
+        activePanePage = page
+    }
+
+    func showTool(_ page: PanePage) {
+        activePanePage = page
+    }
+
+    func closeTool() {
+        activePanePage = nil
+    }
+
+    func jumpToStems() {
+        if !showDetailStage { showDetailStage = true }
+        showStems = true
+        revealStemsToken &+= 1
+    }
+
+    func revealStemsAfterSplit() {
+        if !showDetailStage { showDetailStage = true }
+        showStems = true
+        let count = stems?.present.count ?? 0
+        if selectedMarkID == nil && vocalRetakeMark == nil {
+            revealStemsToken &+= 1
+            if count > 0 {
+                status = String(localized: "스템 \(count)개가 왼쪽 줄에 생겼어요")
+            }
+        } else if count > 0 {
+            status = String(localized: "스템 \(count)개가 왼쪽 줄에 생겼어요")
+        }
+    }
+
+    func replayOnboarding() {
+        onboardingReplayToken &+= 1
+    }
+
+    func setSpectrumVisible(_ on: Bool) {
+        if on {
+            if !showDetailStage { showDetailStage = true }
+            if !showSpectrum {
+                showSpectrum = true
+            } else {
+                ensureLoadedSpectrograms()
+                spectrumRevealSerial &+= 1
+            }
+        } else {
+            showSpectrum = false
+        }
+    }
+
+    func setTakesExpandedFromMenu(_ expanded: Bool) {
+        if expanded && !showDetailStage { showDetailStage = true }
+        setTakesFolded(!expanded)
+    }
+
+    func setNotesVisibleFromMenu(_ on: Bool) {
+        if on && !showDetailStage { showDetailStage = true }
+        setNotesShown(on)
+    }
+
+    func setStemsVisibleFromMenu(_ on: Bool) {
+        if on && !showDetailStage { showDetailStage = true }
+        showStems = on
+    }
 
     /// [ / ]: one step slower or faster.
     func stepSpeed(_ dir: Int) {
@@ -435,35 +620,108 @@ final class AppModel: ObservableObject {
               stemFourModels.contains(saved) else { return "subroformer" }
         return saved
     }
+    /// User-selectable app appearance (`system`, `light`, `dark`).
+    enum AppAppearance: String, CaseIterable, Sendable {
+        case system
+        case light
+        case dark
+
+        var nsAppearance: NSAppearance? {
+            switch self {
+            case .system: return nil
+            case .light: return NSAppearance(named: .aqua)
+            case .dark: return NSAppearance(named: .darkAqua)
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .system: return "circle.lefthalf.filled"
+            case .light: return "sun.max"
+            case .dark: return "moon"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .system: return String(localized: "시스템")
+            case .light: return String(localized: "라이트")
+            case .dark: return String(localized: "다크")
+            }
+        }
+
+        var menuLabel: String {
+            switch self {
+            case .system: return String(localized: "시스템 설정 따르기")
+            case .light: return String(localized: "라이트 모드")
+            case .dark: return String(localized: "다크 모드")
+            }
+        }
+    }
+
+    @Published var appearance: AppAppearance = AppModel.savedAppearance {
+        didSet {
+            guard appearance != oldValue else { return }
+            if !Self.debugRun, !Self.underTest {
+                UserDefaults.standard.set(appearance.rawValue, forKey: "appAppearance")
+            }
+            applyAppearance()
+        }
+    }
+
+    static var savedAppearance: AppAppearance {
+        guard !underTest, let raw = UserDefaults.standard.string(forKey: "appAppearance"),
+              let parsed = AppAppearance(rawValue: raw) else { return .system }
+        return parsed
+    }
+
+    static func resolveNSAppearance(
+        for appearance: AppAppearance,
+        envOverride: String? = ProcessInfo.processInfo.environment["AFTERTAKE_APPEARANCE"]
+    ) -> NSAppearance? {
+        if let envOverride, !envOverride.isEmpty {
+            return NSAppearance(named: envOverride == "dark" ? .darkAqua : .aqua)
+        }
+        return appearance.nsAppearance
+    }
+
+    func applyAppearance() {
+        guard !Self.underTest, let app = NSApp else { return }
+        app.appearance = Self.resolveNSAppearance(for: appearance)
+        for window in app.windows {
+            window.viewsNeedDisplay = true
+        }
+    }
+
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
     @Published var loudnessMatch = true { didSet { applyGains() } }
     /// The frequency picture is for hunting clicks; off unless asked for.
     /// A screenshot run (AFTERTAKE_SNAPSHOT) leaves the user's saved view settings alone.
     static let debugRun = ProcessInfo.processInfo.environment["AFTERTAKE_SNAPSHOT"] != nil
     static let underTest = NSClassFromString("XCTestCase") != nil
-    /// Which side the song screen is on: what the person chose the first time the app opened, or later in 설정
-    /// (2026-12-13; until they choose, the easy side). AFTERTAKE_EASY=1 or 0 says it for a run; screenshot runs and
-    /// tests, written for the detailed side, stay on it unless they ask.
-    static let easyAtStart: Bool = {
-        if let v = ProcessInfo.processInfo.environment["AFTERTAKE_EASY"] { return v == "1" }
-        if debugRun || underTest { return false }
-        return UserDefaults.standard.object(forKey: "songEasy") as? Bool ?? true
-    }()
-    /// Nobody has chosen a side on this Mac yet: the app opens on the question (not in runs that state the side,
-    /// screenshot runs or tests).
-    static let sideNotChosen: Bool = {
-        if ProcessInfo.processInfo.environment["AFTERTAKE_EASY"] != nil || debugRun || underTest { return false }
-        return UserDefaults.standard.object(forKey: "songEasy") == nil
-    }()
-    /// The first-time question (쉽게 다듬기 or 자세히 고치기) fills the window until it is answered.
-    @Published var askSide = AppModel.sideNotChosen
-
-    /// The answer to the first-time question, and 설정's choice: kept even when it is the side already shown.
-    func chooseSide(easy: Bool) {
-        songEasy = easy
-        if !Self.debugRun, !Self.underTest { UserDefaults.standard.set(easy, forKey: "songEasy") }
-        if askSide { askSide = false }
+    /// Resolves whether the bottom detail stage opens at startup, migrating legacy `"songEasy"` preferences once.
+    static func resolveInitialDetailStage(
+        envDetail: String?,
+        envEasy: String?,
+        savedDetail: Bool?,
+        legacyEasy: Bool?,
+        underTestOrDebug: Bool
+    ) -> Bool {
+        if let v = envDetail { return v == "1" }
+        if let v = envEasy { return v != "1" }
+        if underTestOrDebug { return true }
+        if let savedDetail { return savedDetail }
+        if let legacyEasy { return !legacyEasy }
+        return false
     }
+
+    static let detailStageAtStart: Bool = resolveInitialDetailStage(
+        envDetail: ProcessInfo.processInfo.environment["AFTERTAKE_DETAIL"],
+        envEasy: ProcessInfo.processInfo.environment["AFTERTAKE_EASY"],
+        savedDetail: UserDefaults.standard.object(forKey: "showDetailStage") as? Bool,
+        legacyEasy: UserDefaults.standard.object(forKey: "songEasy") as? Bool,
+        underTestOrDebug: debugRun || underTest
+    )
     /// One-time bubbles: not in screenshot runs unless AFTERTAKE_HINTS=1 asks to check them.
     static let showsHints = !debugRun || ProcessInfo.processInfo.environment["AFTERTAKE_HINTS"] == "1"
     /// The spectrogram lanes. One switch over two preferences: with a marker's fixed versions open it is on unless
@@ -508,9 +766,9 @@ final class AppModel: ObservableObject {
     private var takeFoldMark: String?
     private var takeFoldCount = 0
 
-    /// A marker with one fixed version has nothing to fold; the easy side has no lanes for them.
+    /// A marker with one fixed version has nothing to fold.
     var canFoldTakes: Bool {
-        guard !songEasy, let id = selectedMark?.id else { return false }
+        guard let id = selectedMark?.id else { return false }
         return shownCandidates(for: id).count >= 2
     }
 

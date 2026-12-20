@@ -802,4 +802,116 @@ final class AfterTakeiOSTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: dest2.path))
     }
+
+    func testDefaultCompareCandidatePrefersChosenThenFirstFix() throws {
+        let stateJSON = #"""
+        {"schema_version":1,"revision":"r1","project":{"schema_version":1,"title":"Parity","slug":"parity","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":10.0},"lyrics_offset":0,"marks":[
+          {"id":"m1","start":1.0,"end":1.5,"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"2026-12-17T00:00:00Z","updated":"2026-12-17T00:00:00Z"},
+          {"id":"m2","start":2.0,"end":2.5,"kind":"noise","note":"","amount":"normal","keep":[],"status":"resolved","chosen_candidate_id":"c2","created":"2026-12-17T00:00:00Z","updated":"2026-12-17T00:00:00Z"}
+        ],"candidates":[
+          {"id":"c3","mark_id":"m1","label":"Fix 3","file":"candidates/c3.wav"},
+          {"id":"c1","mark_id":"m1","label":"Fix 1","file":"candidates/c1.wav"},
+          {"id":"c2","mark_id":"m2","label":"Fix 2","file":"candidates/c2.wav"},
+          {"id":"c4","mark_id":"m2","label":"Fix 4","file":"candidates/c4.wav"}
+        ],"assets":[
+          {"asset_id":"cand:c3","label":"Fix 3","kind":"candidate","mark_id":"m1","format":"wav","size_bytes":100,"cache_key":"k3"},
+          {"asset_id":"cand:c1","label":"Fix 1","kind":"candidate","mark_id":"m1","format":"wav","size_bytes":100,"cache_key":"k1"},
+          {"asset_id":"cand:c2","label":"Fix 2","kind":"candidate","mark_id":"m2","format":"wav","size_bytes":100,"cache_key":"k2"},
+          {"asset_id":"cand:c4","label":"Fix 4","kind":"candidate","mark_id":"m2","format":"wav","size_bytes":100,"cache_key":"k4"}
+        ]}
+        """#
+        let state = try JSONDecoder().decode(LinkProjectState.self, from: Data(stateJSON.utf8))
+        let m1 = state.marks[0]
+        let m2 = state.marks[1]
+        // Without a chosen candidate, pick the first (lowest-numbered) candidate with an asset rather than the last.
+        XCTAssertEqual(
+            MobileAppStore.defaultCompareCandidate(for: m1, candidates: state.candidates, assets: state.assets)?.id,
+            "c3"
+        )
+        // With a chosen candidate, prefer the chosen one even when it is not the first.
+        XCTAssertEqual(
+            MobileAppStore.defaultCompareCandidate(for: m2, candidates: state.candidates, assets: state.assets)?.id,
+            "c2"
+        )
+    }
+
+    func testDominantChannelDiffPreservesStereoAntiPhase() {
+        let orig: [Float] = [0.5, -0.5]
+        let fix: [Float] = [0.0, 0.0]
+        let diff = orig.withUnsafeBufferPointer { ob in
+            fix.withUnsafeBufferPointer { fb in
+                MobileAppStore.dominantChannelDiff(orig: ob, fix: fb, frame: 0, origChannels: 2, fixChannels: 2)
+            }
+        }
+        XCTAssertEqual(abs(diff), 0.5, accuracy: 1e-6)
+    }
+
+    func testLoopRangePadsShortMarkersToThreeSeconds() throws {
+        func makeMark(start: Double, end: Double) throws -> Mark {
+            let json = #"""
+            {"id":"m","start":\#(start),"end":\#(end),"kind":"noise","note":"","amount":"normal","keep":[],"status":"open","created":"2026-12-17T00:00:00Z","updated":"2026-12-17T00:00:00Z"}
+            """#
+            return try JSONDecoder().decode(Mark.self, from: Data(json.utf8))
+        }
+        let early = try makeMark(start: 0.4, end: 0.6)
+        XCTAssertEqual(MobileAppStore.loopRange(for: early, duration: 10.0, padShortLoop: true), 0.0...3.0)
+        XCTAssertEqual(MobileAppStore.loopRange(for: early, duration: 10.0, padShortLoop: false), 0.4...0.6)
+
+        let middle = try makeMark(start: 4.9, end: 5.1)
+        let midRange = try XCTUnwrap(MobileAppStore.loopRange(for: middle, duration: 10.0, padShortLoop: true))
+        XCTAssertEqual(midRange.lowerBound, 3.5, accuracy: 1e-6)
+        XCTAssertEqual(midRange.upperBound, 6.5, accuracy: 1e-6)
+
+        let late = try makeMark(start: 9.2, end: 9.6)
+        XCTAssertEqual(MobileAppStore.loopRange(for: late, duration: 10.0, padShortLoop: true), 7.0...10.0)
+
+        let shortSong = try makeMark(start: 0.4, end: 0.6)
+        XCTAssertEqual(MobileAppStore.loopRange(for: shortSong, duration: 2.0, padShortLoop: true), 0.0...2.0)
+
+        let longMark = try makeMark(start: 2.0, end: 6.0)
+        XCTAssertEqual(MobileAppStore.loopRange(for: longMark, duration: 10.0, padShortLoop: true), 2.0...6.0)
+
+        let point = try makeMark(start: 1.0, end: 1.0)
+        XCTAssertNil(MobileAppStore.loopRange(for: point, duration: 10.0, padShortLoop: true))
+    }
+
+    func testAFixCanBeChosenOnlyWhenTheVersionHeardIsLoaded() {
+        let assets = [
+            LinkAsset(asset_id: "cand:c1", label: "Fix 1", mark_id: "m1", kind: "candidate", cache_key: "k1"),
+            LinkAsset(asset_id: "cand:c2", label: "Fix 2", mark_id: "m1", kind: "candidate", cache_key: "k2"),
+        ]
+        func ready(_ id: String = "c1", selected: String = "cand:c1", slot1: String? = "cand:c1", key: String? = "k1",
+                   loaded: Set<String> = ["cand:c1"], in list: [LinkAsset] = assets) -> Bool {
+            MobileAppStore.candidateReady(id, selectedAssetID: selected, slot1AssetID: slot1, slot1CacheKey: key,
+                                          loadedAssetIDs: loaded, assets: list)
+        }
+        XCTAssertTrue(ready())
+        XCTAssertFalse(ready(loaded: []), "still loading")
+        XCTAssertFalse(ready(selected: "original"), "the original is what is heard")
+        XCTAssertFalse(ready(slot1: "cand:c2", key: "k2", loaded: ["cand:c1", "cand:c2"]), "another fix is loaded")
+        XCTAssertFalse(ready(key: nil))
+        // the Mac made the fix again since it was loaded: its asset has another cache_key now
+        let remade = [LinkAsset(asset_id: "cand:c1", label: "Fix 1", mark_id: "m1", kind: "candidate", cache_key: "k1-new")]
+        XCTAssertFalse(ready(in: remade))
+        XCTAssertFalse(ready(in: []))
+    }
+
+    func testChooseCandidateCarriesTheCacheKeyHeard() throws {
+        let op = MobileAppStore.chooseCandidateOp(markID: "m1", candidateID: "c1", heardCacheKey: "k1")
+        XCTAssertEqual(op.type, .chooseCandidate)
+        XCTAssertEqual(op.candidate_id, "c1")
+        XCTAssertEqual(op.expected_cache_key, "k1")
+        XCTAssertEqual(op.keep_original, false)
+        let back = try JSONDecoder().decode(LinkOp.self, from: JSONEncoder().encode(op))
+        XCTAssertEqual(back.expected_cache_key, "k1")
+        // 원본 유지 carries no key
+        let keep = MobileAppStore.chooseCandidateOp(markID: "m1", candidateID: nil, heardCacheKey: "k1")
+        XCTAssertNil(keep.expected_cache_key)
+        XCTAssertEqual(keep.keep_original, true)
+        let text = try XCTUnwrap(String(data: JSONEncoder().encode(keep), encoding: .utf8))
+        XCTAssertFalse(text.contains("expected_cache_key"))
+        // an op from an older phone (no key) still reads
+        let old = try JSONDecoder().decode(LinkOp.self, from: Data(#"{"op_id":"o1","type":"choose_candidate","mark_id":"m1","candidate_id":"c1"}"#.utf8))
+        XCTAssertNil(old.expected_cache_key)
+    }
 }

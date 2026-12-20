@@ -70,6 +70,24 @@ extension AppModel {
         }
     }
 
+    /// Chosen fixes whose underlying audio file still exists on disk.
+    var validChosenFixes: [(number: Int, mark: Mark, candidate: Candidate)] {
+        guard let f = files else { return [] }
+        return chosenFixes.compactMap { item in
+            guard let c = item.candidate, FileManager.default.fileExists(atPath: f.url(c.file).path) else { return nil }
+            return (item.number, item.mark, c)
+        }
+    }
+
+    /// Marker numbers whose chosen candidate or audio file is missing.
+    var missingChosenMarks: [Int] {
+        guard let f = files else { return [] }
+        return chosenFixes.compactMap { item in
+            guard let c = item.candidate, FileManager.default.fileExists(atPath: f.url(c.file).path) else { return item.number }
+            return nil
+        }
+    }
+
     /// Marks with fixed versions (not put away) but none chosen: they stay original in the 완성본.
     var unchosenMarks: [Int] {
         marks.enumerated().compactMap { i, m in
@@ -103,9 +121,11 @@ extension AppModel {
 
     /// Put the chosen fixes together with the song pass and loudness (engine `master`). The marks and settings
     /// are written first; a card fix still being made has to finish (its file is what goes in).
+    /// `allowStale`: the user chose to keep card fixes made before their marker moved or changed as they are
+    /// (engine `--allow-stale`); without it the engine refuses them (`staleChosenMarkIDs`).
     @discardableResult
-    func buildMaster() -> Bool {
-        runMaster("master", [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, cancelled, text in
+    func buildMaster(allowStale: Bool = false) -> Bool {
+        runMaster("master", allowStale ? ["--allow-stale"] : [], .building, String(localized: "완성본 만드는 중…")) { [weak self] ok, cancelled, text in
             guard let self else { return }
             if cancelled {
                 self.status = String(localized: "완성본 만들기를 취소했어요")
@@ -117,19 +137,39 @@ extension AppModel {
                     title: String(localized: "완성본을 만들지 못했어요"),
                     summary: summary,
                     detail: text,
-                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryBuildMaster)]
+                    actions: self.staleRemakeActions() + [AppError.Action(label: String(localized: "다시 시도"), primary: self.staleChosenMarkIDs.isEmpty, kind: .retryBuildMaster)]
                 )
             }
         }
     }
 
+    /// 변경된 마커 다시 만들기: the card fix of every marker whose chosen fix is stale, made again at the
+    /// marker's place and settings now. Returns how many were started.
+    @discardableResult
+    func remakeStaleChosenFixes() -> Int {
+        let ids = marks.map(\.id).filter { staleChosenMarkIDs.contains($0) }
+        for id in ids { scheduleRender(id) }
+        if !ids.isEmpty {
+            let nums = staleChosenMarkNumbers.map(String.init).joined(separator: ", ")
+            status = String(localized: "마커 \(nums)의 이펙트 수정본을 다시 만들어요")
+        }
+        return ids.count
+    }
+
+    /// The error action that remakes stale card fixes, when there are any.
+    func staleRemakeActions() -> [AppError.Action] {
+        staleChosenMarkIDs.isEmpty ? [] : [AppError.Action(label: String(localized: "변경된 마커 다시 만들기"), primary: true, kind: .remakeStaleFixes)]
+    }
+
     /// Export to a new `<title>-<date>` folder in `dir` (engine `export`; it makes the 완성본 first if needed).
     /// `exportDAW` "reaper" adds a REAPER project (.rpp) of the song and its fixes.
-    func exportMaster(to dir: URL, exportDAW: String? = nil, exportFormat: String? = nil) {
+    @discardableResult
+    func exportMaster(to dir: URL, exportDAW: String? = nil, exportFormat: String? = nil, allowStale: Bool = false) -> Bool {
         var args = [dir.path]
         if let exportDAW { args += ["--daw", exportDAW] }
         if let exportFormat { args += ["--format", exportFormat] }
-        runMaster("export", args, .exporting,
+        if allowStale { args.append("--allow-stale") }
+        return runMaster("export", args, .exporting,
                   String(localized: "내보내는 중…")) { [weak self] ok, cancelled, text in
             guard let self else { return }
             let line = text.split(separator: "\n").last { $0.hasPrefix("내보냄: ") }
@@ -146,7 +186,7 @@ extension AppModel {
                     title: String(localized: "내보내지 못했어요"),
                     summary: summary,
                     detail: text,
-                    actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true, kind: .retryExport(dir: dir, exportDAW: exportDAW, exportFormat: exportFormat))]
+                    actions: self.staleRemakeActions() + [AppError.Action(label: String(localized: "다시 시도"), primary: self.staleChosenMarkIDs.isEmpty, kind: .retryExport(dir: dir, exportDAW: exportDAW, exportFormat: exportFormat, allowStale: allowStale))]
                 )
             }
         }
@@ -162,12 +202,15 @@ extension AppModel {
             return false
         }
         // the 완성본 is made of the choices in marks.json: not from a file that is not this app's list any more
-        if needsFixes { guard marksWritten() else { return false } } else { writeMarks() }
-        writeSettings()
+        if needsFixes { guard marksWritten() else { return false } } else { _ = writeMarks() }
+        guard writeSettings() else {
+            status = String(localized: "설정을 저장하지 못했어요")
+            return false
+        }
         masterWork = kind
         status = busy
         let jobKind: AppJob.Kind = kind == .building ? .master : (kind == .exporting ? .export : .codec)
-        launchEngineJob(
+        let started = launchEngineJob(
             kind: jobKind,
             title: busy,
             args: [command, f.root.path] + extra,
@@ -179,7 +222,8 @@ extension AppModel {
             if !cancelled { self.reloadMaster() }
             done(ok, cancelled, text)
         }
-        return true
+        if !started { masterWork = nil }
+        return started
     }
 
     static func lastError(_ text: String) -> String {

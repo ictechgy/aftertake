@@ -8,8 +8,12 @@ import re
 import shutil
 import tempfile
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
+
+os.environ.setdefault("HF_HUB_VERBOSITY", "error")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 from . import _os
 from .messages import t as tr
@@ -26,6 +30,7 @@ _RESTRICTED_MARKERS: tuple[str, ...] = (
     "noncommercial",
     "non commercial",
     "cc-by-nc",
+    "cc by-nc",
     "연구용",
     "비상업",
 )
@@ -34,7 +39,30 @@ _DATASET_NOTICE_MARKERS: tuple[str, ...] = (
     "moisesdb",
     "dataset_notice",
 )
-_RESTRICTED_MODEL_IDS: frozenset[str] = frozenset({"htdemucs", "htdemucs_6s"})
+_RESTRICTED_MODEL_IDS: frozenset[str] = frozenset(
+    {
+        "htdemucs",
+        "htdemucs_6s",
+        "deformer",
+        "deformer_s",
+        "deformer_m",
+        "deformer_paper",
+        "deformer_paper_adv",
+        "deformer-s",
+        "deformer-m",
+        "deformer-paper",
+        "deformer-paper-adv",
+    }
+)
+_DEFORMER_RE = re.compile(r"(?<![a-z0-9])deformer(?:[_-](?:s|m|paper(?:[_-]adv)?))?(?![a-z0-9])")
+
+
+def _mentions_deformer(text: str) -> bool:
+    return (
+        "facebook/deformer" in text
+        or "facebookresearch/deformer" in text
+        or bool(_DEFORMER_RE.search(text))
+    )
 _DATASET_NOTICE_MODEL_IDS: frozenset[str] = frozenset(
     {
         "kim-melband-roformer",
@@ -63,7 +91,12 @@ def classify_license(source: dict | str | None) -> str:
     """Classify a stem source dict, model spec, or license string into a canonical 4-state tier."""
     if isinstance(source, str):
         text = source.strip().lower()
-        if any(m in text for m in _RESTRICTED_MARKERS) or any(m in text for m in _RESTRICTED_MODEL_IDS) or "htdemucs" in text:
+        if (
+            any(m in text for m in _RESTRICTED_MARKERS)
+            or any(m in text for m in _RESTRICTED_MODEL_IDS)
+            or "htdemucs" in text
+            or _mentions_deformer(text)
+        ):
             return "author_restricted"
         if any(m in text for m in _DATASET_NOTICE_MARKERS) or any(m in text for m in _DATASET_NOTICE_MODEL_IDS):
             return "dataset_notice"
@@ -80,6 +113,9 @@ def classify_license(source: dict | str | None) -> str:
             str(source.get("weights_license") or ""),
             str(source.get("license") or ""),
             str(source.get("notice") or ""),
+            str(source.get("tool") or ""),
+            str(source.get("runner_id") or ""),
+            str(source.get("terms_url") or ""),
         )
     ).lower()
     model_name = str(source.get("model") or source.get("model_id") or "").strip().lower()
@@ -89,7 +125,13 @@ def classify_license(source: dict | str | None) -> str:
     if isinstance(source.get("pipeline"), list):
         tiers.extend(classify_license(stage) for stage in source["pipeline"] if isinstance(stage, dict))
 
-    if any(m in text for m in _RESTRICTED_MARKERS) or bool(model_tokens & _RESTRICTED_MODEL_IDS) or "htdemucs" in model_name:
+    if (
+        any(m in text for m in _RESTRICTED_MARKERS)
+        or bool(model_tokens & _RESTRICTED_MODEL_IDS)
+        or "htdemucs" in model_name
+        or _mentions_deformer(model_name)
+        or _mentions_deformer(text)
+    ):
         tiers.append("author_restricted")
     elif any(m in text for m in _DATASET_NOTICE_MARKERS) or bool(model_tokens & _DATASET_NOTICE_MODEL_IDS):
         tiers.append("dataset_notice")
@@ -653,6 +695,7 @@ def resolve_model(
     allow_download: bool = True,
     accept_non_commercial_notice: bool = False,
     require_stored_consent: bool = False,
+    log: Callable[[str], None] | None = None,
 ) -> Path:
     """Resolve (or download) a pinned AI model file into the global cache and verify its SHA-256.
 
@@ -716,11 +759,15 @@ def resolve_model(
         )
 
     if spec.get("url"):
+        if log is not None:
+            log(tr("모델 내려받는 중… ({name}, 약 {mb} MB)", name=spec["name"], mb=spec["size_mb"]))
         actual = _download_url(spec["url"], target, expected_sha=expected_sha, name=spec["name"])
         used_repo = spec["repo_id"]
     else:
         if not revision:
             raise ProjectError(tr("모델 리비전이 지정되지 않았어요: {id}", id=model_id))
+        if log is not None:
+            log(tr("모델 내려받는 중… ({name}, 약 {mb} MB)", name=spec["name"], mb=spec["size_mb"]))
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as e:

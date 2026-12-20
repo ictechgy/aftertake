@@ -2,13 +2,12 @@ import AfterTakeCore
 import SwiftUI
 import UIKit
 
-/// The AfterTake workbench look on iOS. The values are the Mac's (`app/Sources/AfterTake/UI/Theme.swift`): change a
-/// value there and here together.
+/// The AfterTake look on iOS, aligned with the Mac plain look (`app/Sources/AfterTake/UI/Theme.swift`): change a
+/// colour value there and here together.
 ///
-/// Everything is flat: no shadows, no gloss, no gradients. Surfaces, back to front: `canvas` (the screen) → `lane`
-/// (where sound is drawn) and `surface` (bars) → `button` (keys). Colour only answers a question about the sound:
-/// blue is the original, green is the fixed version being heard or chosen, coral is a marker, amber is the loop,
-/// light red is what a fixed version took away. A marker's colour says its state, never its kind.
+/// Everything is flat: no shadows, no gloss, no gradients. White canvas (system grey in dark), one hairline between
+/// things, and colour for meaning only: blue is sound / heard / loop, red is a pending marker or alert, grey is the
+/// difference lane and finished work, ink is primary text and the primary button.
 enum StudioTheme {
     /// The tokens as dynamic `UIColor`s (light / dark follow the trait collection).
     enum UI {
@@ -26,51 +25,51 @@ enum StudioTheme {
         }
 
         // surfaces
-        static let canvas = dyn(0xE9E9ED, 0x151517)
-        static let surface = dyn(0xF7F7F9, 0x1E1E21)
-        static let lane = dyn(0xFFFFFF, 0x19191B)
-        static let panel = dyn(0xF7F7F9, 0x1B1B1E)
-        static let well = dyn(0xFFFFFF, 0x0F0F11)
-        static let button = dyn(0xE3E3E8, 0x2C2C31)
-        static let selected = dyn(0xE4E4EA, 0x26262B)
-        static let hairline = dyn(0xD6D6DC, 0x2B2B30)
-        static let line2 = dyn(0xE6E6EB, 0x232327)
-        static let edge = dyn(0xC4C4CC, 0x3A3A41)
-        static let hud = dyn(0x1F2128, 0.95, 0x2C303A, 0.97)
+        static let canvas = dyn(0xFFFFFF, 0x1C1C1E)
+        static let surface = dyn(0xFFFFFF, 0x1C1C1E)
+        static let lane = dyn(0xFFFFFF, 0x1C1C1E)
+        static let panel = dyn(0xFFFFFF, 0x1C1C1E)
+        static let well = dyn(0xF6F6F8, 0x2C2C2E)
+        static let button = dyn(0xF0F0F3, 0x2C2C2E)
+        static let selected = dyn(0xF0F0F3, 0x2C2C2E)
+        static let hairline = dyn(0xEBEBEE, 0x38383A)
+        static let line2 = dyn(0xF0F0F3, 0x2F2F31)
+        static let edge = dyn(0xD1D1D6, 0x48484A)
+        static let hud = dyn(0x1C1C1E, 0.95, 0x3A3A3C, 0.97)
         static let hudInk = dyn(0xF4F5F8, 0xF4F5F8)
 
         // ink
-        static let ink = dyn(0x18181B, 0xF2F2F4)
-        static let primaryInk = dyn(0xFFFFFF, 0x151517)
-        static let soft = dyn(0x3F3F46, 0xCFCFD6)
-        static let sub = dyn(0x5F5F68, 0x9C9CA6)
-        static let faint = dyn(0xA5A5AE, 0x5E5E68)
-        static let selection = dyn(0x18181B, 0xF2F2F4, alpha: 0.08)
-        static let playhead = dyn(0x18181B, 0xFFFFFF)
+        static let ink = dyn(0x1C1C1E, 0xF2F2F7)
+        static let primaryInk = dyn(0xFFFFFF, 0x1C1C1E)
+        static let soft = dyn(0x48484A, 0xC7C7CC)
+        static let sub = dyn(0x6E6E73, 0x98989F)
+        static let faint = dyn(0xC7C7CC, 0x545458)
+        static let selection = dyn(0x1C1C1E, 0xF2F2F7, alpha: 0.08)
+        static let playhead = dyn(0x1C1C1E, 0xF2F2F7)
 
         // what the colours mean
-        static let wave = dyn(0x2F6FE4, 0x8FB8FF)
-        static let waveFill = dyn(0xDCE8FF, 0x1D2B47)
-        static let waveEdge = dyn(0x9DBBF2, 0x35558F)
-        static let fixed = dyn(0x1E9E5A, 0x3CCB7F)
-        static let heardWave = dyn(0x1E9E5A, 0x8BE3B4)
-        static let heardFill = dyn(0xD6F3E2, 0x173A28)
-        static let heardEdge = dyn(0x86D0A8, 0x2C7A51)
-        static let heardInk = dyn(0xFFFFFF, 0x0B1F14)
-        static let heardText = dyn(0x12703C, 0x3CCB7F)
-        static let dim = dyn(0x6E6E78, 0x7A7A85)
-        static let dimFill = dyn(0xEEEEF1, 0x232327)
-        static let dimEdge = dyn(0xCFCFD6, 0x3A3A41)
-        static let markTone = dyn(0xE5533D, 0xFF7A66)
-        static let markInk = dyn(0xFFFFFF, 0x1E0A06)
-        static let markSoft = dyn(0xE5533D, 0.11, 0xFF7A66, 0.16)
-        static let diff = dyn(0xD9503B, 0xFF9C8C)
-        static let cycle = dyn(0xE3A600, 0xF5C542)
-        static let cycleInk = dyn(0x2A1F00, 0x1A1605)
-        static let loop = dyn(0x2F6FE4, 0x6FA3FF)
-        static let accent = dyn(0xD9433B, 0xFF6B60)
+        static let wave = dyn(0xA9BBEC, 0x5068A8)
+        static let waveFill = dyn(0xEEF2FC, 0x262E45)
+        static let waveEdge = dyn(0xC9D5F4, 0x3A4A78)
+        static let fixed = dyn(0x5B7FD6, 0x8FA8F0)
+        static let heardWave = dyn(0x5B7FD6, 0x8FA8F0)
+        static let heardFill = dyn(0xEEF2FC, 0x262E45)
+        static let heardEdge = dyn(0x5B7FD6, 0x8FA8F0)
+        static let heardInk = dyn(0xFFFFFF, 0x1C1C1E)
+        static let heardText = dyn(0x1C1C1E, 0xF2F2F7)
+        static let dim = dyn(0x8E8E93, 0x8E8E93)
+        static let dimFill = dyn(0xF6F6F8, 0x2C2C2E)
+        static let dimEdge = dyn(0xD1D1D6, 0x48484A)
+        static let markTone = dyn(0xE5655B, 0xFF8073)
+        static let markInk = dyn(0xFFFFFF, 0x1C1C1E)
+        static let markSoft = dyn(0xE5655B, 0.08, 0xFF8073, 0.13)
+        static let diff = dyn(0x6E6E73, 0x98989F)
+        static let cycle = dyn(0x5B7FD6, 0x8FA8F0)
+        static let cycleInk = dyn(0xFFFFFF, 0x1C1C1E)
+        static let loop = dyn(0x5B7FD6, 0x8FA8F0)
+        static let accent = dyn(0xD9453A, 0xFF6B60)
         static let accentText = dyn(0xC6372C, 0xFF8B80)
-        static let caution = dyn(0xB86A14, 0xF0A64A)
+        static let caution = dyn(0x8F500E, 0xF0A64A)
     }
 
     // MARK: surfaces
@@ -131,9 +130,9 @@ enum StudioTheme {
     static let heardWave = Color(uiColor: UI.heardWave)
     static let heardFill = Color(uiColor: UI.heardFill)
     static let heardEdge = Color(uiColor: UI.heardEdge)
-    /// The label on a green key.
+    /// The label on a lit blue key.
     static let heardInk = Color(uiColor: UI.heardInk)
-    /// Green as small text.
+    /// Ink text for the heard/chosen state label.
     static let heardText = Color(uiColor: UI.heardText)
     /// A fixed version that is not being heard; a finished marker.
     static let dim = Color(uiColor: UI.dim)
@@ -153,7 +152,7 @@ enum StudioTheme {
     /// Deleting, a critical warning.
     static let accent = Color(uiColor: UI.accent)
     static let accentText = Color(uiColor: UI.accentText)
-    /// Amber: waiting to sync, offline.
+    /// Caution: waiting to sync, offline.
     static let caution = Color(uiColor: UI.caution)
 
     /// A marker's colour is its state, never its kind: kinds are words.
@@ -162,7 +161,7 @@ enum StudioTheme {
     /// A finished marker turns grey.
     static func mark(_ mark: Mark) -> Color { mark.status == "resolved" ? dim : markTone }
 
-    /// The label on a lit amber key.
+    /// The label on a lit blue key.
     static let darkInk = cycleInk
 
     // MARK: shape and type
@@ -392,7 +391,7 @@ struct StudioRaisedButtonStyle: ButtonStyle {
     }
 }
 
-/// An on/off key: grey when off, filled with its colour when on (amber for the loop).
+/// An on/off key: grey when off, filled with its colour when on (blue for the loop).
 struct StudioToggleButtonStyle: ButtonStyle {
     var on: Bool
     var tint: Color = StudioTheme.cycle
@@ -553,7 +552,7 @@ struct StudioCheckGlyph: Shape {
     }
 }
 
-/// The app's emblem for empty states: a short waveform, the original's blue with the fixed part in green.
+/// The app's emblem for empty states: a short waveform, the original's pale blue with the fixed part in blue.
 struct StudioWaveEmblem: View {
     var size: CGFloat = 112
     private static let bars: [CGFloat] = [0.22, 0.38, 0.62, 0.9, 0.55, 0.34, 0.7, 1.0, 0.64, 0.42, 0.8, 0.5, 0.3, 0.18]

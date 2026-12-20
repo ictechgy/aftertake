@@ -78,7 +78,7 @@ fn its_end_reads_the_stems_and_notes_again_and_says_how_it_went() {
     p.write("melody.json", r#"{"hop":0.01,"tracks":[{"part":"vocals","name":"보컬","source":"pitch","notes":[{"s":0.1,"e":0.4,"pitch":69}]}]}"#);
     m.app.stems_finished(true, false, "로컬 스템 4개", &mut m.deck);
     assert!(m.app.has_notes() && m.app.stems.is_some());
-    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("로컬 스템을 나눴어요"));
+    assert_eq!(m.app.status.as_ref().map(Text::korean).as_deref(), Some("스템 1개가 왼쪽 줄에 생겼어요"));
     let s = m.app.stems_state();
     assert_eq!((s["is_local_split"].as_bool(), s["is_research_weights"].as_bool()), (Some(true), Some(true)), "MUSDB18-HQ: research weights");
     assert_eq!((s["license_tier"].as_str(), s["generation"].as_str()), (Some("dataset_notice"), Some("hybrid1")));

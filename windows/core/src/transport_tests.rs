@@ -62,7 +62,7 @@ fn timeline_layout_stacks_an_open_markers_lanes() {
             paired_spectrum: true,
             ..TimelineLayout::new(Rect::new(0.0, 0.0, w, h), true)
         };
-        assert_eq!(layout.wave().min_y(), TimelineLayout::PINNED);
+        assert_eq!(layout.wave().min_y(), layout.pinned_height() + TimelineLayout::SECTIONS + TimelineLayout::LYRICS);
         assert!(layout.wave().height >= TimelineLayout::WAVE_MIN);
         assert_eq!(layout.take_header_rect().min_y(), layout.wave().max_y());
         for i in 0..4 {
@@ -101,27 +101,27 @@ fn timeline_layout_keeps_spectrogram_and_12_stems_accessible_on_small_windows() 
             if h == 540.0 || note_rows > 0 {
                 assert!(layout.max_scroll_y() > 0.0);
             }
-            // the pinned lanes: 곡 전체, the ruler, 구간, 마커, 가사
+            // the pinned lanes: 곡 전체, the ruler and 마커
             assert_eq!(layout.overview_lane().min_y(), 0.0);
-            assert_eq!(layout.ruler_lane().min_y(), TimelineLayout::OVERVIEW);
-            assert_eq!(layout.lyrics_lane().max_y(), TimelineLayout::PINNED);
+            assert_eq!(layout.ruler_lane().min_y(), layout.overview_height());
+            assert_eq!(layout.markers_lane().max_y(), layout.pinned_height());
 
-            // every stem has easy-to-hit height and is reachable between pinned lyrics and window bottom
+            // every stem has easy-to-hit height and is reachable between pinned markers and window bottom
             for i in 0..12 {
                 layout.scroll_y = 0.0;
                 let stem = layout.stem_rect(i);
                 assert!(stem.height >= 26.0);
-                layout.scroll_y = (stem.min_y() - layout.lyrics_lane().max_y()).max(0.0).min(layout.max_scroll_y());
+                layout.scroll_y = (stem.min_y() - layout.pinned_height()).max(0.0).min(layout.max_scroll_y());
                 let scrolled_stem = layout.stem_rect(i);
-                assert!(scrolled_stem.min_y() >= layout.lyrics_lane().max_y() - 0.5);
+                assert!(scrolled_stem.min_y() >= layout.pinned_height() - 0.5);
                 assert!(scrolled_stem.max_y() <= h + 0.5);
             }
 
             // scrolling to bottom reveals the entire spectrogram below pinned lanes
             layout.scroll_y = layout.max_scroll_y();
             assert_eq!(layout.overview_lane().min_y(), 0.0);
-            assert_eq!(layout.lyrics_lane().max_y(), TimelineLayout::PINNED);
-            assert!(layout.spectro().min_y() >= layout.lyrics_lane().max_y());
+            assert_eq!(layout.markers_lane().max_y(), layout.pinned_height());
+            assert!(layout.spectro().min_y() >= layout.pinned_height());
             assert!(layout.spectro().max_y() <= h + 0.5);
         }
     }

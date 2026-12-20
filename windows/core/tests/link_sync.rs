@@ -172,6 +172,38 @@ fn statuses(r: &LinkOpBatchResponse) -> Vec<&str> {
     r.receipts.iter().map(|r| r.status.as_str()).collect()
 }
 
+/// choose_candidate carries the `cache_key` of the fix the phone heard: a fix made again since (another file
+/// version) is refused with `candidate_version_changed`, the same key is chosen, no key (an older phone) passes.
+#[test]
+fn choose_candidate_refuses_a_fix_made_again_since_it_was_heard() {
+    let base = TempDir::new("version");
+    let dir = make_temp_project(&base.0, "version-closed");
+    std::fs::write(dir.join("cand1.wav"), b"c1").unwrap();
+    std::fs::write(dir.join("candidates.json"), r#"{"schema_version":1,"candidates":[{"id":"c-for-m1","slot":1,"label":"Fix 1","file":"cand1.wav","mark_id":"m1valid"}]}"#).unwrap();
+    let add = apply_closed(&dir, &batch(vec![json!({"op_id": "op-add", "type": "add_mark", "mark_id": "m1valid", "start": 20.0, "end": 21.0})])).unwrap().unwrap();
+    assert_eq!(statuses(&add), ["applied"]);
+    let state = state_of_folder(&dir).expect("a state");
+    let heard = state.assets.iter().find(|a| a.asset_id == "cand:c-for-m1").expect("the fix is an asset").cache_key.clone();
+    let resp = apply_closed(
+        &dir,
+        &batch(vec![
+            json!({"op_id": "op-old", "type": "choose_candidate", "mark_id": "m1valid", "candidate_id": "c-for-m1", "expected_cache_key": "0123456789abcdef01234567"}),
+            json!({"op_id": "op-heard", "type": "choose_candidate", "mark_id": "m1valid", "candidate_id": "c-for-m1", "expected_cache_key": heard}),
+            json!({"op_id": "op-no-key", "type": "choose_candidate", "mark_id": "m1valid", "candidate_id": "c-for-m1"}),
+        ]),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(statuses(&resp), ["rejected", "applied", "applied"]);
+    assert_eq!(resp.receipts[0].reason.as_deref(), Some("candidate_version_changed"));
+    // the op keeps the key through a round trip, and an op without one writes none
+    let op: aftertake_core::model::link::LinkOp = serde_json::from_value(json!({"op_id": "o", "type": "choose_candidate", "expected_cache_key": "k"})).unwrap();
+    assert_eq!(op.expected_cache_key.as_deref(), Some("k"));
+    assert_eq!(serde_json::to_value(&op).unwrap()["expected_cache_key"], json!("k"));
+    let bare: aftertake_core::model::link::LinkOp = serde_json::from_value(json!({"op_id": "o", "type": "choose_candidate"})).unwrap();
+    assert!(serde_json::to_value(&bare).unwrap().get("expected_cache_key").is_none());
+}
+
 #[test]
 fn real_apply_mobile_ops_closed_and_corrupt_marks() {
     let base = TempDir::new("closed");

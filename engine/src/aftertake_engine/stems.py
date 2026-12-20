@@ -79,10 +79,23 @@ _ALIASES = {
     "no_vocals": "instrumental", "no_vocal": "instrumental", "accompaniment": "instrumental",
     "music": "instrumental", "inst": "instrumental",
     "drum": "drums", "keys": "keyboard", "keyboards": "keyboard", "guitars": "guitar",
-    "electric_guitar": "guitar", "acoustic_guitar": "guitar", "string": "strings", "synthesizer": "synth",
-    "synths": "synth", "woodwind": "woodwinds", "sound_effects": "fx", "sfx": "fx", "perc": "percussion",
+    "electric_guitar": "guitar", "acoustic_guitar": "guitar",
+    "e_guitar": "guitar", "ac_guitar": "guitar",
+    "string": "strings", "synthesizer": "synth", "synths": "synth",
+    "wind": "woodwinds", "winds": "woodwinds", "woodwind": "woodwinds",
+    "sound_effects": "fx", "sfx": "fx", "perc": "percussion",
+    "pitched_perc": "percussion", "pitched_percussion": "percussion",
+    "sitar": "other",
 }
-_SUBPART_ALIASES = {"electric_guitar": "electric_guitar", "acoustic_guitar": "acoustic_guitar"}
+_SUBPART_ALIASES = {
+    "electric_guitar": "electric_guitar",
+    "acoustic_guitar": "acoustic_guitar",
+    "e_guitar": "electric_guitar",
+    "ac_guitar": "acoustic_guitar",
+    "piano": "piano",
+    "keys": "keys",
+    "keyboards": "keys",
+}
 STEM_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".aiff", ".aif"}
 LOSSLESS_STEM_EXTENSIONS = {".wav", ".flac", ".aiff", ".aif"}
 

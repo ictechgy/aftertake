@@ -7,18 +7,69 @@ struct ContentView: View {
     @ObservedObject var model: AppModel
     @AppStorage("introSeen") private var introSeen = false
     @AppStorage("abHintSeen") private var abHintSeen = false
+    @AppStorage("saveHintSeen") private var saveHintSeen = false
+    @AppStorage("onboardingSkipped") private var onboardingSkipped = false
+    @AppStorage("spotlightTourSeen") private var spotlightTourSeen = false
+    @AppStorage("libraryTourSeen") private var libraryTourSeen = false
+    @AppStorage("guideSeen.detailToggle") private var guideSeenDetailToggle = false
+    @AppStorage("guideSeen.stems") private var guideSeenStems = false
+    @AppStorage("guideSeen.stemsDownload") private var guideSeenStemsDownload = false
+    @AppStorage("guideSeen.aiConnect") private var guideSeenAIConnect = false
+    @AppStorage("guideSeen.markerDetail") private var guideSeenMarkerDetail = false
+    @AppStorage("guideSeen.checkupTab") private var guideSeenCheckupTab = false
+    @AppStorage("guideSeen.masterTab") private var guideSeenMasterTab = false
+    @AppStorage("guideSeen.spectrogram") private var guideSeenSpectrogram = false
     @Environment(\.undoManager) private var undoManager
     @State private var isDropTargeted = false
-    /// false in a narrow window, where the top bar has dropped its 고친 곡 저장…: the panel then keeps its own in
-    /// sight under an open marker too
-    @State private var barHasSave = true
+    @State private var spotlightStep: SpotlightStep? = nil
+    @State private var librarySpotlightStep: LibrarySpotlightStep? = nil
+    @State private var activeGuide: ContextualGuide? = nil
+    @State private var activeGuideStemsInGutter = false
+    @State private var activeGuideDownloadInBanner = false
+    @State private var suppressGuideUntil: Date = .distantPast
+
+    private func stemActionBinding(_ action: AppModel.PendingStemAction) -> Binding<Bool> {
+        Binding(
+            get: { model.pendingStemAction == action },
+            set: { if !$0, model.pendingStemAction == action { model.pendingStemAction = nil } }
+        )
+    }
+
+    private var fourStemNoticeText: String {
+        switch model.stemFourModel {
+        case "subroformer":
+            return String(localized: "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, MUSDB18-HQ 100곡과 내부 500곡이 학습 데이터에 포함되어 있어요. 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        case "scnet":
+            return String(localized: "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었어요. 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        case "hybrid":
+            return String(localized: "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 480 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
+        default:
+            return String(localized: "HTDemucs(보컬·드럼·베이스·그 밖)는 코드만 MIT이고 가중치는 연구·과학 목적 전용(#327, MUSDB18)이에요. 제3자 저장소(Hugging Face, 약 160 MB)에서 사용자 선택으로 내려받으며, 상업 음원 발매용으로는 권장하지 않습니다.")
+        }
+    }
+
+    private var anySheetOpen: Bool {
+        model.showSetupGuide || model.showReleaseChecklist || model.showSaveSheet || model.showShortcuts
+            || model.showLinkSheet || model.showingImportStemsSheet || model.showingCustomStemRunnersSheet
+            || model.showNoticesSheet || model.showHelpSheet || model.vocalRetakeMark != nil
+            || model.pendingStemAction != nil
+    }
+
+    private var canShowOnboarding: Bool {
+        AppModel.showsHints && !onboardingSkipped && !anySheetOpen && model.root != nil
+            && model.activeError == nil && !model.marksUnreadable && model.activePanePage == nil
+            && spotlightStep == nil && activeGuide == nil
+    }
+
+    private var canTriggerContextualGuide: Bool {
+        AppModel.showsHints && NSClassFromString("XCTestCase") == nil && !onboardingSkipped
+            && Date() >= suppressGuideUntil && spotlightStep == nil && activeGuide == nil
+            && !anySheetOpen && model.root != nil && model.beat == nil
+            && model.activeError == nil && !model.marksUnreadable
+    }
 
     var body: some View {
-        if model.askSide {
-            SideChooser(model: model)
-        } else {
-            workbench
-        }
+        workbench
     }
 
     private var workbench: some View {
@@ -35,12 +86,46 @@ struct ContentView: View {
                 songBody
             }
         }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .bottom) {
             Toast(text: model.toastText, serial: model.statusSerial)
         }
         .overlay {
             if isDropTargeted {
                 DropTargetOverlay(beat: model.beat != nil)
+            }
+        }
+        .overlayPreferenceValue(SpotlightAnchorKey.self) { anchors in
+            if librarySpotlightStep != nil, model.root == nil, model.beat == nil, !anySheetOpen {
+                LibrarySpotlightOverlay(step: $librarySpotlightStep, anchors: anchors) {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        librarySpotlightStep = nil
+                    }
+                    libraryTourSeen = true
+                }
+                .transition(.opacity)
+            } else if spotlightStep != nil, model.root != nil, model.beat == nil, !anySheetOpen {
+                SpotlightOnboardingOverlay(step: $spotlightStep, anchors: anchors) {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        spotlightStep = nil
+                    }
+                    spotlightTourSeen = true
+                    introSeen = true
+                    abHintSeen = true
+                    saveHintSeen = true
+                }
+                .transition(.opacity)
+            } else if let guide = activeGuide, model.root != nil, model.beat == nil, !anySheetOpen {
+                ContextualSpotlightOverlay(
+                    guide: guide,
+                    stemsInGutter: activeGuideStemsInGutter,
+                    downloadInBanner: activeGuideDownloadInBanner,
+                    anchors: anchors,
+                    onDismiss: { dismissContextualGuide(guide) },
+                    onDisableAll: { disableAllOnboarding() },
+                    timelineSpectroRect: model.timelineSpectroRect,
+                    timelineStemsGutterRect: model.timelineStemsGutterRect
+                )
+                .transition(.opacity)
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
@@ -71,6 +156,48 @@ struct ContentView: View {
         .sheet(item: $model.vocalRetakeMark) { mark in
             VocalRetakeSheet(model: model, mark: mark)
         }
+        .confirmationDialog(String(localized: "로컬 보컬 분리 (Kim · 데이터셋 안내)"), isPresented: stemActionBinding(.localVocals), titleVisibility: .visible) {
+            Button("안내 확인하고 분리") {
+                model.pendingStemAction = nil
+                model.separateLocalStems(mode: "vocals", acceptResearchWeights: true)
+            }
+            Button("이용 안내 · 모델 고지 보기…") {
+                model.pendingStemAction = nil
+                model.showNoticesSheet = true
+            }
+            Button("취소", role: .cancel) { model.pendingStemAction = nil }
+        } message: {
+            let parts = model.stems?.present ?? []
+            let provenance = stemsProvenance(model.stems?.source)
+            if parts.isEmpty {
+                Text("Kim MelBand RoFormer 가중치는 2026-04-22에 MIT로 재라이선스되었으나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face, 약 435 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 발매곡은 필요 시 DAW/상용 도구의 무손실 WAV 스템 가져오기를 사용하세요.")
+            } else {
+                Text("지금 쓰던 스템(\(provenance))을 이 Mac에서 나눈 보컬·반주로 바꿔요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.")
+            }
+        }
+        .confirmationDialog(String(localized: "이전 스템으로 되돌리기"), isPresented: stemActionBinding(.restoreBackup), titleVisibility: .visible) {
+            Button("이전 스템으로 되돌리기") {
+                model.pendingStemAction = nil
+                model.restorePreviousStems()
+            }
+            Button("취소", role: .cancel) { model.pendingStemAction = nil }
+        } message: {
+            let provenance = stemsProvenance(model.stems?.source)
+            Text("지금 스템(\(provenance))을 지우고 보관해 둔 \(model.stems?.backup.map(backupLabel) ?? "")으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요.")
+        }
+        .confirmationDialog(String(localized: "연구용·데이터셋 안내 확인 후 4스템 나누기"), isPresented: stemActionBinding(.localFourStems), titleVisibility: .visible) {
+            Button("동의하고 나누기") {
+                model.pendingStemAction = nil
+                model.separateLocalStems(mode: "4stems", acceptResearchWeights: true)
+            }
+            Button("이용 안내 · 모델 고지 보기…") {
+                model.pendingStemAction = nil
+                model.showNoticesSheet = true
+            }
+            Button("취소", role: .cancel) { model.pendingStemAction = nil }
+        } message: {
+            Text(fourStemNoticeText)
+        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
@@ -79,53 +206,244 @@ struct ContentView: View {
 
     private var songBody: some View {
         VStack(spacing: 0) {
-            // 쉽게 다듬기 | 자세히 고치기: the same song and timeline; the bar and the side panel are the side's own
-            if model.songEasy {
-                EasyTopBar(model: model)
-            } else {
-                TopBar(model: model)
-                    .onPreferenceChange(BarHasSave.self) { barHasSave = $0 }
-            }
+            TopBar(model: model)
             HStack(spacing: 0) {
                 TimelineRepresentable(model: model)
                     .frame(minWidth: 480, minHeight: 300)
-                    .overlay(alignment: .topLeading) {
-                        // over the solo / mute buttons: one click hears the whole song again
-                        if model.stemListening != nil, !(model.stems?.present.isEmpty ?? true) {
-                            Button("솔로·뮤트 해제") { model.hearAllStems() }
-                                .buttonStyle(TextButtonStyle(size: 11))
-                                .help(model.stemListening ?? "")
-                                .padding(.leading, 122).padding(.top, 3)
-                        }
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if !introSeen, !model.songEasy, model.root != nil, model.marks.isEmpty { Intro { introSeen = true } }
-                    }
+                    .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.waveform: $0] }
                 Rectangle().fill(Color(Theme.line)).frame(width: 1)
-                if model.songEasy {
-                    EasyPanel(model: model)
-                        .frame(width: Easy.paneWidth)
-                } else {
-                    MarksPanel(model: model, barHasSave: barHasSave)
-                        .frame(width: 344)
-                }
+                MarksPanel(model: model)
+                    .frame(width: 344)
+                    .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.rightPanel: $0] }
             }
         }
         .frame(minWidth: 960, minHeight: 540)
-        // the second one-time bubble (design guide 3.7): under the 원본 | 고친 소리 switch, the first time a
-        // fixed version exists. Drawn over the whole window so the timeline below can't cover it.
-        .overlayPreferenceValue(ABSwitchAnchor.self) { anchor in
+        // Step 2: anchored to the open marker's listen card (works whether TopBar A/B is shown or hidden).
+        .overlayPreferenceValue(CompareCardAnchor.self) { anchor in
             GeometryReader { g in
-                if let anchor, !abHintSeen, AppModel.showsHints, !model.candidates.isEmpty {
-                    Bubble(text: String(localized: "수정본이 생겼어요. 여기서 원본과 바꿔 들어 보세요 (` 키).")) { abHintSeen = true }
-                        .fixedSize()
-                        .offset(x: g[anchor].minX, y: g[anchor].maxY + 8)
+                let hasShownFix = model.selectedMark.map { !model.shownCandidates(for: $0.id).isEmpty } ?? false
+                if let anchor, canShowOnboarding, introSeen, !abHintSeen, hasShownFix {
+                    let rect = g[anchor]
+                    let x = max(12, min(g.size.width - 280, rect.minX - 276 > 12 ? rect.minX - 276 : rect.minX))
+                    let y = max(64, min(g.size.height - 236, rect.minY))
+                    CoachBubble(
+                        text: String(localized: "원본과 수정본을 번갈아 눌러 들어 보세요. 마음에 드는 쪽을 아래에서 고르세요."),
+                        lottieName: "onboarding-compare",
+                        dismiss: { abHintSeen = true },
+                        skipAll: { onboardingSkipped = true }
+                    )
+                    .offset(x: x, y: y)
+                }
+            }
+        }
+        // Step 3: anchored under the TopBar save button after the first decision.
+        .overlayPreferenceValue(SaveButtonAnchor.self) { anchor in
+            GeometryReader { g in
+                let hasDecision = model.marks.contains { $0.status == "resolved" }
+                if let anchor, canShowOnboarding, abHintSeen, !saveHintSeen, hasDecision {
+                    let rect = g[anchor]
+                    let x = max(12, min(g.size.width - 280, rect.maxX - 268))
+                    CoachBubble(
+                        text: String(localized: "고르기만 해서는 파일이 바뀌지 않아요. 다 고른 뒤 여기서 저장하면 새 파일이 만들어져요."),
+                        lottieName: "onboarding-save",
+                        dismiss: { saveHintSeen = true },
+                        skipAll: { onboardingSkipped = true }
+                    )
+                    .offset(x: x, y: rect.maxY + 8)
                 }
             }
         }
         .background(Color(Theme.bg))
         .overlay { if model.root == nil { EmptyProject(model: model) } }
+        .onChange(of: model.root) { _, _ in
+            suppressGuideUntil = Date().addingTimeInterval(0.6)
+            activeGuide = nil
+            spotlightStep = nil
+            librarySpotlightStep = nil
+            if !model.marks.isEmpty { introSeen = true }
+            if model.marks.contains(where: { $0.status == "resolved" }) {
+                introSeen = true
+                abHintSeen = true
+                saveHintSeen = true
+            }
+            maybeStartSpotlightTour()
+            maybeStartLibraryTour()
+        }
+        .onChange(of: model.showDetailStage) { _, isOpen in
+            if canTriggerContextualGuide && !guideSeenDetailToggle {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    activeGuide = isOpen ? .detailOpened : .detailClosed
+                }
+            } else if !isOpen && Date() >= suppressGuideUntil && model.root != nil && model.beat == nil {
+                model.status = String(localized: "정밀 보기를 접었어요 · 왼쪽 위 ‘정밀 보기(⌘0)’로 언제든 다시 열어요")
+            }
+        }
+        .onChange(of: model.activePanePage) { _, page in
+            guard canTriggerContextualGuide else { return }
+            switch page {
+            case .checkup where !guideSeenCheckupTab:
+                withAnimation(.easeOut(duration: 0.2)) { activeGuide = .checkupTab }
+            case .master where !guideSeenMasterTab:
+                withAnimation(.easeOut(duration: 0.2)) { activeGuide = .masterTab }
+            case .stems:
+                // the download guide waits for a local AI split to start (below): opening the panel downloads nothing
+                if !(model.stems?.present.isEmpty ?? true), !guideSeenStems {
+                    activeGuideStemsInGutter = false
+                    withAnimation(.easeOut(duration: 0.2)) { activeGuide = .stems }
+                }
+            default:
+                break
+            }
+        }
+        .onChange(of: model.localModelSplitRunning) { _, running in
+            // only a local AI split downloads a model (not 이전 스템 되돌리기 or a custom runner)
+            guard running else {
+                // over (done, failed or cancelled): the guide about its download goes with it; seen once it worked
+                if activeGuide == .stemsDownload {
+                    if !(model.stems?.present.isEmpty ?? true) {
+                        dismissContextualGuide(.stemsDownload)
+                    } else {
+                        activeGuideDownloadInBanner = false
+                        withAnimation(.easeOut(duration: 0.18)) { activeGuide = nil }
+                    }
+                }
+                return
+            }
+            guard !guideSeenStemsDownload else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard model.localModelSplitRunning, canTriggerContextualGuide, !guideSeenStemsDownload else { return }
+                activeGuideDownloadInBanner = true
+                withAnimation(.easeOut(duration: 0.2)) { activeGuide = .stemsDownload }
+            }
+        }
+        .onChange(of: model.selectedMarkID) { _, id in
+            guard canTriggerContextualGuide, id != nil, model.activePanePage == nil, !guideSeenMarkerDetail else { return }
+            withAnimation(.easeOut(duration: 0.2)) { activeGuide = .markerDetail }
+        }
+        .onChange(of: model.spectrumShown) { _, shown in
+            guard shown, canTriggerContextualGuide, !guideSeenSpectrogram else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                guard model.spectrumShown, canTriggerContextualGuide, !guideSeenSpectrogram else { return }
+                withAnimation(.easeOut(duration: 0.2)) { activeGuide = .spectrogram }
+            }
+        }
+        .onChange(of: model.revealStemsToken) { _, _ in
+            guard canTriggerContextualGuide, !(model.stems?.present.isEmpty ?? true), !guideSeenStems else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+                guard canTriggerContextualGuide, !(model.stems?.present.isEmpty ?? true), !guideSeenStems else { return }
+                activeGuideStemsInGutter = true
+                withAnimation(.easeOut(duration: 0.2)) { activeGuide = .stems }
+            }
+        }
         .onChange(of: model.marks.count) { _, n in if n > 0 { introSeen = true } }
-        .onAppear { model.undoManager = undoManager }
+        .onChange(of: model.activeSlot) { _, slot in
+            if slot != 0, introSeen, model.selectedMark != nil { abHintSeen = true }
+        }
+        .onChange(of: model.showSaveSheet) { _, open in
+            if open, abHintSeen { saveHintSeen = true }
+        }
+        .onChange(of: model.onboardingReplayToken) { _, _ in
+            libraryTourSeen = false
+            guideSeenDetailToggle = false
+            guideSeenStems = false
+            guideSeenStemsDownload = false
+            guideSeenAIConnect = false
+            guideSeenMarkerDetail = false
+            guideSeenCheckupTab = false
+            guideSeenMasterTab = false
+            guideSeenSpectrogram = false
+            activeGuide = nil
+            activeGuideDownloadInBanner = false
+            if model.root != nil, model.beat == nil {
+                onboardingSkipped = false
+                model.closeTool()
+                withAnimation(.easeOut(duration: 0.22)) {
+                    spotlightStep = .mark
+                }
+            } else if model.root == nil, model.beat == nil {
+                onboardingSkipped = false
+                withAnimation(.easeOut(duration: 0.22)) {
+                    librarySpotlightStep = .importSong
+                }
+            } else {
+                model.showHelpSheet = true
+            }
+        }
+        .onAppear {
+            suppressGuideUntil = Date().addingTimeInterval(0.6)
+            model.undoManager = undoManager
+            maybeStartSpotlightTour()
+            maybeStartLibraryTour()
+        }
+    }
+
+    private func dismissContextualGuide(_ guide: ContextualGuide) {
+        switch guide {
+        case .detailClosed, .detailOpened: guideSeenDetailToggle = true
+        case .stems: guideSeenStems = true
+        case .stemsDownload: guideSeenStemsDownload = true
+        case .markerDetail: guideSeenMarkerDetail = true
+        case .checkupTab: guideSeenCheckupTab = true
+        case .masterTab: guideSeenMasterTab = true
+        case .spectrogram: guideSeenSpectrogram = true
+        }
+        activeGuideDownloadInBanner = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            activeGuide = nil
+        }
+    }
+
+    private func disableAllOnboarding() {
+        onboardingSkipped = true
+        spotlightTourSeen = true
+        libraryTourSeen = true
+        guideSeenDetailToggle = true
+        guideSeenStems = true
+        guideSeenStemsDownload = true
+        guideSeenAIConnect = true
+        guideSeenMarkerDetail = true
+        guideSeenCheckupTab = true
+        guideSeenMasterTab = true
+        guideSeenSpectrogram = true
+        withAnimation(.easeOut(duration: 0.18)) {
+            spotlightStep = nil
+            librarySpotlightStep = nil
+            activeGuide = nil
+        }
+    }
+
+    private func maybeStartSpotlightTour() {
+        guard AppModel.showsHints, NSClassFromString("XCTestCase") == nil,
+              !spotlightTourSeen, !onboardingSkipped,
+              let expectedRoot = model.root, model.beat == nil,
+              !anySheetOpen, model.activeError == nil, !model.marksUnreadable,
+              spotlightStep == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard !spotlightTourSeen, !onboardingSkipped,
+                  model.root == expectedRoot, model.beat == nil,
+                  !anySheetOpen, model.activeError == nil, !model.marksUnreadable,
+                  spotlightStep == nil else { return }
+            model.closeTool()
+            withAnimation(.easeOut(duration: 0.22)) {
+                spotlightStep = .mark
+            }
+        }
+    }
+
+    private func maybeStartLibraryTour() {
+        guard AppModel.showsHints, NSClassFromString("XCTestCase") == nil,
+              !libraryTourSeen, !onboardingSkipped,
+              model.root == nil, model.beat == nil,
+              !anySheetOpen, model.activeError == nil,
+              librarySpotlightStep == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard !libraryTourSeen, !onboardingSkipped,
+                  model.root == nil, model.beat == nil,
+                  !anySheetOpen, model.activeError == nil,
+                  librarySpotlightStep == nil else { return }
+            withAnimation(.easeOut(duration: 0.22)) {
+                librarySpotlightStep = .importSong
+            }
+        }
     }
 }

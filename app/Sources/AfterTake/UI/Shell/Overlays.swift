@@ -1,24 +1,114 @@
 import SwiftUI
 
-/// The one first-run hint the design guide allows (3.7): shown once, gone on any click.
-struct Intro: View {
-    let dismiss: () -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("듣다가 거슬리는 구간을 드래그하거나 멈춘 뒤 마커 추가(M)를 누르세요.")
-            Text("드래그한 범위로 구간 마커가 바로 만들어져요.")
-        }
-        .font(.system(size: 12.5))
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .studioHUD()
-        .padding(12)
-        .onTapGesture(perform: dismiss)
-    }
-}
-
 struct ABSwitchAnchor: PreferenceKey {
     static var defaultValue: SwiftUI.Anchor<CGRect>? = nil
     static func reduce(value: inout SwiftUI.Anchor<CGRect>?, nextValue: () -> SwiftUI.Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+struct CompareCardAnchor: PreferenceKey {
+    static var defaultValue: SwiftUI.Anchor<CGRect>? = nil
+    static func reduce(value: inout SwiftUI.Anchor<CGRect>?, nextValue: () -> SwiftUI.Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+struct SaveButtonAnchor: PreferenceKey {
+    static var defaultValue: SwiftUI.Anchor<CGRect>? = nil
+    static func reduce(value: inout SwiftUI.Anchor<CGRect>?, nextValue: () -> SwiftUI.Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// Pure native mini waveform drag demonstration shown inside the Step 1 onboarding bubble (and in EasyHelpSheet).
+/// Respects Reduce Motion with a static highlighted span and arrow.
+struct MiniDragDemoView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private static let heights: [CGFloat] = [
+        0.22, 0.35, 0.58, 0.42, 0.72, 0.50, 0.28, 0.40, 0.65, 0.88,
+        0.74, 0.92, 0.62, 0.48, 0.80, 0.95, 0.70, 0.52, 0.36, 0.58,
+        0.44, 0.68, 0.52, 0.30, 0.46, 0.38, 0.24, 0.18,
+    ]
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let progress: CGFloat = {
+                guard !reduceMotion else { return 1 }
+                let cycle = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.2)
+                if cycle < 1.3 { return CGFloat(cycle / 1.3) }
+                return 1
+            }()
+            Canvas { ctx, size in
+                let count = Self.heights.count
+                let padX: CGFloat = 10
+                let usableW = max(1, size.width - padX * 2)
+                let step = usableW / CGFloat(count)
+                let barW = max(2, step * 0.46)
+                let startFrac: CGFloat = 0.28
+                let endFrac: CGFloat = startFrac + 0.36 * progress
+                let selX0 = padX + usableW * startFrac
+                let selX1 = padX + usableW * endFrac
+
+                let spanRect = CGRect(x: selX0, y: 4, width: max(2, selX1 - selX0), height: size.height - 8)
+                let spanPath = Path(roundedRect: spanRect, cornerRadius: 4)
+                ctx.fill(spanPath, with: .color(Color(Theme.markTone).opacity(0.24)))
+                ctx.stroke(spanPath, with: .color(Color(Theme.markTone).opacity(0.85)), lineWidth: 1)
+
+                for i in 0..<count {
+                    let x = padX + CGFloat(i) * step + (step - barW) / 2
+                    let h = max(3, (size.height - 12) * Self.heights[i])
+                    let rect = CGRect(x: x, y: (size.height - h) / 2, width: barW, height: h)
+                    let inside = rect.midX >= selX0 && rect.midX <= selX1
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 1),
+                             with: .color(Color(inside ? Theme.markTone : Theme.wave)))
+                }
+
+                // Pointer dot sliding across the highlighted region.
+                let dot = CGRect(x: selX1 - 4.5, y: size.height / 2 - 4.5, width: 9, height: 9)
+                ctx.fill(Path(ellipseIn: dot), with: .color(Color(Theme.hudInk)))
+                ctx.stroke(Path(ellipseIn: dot), with: .color(Color(Theme.markTone)), lineWidth: 1.5)
+            }
+            .frame(width: 210, height: 38)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.08)))
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Non-modal contextual speech bubble anchored to the active control.
+struct CoachBubble: View {
+    let text: String
+    var showDemo: Bool = false
+    var lottieName: String? = nil
+    let dismiss: () -> Void
+    let skipAll: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let lottieName {
+                LottieView(name: lottieName)
+                    .frame(width: 244, height: 106)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.canvas)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+            } else if showDemo {
+                MiniDragDemoView()
+            }
+            Text(text)
+                .font(.system(size: 12.5))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Button("닫기", action: dismiss)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.hudInk))
+                Button("모두 건너뛰기", action: skipAll)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(Theme.hudInk).opacity(0.72))
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 268, alignment: .leading)
+        .studioHUD()
+        .zIndex(10)
+    }
 }
 
 /// A black speech bubble shown once; any click on it closes it for good.
@@ -50,8 +140,8 @@ struct Toast: View {
         Group {
             if !shown.isEmpty {
                 Text(shown)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 11).padding(.vertical, 7)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                     .studioHUD(radius: 9)
                     .padding(12)
                     .transition(.opacity)
@@ -60,7 +150,9 @@ struct Toast: View {
         .task(id: Trigger(text: text, serial: serial)) {
             withAnimation(.easeOut(duration: 0.15)) { shown = text }
             guard !text.isEmpty else { return }
-            try? await Task.sleep(for: .seconds(3))
+            let duration = min(6.0, max(3.0, Double(text.count) * 0.08))
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else { return }
             withAnimation(.easeIn(duration: 0.3)) { shown = "" }
         }
         .allowsHitTesting(false)

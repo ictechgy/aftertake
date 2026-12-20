@@ -514,3 +514,26 @@ def test_a_bundled_python_finds_the_bundles_ffmpeg(tmp_path):
     python.write_bytes(MZ)
     (tmp_path / "AfterTake" / bundler.FFMPEG).write_bytes(MZ)
     assert project.bundled_ffmpeg(str(python), windows=True) == (tmp_path / "AfterTake" / bundler.FFMPEG).resolve()
+
+
+def test_the_imageio_ffmpeg_fallback_warns_and_is_recorded(tmp_path, python_dir, capsys, monkeypatch):
+    monkeypatch.setattr(bundler, "PREBUILT_DEFAULT", tmp_path / "no-default-stretch")
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    assert "may be a GPL build" in capsys.readouterr().err
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ffmpeg_source"].startswith("imageio-ffmpeg ") and manifest["ffmpeg_custom"] is False
+    assert "GPL" in manifest["ffmpeg_license_review"]
+
+
+def test_a_release_bundle_requires_a_custom_ffmpeg(tmp_path, python_dir, capsys):
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--require-custom-ffmpeg") == 1
+    assert "--require-custom-ffmpeg" in capsys.readouterr().err and not out.exists()
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--dry-run") == 1
+    custom = tmp_path / "ffmpeg-lgpl.exe"
+    custom.write_bytes(MZ + b"lgpl build")
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--ffmpeg", str(custom)) == 0
+    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ffmpeg_custom"] is True and "ffmpeg_license_review" not in manifest
+    assert "may be a GPL build" not in capsys.readouterr().err

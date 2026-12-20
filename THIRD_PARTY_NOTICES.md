@@ -91,6 +91,7 @@ Optional AI models are downloaded on demand into the user cache folder (`~/Libra
 ## 4. Excluded Non-Commercial / Copyleft Components
 
 - **NeuralNote v2 (`MuScriptor`)** model weights (`CC-BY-NC-4.0`) are **not** bundled or downloaded by AfterTake. Only standard multi-track `.mid` files exported by the user from external NeuralNote installations can be imported via `import_midi`.
+- **DeFormer (`facebookresearch/DeFormer`, `facebook/DeFormer`)** code and weights (`CC-BY-NC-4.0`, non-commercial/research only; undisclosed training dataset) are **not** bundled, ported, or downloaded by AfterTake. Only stems produced externally by the user's own installation (folder import or Custom Stem Runner CLI) can be imported, and they are always classified `author_restricted` (`commercial_safe: false`).
 - Copyleft GPL/AGPL engines (`Rubber Band`, `Pedalboard`, `Matchering`, `Essentia`, `StemDeck`, `Synkopa`) are excluded from AfterTake binaries and Python runtime dependencies.
 
 ---

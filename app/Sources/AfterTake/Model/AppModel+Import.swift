@@ -217,6 +217,9 @@ extension AppModel {
                 self.open(dest)
             }
             if !result.stems.isEmpty || !result.midi.isEmpty {
+                if !result.stems.isEmpty {
+                    self.revealStemsAfterSplit()
+                }
                 self.status = String(localized: "스템 파일 \(result.stems.count)개 · MIDI 파일 \(result.midi.count)개를 가져왔어요")
             }
             if !result.skipped.isEmpty {

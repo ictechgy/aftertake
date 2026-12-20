@@ -35,8 +35,14 @@ internal interface IWorkbench
     bool HasProject { get; }
     bool IsBeatProject { get; }
 
-    /// <summary>쉽게 다듬기 is on.</summary>
-    bool IsEasy { get; }
+    /// <summary>Whether the bottom detail stage is open.</summary>
+    bool IsDetailStage { get; }
+
+    /// <summary>Toggles the bottom detail stage (persisted via SetSongEasy for wire compatibility).</summary>
+    Task ToggleDetailStageAsync();
+
+    /// <summary>Steps playback speed by <paramref name="delta"/> presets (0.25x, 0.5x, 0.75x, 1x).</summary>
+    void StepSpeed(int delta);
 
     /// <summary>The window was closed: nothing is shown or asked of the core any more.</summary>
     bool IsClosed { get; }

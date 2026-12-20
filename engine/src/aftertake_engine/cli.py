@@ -195,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
 
     ms = sub.add_parser("master", help="선택한 수정본을 합쳐 완성본 만들기 (앱의 완성본 설정대로)")
     ms.add_argument("project")
+    ms.add_argument("--allow-stale", action="store_true",
+                    help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
     cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
     cd.add_argument("project")
     ex = sub.add_parser("export", help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
@@ -203,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
     ex.add_argument("--daw", choices=["reaper"], help="DAW 프로젝트 함께 내보내기 (reaper)")
     ex.add_argument("--format", choices=["wav", "alac", "aac"], default=None,
                     help="추가 Apple 전달 포맷 함께 저장 (alac: 24-bit 무손실, aac: ADM 256kbps)")
+    ex.add_argument("--allow-stale", action="store_true",
+                    help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
 
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
     mp.add_argument("--profile", choices=["full", "core", "beat", "studio"], default="full")
@@ -442,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "master":
             from .master import build
 
-            m = build(_song(args.project))
+            m = build(_song(args.project), allow_stale=args.allow_stale)
             L = m["loudness"]
             print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
                   f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
@@ -459,7 +463,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "export":
             from .master import export
 
-            r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format)
+            r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format,
+                       allow_stale=args.allow_stale)
             print(f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run

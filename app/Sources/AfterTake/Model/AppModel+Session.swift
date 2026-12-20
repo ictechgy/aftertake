@@ -94,6 +94,7 @@ extension AppModel {
                 return false
             }
         }
+        let closingRoot = root
         navigationGeneration &+= 1
         dismissError()
         cancelProjectJobs()
@@ -114,6 +115,8 @@ extension AppModel {
         marks = []; candidates = []; lines = []; words = []; lineSpans = []
         marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
+        adHocLoopRange = nil
+        activePanePage = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
         deletedMark = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
@@ -130,7 +133,8 @@ extension AppModel {
         tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)
-        staleChosenMarks = []; markDragStart = [:]; showSaveSheet = false
+        staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false
+        padShortLoop = true; userDisabledLoop = false; autoCheckupTriedRoot = nil
         syncCanUndo()
         beat?.close(force: true)
         beat = nil
@@ -138,6 +142,7 @@ extension AppModel {
         shownRoot = nil
         clock.time = 0
         projectList = Paths.listProjects()
+        loadRecentSummaries(for: projectList, invalidate: closingRoot)
         status = ""
         linkServer?.broadcastChange(slug: nil)
         return true

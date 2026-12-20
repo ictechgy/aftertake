@@ -20,4 +20,6 @@ T: "dict[str, tuple[str, str, str]]" = {
         "和 Apple Music 一样压缩成 AAC 256kbps。Windows 没有 Apple 编码器，所以用 FFmpeg 的做了近似版本。"
         "可能和 Apple Music 里听到的略有不同",
     ),
+    # WinUI compares peak envelopes until sample-level diff data exists (dB stays hidden).
+    "피크 비교": ("Peak compare", "ピーク比較", "峰值比较"),
 }

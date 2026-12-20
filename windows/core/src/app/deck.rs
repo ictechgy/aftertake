@@ -22,6 +22,7 @@ pub trait Deck {
     /// The open marker's span (start = end for a point), for its loop.
     fn set_mark(&mut self, span: Option<(f64, f64)>);
     fn set_easy(&mut self, easy: bool);
+    fn set_pad_short_loop(&mut self, pad: bool);
     fn set_looping(&mut self, on: bool);
     /// 이 대역만 듣기: the band soloed (Hz), or none.
     fn set_band(&mut self, band: Option<(f64, f64)>);
@@ -78,6 +79,11 @@ impl Deck for Transport {
 
     fn set_easy(&mut self, easy: bool) {
         Transport::set_easy(self, easy);
+        self.selection_changed();
+    }
+
+    fn set_pad_short_loop(&mut self, pad: bool) {
+        Transport::set_pad_short_loop(self, pad);
         self.selection_changed();
     }
 

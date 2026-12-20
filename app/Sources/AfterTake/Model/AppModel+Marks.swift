@@ -95,6 +95,9 @@ extension AppModel {
         marks[i] = m
         let spotChanged = abs(m.start - oldMark.start) > 1e-6 || abs(m.end - oldMark.end) > 1e-6
             || m.fmin != oldMark.fmin || m.fmax != oldMark.fmax
+        if spotChanged || m.chain != oldMark.chain || m.harmonics != oldMark.harmonics || m.stem != oldMark.stem {
+            renderGeneration[m.id, default: 0] &+= 1
+        }
         if spotChanged, m.chosen_candidate_id == "cards-\(m.id)" {
             staleChosenMarks.insert(m.id)
         }
@@ -170,7 +173,11 @@ extension AppModel {
             selectedMarkID = nil; markFocused = false
             if looping, selection == nil { looping = false }   // it was looping this marker's range
         }
+        if activeSlot != 0, candidate(slot: activeSlot)?.mark_id == id {
+            setActive(0)
+        }
         saveMarks()
+        renderFailed.removeValue(forKey: id)
         let d = DeletedMark(mark: m, number: i + 1, title: markName(m), wasOpen: wasOpen)
         deletedMark = d
         undoManager?.registerUndo(withTarget: self) { $0.restoreMark(d) }
@@ -217,6 +224,7 @@ extension AppModel {
 
     /// ‹ 마커 목록 and Esc: back to the list; the selection and the loop that went with the marker end too.
     func closeMark() {
+        lastClosedMarkID = selectedMarkID
         selectMark(nil)
         selection = nil
         looping = false
@@ -228,24 +236,29 @@ extension AppModel {
 
     /// Open a marker (nil: none). `seek: false` keeps the playhead where it is. `hearChoice: false` for a caller
     /// that switches the sound itself next (listening to one of its fixes): one switch, not two.
-    func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true, hearChoice: Bool = true) {
+    func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true, hearChoice: Bool = true, autoLoop: Bool = false) {
         let changed = id != selectedMarkID
         selectedMarkID = id
         markFocused = id != nil
+        if id != nil {
+            activePanePage = nil
+            focusedFindingID = nil
+            adHocLoopRange = nil
+        }
         guard let m = selectedMark else {
             if looping { applyLoop() }
             scheduleSession()
             return
         }
         selection = nil
-        // the easy side: an open marker repeats (its page is for hearing it), from where its loop begins
-        if songEasy, !looping { looping = true }
+        if autoLoop, !userDisabledLoop, !looping { looping = true }
         if seek {
-            let t = songEasy ? (loopRange?.lowerBound ?? m.start) : m.isPoint ? max(0, m.start - 0.2) : m.start
+            let t = (looping || autoLoop) ? (loopRange?.lowerBound ?? m.start) : (m.isPoint ? max(0, m.start - 0.2) : m.start)
             cursor = t
             // place, loop (an old loop must not wrap it) and the switch opening the marker may make (leaving another
             // marker's fix or its R) in one step
-            moving(.to(t, loop: looping ? loopRange : nil)) { if changed { followMark(m, hearChoice: hearChoice) } }
+            let loop = (looping || (autoLoop && !userDisabledLoop)) ? loopRange : nil
+            moving(.to(t, loop: loop)) { if changed { followMark(m, hearChoice: hearChoice) } }
         } else if changed {
             followMark(m, hearChoice: hearChoice)
         }
@@ -339,8 +352,16 @@ extension AppModel {
         return abCandidate(at: m)
     }
 
-    /// The fix heard last, while it is still there: ` and R go back to it with no marker open.
-    var lastFix: Candidate? { lastCandidateID.flatMap { id in candidates.first { $0.id == id } } }
+    /// The fix heard last, while it is still there and not orphaned by a deleted marker: ` and R go back to it with no marker open.
+    var lastFix: Candidate? {
+        lastCandidateID.flatMap { id in
+            candidates.first { c in
+                guard c.id == id else { return false }
+                guard let mid = c.mark_id else { return true }
+                return marks.contains { $0.id == mid }
+            }
+        }
+    }
 
     /// ↑ / ↓: the previous or next marker in the list (the order of the numbers). With none open, ↓ opens the
     /// nearest one at or after the playhead and ↑ the nearest one before it.
@@ -447,11 +468,14 @@ extension AppModel {
         guard let cur = marks.first(where: { $0.id == id }) else { return }
         let oldStatus = cur.status
         let oldChosen = cur.chosen_candidate_id
+        // choosing the marker's own card fix (again) does not make it match the marker: only another choice,
+        // keeping the original or making the fix again (renderFinished) clears the warning
+        let keepsStale = newChosen == "cards-\(id)"
         guard oldStatus != newStatus || oldChosen != newChosen else {
-            staleChosenMarks.remove(id)
+            if !keepsStale { staleChosenMarks.remove(id) }
             return
         }
-        staleChosenMarks.remove(id)
+        if !keepsStale { staleChosenMarks.remove(id) }
         updateMark(id) {
             $0.status = newStatus
             $0.chosen_candidate_id = newChosen

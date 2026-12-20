@@ -50,11 +50,8 @@ impl SongApp {
         self.take_fold_choice.get(mark_id).copied()
     }
 
-    /// A marker with one fixed version has nothing to fold; the easy side has no lanes for them.
+    /// A marker with one fixed version has nothing to fold.
     pub fn can_fold_takes(&self) -> bool {
-        if self.song_easy {
-            return false;
-        }
         let Some(id) = self.selected_mark().map(|m| m.id.clone()) else { return false };
         self.shown_candidates(Some(&id)).len() >= 2
     }
@@ -344,11 +341,11 @@ impl SongApp {
         l.scroll_y = scroll_y;
         l.take_count = takes;
         l.paired_spectrum = spectrum && takes > 0 && self.compare_fix().is_some();
-        l.easy = easy;
+        l.detail_open = !easy;
         l.notes_folded = !easy && note_rows == 0 && self.has_notes();
         l.stems_folded = stems > 0 && !self.show_stems;
-        l.has_sections = self.has_sections();
-        l.has_lyrics = self.has_lyrics();
+        l.has_sections = !easy && self.has_sections();
+        l.has_lyrics = !easy && self.has_lyrics();
         l
     }
 

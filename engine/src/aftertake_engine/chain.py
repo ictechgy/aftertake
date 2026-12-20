@@ -1181,12 +1181,23 @@ def _pitch_span(mark: dict, melody: dict | None) -> tuple[float, float]:
     return (s, e) if e - s >= NOTE_SPAN else note_span(mark)
 
 
+def rendered_mark_of(mark: dict, chain: list[dict]) -> dict:
+    """What a card render was made from: the mark's span (to 0.1 ms), band, stem, 배음 제한 and the cards as
+    asked (check_chain's form, before a donor's offset is filled in or a stem drops the cards it cannot run).
+    Stored on the user's card fix (`rendered_mark`) so a mark moved or changed later is told apart from it
+    (master.stale_chosen_marks), also after the app was closed."""
+    return {"start": round(float(mark["start"]), 4), "end": round(float(mark["end"]), 4),
+            "fmin": mark.get("fmin"), "fmax": mark.get("fmax"), "stem": mark.get("stem"),
+            "harmonics": mark.get("harmonics"), "chain": [dict(c) for c in chain]}
+
+
 def render(project: Project, mark_id: str, chain: list[dict] | None = None, label: str | None = None,
            draft: bool = False) -> dict:
     """Render a chain on a mark into a candidate. Without `chain`, the mark's own cards (or its defaults).
 
     The user's own card render replaces that mark's previous one (same fix number); an AI draft (`draft`) is a
-    candidate of its own. The candidate carries `chain` so the app can open it as cards.
+    candidate of its own. The candidate carries `chain` so the app can open it as cards; the user's own also
+    carries `rendered_mark` (rendered_mark_of), the mark it was made from.
 
     기준만큼 줄이기 with ref "repeat" compares the mark with another repetition (donors.py): the card's `offset`
     (re-aligned within +-40 ms), or the best donor when it has none. The candidate records it as `donor` and
@@ -1208,6 +1219,8 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
     mark = find_mark(project, mark_id)
     mark_id = mark["id"]                     # an AI mark the app took as a duplicate: render on that mark
     chain = check_chain(chain if chain is not None else (mark.get("chain") or default_chain(mark)))
+    # the mark as it was rendered (the 완성본 refuses a chosen card fix whose mark moved or changed since)
+    rendered_mark = rendered_mark_of(mark, chain)
     pitch = next((c for c in chain if c["kind"] == "pitch"), None)
     shifting = pitch_active(pitch)
     if not any(_active(c) for c in chain):
@@ -1376,6 +1389,7 @@ def render(project: Project, mark_id: str, chain: list[dict] | None = None, labe
                              note=(f"{fit['name']}에만: " if fit else "") + describe(chain), offset=a / sr,
                              align=False,
                              extra={"chain": chain, "cards": not draft, **({"stem": fit} if fit else {}),
+                                    **({} if draft else {"rendered_mark": rendered_mark}),
                                     **({"stem_provenance": stem_prov} if stem_prov else {}),
                                     **({"donor": donor_info} if donor_info else {}),
                                     **({"tones": tones} if tones else {}),

@@ -117,7 +117,7 @@ public sealed partial class MainWindow
             ResetSongShell();
             _timeline.Detach();
             _root.Children.Clear();
-            var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -126,7 +126,7 @@ public sealed partial class MainWindow
             Grid.SetRow(_beatHeaderHost, 0);
             page.Children.Add(_beatHeaderHost);
 
-            var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229) };
+            var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(310) });
@@ -163,8 +163,8 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildBeatHeader(JsonObject beat)
     {
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(16, 10, 16, 10), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255), VerticalAlignment = VerticalAlignment.Center };
-        header.Children.Add(Button("Library", CloseProjectAsync));
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(16, 10, 16, 10), Background = Ui.Brush("AfterTakeSurfaceBrush"), VerticalAlignment = VerticalAlignment.Center };
+        header.Children.Add(Button(Ui.T("곡 목록", "곡 목록"), CloseProjectAsync));
         header.Children.Add(new TextBlock { Text = _state?["project"]?["title"]?.GetValue<string>() ?? "Beat", FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 12, 0) });
         header.Children.Add(Button("|<", () => { _core.BeatSeek(0); return Task.CompletedTask; }));
         _playButton = Button("Play", () => { _core.BeatTogglePlay(); return Task.CompletedTask; });
@@ -200,7 +200,7 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildBeatFooter(JsonObject beat)
     {
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 8, 14, 8), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(14, 8, 14, 8), Background = Ui.Brush("AfterTakeSurfaceBrush") };
         footer.Children.Add(Button("Bounce WAV", async () =>
         {
             if (_beatExporting) return;
@@ -277,7 +277,7 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildBeatSections(JsonObject beat)
     {
-        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Ui.Brush("AfterTakeSurfaceBrush") };
         panel.Children.Add(new TextBlock { Text = "Sections", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         panel.Children.Add(Button("+ Add section", async () => { JsonObject added = _core.BeatAddSection("Section", 4, "boombap"); _beatSectionId = added["id"]?.GetValue<string>(); await RefreshStateAsync(); }));
         foreach (JsonObject? section in Sections(beat))
@@ -296,7 +296,7 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildBeatEditor(JsonObject beat)
     {
-        var panel = new StackPanel { Spacing = 12, Padding = new Thickness(16), Background = Ui.Brush("AfterTakeCanvasBrush", 255, 255, 255) };
+        var panel = new StackPanel { Spacing = 12, Padding = new Thickness(16), Background = Ui.Brush("AfterTakeCanvasBrush") };
         JsonObject? section = Sections(beat).FirstOrDefault(s => s?["id"]?.GetValue<string>() == _beatSectionId);
         if (section is null) return panel;
         panel.Children.Add(new TextBlock { Text = section["name"]?.GetValue<string>() ?? "Section", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
@@ -390,7 +390,7 @@ public sealed partial class MainWindow
         if (string.IsNullOrWhiteSpace(_beatPianoTrackId)) return;
         string activeTrackId = _beatPianoTrackId!;
 
-        panel.Children.Add(new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229), Margin = new Thickness(0, 6, 0, 2) });
+        panel.Children.Add(new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush"), Margin = new Thickness(0, 6, 0, 2) });
         panel.Children.Add(new TextBlock { Text = "Piano Roll", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -483,7 +483,7 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildBeatInstruments(JsonObject beat)
     {
-        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Ui.Brush("AfterTakeSurfaceBrush", 255, 255, 255) };
+        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(14), Background = Ui.Brush("AfterTakeSurfaceBrush") };
         panel.Children.Add(new TextBlock { Text = "Mixer, instruments and MIDI", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         JsonObject? mixer = beat["mixer"] as JsonObject;
         if (beat["tracks"] is JsonArray tracks)
@@ -565,7 +565,7 @@ public sealed partial class MainWindow
         values.Children.Add(gain); values.Children.Add(pan);
         values.Children.Add(Button("Set", async () => { _core.BeatSetTrackMix(id, gain.Value, pan.Value); await RefreshStateAsync(); }));
         row.Children.Add(values);
-        panel.Children.Add(new Border { BorderBrush = Ui.Brush("AfterTakeHairlineBrush", 225, 225, 229), BorderThickness = new Thickness(0, 0, 0, 1), Child = row });
+        panel.Children.Add(new Border { BorderBrush = Ui.Brush("AfterTakeHairlineBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Child = row });
     }
 
     private Task BeatEditAsync(Action edit) => Safe(async () =>

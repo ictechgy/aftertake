@@ -25,14 +25,16 @@ struct AfterTakeApp: App {
     var body: some Scene {
         WindowGroup("AfterTake") {
             ContentView(model: model)
+                .navigationTitle(model.root == nil ? "AfterTake" : model.title)
                 .onAppear {
                     delegate.model = model
+                    model.applyAppearance()
                     if model.root == nil { model.openLastOrFirst() }
                     model.startLinkServerIfEnabled()
                 }
         }
         .defaultSize(width: 1180, height: 780)
-        // 설정… (⌘,): which side the song screen is on
+        // 설정… (⌘,): stage and listening preferences
         Settings { SettingsView(model: model) }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -65,21 +67,37 @@ struct AfterTakeApp: App {
                     .disabled(model.meta == nil || model.beat != nil)
             }
             CommandGroup(after: .toolbar) {
-                // the timeline's groups, in the order they stand at an open marker (the easy side has none of them)
-                Toggle("수정본 줄 모두 보기", isOn: Binding(get: { !model.takesFolded }, set: { model.setTakesFolded(!$0) }))
+                // the detail stage and its timeline groups, in the order they stand at an open marker
+                Toggle("정밀 보기", isOn: Binding(get: { model.showDetailStage }, set: { model.setDetailStage($0) }))
+                    .keyboardShortcut("0", modifiers: [.command])
+                    .disabled(model.meta == nil || model.beat != nil)
+                Toggle("수정본 줄 모두 보기", isOn: Binding(get: { model.showDetailStage && !model.takesFolded }, set: { model.setTakesExpandedFromMenu($0) }))
                     .keyboardShortcut("1", modifiers: [.command])
-                    .disabled(model.meta == nil || !model.canFoldTakes)
-                Toggle("스펙트로그램 보기", isOn: Binding(get: { model.showSpectrum }, set: { model.showSpectrum = $0 }))
+                    .disabled(model.meta == nil || model.beat != nil || !model.canFoldTakes)
+                Toggle("스펙트로그램 보기", isOn: Binding(get: { model.spectrumShown }, set: { model.setSpectrumVisible($0) }))
                     .keyboardShortcut("2", modifiers: [.command])
-                    .disabled(model.meta == nil || model.songEasy)
-                Toggle("음표 보기", isOn: Binding(get: { model.notesShown }, set: { model.setNotesShown($0) }))
+                    .disabled(model.meta == nil || model.beat != nil)
+                Toggle("음표 보기", isOn: Binding(get: { model.showDetailStage && model.notesShown }, set: { model.setNotesVisibleFromMenu($0) }))
                     .keyboardShortcut("3", modifiers: [.command])
-                    .disabled(model.meta == nil || model.songEasy || !model.hasNotes)
-                Toggle("스템 줄 보기", isOn: Binding(get: { model.showStems }, set: { model.showStems = $0 }))
+                    .disabled(model.meta == nil || model.beat != nil || !model.hasNotes)
+                Toggle("스템 줄 보기", isOn: Binding(get: { model.showDetailStage && model.showStems }, set: { model.setStemsVisibleFromMenu($0) }))
                     .keyboardShortcut("4", modifiers: [.command])
-                    .disabled(model.meta == nil || model.songEasy || !model.hasStems)
+                    .disabled(model.meta == nil || model.beat != nil || !model.hasStems)
                 Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
                     .disabled(model.meta == nil)
+                Divider()
+                Picker("화면 테마", selection: $model.appearance) {
+                    ForEach(AppModel.AppAppearance.allCases, id: \.self) { mode in
+                        Text(mode.menuLabel).tag(mode)
+                    }
+                }
+                Divider()
+                Button("곡 점검") { model.showTool(.checkup) }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Button("스템 분리") { model.showTool(.stems) }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Button("완성본") { model.showTool(.master) }
+                    .disabled(model.meta == nil || model.beat != nil)
                 Divider()
             }
             CommandMenu("가사") {
@@ -95,6 +113,11 @@ struct AfterTakeApp: App {
                     .disabled(model.meta == nil || model.lines.isEmpty)
             }
             CommandGroup(replacing: .help) {
+                Button("사용법…") { model.showHelpSheet = true }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Button("안내 말풍선 다시 보기") { model.replayOnboarding() }
+                    .disabled(model.beat != nil)
+                Divider()
                 Button("단축키 보기…") { model.showShortcuts = true }.keyboardShortcut("/")
                 Divider()
                 Button("iPhone 연결 (AfterTake Link)…") { model.showLinkSheet = true }
@@ -133,8 +156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
-        if let a = env["AFTERTAKE_APPEARANCE"] {   // debug: light | dark
-            NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
+        if let model {
+            model.applyAppearance()
+        } else {
+            NSApp.appearance = AppModel.resolveNSAppearance(for: AppModel.savedAppearance)
         }
         // Debug builds: AFTERTAKE_SCRIPT=<file> plays clicks, drags and keys into the app's own windows (DebugScript)
         #if DEBUG || AFTERTAKE_TESTHOOKS
@@ -158,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let v = pair("AFTERTAKE_VIEW") { model.debugView = v }
                 if let s = pair("AFTERTAKE_SELECT") { model.selection = s.0...s.1 }
                 if let b = pair("AFTERTAKE_BAND") { model.selectionBand = b.0...b.1 }   // Hz, with AFTERTAKE_SELECT
-                if env["AFTERTAKE_SPECTRUM"] == "1" { model.showSpectrum = true }
+                if env["AFTERTAKE_SPECTRUM"] == "1" { model.setSpectrumVisible(true) }
                 if let v = env["AFTERTAKE_STEMS"] { model.showStems = v != "0" }                        // 0: the stem rows folded
                 if let c = env["AFTERTAKE_CURSOR"].flatMap(Double.init) { model.seek(c) }
                 if let part = env["AFTERTAKE_NOTES"] { model.notePart = part.isEmpty ? nil : part }     // 음표

@@ -513,12 +513,17 @@ final class NumberingTests: ProjectTestCase {
         XCTAssertEqual(seen, [1])
         XCTAssertEqual(model.player?.active, Player.removed(1))
         XCTAssertTrue(model.hearingRemoved)
-        // a deleted marker's fix moved to the spare slot (another marker took key 1) goes back to key 1 with ⌘Z
+        // a deleted marker stops playing its hidden fix; re-listening from the ⋯ submenu and moving it to the spare
+        // slot (another marker took key 1) still brings it back to key 1 with ⌘Z
         model.setActive(0)
         XCTAssertFalse(model.hearingRemoved)
         model.pressDigit(1)
         XCTAssertEqual(model.activeSlot, 1)
         undo.beginUndoGrouping(); model.deleteMark("mA"); undo.endUndoGrouping()
+        XCTAssertEqual(model.activeSlot, 0)
+        let a1 = try XCTUnwrap(model.candidates.first { $0.id == "a1" })
+        model.listen(to: a1, at: nil)
+        XCTAssertEqual(model.activeSlot, 1)
         model.selectMark("mB")
         XCTAssertEqual(model.activeSlot, Player.spareSlot)
         XCTAssertEqual(model.candidate(slot: Player.spareSlot)?.id, "a1")

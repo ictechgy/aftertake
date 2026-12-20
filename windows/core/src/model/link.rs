@@ -208,6 +208,10 @@ pub struct LinkOp {
     pub requested: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// choose_candidate: the `cache_key` of the fix the phone heard. A fix made again since (another file
+    /// version) is refused with `candidate_version_changed`; none (an older phone) passes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_cache_key: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }

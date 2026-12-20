@@ -7,8 +7,9 @@
 
 use std::collections::BTreeMap;
 
-use super::marks::{amount_factor, cards_for, default_chain, memo_title, MarkState};
-use super::{Deck, SongApp};
+use super::marks::{amount_factor, cards_for, default_chain, memo_title, missing_card, MarkState};
+use super::undo::Step;
+use super::{Deck, SongApp, StrengthBaseline};
 use crate::model::text::{self, fmt, Arg, Text};
 use crate::model::{CardKind, ChainCard, Finding, Mark, MarkAmount, MarkKind};
 
@@ -235,6 +236,14 @@ impl SongApp {
         }
         let (start, end) = (start.min(end).max(0.0), end.max(start).min(d));
         if end - start <= 0.05 {
+            if end - start > 0.005 {
+                self.selection = Some((start, end));
+                self.selection_band = None;
+                deck.set_selection(self.selection);
+                deck.seek(start);
+                self.session_dirty = true;
+                self.say_key("50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요");
+            }
             return;
         }
         self.selection = Some((start, end));
@@ -284,58 +293,176 @@ impl SongApp {
         None
     }
 
-    /// The sound was named: turn on its card at the marker's strength and make the fixed version; or, for what
-    /// is Suno's to redo, only say so on the marker.
+    /// Computed 4-state easy card strength model.
+    pub fn strength_state(&self, m: &Mark) -> EasyStrengthState {
+        if let Some(out) = self.easy_outside(m) {
+            return EasyStrengthState::Outside(out);
+        }
+        if m.chain.is_none() {
+            return EasyStrengthState::None;
+        }
+        if self.resolved_strength_baseline(m).is_some() {
+            EasyStrengthState::Preset(m.amount)
+        } else {
+            EasyStrengthState::Custom
+        }
+    }
+
+    pub fn resolved_strength_baseline(&self, m: &Mark) -> Option<StrengthBaseline> {
+        let chain = m.chain.as_ref()?;
+        if let Some(b) = self.strength_baselines.get(&m.id) {
+            if b.harmonics == m.harmonics
+                && b.stem == m.stem
+                && chains_match(&scaled_chain(&b.chain, b.base_amount, m.amount), chain)
+            {
+                return Some(b.clone());
+            }
+        }
+        if m.harmonics.is_none() && m.stem.is_none() && m.kind == MarkKind::Noise {
+            for s in [EasySound::Hiss, EasySound::Click, EasySound::Tone, EasySound::Sibilant, EasySound::Metallic, EasySound::Unsure] {
+                let base = easy_preset_baseline(m, s);
+                if is_single_non_pitch_chain(&base) && chains_match(&scaled_chain(&base, MarkAmount::Normal, m.amount), chain) {
+                    return Some(StrengthBaseline {
+                        base_amount: MarkAmount::Normal,
+                        chain: base,
+                        harmonics: None,
+                        stem: None,
+                    });
+                }
+            }
+        }
+        if m.harmonics.is_none() {
+            if let Some(findings) = self.checkup.as_ref().map(|c| &c.findings) {
+                let fixable = self.fixable_stems();
+                for f in findings.iter().filter(|f| f.is_place()) {
+                    let (Some(fs), Some(fe)) = (f.start, f.end) else { continue };
+                    if (fs - m.start).abs() >= 0.01 || (fe - m.end).abs() >= 0.01 {
+                        continue;
+                    }
+                    let expected_stem = if f.from_mix != Some(true) && f.pitch.is_some() {
+                        f.pitch_part.as_ref().filter(|p| fixable.contains(p)).cloned()
+                    } else {
+                        None
+                    };
+                    if m.stem != expected_stem {
+                        continue;
+                    }
+                    let proposed = f.chain.as_deref().unwrap_or(&[]);
+                    let f_chain: Vec<ChainCard> = CardKind::ALL
+                        .iter()
+                        .map(|k| proposed.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k)))
+                        .collect();
+                    if is_single_non_pitch_chain(&f_chain) && chains_match(&scaled_chain(&f_chain, MarkAmount::Normal, m.amount), chain) {
+                        return Some(StrengthBaseline {
+                            base_amount: MarkAmount::Normal,
+                            chain: f_chain,
+                            harmonics: m.harmonics.clone(),
+                            stem: m.stem.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_easy_snapshot(
+        &mut self,
+        mark_id: &str,
+        kind: MarkKind,
+        amount: MarkAmount,
+        chain: Option<Vec<ChainCard>>,
+        note: String,
+        baseline: Option<StrengthBaseline>,
+        render: bool,
+        action_name: &'static str,
+    ) {
+        let Some(cur) = self.mark(mark_id).cloned() else { return };
+        let prev_baseline = self.strength_baselines.get(mark_id).cloned();
+        if cur.kind == kind && cur.amount == amount && cur.chain == chain && cur.note == note && prev_baseline == baseline {
+            return;
+        }
+        if cur.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
+            self.stale_chosen_marks.insert(mark_id.to_string());
+        }
+        if let Some(b) = baseline {
+            self.strength_baselines.insert(mark_id.to_string(), b);
+        } else {
+            self.strength_baselines.remove(mark_id);
+        }
+        let next_chain = chain.clone();
+        self.update_mark(mark_id, |m| {
+            m.kind = kind;
+            m.amount = amount;
+            m.chain = next_chain;
+            m.note = note;
+        });
+        if self.selected_mark_id.as_deref() == Some(mark_id) {
+            self.session_dirty = true;
+        }
+        if render {
+            self.schedule_render(mark_id);
+        }
+        let prev_render = cur.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
+            || (self.card_candidate(mark_id).is_some() && cur.chain != chain);
+        self.register_field_undo(
+            action_name,
+            Step::EasyMark {
+                id: mark_id.to_string(),
+                kind: cur.kind,
+                amount: cur.amount,
+                chain: cur.chain,
+                note: cur.note,
+                baseline: prev_baseline,
+                render: prev_render,
+            },
+        );
+    }
+
+    /// The sound was named: turn on its card at normal baseline and make the fixed version; or, for what
+    /// is Suno's to redo, only say so on the marker. Recorded as a single undo step.
     pub fn easy_fix(&mut self, mark_id: &str, sound: EasySound) {
         let Some(m) = self.mark(mark_id).cloned() else { return };
         let rename = m.note.is_empty() || EasySound::ALL.iter().any(|s| self.says(&m.note, &s.label()));
         let label = self.file_words(&sound.label());
+        let next_note = if rename {
+            if sound == EasySound::Unsure { String::new() } else { label }
+        } else {
+            m.note.clone()
+        };
         if sound.outside() {
-            self.update_mark(mark_id, |x| {
-                x.kind = if sound == EasySound::Melody { MarkKind::Melody } else { MarkKind::Other };
-                x.chain = None;
-                if rename {
-                    x.note = label;
-                }
-            });
+            let kind = if sound == EasySound::Melody { MarkKind::Melody } else { MarkKind::Other };
+            self.apply_easy_snapshot(mark_id, kind, m.amount, None, next_note, None, false, "소리 바꾸기");
             return;
         }
-        let mut probe = m.clone();
-        probe.kind = MarkKind::Noise;
-        probe.chain = None;
-        let mut chain = default_chain(&probe);
-        if let Some(k) = sound.card() {
-            for c in &mut chain {
-                c.on = c.kind == k.raw();
-            }
-        }
-        self.apply_easy(mark_id, |x| {
-            x.kind = MarkKind::Noise;
-            x.chain = Some(chain);
-            if rename {
-                x.note = if sound == EasySound::Unsure { String::new() } else { label };
-            }
-        });
+        let base = easy_preset_baseline(&m, sound);
+        let baseline = StrengthBaseline {
+            base_amount: MarkAmount::Normal,
+            chain: base.clone(),
+            harmonics: m.harmonics.clone(),
+            stem: m.stem.clone(),
+        };
+        self.apply_easy_snapshot(mark_id, MarkKind::Noise, MarkAmount::Normal, Some(base), next_note, Some(baseline), true, "소리 바꾸기");
     }
 
-    /// 약하게 / 알맞게 / 세게: the cards that are on move together, by the ratio between the two strengths (a
-    /// finding's own amounts are its 알맞게), and the fixed version is made again.
+    /// 약하게 / 알맞게 / 세게: recomputed directly from the marker's baseline chain (zero drift).
     pub fn set_easy_level(&mut self, mark_id: &str, level: MarkAmount) {
         let Some(m) = self.mark(mark_id).filter(|m| m.amount != level).cloned() else { return };
-        let ratio = easy_factor(level) / easy_factor(m.amount);
-        let chain: Vec<ChainCard> = cards_for(&m)
-            .into_iter()
-            .map(|mut c| {
-                if c.on && c.kind != CardKind::Pitch.raw() {
-                    c.amount = ((c.amount * ratio).clamp(0.05, 1.0) * 100.0).round() / 100.0;
+        let baseline = self.resolved_strength_baseline(&m).or_else(|| {
+            (m.chain.is_none() && m.kind == MarkKind::Noise && self.easy_outside(&m).is_none()).then(|| {
+                // Backward-compatible direct strength call before EasyFix sets a card chain.
+                super::StrengthBaseline {
+                    base_amount: MarkAmount::Normal,
+                    chain: easy_preset_baseline(&m, EasySound::Unsure),
+                    harmonics: m.harmonics.clone(),
+                    stem: m.stem.clone(),
                 }
-                c
             })
-            .collect();
-        self.apply_easy(mark_id, |x| {
-            x.amount = level;
-            x.chain = Some(chain);
         });
+        let Some(baseline) = baseline else { return };
+        let chain = scaled_chain(&baseline.chain, baseline.base_amount, level);
+        self.apply_easy_snapshot(mark_id, m.kind, level, Some(chain), m.note, Some(baseline), true, "강도 바꾸기");
     }
 
     /// The card a marker's own fixed version was made with (the first one on), for saying what it did.
@@ -353,21 +480,26 @@ impl SongApp {
         Some(id)
     }
 
-    /// The easy side opening a marker from its list: its place repeats and plays.
+    /// Opening a marker from its list to hear and loop it (mode-independent).
     pub fn easy_open(&mut self, id: &str, deck: &mut dyn Deck) {
-        self.select_mark(Some(id), deck);
+        self.select_mark_internal(Some(id), true, true, true, deck);
         if self.selected_mark_id.as_deref() != Some(id) {
             return;
         }
-        if !deck.looping() {
+        if !self.user_disabled_loop && !deck.looping() {
             deck.set_looping(true);
         }
         self.play_if_stopped(deck);
     }
 
-    /// The easy side opened on a song: the app listens first, once (a song never checked).
+    /// Project-load checkup entry point (once per project load, regardless of mode).
     pub fn easy_opened(&mut self) {
-        if self.song_easy && self.files.is_some() && self.checkup.is_none() && !self.checking_up {
+        if self.files.is_some()
+            && self.checkup.is_none()
+            && !self.checking_up
+            && self.auto_checkup_tried_root.as_ref() != self.root.as_ref()
+        {
+            self.auto_checkup_tried_root = self.root.clone();
             self.run_checkup();
         }
     }
@@ -445,6 +577,78 @@ impl SongApp {
         out.sort_by(|a, b| a.start.total_cmp(&b.start));
         out
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EasyStrengthState {
+    None,
+    Preset(MarkAmount),
+    Custom,
+    Outside(EasySound),
+}
+
+impl EasyStrengthState {
+    pub fn raw(self) -> &'static str {
+        match self {
+            EasyStrengthState::None => "none",
+            EasyStrengthState::Preset(_) => "preset",
+            EasyStrengthState::Custom => "custom",
+            EasyStrengthState::Outside(_) => "outside",
+        }
+    }
+}
+
+pub fn scaled_chain(base: &[ChainCard], from: MarkAmount, to: MarkAmount) -> Vec<ChainCard> {
+    if to == from {
+        return base.to_vec();
+    }
+    let ratio = easy_factor(to) / easy_factor(from);
+    base.iter()
+        .cloned()
+        .map(|mut c| {
+            if c.on && c.kind != CardKind::Pitch.raw() {
+                c.amount = ((c.amount * ratio).clamp(0.05, 1.0) * 100.0).round() / 100.0;
+            }
+            c
+        })
+        .collect()
+}
+
+pub fn easy_preset_baseline(m: &Mark, sound: EasySound) -> Vec<ChainCard> {
+    let mut probe = m.clone();
+    probe.kind = MarkKind::Noise;
+    probe.chain = None;
+    probe.amount = MarkAmount::Normal;
+    let mut chain = default_chain(&probe);
+    if let Some(k) = sound.card() {
+        for c in &mut chain {
+            c.on = c.kind == k.raw();
+        }
+    }
+    chain
+}
+
+pub fn is_single_non_pitch_chain(chain: &[ChainCard]) -> bool {
+    let mut active = chain.iter().filter(|c| c.is_active());
+    let Some(only) = active.next() else { return false };
+    active.next().is_none()
+        && only.kind != CardKind::Pitch.raw()
+        && only.reference.is_none()
+        && only.offset.is_none()
+}
+
+fn chains_match(a: &[ChainCard], b: &[ChainCard]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.kind == y.kind
+                && x.on == y.on
+                && (x.amount - y.amount).abs() < 1e-6
+                && x.reference == y.reference
+                && x.offset == y.offset
+                && x.cents == y.cents
+                && x.shift_ms == y.shift_ms
+                && x.formant == y.formant
+        })
 }
 
 fn place_label(at: &str, word: Option<Text>) -> Text {

@@ -194,7 +194,7 @@ impl SongApp {
         deck.seek(lo);
         self.set_active(0, deck);
         self.apply_band(deck);
-        if !deck.looping() {
+        if !self.user_disabled_loop && !deck.looping() {
             deck.set_looping(true);
         }
         self.play_if_stopped(deck);
@@ -312,6 +312,7 @@ impl SongApp {
         if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
+        self.strength_baselines.remove(mark_id);
         self.update_mark(mark_id, |mark| mark.chain = Some(chain));
         if self.selected_mark_id.as_deref() == Some(mark_id) {
             self.session_dirty = true;
@@ -339,6 +340,7 @@ impl SongApp {
         if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
+        self.strength_baselines.remove(mark_id);
         self.update_mark(mark_id, |mark| mark.chain = Some(chain));
         if self.selected_mark_id.as_deref() == Some(mark_id) {
             self.session_dirty = true;
@@ -379,6 +381,7 @@ impl SongApp {
         if m.chosen_candidate_id.as_deref() == Some(&format!("cards-{mark_id}")) {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
+        self.strength_baselines.remove(mark_id);
         let owned = mode.map(str::to_string);
         self.update_mark(mark_id, |mark| mark.harmonics = owned);
         if cards_for(&m).iter().any(ChainCard::is_active) {

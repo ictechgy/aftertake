@@ -4,232 +4,320 @@ import SwiftUI
 /// song-wide pass and loudness. Listen to it like a fixed version, then export a folder for release.
 struct MasterSection: View {
     @ObservedObject var model: AppModel
+    @State private var showAllChosen = false
 
     var body: some View {
         let chosen = model.chosenFixes
         let stale = model.masterOutOfDate
-        // a page of the right panel (a screenshot run opens the panel on it with AFTERTAKE_MASTER=1)
-        let open = true
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                DisclosureHeader(title: String(localized: "완성본"), open: open, folds: false) {} summary: {
-                    // out of date is a next step, not a problem: ink with a dot, not red
-                    if stale {
-                        StatusText(self.summary(chosen.count, stale), .needsYou, fixed: false)
-                    } else {
-                        Text(self.summary(chosen.count, stale)).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
+        let notes = notes(stale)
+        VStack(alignment: .leading, spacing: 14) {
+            heroCard(chosen: chosen, stale: stale)
+
+            if !notes.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(notes, id: \.self) { t in
+                        HStack(alignment: .top, spacing: 7) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.accentText))
+                                .padding(.top, 2)
+                            Text(t)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color(Theme.ink))
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                Spacer()
-                if model.masterWork != nil {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.mini)
-                        Text(model.masterWork == .exporting ? "내보내는 중…" : model.masterWork == .codec ? "코덱 미리듣기 만드는 중…" : "만드는 중…")
-                            .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.accent).opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color(Theme.accent).opacity(0.25), lineWidth: 1))
+            }
+
+            if !chosen.isEmpty {
+                let visibleChosen = (showAllChosen || chosen.count <= 3) ? chosen : Array(chosen.prefix(2))
+                VStack(alignment: .leading, spacing: 6) {
+                    ToolSectionLabel("반영된 수정본 \(chosen.count)개")
+                    EasyGroup {
+                        ForEach(Array(visibleChosen.enumerated()), id: \.element.mark.id) { i, f in
+                            if i > 0 { EasyRowLine() }
+                            Button { model.selectMark(f.mark.id) } label: {
+                                HStack(alignment: .center, spacing: 10) {
+                                    NumberPin(number: f.number, done: false, color: Theme.kind(f.mark.kind))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(model.describe(f.mark))
+                                            .font(.system(size: 13.5, weight: .medium))
+                                            .foregroundStyle(Color(Theme.ink))
+                                            .lineLimit(1)
+                                        Text(f.candidate.map { model.title(of: $0) } ?? String(localized: "삭제된 수정본"))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(Color(f.candidate == nil ? Theme.accentText : Theme.sub))
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 4)
+                                    Chevron()
+                                        .stroke(Color(Theme.sub).opacity(0.85), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                        .frame(width: 6, height: 9)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("클릭하면 이 마커를 열어요")
+                        }
+                        if chosen.count > 3 {
+                            EasyRowLine()
+                            Button {
+                                withAnimation(.easeOut(duration: 0.16)) { showAllChosen.toggle() }
+                            } label: {
+                                Text(showAllChosen ? String(localized: "접기") : String(localized: "전체 \(chosen.count)개 보기"))
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(Color(Theme.textButton))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
-            if open {
-                Button("발매 전 점검표…") { model.showReleaseChecklist = true }
-                    .buttonStyle(TextButtonStyle())
-                details(chosen, stale)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ToolSectionLabel("곡 전체 다듬기")
+                EasyGroup {
+                    switchRow(String(localized: "전체 배경 잡음 정리"), String(localized: "미세한 배경 잡음을 줄여요"),
+                              on: model.masterSettings.denoise) { v in model.setMaster { $0.denoise = v } }
+                    EasyRowLine()
+                    switchRow(String(localized: "날카로운 고음 부드럽게"), String(localized: "자극적인 고음을 부드럽게 낮춰요"),
+                              on: model.masterSettings.soften) { v in model.setMaster { $0.soften = v } }
+                    EasyRowLine()
+                    switchRow(String(localized: "차가운 쇠맛·기계음 다듬기"), String(localized: "거친 고역과 스테레오 지글거림을 정돈해요"),
+                              on: model.masterSettings.polish) { v in model.setMaster { $0.polish = v } }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ToolSectionLabel("전체 음량 맞추기")
+                let lm = model.masterSettings.normalized().loudness_mode
+                let modeSubtitle: String = switch lm {
+                case "loudnorm_dynamic":
+                    String(format: String(localized: "음원·방송 표준 방식 · 최고 %@를 넘지 않게 맞춰요"), Self.tp(model.masterSettings.ceiling))
+                case "true_peak_limit":
+                    String(format: String(localized: "자연스럽게 크기 키움 · 최고 %@에서 찢어지지 않게 막아줘요"), Self.tp(model.masterSettings.ceiling))
+                default:
+                    String(format: String(localized: "원곡 느낌 그대로 크기만 맞춤 · 최고 %@"), Self.tp(model.masterSettings.ceiling))
+                }
+                EasyGroup {
+                    switchRow(String(format: String(localized: "목표 음량 %@로 맞추기"), Self.lufs(model.masterSettings.target)),
+                              modeSubtitle,
+                              on: model.masterSettings.loudness) { v in model.setMaster { $0.loudness = v } }
+                    if model.masterSettings.loudness {
+                        EasyRowLine()
+                        loudnessMode(lm)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                    }
+                }
+            }
+
+            if model.master != nil {
+                CodecBlock(model: model, stale: stale)
+            }
+
+            EasyGroup {
+                ToolActionRow(
+                    symbol: "checklist",
+                    title: "발매 전 점검표…",
+                    subtitle: "음량·라이선스·클리핑 최종 확인"
+                ) {
+                    model.showReleaseChecklist = true
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func heroCard(chosen: [(number: Int, mark: Mark, candidate: Candidate?)], stale: Bool) -> some View {
+        EasyGroup {
+            VStack(alignment: .leading, spacing: 12) {
+                if let m = model.master {
+                    let heard = model.activeSlot == Player.masterSlot
+                    Button { model.masterRowTapped() } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color(heard ? Theme.waveNow : Theme.lane))
+                                    .frame(width: 32, height: 32)
+                                if !heard {
+                                    Circle().strokeBorder(Color(Theme.hairline), lineWidth: 1).frame(width: 32, height: 32)
+                                }
+                                PlayGlyph(playing: heard && model.isPlaying)
+                                    .fill(Color(heard ? Theme.primaryInk : Theme.ink))
+                                    .frame(width: 10, height: 10)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("완성본")
+                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.ink))
+                                Text(heard && model.isPlaying
+                                     ? String(localized: "재생 중 · ` 키로 원본과 비교")
+                                     : String(localized: "눌러서 들어 보기 · ` 키로 비교"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            ToolBadge(
+                                text: stale ? String(localized: "다시 만들기 필요") : String(localized: "최신"),
+                                tint: stale ? Theme.accentText : Theme.waveNow
+                            )
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("클릭하면 완성본을 들어요. ` 키로 원본과 바꿔 들어요")
+
+                    HStack(spacing: 6) {
+                        ToolBadge(text: Fmt.clock(m.duration), monospaced: true)
+                        ToolBadge(text: Self.lufs(m.loudness.after.i), monospaced: true)
+                        ToolBadge(text: Self.tp(m.loudness.after.tp), monospaced: true)
+                    }
+
+                    if heard {
+                        HStack(spacing: 8) {
+                            Text(model.loudnessMatch ? String(localized: "원본 크기 맞춤") : String(localized: "실제 크기"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color(Theme.sub))
+                            Spacer(minLength: 6)
+                            Button(model.loudnessMatch ? String(localized: "실제 크기로") : String(localized: "원본 크기에 맞추기")) {
+                                model.loudnessMatch.toggle()
+                            }
+                            .buttonStyle(TextButtonStyle(size: 12))
+                            .help("음량 맞춰 비교하기(보기 메뉴)를 켜고 꺼요. 켜면 크기 차이 없이 소리만 비교해요")
+                        }
+                    }
+
+                    masterDiagnostics(m)
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        ToolIconBadge(symbol: "sparkles")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("완성본 만들기")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.ink))
+                            Text(chosen.isEmpty
+                                 ? String(localized: "원본에 전체 다듬기와 음량을 적용해요")
+                                 : String(localized: "선택한 수정본 \(chosen.count)개를 한 곡으로 합쳐요"))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                VStack(spacing: 8) {
+                    if model.masterWork != nil {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(model.masterWork == .exporting ? "내보내는 중…" : model.masterWork == .codec ? "코덱 미리듣기 만드는 중…" : "만드는 중…")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Color(Theme.sub))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: Easy.button)
+                    } else {
+                        Button(model.master == nil ? String(localized: "미리듣기 만들기") : String(localized: "다시 만들기")) {
+                            model.buildMaster()
+                        }
+                        .buttonStyle(EasyButtonStyle(kind: (model.master == nil || stale) ? .primary : .plain, wide: true))
+                        .help("선택한 수정본을 합치고 곡 전체 다듬기와 음량을 적용해 여기서 먼저 들어 봐요. 원본은 그대로예요")
+                    }
+
+                    Button("고친 곡 저장…") { model.showSaveSheet = true }
+                        .buttonStyle(EasyButtonStyle(kind: (model.master != nil && !stale) ? .primary : .plain, wide: true))
+                        .disabled(model.masterWork != nil)
+                        .help("원하는 형식과 폴더를 골라 완성한 곡을 파일로 저장해요 (⌘S)")
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let e = model.lastExport {
+                EasyRowLine()
+                HStack(spacing: 8) {
+                    Text("내보낸 곳: \(e.lastPathComponent)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([e]) }
+                        .buttonStyle(TextButtonStyle(size: 12))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func masterDiagnostics(_ m: MasterFile) -> some View {
+        let usedDynamic = m.loudness.effective_mode == "loudnorm_dynamic"
+        let usedLimited = m.loudness.effective_mode == "true_peak_limit"
+        let hasLine = m.loudness.on && Self.loudnessLine(m.loudness) != nil
+        let dynFallback = m.loudness.on && m.loudness.mode == "loudnorm_dynamic" && m.loudness.effective_mode == "gain"
+        let missedTarget = m.loudness.on && (usedDynamic || usedLimited) && m.loudness.target_met == false
+        let peakStopped = m.loudness.on && !usedDynamic && !usedLimited && m.loudness.stopped_by_peak
+        let lowBad = (m.diagnostics?.low_corr).map { $0 < 0 } ?? false
+        let clips = m.diagnostics?.clip_runs ?? 0
+        if hasLine || dynFallback || missedTarget || peakStopped || lowBad || clips > 0 {
+            VStack(alignment: .leading, spacing: 4) {
+                if m.loudness.on, let line = Self.loudnessLine(m.loudness) {
+                    Text(line)
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if dynFallback {
+                    Text("다이내믹으로 맞추지 못해 음량 맞춤(리미터 없음)으로 만들었어요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.accentText))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if missedTarget {
+                    Text(String(format: String(localized: "목표 음량에 닿지 못하고 %@로 만들었어요."), Self.lufs(m.loudness.after.i)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if peakStopped {
+                    Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
+                                Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let low = m.diagnostics?.low_corr, low < 0 {
+                    Text(String(format: String(localized: "저역(120Hz↓) 스테레오 위상이 반대(상관계수 %.2f)예요 — 모노 기기에서 힘이 빠질 수 있어요."), low))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.accentText))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if clips > 0 {
+                    Text(String(format: String(localized: "파형이 연속으로 깎인 클리핑 구간이 %lld곳 있어요."), clips))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.accentText))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
 
     static let debugOpen = AppModel.debugRun && ProcessInfo.processInfo.environment["AFTERTAKE_MASTER"] == "1"
 
-    private func summary(_ n: Int, _ stale: Bool) -> String {
-        if let m = model.master {
-            if stale { return String(localized: "선택이나 설정이 바뀌었어요") }
-            return "\(Fmt.clock(m.duration)) · \(Self.lufs(m.loudness.after.i))"
-        }
-        return n == 0 ? String(localized: "선택한 수정본 없음") : String(localized: "선택한 수정본 \(n)개")
-    }
-
     static func lufs(_ v: Double?) -> String { v.map { String(format: "%.1f LUFS", $0) } ?? "– LUFS" }
     static func tp(_ v: Double?) -> String { v.map { String(format: "%.1f dBTP", $0) } ?? "– dBTP" }
-
-    @ViewBuilder private func details(_ chosen: [(number: Int, mark: Mark, candidate: Candidate?)], _ stale: Bool) -> some View {
-        Text("마커마다 선택한 수정본을 한 곡으로 합친 뒤, 아래의 곡 전체 처리와 음량을 적용해요.")
-            .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-            .fixedSize(horizontal: false, vertical: true)
-        if chosen.isEmpty {
-            Text("선택한 수정본이 없어요. 원본에 곡 전체 처리와 음량만 적용해요.")
-                .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            Card {
-                ForEach(Array(chosen.enumerated()), id: \.element.mark.id) { i, f in
-                    if i > 0 { RowDivider() }
-                    HStack(alignment: .top, spacing: 10) {
-                        NumberPin(number: f.number, done: false, color: Theme.kind(f.mark.kind))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(model.describe(f.mark)).font(.system(size: 12.5)).foregroundStyle(Color(Theme.ink)).lineLimit(1)
-                            Text(f.candidate.map { model.title(of: $0) } ?? String(localized: "삭제된 수정본"))
-                                .font(.system(size: 11)).foregroundStyle(Color(f.candidate == nil ? Theme.accentText : Theme.sub))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Chevron().stroke(Color(Theme.sub).opacity(0.8), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                            .frame(width: 6, height: 9)
-                            .frame(height: 16)
-                    }
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .rowState(heard: false)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.selectMark(f.mark.id) }
-                    .help("클릭하면 이 마커를 열어요")
-                }
-            }
-        }
-        let notes = notes(stale)
-        if !notes.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(notes, id: \.self) { t in
-                    Text(t).font(.system(size: 11)).foregroundStyle(Color(Theme.ink))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-
-        VStack(alignment: .leading, spacing: 2) {
-            Text("곡 전체 다듬기").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
-            switchRow(String(localized: "전체 배경 잡음 정리"), String(localized: "곡 전체에 깔린 미세한 잡음을 줄여요 · 수정한 곳에도 한 번 더 적용돼요"),
-                      on: model.masterSettings.denoise) { v in model.setMaster { $0.denoise = v } }
-            switchRow(String(localized: "날카로운 고음 부드럽게"), String(localized: "7.5kHz 위 자극적인 고음을 살짝 낮춰 귀를 편하게 해요"),
-                      on: model.masterSettings.soften) { v in model.setMaster { $0.soften = v } }
-            switchRow(String(localized: "차가운 쇠맛·기계음 다듬기"), String(localized: "곡 전체의 날 선 고역과 스테레오 지글거림을 부드럽게 정돈해요"),
-                      on: model.masterSettings.polish) { v in model.setMaster { $0.polish = v } }
-            Text("전체 음량 맞추기").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink)).padding(.top, 4)
-            let lm = model.masterSettings.normalized().loudness_mode
-            let modeSubtitle: String = switch lm {
-            case "loudnorm_dynamic":
-                String(format: String(localized: "음원·방송 표준 방식 · 최고 %@를 넘지 않게 맞춰요"), Self.tp(model.masterSettings.ceiling))
-            case "true_peak_limit":
-                String(format: String(localized: "자연스럽게 크기 키움 · 최고 %@에서 찢어지지 않게 막아줘요"), Self.tp(model.masterSettings.ceiling))
-            default:
-                String(format: String(localized: "원곡 느낌 그대로 크기만 맞춤 · 최고 %@"), Self.tp(model.masterSettings.ceiling))
-            }
-            switchRow(String(format: String(localized: "목표 음량 %@로 맞추기"), Self.lufs(model.masterSettings.target)),
-                      modeSubtitle,
-                      on: model.masterSettings.loudness) { v in model.setMaster { $0.loudness = v } }
-            if model.masterSettings.loudness { loudnessMode(lm).padding(.leading, 40) }
-        }
-
-        HStack(spacing: 8) {
-            let make = Button(model.master == nil ? String(localized: "미리듣기 만들기") : String(localized: "다시 만들기")) { model.buildMaster() }
-            Group {
-                if model.master == nil || stale { make.buttonStyle(PrimaryButtonStyle()) } else { make.buttonStyle(OutlineButtonStyle()) }
-            }
-            .disabled(model.masterWork != nil)
-            .help("선택한 수정본을 합치고 곡 전체 다듬기와 음량을 적용해 여기서 먼저 들어 봐요. 원본은 그대로예요")
-            Button("고친 곡 저장…") { model.showSaveSheet = true }
-                .buttonStyle(OutlineButtonStyle())
-                .disabled(model.masterWork != nil)
-                .help("원하는 형식과 폴더를 골라 완성한 곡을 파일로 저장해요 (⌘S)")
-            Menu {
-                Button("WAV로 바로 내보내기…") { Panels.exportMaster(model) }
-                Button("REAPER 프로젝트 (.rpp)로 내보내기…") { Panels.exportMaster(model, exportDAW: "reaper") }
-                Divider()
-                Button("Apple 무손실 (ALAC .m4a)…") { Panels.exportMaster(model, exportFormat: "alac") }
-                Button("Apple AAC-256 (.m4a)…") { Panels.exportMaster(model, exportFormat: "aac") }
-            } label: {
-                HStack(spacing: 3) {
-                    Text("다른 형식")
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                }
-                .foregroundStyle(Color(Theme.ink))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .disabled(model.masterWork != nil)
-            .help("WAV, Apple 무손실(ALAC), AAC-256 또는 REAPER 프로젝트(.rpp)로 바로 내보내요")
-        }
-
-        if let m = model.master {
-            let heard = model.activeSlot == Player.masterSlot
-            Card {
-                HStack(spacing: 10) {
-                    PlayGlyph(playing: heard && model.isPlaying)
-                        .fill(Color(heard ? Theme.ink : Theme.sub))
-                        .frame(width: 9, height: 9)
-                        .frame(width: 18, height: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("완성본").font(.system(size: 12.5, weight: heard ? .semibold : .regular)).foregroundStyle(Color(Theme.ink))
-                        Text(verbatim: "\(Fmt.clock(m.duration)) · \(Self.lufs(m.loudness.after.i)) · \(String(localized: "최대")) \(Self.tp(m.loudness.after.tp))")
-                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-                    }
-                    Spacer(minLength: 6)
-                    if heard && model.isPlaying { Text("재생 중").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)) }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .rowState(heard: heard)
-                .contentShape(Rectangle())
-                .onTapGesture { model.masterRowTapped() }
-                .help("클릭하면 완성본을 들어요. ` 키로 원본과 바꿔 들어요")
-            }
-            if stale {
-                Text("지금 선택이나 설정과 달라요. 다시 만들면 바뀌어요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.ink))
-            }
-            let usedDynamic = m.loudness.effective_mode == "loudnorm_dynamic"
-            let usedLimited = m.loudness.effective_mode == "true_peak_limit"
-            if m.loudness.on, let line = Self.loudnessLine(m.loudness) {
-                Text(line).font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if m.loudness.on, m.loudness.mode == "loudnorm_dynamic", m.loudness.effective_mode == "gain" {
-                Text("다이내믹으로 맞추지 못해 음량 맞춤(리미터 없음)으로 만들었어요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if m.loudness.on, (usedDynamic || usedLimited), m.loudness.target_met == false {
-                Text(String(format: String(localized: "목표 음량에 닿지 못하고 %@로 만들었어요."), Self.lufs(m.loudness.after.i)))
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if m.loudness.on, !usedDynamic, !usedLimited, m.loudness.stopped_by_peak {
-                Text(String(format: String(localized: "피크가 %@에 닿아 %@에서 멈췄어요. 리미터는 쓰지 않아요."),
-                            Self.tp(m.loudness.ceiling), Self.lufs(m.loudness.after.i)))
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let diag = m.diagnostics {
-                if let low = diag.low_corr, low < 0 {
-                    Text(String(format: String(localized: "저역(120Hz↓) 스테레오 위상이 반대(상관계수 %.2f)예요 — 모노 기기에서 힘이 빠질 수 있어요."), low))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let clips = diag.clip_runs, clips > 0 {
-                    Text(String(format: String(localized: "파형이 연속으로 깎인 클리핑 구간이 %lld곳 있어요."), clips))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if heard {
-                HStack(spacing: 8) {
-                    Text(model.loudnessMatch ? String(localized: "원본 크기에 맞춰 들려주는 중이에요") : String(localized: "실제 크기로 듣는 중이에요"))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                    Button(model.loudnessMatch ? String(localized: "실제 크기로") : String(localized: "원본 크기에 맞추기")) {
-                        model.loudnessMatch.toggle()
-                    }
-                    .buttonStyle(TextButtonStyle(size: 11))
-                    .help("음량 맞춰 비교하기(보기 메뉴)를 켜고 꺼요. 켜면 크기 차이 없이 소리만 비교해요")
-                }
-            }
-        }
-        if model.master != nil {
-            Hairline()
-            CodecBlock(model: model, stale: stale)
-        }
-        if let e = model.lastExport {
-            HStack(spacing: 8) {
-                Text("내보낸 곳: \(e.lastPathComponent)").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
-                Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([e]) }
-                    .buttonStyle(TextButtonStyle(size: 11))
-            }
-        }
-    }
 
     /// The engine's notes about this 완성본, in words (unchosen markers are counted from what is open now).
     private func notes(_ stale: Bool) -> [String] {
@@ -291,7 +379,7 @@ struct MasterSection: View {
         let dynamic = lm == "loudnorm_dynamic"
         let mode = Binding(get: { lm },
                            set: { v in model.setMaster { $0.loudness_mode = v } })
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 Segmented(items: items, selection: mode, compact: true).fixedSize()
                 Picker("", selection: mode) {
@@ -306,7 +394,7 @@ struct MasterSection: View {
                 Stepper(value: Binding(get: { lra }, set: { v in model.setMaster { $0.lra = (min(20, max(1, v)) * 10).rounded() / 10 } }),
                         in: 1...20, step: 1) {
                     Text(String(format: String(localized: "음량 범위(LRA) %@"), Self.lu(lra)))
-                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
+                        .font(.system(size: 12).monospacedDigit()).foregroundStyle(Color(Theme.sub))
                 }
                 .controlSize(.small)
                 .disabled(model.masterWork != nil)
@@ -316,20 +404,25 @@ struct MasterSection: View {
     }
 
     private func switchRow(_ name: String, _ hint: String, on: Bool, set: @escaping (Bool) -> Void) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Toggle("", isOn: Binding(get: { on }, set: set))
-                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                .disabled(model.masterWork != nil)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.system(size: 12.5, weight: on ? .semibold : .regular))
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(.system(size: 13.5, weight: on ? .semibold : .medium))
                     .foregroundStyle(Color(on ? Theme.ink : Theme.sub))
-                Text(hint).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                Text(hint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            Toggle("", isOn: Binding(get: { on }, set: set))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .disabled(model.masterWork != nil)
         }
-        .padding(.vertical, 3)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(on ? String(localized: "\(name), 켜짐") : String(localized: "\(name), 꺼짐"))
     }

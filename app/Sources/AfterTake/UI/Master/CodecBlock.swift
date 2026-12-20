@@ -35,86 +35,126 @@ struct CodecBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("코덱 미리듣기").font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color(Theme.ink))
-                Spacer()
-                if model.masterWork == .codec {
-                    HStack(spacing: 6) {
+            ToolSectionLabel("코덱 미리듣기")
+            EasyGroup {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: "Apple Music · YouTube · Spotify")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                        if model.codec == nil {
+                            Text("음원 사이트 압축 후 찢어지지 않는지 들어 봐요")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color(Theme.sub))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    if model.masterWork == .codec {
                         ProgressView().controlSize(.mini)
-                        Text("만드는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    } else {
+                        let make = Button(model.codec == nil ? String(localized: "만들기") : String(localized: "다시 만들기")) {
+                            model.buildCodec()
+                        }
+                        Group {
+                            if model.codec == nil && !stale { make.buttonStyle(PrimaryButtonStyle()) } else { make.buttonStyle(OutlineButtonStyle()) }
+                        }
+                        .disabled(model.masterWork != nil || stale)
+                        .help(stale
+                              ? String(localized: "완성본을 먼저 다시 만든 뒤 비교할 수 있어요")
+                              : String(localized: "완성본을 AAC, Opus, Vorbis로 압축했다 풀어요. 몇 초 걸리고, 완성본은 그대로예요"))
                     }
-                } else {
-                    let make = Button(model.codec == nil ? String(localized: "만들기") : String(localized: "다시 만들기")) {
-                        model.buildCodec()
-                    }
-                    Group {
-                        if model.codec == nil && !stale { make.buttonStyle(PrimaryButtonStyle()) } else { make.buttonStyle(OutlineButtonStyle()) }
-                    }
-                    .disabled(model.masterWork != nil)
-                    .help("완성본을 AAC, Opus, Vorbis로 압축했다 풀어요. 몇 초 걸리고, 완성본은 그대로예요")
                 }
-            }
-            Text("Apple Music, YouTube, Spotify처럼 음원 사이트에서 압축해 재생해도 소리가 찢어지지 않는지 미리 들어 봐요.")
-                .font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
-                .fixedSize(horizontal: false, vertical: true)
-            if let c = model.codec {
-                Card {
-                    ForEach(Array(c.versions.enumerated()), id: \.element.id) { i, v in
-                        if i > 0 { RowDivider() }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                if stale {
+                    EasyRowLine()
+                    Text("완성본을 먼저 다시 만든 뒤 비교할 수 있어요")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.accentText))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if let c = model.codec {
+                    ForEach(c.versions, id: \.id) { v in
+                        EasyRowLine()
                         row(v, masterTP: c.master_tp)
                     }
-                }
-                // a ceiling that keeps every decode under full scale: one click, then the 완성본 is made again
-                if let s = c.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Button(String(format: String(localized: "목표 최대치 %@로 낮추기"), MasterSection.tp(s))) {
-                            model.setMaster { $0.ceiling = s }
+
+                    let hasCeiling = c.suggested_ceiling.map { $0.isFinite && $0 < model.masterSettings.ceiling - 0.05 } ?? false
+                    let showHint = model.codecPair.map { model.activeSlot == $0 || model.activeSlot == Player.masterSlot } ?? false
+                    let skipped = c.skippedLines
+                    if hasCeiling || showHint || !skipped.isEmpty {
+                        EasyRowLine()
+                        VStack(alignment: .leading, spacing: 8) {
+                            if let s = c.suggested_ceiling, s.isFinite, s < model.masterSettings.ceiling - 0.05 {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Button(String(format: String(localized: "목표 최대치 %@로 낮추기"), MasterSection.tp(s))) {
+                                        model.setMaster { $0.ceiling = s }
+                                    }
+                                    .buttonStyle(OutlineButtonStyle())
+                                    .disabled(model.masterWork != nil)
+                                    .help("완성본 음량의 최대치를 낮춰 압축본에서 0 dBFS를 넘지 않게 해요. 바꾼 뒤 완성본을 다시 만들어요")
+                                    Text("압축본의 피크가 목표 최대치를 넘어요.")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color(Theme.sub))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            if showHint {
+                                Text("` 키로 완성본과 바꿔 들어요. R 키는 둘의 차이예요.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            ForEach(skipped, id: \.self) { line in
+                                Text(line)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
-                        .buttonStyle(OutlineButtonStyle())
-                        .disabled(model.masterWork != nil)
-                        .help("완성본 음량의 최대치를 낮춰 압축본에서 0 dBFS를 넘지 않게 해요. 바꾼 뒤 완성본을 다시 만들어요")
-                        Text("압축본의 피크가 목표 최대치를 넘어요.")
-                            .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                            .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }
-                if let slot = model.codecPair, model.activeSlot == slot || model.activeSlot == Player.masterSlot {
-                    Text("` 키로 완성본과 바꿔 들어요. R 키는 둘의 차이예요.")
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                // why each left-out one is missing: no encoder here, a decode that came back short, or a failure
-                ForEach(c.skippedLines, id: \.self) { line in
-                    Text(line).font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
     }
-
 
     private func row(_ v: CodecFile.Version, masterTP: Double?) -> some View {
         let slot = model.codecSlot(of: v)
         let heard = slot != nil && model.activeSlot == slot
         let removed = heard && model.hearingRemoved
         let name = AppModel.codecName(v)
-        return HStack(alignment: .top, spacing: 10) {
-            PlayGlyph(playing: heard && model.isPlaying)
-                .fill(Color(heard ? Theme.ink : Theme.sub))
-                .frame(width: 9, height: 9)
-                .frame(width: 18, height: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(AppModel.codecName(v)).font(.system(size: 12.5, weight: heard ? .semibold : .regular))
+        let peakHot = v.overs.count > 0 || (v.tp.map { $0 >= 0 } ?? false)
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                PlayGlyph(playing: heard && model.isPlaying)
+                    .fill(Color(heard ? Theme.waveNow : Theme.sub))
+                    .frame(width: 9, height: 9)
+                    .frame(width: 14, height: 14)
+                Text(name)
+                    .font(.system(size: 13.5, weight: heard ? .semibold : .medium))
                     .foregroundStyle(Color(Theme.ink))
-                detail(v, masterTP: masterTP)
+                if heard && model.isPlaying {
+                    Text(removed ? String(localized: "차이 듣는 중") : String(localized: "재생 중"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.waveNow))
+                }
+                Spacer(minLength: 6)
+                ToolBadge(text: MasterSection.tp(v.tp), monospaced: true, tint: peakHot ? Theme.accentText : nil)
             }
-            Spacer(minLength: 6)
-            if heard && model.isPlaying {
-                Text(removed ? String(localized: "차이 듣는 중") : String(localized: "재생 중"))
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-            }
+            detail(v, masterTP: masterTP)
+                .padding(.leading, 22)
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .rowState(heard: heard)
         .contentShape(Rectangle())
         .onTapGesture { heard && !removed ? model.togglePlay() : model.listenCodec(v) }
@@ -124,35 +164,38 @@ struct CodecBlock: View {
     }
 
     @ViewBuilder private func detail(_ v: CodecFile.Version, masterTP: Double?) -> some View {
-        let tp = MasterSection.tp(v.tp)
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
             if let t = v.tp, let m = masterTP {
-                Text(String(format: String(localized: "최대 %@ · 완성본보다 %@"), tp, String(format: "%+.1f dB", t - m)))
-                    .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-            } else {
-                Text(verbatim: "\(String(localized: "최대")) \(tp)")
-                    .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.sub))
-            }
-            if let pm = v.peak_margin, pm.isFinite {
-                // how far this decode's true peak stays under the 완성본's ceiling (negative: past it)
+                let delta = String(format: "%+.1f dB", t - m)
+                if let pm = v.peak_margin, pm.isFinite {
+                    Text(verbatim: "\(delta) · \(String(format: String(localized: "목표 최대치까지 여유 %@"), String(format: "%+.1f dB", pm)))")
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color(pm < 0 ? Theme.accentText : Theme.sub))
+                } else {
+                    Text(String(format: String(localized: "완성본보다 %@"), delta))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color(Theme.sub))
+                }
+            } else if let pm = v.peak_margin, pm.isFinite {
                 Text(String(format: String(localized: "목표 최대치까지 여유 %@"), String(format: "%+.1f dB", pm)))
-                    .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(pm < 0 ? Theme.accentText : Theme.sub))
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Color(pm < 0 ? Theme.accentText : Theme.sub))
             }
             if v.overs.count > 0 {
-                // samples past full scale: a 16-bit decode clips them there
                 HStack(spacing: 8) {
                     Text(String(format: String(localized: "0 dBFS를 넘는 곳 %d곳"), v.overs.count))
-                        .font(.system(size: 11).monospacedDigit()).foregroundStyle(Color(Theme.accentText))
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(Color(Theme.accentText))
                     ForEach(Array(v.overs.places.prefix(3).enumerated()), id: \.offset) { _, p in
                         Button(Fmt.time(p.first ?? 0)) { model.listenCodec(v, around: p) }
-                            .buttonStyle(TextButtonStyle(size: 11, accent: true))
+                            .buttonStyle(TextButtonStyle(size: 12, accent: true))
                             .help("이곳을 이 압축본으로 반복해 들어요")
                     }
                 }
             } else if let t = v.tp, t >= 0 {
-                // under full scale in every sample, but between them it can still clip on playback
                 Text("재생 환경에 따라 소리가 잘릴 수 있어요")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.accentText))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -166,7 +209,6 @@ struct CodecBlock: View {
             if tried.isEmpty {
                 return String(localized: "Apple Music처럼 AAC 256kbps로 압축했어요. 이 Mac에 Apple 인코더가 없어 FFmpeg 인코더를 썼어요")
             }
-            // only a run that failed is "could not compress"; one that came back short or off the clock is not
             return tried.contains { $0.why == "failed" }
                 ? String(localized: "Apple Music처럼 AAC 256kbps로 압축했어요. Apple 인코더가 이 곡을 압축하지 못해 FFmpeg 인코더를 썼어요")
                 : String(localized: "Apple Music처럼 AAC 256kbps로 압축했어요. Apple 인코더로 만든 소리를 쓸 수 없어 FFmpeg 인코더를 썼어요")

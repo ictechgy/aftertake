@@ -26,8 +26,9 @@ Windows, because it runs the bundle's python.exe.
 
 Usage:
   scripts/bundle-win-engine.py --out DIR [--ml-extra ml-onnx|ml-win|none] [--python-dir DIR]
-                               [--python-version 3.12] [--ffmpeg PATH] [--stretch-prebuilt PATH]
-                               [--include-uv [--uv PATH]] [--stage-core PATH] [--run-smoke] [--dry-run]
+                               [--python-version 3.12] [--ffmpeg PATH [--require-custom-ffmpeg]]
+                               [--stretch-prebuilt PATH] [--include-uv [--uv PATH]] [--stage-core PATH]
+                               [--run-smoke] [--dry-run]
   scripts/bundle-win-engine.py --refresh-manifest DIR [--stage-core PATH]
   scripts/bundle-win-engine.py --verify DIR [--run-smoke]
   scripts/bundle-win-engine.py --check-exports
@@ -36,7 +37,11 @@ Usage:
   --ml-extra            which of engine/pyproject.toml's AI extras goes in (default ml-onnx; ml-win: DirectML)
   --python-dir DIR      a Windows python-build-standalone folder (python.exe at its top); without it,
                         `uv python install cpython-<version>-windows-x86_64-none` into a temp folder
-  --ffmpeg PATH         ship this ffmpeg.exe (a pinned LGPL build) instead of imageio-ffmpeg's
+  --ffmpeg PATH         ship this ffmpeg.exe (a pinned LGPL build) instead of imageio-ffmpeg's. Without it the
+                        bundle falls back to imageio-ffmpeg's build, which may be a GPL build: a warning is
+                        printed and the manifest records `ffmpeg_source` / `ffmpeg_custom: false`
+  --require-custom-ffmpeg
+                        refuse to build without --ffmpeg (for a release bundle)
   --stretch-prebuilt    the library `python -m aftertake_engine._stretch_native` built on Windows (the file
                         or its folder); by default engine/src/aftertake_engine/_native/prebuilt/win32-amd64/
   --include-uv          also ship uv.exe (--uv PATH, else the uv on PATH when that is a Windows uv.exe)
@@ -604,6 +609,19 @@ def install(uv: str, out: Path, extra: str, pyver: str, work: Path) -> int:
 
 
 # -- the parts -------------------------------------------------------------------------------------------
+FFMPEG_FALLBACK_WARNING = (
+    "warning: no --ffmpeg given: shipping imageio-ffmpeg's ffmpeg.exe, which may be a GPL build (its licence "
+    "then covers the bundle). For a release, pass --ffmpeg PATH to a pinned LGPL build and --require-custom-ffmpeg; "
+    "the manifest records ffmpeg_source and ffmpeg_custom: false.")
+
+
+def require_custom_ffmpeg(args) -> None:
+    """--require-custom-ffmpeg without --ffmpeg: refused before anything is made."""
+    if getattr(args, "require_custom_ffmpeg", False) and not args.ffmpeg:
+        raise Problem("--require-custom-ffmpeg: pass --ffmpeg PATH (a pinned LGPL ffmpeg.exe); "
+                      "imageio-ffmpeg's build is not shipped in a release bundle")
+
+
 def place_ffmpeg(out: Path, custom: Path | None) -> str:
     """One ffmpeg.exe, at engine/ffmpeg.exe: imageio-ffmpeg's moved there (not copied), or `custom` copied
     there with imageio-ffmpeg's deleted. Where it came from."""
@@ -923,7 +941,8 @@ def plan(args, uv: str) -> list[str]:
         steps.append(f"{base} --only-binary :all: --require-hashes -r requirements.txt")
         steps.append(f"{base} --no-editable <copy of engine/pyproject.toml + engine/src>")
     steps.append(f"ffmpeg: copy {args.ffmpeg} -> {FFMPEG}, delete imageio_ffmpeg/binaries/ffmpeg*" if args.ffmpeg
-                 else f"ffmpeg: move imageio_ffmpeg/binaries/ffmpeg-*.exe -> {FFMPEG} (one copy)")
+                 else f"ffmpeg: move imageio_ffmpeg/binaries/ffmpeg-*.exe -> {FFMPEG} (one copy; may be a GPL "
+                      f"build: pass --ffmpeg for a release)")
     try:
         dll = find_prebuilt(args.stretch_prebuilt)
         steps.append(f"stretch: {dll} + .sha256 -> {STRETCH_DIR}/" if dll else
@@ -942,6 +961,7 @@ def plan(args, uv: str) -> list[str]:
 def build(args) -> int:
     uv = find_uv() if not (args.skip_install and args.python_dir) else (os.environ.get("UV") or shutil.which("uv") or "uv")
     out: Path = args.out
+    require_custom_ffmpeg(args)
     if args.dry_run:
         log(f"dry run: a {TARGET} bundle ({args.ml_extra}) at {out}; nothing is written")
         for i, step in enumerate(plan(args, uv), 1):
@@ -971,6 +991,8 @@ def build(args) -> int:
         log("== ffmpeg")
         ffmpeg_source = place_ffmpeg(out, args.ffmpeg)
         log(f"   {FFMPEG} <- {ffmpeg_source}")
+        if not args.ffmpeg:
+            print(FFMPEG_FALLBACK_WARNING, file=sys.stderr)
         if dll is not None:
             place_stretch(out, dll)
             log(f"== stretch: {dll.name}")
@@ -987,6 +1009,9 @@ def build(args) -> int:
         base = {"name": "AfterTake", "version": engine_version(), "target": TARGET, "ml_extra": args.ml_extra,
                 "python_version": pyver, "python_platform": PYTHON_PLATFORM, "created_at_utc": now_utc(),
                 "uv_lock_sha256": sha256(ENGINE / "uv.lock"), "pins": npins, "ffmpeg_source": ffmpeg_source,
+                "ffmpeg_custom": bool(args.ffmpeg),
+                **({} if args.ffmpeg else {"ffmpeg_license_review": "imageio-ffmpeg build, may be GPL: "
+                                                                     "pass --ffmpeg for a release"}),
                 "stretch": ({"library": dll.name, "abi": stretch_abi(), "source_digest": stretch_digest()}
                             if dll else None)}
         manifest = write_manifest(out, base)
@@ -1020,6 +1045,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--python-dir", type=Path)
     ap.add_argument("--python-version", default="3.12")
     ap.add_argument("--ffmpeg", type=Path)
+    ap.add_argument("--require-custom-ffmpeg", action="store_true")
     ap.add_argument("--stretch-prebuilt", type=Path)
     ap.add_argument("--include-uv", action="store_true")
     ap.add_argument("--uv", type=Path)

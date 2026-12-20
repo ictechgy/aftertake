@@ -143,6 +143,132 @@ def chosen(project: Project) -> list[dict]:
     return out
 
 
+SPAN_TOL = 0.01       # s: a mark start or end moved more than this since its card fix was made is a new place
+BAND_TOL = 0.5        # Hz: the app stores a band in whole Hz
+
+
+def _harmonics(v) -> str | None:
+    return v if v in ("partials", "gaps") else None
+
+
+def _band_differs(a, b) -> bool:
+    if a is None or b is None:
+        return (a is None) != (b is None)
+    try:
+        return abs(float(a) - float(b)) > BAND_TOL
+    except (TypeError, ValueError):
+        return a != b
+
+
+def chain_signature(chain: list | None) -> list[dict]:
+    """What a chain of cards does: its active cards (chain._active) with the settings that change the sound. An
+    off card, a strength of 0 or a card the chain lacks all do nothing, so two chains that differ only there
+    are the same fix. The Mac app (AppModel.chainSignature) and the Windows core compare the same way."""
+    from .chain import pitch_active
+
+    out: list[dict] = []
+    for c in chain or []:
+        if not isinstance(c, dict):
+            continue
+        kind = c.get("kind")
+        try:
+            amount = float(c.get("amount", 0.5) or 0.0)
+        except (TypeError, ValueError):
+            amount = 0.0
+        active = pitch_active(c) if kind == "pitch" else bool(c.get("on", True)) and amount > 0
+        if not active:
+            continue
+        sig: dict = {"kind": kind, "amount": round(amount, 3)}
+        if kind == "attenuate":
+            sig["ref"] = c.get("ref") or "near"
+            if sig["ref"] == "repeat" and c.get("offset") is not None:
+                sig["offset"] = round(float(c["offset"]), 3)
+        if kind == "pitch":
+            sig["cents"] = round(float(c.get("cents") or 0.0), 2)
+            sig["shift_ms"] = round(float(c.get("shift_ms") or 0.0), 2)
+            sig["formant"] = c.get("formant") is None or bool(c["formant"])
+        out.append(sig)
+    return sorted(out, key=lambda s: str(s["kind"]))
+
+
+def stale_reasons(mark: dict, cand: dict) -> list[str]:
+    """Why the user's own card fix `cand` no longer matches its mark, as keys ("span", "band", "stem",
+    "harmonics", "chain", "outside"); empty when it still does.
+
+    A fix with `rendered_mark` (chain.rendered_mark_of) is compared field by field: start or end moved more
+    than SPAN_TOL, another band, stem or 배음 제한, or cards that do something else (chain_signature). An older
+    fix without it has only its `region`: a card render always covers its mark plus chain.PAD on each side
+    (less only at the song's ends), so the current mark reaching outside that stretch (with SPAN_TOL and the
+    region's EDGE rounding) cannot have been rendered at this place. One still inside it is not called stale
+    (a normal padded render is never flagged)."""
+    out: list[str] = []
+    try:
+        start, end = float(mark["start"]), float(mark["end"])
+    except (KeyError, TypeError, ValueError):
+        return out
+    rm = cand.get("rendered_mark")
+    if isinstance(rm, dict):
+        try:
+            if abs(float(rm["start"]) - start) > SPAN_TOL or abs(float(rm["end"]) - end) > SPAN_TOL:
+                out.append("span")
+        except (KeyError, TypeError, ValueError):
+            out.append("span")
+        if _band_differs(rm.get("fmin"), mark.get("fmin")) or _band_differs(rm.get("fmax"), mark.get("fmax")):
+            out.append("band")
+        if (rm.get("stem") or None) != (mark.get("stem") or None):
+            out.append("stem")
+        if _harmonics(rm.get("harmonics")) != _harmonics(mark.get("harmonics")):
+            out.append("harmonics")
+        if "chain" in rm:
+            from .chain import default_chain
+
+            try:
+                now = mark.get("chain") or default_chain(mark)
+            except (KeyError, TypeError, ValueError):
+                now = mark.get("chain") or []
+            if chain_signature(rm.get("chain")) != chain_signature(now):
+                out.append("chain")
+        return out
+    r = cand.get("region")
+    if isinstance(r, (list, tuple)) and len(r) == 2:
+        try:
+            a, b = float(r[0]), float(r[1])
+        except (TypeError, ValueError):
+            return out
+        tol = SPAN_TOL + EDGE
+        if start < a - tol or end > b + tol:
+            out.append("outside")
+    return out
+
+
+def stale_chosen_marks(project: Project) -> list[dict]:
+    """Marks whose chosen fix is their own card fix (`cards-<mark>`) made at another place or with other
+    settings than the mark has now (stale_reasons), in order: {mark_id, number, candidate_id, why}. The 완성본
+    and the export refuse them unless asked to keep the old fix (`allow_stale`)."""
+    by_id = {c["id"]: c for c in project.candidates}
+    out: list[dict] = []
+    for n, m in enumerate(project.marks, 1):
+        cid = m.get("chosen_candidate_id")
+        if not cid or cid != f"cards-{m.get('id')}":
+            continue
+        c = by_id.get(cid)
+        if c is None:
+            continue                       # gone: `missing` tells it
+        if why := stale_reasons(m, c):
+            out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "why": why})
+    return out
+
+
+def refuse_stale(project: Project, allow_stale: bool) -> None:
+    """A ProjectError naming the stale marks (stale_chosen_marks), unless `allow_stale`."""
+    if allow_stale:
+        return
+    if stale := stale_chosen_marks(project):
+        raise ProjectError(tr("마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 "
+                              "다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.",
+                              marks=", ".join(str(s["number"]) for s in stale)))
+
+
 def inputs(project: Project) -> dict:
     """What a 완성본 is made of. The app builds the same thing from its own state to tell an out-of-date one
     (a card render gets a new file each time, so the file names also catch a fix made again). `bases`: every
@@ -225,6 +351,8 @@ def check(project: Project) -> list[dict]:
     - remade: the fix was built on a fixed version that is gone or was made again, where it overlaps (its own
       change cannot be told apart there; a full-length one is refused by build)
     - overlap: two fixes change the same place and neither was built on the other: both changes go in
+    - stale: the mark's chosen card fix was made at another place or with other settings than the mark has now
+      (stale_chosen_marks; build refuses it unless allow_stale)
     build() may add `combined` (at): the fixes together seem to change notes there though none did alone."""
     marks = project.marks
     number = {m["id"]: n for n, m in enumerate(marks, 1)}
@@ -279,6 +407,8 @@ def check(project: Project) -> list[dict]:
         out.append({"key": "loose", "marks": loose})
     if remade:
         out.append({"key": "remade", "marks": remade})
+    if stale := [s["number"] for s in stale_chosen_marks(project)]:
+        out.append({"key": "stale", "marks": stale})
     # own changes that overlap without one being built on the other (a fix and an earlier try of the same
     # mark stack, so they never count)
     owner = {c["id"]: number.get(c.get("mark_id")) for c in members}
@@ -592,11 +722,19 @@ def status(project: Project) -> dict | None:
     return {**m, "out_of_date": recorded != now}
 
 
-def build(project: Project) -> dict:
+def build(project: Project, allow_stale: bool = False) -> dict:
     """Make the 완성본 from the chosen fixes and the app's settings (read once, at the start): master-<id>.wav
-    (24-bit), then master.json. The previous one is removed after."""
+    (24-bit), then master.json. The previous one is removed after. A chosen card fix whose mark moved or changed
+    since it was made (stale_chosen_marks) is refused unless `allow_stale` (the user chose to keep the old fix
+    as made; the 완성본 then notes it as `stale`)."""
     with _building(project):
+        refuse_stale(project, allow_stale)
         return _build(project)
+
+
+def make_master(project: Project, allow_stale: bool = False) -> dict:
+    """build() by the name the app and the MCP tool use."""
+    return build(project, allow_stale=allow_stale)
 
 
 def _stem_part_of(c: dict) -> str | None:
@@ -1050,11 +1188,13 @@ def _encode_export_audio(wav_src: Path, folder: Path, name: str, sr: int, ch: in
 
 
 def export(project: Project, dest: str | Path, export_daw: str | None = None,
-           export_format: str | None = None) -> dict:
+           export_format: str | None = None, allow_stale: bool = False) -> dict:
     """Write `<dest>/<title>-<date>/`: the 완성본 WAV (plus optional ALAC/AAC Apple delivery copy), lyrics
     (TXT, LRC, TTML; none without lyrics) and how it was made (README.md, aftertake.json). Makes the 완성본
     first when there is none or it is out of date. `export_daw="reaper"` adds a REAPER project with markers,
-    lyric regions and the project's stems. `export_format` may be None/"wav", "alac", or "aac"."""
+    lyric regions and the project's stems. `export_format` may be None/"wav", "alac", or "aac".
+    Refused, like build(), while a chosen card fix is stale, unless `allow_stale`; also when the 완성본 is
+    current (one made earlier with allow_stale is not exported without it)."""
     if export_daw not in (None, "reaper"):
         raise ProjectError(tr("지원하지 않는 DAW 형식이에요: {format}", format=export_daw))
     if export_format not in EXPORT_FORMATS:
@@ -1063,9 +1203,16 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
     if not base.is_dir():
         raise ProjectError(tr("폴더가 없어요: {path}", path=base))
     with _building(project):
+        refuse_stale(project, allow_stale)
         st = status(project)
         m = _build(project) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}
         return _export(project, base, m, export_daw, export_format)
+
+
+def export_master(project: Project, dest: str | Path, export_daw: str | None = None,
+                  export_format: str | None = None, allow_stale: bool = False) -> dict:
+    """export() by the name the app and the MCP tool use."""
+    return export(project, dest, export_daw=export_daw, export_format=export_format, allow_stale=allow_stale)
 
 
 def _export(project: Project, base: Path, m: dict, export_daw: str | None,
@@ -1175,6 +1322,7 @@ def readme(r: dict) -> str:
              "loose": "Built on a whole-song fixed version (that whole-song change did not go in): markers",
              "remade": "Built on a fixed version that is gone or was made again: markers",
              "overlap": "Two fixes change the same place (both went in): markers",
+             "stale": "Effect fix kept as made at an earlier marker place or setting (chosen on purpose): markers",
              "combined": "The fixes together may change notes"}
     if r["warnings"]:
         rows += ["", "## Notes", ""]

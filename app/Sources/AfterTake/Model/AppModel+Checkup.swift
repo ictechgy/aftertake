@@ -64,7 +64,11 @@ extension AppModel {
             if f.from_mix != true, fixableStems.contains(where: { $0.part == part }) { m.stem = part }
         }
         let proposed = f.chain ?? []
-        m.chain = CardKind.allCases.map { k in proposed.first { $0.kind == k.rawValue } ?? Self.missingCard(k) }
+        let chain = CardKind.allCases.map { k in proposed.first { $0.kind == k.rawValue } ?? Self.missingCard(k) }
+        m.chain = chain
+        if Self.isSingleNonPitchChain(chain) {
+            strengthBaselines[m.id] = StrengthBaseline(baseAmount: .normal, chain: chain, harmonics: m.harmonics, stem: m.stem)
+        }
         marks.append(m)
         marks.sort { $0.start < $1.start }
         saveMarks()
@@ -115,6 +119,7 @@ extension AppModel {
     /// Hear a finding on the original (at most its first 6 s).
     func listenFinding(_ f: Finding) {
         guard let s = f.start, let e = f.end else { return }
+        focusedFindingID = f.id
         // 음정: show that part's notes, so the sung line is seen against its note
         if let part = f.pitch_part, melody?.track(part) != nil { notePart = part }
         listenAt(s, min(e, s + 6))
@@ -127,9 +132,10 @@ extension AppModel {
         selectionBand = nil
         markFocused = false   // the open mark is elsewhere: Delete and the arrow keys must not act on it
         cursor = r.lowerBound
-        moving(.to(r.lowerBound, loop: r)) { setActive(0) }   // the move, its loop and the switch in one step
+        let wantLoop = !userDisabledLoop || looping
+        moving(.to(r.lowerBound, loop: wantLoop ? r : nil)) { setActive(0) }   // the move, its loop and the switch in one step
         reveal(start)
-        if !looping { looping = true }
+        if !userDisabledLoop, !looping { looping = true }
         playIfStopped()
         selectionChanged()
     }

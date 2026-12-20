@@ -26,12 +26,13 @@ final class TimelineFoldTests: ProjectTestCase {
         XCTAssertEqual(one.diffRect.minY, one.takeRect(0).maxY)             // 차이 right under the one lane
         XCTAssertEqual(one.diffRect.height, L.diffRow)
         XCTAssertEqual(seven.spectro.minY - one.spectro.minY, 6 * L.takeRow)   // 240 points higher
-        // a laptop-sized window: each spectrogram 112 → 216 points
+        // a laptop-sized window (detail stage: 120 overview + 52 ruler/markers + 24 sections + 38 lyrics + 136 wave = 370):
+        // seven takes leave 116pt -> clamped to 224pt pair (112 each); one take leaves 356pt (178 each)
         let small = CGSize(width: 1440, height: 850)
         XCTAssertEqual(layout(small, takes: 7).spectroLanes.map(\.height), [112, 112])
-        XCTAssertEqual(layout(small, takes: 1).spectroLanes.map(\.height), [216, 216])
+        XCTAssertEqual(layout(small, takes: 1).spectroLanes.map(\.height), [178, 178])
         // with 음표 and the instruments open under it, their strip stays at the bottom
-        XCTAssertEqual(layout(small, takes: 1, stems: 4, notes: 16).spectroLanes.map(\.height), [199, 199])
+        XCTAssertEqual(layout(small, takes: 1, stems: 4, notes: 16).spectroLanes.map(\.height), [161, 161])
     }
 
     func testFoldedNotesAndStemsAreOneRowEachAndInViewAtAnOpenMarker() {
@@ -71,19 +72,21 @@ final class TimelineFoldTests: ProjectTestCase {
         let bounds = CGRect(x: 0, y: 0, width: 1200, height: 700)
         let full = TimelineLayout(bounds: bounds, showSpectrum: false)
         XCTAssertEqual(full.pinnedHeight, L.pinned)
-        XCTAssertEqual(full.wave.minY, L.pinned)
-        // no section names: 마커 moves up under the ruler
+        XCTAssertEqual(full.sectionsLane.minY, L.pinned)
+        XCTAssertEqual(full.lyricsLane.minY, L.pinned + L.sections)
+        XCTAssertEqual(full.wave.minY, L.pinned + L.sections + L.lyrics)
+        // no section names: lyrics and wave move up directly under pinned markers
         let noSections = TimelineLayout(bounds: bounds, showSpectrum: false, hasSections: false)
         XCTAssertEqual(noSections.sectionsLane.height, 0)
         XCTAssertEqual(noSections.markersLane.minY, L.overview + L.ruler)
-        XCTAssertEqual(noSections.wave.minY, L.pinned - 24)
-        XCTAssertEqual(noSections.lyricsLane.height, L.lyrics)
-        // no lyrics either: 곡 전체, the ruler and 마커
+        XCTAssertEqual(noSections.lyricsLane.minY, L.pinned)
+        XCTAssertEqual(noSections.wave.minY, L.pinned + L.lyrics)
+        // no lyrics either: only overview, ruler and markers sit above wave
         let bare = TimelineLayout(bounds: bounds, showSpectrum: false, hasSections: false, hasLyrics: false)
-        XCTAssertEqual(bare.pinnedHeight, 96)
+        XCTAssertEqual(bare.pinnedHeight, L.pinned)
         XCTAssertEqual(bare.lyricsLane.height, 0)
-        XCTAssertEqual(bare.lyricsLane.maxY, 96)                            // still where the pinned lanes end
-        XCTAssertEqual(bare.wave.minY, 96)
+        XCTAssertEqual(bare.lyricsLane.maxY, L.pinned)
+        XCTAssertEqual(bare.wave.minY, L.pinned)
         // the room goes to the lanes under them
         XCTAssertEqual(bare.spectroFoldLane.minY, bare.wave.maxY)
         XCTAssertEqual(full.wave.height, L.waveMax)
@@ -112,9 +115,9 @@ final class TimelineFoldTests: ProjectTestCase {
         XCTAssertTrue(shut.headerIsRow(.spectrum))
         // no marker open: no fixed versions' header
         XCTAssertEqual(layout(size, takes: 0).headerRect(.takes), .zero)
-        // 쉽게 다듬기 has none of the groups
-        let easy = TimelineLayout(bounds: CGRect(origin: .zero, size: size), showSpectrum: false, easy: true)
-        for g in L.Group.allCases { XCTAssertEqual(easy.headerRect(g), .zero) }
+        // closed detail stage has none of the groups
+        let closed = TimelineLayout(bounds: CGRect(origin: .zero, size: size), showSpectrum: false, detailOpen: false)
+        for g in L.Group.allCases { XCTAssertEqual(closed.headerRect(g), .zero) }
     }
 
     // MARK: the icons
@@ -422,11 +425,12 @@ final class TimelineFoldTests: ProjectTestCase {
         XCTAssertTrue(model.words.isEmpty)
         XCTAssertFalse(timeline.layout.hasLyrics)
         XCTAssertFalse(timeline.layout.hasSections)
-        XCTAssertEqual(timeline.layout.pinnedHeight, 96)
-        XCTAssertEqual(timeline.layout.wave.minY, 96)
-        // 쉽게 다듬기 keeps its own stage
-        model.songEasy = true
         XCTAssertEqual(timeline.layout.pinnedHeight, TimelineLayout.pinned)
+        XCTAssertEqual(timeline.layout.wave.minY, TimelineLayout.pinned)
+        // closed detail stage fills the whole timeline with overview
+        model.showDetailStage = false
+        XCTAssertEqual(timeline.layout.overviewHeight, timeline.bounds.height)
+        XCTAssertEqual(timeline.layout.pinnedHeight, timeline.bounds.height)
         for g in TimelineLayout.Group.allCases { XCTAssertEqual(timeline.layout.headerRect(g), .zero) }
         XCTAssertFalse(model.canFoldTakes)
     }
