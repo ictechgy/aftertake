@@ -3102,4 +3102,7 @@ T: dict[str, tuple[str, str, str]] = {
     '언어를 변경할까요?': ('Change the language?', '言語を変更しますか？', '要更改语言吗？'),
     '지금 다시 열기': ('Reopen Now', '今すぐ開き直す', '立即重新打开'),
     '편집 내용을 저장하지 못해서 앱을 다시 열지 않았어요.': ('Your edits could not be saved, so the app was not reopened.', '編集内容を保存できなかったため、アプリを開き直しませんでした。', '无法保存编辑内容，因此未重新打开应用。'),
+    '나중에 보기': ('Remind later', 'あとで見る', '稍后查看'),
+    '새 버전 %@': ('New version %@', '新しいバージョン %@', '新版本 %@'),
+    '새 업데이트 있음': ('Update available', '新しいアップデートがあります', '有可用更新'),
 }

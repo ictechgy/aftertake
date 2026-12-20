@@ -11,11 +11,27 @@ import Sparkle
 /// `scripts/build-app.sh` only when `AFTERTAKE_SPARKLE_FEED_URL` and `AFTERTAKE_SPARKLE_PUBLIC_KEY` are given.
 /// Anything else (a source build, a debug or screenshot run, a test run, a missing or placeholder key) never starts
 /// Sparkle: 업데이트 확인… then opens the releases page in the browser, as before. Sparkle's check sends no system
-/// profile (`SUEnableSystemProfile` false); 설정 → 업데이트 turns the daily automatic check off.
+/// profile (`SUEnableSystemProfile` false); 설정 → 업데이트 turns the daily automatic check off. Scheduled
+/// background checks use Sparkle's gentle reminders (`SPUStandardUserDriverDelegate`), showing a quiet
+/// bottom-right badge (`UpdateAvailableBadge`) instead of popping a modal alert while the user works.
 @MainActor
 final class AppUpdater: ObservableObject {
+    struct AvailableUpdate: Equatable, Sendable {
+        let displayVersion: String
+        let buildVersion: String
+    }
+
     /// Whether the menu item and the 설정 button can start a check now (Sparkle says no while a check is running).
     @Published private(set) var canCheckForUpdates = true
+    /// A scheduled update waiting for the user's attention (cleared once Sparkle takes focus or finishes the session).
+    @Published private(set) var availableUpdate: AvailableUpdate?
+    /// Display version of the update badge the user dismissed with × (so the same version stays quiet).
+    @Published private(set) var dismissedUpdateVersion: String?
+    /// The badge to show at the bottom-right, or nil when there is no update or this version was dismissed.
+    var visibleUpdateBadge: AvailableUpdate? {
+        guard let update = availableUpdate, dismissedUpdateVersion != update.displayVersion else { return nil }
+        return update
+    }
     /// Sparkle's own saved setting (its user defaults); only meaningful when `isConfigured`.
     @Published var automaticallyChecksForUpdates = false {
         didSet {
@@ -30,7 +46,56 @@ final class AppUpdater: ObservableObject {
     let isConfigured: Bool
 
     #if canImport(Sparkle)
+    final class UserDriverDelegate: NSObject, SPUStandardUserDriverDelegate {
+        weak var owner: AppUpdater?
+
+        var supportsGentleScheduledUpdateReminders: Bool { true }
+
+        func standardUserDriverShouldHandleShowingScheduledUpdate(
+            _ update: SUAppcastItem,
+            andInImmediateFocus immediateFocus: Bool
+        ) -> Bool {
+            false
+        }
+
+        func standardUserDriverWillHandleShowingUpdate(
+            _ handleShowingUpdate: Bool,
+            forUpdate update: SUAppcastItem,
+            state: SPUUserUpdateState
+        ) {
+            guard !handleShowingUpdate else { return }
+            let display = update.displayVersionString
+            let build = update.versionString
+            onMain { [weak self] in
+                self?.owner?.noteScheduledUpdateFound(displayVersion: display, buildVersion: build)
+            }
+        }
+
+        func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
+            onMain { [weak self] in
+                self?.owner?.clearAvailableUpdate()
+            }
+        }
+
+        func standardUserDriverWillFinishUpdateSession() {
+            onMain { [weak self] in
+                self?.owner?.clearAvailableUpdate()
+            }
+        }
+
+        private func onMain(_ work: @escaping @MainActor () -> Void) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(work)
+            } else {
+                DispatchQueue.main.async {
+                    work()
+                }
+            }
+        }
+    }
+
     private var controller: SPUStandardUpdaterController?
+    private var userDriverDelegate: UserDriverDelegate?
     private var cancellables: Set<AnyCancellable> = []
     #endif
 
@@ -48,9 +113,12 @@ final class AppUpdater: ObservableObject {
                                            environment: environment)
         isConfigured = configured
         guard configured else { return }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil,
-                                                      userDriverDelegate: nil)
+        let driverDelegate = UserDriverDelegate()
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil,
+                                                      userDriverDelegate: driverDelegate)
+        self.userDriverDelegate = driverDelegate
         self.controller = controller
+        driverDelegate.owner = self
         automaticallyChecksForUpdates = controller.updater.automaticallyChecksForUpdates
         controller.updater.publisher(for: \.canCheckForUpdates)
             .receive(on: DispatchQueue.main)
@@ -63,9 +131,40 @@ final class AppUpdater: ObservableObject {
                 self.automaticallyChecksForUpdates = value
             }
             .store(in: &cancellables)
+        controller.startUpdater()
         #else
         isConfigured = false
         #endif
+    }
+
+    /// Record a scheduled update reported by Sparkle's gentle reminder delegate. A newer version clears any earlier
+    /// dismissal so it surfaces again.
+    func noteScheduledUpdateFound(displayVersion: String, buildVersion: String) {
+        let trimmedDisplay = displayVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBuild = buildVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = trimmedDisplay.isEmpty ? trimmedBuild : trimmedDisplay
+        availableUpdate = AvailableUpdate(displayVersion: display, buildVersion: trimmedBuild)
+        if dismissedUpdateVersion != display {
+            dismissedUpdateVersion = nil
+        }
+    }
+
+    /// Hide the badge for the current version until a newer version is announced.
+    func dismissUpdateBadge() {
+        dismissedUpdateVersion = availableUpdate?.displayVersion
+    }
+
+    /// Clear the pending update badge once Sparkle has received attention or finished the update session.
+    func clearAvailableUpdate() {
+        availableUpdate = nil
+    }
+
+    /// Format a version string for display on the update badge (`"0.2.0"` → `"v0.2.0"`, `"v0.2.0"` stays as-is).
+    nonisolated static func formattedVersionLabel(_ version: String) -> String {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") { return trimmed }
+        return "v\(trimmed)"
     }
 
     /// The menu item and the 설정 button: Sparkle's check (with its own window) when configured, else the releases page.

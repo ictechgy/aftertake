@@ -159,6 +159,46 @@ struct Toast: View {
     }
 }
 
+/// A quiet bottom-right pill shown when Sparkle finds a scheduled update without interrupting the user.
+struct UpdateAvailableBadge: View {
+    let version: String
+    let onUpdate: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.waveNow))
+            Text(version.isEmpty ? String(localized: "새 업데이트 있음") : String(localized: "새 버전 \(version)"))
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.hudInk))
+                .lineLimit(1)
+            Button(String(localized: "업데이트"), action: onUpdate)
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color(Theme.waveNow), in: Capsule())
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color(Theme.hudInk).opacity(0.65))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "나중에 보기"))
+            .accessibilityLabel(String(localized: "닫기"))
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 7)
+        .padding(.vertical, 7)
+        .studioHUD(radius: 11)
+    }
+}
+
 struct DropTargetOverlay: View {
     let beat: Bool
 

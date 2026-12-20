@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// Flow: listen → 짚기 → ask Claude (in the app, or by pasting a sentence) → listen at the spot → 고르기.
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updater: AppUpdater = AppUpdater()
     @AppStorage("introSeen") private var introSeen = false
     @AppStorage("abHintSeen") private var abHintSeen = false
     @AppStorage("saveHintSeen") private var saveHintSeen = false
@@ -93,6 +94,18 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             Toast(text: model.toastText, serial: model.statusSerial)
         }
+        .overlay(alignment: .bottomTrailing) {
+            if let update = updater.visibleUpdateBadge, !keyCapturingOverlay {
+                UpdateAvailableBadge(
+                    version: AppUpdater.formattedVersionLabel(update.displayVersion),
+                    onUpdate: { updater.checkForUpdates() },
+                    onDismiss: { updater.dismissUpdateBadge() }
+                )
+                .padding(14)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: updater.visibleUpdateBadge)
         .overlay {
             if isDropTargeted {
                 DropTargetOverlay(beat: model.beat != nil)

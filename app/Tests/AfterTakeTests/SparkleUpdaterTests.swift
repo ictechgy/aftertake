@@ -1,6 +1,9 @@
 import Foundation
 import XCTest
 @testable import AfterTake
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
 /// Sparkle 2 starts only in a release build that carries an https appcast feed and a real 32-byte EdDSA key; every
 /// other build (a source `.dev` build, a debug or screenshot run, a test run, a placeholder key) falls back to the
@@ -93,4 +96,53 @@ final class SparkleUpdaterTests: XCTestCase {
             XCTAssertTrue(text.contains(needle), needle)
         }
     }
+
+    func testFormattedVersionLabelAddsVPrefixOnlyWhenNeeded() {
+        XCTAssertEqual(AppUpdater.formattedVersionLabel("0.2.0"), "v0.2.0")
+        XCTAssertEqual(AppUpdater.formattedVersionLabel(" 0.2.0\n"), "v0.2.0")
+        XCTAssertEqual(AppUpdater.formattedVersionLabel("v0.2.0"), "v0.2.0")
+        XCTAssertEqual(AppUpdater.formattedVersionLabel("V1.0"), "V1.0")
+        XCTAssertEqual(AppUpdater.formattedVersionLabel("   "), "")
+    }
+
+    @MainActor
+    func testGentleUpdateBadgeStateTransitions() {
+        let updater = AppUpdater()
+        XCTAssertNil(updater.availableUpdate)
+        XCTAssertNil(updater.visibleUpdateBadge)
+
+        updater.noteScheduledUpdateFound(displayVersion: "0.2.0", buildVersion: "5")
+        XCTAssertEqual(updater.availableUpdate, .init(displayVersion: "0.2.0", buildVersion: "5"))
+        XCTAssertEqual(updater.visibleUpdateBadge, .init(displayVersion: "0.2.0", buildVersion: "5"))
+
+        updater.noteScheduledUpdateFound(displayVersion: "  ", buildVersion: "6")
+        XCTAssertEqual(updater.availableUpdate, .init(displayVersion: "6", buildVersion: "6"))
+
+        updater.noteScheduledUpdateFound(displayVersion: "0.2.0", buildVersion: "5")
+        updater.dismissUpdateBadge()
+        XCTAssertNil(updater.visibleUpdateBadge)
+
+        // Same version stays dismissed if reported again; a newer version re-shows the badge.
+        updater.noteScheduledUpdateFound(displayVersion: "0.2.0", buildVersion: "5")
+        XCTAssertNil(updater.visibleUpdateBadge)
+
+        updater.noteScheduledUpdateFound(displayVersion: "0.3.0", buildVersion: "7")
+        XCTAssertEqual(updater.visibleUpdateBadge, .init(displayVersion: "0.3.0", buildVersion: "7"))
+
+        updater.clearAvailableUpdate()
+        XCTAssertNil(updater.availableUpdate)
+        XCTAssertNil(updater.visibleUpdateBadge)
+    }
+
+    #if canImport(Sparkle)
+    @MainActor
+    func testUserDriverDelegateEnablesGentleScheduledReminders() {
+        let delegate = AppUpdater.UserDriverDelegate()
+        XCTAssertTrue(delegate.supportsGentleScheduledUpdateReminders)
+        XCTAssertFalse(delegate.standardUserDriverShouldHandleShowingScheduledUpdate(
+            SUAppcastItem.empty(),
+            andInImmediateFocus: true
+        ))
+    }
+    #endif
 }

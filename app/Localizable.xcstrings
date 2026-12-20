@@ -13270,6 +13270,28 @@
         }
       }
     },
+    "나중에 보기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remind later"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あとで見る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后查看"
+          }
+        }
+      }
+    },
     "날카로운 고음 부드럽게": {
       "localizations": {
         "en": {
@@ -25769,6 +25791,28 @@
         }
       }
     },
+    "새 버전 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New version %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいバージョン %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新版本 %@"
+          }
+        }
+      }
+    },
     "새 버전이 있으면 내려받기 전에 먼저 물어봐요.": {
       "localizations": {
         "en": {
@@ -25963,6 +26007,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "作为新副本导入"
+          }
+        }
+      }
+    },
+    "새 업데이트 있음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update available"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいアップデートがあります"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "有可用更新"
           }
         }
       }

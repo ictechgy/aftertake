@@ -60,7 +60,7 @@ struct AfterTakeApp: App {
 
     var body: some Scene {
         WindowGroup("AfterTake") {
-            ContentView(model: model)
+            ContentView(model: model, updater: updater)
                 .navigationTitle(model.root == nil ? "AfterTake" : model.title)
                 .onAppear {
                     delegate.model = model
