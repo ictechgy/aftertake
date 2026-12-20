@@ -281,9 +281,8 @@ extension AppModel {
     }
 
     /// `deformerGuide`: opened from 12스템 외부 러너 설정 (DeFormer 등)…, the sheet starts with the DeFormer steps.
+    /// The sheet's own onAppear reads the registry and asks the engine for the catalog (once, not twice).
     func presentCustomStemRunners(deformerGuide: Bool = false) {
-        reloadCustomStemRunners()
-        refreshManagedStemRunners()
         customStemRunnersDeFormerGuide = deformerGuide
         showingCustomStemRunnersSheet = true
     }
@@ -303,8 +302,11 @@ extension AppModel {
 
     func refreshManagedStemRunners() {
         refreshEnvironmentStatus(force: false)
+        managedRunnerListGeneration += 1
+        let generation = managedRunnerListGeneration
         guard let command = engineCommand, command.isBundled || engineDirPresent else {
             managedStemRunners = []
+            loadingManagedRunners = false
             return
         }
         loadingManagedRunners = true
@@ -322,20 +324,27 @@ extension AppModel {
             var errMsg: String?
             do {
                 try p.run()
+                // stderr drains beside stdout: a chatty engine can never fill one pipe while the other is read
+                var errData = Data()
+                let errDone = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    errDone.signal()
+                }
                 let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                errDone.wait()
                 p.waitUntilExit()
                 if p.terminationStatus == 0 {
                     list = (try? JSONDecoder().decode(ManagedRunnerListDoc.self, from: outData))?.runners ?? []
                 } else {
-                    let text = String(data: errData, encoding: .utf8) ?? ""
-                    errMsg = Self.lastError(text)
+                    errMsg = Self.lastError(String(data: errData, encoding: .utf8) ?? "")
                 }
             } catch {
                 errMsg = error.localizedDescription
             }
             DispatchQueue.main.async {
-                guard let self else { return }
+                // a newer list was asked for meanwhile (an install finished, 새로고침): this answer is out of date
+                guard let self, generation == self.managedRunnerListGeneration else { return }
                 self.loadingManagedRunners = false
                 self.managedStemRunners = list
                 if let errMsg, !errMsg.isEmpty, self.installingRunnerID == nil {
@@ -345,10 +354,12 @@ extension AppModel {
         }
     }
 
+    /// Install, or repair a partial install of, a managed runner. A research-only or non-commercial one (DeFormer,
+    /// the Demucs CLI) needs `acceptNonCommercial` from the consent dialog.
     func installManagedStemRunner(_ runner: ManagedStemRunnerStatus, acceptNonCommercial: Bool) {
         guard installingRunnerID == nil else { return }
         if runner.non_commercial_only && (!Self.allowNonCommercialRunnerInstall || !acceptNonCommercial) {
-            runnerInstallError = String(localized: "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요.")
+            runnerInstallError = String(localized: "비상업·연구 전용 조건에 동의해야 설치할 수 있어요.")
             return
         }
         refreshEnvironmentStatus(force: false)
@@ -360,6 +371,8 @@ extension AppModel {
         runnerInstallDetail = String(localized: "설치 준비 중…")
         runnerInstallError = nil
         runnerInstallCancelled = false
+        let cancelFlag = CancelFlag()
+        runnerInstallCancelFlag = cancelFlag
 
         var args = ["stems-runner-install", runner.id, "--accept-terms", "--json"]
         if runner.non_commercial_only && acceptNonCommercial {
@@ -382,7 +395,13 @@ extension AppModel {
             var launchErr: String?
             let group = DispatchGroup()
             do {
+                // 취소 (or quitting) before the engine started: it never starts
+                guard !cancelFlag.isSet else { throw CancellationError() }
                 try p.run()
+                // a 취소 that came between the check above and run(): the process exists now, so stop it
+                DispatchQueue.main.async {
+                    if cancelFlag.isSet { cancelFlag.terminateOnce(p) }
+                }
                 group.enter()
                 DispatchQueue.global(qos: .utility).async {
                     defer { group.leave() }
@@ -417,14 +436,16 @@ extension AppModel {
                 group.wait()
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
+            } catch is CancellationError {
+                ok = false
             } catch {
                 launchErr = error.localizedDescription
             }
             let errText = String(data: errAcc, encoding: .utf8) ?? ""
             DispatchQueue.main.async {
                 guard let self else { return }
-                let wasCancelled = self.runnerInstallCancelled
-                self.runnerInstallProcess = nil
+                let wasCancelled = self.runnerInstallCancelled || cancelFlag.isSet
+                if self.runnerInstallProcess === p { self.runnerInstallProcess = nil }
                 self.installingRunnerID = nil
                 self.runnerInstallDetail = ""
                 self.runnerInstallCancelled = false
@@ -443,19 +464,42 @@ extension AppModel {
         }
     }
 
+    /// 취소: the engine gets SIGTERM, stops uv and its children, removes what it was downloading and exits.
     func cancelManagedRunnerInstall() {
+        guard installingRunnerID != nil || runnerInstallProcess != nil else { return }
         runnerInstallCancelled = true
-        if let p = runnerInstallProcess, p.isRunning {
-            p.terminate()
+        runnerInstallCancelFlag.set()
+        if let p = runnerInstallProcess { runnerInstallCancelFlag.terminateOnce(p) }
+    }
+
+    /// Quitting mid-install: cancel it and give the engine a moment (at most `timeout`) to stop uv's process tree,
+    /// so no installer is left running on its own after the app is gone.
+    /// An engine launched in the instant the flag was being set gets its SIGTERM here too (the work queue's own check
+    /// would come through the main queue, which is not run again before the app exits).
+    func stopRunnerInstallForQuit(timeout: TimeInterval = 1.5) {
+        cancelManagedRunnerInstall()
+        guard let p = runnerInstallProcess else { return }
+        let flag = runnerInstallCancelFlag
+        let start = Date()
+        while Date().timeIntervalSince(start) < timeout {
+            if p.isRunning {
+                flag.terminateOnce(p)
+            } else if p.processIdentifier != 0 || Date().timeIntervalSince(start) > 0.25 {
+                break   // it has stopped, or it never started (the flag stopped it before run())
+            }
+            Thread.sleep(forTimeInterval: 0.02)
         }
     }
 
+    /// 제거… or 잔여 파일 정리…: the engine removes what the install left (receipt, checkpoint, `.tmp`, the venv when no
+    /// other runner uses it) and only the registry entry it still owns.
     func uninstallManagedStemRunner(_ runner: ManagedStemRunnerStatus) {
         guard installingRunnerID == nil else { return }
         refreshEnvironmentStatus(force: false)
         guard let command = engineCommand, command.isBundled || engineDirPresent else { return }
         runnerInstallError = nil
         let env = managedRunnerEnv
+        let wasPartial = runner.partial && !runner.installed
         work.async { [weak self] in
             let p = Process()
             p.executableURL = command.executableURL
@@ -469,8 +513,15 @@ extension AppModel {
             var errText = ""
             do {
                 try p.run()
+                var errData = Data()
+                let errDone = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    errDone.signal()
+                }
                 _ = outPipe.fileHandleForReading.readDataToEndOfFile()
-                errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                errDone.wait()
+                errText = String(data: errData, encoding: .utf8) ?? ""
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
             } catch {
@@ -481,7 +532,9 @@ extension AppModel {
                 self.reloadCustomStemRunners()
                 self.refreshManagedStemRunners()
                 if ok {
-                    self.status = String(localized: "외부 러너를 제거했어요: \(runner.name)")
+                    self.status = wasPartial
+                        ? String(localized: "남은 설치 파일을 정리했어요: \(runner.name)")
+                        : String(localized: "외부 러너를 제거했어요: \(runner.name)")
                 } else {
                     self.runnerInstallError = Self.lastError(errText)
                 }
@@ -489,18 +542,33 @@ extension AppModel {
         }
     }
 
-    func registerDetectedSystemRunner(_ runner: ManagedStemRunnerStatus) {
+    /// 이미 설치된 경로로 바로 등록: only for a runner with no research-only or non-commercial terms (audio-separator).
+    /// DeFormer and the Demucs CLI found on this Mac go through the consent dialog first (the sheet), then here with
+    /// `consented`, so their terms are never skipped by one click.
+    func registerDetectedSystemRunner(_ runner: ManagedStemRunnerStatus, consented: Bool = false) {
         guard let sysExe = runner.system_executable, !sysExe.isEmpty else { return }
+        if runner.isRestricted && !consented {
+            runnerInstallError = String(localized: "연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요.")
+            return
+        }
         if runner.non_commercial_only && runner.checkpoint_path == nil {
             runnerInstallError = String(localized: "체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요.")
             return
         }
+        // never over a hand-made entry: the system copy takes its own ID if the runner's is in use
+        let taken = Set(customStemRunners.map(\.id))
+        var newID = runner.id
+        if taken.contains(newID) {
+            newID = "system-\(runner.id)"
+            var n = 2
+            while taken.contains(newID) { newID = "system-\(runner.id)-\(n)"; n += 1 }
+        }
         let draft = CustomStemRunner(
-            id: runner.id,
+            id: newID,
             name: runner.name,
             executable: sysExe,
             args: runner.default_args,
-            sample_locked: "auto",
+            sample_locked: runner.sample_locked,
             terms_url: runner.terms_url,
             commercial_cleared: false
         )

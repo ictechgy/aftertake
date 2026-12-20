@@ -19,6 +19,8 @@ struct CustomStemRunnersSheet: View {
     @State private var tab: String = Tab.easy.rawValue
     @State private var pendingInstall: ManagedStemRunnerStatus? = nil
     @State private var pendingUninstall: ManagedStemRunnerStatus? = nil
+    /// A research-only runner found on this Mac (the Demucs CLI): registered only after its own consent dialog.
+    @State private var pendingSystemRegister: ManagedStemRunnerStatus? = nil
 
     @State private var selectedID: String = ""
     @State private var suppressSelectionChange = false
@@ -147,11 +149,12 @@ struct CustomStemRunnersSheet: View {
         .frame(width: 600)
         .background(Color(Theme.canvas))
         .onAppear {
+            // the one place the sheet reads the registry and asks the engine for the catalog
             model.reloadCustomStemRunners()
             model.refreshManagedStemRunners()
             tab = Self.initialTab(
                 deformerGuide: model.customStemRunnersDeFormerGuide,
-                hasManagedCatalog: !model.managedStemRunners.isEmpty || true,
+                hasManagedCatalog: !model.managedStemRunners.isEmpty || model.loadingManagedRunners,
                 hasCustomRunners: !model.customStemRunners.isEmpty
             ).rawValue
             if let first = model.customStemRunners.first {
@@ -179,7 +182,7 @@ struct CustomStemRunnersSheet: View {
             isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } }),
             presenting: pendingInstall
         ) { runner in
-            Button(runner.non_commercial_only ? String(localized: "비상업 조건 동의하고 설치") : String(localized: "동의하고 설치")) {
+            Button(installButtonTitle(runner)) {
                 pendingInstall = nil
                 model.installManagedStemRunner(runner, acceptNonCommercial: runner.non_commercial_only)
             }
@@ -193,18 +196,58 @@ struct CustomStemRunnersSheet: View {
             Text(installDialogMessage(runner))
         }
         .alert(
-            String(localized: "외부 러너 제거"),
+            pendingUninstall.map { $0.installed ? String(localized: "외부 러너 제거") : String(localized: "남은 설치 파일 정리") } ?? "",
             isPresented: Binding(get: { pendingUninstall != nil }, set: { if !$0 { pendingUninstall = nil } }),
             presenting: pendingUninstall
         ) { runner in
-            Button("제거", role: .destructive) {
+            Button(runner.installed ? String(localized: "제거") : String(localized: "정리"), role: .destructive) {
                 pendingUninstall = nil
                 model.uninstallManagedStemRunner(runner)
             }
             Button("취소", role: .cancel) { pendingUninstall = nil }
         } message: { runner in
-            Text(String(localized: "‘\(runner.name)’의 격리 환경·체크포인트와 등록 정보를 지울까요? 이미 가져온 곡 스템은 그대로 남아요."))
+            Text(runner.installed
+                 ? String(localized: "‘\(runner.name)’의 격리 환경·체크포인트와 AfterTake가 만든 등록 정보를 지울까요? 직접 등록하거나 고친 러너 설정과 이미 가져온 곡 스템은 그대로 남아요.")
+                 : String(localized: "‘\(runner.name)’ 설치가 끝나지 않아 남은 파일(격리 환경·체크포인트·임시 파일)을 지울까요? 직접 등록한 러너 설정은 그대로 남아요."))
         }
+        .alert(
+            pendingSystemRegister.map { String(localized: "연구·비상업 전용 러너 등록: \($0.name)") } ?? "",
+            isPresented: Binding(get: { pendingSystemRegister != nil }, set: { if !$0 { pendingSystemRegister = nil } }),
+            presenting: pendingSystemRegister
+        ) { runner in
+            Button("동의하고 등록") {
+                pendingSystemRegister = nil
+                model.registerDetectedSystemRunner(runner, consented: true)
+            }
+            Button("고급 설정에서 열기") {
+                pendingSystemRegister = nil
+                openDetectedInAdvanced(runner)
+            }
+            Button("취소", role: .cancel) { pendingSystemRegister = nil }
+        } message: { runner in
+            Text(String(localized: "이 Mac에서 찾은 \(runner.system_executable ?? runner.entrypoint)를 등록해요. 코드 라이선스는 \(runner.code_license)이지만 모델 가중치(\(runner.weights_license))는 연구·비상업 목적 전용이라 상업 발매곡에 쓸 수 없고, 결과 스템은 항상 연구용 스템으로 표시돼요."))
+        }
+    }
+
+    private func installButtonTitle(_ runner: ManagedStemRunnerStatus) -> String {
+        if runner.partial && !runner.installed {
+            return runner.non_commercial_only ? String(localized: "비상업 조건 동의하고 다시 설치") : String(localized: "동의하고 다시 설치")
+        }
+        return runner.non_commercial_only ? String(localized: "비상업 조건 동의하고 설치") : String(localized: "동의하고 설치")
+    }
+
+    /// A runner found on this Mac, filled into the advanced editor (DeFormer still needs its checkpoint path there).
+    private func openDetectedInAdvanced(_ runner: ManagedStemRunnerStatus) {
+        if runner.kindIsDeFormer {
+            applyPreset(.deformerPreset)
+        } else {
+            applyPreset(CustomStemRunner(
+                name: runner.name, executable: runner.entrypoint, args: runner.default_args,
+                sample_locked: runner.sample_locked, terms_url: runner.terms_url
+            ))
+        }
+        if let sysExe = runner.system_executable, !sysExe.isEmpty { executable = sysExe }
+        tab = Tab.advanced.rawValue
     }
 
     private var easyInstallView: some View {
@@ -219,7 +262,7 @@ struct CustomStemRunnersSheet: View {
                         .foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
                     if !AppModel.allowNonCommercialRunnerInstall {
-                        Text("이 빌드에서는 비상업 전용 외부 러너(DeFormer) 설치가 비활성화되어 있어요.")
+                        Text("이 빌드에서는 비상업·연구 전용 외부 러너(DeFormer, Demucs CLI) 설치가 비활성화되어 있어요.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color(Theme.accentText))
                     }
@@ -263,7 +306,9 @@ struct CustomStemRunnersSheet: View {
     private func managedRunnerCard(_ runner: ManagedStemRunnerStatus) -> some View {
         let isInstalling = model.installingRunnerID == runner.id
         let otherInstalling = model.installingRunnerID != nil && !isInstalling
-        let registered = model.customStemRunners.first(where: { $0.id == runner.id })
+        // the entry this install wrote (managed-<id> when the user's own entry had the runner's ID), never a
+        // hand-made one that happens to share the name
+        let registered = Self.managedRegistration(runner, in: model.customStemRunners)
         let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
         return Card {
             VStack(alignment: .leading, spacing: 9) {
@@ -309,6 +354,26 @@ struct CustomStemRunnersSheet: View {
                         }
                         .buttonStyle(OutlineButtonStyle())
                     }
+                } else if runner.partial && !runner.installed {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("설치가 끝나지 않았거나 일부 파일이 손상됐어요.", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.accentText))
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 8) {
+                            Button("복구·재설치…") {
+                                pendingInstall = runner
+                            }
+                            .buttonStyle(PrimaryButtonStyle())
+                            .disabled(otherInstalling)
+                            Spacer()
+                            Button("잔여 파일 정리…", role: .destructive) {
+                                pendingUninstall = runner
+                            }
+                            .buttonStyle(TextButtonStyle())
+                            .disabled(otherInstalling)
+                        }
+                    }
                 } else {
                     HStack(spacing: 8) {
                         if runner.installed, let reg = registered {
@@ -337,19 +402,16 @@ struct CustomStemRunnersSheet: View {
                             .buttonStyle(PrimaryButtonStyle())
                             .disabled(otherInstalling)
                             if let sysExe = runner.system_executable, !sysExe.isEmpty {
-                                Button(runner.non_commercial_only
-                                       ? String(localized: "시스템 경로로 직접 설정…")
-                                       : String(localized: "이미 설치된 경로로 바로 등록")) {
-                                    if runner.non_commercial_only {
-                                        applyPreset(.deformerPreset)
-                                        executable = sysExe
-                                        tab = Tab.advanced.rawValue
-                                    } else {
-                                        model.registerDetectedSystemRunner(runner)
+                                Button(Self.systemRunnerButtonTitle(runner)) {
+                                    switch Self.systemRunnerRoute(runner) {
+                                    case .advanced: openDetectedInAdvanced(runner)
+                                    case .consent: pendingSystemRegister = runner
+                                    case .register: model.registerDetectedSystemRunner(runner)
                                     }
                                 }
                                 .buttonStyle(OutlineButtonStyle())
                                 .disabled(otherInstalling)
+                                .help(sysExe)
                             }
                             Spacer()
                             if runner.installed {
@@ -370,13 +432,39 @@ struct CustomStemRunnersSheet: View {
 
     @ViewBuilder
     private func licenseBadge(_ runner: ManagedStemRunnerStatus) -> some View {
-        if runner.non_commercial_only {
+        if runner.code_license.uppercased().contains("NC") {
             ToolBadge(text: String(localized: "비상업 \(runner.code_license)"))
-        } else if runner.license_tier == "author_restricted" {
+        } else if runner.isRestricted {
             ToolBadge(text: String(localized: "연구 전용"))
         } else {
             ToolBadge(text: runner.code_license)
         }
+    }
+
+    /// What 이미 설치된 경로… does with a runner found on this Mac: DeFormer needs its checkpoint path (the advanced
+    /// editor); a research-only one (the Demucs CLI) asks for consent first; the rest register in one click.
+    enum SystemRunnerRoute: Equatable { case advanced, consent, register }
+
+    static func systemRunnerRoute(_ runner: ManagedStemRunnerStatus) -> SystemRunnerRoute {
+        if runner.kindIsDeFormer { return .advanced }
+        return runner.isRestricted ? .consent : .register
+    }
+
+    static func systemRunnerButtonTitle(_ runner: ManagedStemRunnerStatus) -> String {
+        switch systemRunnerRoute(runner) {
+        case .advanced: return String(localized: "시스템 경로로 직접 설정…")
+        case .consent: return String(localized: "이미 설치된 경로로 등록…")
+        case .register: return String(localized: "이미 설치된 경로로 바로 등록")
+        }
+    }
+
+    /// The registry entry a managed install owns: the engine's `registered_id`, and only while that entry still runs
+    /// the managed executable.
+    static func managedRegistration(_ runner: ManagedStemRunnerStatus, in runners: [CustomStemRunner]) -> CustomStemRunner? {
+        guard runner.installed, let id = runner.registered_id,
+              let entry = runners.first(where: { $0.id == id }) else { return nil }
+        if let exe = runner.executable, !exe.isEmpty, entry.executable != exe { return nil }
+        return entry
     }
 
     @ViewBuilder
@@ -409,8 +497,11 @@ struct CustomStemRunnersSheet: View {
 
     private func installDialogMessage(_ runner: ManagedStemRunnerStatus) -> String {
         let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
-        if runner.non_commercial_only {
+        if runner.non_commercial_only && runner.code_license.uppercased().contains("NC") {
             return String(localized: "이 러너의 코드와 모델 가중치는 \(runner.code_license)(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(\(runner.source_url), Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 \(sizeGB)). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다.")
+        }
+        if runner.non_commercial_only {
+            return String(localized: "이 러너의 코드는 \(runner.code_license)이지만 모델 가중치(\(runner.weights_license))는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(\(runner.source_url))에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 \(sizeGB)). 결과 스템은 항상 연구용 스템으로 표시됩니다.")
         }
         return String(localized: "공식 출처(\(runner.source_url))에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 \(sizeGB)). 코드 라이선스: \(runner.code_license) / 모델 가중치: \(runner.weights_license). 결과물의 이용 조건 확인 책임은 사용자에게 있습니다.")
     }
@@ -543,6 +634,7 @@ struct CustomStemRunnersSheet: View {
                     Text("1. 간편 설치를 원하면 위 ‘간편 설치’ 탭에서 동의 후 설치할 수 있어요. 직접 설치한 환경이 있다면 아래 프리셋을 쓰세요.")
                     Text("2. ‘DeFormer 프리셋 채우기’를 누르고, 인자 목록의 /path/to/deformer_m.pt 를 본인 체크포인트 경로로 바꿔요.")
                     Text("3. 나온 스템은 항상 CC-BY-NC-4.0 비상업 조건이 붙은 스템으로 표시돼요. 상업 발매곡에는 쓰지 마세요.")
+                    Text("4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. macOS에서는 CPU로 실행돼요.")
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Color(Theme.sub))

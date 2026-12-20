@@ -1409,7 +1409,17 @@ public struct StemsFile: Codable, Equatable, Sendable {
         "htdemucs", "htdemucs_6s",
         "deformer", "deformer_s", "deformer_m", "deformer_paper", "deformer_paper_adv",
         "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
+        "demucs-cli", "managed-demucs-cli", "managed-deformer-m", "managed-deformer-s",
     ]
+    /// Registry IDs of managed DeFormer / Demucs CLI installs (`managed-deformer-m-2` …): author_restricted whatever
+    /// the runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
+    public static let restrictedRunnerPrefixes = ["managed-deformer", "managed-demucs", "deformer-", "demucs-cli"]
+
+    public static func isRestrictedRunnerID(_ runnerID: String?) -> Bool {
+        let rid = (runnerID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !rid.isEmpty else { return false }
+        return restrictedModelIds.contains(rid) || restrictedRunnerPrefixes.contains { rid.hasPrefix($0) }
+    }
     public static let datasetNoticeModelIds: Set<String> = [
         "kim-melband-roformer", "kim-melband-roformer-onnx", "mel-roformer-kim-vocal-2",
         "scnet", "scnet-onnx", "scnet-large", "scnet-large-onnx",
@@ -1450,7 +1460,8 @@ public struct StemsFile: Codable, Equatable, Sendable {
             || !tokens.isDisjoint(with: restrictedModelIds)
             || modelName.contains("htdemucs")
             || mentionsDeFormer(modelName)
-            || mentionsDeFormer(text) {
+            || mentionsDeFormer(text)
+            || isRestrictedRunnerID(runnerID) {
             return .authorRestricted
         }
         if datasetNoticeMarkers.contains(where: text.contains)

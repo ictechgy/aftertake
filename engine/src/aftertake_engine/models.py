@@ -52,8 +52,22 @@ _RESTRICTED_MODEL_IDS: frozenset[str] = frozenset(
         "deformer-m",
         "deformer-paper",
         "deformer-paper-adv",
+        # the managed runners' registry IDs (stems_runner_install): the Demucs CLI's public weights are #327
+        # research-only like htdemucs; a managed install beside a hand-made entry registers as managed-<id>
+        "demucs-cli",
+        "managed-demucs-cli",
+        "managed-deformer-m",
+        "managed-deformer-s",
     }
 )
+# A runner ID that starts with one of these is a managed DeFormer / Demucs CLI install (managed-deformer-m-2 …):
+# author_restricted whatever its name says or how it is marked.
+_RESTRICTED_RUNNER_PREFIXES: tuple[str, ...] = ("managed-deformer", "managed-demucs", "deformer-", "demucs-cli")
+
+
+def _restricted_runner_id(runner_id: str) -> bool:
+    rid = runner_id.strip().lower()
+    return bool(rid) and (rid in _RESTRICTED_MODEL_IDS or rid.startswith(_RESTRICTED_RUNNER_PREFIXES))
 _DEFORMER_RE = re.compile(r"(?<![a-z0-9])deformer(?:[_-](?:s|m|paper(?:[_-]adv)?))?(?![a-z0-9])")
 
 
@@ -131,6 +145,7 @@ def classify_license(source: dict | str | None) -> str:
         or "htdemucs" in model_name
         or _mentions_deformer(model_name)
         or _mentions_deformer(text)
+        or _restricted_runner_id(str(source.get("runner_id") or ""))
     ):
         tiers.append("author_restricted")
     elif any(m in text for m in _DATASET_NOTICE_MARKERS) or bool(model_tokens & _DATASET_NOTICE_MODEL_IDS):

@@ -59,11 +59,13 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         sample_locked: "auto"
     )
 
+    /// The model is named (`-n htdemucs`), not left to the CLI's default: its weights' research-only terms (#327)
+    /// are the ones the app shows for it.
     public static let demucsPreset = CustomStemRunner(
         id: "",
         name: "Demucs CLI",
         executable: "demucs",
-        args: ["-o", "{output_dir}", "{input}"],
+        args: ["-n", "htdemucs", "-o", "{output_dir}", "{input}"],
         sample_locked: "auto"
     )
 
@@ -75,6 +77,8 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         sample_locked: "auto"
     )
 
+    /// DeFormer's 12 sounds come in as up to 10 lanes with no remainder part, never a set that adds up to the song:
+    /// `sample_locked` "off" (no retake / pitch edit on them), as the managed install registers it.
     public static let deformerPreset = CustomStemRunner(
         id: "",
         name: "DeFormer CLI (비상업·연구용)",
@@ -85,7 +89,7 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
             "{input}",
             "-o", "{output_dir}",
         ],
-        sample_locked: "auto",
+        sample_locked: "off",
         terms_url: "https://huggingface.co/facebook/DeFormer",
         commercial_cleared: false
     )
@@ -114,6 +118,58 @@ public struct ManagedStemRunnerStatus: Codable, Equatable, Identifiable, Sendabl
     public var installed_bytes: Int
     public var installed_at: String?
     public var system_executable: String?
+    /// The `stem_runners.json` ID the managed install wrote (`managed-<id>` when the user's own entry had `id`), or
+    /// nil when it has none: the quick-run button runs this entry, never a hand-made one of the same name.
+    public var registered_id: String?
+    /// Something of this runner is on disk (venv, checkpoint, a half-downloaded `.tmp`, a broken receipt) without a
+    /// complete install: the sheet offers 복구·재설치… / 잔여 파일 정리….
+    public var partial: Bool
+    /// The `sample_locked` mode its install registers (DeFormer "off", the others "auto").
+    public var sample_locked: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, stems_label, code_license, weights_license, license_tier, non_commercial_only, approx_size_mb
+        case venv_group, entrypoint, terms_url, source_url, summary, installed, registered, executable
+        case checkpoint_path, default_args, installed_bytes, installed_at, system_executable, registered_id
+        case partial, sample_locked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? id
+        stems_label = try c.decodeIfPresent(String.self, forKey: .stems_label) ?? ""
+        code_license = try c.decodeIfPresent(String.self, forKey: .code_license) ?? ""
+        weights_license = try c.decodeIfPresent(String.self, forKey: .weights_license) ?? ""
+        license_tier = try c.decodeIfPresent(String.self, forKey: .license_tier) ?? "unverified"
+        non_commercial_only = try c.decodeIfPresent(Bool.self, forKey: .non_commercial_only) ?? false
+        approx_size_mb = try c.decodeIfPresent(Int.self, forKey: .approx_size_mb) ?? 0
+        venv_group = try c.decodeIfPresent(String.self, forKey: .venv_group) ?? id
+        entrypoint = try c.decodeIfPresent(String.self, forKey: .entrypoint) ?? ""
+        terms_url = try c.decodeIfPresent(String.self, forKey: .terms_url) ?? ""
+        source_url = try c.decodeIfPresent(String.self, forKey: .source_url) ?? ""
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
+        registered = try c.decodeIfPresent(Bool.self, forKey: .registered) ?? false
+        executable = try c.decodeIfPresent(String.self, forKey: .executable)
+        checkpoint_path = try c.decodeIfPresent(String.self, forKey: .checkpoint_path)
+        default_args = try c.decodeIfPresent([String].self, forKey: .default_args) ?? []
+        installed_bytes = try c.decodeIfPresent(Int.self, forKey: .installed_bytes) ?? 0
+        installed_at = try c.decodeIfPresent(String.self, forKey: .installed_at)
+        system_executable = try c.decodeIfPresent(String.self, forKey: .system_executable)
+        // an older engine named no entry: the one with the runner's own ID was its registration
+        registered_id = try c.decodeIfPresent(String.self, forKey: .registered_id)
+            ?? ((c.contains(.registered_id) || !registered) ? nil : id)
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+        sample_locked = try c.decodeIfPresent(String.self, forKey: .sample_locked) ?? "auto"
+    }
+
+    /// Research-only or non-commercial weights (DeFormer, the Demucs CLI): installing it, or registering one found
+    /// on this Mac, goes through the consent dialog or the advanced editor, never one silent click.
+    public var isRestricted: Bool { non_commercial_only || license_tier == "author_restricted" }
+
+    /// DeFormer (M or S): a found copy also needs its checkpoint path, so it opens in the advanced editor.
+    public var kindIsDeFormer: Bool { venv_group == "deformer" || entrypoint == "deformer-separate" }
 
     public init(
         id: String,
@@ -136,7 +192,10 @@ public struct ManagedStemRunnerStatus: Codable, Equatable, Identifiable, Sendabl
         default_args: [String] = [],
         installed_bytes: Int = 0,
         installed_at: String? = nil,
-        system_executable: String? = nil
+        system_executable: String? = nil,
+        registered_id: String? = nil,
+        partial: Bool = false,
+        sample_locked: String = "auto"
     ) {
         self.id = id
         self.name = name
@@ -159,6 +218,9 @@ public struct ManagedStemRunnerStatus: Codable, Equatable, Identifiable, Sendabl
         self.installed_bytes = installed_bytes
         self.installed_at = installed_at
         self.system_executable = system_executable
+        self.registered_id = registered_id
+        self.partial = partial
+        self.sample_locked = sample_locked
     }
 }
 
@@ -274,8 +336,8 @@ public enum CustomStemRunnerStore {
         return isValidID(limited) ? limited : "custom-runner"
     }
 
-    /// The preset examples that still stand in for the user's own paths (`/path/to/DeFormer/pixi.toml` …):
-    /// a runner with one of them is neither saved nor run.
+    /// The preset examples that still stand in for the user's own paths (`/path/to/deformer_m.pt`,
+    /// `/path/to/my_split.py` …): a runner with one of them is neither saved nor run.
     public static let placeholderMarker = "/path/to/"
 
     public static func placeholderPaths(executable: String, args: [String]) -> [String] {

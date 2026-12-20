@@ -90,6 +90,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 | `.cache/` | 앱 | 소스별 float32 원시 PCM(mmap용), 스펙트로그램 |
 | `models_manifest.json` | 엔진(models) | 프로젝트 밖 전역 모델 캐시(macOS `~/Library/Caches/AfterTake/models/models_manifest.json`, Windows `%LOCALAPPDATA%\AfterTake\models\models_manifest.json`, `AFTERTAKE_MODEL_CACHE`로 재정의). 내려받은 가중치의 `repo_id`, 커밋 리비전, SHA-256과 연구용(`#327`) 사용자 동의 기록(`consents`)을 저장한다 |
 | `mcp_seen.json` | 엔진(MCP 서버) | 프로젝트 밖 AI 연결 상태·요청 확인 영수증(macOS `~/Library/Caches/AfterTake/mcp_seen.json`, Windows `%LOCALAPPDATA%\AfterTake\mcp_seen.json`, `AFTERTAKE_MCP_STATE`로 재정의): `{schema_version, last_seen, last_tool, profile, project_requests_seen}`. `project_requests_seen`의 키(프로젝트 폴더 이름)는 NFC로 적는다. 앱은 읽기 전용으로 연결 배지와 "AI가 확인했어요" 표시에 쓴다 |
+| `stem_runners.json` | 앱(고급 설정)·엔진(설치 도우미) | 프로젝트 밖 사용자 전역 외부 스템 러너 목록(macOS `~/Library/Application Support/AfterTake/stem_runners.json`, `AFTERTAKE_STEM_RUNNERS`로 재정의). 스키마 v1 `{schema: 1, runners: [{id, name, executable, args, sample_locked, terms_url, commercial_cleared, timeout_seconds}]}`는 Windows core와 같고 새 키를 더하지 않는다. 앱은 실행 직후(`AppModel.init`) 한 번 읽는다. 관리형 설치는 자기 러너 id가 비어 있을 때만 그 id를 쓰고, 사용자가 만든 같은 id가 있으면 `managed-<id>`(그다음 `-2`…)로 등록한다. 지우기는 영수증의 `registered_id`가 가리키고 실행 파일이 아직 관리형 설치의 것인 항목만 지운다. 사용자가 직접 만든 항목은 덮어쓰거나 지우지 않는다. MCP 서버는 러너 설치·삭제·실행을 노출하지 않는다 |
+| `runners/receipts/<id>.json` | 엔진(설치 도우미) | 관리형 러너 설치 영수증(`~/Library/Application Support/AfterTake/runners/`, venv는 `_venvs/<그룹>`, DeFormer 체크포인트는 `checkpoints/`, 고정 uv는 `../tools/uv`와 `uv.json`): `{schema_version, id, registered_id, venv_group, executable, checkpoint_path, checkpoint_sha256, source_commit, hf_revision, package_spec, exclude_newer, python_request, uv_pinned, uv_version, python_version, packages, accepted_terms, accepted_noncommercial, installed_at}`. 등록과 영수증은 취소 신호를 미룬 채 함께 쓴다. 영수증 없이 venv·체크포인트·`.tmp`만 남으면 목록에 `partial: true`로 나오고 앱은 **복구·재설치…**와 **잔여 파일 정리…**를 보인다. 다른 영수증이 같은 venv를 쓰거나 읽을 수 없으면 venv는 남긴다 |
 
 앱은 비트에서 곡을 만들 때 같은 프로젝트 루트 안의 숨김 `.aftertake-<UUID>` 폴더에 `project.json`, `audio.wav`, `stems.json`, `stems/`, `midi/`를 완성한다. `renameatx_np(RENAME_EXCL)`로 새 곡 폴더를 한 번에 게시한 뒤 비트의 `linked_song`을 갱신한다. 프로젝트 목록은 숨김 폴더를 건너뛴다. 실행 시 하루 이상 지난 작업 폴더 중 잠겨 있지 않은 앱 소유 폴더만 지운다.
 
@@ -350,6 +352,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - 템포 보정처럼 시간축 자체를 바꾸는 처리는 v0 범위 밖이다. 나중에 후보에 `time_map`(원본 시각 → 후보 시각 기준점 목록)을 붙여, A/B 전환 때 같은 음악적 위치로 옮긴다.
 
 **언어** (2026-11-14). 앱은 한국어, 영어, 일본어, 중국어(간체)로 보인다. 맥의 언어를 따르고(앱별 언어 설정도 된다), 그 밖의 언어면 영어.
+- 앱 안에서 고르기 (2026-12-20): 설정 › 언어, 시작 화면의 지구본 단추, 보기 메뉴의 언어에서 `시스템 설정 따르기`·한국어·English·日本語·简体中文을 고른다(언어 이름은 늘 그 언어 글자로). 고른 값은 UserDefaults `appLanguage`에 두고, 이 앱의 `AppleLanguages`에도 써서(시스템 설정 따르기면 지운다) macOS가 다음 실행 때 그 언어로 연다. 실행 중에는 언어를 바꾸지 않는다(`.environment(\.locale)`로 바꾸면 `String(localized:)`, AppKit 메뉴, Sparkle 창이 옛 언어로 남는다). 그래서 화면 언어와 다르면 `언어를 변경할까요?`(지금 다시 열기 / 나중에)를 묻고, 지금 다시 열기는 편집을 모두 저장한 뒤 새 인스턴스를 열고 이 앱을 끝낸다. XCTest, 디버그·스크린샷 실행, `AFTERTAKE_SCRIPT`에서는 다시 열지 않고, `.app`이 아닌 실행(`swift run`)은 상태줄로 다시 열라고만 알린다. 엔진의 `AFTERTAKE_LANG`은 고른 언어(시스템 설정 따르기면 지금 보이는 언어)다.
+- 첫 실행 언어 선택: 처음 여는 앱(언어 선택·투어를 본 적 없고 프로젝트가 없음, 디버그·테스트 실행 아님)은 투어 전에 `언어 선택 · Language · 言語 · 语言` 창을 띄운다. 지금 보이는 언어가 골라져 있고, 단추(시작하기/Continue/はじめる/开始)와 안내는 고른 언어로 바로 바뀐다. 맥이 어차피 고를 언어를 고르면 `시스템 설정 따르기`로 둔다(나중에 시스템 설정을 바꾸면 따라가게). 다른 언어면 저장하고 다시 연다.
 - 앱 글자: 한국어 문장이 그대로 키다. `app/Localizable.xcstrings`(String Catalog, 원어 ko)에 언어별 번역이 있고, `scripts/sync-strings.sh`가 Xcode처럼 컴파일러(`-emit-localized-strings`)에게 쓰이는 글자를 받아 `xcstringstool sync`로 카탈로그를 맞춘다. 번역은 `app/translations.py`(키 → 영어, 일본어, 중국어)에 쓰고 `scripts/apply-translations.py`가 카탈로그에 넣으며 자리표(`%@`, `%lld`, 위치 지정 `%1$@`)가 키와 같은지 본다. `build-app.sh`는 둘을 돌린 뒤(번역 안 된 글자가 있으면 경고) 카탈로그를 언어별 `.lproj`로 컴파일해 넣는다. Info.plist의 기본 지역은 `en`이라 다른 언어는 영어로 떨어지고, 한국어는 빈 `ko.lproj`로 키(한국어)를 그대로 쓴다.
 - SwiftUI의 글자(`Text("…")`, `Button`, `.help`, `LabeledRow`)는 저절로 찾는다. 문자열 변수, 상태줄, 타임라인에 그리는 글자, AI에게 보낼 말은 `String(localized:)`. 같은 한국어가 두 뜻이면 키를 따로 둔다(문제 종류 `mark.kind.other`는 "그 외", 악기 `part.guitar`는 "기타").
 - 한국어 조사가 바뀌는 자리(받침에 따라 이/가, 을/를)에 변수를 두지 않는다. `「속에」 음이`, `1절 구간이`처럼 조사가 고정된 말을 붙인다(DeepSeek, Qwen).
@@ -492,6 +496,10 @@ Claude Code 등록: `claude mcp add -s user aftertake -- uv run --project <after
 - 차이 듣기(예전 이름 "뺀 소리"): 듣는 대상("탭")은 슬롯 0~14 또는 `removed(slot)` = 15~29이다. 뺀 소리는 렌더 스레드에서 그 슬롯의 짝(수정본은 원본, 압축본은 완성본) − 슬롯을 바로 계산한다(파일 없음). 음량 맞춤을 걸지 않은 원래 크기로 들려준다. 전환은 일반 소스와 같은 크로스페이드를 쓴다.
 
 ## 앱 화면
+
+### 업데이트 확인 (Sparkle 2, 2026-12-20)
+
+맥 앱만 Sparkle 2(MIT)를 링크한다(`AfterTakeCore`, iPhone, Windows는 아니다). `AppUpdater`는 XCTest가 아니고, 디버그·스크린숏 실행이 아니고, Info.plist에 https `SUFeedURL`과 32바이트 Base64 `SUPublicEDKey`(예시 키 아님)가 있고, 번들 ID가 `.dev`로 끝나지 않을 때만(`AFTERTAKE_SPARKLE_ALLOW_DEV=1`은 예외) `SPUStandardUpdaterController`를 시작한다. 그 밖에는 Sparkle을 시작하지 않고 업데이트 확인…이 릴리스 페이지를 연다. 메뉴는 앱 메뉴의 'AfterTake에 관하여' 아래와 도움말에 업데이트 확인…이 있고, 설정 → 업데이트에 자동 확인 스위치와 지금 업데이트 확인…(또는 릴리스 페이지 열기…)이 있다. 키는 `build-app.sh`가 `AFTERTAKE_SPARKLE_FEED_URL`과 `AFTERTAKE_SPARKLE_PUBLIC_KEY`가 둘 다 있을 때만 쓰고, 하루 한 번 확인(`SUScheduledCheckInterval` 86400), 시스템 프로필은 보내지 않는다(`SUEnableSystemProfile` false). 피드는 GitHub 릴리스의 `appcast.xml`이고 `scripts/make-appcast.sh`가 키를 만들고(`--init-key`, 개인 키는 키체인에만) 서명된 appcast를 쓴다.
 
 ### 발매 전 점검표 (2026-12-13)
 

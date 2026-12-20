@@ -3,8 +3,14 @@
 Runners install strictly outside the signed AfterTake app bundle into the user's application-data
 folder (`~/Library/Application Support/AfterTake/runners/` on macOS, or `AFTERTAKE_RUNNER_ROOT`).
 Nothing here is bundled in the DMG or exposed through MCP. Each runner requires explicit consent
-to its license terms; non-commercial runners (`DeFormer`, `CC-BY-NC-4.0`) additionally require
-`accept_noncommercial=True` and are hidden/refused when `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1`.
+to its license terms; runners whose code or weights are non-commercial / research-only (DeFormer
+`CC-BY-NC-4.0`, the Demucs CLI's research weights) additionally require `accept_noncommercial=True` and are
+hidden/refused when `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1`.
+
+Installs are reproducible: the pinned `uv` (SHA-256), CPython `RUNNER_PYTHON`, exact PyPI versions and
+`--exclude-newer PYPI_EXCLUDE_NEWER` for every `uv pip install`; the receipt records what was resolved.
+A registry entry the user made by hand (`stem_runners.json`) is never overwritten or removed: a managed
+install that would collide takes `managed-<id>` instead, and uninstall removes only an entry it still owns.
 """
 from __future__ import annotations
 
@@ -34,6 +40,18 @@ UV_VERSION = "0.12.1"
 UV_MAC_ARM64_URL = f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-aarch64-apple-darwin.tar.gz"
 UV_MAC_ARM64_SHA256 = "77d2906988e8074fd43f2f329ec452ebbf9b0c257ba1c66451c71de70a6baf42"
 
+# The bundled engine's CPython (scripts/bundle-mac-engine.py takes uv's 3.12, 3.12.13 for 0.1.0): runners get
+# the same interpreter, uv-managed only, so an install resolves the same wheels on every Mac.
+RUNNER_PYTHON = "3.12.13"
+# Every `uv pip install` ignores packages published after this instant (UTC, so the cutoff does not move with
+# the Mac's time zone): the pinned runners and all their dependencies resolve as they did when this was tested.
+PYPI_EXCLUDE_NEWER = "2026-12-19T00:00:00Z"
+# Checked with `uv pip compile --python-version 3.12 --python-platform aarch64-apple-darwin` (macOS 15) under
+# the cutoff: demucs 4.1.0 installs from wheels only (4.0.1 is an sdist on the old torchaudio I/O);
+# audio-separator 0.49.1 needs diffq built from source (no cp312 macOS wheel), so the Xcode Command Line Tools.
+AUDIO_SEPARATOR_VERSION = "0.49.1"
+DEMUCS_VERSION = "4.1.0"
+
 DEFORMER_COMMIT = "5adac7a7b51dab825457565a207fcfaae3d838cd"
 DEFORMER_ARCHIVE_URL = f"https://github.com/facebookresearch/DeFormer/archive/{DEFORMER_COMMIT}.tar.gz"
 DEFORMER_ARCHIVE_SHA256 = "b46f5d045de78e1b101bfde8de7de17fcce034faabae09d7a63a9c2928515c68"
@@ -42,40 +60,46 @@ DEFORMER_HF_REV = "5e8783ca563f997dc697bc10c0241a1e42d63ee7"
 DEFORMER_M_SHA256 = "71e7349625f591af13ecfb2a6dee3411f80609be7066bb278826ef0952d6f7ae"
 DEFORMER_S_SHA256 = "b29e871046261030f0d8a589d7d5f6db57b5779897cd9c0c4ede0c9f18dd2718"
 
+# Korean is the key; list_managed_runners() hands the app the text in its language (messages.TABLE).
+# DeFormer: 12 separated sounds come in as at most 10 lanes (stems.py folds electric + acoustic guitar into
+# guitar, piano + keys into keyboard, sitar into other) with no remainder part, so the set is never one of
+# stems.COMPLETE_SETS: sample_locked "off" (no retake / pitch edit on them), and the upstream CLI runs on CPU.
 MANAGED_RUNNERS: tuple[dict[str, Any], ...] = (
     {
         "id": "deformer-m",
         "name": "DeFormer-M 12스템 (비상업·연구용)",
-        "stems_label": "12스템 · 고품질",
+        "stems_label": "12스템 → 최대 10레인 · 고품질",
         "code_license": "CC-BY-NC-4.0",
         "weights_license": "CC-BY-NC-4.0",
         "license_tier": "author_restricted",
         "non_commercial_only": True,
-        "approx_size_mb": 2400,
+        "approx_size_mb": 1350,
         "venv_group": "deformer",
         "entrypoint": "deformer-separate",
         "kind": "deformer",
+        "sample_locked": "off",
         "checkpoint": ("deformer_m.pt", DEFORMER_M_SHA256),
         "terms_url": "https://huggingface.co/facebook/DeFormer",
         "source_url": "https://github.com/facebookresearch/DeFormer",
-        "summary": "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12스템으로 나눕니다. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
+        "summary": "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12개 소리로 나누고, AfterTake에는 최대 10개 레인으로 들어와요(기타·건반 세부 파트는 한 레인으로 합쳐요). 샘플 단위로 맞춰지지 않아 리테이크·음정 수정에는 쓸 수 없고, macOS에서는 CPU로 실행돼요(공식 CLI에 MPS 옵션이 아직 없어요). 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
     },
     {
         "id": "deformer-s",
         "name": "DeFormer-S 12스템 (비상업·경량)",
-        "stems_label": "12스템 · 경량",
+        "stems_label": "12스템 → 최대 10레인 · 경량",
         "code_license": "CC-BY-NC-4.0",
         "weights_license": "CC-BY-NC-4.0",
         "license_tier": "author_restricted",
         "non_commercial_only": True,
-        "approx_size_mb": 1800,
+        "approx_size_mb": 900,
         "venv_group": "deformer",
         "entrypoint": "deformer-separate",
         "kind": "deformer",
+        "sample_locked": "off",
         "checkpoint": ("deformer_s.pt", DEFORMER_S_SHA256),
         "terms_url": "https://huggingface.co/facebook/DeFormer",
         "source_url": "https://github.com/facebookresearch/DeFormer",
-        "summary": "DeFormer의 경량 12스템 모델(46M)입니다. M 모델과 같은 가상환경을 공유합니다. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
+        "summary": "DeFormer의 경량 모델(46M)이에요. M 모델과 같은 가상환경을 함께 쓰고, 12개 소리를 최대 10개 레인으로 가져와요. 리테이크·음정 수정에는 쓸 수 없고 macOS에서는 CPU로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
     },
     {
         "id": "audio-separator",
@@ -89,27 +113,30 @@ MANAGED_RUNNERS: tuple[dict[str, Any], ...] = (
         "venv_group": "audio-separator",
         "entrypoint": "audio-separator",
         "kind": "pypi",
-        "pypi_spec": "audio-separator[cpu]",
+        "sample_locked": "auto",
+        "pypi_spec": f"audio-separator[cpu]=={AUDIO_SEPARATOR_VERSION}",
+        "needs_build_tools": True,
         "terms_url": "https://github.com/nomadkaraoke/python-audio-separator",
         "source_url": "https://github.com/nomadkaraoke/python-audio-separator",
-        "summary": "MIT 라이선스 외부 CLI입니다. RoFormer·MDX 등 다양한 체크포인트를 쓸 수 있으며, 각 가중치 라이선스는 모델별로 직접 확인해야 합니다.",
+        "summary": "MIT 라이선스 외부 CLI예요. RoFormer·MDX 등 여러 체크포인트를 쓸 수 있고, 각 가중치의 라이선스는 모델마다 직접 확인해야 해요. 설치 중 diffq를 소스에서 빌드하므로 Xcode Command Line Tools가 필요해요.",
     },
     {
         "id": "demucs-cli",
-        "name": "Demucs CLI (파생 모델 · 연구용)",
-        "stems_label": "4·6스템 · htdemucs_ft 등",
+        "name": "Demucs CLI (연구용 가중치 · 비상업)",
+        "stems_label": "4·6스템 · htdemucs",
         "code_license": "MIT",
         "weights_license": "Research / MUSDB18 (#327)",
         "license_tier": "author_restricted",
-        "non_commercial_only": False,
+        "non_commercial_only": True,
         "approx_size_mb": 1600,
         "venv_group": "demucs-cli",
         "entrypoint": "demucs",
         "kind": "pypi",
-        "pypi_spec": "demucs",
+        "sample_locked": "auto",
+        "pypi_spec": f"demucs=={DEMUCS_VERSION}",
         "terms_url": "https://github.com/facebookresearch/demucs",
-        "source_url": "https://github.com/facebookresearch/demucs",
-        "summary": "PyTorch 기반 Demucs CLI입니다. htdemucs_ft 등 파생 모델이 필요할 때 쓰고, 가중치는 연구·과학 목적 전용(#327)입니다.",
+        "source_url": "https://github.com/adefossez/demucs",
+        "summary": "PyTorch 기반 Demucs CLI예요. 코드는 MIT지만 htdemucs 등 공개 가중치는 연구·비상업 목적 전용(#327, MUSDB18)이라 상업 발매곡에는 쓸 수 없어요.",
     },
 )
 
@@ -117,6 +144,7 @@ _RUNNERS_BY_ID: dict[str, dict[str, Any]] = {entry["id"]: entry for entry in MAN
 _CHUNK_BYTES = 262_144
 _MAX_UV_BYTES = 80 * 1024 * 1024
 _MAX_DEFORMER_SRC_BYTES = 100 * 1024 * 1024
+_UV_META = "uv.json"
 
 
 def nc_runner_install_enabled() -> bool:
@@ -194,6 +222,9 @@ def _default_args(spec: dict[str, Any], checkpoint_path: Path | None) -> list[st
         return ["--ckpt", str(checkpoint_path), "--format", "wav", "{input}", "-o", "{output_dir}"]
     if spec["id"] == "audio-separator":
         return ["--output_format", "WAV", "--output_dir", "{output_dir}", "{input}"]
+    if spec["id"] == "demucs-cli":
+        # the model named, not left to the CLI's default: the weights' terms (#327) are the ones shown here
+        return ["-n", "htdemucs", "-o", "{output_dir}", "{input}"]
     return ["-o", "{output_dir}", "{input}"]
 
 
@@ -231,6 +262,74 @@ def _read_receipt(runner_id: str) -> dict[str, Any] | None:
         return None
 
 
+def _path_inside(path: Path, root: Path) -> bool:
+    try:
+        return path.expanduser().resolve(strict=False).is_relative_to(root.resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _is_managed_entry(entry: dict[str, Any] | None, receipt: dict[str, Any] | None) -> bool:
+    """A registry entry AfterTake's installer owns: it still runs the receipt's executable, or an executable
+    inside `runners_root()`. Anything else in `stem_runners.json` is the user's own and is left alone."""
+    if not isinstance(entry, dict):
+        return False
+    exe = str(entry.get("executable") or "").strip()
+    if not exe:
+        return False
+    if isinstance(receipt, dict) and receipt.get("executable") and exe == str(receipt["executable"]):
+        return True
+    if "/" not in exe and "\\" not in exe:
+        return False   # a bare command (demucs, audio-separator) is found on PATH: never ours
+    try:
+        root = runners_root()
+    except ProjectError:
+        return False
+    return _path_inside(Path(exe), root)
+
+
+def _registry_by_id() -> dict[str, dict[str, Any]]:
+    try:
+        return {r["id"]: r for r in stems_custom.load_runners()}
+    except ProjectError:
+        return {}
+
+
+def _choose_registered_id(rid: str, receipt: dict[str, Any] | None, registry: dict[str, dict[str, Any]]) -> str:
+    """The registry ID a managed install writes: the receipt's earlier one or `rid` when that entry is free or
+    already ours, else `managed-<rid>` (then `-2`, `-3`, …) so a preset the user registered by hand survives."""
+    candidates: list[str] = []
+    prior = str(receipt.get("registered_id") or "").strip().lower() if isinstance(receipt, dict) else ""
+    if prior and stems_custom.RUNNER_ID_RE.match(prior):
+        candidates.append(prior)
+    candidates.append(rid)
+    base = f"managed-{rid}"[:56]
+    candidates.append(base)
+    candidates.extend(f"{base}-{n}" for n in range(2, 100))
+    for cand in candidates:
+        entry = registry.get(cand)
+        if entry is None or _is_managed_entry(entry, receipt):
+            return cand
+    raise ProjectError(tr("외부 러너를 등록할 빈 ID를 찾지 못했어요: {id}", id=rid))
+
+
+def managed_tier_for_executable(executable: str | Path) -> str | None:
+    """The licence tier of the managed runner whose isolated environment holds `executable` (its entrypoint or
+    the venv's own Python), or None. A runner renamed or re-registered under another ID still carries its
+    weights' terms: stems_custom records this tier explicitly, so `commercial_cleared` cannot lift it."""
+    try:
+        venvs = _venvs_dir()
+    except ProjectError:
+        return None
+    path = Path(executable)
+    tiers = [spec["license_tier"] for spec in MANAGED_RUNNERS if _path_inside(path, venvs / spec["venv_group"])]
+    if not tiers:
+        return None
+    from .models import most_restrictive_tier
+
+    return most_restrictive_tier(tiers, default="unverified")
+
+
 def _detect_system_executable(entrypoint: str) -> str | None:
     found = shutil.which(entrypoint)
     if found:
@@ -252,6 +351,44 @@ def _check_cancel(cancel_check: Callable[[], bool] | None) -> None:
         raise StemsCancelled()
 
 
+def _sweep_stale_tmps(folder: Path, prefix: str) -> int:
+    """Remove `<prefix><pid>.tmp` files a stopped download or copy left behind (its process gone, or this one)."""
+    if _os.is_link(folder) or not folder.is_dir():
+        return 0
+    removed = 0
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        name = entry.name
+        if not (name.startswith(prefix) and name.endswith(".tmp")):
+            continue
+        middle = name[len(prefix):-len(".tmp")]
+        try:
+            pid = int(middle)
+        except ValueError:
+            pid = 0
+        if pid > 0 and pid != os.getpid() and _os.pid_alive(pid):
+            continue
+        if _os.is_link(entry) or entry.is_file():
+            try:
+                entry.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _sha256_file(path: Path, cancel_check: Callable[[], bool] | None = None) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(4 * _CHUNK_BYTES):
+            _check_cancel(cancel_check)
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _download_verified(
     url: str,
     dest: Path,
@@ -265,6 +402,7 @@ def _download_verified(
         raise ProjectError(tr("보안되지 않은 다운로드 주소는 사용할 수 없어요: {url}", url=url))
     _ensure_no_symlink(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    _sweep_stale_tmps(dest.parent, f".{dest.name}.")
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
     _ensure_no_symlink(tmp)
     digest = hashlib.sha256()
@@ -288,12 +426,12 @@ def _download_verified(
                     digest.update(chunk)
                     now = time.monotonic()
                     if now - last_reported >= 0.6:
-                        mb = received / (1024 * 1024)
+                        mb = f"{received / (1024 * 1024):.1f}"
                         if total > 0:
                             pct = min(100, int(received * 100 / total))
-                            log(f"{dest.name} 내려받는 중… {pct}% ({mb:.1f} MB)")
+                            log(tr("{name} 내려받는 중… {pct}% ({mb} MB)", name=dest.name, pct=pct, mb=mb))
                         else:
-                            log(f"{dest.name} 내려받는 중… {mb:.1f} MB")
+                            log(tr("{name} 내려받는 중… {mb} MB", name=dest.name, mb=mb))
                         last_reported = now
         actual = digest.hexdigest()
         if expected_sha256 is not None and actual != expected_sha256.lower():
@@ -356,15 +494,12 @@ def _run_streaming(
     cancel_check: Callable[[], bool] | None = None,
     timeout_s: float = 1800.0,
 ) -> None:
-    proc = _os.popen_tree(
-        argv,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-        cwd=str(cwd) if cwd is not None else None,
-        env=env,
-    )
-    assert proc.stdout is not None
+    """Run one installer step in its own process group, streaming its lines to `log`. Any way out of here but a
+    normal exit (a cancel, the app's SIGTERM raising StemsCancelled, a timeout) stops and reaps the whole tree."""
+    proc = None
+    reader: threading.Thread | None = None
+    tail: deque[str] = deque(maxlen=25)
+    rc: int | None = None
     lines_q: queue.Queue[tuple[str, str | None]] = queue.Queue(maxsize=256)
 
     def _push(item: tuple[str, str | None]) -> None:
@@ -378,67 +513,84 @@ def _run_streaming(
                 except queue.Empty:
                     pass
 
-    def _reader() -> None:
-        assert proc.stdout is not None
+    def _reader(stream) -> None:
         try:
-            while raw := proc.stdout.readline(8192):
+            while raw := stream.readline(8192):
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 if line:
                     _push(("line", line))
+        except (OSError, ValueError):
+            pass
         finally:
             _push(("eof", None))
 
-    reader = threading.Thread(target=_reader, daemon=True)
-    reader.start()
-    tail: deque[str] = deque(maxlen=25)
-    deadline = time.monotonic() + timeout_s
-    rc: int | None = None
-    eof = False
     try:
-        try:
-            while True:
-                _check_cancel(cancel_check)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ProjectError(tr("설치 작업 시간이 초과됐어요 ({cmd})", cmd=Path(argv[0]).name))
-                try:
-                    kind, text = lines_q.get(timeout=min(0.1, remaining))
-                    if kind == "eof":
-                        eof = True
-                    elif text:
-                        tail.append(text)
-                        log(text)
-                except queue.Empty:
-                    pass
-                if rc is None:
-                    rc = proc.poll()
-                if rc is not None and eof:
-                    break
-                if rc is not None and not eof:
-                    drain_until = time.monotonic() + 0.2
-                    while time.monotonic() < drain_until:
-                        try:
-                            kind, text = lines_q.get(timeout=0.05)
-                            if kind == "eof":
-                                eof = True
-                                break
-                            if text:
-                                tail.append(text)
-                                log(text)
-                        except queue.Empty:
+        # a SIGTERM between the child's start and `proc` being set would leave the child with nothing to stop it
+        with _os.defer_terminate():
+            proc = _os.popen_tree(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                cwd=str(cwd) if cwd is not None else None,
+                env=env,
+            )
+        assert proc.stdout is not None
+        reader = threading.Thread(target=_reader, args=(proc.stdout,), daemon=True)
+        reader.start()
+        deadline = time.monotonic() + timeout_s
+        eof = False
+        while True:
+            _check_cancel(cancel_check)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProjectError(tr("설치 작업 시간이 초과됐어요 ({cmd})", cmd=Path(argv[0]).name))
+            try:
+                kind, text = lines_q.get(timeout=min(0.1, remaining))
+                if kind == "eof":
+                    eof = True
+                elif text:
+                    tail.append(text)
+                    log(text)
+            except queue.Empty:
+                pass
+            if rc is None:
+                rc = proc.poll()
+            if rc is not None and eof:
+                break
+            if rc is not None and not eof:
+                drain_until = time.monotonic() + 0.2
+                while time.monotonic() < drain_until:
+                    try:
+                        kind, text = lines_q.get(timeout=0.05)
+                        if kind == "eof":
+                            eof = True
                             break
-                    _os.terminate_tree(proc)
-                    break
-            reader.join(timeout=1.0)
-        except BaseException:
+                        if text:
+                            tail.append(text)
+                            log(text)
+                    except queue.Empty:
+                        break
+                _os.terminate_tree(proc)   # a grandchild still holding the pipe
+                break
+        reader.join(timeout=1.0)
+    except BaseException:
+        if proc is not None:
             _os.terminate_tree(proc)
+        if reader is not None:
             reader.join(timeout=1.0)
-            raise
-        if rc != 0:
-            detail = next((line for line in reversed(tail) if line.strip()), f"exit {rc}")
-            raise ProjectError(tr("외부 러너 설치 명령이 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
+        raise
     finally:
-        _os.close_tree(proc)
+        if proc is not None:
+            _os.close_tree(proc)
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+    if rc != 0:
+        detail = next((line for line in reversed(tail) if line.strip()), f"exit {rc}")
+        raise ProjectError(tr("외부 러너 설치 명령이 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
 
 
 def _clean_installer_env() -> dict[str, str]:
@@ -453,28 +605,60 @@ def _clean_installer_env() -> dict[str, str]:
     env["UV_PYTHON_INSTALL_DIR"] = str(py_dir)
     env["UV_CACHE_DIR"] = str(cache_dir)
     env["PYTHONUTF8"] = "1"
+    # the pins and the cutoff are in the command line: no uv.toml and no setting that changes what resolves may
+    # move them (a package index the user's network needs, UV_INDEX_URL and the like, is left as it is)
+    env["UV_NO_CONFIG"] = "1"
+    for key in ("UV_EXCLUDE_NEWER", "UV_PYTHON", "UV_PRERELEASE", "UV_RESOLUTION", "UV_OVERRIDE",
+                "UV_CONSTRAINT", "UV_PYTHON_PREFERENCE", "UV_SYSTEM_PYTHON", "UV_PYTHON_DOWNLOADS"):
+        env.pop(key, None)
     return env
 
 
+def _managed_uv_ok(local_tool: Path) -> bool:
+    """`tools/uv` is the pinned release this installer put there: the version and the binary's SHA-256 recorded
+    beside it when it was unpacked from the checked archive still match."""
+    meta_path = local_tool.with_name(_UV_META)
+    if _os.is_link(local_tool) or _os.is_link(meta_path) or not local_tool.is_file() or not meta_path.is_file():
+        return False
+    try:
+        meta = read_json(meta_path)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(meta, dict) or meta.get("version") != UV_VERSION or not os.access(local_tool, os.X_OK):
+        return False
+    try:
+        return _sha256_file(local_tool) == str(meta.get("sha256") or "")
+    except OSError:
+        return False
+
+
 def ensure_uv(*, log: Callable[[str], None] = print, cancel_check: Callable[[], bool] | None = None) -> Path:
-    """Return a working `uv` binary, downloading the pinned macOS arm64 release into `tools_root()` if needed."""
+    """The `uv` that installs runners. `AFTERTAKE_UV` when set; on Apple silicon always the pinned release in
+    `tools_root()` (downloaded and SHA-256 checked when missing or changed), never an ambient PATH / Homebrew uv
+    of another version; elsewhere (no pinned build) the uv found on PATH."""
     env_uv = os.environ.get("AFTERTAKE_UV", "").strip()
     if env_uv:
         cand = Path(env_uv).expanduser()
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand
-    found = shutil.which("uv")
-    if found:
-        return Path(found)
-    home = Path.home()
-    local_tool = tools_root() / "uv"
-    for cand in (home / ".local" / "bin" / "uv", Path("/opt/homebrew/bin/uv"), Path("/usr/local/bin/uv"), local_tool):
-        if not _os.is_link(cand) and cand.is_file() and os.access(cand, os.X_OK):
-            return cand
+        raise ProjectError(tr("AFTERTAKE_UV가 가리키는 uv 실행 파일이 없어요: {path}", path=cand))
+    tdir = tools_root()
+    local_tool = tdir / "uv"
+    _ensure_no_symlink(local_tool)
     if not _is_macos_arm64():
+        found = shutil.which("uv")
+        if found:
+            return Path(found)
+        home = Path.home()
+        for cand in (home / ".local" / "bin" / "uv", local_tool):
+            if not _os.is_link(cand) and cand.is_file() and os.access(cand, os.X_OK):
+                return cand
         raise ProjectError(tr("uv를 찾지 못했어요. 먼저 uv를 설치한 뒤 다시 시도해 주세요."))
-    log(f"uv {UV_VERSION} 도구를 내려받는 중…")
-    tools_root().mkdir(parents=True, exist_ok=True)
+    if _managed_uv_ok(local_tool):
+        return local_tool
+    log(tr("uv {version} 도구를 내려받는 중…", version=UV_VERSION))
+    tdir.mkdir(parents=True, exist_ok=True)
+    _sweep_stale_tmps(tdir, ".uv.")
     with tempfile.TemporaryDirectory(prefix="aftertake-uv-", ignore_cleanup_errors=True) as tmp_s:
         tmp_dir = Path(tmp_s)
         tarball = tmp_dir / "uv.tar.gz"
@@ -493,47 +677,144 @@ def ensure_uv(*, log: Callable[[str], None] = print, cancel_check: Callable[[], 
             raise ProjectError(tr("내려받은 uv 압축 파일에서 실행 파일을 찾지 못했어요."))
         tmp_dst = local_tool.with_name(f".uv.{os.getpid()}.tmp")
         _ensure_no_symlink(tmp_dst)
-        shutil.copy2(uv_bin, tmp_dst)
-        _os.publish_mode(tmp_dst, 0o755)
-        _os.replace(tmp_dst, local_tool)
+        try:
+            shutil.copy2(uv_bin, tmp_dst)
+            _os.publish_mode(tmp_dst, 0o755)
+            with _os.defer_terminate():
+                _os.replace(tmp_dst, local_tool)
+                write_json(local_tool.with_name(_UV_META), {
+                    "version": UV_VERSION,
+                    "archive_sha256": UV_MAC_ARM64_SHA256,
+                    "sha256": _sha256_file(local_tool),
+                })
+        except BaseException:
+            tmp_dst.unlink(missing_ok=True)
+            raise
     return local_tool
 
 
-def list_managed_runners() -> list[dict[str, Any]]:
-    """Return managed external runner catalog entries with current install/registration status."""
-    allow_nc = nc_runner_install_enabled()
+def _capture(argv: list[str], env: dict[str, str]) -> str | None:
+    """A short command's output (a version, a freeze), or None when it cannot be had: for the receipt only."""
     try:
-        registered_by_id = {r["id"]: r for r in stems_custom.load_runners()}
+        r = _os.run(argv, capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if r.returncode != 0:
+        return None
+    return (r.stdout or "").strip()
+
+
+def _resolved_versions(uv: Path, venv_py: Path, env: dict[str, str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    uv_out = _capture([str(uv), "--version"], env)
+    if uv_out:
+        out["uv_version"] = uv_out.split()[1] if uv_out.startswith("uv ") and len(uv_out.split()) > 1 else uv_out
+    py_out = _capture([str(venv_py), "-c", "import platform; print(platform.python_version())"], env)
+    if py_out:
+        out["python_version"] = py_out.splitlines()[-1].strip()
+    freeze = _capture([str(uv), "pip", "freeze", "--python", str(venv_py)], env)
+    if freeze:
+        pkgs: dict[str, str] = {}
+        for line in freeze.splitlines():
+            name, sep, version = line.strip().partition("==")
+            if sep and name and version:
+                pkgs[name.lower()] = version
+        if pkgs:
+            out["packages"] = pkgs
+    return out
+
+
+def _group_owners(group: str, *, exclude: str | None = None) -> tuple[bool, bool]:
+    """(another runner's readable receipt uses the venv group, a receipt that may use it is unreadable)."""
+    used = False
+    unsure = False
+    try:
+        rdir = _receipts_dir()
     except ProjectError:
-        registered_by_id = {}
+        return False, True
+    if not rdir.is_dir():
+        return False, False
+    for p in rdir.glob("*.json"):
+        if p.stem == exclude:
+            continue
+        known = _RUNNERS_BY_ID.get(p.stem)
+        if _os.is_link(p):
+            unsure = unsure or known is None or known["venv_group"] == group
+            continue
+        try:
+            data = read_json(p)
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("venv_group"), str):
+            used = used or data["venv_group"] == group
+        elif known is None or known["venv_group"] == group:
+            unsure = True   # a corrupt or foreign receipt: assume it still needs the shared venv
+    return used, unsure
+
+
+def _checkpoint_leftovers(ckpt_name: str) -> bool:
+    try:
+        cdir = _checkpoints_dir()
+    except ProjectError:
+        return False
+    if not cdir.is_dir():
+        return False
+    prefix = f".{ckpt_name}."
+    return any(p.name.startswith(prefix) and p.name.endswith(".tmp") for p in cdir.iterdir())
+
+
+def list_managed_runners() -> list[dict[str, Any]]:
+    """Return managed external runner catalog entries with current install/registration status.
+
+    `partial`: something of this runner is on disk (its venv, checkpoint, a half-downloaded `.tmp`, a broken
+    receipt) without a complete install: the app offers 복구·재설치 / 잔여 파일 정리 for it.
+    """
+    allow_nc = nc_runner_install_enabled()
+    registry = _registry_by_id()
     out: list[dict[str, Any]] = []
     for spec in MANAGED_RUNNERS:
         if spec["non_commercial_only"] and not allow_nc:
             continue
         rid = spec["id"]
+        receipt_path = _receipt_path(rid)
+        receipt_present = receipt_path.exists() or _os.is_link(receipt_path)
         receipt = _read_receipt(rid)
         venv_dir = _venvs_dir() / spec["venv_group"]
         exe_path = _venv_entrypoint(venv_dir, spec["entrypoint"])
+        exe_ok = not _os.is_link(venv_dir) and not _os.is_link(exe_path) and exe_path.is_file()
         ckpt_path: Path | None = None
         ckpt_ok = True
+        ckpt_present = False
+        tmp_left = False
         if spec["kind"] == "deformer":
             ckpt_name, _ = spec["checkpoint"]
             ckpt_path = _checkpoints_dir() / ckpt_name
+            ckpt_present = ckpt_path.exists() or _os.is_link(ckpt_path)
             ckpt_ok = not _os.is_link(ckpt_path) and ckpt_path.is_file()
-        installed = receipt is not None and not _os.is_link(exe_path) and exe_path.is_file() and ckpt_ok
+            tmp_left = _checkpoint_leftovers(ckpt_name)
+        installed = receipt is not None and exe_ok and ckpt_ok
+        partial = False
+        if not installed:
+            other_owner, _ = _group_owners(spec["venv_group"], exclude=rid)
+            venv_left = (venv_dir.exists() or _os.is_link(venv_dir)) and not other_owner
+            partial = receipt_present or ckpt_present or tmp_left or venv_left
         installed_bytes = 0
         if installed:
             installed_bytes += _dir_size(venv_dir)
             if ckpt_path is not None:
                 installed_bytes += _dir_size(ckpt_path)
-        reg = registered_by_id.get(rid)
+        registered_id: str | None = None
+        if receipt is not None:
+            reg_id = str(receipt.get("registered_id") or rid)
+            if _is_managed_entry(registry.get(reg_id), receipt):
+                registered_id = reg_id
         sys_exe = _detect_system_executable(spec["entrypoint"])
         out.append({
             "id": rid,
-            "name": spec["name"],
-            "stems_label": spec["stems_label"],
+            "name": tr(spec["name"]),
+            "stems_label": tr(spec["stems_label"]),
             "code_license": spec["code_license"],
-            "weights_license": spec["weights_license"],
+            "weights_license": tr(spec["weights_license"]),
             "license_tier": spec["license_tier"],
             "non_commercial_only": bool(spec["non_commercial_only"]),
             "approx_size_mb": int(spec["approx_size_mb"]),
@@ -541,10 +822,13 @@ def list_managed_runners() -> list[dict[str, Any]]:
             "entrypoint": spec["entrypoint"],
             "terms_url": spec["terms_url"],
             "source_url": spec["source_url"],
-            "summary": spec["summary"],
+            "summary": tr(spec["summary"]),
+            "sample_locked": spec["sample_locked"],
             "installed": installed,
-            "registered": reg is not None,
-            "executable": str(exe_path) if installed else (reg["executable"] if reg else None),
+            "partial": partial,
+            "registered": registered_id is not None,
+            "registered_id": registered_id,
+            "executable": str(exe_path) if installed else None,
             "checkpoint_path": str(ckpt_path) if (installed and ckpt_path is not None) else None,
             "default_args": _default_args(spec, ckpt_path),
             "installed_bytes": installed_bytes,
@@ -562,16 +846,19 @@ def install_managed_runner(
     log: Callable[[str], None] = print,
     cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
-    """Install a managed external runner into `runners_root()` and register it in `stem_runners.json`."""
+    """Install (or repair) a managed external runner into `runners_root()` and register it in `stem_runners.json`."""
     spec = _spec(runner_id)
     rid = spec["id"]
+    shown_name = tr(spec["name"])
     if not accept_terms:
         raise ProjectError(tr("외부 러너의 이용 약관과 라이선스 안내에 동의해야 설치할 수 있어요."))
     if spec["non_commercial_only"]:
         if not nc_runner_install_enabled():
             raise ProjectError(tr("이 빌드에서는 비상업 전용 외부 러너 설치가 비활성화되어 있어요."))
         if not accept_noncommercial:
-            raise ProjectError(tr("비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요: {id}", id=rid))
+            raise ProjectError(tr("비상업·연구 전용 조건에 동의해야 설치할 수 있어요: {id}", id=rid))
+    if spec.get("needs_build_tools") and not _os.mac_build_tools_ready():
+        raise ProjectError(tr("{name}는 설치 중 일부 패키지를 소스에서 빌드해야 해요. 터미널에서 xcode-select --install로 Xcode Command Line Tools를 설치한 뒤 다시 시도해 주세요.", name=shown_name))
 
     root = runners_root()
     root.mkdir(parents=True, exist_ok=True)
@@ -585,21 +872,28 @@ def install_managed_runner(
         _ensure_no_symlink(venv_dir)
         venv_py = _venv_python(venv_dir)
         exe_path = _venv_entrypoint(venv_dir, spec["entrypoint"])
+        _ensure_no_symlink(exe_path)
+        exclude = ["--exclude-newer", PYPI_EXCLUDE_NEWER]
 
         if not venv_py.is_file():
-            log(f"격리 가상환경 만드는 중… ({spec['venv_group']})")
+            # missing, or left half-made by a stopped install: start it again from nothing
+            log(tr("격리 가상환경 만드는 중… ({group})", group=spec["venv_group"]))
             venv_dir.parent.mkdir(parents=True, exist_ok=True)
+            if venv_dir.is_dir():
+                shutil.rmtree(venv_dir)
             _run_streaming(
-                [str(uv), "venv", "--python", "3.12", "--python-preference", "managed", str(venv_dir)],
+                [str(uv), "venv", "--clear", "--python", RUNNER_PYTHON, "--python-preference", "only-managed",
+                 str(venv_dir)],
                 env=env,
                 log=log,
                 cancel_check=cancel_check,
             )
 
         ckpt_path: Path | None = None
+        ckpt_sha: str | None = None
         if spec["kind"] == "deformer":
             if not exe_path.is_file():
-                log("DeFormer 공식 소스 내려받는 중…")
+                log(tr("DeFormer 공식 소스 내려받는 중…"))
                 with tempfile.TemporaryDirectory(prefix="aftertake-deformer-", ignore_cleanup_errors=True) as tmp_s:
                     tmp_dir = Path(tmp_s)
                     archive = tmp_dir / "deformer.tar.gz"
@@ -615,9 +909,9 @@ def install_managed_runner(
                     roots = [p for p in extracted.iterdir() if p.is_dir()]
                     if len(roots) != 1 or not (roots[0] / "pyproject.toml").is_file():
                         raise ProjectError(tr("DeFormer 소스 압축 구조가 예상과 달라요."))
-                    log("DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)")
+                    log(tr("DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)"))
                     _run_streaming(
-                        [str(uv), "pip", "install", "--python", str(venv_py), str(roots[0])],
+                        [str(uv), "pip", "install", "--python", str(venv_py), *exclude, str(roots[0])],
                         env=env,
                         log=log,
                         cancel_check=cancel_check,
@@ -627,9 +921,12 @@ def install_managed_runner(
             ckpt_dir.mkdir(parents=True, exist_ok=True)
             ckpt_path = ckpt_dir / ckpt_name
             _ensure_no_symlink(ckpt_path)
+            if ckpt_path.is_file() and _sha256_file(ckpt_path, cancel_check) != ckpt_sha:
+                log(tr("체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}", name=ckpt_name))
+                ckpt_path.unlink()
             if not ckpt_path.is_file():
                 url = f"https://huggingface.co/{DEFORMER_HF_REPO}/resolve/{DEFORMER_HF_REV}/{ckpt_name}"
-                log(f"DeFormer 체크포인트 내려받는 중… ({ckpt_name})")
+                log(tr("DeFormer 체크포인트 내려받는 중… ({name})", name=ckpt_name))
                 _download_verified(
                     url,
                     ckpt_path,
@@ -645,91 +942,136 @@ def install_managed_runner(
                 except (urllib.error.URLError, OSError, ProjectError):
                     pass
         else:
-            log(f"{spec['name']} 설치 중… (몇 분 걸릴 수 있어요)")
+            log(tr("{name} 설치 중… (몇 분 걸릴 수 있어요)", name=shown_name))
             _run_streaming(
-                [str(uv), "pip", "install", "--python", str(venv_py), spec["pypi_spec"]],
+                [str(uv), "pip", "install", "--python", str(venv_py), *exclude, spec["pypi_spec"]],
                 env=env,
                 log=log,
                 cancel_check=cancel_check,
             )
 
+        _ensure_no_symlink(venv_dir)
+        _ensure_no_symlink(exe_path)
         if not exe_path.is_file():
             raise ProjectError(tr("설치는 끝났지만 실행 파일을 찾지 못했어요: {path}", path=exe_path))
+        resolved = _resolved_versions(uv, venv_py, env)
 
         args = _default_args(spec, ckpt_path)
-        registered = stems_custom.upsert_runner({
-            "id": rid,
-            "name": spec["name"],
-            "executable": str(exe_path),
-            "args": args,
-            "sample_locked": "auto",
-            "terms_url": spec["terms_url"],
-            "commercial_cleared": False,
-            "timeout_seconds": stems_custom.DEFAULT_TIMEOUT,
-        })
-        receipt = {
-            "schema_version": 1,
-            "id": rid,
-            "venv_group": spec["venv_group"],
-            "executable": str(exe_path),
-            "checkpoint_path": str(ckpt_path) if ckpt_path is not None else None,
-            "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
-            "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
-            "accepted_terms": True,
-            "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
-            "installed_at": now_iso(),
-        }
-        _receipts_dir().mkdir(parents=True, exist_ok=True)
-        write_json(_receipt_path(rid), receipt)
-        log(f"설치 완료: {spec['name']}")
+        prior = _read_receipt(rid)
+        registry = _registry_by_id()
+        registered_id = _choose_registered_id(rid, prior, registry)
+        if registered_id != rid and rid in registry:
+            log(tr("직접 등록한 러너 ‘{id}’는 그대로 두고 ‘{new}’로 등록해요.", id=rid, new=registered_id))
+        # the last moment a cancel stops the install: past here the registry entry and the receipt are written
+        # together (a SIGTERM waits for both), so neither is ever left without the other
+        _check_cancel(cancel_check)
+        with _os.defer_terminate():
+            registered = stems_custom.upsert_runner({
+                "id": registered_id,
+                "name": shown_name,
+                "executable": str(exe_path),
+                "args": args,
+                "sample_locked": spec["sample_locked"],
+                "terms_url": spec["terms_url"],
+                "commercial_cleared": False,
+                "timeout_seconds": stems_custom.DEFAULT_TIMEOUT,
+            })
+            receipt = {
+                "schema_version": 1,
+                "id": rid,
+                "registered_id": registered["id"],
+                "venv_group": spec["venv_group"],
+                "executable": str(exe_path),
+                "checkpoint_path": str(ckpt_path) if ckpt_path is not None else None,
+                "checkpoint_sha256": ckpt_sha,
+                "source_commit": DEFORMER_COMMIT if spec["kind"] == "deformer" else None,
+                "hf_revision": DEFORMER_HF_REV if spec["kind"] == "deformer" else None,
+                "package_spec": spec.get("pypi_spec") or f"DeFormer@{DEFORMER_COMMIT}",
+                "exclude_newer": PYPI_EXCLUDE_NEWER,
+                "python_request": RUNNER_PYTHON,
+                "uv_pinned": UV_VERSION,
+                **resolved,
+                "accepted_terms": True,
+                "accepted_noncommercial": bool(accept_noncommercial) if spec["non_commercial_only"] else False,
+                "installed_at": now_iso(),
+            }
+            _receipts_dir().mkdir(parents=True, exist_ok=True)
+            write_json(_receipt_path(rid), receipt)
+        log(tr("설치 완료: {name}", name=shown_name))
         return {"runner": registered, "receipt": receipt}
 
 
 def uninstall_managed_runner(runner_id: str, *, log: Callable[[str], None] = print) -> dict[str, Any]:
-    """Uninstall a managed runner, keeping shared venvs while another receipt still uses them."""
+    """Uninstall a managed runner or clear a partial one: its receipt, checkpoint, leftover `.tmp` files and the
+    registry entry it still owns. A shared venv stays while another receipt (or one that cannot be read) may use
+    it; a registry entry the user pointed elsewhere stays too."""
     spec = _spec(runner_id)
     rid = spec["id"]
+    shown_name = tr(spec["name"])
     root = runners_root()
     root.mkdir(parents=True, exist_ok=True)
     lock_path = root / ".install.lock"
     _ensure_no_symlink(lock_path)
     with file_lock(lock_path):
+        receipt = _read_receipt(rid)
         receipt_p = _receipt_path(rid)
-        if receipt_p.exists():
+        venv_group = spec["venv_group"]
+        venv_dir = _venvs_dir() / venv_group
+        _ensure_no_symlink(venv_dir)
+        own_exe = _venv_entrypoint(venv_dir, spec["entrypoint"])
+
+        # the registry first, while the receipt still says which entry is ours
+        registry = _registry_by_id()
+        removed_registration = False
+        kept_registration: str | None = None
+        if receipt is not None:
+            reg_id = str(receipt.get("registered_id") or rid)
+            entry = registry.get(reg_id)
+            if entry is not None:
+                if _is_managed_entry(entry, receipt):
+                    removed_registration = stems_custom.remove_runner(reg_id)
+                else:
+                    kept_registration = reg_id
+        else:
+            # no readable receipt (a stopped install): only an entry that runs this runner's own managed executable
+            for reg_id, entry in registry.items():
+                if reg_id == rid or reg_id.startswith(f"managed-{rid}"):
+                    exe = str(entry.get("executable") or "")
+                    if exe and ("/" in exe or "\\" in exe) and _path_inside(Path(exe), venv_dir) \
+                            and Path(exe).name == own_exe.name:
+                        removed_registration = stems_custom.remove_runner(reg_id) or removed_registration
+        if kept_registration:
+            log(tr("직접 고친 러너 ‘{id}’ 등록은 그대로 남겨요.", id=kept_registration))
+
+        if receipt_p.exists() or _os.is_link(receipt_p):
             receipt_p.unlink()
         removed_ckpt = False
+        removed_tmp = 0
         if spec["kind"] == "deformer":
             ckpt_name, _ = spec["checkpoint"]
-            ckpt_p = _checkpoints_dir() / ckpt_name
-            _ensure_no_symlink(ckpt_p)
-            if ckpt_p.is_file():
+            ckpt_dir = _checkpoints_dir()
+            ckpt_p = ckpt_dir / ckpt_name
+            if _os.is_link(ckpt_p):
+                ckpt_p.unlink()
+            elif ckpt_p.is_file():
                 ckpt_p.unlink()
                 removed_ckpt = True
-        stems_custom.remove_runner(rid)
-        # Keep the shared venv if another installed runner receipt still references the same venv_group.
-        venv_group = spec["venv_group"]
-        still_used = False
-        if _receipts_dir().is_dir():
-            for p in _receipts_dir().glob("*.json"):
-                if _os.is_link(p):
-                    continue
-                try:
-                    data = read_json(p)
-                except (OSError, ValueError):
-                    continue
-                if isinstance(data, dict) and data.get("venv_group") == venv_group:
-                    still_used = True
-                    break
+            removed_tmp += _sweep_stale_tmps(ckpt_dir, f".{ckpt_name}.")
+
+        # keep the shared venv while another runner's receipt uses it, or one that cannot be read might
+        still_used, unsure = _group_owners(venv_group, exclude=rid)
         removed_venv = False
-        if not still_used:
-            venv_dir = _venvs_dir() / venv_group
-            _ensure_no_symlink(venv_dir)
+        if not still_used and not unsure:
             if venv_dir.is_dir():
                 shutil.rmtree(venv_dir)
                 removed_venv = True
-        log(f"제거 완료: {spec['name']}")
+        log(tr("제거 완료: {name}", name=shown_name))
         return {
             "id": rid,
             "removed_checkpoint": removed_ckpt,
             "removed_venv": removed_venv,
+            "removed_registration": removed_registration,
+            "kept_registration": kept_registration,
+            "removed_tmp": removed_tmp,
+            "kept_venv_unreadable_receipt": bool(unsure and not still_used),
         }

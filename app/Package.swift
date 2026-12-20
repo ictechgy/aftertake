@@ -8,6 +8,11 @@ let package = Package(
         .library(name: "AfterTakeCore", targets: ["AfterTakeCore"]),
         .executable(name: "AfterTake", targets: ["AfterTake"]),
     ],
+    dependencies: [
+        // Sparkle 2 (MIT): the Mac app's update checks. Only the AfterTake executable links it (macOS only);
+        // AfterTakeCore and the iOS app never depend on it.
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.7.0"),
+    ],
     targets: [
         .target(name: "CTinySoundFont", path: "Sources/CTinySoundFont", publicHeadersPath: "include"),
         .target(
@@ -24,7 +29,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "AfterTake",
-            dependencies: ["AfterTakeCore", "CTinySoundFont", "CFFTConvolver"],
+            dependencies: [
+                "AfterTakeCore", "CTinySoundFont", "CFFTConvolver",
+                .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+            ],
             path: "Sources/AfterTake",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

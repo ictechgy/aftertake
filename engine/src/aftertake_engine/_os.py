@@ -525,12 +525,34 @@ def terminate_tree(proc, grace: float = 1.0, kill_wait: float = 2.0) -> None:
         pass
 
 
+# A SIGTERM that came while `defer_terminate` held it back: raised when the outermost block ends.
+_terminate_defer_depth = 0
+_terminate_pending = None
+
+
+@contextlib.contextmanager
+def defer_terminate():
+    """Hold back the `stop_on_terminate` error for the length of the block, then raise it at its end. For steps
+    that must not be cut in two: starting a child process and taking hold of it (a cancel in between would leave
+    the child running with nothing to stop it), or writing two files that only mean something together."""
+    global _terminate_defer_depth, _terminate_pending
+    _terminate_defer_depth += 1
+    try:
+        yield
+    finally:
+        _terminate_defer_depth -= 1
+        if _terminate_defer_depth == 0 and _terminate_pending is not None:
+            make_error, _terminate_pending = _terminate_pending, None
+            raise make_error()
+
+
 @contextlib.contextmanager
 def stop_on_terminate(make_error):
     """Inside the block a SIGTERM (the app's 취소 stops an engine job with one) raises `make_error()` in the
     main thread at its next Python step, so the code being stopped cleans up after itself (a half-written
-    generation, a staged backup) instead of the process vanishing mid-write. Outside the block, or off the
-    main thread, nothing changes. Windows stops a process with TerminateProcess, which no handler sees."""
+    generation, a staged backup) instead of the process vanishing mid-write. Inside `defer_terminate` the error
+    waits for that block's end. Outside the block, or off the main thread, nothing changes. Windows stops a
+    process with TerminateProcess, which no handler sees."""
     import signal
     import threading
 
@@ -539,6 +561,10 @@ def stop_on_terminate(make_error):
         return
 
     def handler(signum, frame):
+        global _terminate_pending
+        if _terminate_defer_depth > 0:
+            _terminate_pending = make_error
+            return
         raise make_error()
 
     try:
@@ -577,6 +603,20 @@ def apple_silicon(platform: str | None = None, machine: str | None = None) -> bo
 def shared_lib_suffix(platform: str | None = None) -> str:
     platform = sys.platform if platform is None else platform
     return ".dll" if platform == "win32" else ".dylib" if platform == "darwin" else ".so"
+
+
+def mac_build_tools_ready() -> bool:
+    """Whether a Mac can build a Python package from source (the Xcode Command Line Tools or Xcode itself: a C
+    compiler). `/usr/bin/clang` is there on every Mac, but without the tools it only offers to install them, so ask
+    `xcode-select -p` for the developer folder instead. Other systems: True (nothing to check here)."""
+    if not IS_MAC:
+        return True
+    try:
+        r = run(["/usr/bin/xcode-select", "-p"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    folder = (r.stdout or "").strip()
+    return r.returncode == 0 and bool(folder) and Path(folder).is_dir()
 
 
 def find_cxx() -> tuple[str, str] | None:

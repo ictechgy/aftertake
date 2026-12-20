@@ -226,7 +226,7 @@ extension AppModel {
         return started
     }
 
-    static func lastError(_ text: String) -> String {
+    nonisolated static func lastError(_ text: String) -> String {
         let last = text.split(separator: "\n").last { $0.hasPrefix("✗") } ?? text.split(separator: "\n").last
         return last.map { String($0).replacingOccurrences(of: "✗ ", with: "") } ?? ""
     }

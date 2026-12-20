@@ -58,6 +58,7 @@ jobs:
           bash -n scripts/build-app.sh
           bash -n scripts/package-dmg.sh
           bash -n scripts/build-lgpl-ffmpeg-mac.sh
+          bash -n scripts/make-appcast.sh
       - name: Test (BundledEngineTests included)
         run: swift test --package-path app
 

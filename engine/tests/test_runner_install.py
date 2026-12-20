@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from aftertake_engine import mcp_server, project, stems_custom, stems_runner_install as installer
+from aftertake_engine import mcp_server, project, stems, stems_custom, stems_runner_install as installer
 from aftertake_engine.project import ProjectError
 
 
@@ -59,9 +59,12 @@ def test_catalog_and_nc_feature_flag(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     monkeypatch.setenv("AFTERTAKE_DISABLE_NC_RUNNER_INSTALL", "1")
     filtered = installer.list_managed_runners()
-    assert [r["id"] for r in filtered] == ["audio-separator", "demucs-cli"]
+    # the Demucs CLI's public weights are research-only (#327): gated like DeFormer
+    assert [r["id"] for r in filtered] == ["audio-separator"]
     with pytest.raises(ProjectError):
         installer.install_managed_runner("deformer-m", accept_terms=True, accept_noncommercial=True)
+    with pytest.raises(ProjectError):
+        installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
 
 
 def test_consent_gates_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,6 +73,8 @@ def test_consent_gates_required(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         installer.install_managed_runner("audio-separator", accept_terms=False)
     with pytest.raises(ProjectError):
         installer.install_managed_runner("deformer-m", accept_terms=True, accept_noncommercial=False)
+    with pytest.raises(ProjectError, match="비상업"):
+        installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=False)
 
 
 def test_mcp_does_not_expose_runner_installer() -> None:
@@ -206,6 +211,7 @@ def test_stems_custom_isolates_env_and_prepends_ffmpeg_dir(tmp_path: Path, monke
     monkeypatch.setenv("PYTHONHOME", "/bad/home")
     monkeypatch.setenv("VIRTUAL_ENV", "/bad/venv")
     monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
 
     script = tmp_path / "dump_env.py"
     script.write_text(
@@ -259,8 +265,389 @@ def test_stems_custom_isolates_env_and_prepends_ffmpeg_dir(tmp_path: Path, monke
     monkeypatch.setattr(stems_custom._os, "popen_tree", _spy_popen_tree)
     stems_custom.run_custom_stem_runner(proj, "env-check", log=lambda *a, **k: None)
 
-    for forbidden in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE"):
+    for forbidden in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"):
         assert forbidden not in captured_env
     path_parts = captured_env["PATH"].split(os.pathsep)
-    assert str(fake_ff_dir) in path_parts[:2]
-    assert str(Path(sys.executable).resolve().parent) in path_parts[:2]
+    # AfterTake's (LGPL) ffmpeg wins over any ffmpeg beside the runner's executable
+    assert path_parts[0] == str(fake_ff_dir)
+    assert path_parts[1] == str(Path(sys.executable).resolve().parent)
+
+
+# -- round 3: pins, ownership of registry entries, partial installs, cancel --------------------------------
+def _fake_pypi_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: list[list[str]] | None = None):
+    """Fake uv / downloads for in-process installs: `uv venv` makes bin/python, `uv pip install X` makes X's
+    entrypoint, checkpoints are written with the bytes the test asks for."""
+    fake_uv = tmp_path / "bin" / "uv"
+    fake_uv.parent.mkdir(parents=True, exist_ok=True)
+    fake_uv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_uv.chmod(0o755)
+    monkeypatch.setattr(installer, "ensure_uv", lambda **kw: fake_uv)
+    monkeypatch.setattr(installer._os, "mac_build_tools_ready", lambda: True)
+    entry_for = {"audio-separator": "audio-separator", "demucs": "demucs"}
+
+    def _fake_run(argv: list[str], **kw) -> None:
+        if calls is not None:
+            calls.append(list(argv))
+        if argv[1] == "venv":
+            bin_dir = Path(argv[-1]) / ("Scripts" if os.name == "nt" else "bin")
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            py = bin_dir / ("python.exe" if os.name == "nt" else "python")
+            py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            py.chmod(0o755)
+        elif argv[1:3] == ["pip", "install"]:
+            venv_py = Path(argv[argv.index("--python") + 1])
+            target = argv[-1]
+            name = next((ep for key, ep in entry_for.items() if target.startswith(key)), "deformer-separate")
+            ep = venv_py.parent / (f"{name}.exe" if os.name == "nt" else name)
+            ep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            ep.chmod(0o755)
+
+    monkeypatch.setattr(installer, "_run_streaming", _fake_run)
+    return fake_uv
+
+
+def test_pypi_pins_cutoff_python_and_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    calls: list[list[str]] = []
+    _fake_pypi_env(tmp_path, monkeypatch, calls)
+    monkeypatch.setattr(installer, "_resolved_versions", lambda uv, py, env: {
+        "uv_version": "0.12.1", "python_version": "3.12.13", "packages": {"demucs": "4.1.0", "torch": "2.16.0"}})
+
+    specs = {r["id"]: r for r in installer.MANAGED_RUNNERS}
+    assert specs["audio-separator"]["pypi_spec"] == f"audio-separator[cpu]=={installer.AUDIO_SEPARATOR_VERSION}"
+    assert specs["demucs-cli"]["pypi_spec"] == f"demucs=={installer.DEMUCS_VERSION}"
+    assert installer.RUNNER_PYTHON == "3.12.13"
+    assert installer.PYPI_EXCLUDE_NEWER.endswith("Z")
+
+    res = installer.install_managed_runner("demucs-cli", accept_terms=True, accept_noncommercial=True)
+    venv_call = next(c for c in calls if c[1] == "venv")
+    assert venv_call[venv_call.index("--python") + 1] == installer.RUNNER_PYTHON
+    assert "--clear" in venv_call and "only-managed" in venv_call
+    pip_call = next(c for c in calls if c[1:3] == ["pip", "install"])
+    assert pip_call[pip_call.index("--exclude-newer") + 1] == installer.PYPI_EXCLUDE_NEWER
+    assert pip_call[-1] == "demucs==4.1.0"
+
+    receipt = res["receipt"]
+    assert receipt["exclude_newer"] == installer.PYPI_EXCLUDE_NEWER
+    assert receipt["python_request"] == "3.12.13" and receipt["python_version"] == "3.12.13"
+    assert receipt["uv_version"] == "0.12.1" and receipt["packages"]["demucs"] == "4.1.0"
+    assert receipt["package_spec"] == "demucs==4.1.0"
+    assert receipt["registered_id"] == "demucs-cli"
+    saved = {r["id"]: r for r in stems_custom.load_runners()}["demucs-cli"]
+    assert saved["args"] == ["-n", "htdemucs", "-o", "{output_dir}", "{input}"]
+    assert saved["sample_locked"] == "auto"
+
+
+def test_deformer_sample_locked_off_and_honest_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    by_id = {r["id"]: r for r in installer.list_managed_runners()}
+    assert by_id["deformer-m"]["sample_locked"] == "off" and by_id["deformer-s"]["sample_locked"] == "off"
+    assert by_id["audio-separator"]["sample_locked"] == "auto" and by_id["demucs-cli"]["sample_locked"] == "auto"
+    assert "10" in by_id["deformer-m"]["summary"] and "CPU" in by_id["deformer-m"]["summary"]
+    assert by_id["deformer-s"]["approx_size_mb"] == 900 and by_id["deformer-m"]["approx_size_mb"] == 1350
+    assert by_id["demucs-cli"]["non_commercial_only"] is True
+    assert by_id["demucs-cli"]["default_args"] == ["-n", "htdemucs", "-o", "{output_dir}", "{input}"]
+    monkeypatch.setenv("AFTERTAKE_LANG", "en")
+    en = {r["id"]: r for r in installer.list_managed_runners()}
+    assert "lanes" in en["deformer-m"]["summary"] and "CPU" in en["deformer-m"]["summary"]
+    assert en["demucs-cli"]["name"].startswith("Demucs CLI (research")
+
+
+@pytest.mark.parametrize("rid, manual", [
+    ("audio-separator", {"id": "audio-separator", "name": "My audio-separator", "executable": "audio-separator",
+                         "args": ["--output_dir", "{output_dir}", "{input}"]}),
+    ("demucs-cli", {"id": "demucs-cli", "name": "My demucs", "executable": "/opt/tools/demucs",
+                    "args": ["-n", "htdemucs_ft", "-o", "{output_dir}", "{input}"], "timeout_seconds": 900}),
+])
+def test_manual_registration_survives_managed_install_and_uninstall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rid: str, manual: dict
+) -> None:
+    _, cfg_file = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    before = stems_custom.upsert_runner(manual)
+
+    res = installer.install_managed_runner(rid, accept_terms=True, accept_noncommercial=True)
+    reg_id = res["runner"]["id"]
+    assert reg_id == f"managed-{rid}"
+    assert res["receipt"]["registered_id"] == reg_id
+    runners = {r["id"]: r for r in stems_custom.load_runners()}
+    assert runners[rid] == before                      # the hand-made entry, byte for byte
+    assert runners[reg_id]["executable"] == res["receipt"]["executable"]
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed[rid]["registered_id"] == reg_id and listed[rid]["installed"] is True
+
+    # a second install (repair) keeps writing to its own entry, never the user's
+    res2 = installer.install_managed_runner(rid, accept_terms=True, accept_noncommercial=True)
+    assert res2["runner"]["id"] == reg_id
+
+    out = installer.uninstall_managed_runner(rid)
+    assert out["removed_registration"] is True
+    runners = {r["id"]: r for r in stems_custom.load_runners()}
+    assert runners == {rid: before}
+
+
+def test_uninstall_keeps_entry_the_user_pointed_elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    installer.install_managed_runner("audio-separator", accept_terms=True)
+    edited = dict(stems_custom.get_runner("audio-separator"))
+    edited["executable"] = "/Users/me/tools/audio-separator"
+    stems_custom.upsert_runner(edited)
+
+    out = installer.uninstall_managed_runner("audio-separator")
+    assert out["removed_registration"] is False and out["kept_registration"] == "audio-separator"
+    assert stems_custom.get_runner("audio-separator")["executable"] == "/Users/me/tools/audio-separator"
+    assert out["removed_venv"] is True
+
+
+def test_reinstall_verifies_checkpoint_sha256(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+    good = b"real-deformer-s-weights"
+    monkeypatch.setattr(installer, "MANAGED_RUNNERS", tuple(
+        {**r, "checkpoint": ("deformer_s.pt", hashlib.sha256(good).hexdigest())} if r["id"] == "deformer-s" else r
+        for r in installer.MANAGED_RUNNERS))
+    monkeypatch.setattr(installer, "_RUNNERS_BY_ID", {r["id"]: r for r in installer.MANAGED_RUNNERS})
+    downloads: list[str] = []
+
+    def _fake_download(url: str, dest: Path, **kw) -> Path:
+        downloads.append(dest.name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.name.endswith(".tar.gz"):
+            _make_tar(dest, [("DeFormer-x/pyproject.toml", "[project]\nname='deformer'\n", "file")])
+        else:
+            dest.write_bytes(good)
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    ckpt = runner_root / "checkpoints" / "deformer_s.pt"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_bytes(b"truncated")                       # a damaged file from an earlier, interrupted run
+    installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    assert "deformer_s.pt" in downloads and ckpt.read_bytes() == good
+
+    downloads.clear()
+    installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    assert "deformer_s.pt" not in downloads              # intact: kept, not fetched again
+
+
+def test_partial_install_is_listed_and_cleaned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    venv = runner_root / "_venvs" / "demucs-cli" / "bin"
+    venv.mkdir(parents=True)                             # a cancelled install: venv started, no receipt
+    (runner_root / "checkpoints").mkdir(parents=True)
+    stale = runner_root / "checkpoints" / ".deformer_m.pt.999999.tmp"
+    stale.write_bytes(b"half")
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed["demucs-cli"]["partial"] is True and listed["demucs-cli"]["installed"] is False
+    assert listed["deformer-m"]["partial"] is True        # a half-downloaded checkpoint
+    assert listed["deformer-s"]["partial"] is False and listed["audio-separator"]["partial"] is False
+
+    installer.uninstall_managed_runner("demucs-cli")
+    out = installer.uninstall_managed_runner("deformer-m")
+    assert out["removed_tmp"] == 1 and not stale.exists()
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert not any(r["partial"] for r in listed.values())
+    assert not (runner_root / "_venvs" / "demucs-cli").exists()
+
+
+def test_corrupt_sibling_receipt_keeps_shared_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    _fake_pypi_env(tmp_path, monkeypatch)
+
+    def _fake_download(url: str, dest: Path, **kw) -> Path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.name.endswith(".tar.gz"):
+            _make_tar(dest, [("DeFormer-x/pyproject.toml", "[project]\nname='deformer'\n", "file")])
+        else:
+            dest.write_bytes(b"w")
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    monkeypatch.setattr(installer, "_sha256_file", lambda path, cancel_check=None: installer._RUNNERS_BY_ID[
+        "deformer-m" if path.name == "deformer_m.pt" else "deformer-s"]["checkpoint"][1])
+    installer.install_managed_runner("deformer-m", accept_terms=True, accept_noncommercial=True)
+    installer.install_managed_runner("deformer-s", accept_terms=True, accept_noncommercial=True)
+    (runner_root / "receipts" / "deformer-s.json").write_text("{not json", encoding="utf-8")
+
+    out = installer.uninstall_managed_runner("deformer-m")
+    assert out["removed_venv"] is False and out["kept_venv_unreadable_receipt"] is True
+    assert (runner_root / "_venvs" / "deformer").is_dir()
+    listed = {r["id"]: r for r in installer.list_managed_runners()}
+    assert listed["deformer-s"]["partial"] is True and listed["deformer-s"]["installed"] is False
+    out_s = installer.uninstall_managed_runner("deformer-s")    # the broken one can be cleaned up too
+    assert out_s["removed_venv"] is True
+
+
+def test_download_sweeps_stale_tmp_and_cancel_leaves_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = b"x" * (installer._CHUNK_BYTES * 3)
+
+    class _Resp:
+        headers = {"Content-Length": str(len(payload))}
+
+        def __init__(self) -> None:
+            self._buf = io.BytesIO(payload)
+
+        def read(self, n: int = -1) -> bytes:
+            return self._buf.read(n)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a) -> None:
+            pass
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", lambda req, timeout=60: _Resp())
+    dest = tmp_path / "dl" / "model.pt"
+    dest.parent.mkdir()
+    dead = dest.parent / ".model.pt.999999.tmp"      # a pid that is not running: an earlier killed run
+    dead.write_bytes(b"old")
+    keep = dest.parent / ".other.pt.999999.tmp"       # another file's leftover is not this download's business
+    keep.write_bytes(b"other")
+    reads = {"n": 0}
+
+    def _cancel_after_first_chunk() -> bool:
+        reads["n"] += 1
+        return reads["n"] > 1
+
+    from aftertake_engine.stems_local import StemsCancelled
+    with pytest.raises(StemsCancelled):
+        installer._download_verified("https://example.com/model.pt", dest, cancel_check=_cancel_after_first_chunk)
+    assert not dead.exists() and keep.exists()
+    assert sorted(p.name for p in dest.parent.iterdir()) == [".other.pt.999999.tmp"]
+
+
+def test_ensure_uv_prefers_pinned_managed_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    monkeypatch.delenv("AFTERTAKE_UV", raising=False)
+    monkeypatch.setattr(installer, "_is_macos_arm64", lambda: True)
+    ambient = tmp_path / "homebrew" / "uv"
+    ambient.parent.mkdir()
+    ambient.write_text("#!/bin/sh\necho uv 9.9.9\n", encoding="utf-8")
+    ambient.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ambient.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    tools = runner_root.parent / "tools"
+
+    def _fake_download(url: str, dest: Path, **kw) -> Path:
+        assert url == installer.UV_MAC_ARM64_URL and kw["expected_sha256"] == installer.UV_MAC_ARM64_SHA256
+        _make_tar(dest, [("uv-aarch64-apple-darwin/uv", "#!/bin/sh\necho uv 0.12.1\n", "file")])
+        return dest
+
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    got = installer.ensure_uv(log=lambda _: None)
+    assert got == tools / "uv" and got != ambient
+    meta = json.loads((tools / "uv.json").read_text(encoding="utf-8"))
+    assert meta["version"] == installer.UV_VERSION and meta["sha256"] == hashlib.sha256(got.read_bytes()).hexdigest()
+
+    # reused as long as it is the same binary; replaced when it changed
+    monkeypatch.setattr(installer, "_download_verified", lambda *a, **k: pytest.fail("downloaded again"))
+    assert installer.ensure_uv(log=lambda _: None) == got
+    got.write_text("#!/bin/sh\necho tampered\n", encoding="utf-8")
+    monkeypatch.setattr(installer, "_download_verified", _fake_download)
+    assert installer.ensure_uv(log=lambda _: None) == got
+    assert "0.12.1" in got.read_text(encoding="utf-8")
+
+    monkeypatch.setenv("AFTERTAKE_UV", str(ambient))       # an explicit choice still wins
+    assert installer.ensure_uv(log=lambda _: None) == ambient
+
+
+def test_managed_runner_tier_cannot_be_lifted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aftertake_engine import models
+
+    runner_root, _ = _setup_isolated_env(tmp_path, monkeypatch)
+    for rid in ("demucs-cli", "managed-demucs-cli", "managed-demucs-cli-2", "managed-deformer-m", "managed-deformer-s",
+                "deformer-m"):
+        src = {"provider": "external", "tool": "My Renamed Splitter", "runner_id": rid, "commercial_safe": True}
+        assert models.classify_license(src) == "author_restricted", rid
+        assert stems._normalize_import_source(src)["license_tier"] == "author_restricted", rid
+    plain = {"provider": "external", "tool": "My Splitter", "runner_id": "my-splitter", "commercial_safe": True}
+    assert models.classify_license(plain) == "cleared"
+
+    venv_exe = runner_root / "_venvs" / "deformer" / "bin" / "deformer-separate"
+    assert installer.managed_tier_for_executable(venv_exe) == "author_restricted"
+    assert installer.managed_tier_for_executable(runner_root / "_venvs" / "demucs-cli" / "bin" / "python") == "author_restricted"
+    assert installer.managed_tier_for_executable(runner_root / "_venvs" / "audio-separator" / "bin" / "x") == "unverified"
+    assert installer.managed_tier_for_executable(tmp_path / "elsewhere" / "demucs") is None
+
+
+def test_incomplete_part_set_refusal_explains_itself() -> None:
+    import numpy as np
+
+    groups = {p: (False, [(Path(f"{p}.wav"), 1, None)]) for p in ("vocals", "drums", "bass", "guitar", "keyboard",
+                                                                      "strings", "woodwinds", "brass", "percussion", "other")}
+    with pytest.raises(stems.SampleLockRefused, match="2·4·6"):
+        stems._try_sample_locked_import(None, np.zeros((10, 2), np.float32), -20.0, 48000, 2, groups,
+                                        {"provider": "external"}, (Path("x"), 0, 0, 0, 0), [], lambda *_: None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the app stops a Windows engine with TerminateProcess + a Job Object")
+def test_sigterm_cancel_reaps_uv_tree_and_leaves_no_tmp(tmp_path: Path) -> None:
+    """The app's 취소 (and quitting mid-install) SIGTERM the real engine process: uv and its children die with it."""
+    import signal
+    import subprocess
+    import time
+
+    state = tmp_path / "state"
+    state.mkdir()
+    fake_uv = tmp_path / "bin" / "uv"
+    fake_uv.parent.mkdir()
+    fake_uv.write_text(
+        f"#!{sys.executable}\n"
+        "import os, pathlib, subprocess, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "state = pathlib.Path(os.environ['FAKE_UV_STATE'])\n"
+        "if args[:1] == ['venv']:\n"
+        "    b = pathlib.Path(args[-1]) / 'bin'; b.mkdir(parents=True, exist_ok=True)\n"
+        "    py = b / 'python'; py.write_text('#!/bin/sh\\nexit 0\\n'); py.chmod(0o755)\n"
+        "    sys.exit(0)\n"
+        "if args[:2] == ['pip', 'install']:\n"
+        "    gc = subprocess.Popen([sys.executable, '-c', 'import time\\nwhile True: time.sleep(0.2)'])\n"
+        "    (state / 'grandchild.pid').write_text(str(gc.pid))\n"
+        "    (state / 'child.pid').write_text(str(os.getpid()))\n"
+        "    print('Resolving dependencies', flush=True)\n"
+        "    while True: time.sleep(0.2)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_uv.chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "AFTERTAKE_RUNNER_ROOT": str(tmp_path / "support" / "runners"),
+        "AFTERTAKE_STEM_RUNNERS": str(tmp_path / "support" / "stem_runners.json"),
+        "AFTERTAKE_UV": str(fake_uv),
+        "FAKE_UV_STATE": str(state),
+        "AFTERTAKE_LANG": "ko",
+    })
+    env.pop("AFTERTAKE_DISABLE_NC_RUNNER_INSTALL", None)
+    engine = subprocess.Popen(
+        [sys.executable, "-m", "aftertake_engine.cli", "stems-runner-install", "demucs-cli",
+         "--accept-terms", "--accept-noncommercial", "--json"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 90
+        while not (state / "grandchild.pid").exists() or not (state / "child.pid").exists():
+            assert engine.poll() is None, engine.communicate()
+            assert time.monotonic() < deadline, "fake uv never started"
+            time.sleep(0.05)
+        time.sleep(0.3)
+        child = int((state / "child.pid").read_text(encoding="utf-8"))
+        grandchild = int((state / "grandchild.pid").read_text(encoding="utf-8"))
+        engine.send_signal(signal.SIGTERM)
+        _, err = engine.communicate(timeout=30)
+    finally:
+        if engine.poll() is None:
+            engine.kill()
+    assert engine.returncode == 1
+    assert "외부 러너 설치를 취소했어요" in err.decode("utf-8", "replace")
+    from aftertake_engine import _os as engine_os
+
+    deadline = time.monotonic() + 10
+    while (engine_os.pid_alive(child) or engine_os.pid_alive(grandchild)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not engine_os.pid_alive(child), "uv survived the cancel"
+    assert not engine_os.pid_alive(grandchild), "uv's child survived the cancel"
+    support = tmp_path / "support"
+    assert [p for p in support.rglob("*.tmp")] == []
+    assert not (support / "runners" / "receipts" / "demucs-cli.json").exists()
+    assert not (support / "stem_runners.json").exists()

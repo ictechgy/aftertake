@@ -854,7 +854,13 @@ def _try_sample_locked_import(
     if normalized_source.get("clip_id"):
         raise refuse()
     if frozenset(part_groups) not in COMPLETE_SETS:
-        raise refuse()
+        # not a set whose parts add up to the song (2, 4 or 6 parts): a 12-sound split such as DeFormer's comes in
+        # as up to 10 lanes with no remainder part, so there is nothing to verify sample for sample against
+        names = ", ".join(sorted(part_groups))
+        raise SampleLockRefused(tr(
+            "가져온 스템 구성({parts})이 원곡과 합이 맞는 2·4·6스템 세트와 일치하지 않아 샘플 동기화 검증을 할 수 없어요. 일반 외부 스템으로 가져오면 들어 보거나 비교할 수는 있지만 리테이크·음정 수정에는 쓸 수 없어요.",
+            parts=names,
+        ))
 
     max_len_delta = int(0.02 * sr)
     part_raws: dict[str, np.ndarray] = {}

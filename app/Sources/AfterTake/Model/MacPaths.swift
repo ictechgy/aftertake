@@ -131,7 +131,10 @@ enum Paths {
         engineEnvironment(base: ProcessInfo.processInfo.environment, bundled: engineBundled, projectsRoot: projectsRoot)
     }
 
-    static func engineEnvironment(base: [String: String], bundled: Bool, projectsRoot: URL) -> [String: String] {
+    /// `appLanguage` / `bundlePreferred`: the 언어 choice and the bundle's language, for `AFTERTAKE_LANG` (the engine's
+    /// messages); the saved choice and `Bundle.main` unless a test passes its own.
+    static func engineEnvironment(base: [String: String], bundled: Bool, projectsRoot: URL,
+                                  appLanguage: AppLanguage? = nil, bundlePreferred: String? = nil) -> [String: String] {
         var env = base
         let home = NSHomeDirectory()
         let extraBins = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.cargo/bin"]
@@ -141,7 +144,10 @@ enum Paths {
             if seen.insert(entry).inserted { dirs.append(entry) }
         }
         env["PATH"] = dirs.joined(separator: ":")
-        env["AFTERTAKE_LANG"] = Bundle.main.preferredLocalizations.first ?? "ko"
+        env["AFTERTAKE_LANG"] = AppLanguage.effectiveCode(
+            saved: appLanguage ?? (NSClassFromString("XCTestCase") != nil ? .system
+                : AppLanguage.load(from: .standard, perAppLanguages: AppLanguage.perAppLanguages())),
+            bundlePreferred: bundlePreferred ?? Bundle.main.preferredLocalizations.first ?? "ko")
         env["PYTHONUNBUFFERED"] = "1"
         if env["HF_HUB_VERBOSITY"] == nil { env["HF_HUB_VERBOSITY"] = "error" }
         if env["HF_HUB_DISABLE_PROGRESS_BARS"] == nil { env["HF_HUB_DISABLE_PROGRESS_BARS"] = "1" }

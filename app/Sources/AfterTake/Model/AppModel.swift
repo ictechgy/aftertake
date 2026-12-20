@@ -204,19 +204,29 @@ final class AppModel: ObservableObject {
     @Published var showingCustomStemRunnersSheet = false
     /// The custom-runner sheet opens on the DeFormer (12-stem) steps.
     @Published var customStemRunnersDeFormerGuide = false
-    /// Free open-source builds allow optional on-demand install of non-commercial external runners (DeFormer,
-    /// CC-BY-NC-4.0) into `~/Library/Application Support/AfterTake/runners/` after explicit user consent.
-    /// Flip to `false` for any commercial/paid release.
+    /// Free open-source builds allow optional on-demand install of non-commercial / research-only external runners
+    /// (DeFormer CC-BY-NC-4.0, the Demucs CLI's #327 weights) into `~/Library/Application Support/AfterTake/runners/`
+    /// after explicit user consent. Flip to `false` for any commercial/paid release.
     nonisolated static let allowNonCommercialRunnerInstall = true
+    /// The runners in `stem_runners.json`: read in `init` (a small local file, no engine call), so the stem chips
+    /// and the 외부 러너 menu know them from the first window on.
     @Published var customStemRunners: [CustomStemRunner] = []
     @Published var customStemRunnersError: String? = nil
     @Published var managedStemRunners: [ManagedStemRunnerStatus] = []
     @Published var loadingManagedRunners = false
+    /// Bumped by every `stems-runner-list` started: an older answer that comes back late is dropped.
+    var managedRunnerListGeneration = 0
     @Published var installingRunnerID: String? = nil
     @Published var runnerInstallDetail = ""
     @Published var runnerInstallError: String? = nil
     var runnerInstallProcess: Process? = nil
     var runnerInstallCancelled = false
+    /// The cancel of the install in flight, readable off the main thread: a 취소 (or quitting) that comes before the
+    /// engine process has started keeps it from starting at all.
+    var runnerInstallCancelFlag = CancelFlag()
+    /// A spotlight tour, the library tour or a contextual guide is up over the song window: it takes the keys
+    /// (←/→, Esc), so the timeline does not (ContentView keeps this in step).
+    @Published var keyCapturingOverlayOpen = false
     @Published var linkRunning = false
     @Published var linkPort = 48120
     @Published var linkPIN = ""
@@ -722,6 +732,23 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 언어 (설정, 시작 화면, 보기 메뉴, first launch): saved at once, shown once the app is opened again (`AppLanguage`).
+    @Published var appLanguage: AppLanguage = AppModel.savedLanguage {
+        didSet {
+            guard appLanguage != oldValue else { return }
+            if !Self.debugRun, !Self.underTest { AppLanguage.save(appLanguage, to: .standard) }
+        }
+    }
+    /// The first-launch language sheet is up: the tours and the timeline's keys wait for it.
+    @Published var showFirstLaunchLanguageSheet = false
+    /// 언어를 변경할까요? after a language that needs the app opened again was picked from the start screen or a menu.
+    @Published var showLanguageRelaunchAlert = false
+
+    static var savedLanguage: AppLanguage {
+        guard !underTest else { return .system }
+        return AppLanguage.load(from: .standard, perAppLanguages: AppLanguage.perAppLanguages())
+    }
+
     static var savedAppearance: AppAppearance {
         guard !underTest, let raw = UserDefaults.standard.string(forKey: "appAppearance"),
               let parsed = AppAppearance(rawValue: raw) else { return .system }
@@ -961,6 +988,29 @@ final class AppModel: ObservableObject {
     init(engineDirectory: URL = Paths.engineDir) {
         self.engineDirectory = engineDirectory
         refreshEnvironmentStatus(force: true)
+        reloadCustomStemRunners()
+    }
+}
+
+/// A yes/no flag set on the main thread and read on a work queue (the runner install's cancel), and the one SIGTERM
+/// its engine gets: the engine stops on the first and cleans up (uv's process tree, `.tmp` files), and a second one
+/// would cut that clean-up short.
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    private var signalled = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+    /// SIGTERM `p` if it is running and has not had one from here yet. Whether it was ever sent.
+    @discardableResult
+    func terminateOnce(_ p: Process) -> Bool {
+        let send: Bool = lock.withLock {
+            guard !signalled, p.isRunning else { return false }
+            signalled = true
+            return true
+        }
+        if send { p.terminate() }
+        return lock.withLock { signalled }
     }
 }
 

@@ -11,6 +11,7 @@ struct ContentView: View {
     @AppStorage("onboardingSkipped") private var onboardingSkipped = false
     @AppStorage("spotlightTourSeen") private var spotlightTourSeen = false
     @AppStorage("libraryTourSeen") private var libraryTourSeen = false
+    @AppStorage("languagePromptSeen") private var languagePromptSeen = false
     @AppStorage("guideSeen.detailToggle") private var guideSeenDetailToggle = false
     @AppStorage("guideSeen.stems") private var guideSeenStems = false
     @AppStorage("guideSeen.stemsDownload") private var guideSeenStemsDownload = false
@@ -49,6 +50,11 @@ struct ContentView: View {
     }
 
     private var anySheetOpen: Bool { model.anyModalOrAlertOpen }
+
+    /// A tour or guide that takes ←/→ and Esc for itself is up: the timeline must not take those keys from it.
+    private var keyCapturingOverlay: Bool {
+        librarySpotlightStep != nil || spotlightStep != nil || activeGuide != nil
+    }
 
     private var canShowOnboarding: Bool {
         AppModel.showsHints && !onboardingSkipped && !anySheetOpen && model.root != nil
@@ -127,6 +133,25 @@ struct ContentView: View {
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDrop)
+        .onChange(of: keyCapturingOverlay, initial: true) { _, open in
+            if model.keyCapturingOverlayOpen != open { model.keyCapturingOverlayOpen = open }
+        }
+        .sheet(isPresented: $model.showFirstLaunchLanguageSheet) {
+            FirstLaunchLanguageSheet(model: model) { chosen in
+                languagePromptSeen = true
+                // the same language: no reopening, the tour starts now; another: the app opens again in it
+                if !model.finishFirstLaunchLanguage(chosen) {
+                    maybeStartSpotlightTour()
+                    maybeStartLibraryTour()
+                }
+            }
+        }
+        .alert(String(localized: "언어를 변경할까요?"), isPresented: $model.showLanguageRelaunchAlert) {
+            Button(String(localized: "지금 다시 열기")) { model.relaunchForLanguageChange() }
+            Button(String(localized: "나중에"), role: .cancel) {}
+        } message: {
+            Text("선택한 언어를 적용하려면 앱을 다시 열어야 해요. 저장하지 않은 편집은 먼저 저장해요.")
+        }
         .sheet(isPresented: $model.showSetupGuide) {
             SetupGuideSheet(model: model)
         }
@@ -405,6 +430,14 @@ struct ContentView: View {
         .onAppear {
             suppressGuideUntil = Date().addingTimeInterval(0.6)
             model.undoManager = undoManager
+            // a genuine first launch picks the language first; the tours wait for the sheet (anyModalOrAlertOpen)
+            if AppModel.shouldShowFirstLaunchLanguagePrompt(
+                promptSeen: languagePromptSeen, libraryTourSeen: libraryTourSeen,
+                spotlightTourSeen: spotlightTourSeen, hasExistingProjects: !Paths.listProjects().isEmpty,
+                isDebugRun: AppModel.debugRun, isRunningTests: AppModel.underTest
+            ) {
+                model.showFirstLaunchLanguageSheet = true
+            }
             maybeStartSpotlightTour()
             maybeStartLibraryTour()
         }

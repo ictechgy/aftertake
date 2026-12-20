@@ -980,11 +980,6 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "安全でないダウンロード URL は使用できません：{url}",
         "zh-Hans": "不允许使用不安全的下载地址：{url}",
     },
-    "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요: {id}": {
-        "en": "You must accept the non-commercial, research-only (CC-BY-NC-4.0) terms to install: {id}",
-        "ja": "インストールするには非商用・研究専用（CC-BY-NC-4.0）条件に同意する必要があります：{id}",
-        "zh-Hans": "必须同意非商业、研究专用（CC-BY-NC-4.0）条款才能安装：{id}",
-    },
     "설치 작업 시간이 초과됐어요 ({cmd})": {
         "en": "The install step timed out ({cmd})",
         "ja": "インストール処理がタイムアウトしました（{cmd}）",
@@ -1044,6 +1039,161 @@ TABLE: dict[str, dict[str, str]] = {
         "en": "File integrity check failed ({name}): expected {exp}, got {got}",
         "ja": "ファイルの整合性チェックに失敗しました（{name}）：期待値 {exp}、実際 {got}",
         "zh-Hans": "文件完整性校验失败（{name}）：预期 {exp}，实际 {got}",
+    },
+    "비상업·연구 전용 조건에 동의해야 설치할 수 있어요: {id}": {
+        "en": "You must accept the non-commercial / research-only terms to install it: {id}",
+        "ja": "インストールするには非商用・研究専用の条件に同意する必要があります：{id}",
+        "zh-Hans": "必须同意非商业/仅限研究的条款才能安装：{id}",
+    },
+    "외부 러너를 등록할 빈 ID를 찾지 못했어요: {id}": {
+        "en": "Could not find a free ID to register the external runner: {id}",
+        "ja": "外部ランナーを登録できる空き ID が見つかりませんでした：{id}",
+        "zh-Hans": "找不到可用于注册外部运行器的空闲 ID：{id}",
+    },
+    "{name} 내려받는 중… {pct}% ({mb} MB)": {
+        "en": "Downloading {name}… {pct}% ({mb} MB)",
+        "ja": "{name} をダウンロード中… {pct}%（{mb} MB）",
+        "zh-Hans": "正在下载 {name}… {pct}%（{mb} MB）",
+    },
+    "{name} 내려받는 중… {mb} MB": {
+        "en": "Downloading {name}… {mb} MB",
+        "ja": "{name} をダウンロード中… {mb} MB",
+        "zh-Hans": "正在下载 {name}… {mb} MB",
+    },
+    "AFTERTAKE_UV가 가리키는 uv 실행 파일이 없어요: {path}": {
+        "en": "AFTERTAKE_UV does not point to a uv executable: {path}",
+        "ja": "AFTERTAKE_UV が指す uv 実行ファイルがありません：{path}",
+        "zh-Hans": "AFTERTAKE_UV 指向的 uv 可执行文件不存在：{path}",
+    },
+    "uv {version} 도구를 내려받는 중…": {
+        "en": "Downloading the uv {version} tool…",
+        "ja": "uv {version} ツールをダウンロード中…",
+        "zh-Hans": "正在下载 uv {version} 工具…",
+    },
+    "{name}는 설치 중 일부 패키지를 소스에서 빌드해야 해요. 터미널에서 xcode-select --install로 Xcode Command Line Tools를 설치한 뒤 다시 시도해 주세요.": {
+        "en": "{name} builds some packages from source while installing. Install the Xcode Command Line Tools with xcode-select --install in Terminal, then try again.",
+        "ja": "{name} はインストール中に一部のパッケージをソースからビルドします。ターミナルで xcode-select --install を実行して Xcode Command Line Tools をインストールしてから、もう一度お試しください。",
+        "zh-Hans": "{name} 在安装时需要从源代码构建部分软件包。请在终端运行 xcode-select --install 安装 Xcode Command Line Tools，然后重试。",
+    },
+    "격리 가상환경 만드는 중… ({group})": {
+        "en": "Creating the isolated environment… ({group})",
+        "ja": "分離された仮想環境を作成中…（{group}）",
+        "zh-Hans": "正在创建隔离的虚拟环境…（{group}）",
+    },
+    "DeFormer 공식 소스 내려받는 중…": {
+        "en": "Downloading the official DeFormer source…",
+        "ja": "DeFormer の公式ソースをダウンロード中…",
+        "zh-Hans": "正在下载 DeFormer 官方源代码…",
+    },
+    "DeFormer 패키지 설치 중… (PyTorch 포함으로 몇 분 걸릴 수 있어요)": {
+        "en": "Installing the DeFormer package… (PyTorch included, this can take a few minutes)",
+        "ja": "DeFormer パッケージをインストール中…（PyTorch を含むため数分かかることがあります）",
+        "zh-Hans": "正在安装 DeFormer 软件包…（包含 PyTorch，可能需要几分钟）",
+    },
+    "체크포인트 무결성이 맞지 않아 다시 내려받아요: {name}": {
+        "en": "The checkpoint failed its integrity check; downloading it again: {name}",
+        "ja": "チェックポイントの整合性が一致しないため再ダウンロードします：{name}",
+        "zh-Hans": "检查点完整性校验不符，正在重新下载：{name}",
+    },
+    "DeFormer 체크포인트 내려받는 중… ({name})": {
+        "en": "Downloading the DeFormer checkpoint… ({name})",
+        "ja": "DeFormer のチェックポイントをダウンロード中…（{name}）",
+        "zh-Hans": "正在下载 DeFormer 检查点…（{name}）",
+    },
+    "{name} 설치 중… (몇 분 걸릴 수 있어요)": {
+        "en": "Installing {name}… (this can take a few minutes)",
+        "ja": "{name} をインストール中…（数分かかることがあります）",
+        "zh-Hans": "正在安装 {name}…（可能需要几分钟）",
+    },
+    "직접 등록한 러너 ‘{id}’는 그대로 두고 ‘{new}’로 등록해요.": {
+        "en": "Keeping your own runner ‘{id}’ and registering this one as ‘{new}’.",
+        "ja": "手動で登録したランナー「{id}」はそのまま残し、「{new}」として登録します。",
+        "zh-Hans": "保留你手动注册的运行器“{id}”，并将此运行器注册为“{new}”。",
+    },
+    "설치 완료: {name}": {
+        "en": "Installed: {name}",
+        "ja": "インストール完了：{name}",
+        "zh-Hans": "安装完成：{name}",
+    },
+    "직접 고친 러너 ‘{id}’ 등록은 그대로 남겨요.": {
+        "en": "Keeping the runner entry ‘{id}’ you edited.",
+        "ja": "手動で変更したランナー「{id}」の登録はそのまま残します。",
+        "zh-Hans": "保留你修改过的运行器“{id}”的注册信息。",
+    },
+    "제거 완료: {name}": {
+        "en": "Removed: {name}",
+        "ja": "削除完了：{name}",
+        "zh-Hans": "已移除：{name}",
+    },
+    "가져온 스템 구성({parts})이 원곡과 합이 맞는 2·4·6스템 세트와 일치하지 않아 샘플 동기화 검증을 할 수 없어요. 일반 외부 스템으로 가져오면 들어 보거나 비교할 수는 있지만 리테이크·음정 수정에는 쓸 수 없어요.": {
+        "en": "These stems ({parts}) are not a 2-, 4- or 6-stem set that adds up to the song, so they cannot be verified sample for sample. Imported as ordinary external stems you can listen to and compare them, but not use them for retakes or pitch edits.",
+        "ja": "取り込んだステム構成（{parts}）は原曲と合計が一致する 2・4・6 ステムのセットではないため、サンプル同期の検証ができません。通常の外部ステムとして取り込めば試聴や比較はできますが、リテイクや音程修正には使えません。",
+        "zh-Hans": "导入的分轨组合（{parts}）不是与原曲相加一致的 2/4/6 分轨组，因此无法进行采样同步验证。作为普通外部分轨导入后可以试听和比较，但不能用于重录或音高修正。",
+    },
+    "DeFormer-M 12스템 (비상업·연구용)": {
+        "en": "DeFormer-M 12 stems (non-commercial research)",
+        "ja": "DeFormer-M 12ステム（非商用・研究用）",
+        "zh-Hans": "DeFormer-M 12 分轨（非商业·研究用）",
+    },
+    "DeFormer-S 12스템 (비상업·경량)": {
+        "en": "DeFormer-S 12 stems (non-commercial, light)",
+        "ja": "DeFormer-S 12ステム（非商用・軽量）",
+        "zh-Hans": "DeFormer-S 12 分轨（非商业·轻量）",
+    },
+    "audio-separator (MIT · 다중 모델)": {
+        "en": "audio-separator (MIT · many models)",
+        "ja": "audio-separator（MIT・複数モデル）",
+        "zh-Hans": "audio-separator（MIT · 多模型）",
+    },
+    "Demucs CLI (연구용 가중치 · 비상업)": {
+        "en": "Demucs CLI (research weights · non-commercial)",
+        "ja": "Demucs CLI（研究用の重み・非商用）",
+        "zh-Hans": "Demucs CLI（研究用权重 · 非商业）",
+    },
+    "12스템 → 최대 10레인 · 고품질": {
+        "en": "12 stems → up to 10 lanes · high quality",
+        "ja": "12ステム → 最大10レーン・高品質",
+        "zh-Hans": "12 分轨 → 最多 10 条轨道 · 高质量",
+    },
+    "12스템 → 최대 10레인 · 경량": {
+        "en": "12 stems → up to 10 lanes · light",
+        "ja": "12ステム → 最大10レーン・軽量",
+        "zh-Hans": "12 分轨 → 最多 10 条轨道 · 轻量",
+    },
+    "2~6+ 스템 · RoFormer/MDX": {
+        "en": "2–6+ stems · RoFormer/MDX",
+        "ja": "2〜6+ ステム・RoFormer/MDX",
+        "zh-Hans": "2–6+ 分轨 · RoFormer/MDX",
+    },
+    "4·6스템 · htdemucs": {
+        "en": "4 or 6 stems · htdemucs",
+        "ja": "4・6ステム・htdemucs",
+        "zh-Hans": "4/6 分轨 · htdemucs",
+    },
+    "모델별 상이 (실행 시 확인)": {
+        "en": "Varies by model (check when you run it)",
+        "ja": "モデルごとに異なる（実行時に確認）",
+        "zh-Hans": "因模型而异（运行时确认）",
+    },
+    "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12개 소리로 나누고, AfterTake에는 최대 10개 레인으로 들어와요(기타·건반 세부 파트는 한 레인으로 합쳐요). 샘플 단위로 맞춰지지 않아 리테이크·음정 수정에는 쓸 수 없고, macOS에서는 CPU로 실행돼요(공식 CLI에 MPS 옵션이 아직 없어요). 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
+        "en": "Splits a song into 12 sounds such as drums, bass, vocals, piano, acoustic/electric guitar, winds, keys and strings; in AfterTake they arrive as up to 10 lanes (guitar and keyboard sub-parts share one lane). They are not sample-locked, so they cannot be used for retakes or pitch edits, and on macOS it runs on the CPU (the official CLI has no MPS option yet). Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
+        "ja": "ドラム・ベース・ボーカル・ピアノ・アコースティック/エレキギター・管楽器・鍵盤・弦楽器など 12 の音に分け、AfterTake には最大 10 レーンとして入ります（ギターと鍵盤の細かいパートは 1 レーンにまとめます）。サンプル単位で一致しないためリテイクや音程修正には使えず、macOS では CPU で動作します（公式 CLI にはまだ MPS オプションがありません）。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
+        "zh-Hans": "将歌曲分为鼓、贝斯、人声、钢琴、原声/电吉他、管乐、键盘、弦乐等 12 种声音，在 AfterTake 中最多显示为 10 条轨道（吉他和键盘的细分部分合并为一条）。由于不是采样级对齐，不能用于重录或音高修正；在 macOS 上使用 CPU 运行（官方 CLI 尚无 MPS 选项）。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
+    },
+    "DeFormer의 경량 모델(46M)이에요. M 모델과 같은 가상환경을 함께 쓰고, 12개 소리를 최대 10개 레인으로 가져와요. 리테이크·음정 수정에는 쓸 수 없고 macOS에서는 CPU로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
+        "en": "DeFormer's light model (46M). It shares the M model's environment and brings 12 sounds in as up to 10 lanes. It cannot be used for retakes or pitch edits and runs on the CPU on macOS. Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
+        "ja": "DeFormer の軽量モデル（46M）です。M モデルと同じ仮想環境を共有し、12 の音を最大 10 レーンとして取り込みます。リテイクや音程修正には使えず、macOS では CPU で動作します。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
+        "zh-Hans": "DeFormer 的轻量模型（46M）。与 M 模型共用同一虚拟环境，将 12 种声音最多导入为 10 条轨道。不能用于重录或音高修正，在 macOS 上使用 CPU 运行。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
+    },
+    "MIT 라이선스 외부 CLI예요. RoFormer·MDX 등 여러 체크포인트를 쓸 수 있고, 각 가중치의 라이선스는 모델마다 직접 확인해야 해요. 설치 중 diffq를 소스에서 빌드하므로 Xcode Command Line Tools가 필요해요.": {
+        "en": "An MIT-licensed external CLI. It can use many checkpoints such as RoFormer and MDX; check each model's weights licence yourself. Installing it builds diffq from source, so it needs the Xcode Command Line Tools.",
+        "ja": "MIT ライセンスの外部 CLI です。RoFormer・MDX など多くのチェックポイントを使え、各重みのライセンスはモデルごとにご自身で確認してください。インストール時に diffq をソースからビルドするため Xcode Command Line Tools が必要です。",
+        "zh-Hans": "MIT 许可证的外部 CLI。可使用 RoFormer、MDX 等多种检查点，每个模型权重的许可证需自行确认。安装时会从源代码构建 diffq，因此需要 Xcode Command Line Tools。",
+    },
+    "PyTorch 기반 Demucs CLI예요. 코드는 MIT지만 htdemucs 등 공개 가중치는 연구·비상업 목적 전용(#327, MUSDB18)이라 상업 발매곡에는 쓸 수 없어요.": {
+        "en": "The PyTorch-based Demucs CLI. The code is MIT, but its public weights such as htdemucs are for research and non-commercial use only (#327, MUSDB18), so do not use them for commercial releases.",
+        "ja": "PyTorch ベースの Demucs CLI です。コードは MIT ですが、htdemucs などの公開重みは研究・非商用専用（#327、MUSDB18）のため、商用リリース曲には使えません。",
+        "zh-Hans": "基于 PyTorch 的 Demucs CLI。代码为 MIT，但 htdemucs 等公开权重仅限研究和非商业用途（#327、MUSDB18），不能用于商业发行。",
     },
 }
 

@@ -260,6 +260,14 @@ final class FocusTests: XCTestCase {
         XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
         model.pendingStemAction = nil
         XCTAssertNotNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+        // a spotlight tour or a contextual guide is up (ContentView syncs the flag): ←/→, Space and Esc are its own,
+        // so the timeline must not take them while the focus is on a button
+        model.keyCapturingOverlayOpen = true
+        for code: UInt16 in [49, 123, 124, 53] {
+            XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(code), model: model), "overlay keeps key \(code)")
+        }
+        model.keyCapturingOverlayOpen = false
+        XCTAssertNotNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
 
         // another window (a panel, the settings window) never sends its keys to the song's timeline
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],

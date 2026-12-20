@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct AfterTakeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = AppModel()
+    /// Sparkle 2 in a release build with a feed and a key; otherwise 업데이트 확인… opens the releases page.
+    @StateObject private var updater = AppUpdater()
 
     init() { Self.carryOverOldSettings() }
 
@@ -69,8 +71,11 @@ struct AfterTakeApp: App {
         }
         .defaultSize(width: 1180, height: 780)
         // 설정… (⌘,): stage and listening preferences
-        Settings { SettingsView(model: model) }
+        Settings { SettingsView(model: model, updater: updater) }
         .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton(updater: updater)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("노래 파일·ZIP·폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
                 Button("새 비트…") { model.requestNewBeat() }.keyboardShortcut("n")
@@ -126,6 +131,11 @@ struct AfterTakeApp: App {
                         Text(mode.menuLabel).tag(mode)
                     }
                 }
+                Picker("언어", selection: Binding(get: { model.appLanguage }, set: { model.chooseLanguage($0) })) {
+                    ForEach(AppLanguage.allCases) { language in
+                        Text(verbatim: language.nativeName).tag(language)
+                    }
+                }
                 Divider()
                 Button("곡 점검") { model.showTool(.checkup) }
                     .disabled(model.meta == nil || model.beat != nil)
@@ -161,7 +171,7 @@ struct AfterTakeApp: App {
                 Divider()
                 Button("이용 안내 · 라이선스 및 모델 고지…") { model.showNoticesSheet = true }
                 Divider()
-                Button("업데이트 확인…") { NSWorkspace.shared.open(AppLinks.releases) }
+                CheckForUpdatesButton(updater: updater)
                 Button("문제 제보…") { NSWorkspace.shared.open(AppLinks.issues) }
             }
         }
@@ -342,12 +352,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The timeline that should take this key although it is not the first responder, or nil to let the key go its
     /// usual way: only in the song window (not the beat screen or the start screen), with no sheet, alert,
-    /// confirmation or modal window up, without ⌘ / ⌃ / ⌥ (menu shortcuts), and never while text is being edited.
+    /// confirmation, modal window or spotlight tour / guide up (its ←/→ and Esc are its own), without ⌘ / ⌃ / ⌥
+    /// (menu shortcuts), and never while text is being edited.
     @MainActor
     static func timelineKeyTarget(for e: NSEvent, model: AppModel?) -> TimelineContentView? {
         guard e.type == .keyDown, timelineKeyCodes.contains(e.keyCode),
               e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let model, model.root != nil, model.beat == nil, !model.anyModalOrAlertOpen,
+              !model.keyCapturingOverlayOpen,
               NSApp.modalWindow == nil,
               let win = e.window, win.attachedSheet == nil, !win.isSheet, !(win is NSPanel),
               let timeline = TimelineContentView.keys, timeline.window === win,
@@ -417,13 +429,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model?.flush()
             }
             model?.stopLinkServerForQuit()
-            model?.cancelManagedRunnerInstall()
+            // an external runner install in flight: SIGTERM the engine, which stops uv's whole process tree, and
+            // wait a moment (bounded) so no installer is left running after the app has gone
+            model?.stopRunnerInstallForQuit(timeout: 1.5)
         }
     }
 }
 
-/// 도움말 → 업데이트 확인… / 문제 제보…: the project's public GitHub pages. The app never checks for updates by
-/// itself or sends anything; these only open the browser.
+/// The project's public GitHub pages. 문제 제보… only opens the browser. 업데이트 확인… (app menu and 도움말) uses
+/// Sparkle 2 in a release build that carries a feed and an EdDSA key (`AppUpdater`): it checks the GitHub appcast
+/// once a day unless 설정 → 업데이트 turns that off, and sends no system profile. Any other build opens `releases`.
 enum AppLinks {
     static let releases = URL(string: "https://github.com/ictechgy/aftertake/releases")!
     static let issues = URL(string: "https://github.com/ictechgy/aftertake/issues")!

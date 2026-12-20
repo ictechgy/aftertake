@@ -14,6 +14,7 @@ extension AppModel {
             || showLinkSheet || showingImportStemsSheet || showingCustomStemRunnersSheet
             || showNoticesSheet || showHelpSheet || vocalRetakeMark != nil
             || pendingStemAction != nil || showBeatBetaAlert || showLinkComingSoonAlert
+            || showFirstLaunchLanguageSheet || showLanguageRelaunchAlert
     }
 
     // MARK: notices before features that are not finished (beat beta, iPhone link)

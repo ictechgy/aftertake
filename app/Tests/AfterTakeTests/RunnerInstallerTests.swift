@@ -55,5 +55,149 @@ final class RunnerInstallerTests: XCTestCase {
             ["/path/to/deformer_m.pt"]
         )
         XCTAssertTrue(AppModel.allowNonCommercialRunnerInstall)
+        XCTAssertEqual(CustomStemRunner.deformerPreset.sample_locked, "off", "12 sounds never add up to the song")
+        XCTAssertEqual(CustomStemRunner.demucsPreset.args, ["-n", "htdemucs", "-o", "{output_dir}", "{input}"])
+    }
+
+    // MARK: - cold start, registered_id, partial, routing
+
+    /// A registry written before launch (a managed install, a hand-made entry) is on the model from the first frame:
+    /// the stem menu must not need the sheet opened once to show it.
+    @MainActor
+    func testColdStartModelReadsTheRunnerRegistry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("runners-cold-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("stem_runners.json")
+        let json = """
+        {"schema": 1, "runners": [
+          {"id": "managed-deformer-m", "name": "DeFormer-M", "executable": "/tmp/x/deformer-separate",
+           "args": ["--ckpt", "/tmp/x/deformer_m.pt", "{input}", "-o", "{output_dir}"], "sample_locked": "off"}
+        ]}
+        """
+        try Data(json.utf8).write(to: url)
+        let previous = ProcessInfo.processInfo.environment["AFTERTAKE_STEM_RUNNERS"]
+        setenv("AFTERTAKE_STEM_RUNNERS", url.path, 1)
+        defer {
+            if let previous { setenv("AFTERTAKE_STEM_RUNNERS", previous, 1) } else { unsetenv("AFTERTAKE_STEM_RUNNERS") }
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let model = AppModel()
+        XCTAssertEqual(model.customStemRunners.map(\.id), ["managed-deformer-m"])
+        XCTAssertEqual(model.customStemRunners.first?.sample_locked, "off")
+        XCTAssertNil(model.customStemRunnersError)
+    }
+
+    func testRegisteredIDPartialAndSampleLockedDecode() throws {
+        let current = """
+        {"id": "audio-separator", "installed": true, "registered": true, "registered_id": "managed-audio-separator",
+         "executable": "/r/_venvs/audio-separator/bin/audio-separator", "partial": false, "sample_locked": "auto"}
+        """
+        let a = try JSONDecoder().decode(ManagedStemRunnerStatus.self, from: Data(current.utf8))
+        XCTAssertEqual(a.registered_id, "managed-audio-separator")
+        XCTAssertFalse(a.partial)
+        // an older engine: registered without a registered_id key means the entry with the runner's own ID
+        let legacy = #"{"id": "demucs-cli", "installed": true, "registered": true}"#
+        let b = try JSONDecoder().decode(ManagedStemRunnerStatus.self, from: Data(legacy.utf8))
+        XCTAssertEqual(b.registered_id, "demucs-cli")
+        XCTAssertEqual(b.sample_locked, "auto")
+        // the current engine says null: no entry is ours, even if one has the runner's ID
+        let unowned = #"{"id": "demucs-cli", "installed": true, "registered": false, "registered_id": null}"#
+        XCTAssertNil(try JSONDecoder().decode(ManagedStemRunnerStatus.self, from: Data(unowned.utf8)).registered_id)
+        let partial = #"{"id": "deformer-s", "venv_group": "deformer", "installed": false, "partial": true, "sample_locked": "off"}"#
+        let c = try JSONDecoder().decode(ManagedStemRunnerStatus.self, from: Data(partial.utf8))
+        XCTAssertTrue(c.partial)
+        XCTAssertEqual(c.sample_locked, "off")
+        XCTAssertNil(c.registered_id)
+    }
+
+    private func status(_ id: String, tier: String = "unverified", nc: Bool = false, group: String? = nil,
+                        entry: String = "", installed: Bool = true, registeredID: String? = nil,
+                        exe: String? = nil) -> ManagedStemRunnerStatus {
+        ManagedStemRunnerStatus(
+            id: id, name: id, stems_label: "", code_license: "", weights_license: "", license_tier: tier,
+            non_commercial_only: nc, approx_size_mb: 0, venv_group: group ?? id, entrypoint: entry,
+            terms_url: "", source_url: "", summary: "", installed: installed, registered: registeredID != nil,
+            executable: exe, registered_id: registeredID
+        )
+    }
+
+    /// A copy found on this Mac: DeFormer needs its checkpoint (advanced editor), research-only weights go through
+    /// consent, and only a cleared-for-use tool registers in one click.
+    func testSystemDetectedRunnerRouting() {
+        XCTAssertEqual(CustomStemRunnersSheet.systemRunnerRoute(
+            status("deformer-m", tier: "author_restricted", nc: true, group: "deformer", entry: "deformer-separate")), .advanced)
+        XCTAssertEqual(CustomStemRunnersSheet.systemRunnerRoute(
+            status("demucs-cli", tier: "author_restricted", nc: true, entry: "demucs")), .consent)
+        XCTAssertEqual(CustomStemRunnersSheet.systemRunnerRoute(
+            status("restricted-weights", tier: "author_restricted")), .consent)
+        XCTAssertEqual(CustomStemRunnersSheet.systemRunnerRoute(
+            status("audio-separator", entry: "audio-separator")), .register)
+    }
+
+    /// The sheet's quick-run and remove buttons act on the entry the engine says it wrote, and only while that entry
+    /// still runs the managed executable: a hand-made entry of the same ID is never treated as the install's.
+    func testManagedRegistrationUsesRegisteredIDAndExecutable() {
+        let exe = "/r/_venvs/demucs-cli/bin/demucs"
+        let manual = CustomStemRunner(id: "demucs-cli", name: "내 demucs", executable: "/opt/homebrew/bin/demucs",
+                                      args: ["{input}", "-o", "{output_dir}"])
+        let managed = CustomStemRunner(id: "managed-demucs-cli", name: "Demucs", executable: exe,
+                                       args: ["-n", "htdemucs", "-o", "{output_dir}", "{input}"])
+        let runner = status("demucs-cli", nc: true, registeredID: "managed-demucs-cli", exe: exe)
+        XCTAssertEqual(CustomStemRunnersSheet.managedRegistration(runner, in: [manual, managed])?.id, "managed-demucs-cli")
+        // the user pointed the managed entry elsewhere: no longer ours
+        var moved = managed
+        moved.executable = "/usr/local/bin/demucs"
+        XCTAssertNil(CustomStemRunnersSheet.managedRegistration(runner, in: [manual, moved]))
+        // nothing registered, or not installed: nothing to act on
+        XCTAssertNil(CustomStemRunnersSheet.managedRegistration(status("demucs-cli", exe: exe), in: [manual, managed]))
+        XCTAssertNil(CustomStemRunnersSheet.managedRegistration(
+            status("demucs-cli", installed: false, registeredID: "managed-demucs-cli", exe: exe), in: [managed]))
+    }
+
+    /// 취소 and quitting send the installing engine one SIGTERM, never a second that would cut its clean-up short;
+    /// before the engine has started there is nothing to signal (the flag stops it from starting).
+    func testCancelFlagSignalsTheEngineOnce() throws {
+        let flag = CancelFlag()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        p.arguments = ["30"]
+        XCTAssertFalse(flag.terminateOnce(p), "not started: nothing sent")
+        flag.set()
+        XCTAssertTrue(flag.isSet)
+        try p.run()
+        XCTAssertTrue(flag.terminateOnce(p))
+        XCTAssertTrue(flag.terminateOnce(p), "already sent: reported, not sent again")
+        p.waitUntilExit()
+        XCTAssertEqual(p.terminationReason, .uncaughtSignal)
+        XCTAssertEqual(p.terminationStatus, SIGTERM)
+        XCTAssertTrue(flag.terminateOnce(p))
+    }
+
+    // MARK: - provenance tiers of external stems
+
+    func testExternalStemProvenanceNamesAllFourTiers() {
+        func ext(_ tool: String?, tier: String? = nil, safe: Bool? = nil) -> StemsFile.Source {
+            StemsFile.Source(provider: "external", license_tier: tier, commercial_safe: safe, tool: tool)
+        }
+        XCTAssertEqual(stemsProvenance(ext("Logic Pro", safe: true)), "Logic Pro · 상업 사용 확인됨")
+        XCTAssertEqual(stemsProvenance(ext("내 분리기")), "내 분리기 · 상업 사용 미확인")
+        XCTAssertEqual(stemsProvenance(ext("Kim MelBand", tier: "dataset_notice")), "Kim MelBand · 데이터셋 안내")
+        XCTAssertEqual(stemsProvenance(ext("DeFormer-M", tier: "author_restricted")), "DeFormer-M · 비상업·연구용")
+        XCTAssertEqual(stemsProvenance(ext(nil)), "외부 스템 · 상업 사용 미확인")
+        XCTAssertTrue(stemsProvenanceDetail(ext("DeFormer-M", tier: "author_restricted")).contains("비상업·연구용"))
+    }
+
+    /// A managed DeFormer renamed by the user ("내 분리기", commercial_safe claimed) still reads as research-only:
+    /// the runner ID carries the tier, in Swift as in the engine and the Windows core.
+    func testRenamedManagedDeFormerStaysResearchOnly() {
+        for runner in ["managed-deformer-m", "managed-deformer-s", "deformer-m", "managed-demucs-cli", "demucs-cli"] {
+            let source = StemsFile.Source(provider: "external", commercial_safe: true, tool: "내 분리기", runner_id: runner)
+            XCTAssertEqual(source.licenseTier, .authorRestricted, runner)
+            XCTAssertEqual(stemsProvenance(source), "내 분리기 · 비상업·연구용", runner)
+            XCTAssertTrue(stemsProvenanceDetail(source).contains("커스텀 러너: \(runner)"), runner)
+        }
+        let cleared = StemsFile.Source(provider: "external", commercial_safe: true, tool: "내 분리기", runner_id: "my-split")
+        XCTAssertEqual(cleared.licenseTier, .cleared)
+        XCTAssertFalse(StemsFile.isRestrictedRunnerID("managed-audio-separator"))
     }
 }

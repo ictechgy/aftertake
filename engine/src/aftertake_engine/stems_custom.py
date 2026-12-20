@@ -359,14 +359,18 @@ def run_custom_stem_runner(
         log(f"커스텀 스템 러너 실행: {runner['name']} ({runner['id']})")
 
         env = dict(os.environ)
-        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE"):
+        # the engine's own Python settings never reach the runner's interpreter; PYTHONDONTWRITEBYTECODE (the
+        # bundled engine sets it for itself) would stop a PyTorch runner caching its .pyc and slow every start
+        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"):
             env.pop(key, None)
-        prepend_dirs: list[str] = [str(exe.parent)]
+        # AfterTake's ffmpeg first (the DMG's LGPL build), then the runner's own folder: an ffmpeg that happens to
+        # sit next to a runner (Homebrew's GPL one in /opt/homebrew/bin) never decodes or writes the stems
+        prepend_dirs: list[str] = []
         try:
-            ff_path = Path(ffmpeg())
-            prepend_dirs.append(str(ff_path.parent))
+            prepend_dirs.append(str(Path(ffmpeg()).absolute().parent))
         except Exception:
             pass
+        prepend_dirs.append(str(exe.parent))
         existing_path = env.get("PATH", "")
         seen_dirs: set[str] = set()
         merged_dirs: list[str] = []
@@ -376,19 +380,6 @@ def run_custom_stem_runner(
                 merged_dirs.append(entry)
         env["PATH"] = os.pathsep.join(merged_dirs)
 
-        try:
-            proc = _os.popen_tree(
-                argv,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                cwd=str(out_dir),
-                env=env,
-            )
-        except OSError as exc:
-            raise ProjectError(tr("외부 분리 실행 파일을 실행하지 못했어요: {error}", error=exc)) from exc
-
-        assert proc.stdout is not None
         lines_q: queue.Queue[tuple[str, str | None]] = queue.Queue(maxsize=256)
 
         def _push_q(item: tuple[str, str | None]) -> None:
@@ -402,20 +393,42 @@ def run_custom_stem_runner(
                     except queue.Empty:
                         pass
 
-        def _reader() -> None:
-            assert proc.stdout is not None
+        def _reader(stream) -> None:
             try:
-                while raw_line := proc.stdout.readline(8192):
+                while raw_line := stream.readline(8192):
                     text_line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                     if text_line:
                         _push_q(("line", text_line))
+            except (OSError, ValueError):
+                pass
             finally:
                 _push_q(("eof", None))
 
-        reader = threading.Thread(target=_reader, daemon=True)
-        reader.start()
         tail: deque[str] = deque(maxlen=25)
         deadline = time.monotonic() + float(runner["timeout_seconds"])
+        proc = None
+        try:
+            # a SIGTERM (취소) between the runner's start and the loop below taking charge of it would leave the
+            # runner going unseen: it waits until the reader is running
+            with _os.defer_terminate():
+                proc = _os.popen_tree(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    cwd=str(out_dir),
+                    env=env,
+                )
+                assert proc.stdout is not None
+                reader = threading.Thread(target=_reader, args=(proc.stdout,), daemon=True)
+                reader.start()
+        except OSError as exc:
+            raise ProjectError(tr("외부 분리 실행 파일을 실행하지 못했어요: {error}", error=exc)) from exc
+        except BaseException:
+            if proc is not None:
+                _os.terminate_tree(proc)
+                _os.close_tree(proc)
+            raise
 
         try:
             try:
@@ -484,6 +497,14 @@ def run_custom_stem_runner(
             source["terms_url"] = runner["terms_url"]
         if runner["commercial_cleared"]:
             source["commercial_safe"] = True
+        # a runner AfterTake installed (DeFormer, the Demucs CLI) keeps its weights' terms whatever it is named or
+        # marked: the tier is recorded explicitly, which commercial_cleared cannot lift
+        from .stems_runner_install import managed_tier_for_executable
+
+        managed_tier = managed_tier_for_executable(exe)
+        if managed_tier in ("author_restricted", "dataset_notice"):
+            source["license_tier"] = managed_tier
+            source.pop("commercial_safe", None)
 
         if sl_mode == "require":
             result = stems.import_stems(project, audio_files, source, sample_locked=True, expected_audio_sha256=before_sha, log=log)
@@ -492,7 +513,8 @@ def run_custom_stem_runner(
         else:
             try:
                 result = stems.import_stems(project, audio_files, source, sample_locked=True, expected_audio_sha256=before_sha, log=log)
-            except stems.SampleLockRefused:
+            except stems.SampleLockRefused as refused:
+                log(str(refused))
                 log(tr("무손실 샘플 동기화 조건을 만족하지 않아 일반 외부 스템으로 가져옵니다."))
                 result = stems.import_stems(project, audio_files, source, sample_locked=False, expected_audio_sha256=before_sha, log=log)
 

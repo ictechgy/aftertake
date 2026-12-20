@@ -145,8 +145,42 @@ struct AppearanceMenuButton: View {
     }
 }
 
+/// 언어 on the start screen's bar, beside 화면 테마: each language in its own script. A choice that needs the app opened
+/// again asks 언어를 변경할까요? (ContentView's alert).
+struct LanguageMenuButton: View {
+    @ObservedObject var model: AppModel
+    @State private var hover = false
+
+    var body: some View {
+        Menu {
+            Picker("언어", selection: Binding(get: { model.appLanguage }, set: { model.chooseLanguage($0) })) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(verbatim: language.nativeName).tag(language)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: "globe")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(Color(hover ? Theme.ink : Theme.sub))
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(hover ? Theme.line2 : .clear)))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .onHover { hover = $0 }
+        .fixedSize()
+        .help(String(localized: "언어 바꾸기"))
+        .accessibilityLabel(String(localized: "언어"))
+        .accessibilityValue(model.appLanguage.nativeName)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updater: AppUpdater
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
@@ -172,6 +206,12 @@ struct SettingsView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
+                    EasyRowLine().padding(.leading, 14)
+                    languageRow
+                    if model.languageRelaunchNeeded {
+                        EasyRowLine().padding(.leading, 14)
+                        languageRelaunchRow
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -212,10 +252,96 @@ struct SettingsView: View {
                     )
                 }
             }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("업데이트").font(.system(size: 14, weight: .bold)).foregroundStyle(Color(Theme.ink))
+                EasyGroup {
+                    if updater.isConfigured {
+                        settingRow(
+                            title: String(localized: "자동으로 업데이트 확인"),
+                            detail: String(localized: "하루에 한 번 GitHub 릴리스에서 새 버전이 있는지 확인해요. 기기 정보는 보내지 않아요."),
+                            isOn: $updater.automaticallyChecksForUpdates
+                        )
+                        EasyRowLine().padding(.leading, 14)
+                        updateButtonRow(
+                            detail: String(localized: "새 버전이 있으면 내려받기 전에 먼저 물어봐요."),
+                            title: String(localized: "지금 업데이트 확인…")
+                        )
+                    } else {
+                        updateButtonRow(
+                            detail: String(localized: "이 빌드는 업데이트를 스스로 확인하지 않아요. 새 버전은 릴리스 페이지에서 받아요."),
+                            title: String(localized: "릴리스 페이지 열기…")
+                        )
+                    }
+                }
+            }
         }
         .padding(24)
         .frame(width: 520)
         .background(Color(Theme.canvas))
+    }
+
+    private var languageRow: some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("언어")
+                    .font(.system(size: Easy.body, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                Text("앱에서 쓰는 언어예요. 바꾸면 앱을 다시 열 때 적용돼요.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Picker("언어", selection: $model.appLanguage) {
+                ForEach(AppLanguage.allCases) { language in
+                    Text(verbatim: language.nativeName).tag(language)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    /// The chosen language is not on screen yet: open the app again now (or, from `swift run`, by hand).
+    private var languageRelaunchRow: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Color(Theme.sub))
+            if AppModel.canRelaunchFromBundle {
+                Text("선택한 언어를 적용하려면 앱을 다시 열어야 해요.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("지금 다시 열기") { model.relaunchForLanguageChange() }
+            } else {
+                Text("앱을 다시 열면 적용돼요.")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func updateButtonRow(detail: String, title: String) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            Text(detail)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(title) { updater.checkForUpdates() }
+                .disabled(!updater.canCheckForUpdates)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     private func settingRow(title: String, detail: String, isOn: Binding<Bool>) -> some View {

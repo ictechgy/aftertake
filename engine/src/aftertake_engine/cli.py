@@ -421,12 +421,15 @@ def main(argv: list[str] | None = None) -> int:
             from .stems_runner_install import install_managed_runner
 
             try:
-                res = install_managed_runner(
-                    args.runner_id,
-                    accept_terms=args.accept_terms,
-                    accept_noncommercial=args.accept_noncommercial,
-                    log=(lambda msg: print(msg, file=sys.stderr, flush=True)) if args.json else (lambda msg: print(msg, flush=True)),
-                )
+                # the app's 취소 (and quitting the app mid-install) send SIGTERM: it raises StemsCancelled here, so
+                # uv and its children are stopped and reaped and no half-downloaded .tmp is left behind
+                with _os.stop_on_terminate(StemsCancelled):
+                    res = install_managed_runner(
+                        args.runner_id,
+                        accept_terms=args.accept_terms,
+                        accept_noncommercial=args.accept_noncommercial,
+                        log=(lambda msg: print(msg, file=sys.stderr, flush=True)) if args.json else (lambda msg: print(msg, flush=True)),
+                    )
             except StemsCancelled:
                 print(f"✗ {tr('외부 러너 설치를 취소했어요')}", file=sys.stderr)
                 return 1

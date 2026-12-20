@@ -38,6 +38,17 @@ private struct SendSongToBeatView: View {
     }
 }
 
+/// The licence tier of external stems in words, the same four the release checklist tells apart. The tier is the
+/// one the engine recorded (a managed DeFormer / Demucs CLI install stays author_restricted whatever it is named).
+func externalStemsTierLabel(_ tier: StemsFile.LicenseTier) -> String {
+    switch tier {
+    case .authorRestricted: return String(localized: "비상업·연구용")
+    case .datasetNotice: return String(localized: "데이터셋 안내")
+    case .cleared: return String(localized: "상업 사용 확인됨")
+    case .unverified: return String(localized: "상업 사용 미확인")
+    }
+}
+
 /// Where the stems came from, as the stems section names them: a local split, verified external stems,
 /// a song made from a beat, or Suno's.
 func stemsProvenance(_ source: StemsFile.Source?) -> String {
@@ -47,13 +58,11 @@ func stemsProvenance(_ source: StemsFile.Source?) -> String {
         return tier.requiresReview ? String(localized: "비트에서 만든 스템 (연구용 가중치)") : String(localized: "비트에서 만든 스템")
     }
     if source.isExternalSplit && source.clip_id == nil {
-        if source.sample_locked == true {
-            if tier == .cleared {
-                return source.tool ?? String(localized: "외부 스템 (확인됨)")
-            }
-            return String(localized: "외부 스템 (샘플 동기화)")
-        }
-        return source.tool ?? String(localized: "외부 스템")
+        let tool = source.tool.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let base = tool ?? (source.sample_locked == true
+                            ? String(localized: "외부 스템 (샘플 동기화)")
+                            : String(localized: "외부 스템"))
+        return base + " · " + externalStemsTierLabel(tier)
     }
     guard source.isLocalSplit || source.sample_locked == true else { return String(localized: "Suno 스템") }
     switch tier {
@@ -64,7 +73,7 @@ func stemsProvenance(_ source: StemsFile.Source?) -> String {
     }
 }
 
-fileprivate func stemsProvenanceDetail(_ source: StemsFile.Source?) -> String {
+func stemsProvenanceDetail(_ source: StemsFile.Source?) -> String {
     guard let source else { return "" }
     if source.isExternalSplit && source.clip_id == nil {
         var parts: [String] = []
@@ -74,9 +83,7 @@ fileprivate func stemsProvenanceDetail(_ source: StemsFile.Source?) -> String {
         if let runnerID = source.runner_id, !runnerID.isEmpty {
             parts.append(String(localized: "커스텀 러너: \(runnerID)"))
         }
-        parts.append(source.licenseTier == .cleared
-                     ? String(localized: "상업 사용 확인됨")
-                     : String(localized: "상업 사용 미확인"))
+        parts.append(externalStemsTierLabel(source.licenseTier))
         if source.sample_locked == true {
             parts.append(String(localized: "무손실 샘플 동기화 검증됨"))
         }

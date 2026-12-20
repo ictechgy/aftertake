@@ -46,6 +46,8 @@ The DMG's app carries its own engine so that nothing has to be installed (Apple 
   > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **CFFTConvolver** (`app/Sources/CFFTConvolver/`, pinned `HiFi-LoFi/FFTConvolver` @ `f2cdeb04c42141d2caec19ca4f137398b2a76b85`, `FFTConvolver.cpp` sha256 `4231ff04...`, `AudioFFT.cpp` sha256 `b00fcb12...`, plus zero-allocation `clearState()` helper added in `FFTConvolver.cpp`/`FFTConvolver.h` and exposed via `convolver_bridge.cpp`) — **MIT License** (`Copyright (c) 2017 HiFi-LoFi`).
 - **Apple AVFoundation / AudioToolbox (`AVAudioUnitSampler`, Core Audio, macOS `gs_instruments.dls`)** — Apple macOS system frameworks and built-in DLS assets; not redistributed in the repository.
+- **Sparkle 2** (`sparkle-project/Sparkle`, Swift Package `from: "2.7.0"`, resolved **2.11.0** in `app/Package.resolved`; the official binary XCFramework) — **MIT License** (`Copyright (c) 2006-2013 Andy Matuschak` and the other holders listed below), with bsdiff/bspatch (BSD-2-Clause, Colin Percival), sais-lite (MIT, Yuta Mori), Ed25519 (zlib, Orson Peters) and `SUSignatureVerifier.m` (BSD-2-Clause, Mark Hamlin) compiled in. Only the macOS app links it (`Contents/Frameworks/Sparkle.framework`, re-signed with the app's Developer ID); `AfterTakeCore`, the iPhone app and the Windows app do not. Full text: appendix A below.
+  - **What it does:** a release DMG built with a feed and an EdDSA public key (`SUFeedURL`, `SUPublicEDKey`) checks `https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml` once a day (`SUEnableAutomaticChecks`, `SUScheduledCheckInterval` 86400); 설정 → 업데이트 turns the automatic check off, and 업데이트 확인… checks on demand. **No system profile is sent** (`SUEnableSystemProfile` false): the request carries only what any HTTPS download does (the app name and version in the User-Agent). An update is offered first, then installed only when its EdDSA signature and the code signature match. A source build, a build without a key, a debug or screenshot run and a test run never start Sparkle; 업데이트 확인… then opens the releases page.
 
 ---
 
@@ -107,8 +109,8 @@ Optional AI models are downloaded on demand into the user cache folder (`~/Libra
 ## 4. Excluded Non-Commercial / Copyleft Components
 
 - **NeuralNote v2 (`MuScriptor`)** model weights (`CC-BY-NC-4.0`) are **not** bundled or downloaded by AfterTake. Only standard multi-track `.mid` files exported by the user from external NeuralNote installations can be imported via `import_midi`.
-- **DeFormer (`facebookresearch/DeFormer`, `facebook/DeFormer`)** code and weights (`CC-BY-NC-4.0`, non-commercial/research only; undisclosed training dataset) are **not** bundled or ported in AfterTake or its DMG. In the free open-source build, users who explicitly accept the non-commercial `CC-BY-NC-4.0` terms may optionally install it on demand into their own isolated folder (`~/Library/Application Support/AfterTake/runners/`) directly from the pinned official GitHub commit (`5adac7a7b51d...`) and Hugging Face revision (`5e8783ca563f...`) with SHA-256 verification (via `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1` / `AppModel.allowNonCommercialRunnerInstall = false` this helper is disabled in any future commercial build). Stems produced externally by DeFormer or via this optional runner are always classified `author_restricted` (`commercial_safe: false`).
-- **Optional External CLI Runners (`audio-separator` MIT, `demucs` CLI MIT code / `#327` research weights, `uv` MIT/Apache-2.0)** are **not** bundled in the DMG. When a user explicitly agrees to a runner's terms, the app may install it on demand into `~/Library/Application Support/AfterTake/runners/` (using bootstrapped `uv` under `~/Library/Application Support/AfterTake/tools/`) without modifying the signed app bundle. Individual checkpoints fetched by `audio-separator` carry their own upstream licenses and remain `unverified` until cleared by the user.
+- **DeFormer (`facebookresearch/DeFormer`, `facebook/DeFormer`)** code and weights (`CC-BY-NC-4.0`, non-commercial/research only; undisclosed training dataset) are **not** bundled or ported in AfterTake or its DMG. In the free open-source build, users who explicitly accept the non-commercial `CC-BY-NC-4.0` terms may optionally install it on demand into their own isolated folder (`~/Library/Application Support/AfterTake/runners/`) directly from the pinned official GitHub commit (`5adac7a7b51d...`) and Hugging Face revision (`5e8783ca563f...`) with SHA-256 verification, checked again on every reinstall (via `AFTERTAKE_DISABLE_NC_RUNNER_INSTALL=1` / `AppModel.allowNonCommercialRunnerInstall = false` this helper is disabled in any future commercial build). Stems produced externally by DeFormer or via this optional runner are always classified `author_restricted` (`commercial_safe: false`), also when the user renames the runner (the `managed-deformer-*` runner ID and the managed install's own executable carry the tier). Its 12 sounds come in as **up to 10 lanes**; they do not add up to the song sample for sample, so the runner is registered with `sample_locked: "off"` and its stems can be listened to and compared but **not used for retakes or pitch edits**. On macOS it runs on the CPU.
+- **Optional External CLI Runners (`audio-separator[cpu]==0.49.1` MIT, `demucs==4.1.0` CLI with MIT code and `htdemucs` research-only weights `#327`, `uv` MIT/Apache-2.0)** are **not** bundled in the DMG. When a user explicitly agrees to a runner's terms, the app may install it on demand into `~/Library/Application Support/AfterTake/runners/` (using a pinned, checksum-verified `uv` under `~/Library/Application Support/AfterTake/tools/`, a managed CPython 3.12.13 and a PyPI cutoff date recorded in the install receipt) without modifying the signed app bundle. The Demucs CLI is `non_commercial_only` (consent required, its stems always `author_restricted`). `audio-separator` builds one dependency (`diffq`) from source, so it needs the Xcode command line tools; the individual checkpoints it fetches carry their own upstream licenses and remain `unverified` until cleared by the user. A runner the user registered by hand is never overwritten or removed by a managed install or uninstall.
 - **GPL/AGPL code is not in the DMG.** The GPL/AGPL engines `Rubber Band`, `Pedalboard`, `Matchering`, `Essentia`, `StemDeck` and `Synkopa` are not used at all. The GPL FFmpeg build that `imageio-ffmpeg` downloads is used only in a development checkout and CI; the DMG ships the LGPL-2.1-or-later FFmpeg instead (section 1a), and the bundler refuses a GPL or nonfree one.
 - **LGPL and MPL components are in the DMG**, unmodified and with their licence texts: FFmpeg (LGPL-2.1+, a separate program), libsoxr (LGPL-2.1+) and LAME (LGPL-2.0+) inside mlx-audio-io, certifi and tqdm (MPL-2.0). See section 1a for where their texts and sources are.
 
@@ -153,3 +155,144 @@ Used only while building (procedural macros and build scripts, not part of the l
 - **cc**, **find-msvc-tools**, **shlex** (compile the C++ above) — MIT OR Apache-2.0
 
 `Cargo.lock` also names the crates cpal would use on platforms AfterTake is not built for (Linux `alsa`, Android `ndk` / `jni`, the web `wasm-bindgen` / `web-sys`, iOS `objc2-avf-audio`, and what they need). They are never compiled into an AfterTake build; all are MIT, Apache-2.0, BSD or Zlib licensed, and the licence test checks them too.
+
+---
+
+## Appendix A. Sparkle 2 licence (verbatim, from the 2.11.0 release)
+
+```text
+Copyright (c) 2006-2013 Andy Matuschak.
+Copyright (c) 2009-2013 Elgato Systems GmbH.
+Copyright (c) 2011-2014 Kornel Lesiński.
+Copyright (c) 2015-2017 Mayur Pawashe.
+Copyright (c) 2014 C.W. Betts.
+Copyright (c) 2014 Petroules Corporation.
+Copyright (c) 2014 Big Nerd Ranch.
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+=================
+EXTERNAL LICENSES
+=================
+
+bspatch.c and bsdiff.c, from bsdiff 4.3 <http://www.daemonology.net/bsdiff/>:
+
+Copyright 2003-2005 Colin Percival
+All rights reserved
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted providing that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+--
+
+sais.c and sais.h, from sais-lite (2010/08/07) <https://sites.google.com/site/yuta256/sais>:
+
+The sais-lite copyright is as follows:
+
+Copyright (c) 2008-2010 Yuta Mori All Rights Reserved.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+--
+
+Portable C implementation of Ed25519, from https://github.com/orlp/ed25519
+
+Copyright (c) 2015 Orson Peters <orsonpeters@gmail.com>
+
+This software is provided 'as-is', without any express or implied warranty. In no event will the
+authors be held liable for any damages arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose, including commercial
+applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim that you wrote the
+   original software. If you use this software in a product, an acknowledgment in the product
+   documentation would be appreciated but is not required.
+
+2. Altered source versions must be plainly marked as such, and must not be misrepresented as
+   being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
+
+--
+
+SUSignatureVerifier.m:
+
+Copyright (c) 2011 Mark Hamlin.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted providing that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

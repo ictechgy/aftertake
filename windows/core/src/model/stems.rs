@@ -102,11 +102,21 @@ pub const RESTRICTED_MARKERS: [&str; 10] = [
 ];
 /// Non-commercial training dataset markers (`dataset_notice`).
 pub const DATASET_NOTICE_MARKERS: [&str; 3] = ["musdb18", "moisesdb", "dataset_notice"];
-pub const RESTRICTED_MODEL_IDS: [&str; 11] = [
+pub const RESTRICTED_MODEL_IDS: [&str; 15] = [
     "htdemucs", "htdemucs_6s",
     "deformer", "deformer_s", "deformer_m", "deformer_paper", "deformer_paper_adv",
     "deformer-s", "deformer-m", "deformer-paper", "deformer-paper-adv",
+    "demucs-cli", "managed-demucs-cli", "managed-deformer-m", "managed-deformer-s",
 ];
+/// Registry IDs of managed DeFormer / Demucs CLI installs (`managed-deformer-m-2` …): author_restricted whatever the
+/// runner is named or marked (the engine's `_RESTRICTED_RUNNER_PREFIXES`).
+pub const RESTRICTED_RUNNER_PREFIXES: [&str; 4] = ["managed-deformer", "managed-demucs", "deformer-", "demucs-cli"];
+
+pub fn is_restricted_runner_id(runner_id: Option<&str>) -> bool {
+    let rid = runner_id.unwrap_or("").trim().to_lowercase();
+    !rid.is_empty()
+        && (RESTRICTED_MODEL_IDS.contains(&rid.as_str()) || RESTRICTED_RUNNER_PREFIXES.iter().any(|p| rid.starts_with(p)))
+}
 pub const DATASET_NOTICE_MODEL_IDS: [&str; 9] = [
     "kim-melband-roformer",
     "kim-melband-roformer-onnx",
@@ -162,6 +172,7 @@ pub fn classify_license_with_context(
         || model_name.contains("htdemucs")
         || mentions_deformer(&model_name)
         || mentions_deformer(&text)
+        || is_restricted_runner_id(runner_id)
     {
         return LicenseTier::AuthorRestricted;
     }
@@ -586,5 +597,20 @@ mod tests {
         };
         assert_eq!(deformer_src.license_tier(), LicenseTier::AuthorRestricted);
         assert!(deformer_src.is_research_weights());
+    }
+
+    #[test]
+    fn managed_runner_ids_stay_author_restricted_when_renamed() {
+        for rid in ["demucs-cli", "managed-demucs-cli", "managed-demucs-cli-2", "managed-deformer-m", "managed-deformer-s"] {
+            assert_eq!(
+                classify_license_with_context(None, None, None, Some("external"), Some(true), Some("My Splitter"), Some(rid), None),
+                LicenseTier::AuthorRestricted,
+                "{rid}"
+            );
+        }
+        assert_eq!(
+            classify_license_with_context(None, None, None, Some("external"), Some(true), Some("My Splitter"), Some("my-splitter"), None),
+            LicenseTier::Cleared
+        );
     }
 }

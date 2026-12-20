@@ -7,9 +7,11 @@
 # AfterTakeBundledRelease, every text translated; build/AfterTake.app, the development build, is never touched)
 # -> the engine put together beside it (scripts/bundle-mac-engine.py) -> every Mach-O file of the engine signed,
 # deepest first (Developer ID, hardened runtime, timestamp) -> the engine's manifest and stretch checksum written
-# again from the signed bytes -> the engine copied into the app -> the app signed with
-# app/Resources/AfterTake.entitlements -> codesign --verify --deep --strict -> a copy in a fresh /tmp folder
-# checked and smoke-tested with no uv on PATH -> with --notarize: the app notarized and stapled first (so it opens
+# again from the signed bytes -> the engine copied into the app -> Sparkle.framework (the update checks, MIT) signed
+# inside out (its XPC services, Autoupdate, Updater.app, the framework; Developer ID, hardened runtime, timestamp, no
+# entitlements) -> the app signed with app/Resources/AfterTake.entitlements -> codesign --verify --deep --strict -> a
+# copy in a fresh /tmp folder checked (Sparkle resolves inside the bundle) and smoke-tested with no uv on PATH ->
+# with --notarize: the app notarized and stapled first (so it opens
 # offline), Gatekeeper asked -> the DMG (with an /Applications link), signed -> with --notarize: the DMG notarized,
 # stapled, validated and assessed. Every notarization step is a hard gate.
 #
@@ -23,6 +25,7 @@
 # Usage: scripts/package-dmg.sh [--version 0.1.0] [--build N] [--ml-extra all-ml|ml-mlx|ml-onnx|none]
 #                               --ffmpeg PATH [--require-custom-ffmpeg] [--identity NAME|SHA1]
 #                               [--notarize --keychain-profile PROFILE] [--out FILE.dmg]
+#                               [--sparkle-feed-url URL] [--sparkle-public-key KEY] [--allow-no-sparkle-key]
 #                               [--skip-smoke] [--allow-dirty] [--allow-gpl-ffmpeg] [--allow-dev-sign]
 #   --version            CFBundleShortVersionString and the file name (default: AFTERTAKE_VERSION or 0.1.0)
 #   --build N            CFBundleVersion (default: AFTERTAKE_BUILD or 1)
@@ -34,7 +37,13 @@
 #   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
 #                        (a profile saved with `xcrun notarytool store-credentials`)
 #   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
-#   For tests of this script only, never for a DMG that leaves this Mac:
+#   --sparkle-feed-url   the appcast the app checks (default
+#                        https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml)
+#   --sparkle-public-key the Base64 EdDSA public key updates are signed with (default: AFTERTAKE_SPARKLE_PUBLIC_KEY;
+#                        scripts/make-appcast.sh --init-key makes the pair and prints it). Without one the app never
+#                        starts Sparkle (업데이트 확인… opens the releases page); --notarize refuses that unless
+#   --allow-no-sparkle-key is given
+#   For tests of this script only, never for a DMG that leaves this Mac (--notarize refuses every one of them):
 #   --skip-smoke         skip the smoke test of the signed copy (the static checks still run; the summary says so)
 #   --allow-dirty        package a tree with uncommitted changes (the manifest records git_dirty: true)
 #   --allow-gpl-ffmpeg   package without --ffmpeg (imageio-ffmpeg's GPL build) or with a GPL one
@@ -56,7 +65,11 @@ PROFILE=""
 SKIP_SMOKE=0
 ALLOW_DIRTY=0
 ALLOW_DEV_SIGN=0
+ALLOW_GPL=0
 OUT=""
+SPARKLE_FEED_URL="https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml"
+SPARKLE_PUBLIC_KEY="${AFTERTAKE_SPARKLE_PUBLIC_KEY:-}"
+ALLOW_NO_SPARKLE_KEY=0
 
 usage() { awk '/^# Usage:/ {f = 1} /^set -euo/ {exit} f {sub(/^# ?/, ""); print}' "$0" >&2; exit 2; }
 need_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "package-dmg: $1 needs a value" >&2; exit 2; }; }
@@ -67,7 +80,7 @@ while [ "$#" -gt 0 ]; do
         --ml-extra) need_value "$@"; ML_EXTRA="$2"; shift 2 ;;
         --ffmpeg) need_value "$@"; FFMPEG="$2"; shift 2 ;;
         --require-custom-ffmpeg) REQUIRE_CUSTOM=1; shift ;;
-        --allow-gpl-ffmpeg) REQUIRE_CUSTOM=0; shift ;;
+        --allow-gpl-ffmpeg) REQUIRE_CUSTOM=0; ALLOW_GPL=1; shift ;;
         --identity) need_value "$@"; IDENTITY="$2"; shift 2 ;;
         --notarize) NOTARIZE=1; shift ;;
         --keychain-profile) need_value "$@"; PROFILE="$2"; shift 2 ;;
@@ -75,6 +88,9 @@ while [ "$#" -gt 0 ]; do
         --allow-dirty) ALLOW_DIRTY=1; shift ;;
         --allow-dev-sign) ALLOW_DEV_SIGN=1; shift ;;
         --out) need_value "$@"; OUT="$2"; shift 2 ;;
+        --sparkle-feed-url) need_value "$@"; SPARKLE_FEED_URL="$2"; shift 2 ;;
+        --sparkle-public-key) need_value "$@"; SPARKLE_PUBLIC_KEY="$2"; shift 2 ;;
+        --allow-no-sparkle-key) ALLOW_NO_SPARKLE_KEY=1; shift ;;
         -h|--help) usage ;;
         *) echo "package-dmg: unknown option $1" >&2; usage ;;
     esac
@@ -91,6 +107,16 @@ case "$VERSION" in ''|*[!0-9.]*|.*|*.|*..*) die "--version must look like 0.1.0:
 case "$BUILD" in ''|*[!0-9.]*|.*|*.|*..*) die "--build must be a number like 2 or 2.1: $BUILD" ;; esac
 case "$ML_EXTRA" in all-ml|ml-mlx|ml-onnx|none) ;; *) die "--ml-extra must be all-ml, ml-mlx, ml-onnx or none" ;; esac
 [ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || die "--notarize needs --keychain-profile PROFILE"
+# a notarized DMG leaves this Mac: none of the test-only switches may shape it
+if [ "$NOTARIZE" -eq 1 ]; then
+    [ "$ALLOW_DIRTY" -eq 0 ] || die "--notarize refuses --allow-dirty: notarize a committed tree"
+    [ "$ALLOW_GPL" -eq 0 ] || die "--notarize refuses --allow-gpl-ffmpeg: ship the LGPL-2.1+ ffmpeg"
+    [ "$ALLOW_DEV_SIGN" -eq 0 ] || die "--notarize refuses --allow-dev-sign: sign with Developer ID Application"
+    [ "$SKIP_SMOKE" -eq 0 ] || die "--notarize refuses --skip-smoke: the copy must pass the smoke test"
+    [ -n "$SPARKLE_PUBLIC_KEY" ] || [ "$ALLOW_NO_SPARKLE_KEY" -eq 1 ] || \
+        die "--notarize needs --sparkle-public-key (or AFTERTAKE_SPARKLE_PUBLIC_KEY; scripts/make-appcast.sh --init-key), or --allow-no-sparkle-key for a release without update checks"
+fi
+case "$SPARKLE_FEED_URL" in https://?*) ;; *) die "--sparkle-feed-url must be an https URL: $SPARKLE_FEED_URL" ;; esac
 [ -n "$PROFILE" ] && [ "$NOTARIZE" -eq 0 ] && echo "note: --keychain-profile is used only with --notarize" >&2
 [ "$REQUIRE_CUSTOM" -eq 0 ] || [ -n "$FFMPEG" ] || \
     die "pass --ffmpeg PATH: an LGPL-2.1+ arm64 build (scripts/build-lgpl-ffmpeg-mac.sh makes build/ffmpeg-lgpl-arm64/bin/ffmpeg)"
@@ -148,9 +174,28 @@ echo "AfterTake $VERSION (build $BUILD), $BUNDLE_ID, engine $ML_EXTRA, commit $G
 say "1/9 release build"
 APP="$WORK/AfterTake.app"
 AFTERTAKE_BUNDLE_ID="$BUNDLE_ID" AFTERTAKE_VERSION="$VERSION" AFTERTAKE_BUILD="$BUILD" AFTERTAKE_BUNDLED_RELEASE=1 \
-    AFTERTAKE_ENABLE_LINK=0 "$ROOT/scripts/build-app.sh" --out "$APP" --no-sync-strings --strict-translations >/dev/null
+    AFTERTAKE_ENABLE_LINK=0 AFTERTAKE_SPARKLE_FEED_URL="$SPARKLE_FEED_URL" AFTERTAKE_SPARKLE_PUBLIC_KEY="$SPARKLE_PUBLIC_KEY" \
+    "$ROOT/scripts/build-app.sh" --out "$APP" --no-sync-strings --strict-translations >/dev/null
 retry codesign --remove-signature "$APP"
 PLIST="$APP/Contents/Info.plist"
+plist_get() { /usr/libexec/PlistBuddy -c "Print :$1" "$PLIST" 2>/dev/null; }
+if [ -n "$SPARKLE_PUBLIC_KEY" ]; then
+    [ "$(plist_get SUFeedURL)" = "$SPARKLE_FEED_URL" ] || die "Info.plist lacks SUFeedURL $SPARKLE_FEED_URL"
+    [ "$(plist_get SUPublicEDKey)" = "$SPARKLE_PUBLIC_KEY" ] || die "Info.plist lacks the given SUPublicEDKey"
+    [ "$(plist_get SUEnableSystemProfile)" = "false" ] || die "Info.plist must set SUEnableSystemProfile false"
+    [ "$(plist_get SUEnableAutomaticChecks)" = "true" ] || die "Info.plist lacks SUEnableAutomaticChecks"
+    [ "$(plist_get SUScheduledCheckInterval)" = "86400" ] || die "Info.plist lacks SUScheduledCheckInterval 86400"
+    SPARKLE_STATE="on: $SPARKLE_FEED_URL, daily check, no system profile"
+else
+    for key in SUFeedURL SUPublicEDKey; do
+        if plist_get "$key" >/dev/null; then die "Info.plist carries $key without a Sparkle key"; fi
+    done
+    SPARKLE_STATE="off (no --sparkle-public-key: 업데이트 확인… opens the releases page)"
+    echo "note: no Sparkle public key: this build never checks for updates (scripts/make-appcast.sh --init-key)" >&2
+fi
+SPARKLE_FW="$APP/Contents/Frameworks/Sparkle.framework"
+[ -f "$SPARKLE_FW/Versions/B/Sparkle" ] || die "the app lacks Contents/Frameworks/Sparkle.framework"
+SPARKLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SPARKLE_FW/Versions/B/Resources/Info.plist" 2>/dev/null || echo unknown)"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "$BUNDLE_ID" ] \
     || die "the built app does not carry $BUNDLE_ID"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")" = "$BUILD" ] || die "CFBundleVersion is not $BUILD"
@@ -199,7 +244,7 @@ for f in "${libs[@]}" "$PY_REAL"; do
     codesign --verify --strict "$f" 2>/dev/null || die "not signed: $f"
     codesign -d --verbose=2 "$f" 2>&1 | grep -x "TeamIdentifier=$TEAM" >/dev/null || die "not signed by $TEAM: $f"
 done
-if codesign -d --entitlements - --xml "$PY_REAL" 2>/dev/null | grep -q 'audio-input'; then
+if codesign -d --entitlements - --xml "$PY_REAL" 2>/dev/null | grep 'audio-input' >/dev/null; then
     die "the engine's Python carries the microphone entitlement"
 fi
 echo "signed ${#libs[@]} libraries and executables + the Python executable ($(basename "$PY_REAL"), engine entitlements)"
@@ -226,8 +271,35 @@ if [ "$REQUIRE_CUSTOM" -eq 1 ] && { [ ! -f "$ENGINE/licenses/ffmpeg/BUILDINFO.js
 fi
 [ -s "$ENGINE/THIRD_PARTY_PYTHON.md" ] || die "the engine lacks THIRD_PARTY_PYTHON.md"
 
-# -- 5. the app --------------------------------------------------------------------------------------------
-say "5/9 signing the app"
+# -- 5. Sparkle, inside out, then the app -------------------------------------------------------------------
+say "5/9 signing Sparkle.framework (inside out), then the app"
+EXE="$APP/Contents/MacOS/AfterTake"
+rpaths() { otool -l "$1" | sed -n 's/^ *path \(.*\) (offset [0-9]*)$/\1/p'; }
+otool -L "$EXE" | grep '@rpath/Sparkle.framework/Versions/B/Sparkle ' >/dev/null \
+    || die "AfterTake does not link @rpath/Sparkle.framework/Versions/B/Sparkle"
+rpaths "$EXE" | grep -x '@executable_path/../Frameworks' >/dev/null || die "AfterTake lacks the @executable_path/../Frameworks rpath"
+if rpaths "$EXE" | grep -e "$ROOT" -e '/\.build/' >/dev/null; then die "AfterTake still searches the build folder for frameworks"; fi
+# (pipefail: a check reads the whole output with `grep >/dev/null`; `grep -q` stops early, codesign then gets SIGPIPE
+# and the pipeline fails even on a match)
+SPARKLE_ITEMS=(
+    "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc"
+    "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc"
+    "$SPARKLE_FW/Versions/B/Autoupdate"
+    "$SPARKLE_FW/Versions/B/Updater.app"
+    "$SPARKLE_FW"
+)
+for item in "${SPARKLE_ITEMS[@]}"; do
+    [ -e "$item" ] || die "Sparkle.framework lacks $item"
+    retry codesign --force --options runtime --timestamp --sign "$IDENTITY" "$item" >>"$SIGNLOG" 2>&1 \
+        || { cat "$SIGNLOG" >&2; die "codesign failed: $item"; }
+done
+for item in "${SPARKLE_ITEMS[@]}"; do
+    codesign --verify --strict "$item" 2>/dev/null || die "Sparkle part does not verify: $item"
+    codesign -d --verbose=2 "$item" 2>&1 | grep -x "TeamIdentifier=$TEAM" >/dev/null || die "not signed by $TEAM: $item"
+    codesign -d --verbose=2 "$item" 2>&1 | grep 'flags=.*runtime' >/dev/null || die "no hardened runtime: $item"
+    if codesign -d --entitlements - --xml "$item" 2>/dev/null | grep '<key>' >/dev/null; then die "entitlements on $item"; fi
+done
+echo "Sparkle $SPARKLE_VERSION signed inside out (${#SPARKLE_ITEMS[@]} items, TeamIdentifier=$TEAM, no entitlements)"
 retry codesign --force --options runtime --timestamp --entitlements "$APP_ENTITLEMENTS" --sign "$IDENTITY" \
     "$APP/Contents/MacOS/AfterTake"
 retry codesign --force --options runtime --timestamp --entitlements "$APP_ENTITLEMENTS" --sign "$IDENTITY" "$APP"
@@ -259,6 +331,23 @@ fi
 # the smoke run must not have touched the signed copy
 codesign --verify --deep --strict "$COPY" || die "the smoke test changed the signed app"
 echo "signature of the copy intact after the checks"
+# Sparkle resolves inside the copy: the first rpath that holds Sparkle.framework is the bundle's own Frameworks
+COPY_EXE="$COPY/Contents/MacOS/AfterTake"
+SPARKLE_FOUND=""
+while IFS= read -r rp; do
+    case "$rp" in
+        @executable_path|@loader_path) dir="$COPY/Contents/MacOS" ;;
+        @executable_path/*|@loader_path/*) dir="$COPY/Contents/MacOS/${rp#*/}" ;;
+        *) dir="$rp" ;;
+    esac
+    if [ -f "$dir/Sparkle.framework/Versions/B/Sparkle" ]; then SPARKLE_FOUND="$(cd "$dir" && pwd -P)"; break; fi
+done < <(rpaths "$COPY_EXE")
+[ "$SPARKLE_FOUND" = "$(cd "$COPY/Contents/Frameworks" && pwd -P)" ] \
+    || die "Sparkle.framework resolves outside the copied bundle: ${SPARKLE_FOUND:-nowhere}"
+codesign --verify --deep --strict "$COPY/Contents/Frameworks/Sparkle.framework" || die "Sparkle in the copy does not verify"
+codesign -d --verbose=2 "$COPY/Contents/Frameworks/Sparkle.framework" 2>&1 | grep -x "TeamIdentifier=$TEAM" >/dev/null \
+    || die "Sparkle in the copy is not signed by $TEAM"
+echo "Sparkle resolves inside the copy: @rpath -> Contents/Frameworks/Sparkle.framework (TeamIdentifier=$TEAM)"
 
 # -- 8. notarizing the app first, so the copy inside the DMG opens offline ---------------------------------
 notarize() {   # <file> <what>: submit, wait, refuse anything but Accepted (the log is printed on refusal)
@@ -319,12 +408,24 @@ echo "git_commit:   $(manifest_get git_commit) (dirty: $(manifest_get git_dirty)
 echo "ffmpeg:       $FFMPEG_VERSION, ffmpeg_license: $FFMPEG_LICENSE (custom: $FFMPEG_CUSTOM)"
 echo "smoke:        $SMOKE_RESULT"
 echo "signed:       $IDENTITY_NAME (hardened runtime, timestamp)"
+echo "sparkle:      $SPARKLE_VERSION embedded and signed inside out; updates $SPARKLE_STATE"
+if [ -z "$SPARKLE_PUBLIC_KEY" ]; then
+    echo "  to turn update checks on: scripts/make-appcast.sh --init-key  (prints the public key; the private key stays"
+    echo "  in the login keychain), then pass --sparkle-public-key <that key> to this script"
+fi
 if [ "$NOTARIZE" -eq 1 ]; then
     echo "notarized:    yes (app and DMG stapled; stapler validate and spctl passed)"
 else
     echo "notarized:    no: Gatekeeper refuses it on another Mac until it is. To notarize and staple, run again with"
-    echo "  scripts/package-dmg.sh --version $VERSION --build $BUILD --ffmpeg ${FFMPEG:-<an LGPL ffmpeg>} --require-custom-ffmpeg --notarize --keychain-profile <profile>"
+    echo "  scripts/package-dmg.sh --version $VERSION --build $BUILD --ffmpeg ${FFMPEG:-<an LGPL ffmpeg>} --require-custom-ffmpeg --sparkle-public-key ${SPARKLE_PUBLIC_KEY:-<public key>} --notarize --keychain-profile <profile>"
     echo "(stapling changes the file: the SHA-256 above is the unnotarized DMG's)"
+fi
+if [ -n "$SPARKLE_PUBLIC_KEY" ]; then
+    echo "appcast:      after notarizing, scripts/make-appcast.sh --dmg $OUT --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v$VERSION/ --out build/appcast.xml"
+    echo "              then upload the DMG and appcast.xml to the v$VERSION GitHub release (the feed is $SPARKLE_FEED_URL)"
+else
+    # generate_appcast signs only an app whose SUPublicEDKey matches the private key: this DMG has none
+    echo "appcast:      none for this DMG (no SUPublicEDKey to sign against): build it with --sparkle-public-key first"
 fi
 if [ "$FFMPEG_LICENSE" != "LGPL-2.1+" ]; then
     echo "warning: the bundled ffmpeg is $FFMPEG_LICENSE: shipping it puts the DMG under that licence's terms." >&2

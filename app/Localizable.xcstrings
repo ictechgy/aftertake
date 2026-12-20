@@ -2801,6 +2801,28 @@
         }
       }
     },
+    "4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. macOS에서는 CPU로 실행돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. The 12 sounds come in as up to 10 lanes (the guitar and keys sub-parts each share a lane). They are not sample-locked, so they cannot be used for retakes or pitch edits. On macOS it runs on the CPU."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. 12 の音は最大 10 レーンとして取り込まれます（ギター・鍵盤の細かいパートはそれぞれ 1 レーンにまとまります）。サンプル同期されないため、リテイクや音程修正には使えません。macOS では CPU で動作します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4. 12 种声音最多以 10 条轨道导入（吉他、键盘的细分声部各合为一条）。由于没有采样同步，不能用于重录或音高修正。在 macOS 上使用 CPU 运行。"
+          }
+        }
+      }
+    },
     "4. 사용자 책임 및 상업 발매 안내": {
       "localizations": {
         "en": {
@@ -2936,6 +2958,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "用于 4 分轨分离（人声、鼓组、贝斯、其他）的权重（Demucs #327、SCNet-large、Kim）附带仅限研究限制或 MUSDB18、MoisesDB 等非商业/教育训练数据条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。商业发行歌曲建议仅作试听参考，或从 DAW 等版权清晰的外部工具导入无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "5. 업데이트 확인 (Sparkle 2)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5. Update Checks (Sparkle 2)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5. アップデートの確認（Sparkle 2）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "5. 检查更新（Sparkle 2）"
           }
         }
       }
@@ -4322,24 +4366,24 @@
         }
       }
     },
-    "AfterTake 자체(앱과 오디오 엔진의 코드)는 MIT 라이선스 오픈소스입니다. 다만 DMG로 받은 앱에는 실행에 필요한 오픈소스 런타임(Python 3.12, Python 패키지, LGPL FFmpeg 등)이 각자의 라이선스로 함께 들어 있습니다. 목록과 라이선스 원문은 ‘오픈소스 · 서드파티 고지’와 ‘내장 엔진 패키지 목록’ 탭에 있습니다. 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.": {
+    "AfterTake 자체(앱과 오디오 엔진의 코드)는 MIT 라이선스 오픈소스입니다. 다만 DMG로 받은 앱에는 실행에 필요한 오픈소스 런타임(Python 3.12, Python 패키지, LGPL FFmpeg, 업데이트 확인용 Sparkle 2 등)이 각자의 라이선스로 함께 들어 있습니다. 목록과 라이선스 원문은 ‘오픈소스 · 서드파티 고지’와 ‘내장 엔진 패키지 목록’ 탭에 있습니다. 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "AfterTake itself (the code of the app and its audio engine) is open source under the MIT License. The app you get as a DMG also carries the open-source runtime it needs (Python 3.12, Python packages, an LGPL FFmpeg and more), each under its own licence. The list and the licence texts are in the ‘Open Source & Third-Party Notices’ and ‘Bundled Engine Packages’ tabs. To the extent permitted by law, it is provided as is, without any express or implied warranty."
+            "value": "AfterTake itself (the code of the app and its audio engine) is open source under the MIT License. The app you get as a DMG also carries the open-source runtime it needs (Python 3.12, Python packages, an LGPL FFmpeg, Sparkle 2 for update checks and more), each under its own licence. The list and the licence texts are in the ‘Open Source & Third-Party Notices’ and ‘Bundled Engine Packages’ tabs. To the extent permitted by law, it is provided as is, without any express or implied warranty."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "AfterTake 本体（アプリとオーディオエンジンのコード）は MIT ライセンスのオープンソースです。ただし DMG で入手したアプリには、実行に必要なオープンソースのランタイム（Python 3.12、Python パッケージ、LGPL の FFmpeg など）がそれぞれのライセンスで同梱されています。一覧とライセンス原文は「オープンソース・サードパーティ表示」と「内蔵エンジンのパッケージ一覧」タブにあります。法令で認められる範囲で、明示・黙示を問わず一切の保証なく現状のまま（AS IS）提供されます。"
+            "value": "AfterTake 本体（アプリとオーディオエンジンのコード）は MIT ライセンスのオープンソースです。ただし DMG で入手したアプリには、実行に必要なオープンソースのランタイム（Python 3.12、Python パッケージ、LGPL の FFmpeg、アップデート確認用の Sparkle 2 など）がそれぞれのライセンスで同梱されています。一覧とライセンス原文は「オープンソース・サードパーティ表示」と「内蔵エンジンのパッケージ一覧」タブにあります。法令で認められる範囲で、明示・黙示を問わず一切の保証なく現状のまま（AS IS）提供されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "AfterTake 本身（应用和音频引擎的代码）是 MIT 许可的开源软件。不过，以 DMG 形式获取的应用还附带了运行所需的开源运行时（Python 3.12、Python 软件包、LGPL FFmpeg 等），各自遵循其许可证。列表和许可证原文见“开源 · 第三方声明”和“内置引擎软件包列表”标签页。在法律允许的范围内，按“现状”提供，不附带任何明示或暗示的保证。"
+            "value": "AfterTake 本身（应用和音频引擎的代码）是 MIT 许可的开源软件。不过，以 DMG 形式获取的应用还附带了运行所需的开源运行时（Python 3.12、Python 软件包、LGPL FFmpeg、用于检查更新的 Sparkle 2 等），各自遵循其许可证。列表和许可证原文见“开源 · 第三方声明”和“内置引擎软件包列表”标签页。在法律允许的范围内，按“现状”提供，不附带任何明示或暗示的保证。"
           }
         }
       }
@@ -4636,6 +4680,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "将 DAW 或商业分轨工具导出的分轨文件、文件夹或 Suno ZIP 导入当前歌曲，同目录中的 MIDI 文件（.mid）也会一并导入。"
+          }
+        }
+      }
+    },
+    "DMG로 받은 정식 앱은 Sparkle 2(MIT)로 하루에 한 번 GitHub 릴리스의 업데이트 목록(appcast)을 확인합니다. 이때 기기 정보(시스템 프로필)는 보내지 않으며, 설정 → 업데이트에서 자동 확인을 끌 수 있습니다. 새 버전은 설치 전에 먼저 묻고, EdDSA 서명과 같은 개발자의 코드 서명이 맞을 때만 설치됩니다. 소스에서 빌드한 앱은 업데이트를 확인하지 않고 릴리스 페이지만 엽니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The release app from the DMG uses Sparkle 2 (MIT) to check the update list (appcast) on GitHub Releases once a day. It sends no device information (system profile), and you can turn the automatic check off in Settings → Updates. A new version is offered before anything is installed, and it is installed only when its EdDSA signature and the same developer’s code signature match. An app built from source never checks for updates; it only opens the releases page."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DMG で入手した正式版アプリは、Sparkle 2（MIT）で 1 日に 1 回 GitHub リリースのアップデート一覧（appcast）を確認します。その際、デバイス情報（システムプロファイル）は送信せず、設定 → アップデートで自動確認をオフにできます。新しいバージョンはインストール前に必ず確認し、EdDSA 署名と同じ開発者のコード署名が一致する場合にのみインストールされます。ソースからビルドしたアプリはアップデートを確認せず、リリースページを開くだけです。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 DMG 获取的正式版应用使用 Sparkle 2（MIT）每天检查一次 GitHub Releases 上的更新列表（appcast）。检查时不会发送设备信息（系统概况），您可以在“设置 → 更新”中关闭自动检查。安装新版本前会先询问，并且只有 EdDSA 签名和同一开发者的代码签名都匹配时才会安装。从源代码构建的应用不会检查更新，只会打开发布页面。"
           }
         }
       }
@@ -7656,6 +7722,28 @@
     "·": {
       "shouldTranslate": false
     },
+    "‘%@’ 설치가 끝나지 않아 남은 파일(격리 환경·체크포인트·임시 파일)을 지울까요? 직접 등록한 러너 설정은 그대로 남아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The installation of ‘%@’ did not finish. Remove the leftover files (isolated environment, checkpoint, temporary files)? Runner settings you registered yourself stay untouched."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」のインストールが完了していません。残ったファイル（隔離環境・チェックポイント・一時ファイル）を削除しますか？自分で登録したランナー設定はそのまま残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”的安装未完成。要删除剩余文件（隔离环境、检查点、临时文件）吗？您自己注册的运行器设置会保持不变。"
+          }
+        }
+      }
+    },
     "‘%@’와 일치하는 곡이 없어요": {
       "localizations": {
         "en": {
@@ -7678,24 +7766,24 @@
         }
       }
     },
-    "‘%@’의 격리 환경·체크포인트와 등록 정보를 지울까요? 이미 가져온 곡 스템은 그대로 남아요.": {
+    "‘%@’의 격리 환경·체크포인트와 AfterTake가 만든 등록 정보를 지울까요? 직접 등록하거나 고친 러너 설정과 이미 가져온 곡 스템은 그대로 남아요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Remove the isolated environment, checkpoint and registration for ‘%@’? Stems already imported into your songs stay untouched."
+            "value": "Remove the isolated environment, checkpoint and the registration AfterTake made for ‘%@’? Runner settings you registered or edited yourself, and stems already imported into your songs, stay untouched."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "「%@」の隔離環境・チェックポイントと登録情報を削除しますか？すでに曲に取り込んだステムはそのまま残ります。"
+            "value": "「%@」の隔離環境・チェックポイントと AfterTake が作成した登録情報を削除しますか？自分で登録・編集したランナー設定と、すでに曲に取り込んだステムはそのまま残ります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "要移除“%@”的隔离环境、检查点和注册信息吗？已导入歌曲的分轨会保持不变。"
+            "value": "要移除“%@”的隔离环境、检查点以及 AfterTake 创建的注册信息吗？您自己注册或修改的运行器设置以及已导入歌曲的分轨会保持不变。"
           }
         }
       }
@@ -7766,24 +7854,24 @@
         }
       }
     },
-    "• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다.": {
+    "• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, macOS에서는 CPU로 실행돼 시간이 걸립니다.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer (12 stems, external runner): its code and weights are CC-BY-NC-4.0 (non-commercial, research), so they are not included in the installer. In the free open-source build, you can install it from official sources into an isolated folder (~/Library/Application Support/AfterTake/runners/) only after explicitly agreeing to the non-commercial terms; its stems are always marked non-commercial."
+            "value": "• DeFormer (12 stems, external runner): its code and weights are CC-BY-NC-4.0 (non-commercial, research), so they are not included in the installer. In the free open-source build, you can install it from official sources into an isolated folder (~/Library/Application Support/AfterTake/runners/) only after explicitly agreeing to the non-commercial terms; its stems are always marked non-commercial. Its 12 sounds come in as up to 10 lanes and do not add up to the song sample for sample, so they cannot be used for retakes or pitch edits; on macOS it runs on the CPU and takes a while."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12ステム、外部ランナー）：コードと重みが CC-BY-NC-4.0（非商用・研究用）のため、インストーラには含まれていません。無料のオープンソース版では、非商用条件に明示的に同意した場合にのみ、公式ソースから隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にインストールでき、生成されたステムは常に非商用条件付きとして表示されます。"
+            "value": "• DeFormer（12ステム、外部ランナー）：コードと重みが CC-BY-NC-4.0（非商用・研究用）のため、インストーラには含まれていません。無料のオープンソース版では、非商用条件に明示的に同意した場合にのみ、公式ソースから隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にインストールでき、生成されたステムは常に非商用条件付きとして表示されます。12 の音は最大 10 レーンとして取り込まれ、原曲とサンプル単位で合計が一致しないため、リテイクや音程修正には使えません。macOS では CPU で動作するため時間がかかります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12 轨，外部运行器）：其代码和权重为 CC-BY-NC-4.0（非商业、研究用途），因此不包含在安装包中。在免费开源版本中，仅在您明确同意非商业条款后，才可从官方来源安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/），生成的分轨将始终标记为非商业条件。"
+            "value": "• DeFormer（12 轨，外部运行器）：其代码和权重为 CC-BY-NC-4.0（非商业、研究用途），因此不包含在安装包中。在免费开源版本中，仅在您明确同意非商业条款后，才可从官方来源安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/），生成的分轨将始终标记为非商业条件。12 种声音最多以 10 条轨道导入，且与原曲在采样级别上无法相加吻合，因此不能用于重录或音高修正；在 macOS 上使用 CPU 运行，需要一些时间。"
           }
         }
       }
@@ -7946,24 +8034,24 @@
         }
       }
     },
-    "• 선택형 외부 러너 (audio-separator MIT · Demucs CLI 연구용): 설치 파일에 포함되지 않으며, 동의 시 격리 폴더에 별도 설치됩니다. audio-separator가 받는 개별 체크포인트 라이선스는 모델별로 직접 확인해야 합니다.": {
+    "• 선택형 외부 러너 (audio-separator MIT · Demucs CLI 코드 MIT, htdemucs 가중치 연구·비상업 전용): 설치 파일에 포함되지 않으며, 동의 시 고정된 버전으로 격리 폴더에 별도 설치됩니다. Demucs CLI로 만든 스템은 항상 비상업·연구용으로 표시되고, audio-separator가 받는 개별 체크포인트 라이선스는 모델별로 직접 확인해야 합니다.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "• Optional external runners (audio-separator MIT · Demucs CLI research-only): not included in the installer; installed into an isolated folder after your consent. Check each checkpoint licence fetched by audio-separator separately."
+            "value": "• Optional external runners (audio-separator MIT · Demucs CLI code MIT, htdemucs weights research/non-commercial only): not included in the installer; after your consent they are installed at pinned versions into an isolated folder. Stems made with the Demucs CLI are always marked non-commercial/research, and you need to check the licence of each checkpoint audio-separator fetches yourself."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "• 選択式の外部ランナー（audio-separator MIT・Demucs CLI 研究用）：インストーラには含まれず、同意後に隔離フォルダへ別途インストールされます。audio-separator が取得する各チェックポイントのライセンスはモデルごとに確認してください。"
+            "value": "• 選択式の外部ランナー（audio-separator MIT・Demucs CLI コード MIT、htdemucs 重みは研究・非商用専用）：インストーラには含まれず、同意後に固定バージョンで隔離フォルダへ別途インストールされます。Demucs CLI で作ったステムは常に非商用・研究用として表示され、audio-separator が取得する各チェックポイントのライセンスはモデルごとに確認してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "• 可选外部运行器（audio-separator MIT · Demucs CLI 研究用）：不包含在安装包中，同意条款后单独安装到隔离文件夹。audio-separator 下载的各检查点许可证需按模型自行确认。"
+            "value": "• 可选外部运行器（audio-separator MIT · Demucs CLI 代码 MIT，htdemucs 权重仅限研究和非商业用途）：不包含在安装包中，同意后以固定版本单独安装到隔离文件夹。使用 Demucs CLI 生成的分轨始终标记为非商业/研究用途，audio-separator 下载的各检查点许可证需按模型自行确认。"
           }
         }
       }
@@ -9986,6 +10074,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "高级 · 手动设置"
+          }
+        }
+      }
+    },
+    "고급 설정에서 열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Advanced Settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細設定で開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在高级设置中打开"
           }
         }
       }
@@ -13138,6 +13248,28 @@
         }
       }
     },
+    "나중에": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "後で"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后"
+          }
+        }
+      }
+    },
     "날카로운 고음 부드럽게": {
       "localizations": {
         "en": {
@@ -13222,6 +13354,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "在剩下的 %lld 处都添加同样的标记"
+          }
+        }
+      }
+    },
+    "남은 설치 파일 정리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clean Up Leftover Install Files"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残ったインストールファイルを整理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理剩余安装文件"
+          }
+        }
+      }
+    },
+    "남은 설치 파일을 정리했어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleaned up leftover install files: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残ったインストールファイルを整理しました：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已清理剩余安装文件：%@"
           }
         }
       }
@@ -15560,6 +15736,28 @@
         }
       }
     },
+    "데이터셋 안내": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dataset notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "データセット案内"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据集提示"
+          }
+        }
+      }
+    },
     "도구: %@": {
       "extractionState": "manual",
       "localizations": {
@@ -15689,6 +15887,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认并开始分离"
+          }
+        }
+      }
+    },
+    "동의하고 다시 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree and Reinstall"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意して再インストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意并重新安装"
+          }
+        }
+      }
+    },
+    "동의하고 등록": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree and Register"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意して登録"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意并注册"
           }
         }
       }
@@ -18115,6 +18357,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "释放"
+          }
+        }
+      }
+    },
+    "릴리스 페이지 열기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Releases Page…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リリースページを開く…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开发布页面…"
           }
         }
       }
@@ -23420,6 +23684,28 @@
         }
       }
     },
+    "복구·재설치…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Repair or Reinstall…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修復・再インストール…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "修复/重新安装…"
+          }
+        }
+      }
+    },
     "복사": {
       "localizations": {
         "en": {
@@ -23889,6 +24175,28 @@
         }
       }
     },
+    "비상업 조건 동의하고 다시 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree to Non-Commercial Terms and Reinstall"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用条件に同意して再インストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意非商业条款并重新安装"
+          }
+        }
+      }
+    },
     "비상업 조건 동의하고 설치": {
       "localizations": {
         "en": {
@@ -23933,24 +24241,46 @@
         }
       }
     },
-    "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요.": {
+    "비상업·연구 전용 조건에 동의해야 설치할 수 있어요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You must agree to the non-commercial, research-only (CC-BY-NC-4.0) terms to install this runner."
+            "value": "You must agree to the non-commercial, research-only terms to install this runner."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "インストールするには非商用・研究専用（CC-BY-NC-4.0）の条件に同意する必要があります。"
+            "value": "インストールするには非商用・研究専用の条件に同意する必要があります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "必须同意非商业、研究专用（CC-BY-NC-4.0）条款才能安装。"
+            "value": "必须同意非商业、研究专用条款才能安装。"
+          }
+        }
+      }
+    },
+    "비상업·연구용": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-commercial · research"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用・研究用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商业 · 研究用"
           }
         }
       }
@@ -25439,6 +25769,28 @@
         }
       }
     },
+    "새 버전이 있으면 내려받기 전에 먼저 물어봐요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If there is a new version, AfterTake asks before downloading it."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新しいバージョンがあれば、ダウンロードの前に確認します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如有新版本，会在下载前先询问。"
+          }
+        }
+      }
+    },
     "새 비트": {
       "localizations": {
         "en": {
@@ -26244,6 +26596,50 @@
         }
       }
     },
+    "선택한 언어를 적용하려면 앱을 다시 열어야 해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reopen the app to apply the selected language."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した言語を適用するには、アプリを開き直す必要があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要重新打开应用才能应用所选语言。"
+          }
+        }
+      }
+    },
+    "선택한 언어를 적용하려면 앱을 다시 열어야 해요. 저장하지 않은 편집은 먼저 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reopen the app to apply the selected language. Unsaved edits are saved first."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した言語を適用するには、アプリを開き直す必要があります。保存していない編集は先に保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要重新打开应用才能应用所选语言。未保存的编辑会先保存。"
+          }
+        }
+      }
+    },
     "선택한 주파수 대역만 듣기": {
       "localizations": {
         "en": {
@@ -26660,6 +27056,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "安装…"
+          }
+        }
+      }
+    },
+    "설치가 끝나지 않았거나 일부 파일이 손상됐어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The installation did not finish, or some files are damaged."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストールが完了していないか、一部のファイルが破損しています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装未完成，或部分文件已损坏。"
           }
         }
       }
@@ -31154,6 +31572,94 @@
         }
       }
     },
+    "앱에서 쓰는 언어예요. 바꾸면 앱을 다시 열 때 적용돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The language the app uses. A change applies when the app is reopened."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリで使う言語です。変更はアプリを開き直したときに適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用使用的语言。更改会在重新打开应用时生效。"
+          }
+        }
+      }
+    },
+    "앱을 다시 열면 선택한 언어가 적용돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The selected language applies when you reopen the app."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリを開き直すと、選択した言語が適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开应用后，所选语言即会生效。"
+          }
+        }
+      }
+    },
+    "앱을 다시 열면 적용돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Applies when you reopen the app."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリを開き直すと適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开应用后生效。"
+          }
+        }
+      }
+    },
+    "앱을 다시 열지 못했어요. 직접 다시 열면 선택한 언어가 적용돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not reopen the app. Reopen it yourself to apply the selected language."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリを開き直せませんでした。手動で開き直すと、選択した言語が適用されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法重新打开应用。请手动重新打开，所选语言即会生效。"
+          }
+        }
+      }
+    },
     "앱의 내장 엔진을 찾지 못했어요": {
       "localizations": {
         "en": {
@@ -31638,6 +32144,72 @@
         }
       }
     },
+    "언어": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Language"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "言語"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语言"
+          }
+        }
+      }
+    },
+    "언어 바꾸기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change Language"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "言語を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更改语言"
+          }
+        }
+      }
+    },
+    "언어를 변경할까요?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change the language?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "言語を変更しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要更改语言吗？"
+          }
+        }
+      }
+    },
     "언제든 이 단축키 안내를 다시 열어요": {
       "localizations": {
         "en": {
@@ -31656,6 +32228,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "随时重新打开此快捷键指南"
+          }
+        }
+      }
+    },
+    "업데이트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updates"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップデート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
           }
         }
       }
@@ -32338,6 +32932,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅供研究"
+          }
+        }
+      }
+    },
+    "연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This runner uses research/non-commercial-only weights. You can register it after agreeing to the notice."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このランナーは研究・非商用専用の重みを使います。案内に同意した後に登録できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此运行器使用仅限研究/非商业用途的权重。同意说明后即可注册。"
+          }
+        }
+      }
+    },
+    "연구·비상업 전용 러너 등록: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register research/non-commercial runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究・非商用専用ランナーの登録：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "注册研究/非商业专用运行器：%@"
           }
         }
       }
@@ -34305,28 +34943,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部分轨（采样对齐）"
-          }
-        }
-      }
-    },
-    "외부 스템 (확인됨)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "External stems (cleared)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部ステム（確認済み）"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部分轨（已确认）"
           }
         }
       }
@@ -36906,6 +37522,34 @@
         }
       }
     },
+    "이 Mac에서 찾은 %@를 등록해요. 코드 라이선스는 %@이지만 모델 가중치(%@)는 연구·비상업 목적 전용이라 상업 발매곡에 쓸 수 없고, 결과 스템은 항상 연구용 스템으로 표시돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Registers the %@ found on this Mac. Its code licence is %@, but the model weights (%@) are for research and non-commercial use only, so they cannot be used for commercial releases, and the resulting stems are always marked as research stems."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Mac で見つかった %@ を登録します。コードのライセンスは %@ ですが、モデルの重み（%@）は研究・非商用目的専用のため商用リリースの曲には使えず、結果のステムは常に研究用ステムとして表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "이 Mac에서 찾은 %1$@를 등록해요. 코드 라이선스는 %2$@이지만 모델 가중치(%3$@)는 연구·비상업 목적 전용이라 상업 발매곡에 쓸 수 없고, 결과 스템은 항상 연구용 스템으로 표시돼요."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将注册在此 Mac 上找到的 %@。其代码许可证为 %@，但模型权重（%@）仅限研究和非商业用途，因此不能用于商业发行的歌曲，生成的分轨始终标记为研究用分轨。"
+          }
+        }
+      }
+    },
     "이 곡을 닫고 곡 목록으로 가요. 작업은 그대로 남아요": {
       "localizations": {
         "en": {
@@ -37258,6 +37902,34 @@
         }
       }
     },
+    "이 러너의 코드는 %@이지만 모델 가중치(%@)는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(%@)에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 %@). 결과 스템은 항상 연구용 스템으로 표시됩니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This runner’s code is %@, but its model weights (%@) are for research and non-commercial use only and cannot be used for commercial releases. If you choose to install, it is downloaded from the official source (%@) into ~/Library/Application Support/AfterTake/runners/ (about %@). Resulting stems are always marked as research stems."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このランナーのコードは %@ ですが、モデルの重み（%@）は研究・非商用目的専用のため、商用リリースの曲には使用できません。利用者の選択により公式ソース（%@）から ~/Library/Application Support/AfterTake/runners/ へダウンロードしてインストールします（目安容量 約 %@）。結果のステムは常に研究用ステムとして表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "이 러너의 코드는 %1$@이지만 모델 가중치(%2$@)는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(%3$@)에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 %4$@). 결과 스템은 항상 연구용 스템으로 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此运行器的代码为 %@，但模型权重（%@）仅限研究和非商业用途，不得用于商业发行的歌曲。用户确认后会从官方来源（%@）下载并安装到 ~/Library/Application Support/AfterTake/runners/（预计约 %@）。生成的分轨始终标记为研究用分轨。"
+          }
+        }
+      }
+    },
     "이 러너의 코드와 모델 가중치는 %@(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(%@, Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 %@). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다.": {
       "localizations": {
         "en": {
@@ -37534,24 +38206,46 @@
         }
       }
     },
-    "이 빌드에서는 비상업 전용 외부 러너(DeFormer) 설치가 비활성화되어 있어요.": {
+    "이 빌드는 업데이트를 스스로 확인하지 않아요. 새 버전은 릴리스 페이지에서 받아요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installing non-commercial external runners (DeFormer) is disabled in this build."
+            "value": "This build does not check for updates by itself. Get new versions from the releases page."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "このビルドでは非商用専用の外部ランナー（DeFormer）のインストールは無効になっています。"
+            "value": "このビルドは自動ではアップデートを確認しません。新しいバージョンはリリースページから入手してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此版本已禁用非商业专用外部运行器（DeFormer）的安装。"
+            "value": "此版本不会自动检查更新。请从发布页面获取新版本。"
+          }
+        }
+      }
+    },
+    "이 빌드에서는 비상업·연구 전용 외부 러너(DeFormer, Demucs CLI) 설치가 비활성화되어 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing non-commercial, research-only external runners (DeFormer, Demucs CLI) is disabled in this build."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このビルドでは非商用・研究専用の外部ランナー（DeFormer、Demucs CLI）のインストールは無効になっています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本已禁用非商业、研究专用外部运行器（DeFormer、Demucs CLI）的安装。"
           }
         }
       }
@@ -38212,6 +38906,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "先起个名字，下一页可以试听并选择曲风氛围。"
+          }
+        }
+      }
+    },
+    "이미 설치된 경로로 등록…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register Existing Installation…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "導入済みのパスで登録…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用已安装路径注册…"
           }
         }
       }
@@ -39328,6 +40044,28 @@
         }
       }
     },
+    "자동으로 업데이트 확인": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for updates automatically"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップデートを自動で確認"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动检查更新"
+          }
+        }
+      }
+    },
     "자세한 설정…": {
       "localizations": {
         "en": {
@@ -39522,6 +40260,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "数值越小，轻重段落差越收敛，默认 11 LU"
+          }
+        }
+      }
+    },
+    "잔여 파일 정리…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clean Up Leftover Files…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残りのファイルを整理…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理剩余文件…"
           }
         }
       }
@@ -40902,6 +41662,28 @@
         }
       }
     },
+    "정리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clean Up"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理"
+          }
+        }
+      }
+    },
     "정리와 저장": {
       "localizations": {
         "en": {
@@ -42134,6 +42916,28 @@
         }
       }
     },
+    "지금 다시 열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reopen Now"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今すぐ開き直す"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即重新打开"
+          }
+        }
+      }
+    },
     "지금 비트와 달라요. 반주 파일 만들기를 다시 누르면 바뀌어요.": {
       "localizations": {
         "en": {
@@ -42225,6 +43029,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "将使用此 Mac 分离的人声和伴奏替换当前分轨（%@）。Kim MelBand RoFormer（MIT）的训练包含 MUSDB18 和 MoisesDB，发行前请先核对条件。模型权重由您自行选择从第三方仓库（Hugging Face）下载，且由您自行承担确认生成结果是否可合法商用的责任。当前分轨将被备份，随时可还原。"
+          }
+        }
+      }
+    },
+    "지금 업데이트 확인…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check for Updates Now…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今すぐアップデートを確認…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即检查更新…"
           }
         }
       }
@@ -47260,6 +48086,28 @@
         }
       }
     },
+    "편집 내용을 저장하지 못해서 앱을 다시 열지 않았어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your edits could not be saved, so the app was not reopened."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集内容を保存できなかったため、アプリを開き直しませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存编辑内容，因此未重新打开应用。"
+          }
+        }
+      }
+    },
     "편집 내용을 저장하지 못했어요": {
       "localizations": {
         "en": {
@@ -47878,6 +48726,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "乒乓"
+          }
+        }
+      }
+    },
+    "하루에 한 번 GitHub 릴리스에서 새 버전이 있는지 확인해요. 기기 정보는 보내지 않아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checks GitHub Releases for a new version once a day. No device information is sent."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 日に 1 回、GitHub リリースに新しいバージョンがあるか確認します。デバイス情報は送信しません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每天检查一次 GitHub Releases 是否有新版本。不会发送设备信息。"
           }
         }
       }

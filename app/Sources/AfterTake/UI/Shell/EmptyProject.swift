@@ -80,6 +80,7 @@ struct EmptyProject: View {
                 .help(String(localized: "곡 목록 안내 다시 보기"))
                 .accessibilityLabel(String(localized: "곡 목록 안내 다시 보기"))
                 AppearanceMenuButton(model: model)
+                LanguageMenuButton(model: model)
                 SettingsButton()
                 ConnectionStatusPill(model: model)
                     .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.aiStatus: $0] }
