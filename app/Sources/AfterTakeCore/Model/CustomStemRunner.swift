@@ -78,12 +78,10 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
     public static let deformerPreset = CustomStemRunner(
         id: "",
         name: "DeFormer CLI (비상업·연구용)",
-        executable: "pixi",
+        executable: "deformer-separate",
         args: [
-            "run",
-            "--manifest-path", "/path/to/DeFormer/pixi.toml",
-            "separate",
             "--ckpt", "/path/to/deformer_m.pt",
+            "--format", "wav",
             "{input}",
             "-o", "{output_dir}",
         ],
@@ -91,6 +89,77 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         terms_url: "https://huggingface.co/facebook/DeFormer",
         commercial_cleared: false
     )
+}
+
+/// Install and registration state of one managed external runner (`stems-runner-list --json`).
+public struct ManagedStemRunnerStatus: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var stems_label: String
+    public var code_license: String
+    public var weights_license: String
+    public var license_tier: String
+    public var non_commercial_only: Bool
+    public var approx_size_mb: Int
+    public var venv_group: String
+    public var entrypoint: String
+    public var terms_url: String
+    public var source_url: String
+    public var summary: String
+    public var installed: Bool
+    public var registered: Bool
+    public var executable: String?
+    public var checkpoint_path: String?
+    public var default_args: [String]
+    public var installed_bytes: Int
+    public var installed_at: String?
+    public var system_executable: String?
+
+    public init(
+        id: String,
+        name: String,
+        stems_label: String,
+        code_license: String,
+        weights_license: String,
+        license_tier: String,
+        non_commercial_only: Bool,
+        approx_size_mb: Int,
+        venv_group: String,
+        entrypoint: String,
+        terms_url: String,
+        source_url: String,
+        summary: String,
+        installed: Bool,
+        registered: Bool,
+        executable: String? = nil,
+        checkpoint_path: String? = nil,
+        default_args: [String] = [],
+        installed_bytes: Int = 0,
+        installed_at: String? = nil,
+        system_executable: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.stems_label = stems_label
+        self.code_license = code_license
+        self.weights_license = weights_license
+        self.license_tier = license_tier
+        self.non_commercial_only = non_commercial_only
+        self.approx_size_mb = approx_size_mb
+        self.venv_group = venv_group
+        self.entrypoint = entrypoint
+        self.terms_url = terms_url
+        self.source_url = source_url
+        self.summary = summary
+        self.installed = installed
+        self.registered = registered
+        self.executable = executable
+        self.checkpoint_path = checkpoint_path
+        self.default_args = default_args
+        self.installed_bytes = installed_bytes
+        self.installed_at = installed_at
+        self.system_executable = system_executable
+    }
 }
 
 public enum CustomStemRunnerError: LocalizedError, Equatable, Sendable {

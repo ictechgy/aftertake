@@ -283,8 +283,235 @@ extension AppModel {
     /// `deformerGuide`: opened from 12스템 외부 러너 설정 (DeFormer 등)…, the sheet starts with the DeFormer steps.
     func presentCustomStemRunners(deformerGuide: Bool = false) {
         reloadCustomStemRunners()
+        refreshManagedStemRunners()
         customStemRunnersDeFormerGuide = deformerGuide
         showingCustomStemRunnersSheet = true
+    }
+
+    private struct ManagedRunnerListDoc: Decodable {
+        var runners: [ManagedStemRunnerStatus]
+    }
+
+    private var managedRunnerEnv: [String: String] {
+        var env = Paths.engineEnvironment
+        env["AFTERTAKE_STEM_RUNNERS"] = Paths.stemRunnersURL.path
+        if !Self.allowNonCommercialRunnerInstall {
+            env["AFTERTAKE_DISABLE_NC_RUNNER_INSTALL"] = "1"
+        }
+        return env
+    }
+
+    func refreshManagedStemRunners() {
+        refreshEnvironmentStatus(force: false)
+        guard let command = engineCommand, command.isBundled || engineDirPresent else {
+            managedStemRunners = []
+            return
+        }
+        loadingManagedRunners = true
+        let env = managedRunnerEnv
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = command.executableURL
+            p.arguments = command.arguments(["stems-runner-list", "--json"])
+            p.environment = env
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+            var list: [ManagedStemRunnerStatus] = []
+            var errMsg: String?
+            do {
+                try p.run()
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                p.waitUntilExit()
+                if p.terminationStatus == 0 {
+                    list = (try? JSONDecoder().decode(ManagedRunnerListDoc.self, from: outData))?.runners ?? []
+                } else {
+                    let text = String(data: errData, encoding: .utf8) ?? ""
+                    errMsg = Self.lastError(text)
+                }
+            } catch {
+                errMsg = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loadingManagedRunners = false
+                self.managedStemRunners = list
+                if let errMsg, !errMsg.isEmpty, self.installingRunnerID == nil {
+                    self.runnerInstallError = errMsg
+                }
+            }
+        }
+    }
+
+    func installManagedStemRunner(_ runner: ManagedStemRunnerStatus, acceptNonCommercial: Bool) {
+        guard installingRunnerID == nil else { return }
+        if runner.non_commercial_only && (!Self.allowNonCommercialRunnerInstall || !acceptNonCommercial) {
+            runnerInstallError = String(localized: "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요.")
+            return
+        }
+        refreshEnvironmentStatus(force: false)
+        guard let command = engineCommand, command.isBundled || engineDirPresent else {
+            runnerInstallError = Self.engineMissingText
+            return
+        }
+        installingRunnerID = runner.id
+        runnerInstallDetail = String(localized: "설치 준비 중…")
+        runnerInstallError = nil
+        runnerInstallCancelled = false
+
+        var args = ["stems-runner-install", runner.id, "--accept-terms", "--json"]
+        if runner.non_commercial_only && acceptNonCommercial {
+            args.append("--accept-noncommercial")
+        }
+        let env = managedRunnerEnv
+        let p = Process()
+        p.executableURL = command.executableURL
+        p.arguments = command.arguments(args)
+        p.environment = env
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        runnerInstallProcess = p
+
+        work.async { [weak self] in
+            var ok = false
+            var errAcc = Data()
+            var launchErr: String?
+            let group = DispatchGroup()
+            do {
+                try p.run()
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    defer { group.leave() }
+                    let fh = outPipe.fileHandleForReading
+                    while !fh.readData(ofLength: 65536).isEmpty {}
+                }
+                let errHandle = errPipe.fileHandleForReading
+                var lineBuf = Data()
+                while true {
+                    let chunk = errHandle.availableData
+                    if chunk.isEmpty { break }
+                    errAcc.append(chunk)
+                    if errAcc.count > 524_288 {
+                        errAcc.removeFirst(errAcc.count - 524_288)
+                    }
+                    lineBuf.append(chunk)
+                    if lineBuf.count > 65_536 {
+                        lineBuf.removeFirst(lineBuf.count - 65_536)
+                    }
+                    while let idx = lineBuf.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+                        let data = lineBuf.prefix(upTo: idx)
+                        lineBuf.removeSubrange(...idx)
+                        if let line = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !line.isEmpty, !Self.isLibraryWarningLine(line) {
+                            let clean = line.hasPrefix("✗ ") ? String(line.dropFirst(2)) : line
+                            DispatchQueue.main.async { [weak self] in
+                                self?.runnerInstallDetail = clean
+                            }
+                        }
+                    }
+                }
+                group.wait()
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                launchErr = error.localizedDescription
+            }
+            let errText = String(data: errAcc, encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let wasCancelled = self.runnerInstallCancelled
+                self.runnerInstallProcess = nil
+                self.installingRunnerID = nil
+                self.runnerInstallDetail = ""
+                self.runnerInstallCancelled = false
+                self.reloadCustomStemRunners()
+                self.refreshManagedStemRunners()
+                if wasCancelled {
+                    self.status = String(localized: "외부 러너 설치를 취소했어요")
+                } else if ok {
+                    self.runnerInstallError = nil
+                    self.status = String(localized: "외부 러너 설치 완료: \(runner.name)")
+                } else {
+                    let msg = launchErr ?? Self.lastError(errText)
+                    self.runnerInstallError = msg.isEmpty ? String(localized: "외부 러너를 설치하지 못했어요") : msg
+                }
+            }
+        }
+    }
+
+    func cancelManagedRunnerInstall() {
+        runnerInstallCancelled = true
+        if let p = runnerInstallProcess, p.isRunning {
+            p.terminate()
+        }
+    }
+
+    func uninstallManagedStemRunner(_ runner: ManagedStemRunnerStatus) {
+        guard installingRunnerID == nil else { return }
+        refreshEnvironmentStatus(force: false)
+        guard let command = engineCommand, command.isBundled || engineDirPresent else { return }
+        runnerInstallError = nil
+        let env = managedRunnerEnv
+        work.async { [weak self] in
+            let p = Process()
+            p.executableURL = command.executableURL
+            p.arguments = command.arguments(["stems-runner-uninstall", runner.id, "--json"])
+            p.environment = env
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            p.standardOutput = outPipe
+            p.standardError = errPipe
+            var ok = false
+            var errText = ""
+            do {
+                try p.run()
+                _ = outPipe.fileHandleForReading.readDataToEndOfFile()
+                errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                ok = p.terminationStatus == 0
+            } catch {
+                errText = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.reloadCustomStemRunners()
+                self.refreshManagedStemRunners()
+                if ok {
+                    self.status = String(localized: "외부 러너를 제거했어요: \(runner.name)")
+                } else {
+                    self.runnerInstallError = Self.lastError(errText)
+                }
+            }
+        }
+    }
+
+    func registerDetectedSystemRunner(_ runner: ManagedStemRunnerStatus) {
+        guard let sysExe = runner.system_executable, !sysExe.isEmpty else { return }
+        if runner.non_commercial_only && runner.checkpoint_path == nil {
+            runnerInstallError = String(localized: "체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요.")
+            return
+        }
+        let draft = CustomStemRunner(
+            id: runner.id,
+            name: runner.name,
+            executable: sysExe,
+            args: runner.default_args,
+            sample_locked: "auto",
+            terms_url: runner.terms_url,
+            commercial_cleared: false
+        )
+        do {
+            _ = try saveCustomStemRunner(draft)
+            refreshManagedStemRunners()
+            runnerInstallError = nil
+            status = String(localized: "시스템 러너를 등록했어요: \(runner.name)")
+        } catch {
+            runnerInstallError = error.localizedDescription
+        }
     }
 
     @discardableResult

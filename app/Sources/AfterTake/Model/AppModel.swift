@@ -204,8 +204,19 @@ final class AppModel: ObservableObject {
     @Published var showingCustomStemRunnersSheet = false
     /// The custom-runner sheet opens on the DeFormer (12-stem) steps.
     @Published var customStemRunnersDeFormerGuide = false
+    /// Free open-source builds allow optional on-demand install of non-commercial external runners (DeFormer,
+    /// CC-BY-NC-4.0) into `~/Library/Application Support/AfterTake/runners/` after explicit user consent.
+    /// Flip to `false` for any commercial/paid release.
+    nonisolated static let allowNonCommercialRunnerInstall = true
     @Published var customStemRunners: [CustomStemRunner] = []
     @Published var customStemRunnersError: String? = nil
+    @Published var managedStemRunners: [ManagedStemRunnerStatus] = []
+    @Published var loadingManagedRunners = false
+    @Published var installingRunnerID: String? = nil
+    @Published var runnerInstallDetail = ""
+    @Published var runnerInstallError: String? = nil
+    var runnerInstallProcess: Process? = nil
+    var runnerInstallCancelled = false
     @Published var linkRunning = false
     @Published var linkPort = 48120
     @Published var linkPIN = ""

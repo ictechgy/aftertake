@@ -527,6 +527,28 @@
         }
       }
     },
+    "%@ 실행": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ を実行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行 %@"
+          }
+        }
+      }
+    },
     "%@ 열림": {
       "localizations": {
         "en": {
@@ -2072,24 +2094,24 @@
         }
       }
     },
-    "1. DeFormer 저장소의 안내대로 코드와 체크포인트를 직접 내려받아 설치해요. 가중치는 CC-BY-NC-4.0(비상업·연구용)이라 AfterTake는 내려받거나 넣어 주지 않아요.": {
+    "1. 간편 설치를 원하면 위 ‘간편 설치’ 탭에서 동의 후 설치할 수 있어요. 직접 설치한 환경이 있다면 아래 프리셋을 쓰세요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "1. Download and install the code and a checkpoint yourself, as the DeFormer repository explains. The weights are CC-BY-NC-4.0 (non-commercial, research), so AfterTake neither downloads nor includes them."
+            "value": "1. For easy setup, open the ‘Easy Install’ tab above and install after agreeing to the terms. If you already installed it yourself, use the preset below."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "1. DeFormer リポジトリの案内に従って、コードとチェックポイントをご自身でダウンロードしてインストールします。重みは CC-BY-NC-4.0（非商用・研究用）のため、AfterTake はダウンロードも同梱もしません。"
+            "value": "1. かんたんに導入したい場合は上の「かんたん導入」タブで同意のうえインストールできます。ご自身で導入済みなら下のプリセットを使ってください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "1. 按照 DeFormer 仓库的说明，自行下载并安装代码和检查点。权重为 CC-BY-NC-4.0（非商业、研究用途），因此 AfterTake 不会下载或附带它们。"
+            "value": "1. 如需轻松安装，可在上方“一键安装”标签页同意条款后安装。如果已自行安装，请使用下方预设。"
           }
         }
       }
@@ -2205,24 +2227,24 @@
         }
       }
     },
-    "12스템 외부 러너: DeFormer": {
+    "12스템 외부 러너: DeFormer (수동 설정)": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "12-stem external runner: DeFormer"
+            "value": "12-stem external runner: DeFormer (manual setup)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "12ステム外部ランナー：DeFormer"
+            "value": "12ステム外部ランナー：DeFormer（手動設定）"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "12 轨外部运行器：DeFormer"
+            "value": "12 轨外部运行器：DeFormer（手动设置）"
           }
         }
       }
@@ -2426,6 +2448,28 @@
         }
       }
     },
+    "2. ‘DeFormer 프리셋 채우기’를 누르고, 인자 목록의 /path/to/deformer_m.pt 를 본인 체크포인트 경로로 바꿔요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Click ‘Fill In the DeFormer Preset’ and replace /path/to/deformer_m.pt in the arguments with your own checkpoint path."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. 「DeFormer プリセットを入力」を押し、引数リストの /path/to/deformer_m.pt をご自身のチェックポイントパスに書き換えます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. 点击“填入 DeFormer 预设”，将参数列表中的 /path/to/deformer_m.pt 改为您自己的检查点路径。"
+          }
+        }
+      }
+    },
     "2. 비교 · 선택": {
       "localizations": {
         "en": {
@@ -2444,28 +2488,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "2. 对比选择"
-          }
-        }
-      }
-    },
-    "2. 아래 ‘DeFormer 프리셋 채우기’를 누르고, 인자 목록의 /path/to/… 두 곳(pixi.toml, 체크포인트 .pt)을 본인 경로로 바꿔요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2. Click ‘Fill In the DeFormer Preset’ below and replace the two /path/to/… entries in the arguments (pixi.toml and the checkpoint .pt) with your own paths."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2. 下の「DeFormer プリセットを入力」を押し、引数リストの /path/to/… の2か所（pixi.toml とチェックポイント .pt）をご自身のパスに書き換えます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "2. 点击下方的“填入 DeFormer 预设”，将参数列表中的两处 /path/to/…（pixi.toml 和检查点 .pt）改为您自己的路径。"
           }
         }
       }
@@ -2624,6 +2646,28 @@
         }
       }
     },
+    "3. 나온 스템은 항상 CC-BY-NC-4.0 비상업 조건이 붙은 스템으로 표시돼요. 상업 발매곡에는 쓰지 마세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. The resulting stems are always marked as non-commercial (CC-BY-NC-4.0). Do not use them in a commercial release."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. できたステムは常に CC-BY-NC-4.0 非商用条件付きとして表示されます。商用リリースの曲には使わないでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. 生成的分轨会始终标记为 CC-BY-NC-4.0 非商业条件。请勿用于商业发行的歌曲。"
+          }
+        }
+      }
+    },
     "3. 사용자 책임 및 상업 발매 안내": {
       "extractionState": "manual",
       "localizations": {
@@ -2643,28 +2687,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "3. 用户责任与商业发行指引"
-          }
-        }
-      }
-    },
-    "3. 저장 후 실행: 나온 스템은 비상업 조건이 붙은 스템으로 표시돼요. 상업 발매곡에는 쓰지 마세요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3. Save and run: the stems it makes are marked as non-commercial. Don’t use them in a commercial release."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3. 保存して実行：できたステムは非商用条件付きのステムとして表示されます。商用リリースの曲には使わないでください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "3. 保存并运行：生成的分轨会标记为附带非商业条件的分轨。请勿用于商业发行的歌曲。"
           }
         }
       }
@@ -4551,28 +4573,6 @@
     "CC %lld": {
       "shouldTranslate": false
     },
-    "CC-BY-NC-4.0 · 앱이 내려받거나 넣지 않아요": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CC-BY-NC-4.0 · the app never downloads or includes it"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CC-BY-NC-4.0・アプリはダウンロードも同梱もしません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CC-BY-NC-4.0 · 应用不会下载或附带"
-          }
-        }
-      }
-    },
     "Claude Code, Codex 같은 AI 도구를 AfterTake에 연결하는 방법을 봐요": {
       "localizations": {
         "en": {
@@ -4727,6 +4727,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "填入 DeFormer 预设"
+          }
+        }
+      }
+    },
+    "DeFormer(12스템, CC-BY-NC-4.0 비상업)·audio-separator(MIT)·Demucs CLI를 동의 후 격리 폴더에 설치해 실행해요. DMG에는 포함되지 않아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install and run DeFormer (12-stem, CC-BY-NC-4.0 non-commercial), audio-separator (MIT), or Demucs CLI in an isolated folder after consenting. Not included in the DMG"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DeFormer（12ステム、CC-BY-NC-4.0 非商用）・audio-separator（MIT）・Demucs CLI を同意のうえ隔離フォルダへインストールして実行します。DMG には含まれていません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意条款后，在隔离文件夹中安装并运行 DeFormer（12 轨，CC-BY-NC-4.0 非商业）、audio-separator（MIT）或 Demucs CLI。不包含在 DMG 中"
           }
         }
       }
@@ -7107,24 +7129,24 @@
         }
       }
     },
-    "facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). DeFormer 저장소 경로와 체크포인트 경로를 본인 환경에 맞게 바꿔 쓰세요": {
+    "facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). 체크포인트(.pt) 경로를 본인 환경에 맞게 바꿔 쓰세요": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "facebookresearch/DeFormer 12-stem external CLI (CC BY-NC 4.0, non-commercial and research use only). Change the DeFormer repository path and checkpoint path to match your setup"
+            "value": "facebookresearch/DeFormer 12-stem external CLI (CC BY-NC 4.0, non-commercial and research use only). Replace the checkpoint (.pt) path with your own"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "facebookresearch/DeFormer 12ステム外部CLI（CC BY-NC 4.0、非商用・研究用）。DeFormerのリポジトリパスとチェックポイントパスはご自身の環境に合わせて書き換えてください"
+            "value": "facebookresearch/DeFormer 12ステム外部CLI（CC BY-NC 4.0、非商用・研究用）。チェックポイント（.pt）のパスはご自身の環境に合わせて書き換えてください"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "facebookresearch/DeFormer 12 分轨外部 CLI（CC BY-NC 4.0，仅限非商业与研究用途）。请根据您的环境修改 DeFormer 仓库路径和检查点路径"
+            "value": "facebookresearch/DeFormer 12 分轨外部 CLI（CC BY-NC 4.0，仅限非商业与研究用途）。请将检查点（.pt）路径改为您自己的路径"
           }
         }
       }
@@ -7656,6 +7678,28 @@
         }
       }
     },
+    "‘%@’의 격리 환경·체크포인트와 등록 정보를 지울까요? 이미 가져온 곡 스템은 그대로 남아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove the isolated environment, checkpoint and registration for ‘%@’? Stems already imported into your songs stay untouched."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」の隔離環境・チェックポイントと登録情報を削除しますか？すでに曲に取り込んだステムはそのまま残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要移除“%@”的隔离环境、检查点和注册信息吗？已导入歌曲的分轨会保持不变。"
+          }
+        }
+      }
+    },
     "‘괜찮아요’로 넘겼던 원곡 점검 결과를 다시 표시해요": {
       "localizations": {
         "en": {
@@ -7722,24 +7766,24 @@
         }
       }
     },
-    "• DeFormer (12스템, 외부 전용): 가중치가 CC-BY-NC-4.0(비상업)이라 AfterTake는 코드도 가중치도 내려받거나 번들하지 않습니다. 사용자가 직접 설치한 외부 러너(사용자 지정 러너 프리셋)로만 실행되며, 그 결과는 비상업 조건이 붙은 스템으로 표시됩니다.": {
+    "• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer (12 stems, external only): its weights are CC-BY-NC-4.0 (non-commercial), so AfterTake neither downloads nor bundles its code or weights. It runs only through an external runner you install yourself (a custom runner preset), and its results are marked as stems under non-commercial terms."
+            "value": "• DeFormer (12 stems, external runner): its code and weights are CC-BY-NC-4.0 (non-commercial, research), so they are not included in the installer. In the free open-source build, you can install it from official sources into an isolated folder (~/Library/Application Support/AfterTake/runners/) only after explicitly agreeing to the non-commercial terms; its stems are always marked non-commercial."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12ステム、外部専用）：重みが CC-BY-NC-4.0（非商用）のため、AfterTake はコードも重みもダウンロード・同梱しません。ユーザーが自分でインストールした外部ランナー（カスタムランナープリセット）でのみ実行され、その結果は非商用条件付きのステムとして表示されます。"
+            "value": "• DeFormer（12ステム、外部ランナー）：コードと重みが CC-BY-NC-4.0（非商用・研究用）のため、インストーラには含まれていません。無料のオープンソース版では、非商用条件に明示的に同意した場合にのみ、公式ソースから隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にインストールでき、生成されたステムは常に非商用条件付きとして表示されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12 轨，仅限外部）：其权重为 CC-BY-NC-4.0（非商业），因此 AfterTake 不会下载或捆绑其代码和权重。仅通过您自行安装的外部运行器（自定义运行器预设）运行，其结果会标记为附带非商业条件的分轨。"
+            "value": "• DeFormer（12 轨，外部运行器）：其代码和权重为 CC-BY-NC-4.0（非商业、研究用途），因此不包含在安装包中。在免费开源版本中，仅在您明确同意非商业条款后，才可从官方来源安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/），生成的分轨将始终标记为非商业条件。"
           }
         }
       }
@@ -7898,6 +7942,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "• 其他按需模型：RMVPE（MIT · 约 177 MB）、Basic Pitch（Apache-2.0 · 约 0.23 MB）、Beat This!（MIT · 约 182 MB）、LAION CLAP（Apache-2.0 · 约 590 MB）— 仅在运行对应分析或检索功能时按需下载。"
+          }
+        }
+      }
+    },
+    "• 선택형 외부 러너 (audio-separator MIT · Demucs CLI 연구용): 설치 파일에 포함되지 않으며, 동의 시 격리 폴더에 별도 설치됩니다. audio-separator가 받는 개별 체크포인트 라이선스는 모델별로 직접 확인해야 합니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• Optional external runners (audio-separator MIT · Demucs CLI research-only): not included in the installer; installed into an isolated folder after your consent. Check each checkpoint licence fetched by audio-separator separately."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• 選択式の外部ランナー（audio-separator MIT・Demucs CLI 研究用）：インストーラには含まれず、同意後に隔離フォルダへ別途インストールされます。audio-separator が取得する各チェックポイントのライセンスはモデルごとに確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "• 可选外部运行器（audio-separator MIT · Demucs CLI 研究用）：不包含在安装包中，同意条款后单独安装到隔离文件夹。audio-separator 下载的各检查点许可证需按模型自行确认。"
           }
         }
       }
@@ -8816,6 +8882,28 @@
         }
       }
     },
+    "간편 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Easy Install"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "かんたん導入"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一键安装"
+          }
+        }
+      }
+    },
     "감성 팝": {
       "localizations": {
         "en": {
@@ -9726,6 +9814,28 @@
         }
       }
     },
+    "격리 설치 · 라이선스 안내": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isolated install · Licence notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔離インストール・ライセンス案内"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隔离安装 · 许可证说明"
+          }
+        }
+      }
+    },
     "격자: %@": {
       "localizations": {
         "en": {
@@ -9854,6 +9964,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "让人跟着点头律动"
+          }
+        }
+      }
+    },
+    "고급 · 직접 설정": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Advanced · Manual"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細・手動設定"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高级 · 手动设置"
           }
         }
       }
@@ -11428,6 +11560,56 @@
           "stringUnit": {
             "state": "translated",
             "value": "调整空间感"
+          }
+        }
+      }
+    },
+    "공식 저장소": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Official repository"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公式リポジトリ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "官方仓库"
+          }
+        }
+      }
+    },
+    "공식 출처(%@)에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 %@). 코드 라이선스: %@ / 모델 가중치: %@. 결과물의 이용 조건 확인 책임은 사용자에게 있습니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads and installs from the official source (%@) into an isolated folder (~/Library/Application Support/AfterTake/runners/; about %@). Code licence: %@ / Model weights: %@. You are responsible for verifying the usage terms of the output."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公式ソース（%@）から隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にダウンロードしてインストールします（目安容量 約 %@）。コードライセンス：%@ / モデル重み：%@。出力物の利用条件確認は利用者の責任となります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "공식 출처(%1$@)에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 %2$@). 코드 라이선스: %3$@ / 모델 가중치: %4$@. 결과물의 이용 조건 확인 책임은 사용자에게 있습니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将从官方来源（%@）下载并安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/，预计约 %@）。代码许可：%@ / 模型权重：%@。请自行确认输出结果的适用条款。"
           }
         }
       }
@@ -15467,6 +15649,28 @@
         }
       }
     },
+    "동의 후 격리 폴더에 설치 · 기본 미포함": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install to isolated folder after consent · Not bundled"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意後に隔離フォルダへ導入・標準では未同梱"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意条款后安装到隔离文件夹 · 默认未附带"
+          }
+        }
+      }
+    },
     "동의하고 나누기": {
       "localizations": {
         "en": {
@@ -15485,6 +15689,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "确认并开始分离"
+          }
+        }
+      }
+    },
+    "동의하고 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree and Install"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意してインストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意并安装"
           }
         }
       }
@@ -16541,6 +16767,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "运行器 ID 只能使用小写字母、数字和 ._-：%@"
+          }
+        }
+      }
+    },
+    "러너 목록을 불러오지 못했어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load the runner list."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ランナー一覧を読み込めませんでした。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载运行器列表。"
           }
         }
       }
@@ -21024,6 +21272,28 @@
         }
       }
     },
+    "미설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not installed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未インストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装"
+          }
+        }
+      }
+    },
     "미세한 배경 잡음을 줄여요": {
       "localizations": {
         "en": {
@@ -21290,6 +21560,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在后面再做一个同样的段落，可以单独修改"
+          }
+        }
+      }
+    },
+    "바로 실행": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run Now"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今すぐ実行"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立即运行"
           }
         }
       }
@@ -23575,6 +23867,94 @@
         }
       }
     },
+    "비상업 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-commercial %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商业 %@"
+          }
+        }
+      }
+    },
+    "비상업 조건 동의하고 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agree to Non-Commercial Terms & Install"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用条件に同意してインストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意非商业条款并安装"
+          }
+        }
+      }
+    },
+    "비상업·연구 전용 외부 러너 설치: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install non-commercial external runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用・研究専用の外部ランナーを導入：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装非商业与研究专用外部运行器：%@"
+          }
+        }
+      }
+    },
+    "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You must agree to the non-commercial, research-only (CC-BY-NC-4.0) terms to install this runner."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストールするには非商用・研究専用（CC-BY-NC-4.0）の条件に同意する必要があります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "必须同意非商业、研究专用（CC-BY-NC-4.0）条款才能安装。"
+          }
+        }
+      }
+    },
     "비슷한 곳 %lld개를 찾았어요. 들어 보고 같은 소리면 마커 추가를 누르세요": {
       "localizations": {
         "en": {
@@ -24571,28 +24951,6 @@
         }
       }
     },
-    "사용자가 직접 설치한 로컬 스템 분리 CLI·스크립트를 실행해 스템을 가져와요. 셸 없이 인자 배열(argv)로 실행되며, 외부 도구·모델 라이선스 확인 책임은 사용자에게 있어요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Run a local stem separation CLI or script you installed. Executed via argument array (argv) without a shell; you are responsible for checking external tool and model licenses."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ご自身でインストールしたローカルのステム分離 CLI・スクリプトを実行してステムを取り込みます。シェルを使わず引数配列（argv）で実行され、外部ツールやモデルのライセンス確認は利用者の責任となります。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "运行您自行安装的本地分轨分离 CLI 或脚本并导入分轨。程序通过参数列表 (argv) 无 Shell 执行，外部工具与模型许可证需由您自行确认。"
-          }
-        }
-      }
-    },
     "사용할 수 있는 AU 악기가 없어요.": {
       "localizations": {
         "en": {
@@ -25279,6 +25637,28 @@
         }
       }
     },
+    "새로고침": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再読み込み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新"
+          }
+        }
+      }
+    },
     "새벽 감성 힙합": {
       "localizations": {
         "en": {
@@ -25726,6 +26106,28 @@
         }
       }
     },
+    "선택한 러너는 공식 출처에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치돼요. 첫 설치 시 PyTorch 등 의존성 때문에 수 분이 걸릴 수 있으며, 언제든 제거할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selected runners are downloaded from official sources into ~/Library/Application Support/AfterTake/runners/. The first install can take several minutes (PyTorch etc.), and you can remove them at any time."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したランナーは公式ソースから ~/Library/Application Support/AfterTake/runners/ にダウンロードしてインストールされます。初回は PyTorch などの依存関係で数分かかる場合があり、いつでも削除できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选运行器会从官方来源下载并安装到 ~/Library/Application Support/AfterTake/runners/。首次安装因 PyTorch 等依赖可能需要几分钟，随时可以移除。"
+          }
+        }
+      }
+    },
     "선택한 마커 위치를 조금씩 앞뒤로 옮겨요": {
       "localizations": {
         "en": {
@@ -25998,6 +26400,28 @@
         }
       }
     },
+    "설정 편집": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit Settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定を編集"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑设置"
+          }
+        }
+      }
+    },
     "설정 필요": {
       "localizations": {
         "en": {
@@ -26108,6 +26532,28 @@
         }
       }
     },
+    "설치 가능한 외부 러너 목록을 불러오는 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading available external runners…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール可能な外部ランナー一覧を読み込み中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载可安装的外部运行器列表…"
+          }
+        }
+      }
+    },
     "설치 및 연결 안내": {
       "localizations": {
         "en": {
@@ -26148,6 +26594,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "安装指南"
+          }
+        }
+      }
+    },
+    "설치 준비 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing installation…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストールを準備中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备安装…"
+          }
+        }
+      }
+    },
+    "설치 중…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール中…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在安装…"
+          }
+        }
+      }
+    },
+    "설치…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装…"
+          }
+        }
+      }
+    },
+    "설치됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装"
+          }
+        }
+      }
+    },
+    "설치됨 · %lld MB": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed · %lld MB"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール済み・%lld MB"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装 · %lld MB"
           }
         }
       }
@@ -29046,6 +29602,50 @@
         }
       }
     },
+    "시스템 경로로 직접 설정…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Configure with system path…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムパスで手動設定…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用系统路径手动配置…"
+          }
+        }
+      }
+    },
+    "시스템 러너를 등록했어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Registered system runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムランナーを登録しました：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已注册系统运行器：%@"
+          }
+        }
+      }
+    },
     "시스템 설정 따르기": {
       "localizations": {
         "en": {
@@ -29086,6 +29686,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "请在系统设置中允许 AfterTake 使用麦克风"
+          }
+        }
+      }
+    },
+    "시스템에 있음": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found on system"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システムに検出"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已在系统中检测到"
           }
         }
       }
@@ -30466,6 +31088,28 @@
         }
       }
     },
+    "앱 번들을 바꾸지 않고 격리 폴더(Application Support/AfterTake/runners/)에 외부 분리기를 설치하거나 직접 등록해 실행해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install or register external stem splitters inside an isolated folder (Application Support/AfterTake/runners/) without modifying the signed app bundle."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "署名済みアプリ本体を変更せず、隔離フォルダ（Application Support/AfterTake/runners/）に外部の分離ツールを導入または手動登録して実行します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在不修改已签名应用包的前提下，将外部分离器安装或手动注册到隔离文件夹（Application Support/AfterTake/runners/）并运行。"
+          }
+        }
+      }
+    },
     "앱 안에 들어 있어 uv나 다른 설치 없이 바로 써요.": {
       "localizations": {
         "en": {
@@ -30726,6 +31370,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "轻微"
+          }
+        }
+      }
+    },
+    "약관·출처 열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Terms & Source"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "規約・ソースを開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开条款与来源"
           }
         }
       }
@@ -31166,6 +31832,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "引擎与 AI 连接指南…"
+          }
+        }
+      }
+    },
+    "엔진 상태를 확인한 뒤 ‘새로고침’을 누르거나, ‘고급 · 직접 설정’ 탭에서 수동으로 등록해 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the engine status and click ‘Refresh’, or register one manually in the ‘Advanced · Manual’ tab."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンジンの状態を確認して「再読み込み」を押すか、「詳細・手動設定」タブから手動で登録してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查引擎状态后点击“刷新”，或在“高级 · 手动设置”标签页手动注册。"
           }
         }
       }
@@ -31632,6 +32320,28 @@
         }
       }
     },
+    "연구 전용": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Research only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅供研究"
+          }
+        }
+      }
+    },
     "연구용·데이터셋 안내 확인 후 4스템 나누기": {
       "localizations": {
         "en": {
@@ -31893,6 +32603,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如：凌晨漫步"
+          }
+        }
+      }
+    },
+    "예상 용량 약 %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目安 約 %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预计约 %@"
           }
         }
       }
@@ -33356,6 +34088,160 @@
         }
       }
     },
+    "외부 러너 설치 · 실행 (12스템 DeFormer 등)…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install / Run External Runners (12-stem DeFormer etc.)…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーの導入・実行（12ステム DeFormer など）…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装 / 运行外部运行器（12 轨 DeFormer 等）…"
+          }
+        }
+      }
+    },
+    "외부 러너 설치 완료: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed external runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーをインストールしました：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部运行器安装完成：%@"
+          }
+        }
+      }
+    },
+    "외부 러너 설치: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install external runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーのインストール：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装外部运行器：%@"
+          }
+        }
+      }
+    },
+    "외부 러너 설치를 취소했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancelled external runner installation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーのインストールを中止しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消安装外部运行器"
+          }
+        }
+      }
+    },
+    "외부 러너 제거": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove External Runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーを削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除外部运行器"
+          }
+        }
+      }
+    },
+    "외부 러너를 설치하지 못했어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not install the external runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーをインストールできませんでした"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法安装外部运行器"
+          }
+        }
+      }
+    },
+    "외부 러너를 제거했어요: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removed external runner: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーを削除しました：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移除外部运行器：%@"
+          }
+        }
+      }
+    },
     "외부 무손실 WAV 가져오기…": {
       "extractionState": "manual",
       "localizations": {
@@ -33532,6 +34418,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在导入外部分轨…"
+          }
+        }
+      }
+    },
+    "외부 스템 러너": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Stem Runners"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ステムランナー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部分轨运行器"
           }
         }
       }
@@ -36350,6 +37258,34 @@
         }
       }
     },
+    "이 러너의 코드와 모델 가중치는 %@(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(%@, Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 %@). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This runner’s code and weights are %@ (non-commercial, research only) and cannot be used for commercial releases. In the free open-source build, choosing Install downloads directly from the official source (%@, Hugging Face) into ~/Library/Application Support/AfterTake/runners/ (about %@). Resulting stems are always marked non-commercial."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このランナーのコードとモデル重みは %@（非商用・研究専用）のため、商用リリースの曲には使用できません。無料のオープンソース版では、利用者の選択により公式ソース（%@、Hugging Face）から ~/Library/Application Support/AfterTake/runners/ へ直接ダウンロードします（目安容量 約 %@）。結果のステムは常に非商用条件付きとして表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "이 러너의 코드와 모델 가중치는 %1$@(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(%2$@, Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 %3$@). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此运行器的代码和模型权重为 %@（非商业、研究专用），不得用于商业发行的歌曲。在免费开源版本中，用户确认后会直接从官方来源（%@、Hugging Face）下载到 ~/Library/Application Support/AfterTake/runners/（预计约 %@）。生成的分轨将始终标记为非商业条件。"
+          }
+        }
+      }
+    },
     "이 마디는 건반과 베이스가 쉬어요": {
       "localizations": {
         "en": {
@@ -36594,6 +37530,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "请用这个节拍（%@ · 项目: %@ · 路径: %@%@）生成一首歌，保留它的速度、段落顺序以及强弱起伏的感觉。"
+          }
+        }
+      }
+    },
+    "이 빌드에서는 비상업 전용 외부 러너(DeFormer) 설치가 비활성화되어 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing non-commercial external runners (DeFormer) is disabled in this build."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このビルドでは非商用専用の外部ランナー（DeFormer）のインストールは無効になっています。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本已禁用非商业专用外部运行器（DeFormer）的安装。"
           }
         }
       }
@@ -37254,6 +38212,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "先起个名字，下一页可以试听并选择曲风氛围。"
+          }
+        }
+      }
+    },
+    "이미 설치된 경로로 바로 등록": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Register Existing Installation"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "導入済みのパスでそのまま登録"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用已安装路径直接注册"
           }
         }
       }
@@ -40362,6 +41342,50 @@
         }
       }
     },
+    "제거": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除"
+          }
+        }
+      }
+    },
+    "제거…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除…"
+          }
+        }
+      }
+    },
     "제안 뒤 비트 수정됨": {
       "localizations": {
         "en": {
@@ -41645,28 +42669,6 @@
         }
       }
     },
-    "직접 설치한 DeFormer 같은 12스템 분리기를 외부 러너로 등록해요. 가중치는 비상업(CC-BY-NC-4.0)이라 AfterTake가 내려받거나 번들하지 않아요": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Register a 12-stem splitter you installed yourself, such as DeFormer, as an external runner. Its weights are non-commercial (CC-BY-NC-4.0), so AfterTake neither downloads nor bundles them"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ご自身でインストールした DeFormer などの12ステム分離ツールを外部ランナーとして登録します。重みは非商用（CC-BY-NC-4.0）のため、AfterTake はダウンロードもバンドルもしません"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将您自行安装的 DeFormer 等 12 轨分离器注册为外部运行器。其权重为非商业（CC-BY-NC-4.0），因此 AfterTake 不会下载或捆绑"
-          }
-        }
-      }
-    },
     "직접 수정": {
       "localizations": {
         "en": {
@@ -42889,6 +43891,28 @@
         }
       }
     },
+    "체크포인트 파일 경로를 ‘고급 · 직접 설정’ 탭에서 지정해 주세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Specify the checkpoint file path in the ‘Advanced · Manual’ tab."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「詳細・手動設定」タブでチェックポイントファイルのパスを指定してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在“高级 · 手动设置”标签页中指定检查点文件路径。"
+          }
+        }
+      }
+    },
     "초과": {
       "localizations": {
         "en": {
@@ -43529,28 +44553,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到自定义采样，已回退为内置音色：%@"
-          }
-        }
-      }
-    },
-    "커스텀 스템 러너": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Custom Stem Runners"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "カスタムステムランナー"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义分轨运行器"
           }
         }
       }

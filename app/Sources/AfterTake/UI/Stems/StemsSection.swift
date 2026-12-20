@@ -176,11 +176,12 @@ struct StemsSection: View {
                         }
                         .help("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요")
                         EasyRowLine()
-                        ToolActionRow(symbol: "square.grid.3x3", title: "12스템 외부 러너 설정 (DeFormer 등)…",
-                                      subtitle: "CC-BY-NC-4.0 · 앱이 내려받거나 넣지 않아요") {
+                        ToolActionRow(symbol: "square.grid.3x3", title: "외부 러너 설치 · 실행 (12스템 DeFormer 등)…",
+                                      subtitle: "동의 후 격리 폴더에 설치 · 기본 미포함") {
                             model.presentCustomStemRunners(deformerGuide: true)
                         }
-                        .help("직접 설치한 DeFormer 같은 12스템 분리기를 외부 러너로 등록해요. 가중치는 비상업(CC-BY-NC-4.0)이라 AfterTake가 내려받거나 번들하지 않아요")
+                        .help("DeFormer(12스템, CC-BY-NC-4.0 비상업)·audio-separator(MIT)·Demucs CLI를 동의 후 격리 폴더에 설치해 실행해요. DMG에는 포함되지 않아요")
+                        registeredRunnerQuickButtons
                         EasyRowLine()
                         ToolActionRow(symbol: "pianokeys", title: "MIDI 가져오기…") {
                             Panels.importMIDI(model)
@@ -233,6 +234,7 @@ struct StemsSection: View {
                         Button("커스텀 스템 러너…") { model.presentCustomStemRunners() }
                             .buttonStyle(OutlineButtonStyle())
                         twelveStemRunnerButton
+                        registeredRunnerQuickButtons
                         if let backup = model.stems?.backup {
                             EasyRowLine()
                             Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { model.pendingStemAction = .restoreBackup }
@@ -286,9 +288,25 @@ struct StemsSection: View {
     }
 
     private var twelveStemRunnerButton: some View {
-        Button("12스템 외부 러너 설정 (DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
+        Button("외부 러너 설치 · 실행 (12스템 DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
             .buttonStyle(OutlineButtonStyle())
-            .help("직접 설치한 DeFormer 같은 12스템 분리기를 외부 러너로 등록해요. 가중치는 비상업(CC-BY-NC-4.0)이라 AfterTake가 내려받거나 번들하지 않아요")
+            .help("DeFormer(12스템, CC-BY-NC-4.0 비상업)·audio-separator(MIT)·Demucs CLI를 동의 후 격리 폴더에 설치해 실행해요. DMG에는 포함되지 않아요")
+    }
+
+    @ViewBuilder
+    private var registeredRunnerQuickButtons: some View {
+        if !model.customStemRunners.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.customStemRunners) { runner in
+                    Button(String(localized: "\(runner.name) 실행")) {
+                        model.runCustomStemRunner(runner)
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(model.splittingStems || !model.canImportMIDI)
+                }
+            }
+            .padding(.top, 2)
+        }
     }
 
     private var localSplitHero: some View {

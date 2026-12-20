@@ -221,9 +221,9 @@ final class CustomStemRunnerTests: XCTestCase {
         // the DeFormer preset as filled in: its /path/to/... examples must be replaced first
         XCTAssertEqual(CustomStemRunnerStore.placeholderPaths(executable: CustomStemRunner.deformerPreset.executable,
                                                               args: CustomStemRunner.deformerPreset.args),
-                       ["/path/to/DeFormer/pixi.toml", "/path/to/deformer_m.pt"])
+                       ["/path/to/deformer_m.pt"])
         XCTAssertThrowsError(try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset)) { error in
-            XCTAssertEqual(error as? CustomStemRunnerError, .placeholderPath("/path/to/DeFormer/pixi.toml"))
+            XCTAssertEqual(error as? CustomStemRunnerError, .placeholderPath("/path/to/deformer_m.pt"))
         }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("runners-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -249,9 +249,10 @@ final class CustomStemRunnerTests: XCTestCase {
         let validated = try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset, rejectPlaceholders: false)
         XCTAssertFalse(validated.commercial_cleared)
         XCTAssertEqual(validated.terms_url, "https://huggingface.co/facebook/DeFormer")
+        XCTAssertEqual(validated.executable, "deformer-separate")
         XCTAssertTrue(validated.args.contains("{input}"))
         XCTAssertTrue(validated.args.contains("{output_dir}"))
-        XCTAssertTrue(validated.args.contains("--manifest-path"))
+        XCTAssertTrue(validated.args.contains("--ckpt"))
 
         XCTAssertEqual(
             StemsFile.classifyLicense(model: "deformer_m", provider: "external", commercialSafe: true),

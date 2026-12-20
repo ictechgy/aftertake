@@ -417,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 model?.flush()
             }
             model?.stopLinkServerForQuit()
+            model?.cancelManagedRunnerInstall()
         }
     }
 }

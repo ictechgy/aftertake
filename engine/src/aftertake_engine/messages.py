@@ -955,6 +955,96 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "マーカー {marks} の位置または設定が変わった後、エフェクト修正版が作り直されていません。そのマーカーで作り直してから保存するか、以前の修正版のまま保存することを選んでからもう一度試してください。",
         "zh-Hans": "标记 {marks} 的位置或设置变更后，效果修正版尚未重新生成。请先在该标记上重新生成再保存，或选择按旧修正版保存后重试。",
     },
+    "DeFormer 소스 압축 구조가 예상과 달라요.": {
+        "en": "The DeFormer source archive layout is not what was expected.",
+        "ja": "DeFormer のソースアーカイブ構成が想定と異なります。",
+        "zh-Hans": "DeFormer 源码压缩包结构与预期不符。",
+    },
+    "uv를 찾지 못했어요. 먼저 uv를 설치한 뒤 다시 시도해 주세요.": {
+        "en": "Could not find uv. Install uv first and try again.",
+        "ja": "uv が見つかりませんでした。先に uv をインストールしてからもう一度お試しください。",
+        "zh-Hans": "未找到 uv。请先安装 uv 后重试。",
+    },
+    "내려받은 uv 압축 파일에서 실행 파일을 찾지 못했어요.": {
+        "en": "Could not find the uv executable in the downloaded archive.",
+        "ja": "ダウンロードした uv アーカイブ内に実行ファイルが見つかりませんでした。",
+        "zh-Hans": "在下载的 uv 压缩包中未找到可执行文件。",
+    },
+    "내려받은 파일이 허용 크기를 넘었어요: {name}": {
+        "en": "The downloaded file exceeded the allowed size: {name}",
+        "ja": "ダウンロードしたファイルが許容サイズを超えました：{name}",
+        "zh-Hans": "下载的文件超出允许大小：{name}",
+    },
+    "보안되지 않은 다운로드 주소는 사용할 수 없어요: {url}": {
+        "en": "An insecure download URL is not allowed: {url}",
+        "ja": "安全でないダウンロード URL は使用できません：{url}",
+        "zh-Hans": "不允许使用不安全的下载地址：{url}",
+    },
+    "비상업·연구 전용(CC-BY-NC-4.0) 조건에 동의해야 설치할 수 있어요: {id}": {
+        "en": "You must accept the non-commercial, research-only (CC-BY-NC-4.0) terms to install: {id}",
+        "ja": "インストールするには非商用・研究専用（CC-BY-NC-4.0）条件に同意する必要があります：{id}",
+        "zh-Hans": "必须同意非商业、研究专用（CC-BY-NC-4.0）条款才能安装：{id}",
+    },
+    "설치 작업 시간이 초과됐어요 ({cmd})": {
+        "en": "The install step timed out ({cmd})",
+        "ja": "インストール処理がタイムアウトしました（{cmd}）",
+        "zh-Hans": "安装步骤已超时（{cmd}）",
+    },
+    "설치는 끝났지만 실행 파일을 찾지 못했어요: {path}": {
+        "en": "Installation finished, but the executable was not found: {path}",
+        "ja": "インストールは完了しましたが実行ファイルが見つかりませんでした：{path}",
+        "zh-Hans": "安装已完成，但未找到可执行文件：{path}",
+    },
+    "알 수 없는 외부 러너예요: {id}": {
+        "en": "Unknown external runner: {id}",
+        "ja": "不明な外部ランナーです：{id}",
+        "zh-Hans": "未知的外部运行器：{id}",
+    },
+    "압축 파일에 안전하지 않은 경로가 있어요: {name}": {
+        "en": "The archive contains an unsafe path: {name}",
+        "ja": "アーカイブに安全でないパスが含まれています：{name}",
+        "zh-Hans": "压缩包中包含不安全的路径：{name}",
+    },
+    "압축 파일에 허용되지 않는 항목이 있어요: {name}": {
+        "en": "The archive contains a disallowed entry: {name}",
+        "ja": "アーカイブに許可されていない項目が含まれています：{name}",
+        "zh-Hans": "压缩包中包含不允许的条目：{name}",
+    },
+    "압축 파일을 읽지 못했어요: {name}": {
+        "en": "Could not read archive entry: {name}",
+        "ja": "アーカイブ内の項目を読み込めませんでした：{name}",
+        "zh-Hans": "无法读取压缩包条目：{name}",
+    },
+    "압축 파일이 비어 있어요: {name}": {
+        "en": "The archive is empty: {name}",
+        "ja": "アーカイブが空です：{name}",
+        "zh-Hans": "压缩包为空：{name}",
+    },
+    "외부 러너 설치 명령이 실패했어요 (종료 코드 {code}): {detail}": {
+        "en": "The external runner install command failed (exit code {code}): {detail}",
+        "ja": "外部ランナーのインストールコマンドが失敗しました（終了コード {code}）：{detail}",
+        "zh-Hans": "外部运行器安装命令失败（退出码 {code}）：{detail}",
+    },
+    "외부 러너 설치를 취소했어요": {
+        "en": "Cancelled external runner installation",
+        "ja": "外部ランナーのインストールを中止しました",
+        "zh-Hans": "已取消安装外部运行器",
+    },
+    "외부 러너의 이용 약관과 라이선스 안내에 동의해야 설치할 수 있어요.": {
+        "en": "You must accept the external runner's terms and licence notice to install it.",
+        "ja": "インストールするには外部ランナーの利用規約とライセンス案内に同意する必要があります。",
+        "zh-Hans": "必须同意外部运行器的条款和许可证说明才能安装。",
+    },
+    "이 빌드에서는 비상업 전용 외부 러너 설치가 비활성화되어 있어요.": {
+        "en": "Installing non-commercial external runners is disabled in this build.",
+        "ja": "このビルドでは非商用専用の外部ランナーのインストールは無効になっています。",
+        "zh-Hans": "此版本已禁用非商业专用外部运行器的安装。",
+    },
+    "파일 무결성 검사에 실패했어요 ({name}): 예상 {exp}, 실제 {got}": {
+        "en": "File integrity check failed ({name}): expected {exp}, got {got}",
+        "ja": "ファイルの整合性チェックに失敗しました（{name}）：期待値 {exp}、実際 {got}",
+        "zh-Hans": "文件完整性校验失败（{name}）：预期 {exp}，实际 {got}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

@@ -21,7 +21,7 @@ from typing import Any, Callable
 
 from . import _os, melody, stems
 from .messages import t as tr
-from .project import Project, ProjectError, file_lock, read_json, write_json
+from .project import Project, ProjectError, ffmpeg, file_lock, read_json, write_json
 from .stems_local import StemsCancelled
 
 SCHEMA_VERSION = 1
@@ -358,6 +358,24 @@ def run_custom_stem_runner(
         argv = [str(exe), *_expand_args(runner["args"], tokens)]
         log(f"커스텀 스템 러너 실행: {runner['name']} ({runner['id']})")
 
+        env = dict(os.environ)
+        for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE"):
+            env.pop(key, None)
+        prepend_dirs: list[str] = [str(exe.parent)]
+        try:
+            ff_path = Path(ffmpeg())
+            prepend_dirs.append(str(ff_path.parent))
+        except Exception:
+            pass
+        existing_path = env.get("PATH", "")
+        seen_dirs: set[str] = set()
+        merged_dirs: list[str] = []
+        for entry in prepend_dirs + ([p for p in existing_path.split(os.pathsep) if p] if existing_path else []):
+            if entry and entry not in seen_dirs:
+                seen_dirs.add(entry)
+                merged_dirs.append(entry)
+        env["PATH"] = os.pathsep.join(merged_dirs)
+
         try:
             proc = _os.popen_tree(
                 argv,
@@ -365,6 +383,7 @@ def run_custom_stem_runner(
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
                 cwd=str(out_dir),
+                env=env,
             )
         except OSError as exc:
             raise ProjectError(tr("외부 분리 실행 파일을 실행하지 못했어요: {error}", error=exc)) from exc

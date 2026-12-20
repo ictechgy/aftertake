@@ -152,6 +152,19 @@ def main(argv: list[str] | None = None) -> int:
     sru_rm.add_argument("id")
     sru_rm.add_argument("--json", action="store_true")
 
+    srl = sub.add_parser("stems-runner-list", help="간편 설치 가능한 외부 스템 러너 목록 및 상태")
+    srl.add_argument("--json", action="store_true")
+
+    sri = sub.add_parser("stems-runner-install", help="외부 스템 러너를 앱 밖 격리 폴더에 설치하고 등록")
+    sri.add_argument("runner_id")
+    sri.add_argument("--accept-terms", action="store_true")
+    sri.add_argument("--accept-noncommercial", action="store_true")
+    sri.add_argument("--json", action="store_true")
+
+    srx = sub.add_parser("stems-runner-uninstall", help="간편 설치한 외부 스템 러너 제거")
+    srx.add_argument("runner_id")
+    srx.add_argument("--json", action="store_true")
+
     trc = sub.add_parser("transcribe", help="악기 스템을 Basic Pitch로 로컬 채보하기")
     trc.add_argument("project")
     trc.add_argument("--parts", nargs="+")
@@ -393,6 +406,41 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps({"removed": removed, "id": args.id}, ensure_ascii=False))
                 else:
                     print("삭제함" if removed else "해당 러너를 찾지 못했어요")
+        elif args.cmd == "stems-runner-list":
+            from .stems_runner_install import list_managed_runners
+
+            runners = list_managed_runners()
+            if args.json:
+                print(json.dumps({"runners": runners}, ensure_ascii=False, indent=2))
+            else:
+                for item in runners:
+                    mark = "설치됨" if item["installed"] else ("시스템 발견" if item["system_executable"] else "미설치")
+                    print(f"{item['id']}\t{mark}\t{item['code_license']}\t{item['name']}")
+        elif args.cmd == "stems-runner-install":
+            from .stems_local import StemsCancelled
+            from .stems_runner_install import install_managed_runner
+
+            try:
+                res = install_managed_runner(
+                    args.runner_id,
+                    accept_terms=args.accept_terms,
+                    accept_noncommercial=args.accept_noncommercial,
+                    log=(lambda msg: print(msg, file=sys.stderr, flush=True)) if args.json else (lambda msg: print(msg, flush=True)),
+                )
+            except StemsCancelled:
+                print(f"✗ {tr('외부 러너 설치를 취소했어요')}", file=sys.stderr)
+                return 1
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+        elif args.cmd == "stems-runner-uninstall":
+            from .stems_runner_install import uninstall_managed_runner
+
+            res = uninstall_managed_runner(
+                args.runner_id,
+                log=(lambda _: None) if args.json else print,
+            )
+            if args.json:
+                print(json.dumps(res, ensure_ascii=False, indent=2))
         elif args.cmd == "transcribe":
             from .transcribe import transcribe_stems
 
