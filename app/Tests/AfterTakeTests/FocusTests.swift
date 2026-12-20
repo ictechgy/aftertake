@@ -199,6 +199,86 @@ final class FocusTests: XCTestCase {
         XCTAssertTrue(win.firstResponder === timeline)
     }
 
+    // MARK: Space and the arrows reach the timeline while a button or picker has the focus
+
+    func testSpaceArrowsHomeAndEscGoToTheTimelineWhenAButtonHasTheFocusButNeverFromText() throws {
+        let model = AppModel()
+        model.root = tempBeat()                                   // a song is open (no beat screen)
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                           backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let button = NSButton(title: "솔로", target: nil, action: nil)
+        button.frame = NSRect(x: 10, y: 250, width: 80, height: 30)
+        let field = NSTextField(string: "메모")
+        field.frame = NSRect(x: 100, y: 250, width: 200, height: 24)
+        let timeline = TimelineContentView(model: model)
+        timeline.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
+        root.addSubview(button)
+        root.addSubview(field)
+        root.addSubview(timeline)
+        win.contentView = root
+        win.orderFront(nil)
+        defer { win.orderOut(nil) }
+        XCTAssertTrue(TimelineContentView.keys === timeline)
+
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], in w: NSWindow? = nil) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: (w ?? win).windowNumber, context: nil, characters: " ",
+                             charactersIgnoringModifiers: " ", isARepeat: false, keyCode: code)!
+        }
+
+        XCTAssertTrue(win.makeFirstResponder(button))
+        for code: UInt16 in [49, 123, 124, 125, 126, 115, 53] {
+            XCTAssertTrue(AppDelegate.timelineKeyTarget(for: key(code), model: model) === timeline, "key \(code)")
+        }
+        XCTAssertTrue(AppDelegate.timelineKeyTarget(for: key(123, .shift), model: model) === timeline, "⇧← nudges finer")
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(12), model: model), "other keys go their usual way")
+        for flags: NSEvent.ModifierFlags in [.command, .control, .option] {
+            XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49, flags), model: model), "menu shortcuts")
+        }
+        // the forwarded Esc does what the timeline's Esc does: the open tool page closes
+        model.activePanePage = .stems
+        let esc = try XCTUnwrap(AppDelegate.timelineKeyTarget(for: key(53), model: model))
+        esc.keyDown(with: key(53))
+        XCTAssertNil(model.activePanePage)
+        XCTAssertTrue(win.firstResponder === button, "the focus itself stays where it was")
+
+        // text being typed keeps its keys (Space types a space, ← moves the caret)
+        XCTAssertTrue(win.makeFirstResponder(field))
+        XCTAssertTrue(AppDelegate.isEditableText(win.firstResponder))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(123), model: model))
+        // the timeline itself: the usual dispatch, nothing to forward
+        XCTAssertTrue(win.makeFirstResponder(timeline))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+
+        XCTAssertTrue(win.makeFirstResponder(button))
+        model.showSetupGuide = true                               // a sheet, alert or confirmation is up
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+        model.showSetupGuide = false
+        model.pendingStemAction = .localSixStems
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+        model.pendingStemAction = nil
+        XCTAssertNotNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+
+        // another window (a panel, the settings window) never sends its keys to the song's timeline
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+                            backing: .buffered, defer: false)
+        panel.orderFront(nil)
+        defer { panel.orderOut(nil) }
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49, in: panel), model: model))
+
+        // the start screen (no song) and the beat screen keep their own keys
+        let noSong = AppModel()
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: noSong))
+        let beat = BeatModel(root: tempBeat(), title: "t")
+        defer { beat.close() }
+        model.beat = beat
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: model))
+        model.beat = nil
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(49), model: nil))
+    }
+
     private func tempBeat() -> URL {
         let d = FileManager.default.temporaryDirectory.appendingPathComponent("focus-beat-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)

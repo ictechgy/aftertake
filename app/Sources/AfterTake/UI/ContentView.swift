@@ -48,12 +48,7 @@ struct ContentView: View {
         }
     }
 
-    private var anySheetOpen: Bool {
-        model.showSetupGuide || model.showReleaseChecklist || model.showSaveSheet || model.showShortcuts
-            || model.showLinkSheet || model.showingImportStemsSheet || model.showingCustomStemRunnersSheet
-            || model.showNoticesSheet || model.showHelpSheet || model.vocalRetakeMark != nil
-            || model.pendingStemAction != nil
-    }
+    private var anySheetOpen: Bool { model.anyModalOrAlertOpen }
 
     private var canShowOnboarding: Bool {
         AppModel.showsHints && !onboardingSkipped && !anySheetOpen && model.root != nil
@@ -74,6 +69,9 @@ struct ContentView: View {
 
     private var workbench: some View {
         VStack(spacing: 0) {
+            if Paths.appIsTranslocated {
+                TranslocationBanner()
+            }
             IncomingProjectBanner(model: model)
             GlobalActivityBanner(model: model)
             if model.root != nil, let err = model.activeError {
@@ -144,6 +142,23 @@ struct ContentView: View {
         .sheet(isPresented: $model.showLinkSheet) {
             LinkSheet(model: model)
         }
+        .alert(String(localized: "휴대폰 앱 연결 준비 중"), isPresented: $model.showLinkComingSoonAlert) {
+            Button(String(localized: "확인"), role: .cancel) {}
+        } message: {
+            Text("iPhone 앱(AfterTake Link) 연결 기능은 현재 준비 중이에요. 정식 출시 후 이용하실 수 있어요.")
+        }
+        .alert(String(localized: "비트 만들기 (베타)"), isPresented: $model.showBeatBetaAlert,
+               presenting: model.beatBetaPrompt) { prompt in
+            switch prompt {
+            case .newBeat:
+                Button(String(localized: "계속하기")) { model.continueNewBeatAfterBetaNotice() }
+                Button(String(localized: "취소"), role: .cancel) { model.dismissBeatBetaNotice() }
+            case .entered:
+                Button(String(localized: "확인"), role: .cancel) { model.dismissBeatBetaNotice() }
+            }
+        } message: { _ in
+            Text("비트 만들기 기능은 현재 베타 모드여서 일부 기능이 완벽하지 않을 수 있어요.")
+        }
         .sheet(isPresented: $model.showingImportStemsSheet) {
             ImportStemsSheet(model: model)
         }
@@ -198,6 +213,24 @@ struct ContentView: View {
         } message: {
             Text(fourStemNoticeText)
         }
+        .confirmationDialog(String(localized: "6스템 분리 (연구용) 안내"), isPresented: stemActionBinding(.localSixStems), titleVisibility: .visible) {
+            Button("연구용으로 동의하고 나누기") {
+                model.pendingStemAction = nil
+                model.separateLocalStems(mode: "6stems", acceptResearchWeights: true)
+            }
+            Button("이용 안내 · 모델 고지 보기…") {
+                model.pendingStemAction = nil
+                model.showNoticesSheet = true
+            }
+            Button("취소", role: .cancel) { model.pendingStemAction = nil }
+        } message: {
+            Text(Self.sixStemNoticeText)
+        }
+    }
+
+    /// 6스템 분리 (연구용): what the user agrees to before HTDemucs-6s is downloaded.
+    static var sixStemNoticeText: String {
+        String(localized: "보컬·드럼·베이스·기타·건반·그 밖, 6개로 나눠요. HTDemucs-6s 가중치는 연구·과학 목적 전용(facebookresearch/demucs#327)이고, 기타·건반은 Meta 내부 CC-BY-NC(비상업) 데이터로도 학습됐어요. 연구·시험용으로만 쓰고, 상업 발매곡에는 DAW나 상용 도구에서 만든 외부 무손실 WAV 스템을 가져와 쓰세요. Apple Silicon Mac(MLX)에서만 돌아가며, 처음에 제3자 저장소(Hugging Face, 약 105 MB)에서 내려받아요.")
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

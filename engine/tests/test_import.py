@@ -6,11 +6,10 @@ import zipfile
 import numpy as np
 import pytest
 
-import subprocess
 from pathlib import Path
 
 from aftertake_engine.importer import import_song
-from aftertake_engine.project import ProjectError, decode, encode, ffmpeg, read_json
+from aftertake_engine.project import ProjectError, decode, encode, read_json
 from aftertake_engine.songfile import SongFormatError, parse_song
 from oshelp import symlink
 
@@ -292,7 +291,9 @@ def test_import_single_audio_file_and_rejects_unsupported(tmp_path, monkeypatch)
     assert (downloads / "lyrics.txt").read_text(encoding="utf-8") == "should be ignored for single file"
 
     mp3_file = downloads / "Single Take.mp3"
-    subprocess.run([ffmpeg(), "-v", "error", "-y", "-i", str(wav_file), "-b:a", "192k", str(mp3_file)], check=True)
+    # the release ffmpeg is an LGPL build with no MP3 encoder (it decodes MP3 only): two seconds of silent
+    # MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz, mono) stand in for a Suno MP3 download
+    mp3_file.write_bytes((bytes([0xFF, 0xFB, 0x90, 0xC0]) + bytes(413)) * 77)
     dst_mp3 = import_song(mp3_file, log=lambda *_: None)
     meta_mp3 = read_json(dst_mp3 / "project.json")
     assert meta_mp3["title"] == "Single Take" and meta_mp3["audio"] == "audio.mp3"

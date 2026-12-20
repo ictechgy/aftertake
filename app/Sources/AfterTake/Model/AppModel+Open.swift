@@ -122,12 +122,14 @@ extension AppModel {
         knownProjects = Set(projectList.map(\.path))
         seededKnownProjects = true
         if !Self.debugRun { startProjectWatch() }
+        #if DEBUG || AFTERTAKE_TESTHOOKS
         if let debug = ProcessInfo.processInfo.environment["AFTERTAKE_OPEN"] {   // debug: open this folder, remember nothing
             let last = UserDefaults.standard.string(forKey: "lastProject")
             open(URL(fileURLWithPath: debug))
             UserDefaults.standard.set(last, forKey: "lastProject")
             return
         }
+        #endif
         if let p = UserDefaults.standard.string(forKey: "lastProject"),
            FileManager.default.fileExists(atPath: p + "/project.json") {
             open(URL(fileURLWithPath: p))

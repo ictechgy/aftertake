@@ -5,7 +5,8 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 ## Build and test
 - Engine: `cd engine && uv run pytest -q` (base deps stay minimal: `+mido`, `+python-stretch`; optional AI extras `--extra ml-onnx`, `--extra ml-mlx`)
 - App: `cd app && swift test`; bundle with `scripts/build-app.sh [--open]`
-- To check the UI without screen-recording permission, use the snapshot env vars in README "Debugging".
+- To check the UI without screen-recording permission, use the snapshot env vars in README "Debugging" (a debug build, or `scripts/build-app.sh --test-hooks`).
+- Self-contained DMG (own Python engine, no uv): `scripts/build-lgpl-ffmpeg-mac.sh` once, then `scripts/package-dmg.sh --version X.Y.Z --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg` (clean tree, Developer ID); notarize only with `--notarize --keychain-profile`. Source builds are `com.coden.AfterTake.dev`.
 
 ## Rules
 - Song folders are read-only. Use song data only for songs the user names, and work on copies (`import` copies audio into `projects/`).

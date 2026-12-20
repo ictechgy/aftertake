@@ -204,7 +204,7 @@ enum BeatSongBridge {
     }
 
     private static func midiPreview(song: URL, stage: URL, batch: BeatAudioBatch, engine: URL) throws -> BeatDocument {
-        guard let uv = Paths.uv else { throw Failure.midi }
+        guard let command = Paths.engineCommand(engineDirectory: engine) else { throw Failure.midi }
         let dir = try BeatAudioFiles.directory(song)
         defer { Darwin.close(dir) }
         let midi = try BeatAudioFiles.childDirectory("midi", in: dir)
@@ -232,9 +232,8 @@ enum BeatSongBridge {
         let timing = input.appendingPathComponent("clock.json")
         try JSONEncoder().encode(clock).write(to: timing)
         let process = Process(), output = Pipe()
-        process.executableURL = URL(fileURLWithPath: uv)
-        process.arguments = ["run", "--project", engine.path, "aftertake-engine", "beat-import-midi", "--preview",
-                             "--song-clock", "--", input.path]
+        process.executableURL = command.executableURL
+        process.arguments = command.arguments(["beat-import-midi", "--preview", "--song-clock", "--", input.path])
         process.environment = Paths.engineEnvironment
         process.standardInput = try FileHandle(forReadingFrom: timing)
         process.standardOutput = output
@@ -447,11 +446,11 @@ enum BeatSongBridge {
         throw BeatAudioError.unsafePath
     }
 
-    static func exportMIDI(from source: URL, to target: URL, uv: String, engine: URL,
+    static func exportMIDI(from source: URL, to target: URL, command: EngineCommand,
                            environment: [String: String]) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: uv)
-        process.arguments = ["run", "--project", engine.path, "aftertake-engine", "beat-midi", source.path, "--out", target.path]
+        process.executableURL = command.executableURL
+        process.arguments = command.arguments(["beat-midi", source.path, "--out", target.path])
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -520,18 +519,19 @@ extension AppModel {
             beat.refreshLinkedSong()
             if let linked = beat.linkedSongURL { open(linked); return }
         }
-        guard let uv = Paths.uv else { beat.showError(String(localized: "uv를 찾지 못했어요")); return }
-        guard Paths.engineReady else { beat.showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
+        refreshEnvironmentStatus(force: false)
+        guard let command = engineCommand else { beat.showError(String(localized: "uv를 찾지 못했어요")); return }
+        guard engineReady else { beat.showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
         guard beat.flush(forEngine: true) else { return }
         beat.bridgingSong = true
         beat.status = String(localized: "곡 프로젝트 만드는 중…")
         let doc = beat.doc, root = beat.root, title = beat.title
-        let bank = beat.soundBank, loader = beat.sampleLoader, engine = Paths.engineDir, env = Paths.engineEnvironment
+        let bank = beat.soundBank, loader = beat.sampleLoader, env = Paths.engineEnvironment
         beat.buildQueue.async { [weak self, weak beat] in
             let result = Result {
                 let snap = BeatScheduler(soundBank: bank, projectRoot: root, sampleLoader: loader).build(doc, offline: true)
                 return try BeatSongBridge.createSong(from: doc, beatRoot: root, title: title, snapshot: snap) {
-                    try BeatSongBridge.exportMIDI(from: $0, to: $1, uv: uv, engine: engine, environment: env)
+                    try BeatSongBridge.exportMIDI(from: $0, to: $1, command: command, environment: env)
                 }
             }
             DispatchQueue.main.async {

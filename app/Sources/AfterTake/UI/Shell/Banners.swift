@@ -98,6 +98,47 @@ struct GlobalActivityBanner: View {
     }
 }
 
+/// The app runs from the disk image or App Translocation's temporary copy (`Paths.appIsTranslocated`): one line
+/// asking to move it to 응용 프로그램 first, closable for this run.
+struct TranslocationBanner: View {
+    @State private var dismissed = false
+
+    var body: some View {
+        if !dismissed {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.app")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(Theme.accentText))
+                Text("응용 프로그램 폴더로 옮긴 뒤 다시 여세요. 지금은 디스크 이미지나 임시 위치에서 실행 중이라 AI 연결과 업데이트가 제대로 동작하지 않을 수 있어요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("응용 프로그램 폴더 열기") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
+                }
+                .buttonStyle(OutlineButtonStyle())
+                Button {
+                    dismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(Theme.sub))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "닫기"))
+                .accessibilityLabel(String(localized: "닫기"))
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(alignment: .leading) { Rectangle().fill(Color(Theme.accent)).frame(width: 3) }
+            .studioBar()
+        }
+    }
+}
+
 struct GlobalErrorBanner: View {
     @ObservedObject var model: AppModel
     let error: AppModel.AppError

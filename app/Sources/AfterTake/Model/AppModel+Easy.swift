@@ -384,7 +384,7 @@ extension AppModel {
     func autoCheckupIfNeeded(allowInTests: Bool = false) {
         guard shouldAutoRunCheckup, allowInTests || !Self.underTest, let root else { return }
         refreshEnvironmentStatus(force: false)
-        guard Paths.uv != nil, engineDirPresent else { return }
+        guard engineReady else { return }
         autoCheckupTriedRoot = root
         runCheckup()
     }

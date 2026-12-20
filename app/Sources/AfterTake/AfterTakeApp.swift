@@ -10,16 +10,50 @@ struct AfterTakeApp: App {
 
     init() { Self.carryOverOldSettings() }
 
-    /// The app was called SongStudio (bundle local.songstudio.app) until 2026-11. Copy its saved settings
-    /// (last project, hints seen, view toggles) once so the rename doesn't reset them.
+    /// Bundle IDs the app had before `com.coden.AfterTake`, newest first, each with the flag that marks it carried
+    /// over: SongStudio (`local.songstudio.app`) until 2026-11, then `local.aftertake.app` until the signed release.
+    /// Source builds (`build-app.sh`) are `com.coden.AfterTake.dev` since the DMG took `com.coden.AfterTake`: a dev
+    /// build takes the settings the source builds had under that ID, once. The DMG's app never copies a dev build's.
+    static let legacySettingsDomains: [(domain: String, flag: String)] = [
+        ("com.coden.AfterTake", "carriedOverReleaseBundleID"),
+        ("local.aftertake.app", "carriedOverLocalAfterTake"),
+        ("local.songstudio.app", "carriedOverSongStudio"),
+    ]
+
+    /// Copy the saved settings of the app's earlier bundle IDs (last project, hints seen, view toggles) once each, so a
+    /// new bundle ID doesn't reset them. A setting already here wins; newer domains are read first; window frames stay.
     static func carryOverOldSettings() {
-        let d = UserDefaults.standard
-        guard !AppModel.debugRun, !d.bool(forKey: "carriedOverSongStudio"),
-              let old = d.persistentDomain(forName: "local.songstudio.app") else { return }
-        for (key, value) in old where !key.hasPrefix("NSWindow Frame") && d.object(forKey: key) == nil {
-            d.set(value, forKey: key)
+        guard !AppModel.debugRun else { return }
+        carryOverOldSettings(into: .standard, currentBundleID: Bundle.main.bundleIdentifier) {
+            UserDefaults.standard.persistentDomain(forName: $0)
         }
-        d.set(true, forKey: "carriedOverSongStudio")
+    }
+
+    /// Whether a saved setting of an earlier bundle ID is carried over. Window frames never are; nor, while the iPhone
+    /// app is not released, any AfterTake Link setting (on/off, 같은 Wi-Fi, the server ID, paired devices and their
+    /// token hashes), so a source build's old Link server can never come back on in the release.
+    nonisolated static func carriesOverSetting(_ key: String, phoneLinkAvailable: Bool = AppModel.phoneLinkAvailable) -> Bool {
+        if key.hasPrefix("NSWindow Frame") { return false }
+        if !phoneLinkAvailable, key.lowercased().hasPrefix("aftertakelink") { return false }
+        return true
+    }
+
+    /// The carry-over itself: what `legacyDomain` returns for each earlier ID is copied into `defaults`. The IDs carried.
+    @discardableResult
+    static func carryOverOldSettings(into defaults: UserDefaults, currentBundleID: String?,
+                                     phoneLinkAvailable: Bool = AppModel.phoneLinkAvailable,
+                                     legacyDomain: (String) -> [String: Any]?) -> [String] {
+        var carried: [String] = []
+        for (domain, flag) in legacySettingsDomains where domain != currentBundleID && !defaults.bool(forKey: flag) {
+            guard let old = legacyDomain(domain) else { continue }
+            for (key, value) in old where carriesOverSetting(key, phoneLinkAvailable: phoneLinkAvailable)
+                && defaults.object(forKey: key) == nil {
+                defaults.set(value, forKey: key)
+            }
+            defaults.set(true, forKey: flag)
+            carried.append(domain)
+        }
+        return carried
     }
 
     var body: some Scene {
@@ -39,7 +73,8 @@ struct AfterTakeApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("노래 파일·ZIP·폴더 가져오기…") { Panels.importSong(model) }.keyboardShortcut("i")
-                Button("새 비트…") { Panels.newBeat(model) }.keyboardShortcut("n")
+                Button("새 비트…") { model.requestNewBeat() }.keyboardShortcut("n")
+                    .disabled(model.isImportingOrCreating)
                 Button("프로젝트 열기…") { Panels.openProject(model) }.keyboardShortcut("o")
                 Menu("프로젝트") {
                     ForEach(model.projectList, id: \.path) { url in
@@ -120,11 +155,14 @@ struct AfterTakeApp: App {
                 Divider()
                 Button("단축키 보기…") { model.showShortcuts = true }.keyboardShortcut("/")
                 Divider()
-                Button("iPhone 연결 (AfterTake Link)…") { model.showLinkSheet = true }
+                Button("iPhone 연결 (AfterTake Link)…") { model.openPhoneLink() }
                 Divider()
                 Button("엔진 및 AI 연결 안내…") { model.showSetupGuide = true }
                 Divider()
                 Button("이용 안내 · 라이선스 및 모델 고지…") { model.showNoticesSheet = true }
+                Divider()
+                Button("업데이트 확인…") { NSWorkspace.shared.open(AppLinks.releases) }
+                Button("문제 제보…") { NSWorkspace.shared.open(AppLinks.issues) }
             }
         }
     }
@@ -150,9 +188,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { Self.returnKeysToTimeline(after: e, beat: self?.model?.beat) }
             return e
         }
-        // Esc while typing a memo ends typing, so ↑ ↓, Esc and 1-9 work again (a text view keeps Esc for itself)
+        // Esc while typing a memo ends typing, so ↑ ↓, Esc and 1-9 work again (a text view keeps Esc for itself).
+        // Space, the arrows, Home and Esc while a button, picker or pane (not text) has the focus in the song
+        // window go to the timeline, as if it had the focus (Space played the focused button before).
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            MainActor.assumeIsolated { Self.escapeLeavesText(e, beat: self?.model?.beat) } ? nil : e
+            MainActor.assumeIsolated {
+                if Self.escapeLeavesText(e, beat: self?.model?.beat) { return nil }
+                if let timeline = Self.timelineKeyTarget(for: e, model: self?.model) {
+                    timeline.keyDown(with: e)
+                    return nil
+                }
+                return e
+            }
         }
         // Debug: AFTERTAKE_SNAPSHOT=/path.png [AFTERTAKE_SNAPSHOT_DELAY=6] saves the window as an image.
         let env = ProcessInfo.processInfo.environment
@@ -165,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG || AFTERTAKE_TESTHOOKS
         if let script = env["AFTERTAKE_SCRIPT"], let model { DebugScript.start(path: script, model: model) }
         #endif
+        // Debug and test-hook builds only (scripts/build-app.sh --test-hooks): the signed release has none of it
+        #if DEBUG || AFTERTAKE_TESTHOOKS
         if let path = env["AFTERTAKE_SNAPSHOT"] {
             let delay = Double(env["AFTERTAKE_SNAPSHOT_DELAY"] ?? "6") ?? 6
             // AFTERTAKE_SNAPSHOT_SETTLE: how long before the image the settings below are applied (a marker's
@@ -252,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { Self.snapshot(to: path) }
         }
+        #endif
     }
 
     @MainActor
@@ -284,6 +334,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             beat.cancelTempoEdit()
             return true
         }
+        return false
+    }
+
+    /// The keys the timeline takes even when another control has the focus: Space, ←, →, ↓, ↑, Home, Esc.
+    static let timelineKeyCodes: Set<UInt16> = [49, 123, 124, 125, 126, 115, 53]
+
+    /// The timeline that should take this key although it is not the first responder, or nil to let the key go its
+    /// usual way: only in the song window (not the beat screen or the start screen), with no sheet, alert,
+    /// confirmation or modal window up, without ⌘ / ⌃ / ⌥ (menu shortcuts), and never while text is being edited.
+    @MainActor
+    static func timelineKeyTarget(for e: NSEvent, model: AppModel?) -> TimelineContentView? {
+        guard e.type == .keyDown, timelineKeyCodes.contains(e.keyCode),
+              e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              let model, model.root != nil, model.beat == nil, !model.anyModalOrAlertOpen,
+              NSApp.modalWindow == nil,
+              let win = e.window, win.attachedSheet == nil, !win.isSheet, !(win is NSPanel),
+              let timeline = TimelineContentView.keys, timeline.window === win,
+              win.firstResponder !== timeline, !isEditableText(win.firstResponder)
+        else { return nil }
+        return timeline
+    }
+
+    /// Text being typed into: an editable text view (a field editor, a memo) or an editable text or search field.
+    @MainActor
+    static func isEditableText(_ responder: NSResponder?) -> Bool {
+        if let text = responder as? NSTextView { return text.isEditable }
+        if let field = responder as? NSTextField { return field.isEditable }   // NSSearchField included
         return false
     }
 
@@ -342,6 +419,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model?.stopLinkServerForQuit()
         }
     }
+}
+
+/// 도움말 → 업데이트 확인… / 문제 제보…: the project's public GitHub pages. The app never checks for updates by
+/// itself or sends anything; these only open the browser.
+enum AppLinks {
+    static let releases = URL(string: "https://github.com/ictechgy/aftertake/releases")!
+    static let issues = URL(string: "https://github.com/ictechgy/aftertake/issues")!
 }
 
 @MainActor
@@ -443,7 +527,7 @@ enum Panels {
     }
 
     /// 새 비트: a simple name first, then the full-window Vibe Picker chooses the starting mood.
-    static func newBeat(_ model: AppModel) {
+    static func newBeat(_ model: AppModel, betaAcknowledged: Bool = false) {
         let a = NSAlert()
         a.messageText = String(localized: "새 비트")
         a.informativeText = String(localized: "이름을 정하면 다음 화면에서 분위기를 들어 보고 고를 수 있어요.")
@@ -457,7 +541,8 @@ enum Panels {
         let title = name.stringValue.trimmingCharacters(in: .whitespaces)
         model.newBeat(title: title.isEmpty ? String(localized: "새 비트") : title,
                       template: .boomBap,
-                      showVibePicker: true)
+                      showVibePicker: true,
+                      betaAcknowledged: betaAcknowledged)
     }
 
     static func openProject(_ model: AppModel) {

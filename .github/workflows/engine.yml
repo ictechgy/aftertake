@@ -12,6 +12,8 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "app/Resources/AppIcon.icns"
+      # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
+      - "scripts/bundle-mac-engine.py"
   pull_request:
     paths:
       - "engine/**"
@@ -20,6 +22,8 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "app/Resources/AppIcon.icns"
+      # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
+      - "scripts/bundle-mac-engine.py"
   workflow_dispatch:
 
 permissions:

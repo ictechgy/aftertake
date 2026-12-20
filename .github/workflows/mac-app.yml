@@ -53,7 +53,12 @@ jobs:
           python3 scripts/export-winui-strings.py --check
           python3 scripts/generate-onboarding-lottie.py --check
           python3 scripts/generate-spotlight-lottie.py --check
-      - name: Test
+      - name: Check the release scripts' shell syntax
+        run: |
+          bash -n scripts/build-app.sh
+          bash -n scripts/package-dmg.sh
+          bash -n scripts/build-lgpl-ffmpeg-mac.sh
+      - name: Test (BundledEngineTests included)
         run: swift test --package-path app
 
   ios:

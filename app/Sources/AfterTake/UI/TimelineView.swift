@@ -357,16 +357,31 @@ final class TimelineContainer: NSView {
         model.$marks.sink(receiveValue: later).store(in: &bag)
         model.$selection.sink(receiveValue: later).store(in: &bag)
         model.$adHocLoopRange.sink(receiveValue: later).store(in: &bag)
+        // after the detail stage has opened (its own sink scrolls to the top first) and the view has laid out:
+        // two turns of the main queue, then the layout read fresh
         model.$revealStemsToken.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async {
-                guard let self else { return }
-                let L = self.content.layout
-                guard L.detailOpen, L.maxScrollY > 0 else { return }
-                let targetY = max(0, L.stemsHeaderRect != .zero ? L.stemsHeaderRect.minY - L.pinnedHeight : L.maxScrollY)
-                self.content.scrollY = min(L.maxScrollY, targetY)
-                self.placeControls()
-                self.reportSpotlightRects(immediate: true)
-                redraw()
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.layoutSubtreeIfNeeded()
+                    self.content.revealStemRows()
+                    self.placeControls()
+                    self.reportSpotlightRects(immediate: true)
+                    redraw()
+                }
+            }
+        }.store(in: &bag)
+        // a stem chip in the stem pane: its row in view and lit, also when no scroll is needed
+        model.$focusStemToken.dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    guard let self, let part = self.model?.focusStemPart else { return }
+                    self.layoutSubtreeIfNeeded()
+                    self.content.focusStem(part)
+                    self.placeControls()
+                    self.reportSpotlightRects(immediate: true)
+                    redraw()
+                }
             }
         }.store(in: &bag)
         // another marker (or none): its lanes from the top, the original first
@@ -644,9 +659,12 @@ struct StageControlBar: View {
                         .disabled(model.splittingStems || !model.canImportMIDI)
                     Button("4스템 분리") { model.pendingStemAction = .localFourStems }
                         .disabled(model.splittingStems || !model.canImportMIDI)
+                    Button("6스템 분리 (연구용)") { model.pendingStemAction = .localSixStems }
+                        .disabled(model.splittingStems || !model.canImportMIDI || !SetupGuideSheet.isAppleSilicon)
                     Divider()
                     Button("외부 스템 가져오기…") { Panels.importStems(model) }
                         .disabled(!model.canImportMIDI)
+                    Button("12스템 외부 러너 설정 (DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
                     Button("자세한 설정…") { model.showTool(.stems) }
                 }
             } label: {
@@ -1029,6 +1047,68 @@ final class TimelineContentView: NSView {
         scrollY = 0
     }
 
+    /// The scroll that puts `top` (a row, or the header strip over it) at the top of the detail viewport when
+    /// `row` is not wholly in view; the scroll unchanged when it is. Rects are in view coordinates at `scrollY`.
+    static func scrollToShow(row: CGRect, top: CGFloat, viewport: CGRect, scrollY: CGFloat, maxScrollY: CGFloat) -> CGFloat {
+        guard row != .zero, viewport != .zero else { return scrollY }
+        if row.minY >= viewport.minY - 0.5, row.maxY <= viewport.maxY + 0.5 { return scrollY }
+        return min(maxScrollY, max(0, scrollY + (top - viewport.minY)))
+    }
+
+    /// 스템 줄 보기 / 스템 안내 보기: the stem group's header strip (or its folded row) at the top of the viewport.
+    func revealStemRows() {
+        let L = layout
+        guard L.detailOpen else { return }
+        let group = L.stemsHeaderRect != .zero
+            ? L.stemsHeaderRect.union(L.stemsLane)
+            : L.stemsFoldLane
+        guard group != .zero else { return }
+        // the whole group need not fit: its top is what is shown
+        let head = CGRect(x: group.minX, y: group.minY, width: group.width, height: min(group.height, TimelineLayout.stemHeader + 1))
+        scrollY = Self.scrollToShow(row: head, top: group.minY, viewport: L.visibleDetailViewport,
+                                    scrollY: clampedScrollY(L), maxScrollY: L.maxScrollY)
+    }
+
+    private func clampedScrollY(_ L: TimelineLayout) -> CGFloat { min(L.maxScrollY, max(0, scrollY)) }
+
+    /// The stem row lit after its chip in the stem pane was pressed, until `until`.
+    private(set) var flashStem: (part: String, until: Date)?
+    private var flashTimer: Timer?
+    static let stemFlashSeconds: TimeInterval = 1.2
+
+    /// A stem chip: scroll the part's row into view (with the group's header strip when there is room) and light it.
+    func focusStem(_ part: String) {
+        guard let model else { return }
+        let L = layout
+        guard L.detailOpen,
+              let i = (model.stems?.present ?? []).prefix(L.stemCount).firstIndex(where: { $0.part == part })
+        else { return }
+        let row = L.stemRect(i)
+        let top = L.stemsHeaderRect == .zero ? row.minY
+            : (row.maxY - L.stemsHeaderRect.minY <= L.visibleDetailViewport.height ? L.stemsHeaderRect.minY : row.minY)
+        scrollY = Self.scrollToShow(row: row, top: top, viewport: L.visibleDetailViewport,
+                                    scrollY: clampedScrollY(L), maxScrollY: L.maxScrollY)
+        flashStem = (part, Date().addingTimeInterval(Self.stemFlashSeconds))
+        flashTimer?.invalidate()
+        flashTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] t in
+            MainActor.assumeIsolated {
+                guard let self else { t.invalidate(); return }
+                self.needsDisplay = true
+                if let f = self.flashStem, f.until.timeIntervalSinceNow <= 0 {
+                    self.flashStem = nil
+                    t.invalidate()
+                }
+            }
+        }
+        needsDisplay = true
+    }
+
+    /// How strongly the lit stem row shows: full for most of the flash, fading out over its last 0.5 s.
+    static func stemFlashAlpha(remaining: TimeInterval) -> CGFloat {
+        guard remaining > 0 else { return 0 }
+        return CGFloat(min(1, remaining / 0.5))
+    }
+
     /// Called when the bottom detail stage opens so it zooms onto the open marker/selection and reveals the
     /// spectrogram if enabled. Idempotent across synchronous calls and Combine delivery.
     func detailStageDidOpen() {
@@ -1287,6 +1367,18 @@ final class TimelineContentView: NSView {
         if L.stemCount > 0 {
             laneFrame(ctx, L.stemsHeaderRect, body: Theme.surface)
             for i in 0..<L.stemCount { laneFrame(ctx, L.stemRect(i), ends: i == L.stemCount - 1) }
+            if let f = flashStem,
+               let i = (model.stems?.present ?? []).prefix(L.stemCount).firstIndex(where: { $0.part == f.part }) {
+                let a = Self.stemFlashAlpha(remaining: f.until.timeIntervalSinceNow)
+                if a > 0 {
+                    let r = L.stemRect(i).insetBy(dx: 1, dy: 1)
+                    ctx.setFillColor(Theme.accent.withAlphaComponent(0.16 * a).cgColor)
+                    ctx.fill(r)
+                    ctx.setStrokeColor(Theme.accent.withAlphaComponent(0.9 * a).cgColor)
+                    ctx.setLineWidth(1.5)
+                    ctx.stroke(r.insetBy(dx: 0.75, dy: 0.75))
+                }
+            }
         }
         laneFrame(ctx, L.stemsFoldLane, body: Theme.surface, ends: true)
         let spectroLanes = L.spectroLanes

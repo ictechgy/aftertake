@@ -144,10 +144,12 @@ def resolve(path) -> Path:
     return Path(_plain(str(p))) if IS_WINDOWS else p
 
 
-def trusted_file(path, *, allow_root: bool = False) -> bool:
+def trusted_file(path, *, allow_root: bool = False, any_owner: bool = False) -> bool:
     """A regular file, not a link, that others cannot have written: for code the engine is about to load.
-    POSIX: owned by this user (or root with `allow_root`) and not group- or world-writable. Windows has no
-    such mode bits; there the caller's checksum is the check."""
+    POSIX: owned by this user (or root with `allow_root`) and not group- or world-writable. `any_owner`: a
+    file inside the signed app that another account of this Mac copied to /Applications; whoever owns it,
+    neither it nor its folder may be group- or world-writable (the caller checks its checksum as well).
+    Windows has no such mode bits; there the caller's checksum is the check."""
     try:
         st = os.lstat(path)
     except OSError:
@@ -156,8 +158,16 @@ def trusted_file(path, *, allow_root: bool = False) -> bool:
         return False
     if IS_WINDOWS:
         return True
+    if (st.st_mode & 0o022) != 0:
+        return False
+    if any_owner:
+        try:
+            folder = os.lstat(os.path.dirname(os.path.abspath(path)))
+        except OSError:
+            return False
+        return (folder.st_mode & 0o022) == 0
     owners = (os.getuid(), 0) if allow_root else (os.getuid(),)
-    return st.st_uid in owners and (st.st_mode & 0o022) == 0
+    return st.st_uid in owners
 
 
 # -- locks ------------------------------------------------------------------------------------------

@@ -136,7 +136,10 @@ extension AppModel {
 
     // MARK: - Link Server Lifecycle
 
+    /// At launch: the Link server starts only when the feature is available and the user turned it on. While the
+    /// iPhone app is not released (`phoneLinkAvailable` false) it returns at once: no server, no Bonjour, no address.
     func startLinkServerIfEnabled() {
+        guard Self.phoneLinkAvailable else { return }
         linkAddresses = AfterTakeLinkServer.verifiedTailscaleIPv4Addresses()
         linkPairedDevices = linkDeviceStore.devices()
         guard !Self.debugRun, NSClassFromString("XCTestCase") == nil else { return }
@@ -187,6 +190,7 @@ extension AppModel {
     }
 
     func startLinkServer(port: UInt16 = 48120) {
+        guard Self.linkServerAllowed else { return }
         refreshLinkNetworkInfo()
         if linkServer != nil, linkRunning {
             if showLinkSheet {

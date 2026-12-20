@@ -26,6 +26,8 @@ extension AppModel {
         if engineUVPath != uv { engineUVPath = uv }
         let dirOK = FileManager.default.fileExists(atPath: engineDirectory.appendingPathComponent("pyproject.toml").path)
         if engineDirPresent != dirOK { engineDirPresent = dirOK }
+        let bundled = Paths.engineBundled
+        if engineBundled != bundled { engineBundled = bundled }
 
         let stamp = ProjectFiles.stamp(at: mcpURL)
         guard force || stamp != lastMCPStamp else {
@@ -77,12 +79,37 @@ extension AppModel {
         status = summary
     }
 
-    /// The engine could not be started at all (no uv, or no engine folder): its own error is already up.
+    /// The engine could not be started at all (no uv, no engine folder, or a DMG install's engine damaged): its own
+    /// error is already up.
     static func isUVMissing(_ text: String) -> Bool {
         text.contains(String(localized: "uv를 찾지 못했어요")) || text.contains(String(localized: "엔진 폴더를 찾지 못했어요"))
+            || text.contains(String(localized: "내장 엔진이 손상됐어요"))
+    }
+
+    /// What the engine's runner reports when there is nothing to run: uv is missing (a source build), or the DMG
+    /// install's own engine is (reinstalling is the only fix).
+    static var engineMissingText: String {
+        Paths.bundledEngineBroken ? String(localized: "내장 엔진이 손상됐어요") : String(localized: "uv를 찾지 못했어요")
+    }
+
+    /// A DMG install whose engine is missing or damaged: reinstall from the DMG (never uv, which it does not use).
+    func presentReinstallError(detail: String? = nil) {
+        let msg = String(localized: "내장 엔진이 손상됐어요")
+        presentError(
+            title: String(localized: "앱의 내장 엔진을 찾지 못했어요"),
+            summary: String(localized: "AfterTake 안의 오디오 처리 엔진이 없거나 손상됐어요. 응용 프로그램 폴더의 AfterTake를 지우고 DMG에서 앱을 다시 설치하세요. 곡과 프로젝트는 그대로 남아요."),
+            detail: detail,
+            actions: [AppError.Action(label: String(localized: "설치 및 연결 안내"), primary: true, kind: .openSetupGuide)]
+        )
+        suppressToastForStatus = msg
+        status = msg
     }
 
     func presentUVMissingError(detail: String? = nil) {
+        if Paths.bundledEngineBroken {
+            presentReinstallError(detail: detail)
+            return
+        }
         let msg = String(localized: "uv를 찾지 못했어요")
         presentError(
             title: String(localized: "엔진(uv)을 찾지 못했어요"),
@@ -115,8 +142,8 @@ extension AppModel {
             importSong(urls, slug: slug, mode: mode, stemOptions: stemOptions)
         case .openExistingProject(let url):
             open(url)
-        case .retryNewBeat(let title, let template, let showVibePicker):
-            newBeat(title: title, template: template, showVibePicker: showVibePicker)
+        case .retryNewBeat(let title, let template, let showVibePicker, let betaAcknowledged):
+            newBeat(title: title, template: template, showVibePicker: showVibePicker, betaAcknowledged: betaAcknowledged)
         case .retryLocalStems(let mode, let quality, let model, let acceptResearch):
             separateLocalStems(mode: mode, quality: quality, fourStemModel: model, acceptResearchWeights: acceptResearch)
         case .retryMIDI(let url):
@@ -195,12 +222,12 @@ extension AppModel {
         done: @escaping (_ ok: Bool, _ cancelled: Bool, _ text: String) -> Void
     ) -> Bool {
         refreshEnvironmentStatus(force: false)
-        guard let uv = Paths.uv else {
+        guard let command = engineCommand else {
             presentUVMissingError()
-            done(false, false, "✗ " + String(localized: "uv를 찾지 못했어요"))
+            done(false, false, "✗ " + Self.engineMissingText)
             return false
         }
-        guard engineDirPresent else {
+        guard command.isBundled || engineDirPresent else {
             presentEngineMissingError()
             done(false, false, "✗ " + String(localized: "엔진 폴더를 찾지 못했어요"))
             return false
@@ -210,10 +237,9 @@ extension AppModel {
         activeJobs.append(AppJob(id: jobID, kind: kind, title: title, detail: initialDetail, cancellable: cancellable))
         if projectFiles != nil { projectJobIDs.insert(jobID) }
 
-        let engine = engineDirectory.path
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: uv)
-        p.arguments = ["run", "--project", engine, "aftertake-engine"] + args
+        p.executableURL = command.executableURL
+        p.arguments = command.arguments(args)
         var env = Paths.engineEnvironment
         for (k, v) in extraEnv { env[k] = v }
         p.environment = env

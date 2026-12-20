@@ -139,6 +139,36 @@ def test_the_bundles_ffmpeg_is_the_one_beside_its_python(tmp_path, windows):
     assert P.bundled_ffmpeg("", windows=windows) is None             # an embedded Python without a path
 
 
+@pytest.mark.parametrize("program", ["python3", "python3.12"])
+def test_the_mac_bundles_ffmpeg_sits_beside_the_python_folder(tmp_path, program):
+    """The Mac app's layout (scripts/bundle-mac-engine.py): `engine/python/bin/python3[.12]` and
+    `engine/ffmpeg`, in a folder with spaces and Hangul, reached through the `python3` link as the app runs it."""
+    engine = tmp_path / "AfterTake 한글.app" / "Contents" / "Resources" / "engine"
+    real = engine / "python" / "bin" / "python3.12"
+    real.parent.mkdir(parents=True)
+    real.write_bytes(b"")
+    link = real.with_name("python3")
+    os.symlink("python3.12", link)
+    ff = engine / "ffmpeg"
+    ff.write_bytes(b"")
+    exe = real if program == "python3.12" else link
+    assert P.bundled_ffmpeg(str(exe), windows=False) == ff.resolve()
+    assert P.bundled_ffmpeg(str(exe), windows=True) is None          # python3 never takes ffmpeg.exe
+    # a relocatable Python's own ffmpeg beside its bin/ comes first
+    own = engine / "python" / "ffmpeg"
+    own.write_bytes(b"")
+    assert P.bundled_ffmpeg(str(exe), windows=False) == own.resolve()
+    own.unlink()
+    ff.unlink()
+    assert P.bundled_ffmpeg(str(exe), windows=False) is None
+    # two levels up is only looked at from a bin/ folder: <x>/python.exe never reaches <x>/../../ffmpeg
+    win = tmp_path / "w" / "engine" / "python" / "python.exe"
+    win.parent.mkdir(parents=True)
+    win.write_bytes(b"")
+    (tmp_path / "w" / "ffmpeg.exe").write_bytes(b"")
+    assert P.bundled_ffmpeg(str(win), windows=True) is None
+
+
 def test_ffmpeg_is_looked_for_in_order(tmp_path, monkeypatch):
     """IMAGEIO_FFMPEG_EXE, AFTERTAKE_FFMPEG (each only when it names a file), the bundle's, imageio-ffmpeg's,
     PATH. A development `.venv` has no `<venv>/ffmpeg`, so there nothing changes."""
@@ -989,6 +1019,67 @@ def test_loaded_code_must_be_a_plain_file_nobody_else_could_write(tmp_path, monk
     monkeypatch.undo()
     symlink(tmp_path / "link.dll", lib)
     assert _os.trusted_file(tmp_path / "link.dll") is False
+
+
+@pytest.mark.skipif(_os.IS_WINDOWS, reason="owners and mode bits: POSIX")
+def test_the_apps_shipped_library_loads_whoever_installed_the_app(tmp_path, monkeypatch):
+    """Another account dragged AfterTake.app to /Applications: the shipped library is not this user's, yet it is
+    the signed app's own. Accepted when neither it nor its folder is group- or world-writable."""
+    folder = tmp_path / "prebuilt"
+    folder.mkdir(mode=0o755)
+    lib = folder / "aftertake_stretch.dylib"
+    lib.write_bytes(b"\xcf\xfa\xed\xfe")
+    lib.chmod(0o644)
+    monkeypatch.setattr(_os.os, "getuid", lambda: 4242)            # someone else owns it
+    assert _os.trusted_file(lib) is False and _os.trusted_file(lib, allow_root=True) is False
+    assert _os.trusted_file(lib, any_owner=True) is True
+    folder.chmod(0o777)
+    assert _os.trusted_file(lib, any_owner=True) is False          # a folder anyone could swap it in
+    folder.chmod(0o755)
+    lib.chmod(0o664)
+    assert _os.trusted_file(lib, any_owner=True) is False
+
+
+def test_the_bundled_engine_never_compiles_and_ignores_binaries_named_by_the_environment(tmp_path, monkeypatch):
+    from aftertake_engine import project
+
+    engine = tmp_path / "AfterTake.app" / "Contents" / "Resources" / "engine"
+    (engine / "python").mkdir(parents=True)
+    assert project.bundled_engine_root(str(engine / "python")) is None   # no manifest: not the app's engine
+    (engine / "bundle-manifest.json").write_text("{}", encoding="utf-8", newline="\n")
+    assert project.bundled_engine_root(str(engine / "python")) == engine.resolve()
+    assert project.bundled_engine_root() is None                         # this test run: a development venv
+    assert project.external_binaries_allowed() is True
+
+    other = tmp_path / "my-ffmpeg"
+    other.write_bytes(b"#!/bin/sh\n")
+    monkeypatch.setenv("AFTERTAKE_FFMPEG", str(other))
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(other))
+    monkeypatch.setenv("AFTERTAKE_STRETCH_LIB", str(other))
+    monkeypatch.delenv("AFTERTAKE_ALLOW_EXTERNAL_BINARIES", raising=False)
+    assert project.ffmpeg() == str(other)                                # development: as before
+    shipped = engine / "ffmpeg"
+    shipped.write_bytes(b"\xcf\xfa\xed\xfe")
+    monkeypatch.setattr(project, "bundled_engine_root", lambda prefix=None: engine)
+    monkeypatch.setattr(project, "bundled_ffmpeg", lambda *a, **k: shipped)
+    assert project.external_binaries_allowed() is False
+    assert project.ffmpeg() == str(shipped)                              # the app's own, whatever is set
+    assert _stretch_native._explicit() is None
+    monkeypatch.setenv("AFTERTAKE_ALLOW_EXTERNAL_BINARIES", "1")
+    assert project.external_binaries_allowed() is True and project.ffmpeg() == str(other)
+    monkeypatch.delenv("AFTERTAKE_ALLOW_EXTERNAL_BINARIES")
+
+    # no shipped library here: the bundled engine gives up without looking for a compiler (the clang++ stub
+    # would ask to install the command line tools) and without touching the cache
+    monkeypatch.setattr(_stretch_native, "prebuilt_path", lambda: tmp_path / "none" / "x.dylib")
+    monkeypatch.setattr(_os, "find_cxx", lambda: pytest.fail("looked for a compiler in the app's engine"))
+    monkeypatch.setenv("AFTERTAKE_NATIVE_CACHE", str(tmp_path / "cache"))
+    _stretch_native._LOADED.clear()
+    try:
+        assert _stretch_native._load_lib() is None
+    finally:
+        _stretch_native._LOADED.clear()
+    assert not (tmp_path / "cache").exists()
 
 
 # -- comparing songs: the file check without directory descriptors (Windows) -------------------------

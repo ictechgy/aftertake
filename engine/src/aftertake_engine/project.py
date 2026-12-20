@@ -40,25 +40,49 @@ def projects_root() -> Path:
 
 
 def bundled_ffmpeg(executable: str | None = None, windows: bool | None = None) -> Path | None:
-    """The one ffmpeg of the Windows app's bundle, beside the Python that runs the engine:
-    `<app>/engine/python/python.exe` -> `<app>/engine/ffmpeg.exe`, the file the Rust core also plays from
-    (scripts/bundle-win-engine.py moves imageio-ffmpeg's copy there). None when there is no such file, as in
-    a development `.venv`, where `<venv>/ffmpeg` is never made."""
+    """The one ffmpeg of an app bundle, beside the folder of the Python that runs the engine:
+    - Windows: `<app>/engine/python/python.exe` -> `<app>/engine/ffmpeg.exe`, the file the Rust core also plays
+      from (scripts/bundle-win-engine.py moves imageio-ffmpeg's copy there);
+    - macOS: `<engine>/python/bin/python3.12` -> `<engine>/ffmpeg` (python-build-standalone keeps its program
+      in `bin/`; scripts/bundle-mac-engine.py moves the copy there), or a relocatable Python's own
+      `<python>/ffmpeg` beside its `bin/`.
+    None when there is no such file, as in a development `.venv`, where `<venv>/ffmpeg` is never made."""
     exe = sys.executable if executable is None else executable
     if not exe:
         return None
     windows = _os.IS_WINDOWS if windows is None else windows
-    path = Path(exe).resolve().parent.parent / ("ffmpeg.exe" if windows else "ffmpeg")
-    return path if path.is_file() else None
+    name = "ffmpeg.exe" if windows else "ffmpeg"
+    folder = Path(exe).resolve().parent
+    candidates = [folder.parent / name]
+    if folder.name == "bin":                # <python>/bin/python3: the bundle's folder is one more level up
+        candidates.append(folder.parent.parent / name)
+    return next((p for p in candidates if p.is_file()), None)
+
+
+def bundled_engine_root(prefix: str | None = None) -> Path | None:
+    """The app's bundled engine folder when this Python is the one scripts/bundle-mac-engine.py put in it
+    (`<engine>/python` is `sys.prefix` and `<engine>/bundle-manifest.json` is there), else None (a development
+    `.venv`, a pip install)."""
+    root = Path(sys.prefix if prefix is None else prefix).resolve().parent
+    return root if (root / "bundle-manifest.json").is_file() else None
+
+
+def external_binaries_allowed() -> bool:
+    """Whether a bundled engine may run an ffmpeg or a stretch library named by the environment
+    (`IMAGEIO_FFMPEG_EXE`, `AFTERTAKE_FFMPEG`, `AFTERTAKE_STRETCH_LIB`): only with
+    `AFTERTAKE_ALLOW_EXTERNAL_BINARIES=1`. A development engine always may."""
+    return bundled_engine_root() is None or os.environ.get("AFTERTAKE_ALLOW_EXTERNAL_BINARIES") == "1"
 
 
 def ffmpeg() -> str:
-    """The ffmpeg to run: `IMAGEIO_FFMPEG_EXE`, then `AFTERTAKE_FFMPEG` (each when it names a file), then the
-    bundle's own (`bundled_ffmpeg`), then the one imageio-ffmpeg brings, else one on PATH."""
-    for var in ("IMAGEIO_FFMPEG_EXE", "AFTERTAKE_FFMPEG"):
-        named = os.environ.get(var)
-        if named and Path(named).is_file():
-            return named
+    """The ffmpeg to run: `IMAGEIO_FFMPEG_EXE`, then `AFTERTAKE_FFMPEG` (each when it names a file; in the app's
+    bundled engine only with `AFTERTAKE_ALLOW_EXTERNAL_BINARIES=1`), then the bundle's own (`bundled_ffmpeg`),
+    then the one imageio-ffmpeg brings, else one on PATH."""
+    if external_binaries_allowed():
+        for var in ("IMAGEIO_FFMPEG_EXE", "AFTERTAKE_FFMPEG"):
+            named = os.environ.get(var)
+            if named and Path(named).is_file():
+                return named
     if (bundled := bundled_ffmpeg()) is not None:
         return str(bundled)
     try:

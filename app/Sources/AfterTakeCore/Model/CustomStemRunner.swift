@@ -106,6 +106,8 @@ public enum CustomStemRunnerError: LocalizedError, Equatable, Sendable {
     case invalidTimeout(Int, Int)
     case duplicateID(String)
     case unsupportedSchema(Int)
+    /// A preset's `/path/to/...` example is still in the executable or an argument.
+    case placeholderPath(String)
 
     public var errorDescription: String? {
         switch self {
@@ -133,6 +135,8 @@ public enum CustomStemRunnerError: LocalizedError, Equatable, Sendable {
             return String(localized: "중복된 러너 ID가 있어요: \(rid)")
         case .unsupportedSchema(let version):
             return String(localized: "이 버전이 지원하지 않는 커스텀 러너 설정 버전이에요: \(version)")
+        case .placeholderPath(let value):
+            return String(localized: "예시 경로(/path/to/…)를 본인 컴퓨터의 실제 경로로 바꿔 주세요: \(value)")
         }
     }
 }
@@ -201,7 +205,18 @@ public enum CustomStemRunnerStore {
         return isValidID(limited) ? limited : "custom-runner"
     }
 
-    public static func validate(_ raw: CustomStemRunner, existingIDs: Set<String> = []) throws -> CustomStemRunner {
+    /// The preset examples that still stand in for the user's own paths (`/path/to/DeFormer/pixi.toml` …):
+    /// a runner with one of them is neither saved nor run.
+    public static let placeholderMarker = "/path/to/"
+
+    public static func placeholderPaths(executable: String, args: [String]) -> [String] {
+        ([executable] + args).filter { $0.contains(placeholderMarker) }
+    }
+
+    /// `rejectPlaceholders`: a runner being saved or run must not keep a preset's `/path/to/...`; one already in
+    /// `stem_runners.json` from an earlier version still loads (and is refused when it is run or saved again).
+    public static func validate(_ raw: CustomStemRunner, existingIDs: Set<String> = [],
+                                rejectPlaceholders: Bool = true) throws -> CustomStemRunner {
         let name = raw.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name.count > 80 || name.contains("\0") || name.contains("\r") || name.contains("\n") {
             throw CustomStemRunnerError.invalidName
@@ -233,6 +248,9 @@ public enum CustomStemRunnerStore {
         let joined = raw.args.joined(separator: " ")
         guard joined.contains("{input}"), joined.contains("{output_dir}") else {
             throw CustomStemRunnerError.missingPlaceholders
+        }
+        if rejectPlaceholders, let example = placeholderPaths(executable: executable, args: raw.args).first {
+            throw CustomStemRunnerError.placeholderPath(example)
         }
 
         let slRaw = raw.sample_locked.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -304,7 +322,7 @@ public enum CustomStemRunnerStore {
         var seen: Set<String> = []
         var out: [CustomStemRunner] = []
         for entry in doc.runners ?? [] {
-            let clean = try validate(entry)
+            let clean = try validate(entry, rejectPlaceholders: false)
             guard seen.insert(clean.id).inserted else { throw CustomStemRunnerError.duplicateID(clean.id) }
             out.append(clean)
         }
@@ -317,7 +335,7 @@ public enum CustomStemRunnerStore {
         var seen: Set<String> = []
         var cleanList: [CustomStemRunner] = []
         for entry in runners {
-            let clean = try validate(entry)
+            let clean = try validate(entry, rejectPlaceholders: false)   // the one being saved: checked by upsert
             guard seen.insert(clean.id).inserted else { throw CustomStemRunnerError.duplicateID(clean.id) }
             cleanList.append(clean)
         }

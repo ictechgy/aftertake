@@ -167,34 +167,20 @@ struct StemsSection: View {
                         .disabled(!model.canImportMIDI)
                         .help("Logic Pro·Moises·LALAL.AI 등에서 만든 무손실 WAV 스템을 합산·지연 검증해 가져와요")
                         EasyRowLine()
-                        VStack(alignment: .leading, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Suno 크레딧 요청 복사")
-                                    .font(.system(size: 13.5, weight: .medium))
-                                    .foregroundStyle(Color(Theme.ink))
-                                Text("AI 요청문 복사 · 실제 크레딧 비용은 AI나 Suno에서 확인한 뒤 진행해요")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color(Theme.sub))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            HStack(spacing: 8) {
-                                // no price on the buttons: Suno sets the credit cost and can change it
-                                Button("보컬·반주 요청") { model.copyStemsRequest(mode: "two") }
-                                    .buttonStyle(OutlineButtonStyle())
-                                    .help("AI에 보낼 요청문을 복사해요. AI가 Suno에서 비용을 확인해 알려 주고, 크레딧을 쓰기 전에 다시 물어요")
-                                Button("12트랙 요청") { model.copyStemsRequest(mode: "twelve") }
-                                    .buttonStyle(OutlineButtonStyle())
-                                    .help("보컬, 코러스, 드럼, 베이스, 기타, 건반 등 12트랙으로 나누는 요청문을 복사해요")
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        sunoRequestButtons
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
                         EasyRowLine()
                         ToolActionRow(symbol: "terminal", title: "커스텀 스템 러너…") {
                             model.presentCustomStemRunners()
                         }
                         .help("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요")
+                        EasyRowLine()
+                        ToolActionRow(symbol: "square.grid.3x3", title: "12스템 외부 러너 설정 (DeFormer 등)…",
+                                      subtitle: "CC-BY-NC-4.0 · 앱이 내려받거나 넣지 않아요") {
+                            model.presentCustomStemRunners(deformerGuide: true)
+                        }
+                        .help("직접 설치한 DeFormer 같은 12스템 분리기를 외부 러너로 등록해요. 가중치는 비상업(CC-BY-NC-4.0)이라 AfterTake가 내려받거나 번들하지 않아요")
                         EasyRowLine()
                         ToolActionRow(symbol: "pianokeys", title: "MIDI 가져오기…") {
                             Panels.importMIDI(model)
@@ -233,9 +219,12 @@ struct StemsSection: View {
                                 .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
                                 .disabled(model.splittingStems)
                                 .help("보컬·드럼·베이스·그 밖 4개 스템으로 다시 나눠요. 연구용·비상업 학습 데이터 조건이 있어 먼저 안내를 확인해요")
+                            sixStemButton
                         }
                         qualityPicker
                         fourStemModelPicker
+                        EasyRowLine()
+                        sunoRequestButtons
                         EasyRowLine()
                         Button("외부 무손실 WAV 가져오기…") { Panels.importStems(model, sampleLocked: true) }
                             .buttonStyle(OutlineButtonStyle())
@@ -243,6 +232,7 @@ struct StemsSection: View {
                             .help("Logic Pro·Moises·LALAL.AI 등에서 만든 무손실 WAV 스템을 합산·지연 검증해 가져와요")
                         Button("커스텀 스템 러너…") { model.presentCustomStemRunners() }
                             .buttonStyle(OutlineButtonStyle())
+                        twelveStemRunnerButton
                         if let backup = model.stems?.backup {
                             EasyRowLine()
                             Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { model.pendingStemAction = .restoreBackup }
@@ -257,6 +247,48 @@ struct StemsSection: View {
             }
         }
         .sheet(isPresented: $sending) { SendSongToBeatView(model: model) }
+    }
+
+    /// 6스템 분리 (연구용): HTDemucs-6s on MLX, after its own notice (ContentView's `.localSixStems` dialog).
+    private var sixStemButton: some View {
+        Button("6스템 분리 (연구용)") { model.pendingStemAction = .localSixStems }
+            .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
+            .disabled(model.splittingStems || !SetupGuideSheet.isAppleSilicon)
+            .help(SetupGuideSheet.isAppleSilicon
+                  ? String(localized: "보컬·드럼·베이스·기타·건반·그 밖으로 나눠요. 가중치가 연구·과학 목적 전용(#327)이라 먼저 안내를 확인해요")
+                  : String(localized: "6스템은 Apple Silicon Mac(MLX)에서만 나눌 수 있어요"))
+    }
+
+    /// Suno's 2- or 12-track split, as a request to copy for the user's AI: the app never spends credits; the AI
+    /// confirms the song and the cost before it does. Shown whether or not the song has stems already.
+    private var sunoRequestButtons: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Suno 크레딧 요청 복사")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.ink))
+                Text("AI 요청문 복사 · 실제 크레딧 비용은 AI나 Suno에서 확인한 뒤 진행해요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                // no price on the buttons: Suno sets the credit cost and can change it
+                Button("보컬·반주 요청") { model.copyStemsRequest(mode: "two") }
+                    .buttonStyle(OutlineButtonStyle())
+                    .help("AI에 보낼 요청문을 복사해요. AI가 Suno에서 비용을 확인해 알려 주고, 크레딧을 쓰기 전에 다시 물어요")
+                Button("12트랙 요청") { model.copyStemsRequest(mode: "twelve") }
+                    .buttonStyle(OutlineButtonStyle())
+                    .help("보컬, 코러스, 드럼, 베이스, 기타, 건반 등 12트랙으로 나누는 요청문을 복사해요")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var twelveStemRunnerButton: some View {
+        Button("12스템 외부 러너 설정 (DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
+            .buttonStyle(OutlineButtonStyle())
+            .help("직접 설치한 DeFormer 같은 12스템 분리기를 외부 러너로 등록해요. 가중치는 비상업(CC-BY-NC-4.0)이라 AfterTake가 내려받거나 번들하지 않아요")
     }
 
     private var localSplitHero: some View {
@@ -283,6 +315,7 @@ struct StemsSection: View {
                         .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
                         .disabled(model.splittingStems)
                         .help("보컬·드럼·베이스·그 밖으로 나눠요. 연구용·비상업 데이터셋 조건이 있어 먼저 안내를 확인해요")
+                    sixStemButton
                 }
                 Text("이 Mac에서 무료 · 실행 전 데이터셋 안내를 확인해요")
                     .font(.system(size: 11.5))
@@ -317,22 +350,33 @@ struct StemsSection: View {
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
                     ForEach(parts, id: \.part) { part in
-                        Button { model.jumpToStems() } label: {
-                            Text(verbatim: part.shown)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Color(part.fix == true ? Theme.ink : Theme.sub))
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color(Theme.lane)))
-                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+                        let soloed = model.soloStems.contains(part.part)
+                        Button { model.toggleSoloAndFocusStem(part.part) } label: {
+                            HStack(spacing: 4) {
+                                if soloed {
+                                    Image(systemName: "headphones")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                }
+                                Text(verbatim: part.shown)
+                                    .font(.system(size: 12, weight: soloed ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(Color(soloed ? Theme.accentText : part.fix == true ? Theme.ink : Theme.sub))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(soloed ? Color(Theme.accent).opacity(0.12) : Color(Theme.lane)))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(soloed ? Color(Theme.accent) : Color(Theme.hairline), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .help(String(localized: "타임라인의 스템 줄로 이동"))
+                        .accessibilityAddTraits(soloed ? .isSelected : [])
+                        .help(soloed ? String(localized: "솔로 끄기 (타임라인의 스템 줄도 보여 줘요)")
+                                     : String(localized: "이 스템만 듣기(솔로)와 타임라인의 스템 줄로 이동"))
                     }
                 }
-                Text("타임라인 왼쪽에서 솔로·뮤트·음표를 다뤄요.")
+                Text("이름을 누르면 그 스템만 들어요(솔로, 다시 누르면 꺼짐). 타임라인 왼쪽에서 솔로·뮤트·음표를 다뤄요.")
                     .font(.system(size: 12))
                     .foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)

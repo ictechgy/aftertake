@@ -4,6 +4,8 @@ AfterTake itself (Swift macOS app in `app/` and Python engine in `engine/`) is l
 
 This file documents the licenses and separation boundaries for bundled, runtime, and optional on-demand open-source components integrated during Phase 0–2.
 
+AfterTake's own code is MIT, but the downloadable macOS app (the DMG) is not only AfterTake's code: it carries a Python runtime, Python packages and an FFmpeg program, each under its own open-source licence (section 1a). A development checkout run with `uv` uses different binaries (section 1).
+
 ---
 
 ## 1. Python Engine Core Dependencies (`engine/pyproject.toml`)
@@ -18,7 +20,21 @@ This file documents the licenses and separation boundaries for bundled, runtime,
 - **Airwindows ClipOnly2** (`airwindows/airwindows`, `ClipOnly2Proc.cpp`, Clean NumPy port in `engine/src/aftertake_engine/limiter.py`) — **MIT License** (`Copyright (c) 2016 airwindows`).
 - **Airwindows PurestWarm / Slew2 / DeBess Design References** (`airwindows/airwindows`, `PurestWarm2Proc.cpp`, `Slew2Proc.cpp`, `DeBessProc.cpp`) — **MIT License** (`Copyright (c) 2016–2024 Chris Johnson / airwindows`), clean NumPy vocal warmth and HF slew implementations in `engine/src/aftertake_engine/spectral.py` and `chain.py`.
 - **imageio-ffmpeg** — BSD-2-Clause License (Python wrapper)
-  - Note: Pre-built FFmpeg binaries supplied by `imageio-ffmpeg` on macOS arm64 are compiled with GPL options (`--enable-gpl`, `--enable-libopus`, `--enable-libvorbis`) and remain subject to the FFmpeg binary's own GNU GPL / LGPL terms as an external subprocess executable.
+  - **Development only:** the FFmpeg program that `imageio-ffmpeg` downloads with its wheel (used by a `uv` checkout and by CI) is a **GPL** build (`--enable-gpl`, x264/x265 and other GPL parts). It runs as a separate program and is never shipped in the DMG: the release bundler deletes it from the bundle and refuses (`--require-custom-ffmpeg`) any FFmpeg whose licence is not LGPL-2.1-or-later.
+  - **The DMG:** an **LGPL-2.1-or-later** FFmpeg built from the official source by `scripts/build-lgpl-ffmpeg-mac.sh` (section 1a).
+
+---
+
+## 1a. The macOS DMG bundle (`AfterTake.app/Contents/Resources/engine`)
+
+The DMG's app carries its own engine so that nothing has to be installed (Apple Silicon, macOS 15.0+). `scripts/bundle-mac-engine.py` writes the full list it shipped, package by package with the path of every licence file, to **`engine/THIRD_PARTY_PYTHON.md`** inside the app (도움말 → 이용 안내 · 라이선스 및 모델 고지 → Python 패키지 목록), and `--verify` fails a bundle in which a package has no licence file. In short:
+
+- **CPython 3.12** — PSF License 2.0, a relocatable build by **python-build-standalone** (`astral-sh/python-build-standalone`, MPL-2.0 for the build scripts; the interpreter links OpenSSL, libffi, zlib, bzip2, xz, SQLite, mpdecimal and expat in statically, each under its own permissive licence). Text: `engine/python/lib/python3.12/LICENSE.txt`.
+- **FFmpeg 8.1.4** — **LGPL-2.1-or-later**, configured `--disable-gpl --disable-nonfree --disable-version3`, linking only macOS system libraries, with **libogg 1.3.6**, **libvorbis 1.3.7** and **opus 1.5.2** (BSD-3-Clause) linked in statically. It is the separate program `engine/ffmpeg`; AfterTake runs it as a subprocess and links nothing to it. Its licence texts and `BUILDINFO.json` (the official source tarball URLs, their SHA-256 and the configure line, enough to rebuild it) are in `engine/licenses/ffmpeg/`. To use a modified FFmpeg, build your own and put it at that path (then re-sign the app).
+- **Python packages under weak copyleft (MPL-2.0)**, shipped unmodified with their licence files: **certifi** (MPL-2.0) and **tqdm** (MPL-2.0 AND MIT). Their source is on PyPI.
+- **Python packages under permissive licences**, among them **cryptography** (Apache-2.0 OR BSD-3-Clause), **pydantic** / **pydantic-core** (MIT), **starlette** and **uvicorn** (BSD-3-Clause), **mcp**, **numpy**, **onnxruntime**, **mlx**, **huggingface-hub** and the rest listed in `THIRD_PARTY_PYTHON.md`.
+- **mlx-audio-io** (MIT) has two LGPL libraries compiled into its extension: **libsoxr** (SoX Resampler, **LGPL-2.1-or-later**) and **LAME 3.100** (libmp3lame, **LGPL-2.0-or-later**), plus minimp3 (CC0-1.0) and DLPack (Apache-2.0). Their texts ship in `mlx_audio_io/licenses/`; their source is in mlx-audio-io's source distribution (`src/vendor/`).
+- **swift-f0's ONNX model** (~135 KB, MIT) is part of the `swift-f0` wheel and therefore inside the DMG. **No other AI model weights are in the DMG**: the models in section 3 are downloaded on demand, after the notice each one needs.
 
 ---
 
@@ -46,13 +62,13 @@ Optional Python runtime packages (`uv sync --extra ml-onnx` / `--extra ml-mlx` /
 - **mlx-audio-separator** — MIT License
 - **demucs-mlx** — MIT License (`ssmall256/demucs-mlx`)
 
-Optional AI models are downloaded on demand into the user cache folder (`~/Library/Caches/AfterTake/models/` on macOS, `%LOCALAPPDATA%\AfterTake\models\` on Windows; never bundled inside `AfterTake.app` or saved into `projects/`). Code licenses and pre-trained model weights licenses are tracked separately:
+Optional AI models are downloaded on demand into the user cache folder (`~/Library/Caches/AfterTake/models/` on macOS, `%LOCALAPPDATA%\AfterTake\models\` on Windows; never saved into `projects/`). The one exception is `swift-f0`, whose ~135 KB MIT ONNX file is embedded in the `swift-f0` Python package and so is part of the `all-ml` engine inside the DMG (it is never downloaded separately). No other model is bundled inside `AfterTake.app`. Code licenses and pre-trained model weights licenses are tracked separately:
 
 | Model ID | Source Repository | Code License | Weights License | Attribution / Notice |
 |---|---|---|---|---|
 | `basic-pitch-onnx` | `spotify/basic-pitch` @ `dfb20ef5` (`nmp.onnx`) | Apache-2.0 | **Apache-2.0** | `Copyright 2022 Spotify AB`. Subject to the Apache License, Version 2.0 (`sha256:2c3c1d14...`). |
 | `rmvpe-onnx` | `Dream-High/RMVPE` / `Scicom-intl/rmvpe-onnx` @ `df25b8a1` | Apache-2.0 | **MIT** | Derived from Dream-High RMVPE / RVC `rmvpe.pt` (`sha256:648e1a7b...`). |
-| `swift-f0` | `lars76/swift-f0` | MIT | **MIT** | Embedded ONNX F0 detector packaged with `swift-f0`. |
+| `swift-f0` | `lars76/swift-f0` | MIT | **MIT** | ~135 KB ONNX F0 detector embedded in the `swift-f0` wheel: installed with `ml-onnx` / `all-ml` and therefore included in the DMG's engine; not downloaded on demand. |
 | `beat-this-onnx` | `CPJKU/beat_this` / `musetric/beat-this-onnx` @ `25308706` | MIT | **MIT** | `beat_this.onnx` + `mel-filterbank.bin` + `config.json`. See upstream `CPJKU/beat_this` dataset provenance notes. |
 | `clap-onnx` | `LAION-AI/CLAP` (`Xenova/clap-htsat-unfused` @ `c28f2883`) | CC0-1.0 / MIT | **Apache-2.0** | Contrastive Language-Audio Pretraining weights (`onnx/model.onnx`, `tokenizer.json`, `config.json`). |
 | `kim-melband-roformer` | Weights `KimberleyJSN/melbandroformer` @ `ac9b0614ab3cd7f77219e18ba494dfd93956c348` (`MelBandRoformer.ckpt`, `sha256:87201f4d...`); MLX conversion `mlx-community/mel-roformer-kim-vocal-2-mlx` @ `64cbfcb004e39430e5f584552c05949440ec39ce` | MIT | **MIT (`#18`) / MUSDB18+MoisesDB trained (`#3`) — `dataset_notice`** | Weights relicensed MIT by Kimberley Jensen on 2026-04-22 (`#18`), trained on ~1,400 tracks including MUSDB18 & MoisesDB (`#3`, 2024-08-17); `commercial_safe: false`, explicit user notice confirmation required before download/use (see "Kim MelBand RoFormer provenance" below). Runs on MLX (`local-mlx`). |
@@ -92,7 +108,8 @@ Optional AI models are downloaded on demand into the user cache folder (`~/Libra
 
 - **NeuralNote v2 (`MuScriptor`)** model weights (`CC-BY-NC-4.0`) are **not** bundled or downloaded by AfterTake. Only standard multi-track `.mid` files exported by the user from external NeuralNote installations can be imported via `import_midi`.
 - **DeFormer (`facebookresearch/DeFormer`, `facebook/DeFormer`)** code and weights (`CC-BY-NC-4.0`, non-commercial/research only; undisclosed training dataset) are **not** bundled, ported, or downloaded by AfterTake. Only stems produced externally by the user's own installation (folder import or Custom Stem Runner CLI) can be imported, and they are always classified `author_restricted` (`commercial_safe: false`).
-- Copyleft GPL/AGPL engines (`Rubber Band`, `Pedalboard`, `Matchering`, `Essentia`, `StemDeck`, `Synkopa`) are excluded from AfterTake binaries and Python runtime dependencies.
+- **GPL/AGPL code is not in the DMG.** The GPL/AGPL engines `Rubber Band`, `Pedalboard`, `Matchering`, `Essentia`, `StemDeck` and `Synkopa` are not used at all. The GPL FFmpeg build that `imageio-ffmpeg` downloads is used only in a development checkout and CI; the DMG ships the LGPL-2.1-or-later FFmpeg instead (section 1a), and the bundler refuses a GPL or nonfree one.
+- **LGPL and MPL components are in the DMG**, unmodified and with their licence texts: FFmpeg (LGPL-2.1+, a separate program), libsoxr (LGPL-2.1+) and LAME (LGPL-2.0+) inside mlx-audio-io, certifi and tqdm (MPL-2.0). See section 1a for where their texts and sources are.
 
 ---
 

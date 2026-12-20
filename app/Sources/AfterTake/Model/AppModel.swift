@@ -151,6 +151,23 @@ final class AppModel: ObservableObject {
     @Published var showReleaseChecklist = false
     @Published var showShortcuts = false
     @Published var showLinkSheet = false
+    /// The iPhone app link is not offered yet: 휴대폰 앱 연결 shows a 준비 중 notice instead of LinkSheet.
+    @Published var showLinkComingSoonAlert = false
+    /// The iPhone app (AfterTake Link) ships later. While false nothing of it runs: no server, no Bonjour, no address
+    /// bound, no carried-over Link settings, and the menus offer only the 준비 중 notice. Flip it when the app ships.
+    nonisolated static let phoneLinkAvailable = false
+    /// Tests that drive the Link server through the model turn this on; the shipped app never does.
+    nonisolated(unsafe) static var linkServerEnabledForTesting = false
+    /// The Link server may start: the feature is available, or a test asked for it.
+    nonisolated static var linkServerAllowed: Bool { phoneLinkAvailable || linkServerEnabledForTesting }
+    /// 비트 만들기 (베타): shown before 새 비트 and when the beat screen opens; `beatBetaPrompt` says which of the two.
+    @Published var showBeatBetaAlert = false
+    @Published var beatBetaPrompt: BeatBetaPrompt?
+    /// Off under XCTest and in screenshot runs, so automated runs never stop at the notice.
+    var beatBetaNoticesEnabled = NSClassFromString("XCTestCase") == nil && !AppModel.debugRun
+    /// The entry notice (확인) has been seen once since launch, or 계속하기 was pressed on the new-beat notice:
+    /// opening another existing beat does not raise it again until the app is restarted.
+    var beatBetaSeenThisSession = false
     @Published var showNoticesSheet = false
     @Published var showHelpSheet = false
     @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
@@ -159,6 +176,9 @@ final class AppModel: ObservableObject {
     @Published var hasPlayedCurrentSong = false
     @Published var onboardingReplayToken = 0
     @Published var revealStemsToken = 0
+    /// 스템 칩 pressed: the timeline scrolls that part's row into view and lights it (`focusStemPart`).
+    @Published var focusStemToken = 0
+    var focusStemPart: String?
     @Published var pendingStemAction: PendingStemAction? = nil
     /// Non-persisted temporary loop window created when the user presses `구간 반복` / `L` with no selection or mark.
     @Published var adHocLoopRange: ClosedRange<Double>? = nil
@@ -169,6 +189,9 @@ final class AppModel: ObservableObject {
     enum PendingStemAction: String, Identifiable {
         case localVocals
         case localFourStems
+        /// HTDemucs-6s (MLX only): research/science weights (#327), guitar and piano also trained on Meta's
+        /// internal CC-BY-NC data. Its own notice before anything is downloaded.
+        case localSixStems
         case restoreBackup
         var id: String { rawValue }
     }
@@ -179,6 +202,8 @@ final class AppModel: ObservableObject {
     @Published var showingImportStemsSheet = false
     @Published var importStemsPresetSampleLocked = false
     @Published var showingCustomStemRunnersSheet = false
+    /// The custom-runner sheet opens on the DeFormer (12-stem) steps.
+    @Published var customStemRunnersDeFormerGuide = false
     @Published var customStemRunners: [CustomStemRunner] = []
     @Published var customStemRunnersError: String? = nil
     @Published var linkRunning = false
@@ -219,10 +244,15 @@ final class AppModel: ObservableObject {
     var autoCheckupTriedRoot: URL?
     @Published var engineUVPath: String?
     @Published var engineDirPresent = false
+    /// The app carries its own engine (AfterTake.app/Contents/Resources/engine, a DMG install): no uv, no repo needed.
+    @Published var engineBundled = false
     @Published var mcpStatus: MCPConnectionStatus = .notConnected
     @Published var mcpRequestsSeen: [String: Date] = [:]
 
-    var engineReady: Bool { engineUVPath != nil && engineDirPresent }
+    var engineReady: Bool { engineBundled || (engineUVPath != nil && engineDirPresent) }
+
+    /// The command that runs the engine for this model (bundled Python, else `uv run` in `engineDirectory`).
+    var engineCommand: EngineCommand? { Paths.engineCommand(engineDirectory: engineDirectory) }
     var hasSeenMCP: Bool { mcpStatus.hasBeenSeen }
     var isImportingOrCreating: Bool { creatingBeatInApp || activeJobs.contains { $0.kind == .importing || $0.kind == .creatingBeat } }
     var toastText: String {
@@ -294,7 +324,7 @@ final class AppModel: ObservableObject {
         enum ActionKind: Equatable {
             case retryImport([URL], SongImportMode, slug: String?, stemOptions: StemImportOptions? = nil)
             case openExistingProject(URL)
-            case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool)
+            case retryNewBeat(title: String, template: BeatDocument.Template, showVibePicker: Bool, betaAcknowledged: Bool)
             case retryLocalStems(mode: String, quality: String, model: String? = nil, acceptResearch: Bool)
             case retryMIDI([URL])
             case retryBeats(force: Bool)
@@ -532,9 +562,21 @@ final class AppModel: ObservableObject {
     }
 
     func jumpToStems() {
-        if !showDetailStage { showDetailStage = true }
+        setDetailStage(true)
         showStems = true
         revealStemsToken &+= 1
+    }
+
+    /// A stem chip ([보컬], [반주] …) in the stem pane: solo that part (pressed again: solo off), open the detail
+    /// stage with the stem rows, and have the timeline bring the part's row into view and light it for a moment,
+    /// also when it is already in view.
+    func toggleSoloAndFocusStem(_ part: String) {
+        guard stems?.present.contains(where: { $0.part == part }) ?? false else { return }
+        toggleSolo(part)
+        setDetailStage(true)
+        showStems = true
+        focusStemPart = part
+        focusStemToken &+= 1
     }
 
     func revealStemsAfterSplit() {
@@ -696,8 +738,13 @@ final class AppModel: ObservableObject {
     /// On by default: a quieter fixed version should not lose the comparison for being quieter.
     @Published var loudnessMatch = true { didSet { applyGains() } }
     /// The frequency picture is for hunting clicks; off unless asked for.
-    /// A screenshot run (AFTERTAKE_SNAPSHOT) leaves the user's saved view settings alone.
+    /// A screenshot run (AFTERTAKE_SNAPSHOT) leaves the user's saved view settings alone. Debug and test-hook builds only:
+    /// in the signed release the variable means nothing.
+    #if DEBUG || AFTERTAKE_TESTHOOKS
     static let debugRun = ProcessInfo.processInfo.environment["AFTERTAKE_SNAPSHOT"] != nil
+    #else
+    static let debugRun = false
+    #endif
     static let underTest = NSClassFromString("XCTestCase") != nil
     /// Resolves whether the bottom detail stage opens at startup, migrating legacy `"songEasy"` preferences once.
     static func resolveInitialDetailStage(

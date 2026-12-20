@@ -1,0 +1,332 @@
+#!/bin/bash
+# Make the AfterTake DMG a Mac with no git clone, no uv and no Xcode can run:
+#   build/AfterTake-<version>-arm64.dmg  (AfterTake.app with its own engine in Contents/Resources/engine)
+#
+# Steps: refuse a tree with uncommitted changes, a signer that is not "Developer ID Application" and an ffmpeg that
+# is not LGPL -> release build into a temporary folder (scripts/build-app.sh --out, bundle ID com.coden.AfterTake,
+# AfterTakeBundledRelease, every text translated; build/AfterTake.app, the development build, is never touched)
+# -> the engine put together beside it (scripts/bundle-mac-engine.py) -> every Mach-O file of the engine signed,
+# deepest first (Developer ID, hardened runtime, timestamp) -> the engine's manifest and stretch checksum written
+# again from the signed bytes -> the engine copied into the app -> the app signed with
+# app/Resources/AfterTake.entitlements -> codesign --verify --deep --strict -> a copy in a fresh /tmp folder
+# checked and smoke-tested with no uv on PATH -> with --notarize: the app notarized and stapled first (so it opens
+# offline), Gatekeeper asked -> the DMG (with an /Applications link), signed -> with --notarize: the DMG notarized,
+# stapled, validated and assessed. Every notarization step is a hard gate.
+#
+# Two entitlement files, neither with an XML comment (codesign's entitlement parser, AMFI, refuses one):
+#   app/Resources/AfterTake.entitlements        the app: audio-input for the beat recorder, disable-library-validation
+#                                               for third-party Audio Units loaded in process (BeatAUHost)
+#   app/Resources/AfterTakeEngine.entitlements  the engine's Python: disable-library-validation only, for the
+#                                               extension modules it loads from wheels (all re-signed here with the
+#                                               app's Team ID). The engine never records, so no microphone.
+#
+# Usage: scripts/package-dmg.sh [--version 0.1.0] [--build N] [--ml-extra all-ml|ml-mlx|ml-onnx|none]
+#                               --ffmpeg PATH [--require-custom-ffmpeg] [--identity NAME|SHA1]
+#                               [--notarize --keychain-profile PROFILE] [--out FILE.dmg]
+#                               [--skip-smoke] [--allow-dirty] [--allow-gpl-ffmpeg] [--allow-dev-sign]
+#   --version            CFBundleShortVersionString and the file name (default: AFTERTAKE_VERSION or 0.1.0)
+#   --build N            CFBundleVersion (default: AFTERTAKE_BUILD or 1)
+#   --ml-extra           the engine's AI extra (default all-ml: MLX + ONNX Runtime)
+#   --ffmpeg PATH        the arm64 ffmpeg to ship: scripts/build-lgpl-ffmpeg-mac.sh's LGPL-2.1+ build
+#                        (build/ffmpeg-lgpl-arm64/bin/ffmpeg). Required, and refused unless it is LGPL-2.1+
+#   --require-custom-ffmpeg  the default (kept so older commands still read the same)
+#   --identity           the signing identity (default: the first "Developer ID Application" in the keychain)
+#   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
+#                        (a profile saved with `xcrun notarytool store-credentials`)
+#   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
+#   For tests of this script only, never for a DMG that leaves this Mac:
+#   --skip-smoke         skip the smoke test of the signed copy (the static checks still run; the summary says so)
+#   --allow-dirty        package a tree with uncommitted changes (the manifest records git_dirty: true)
+#   --allow-gpl-ffmpeg   package without --ffmpeg (imageio-ffmpeg's GPL build) or with a GPL one
+#   --allow-dev-sign     sign with an identity that is not "Developer ID Application" (Gatekeeper refuses it)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="${AFTERTAKE_VERSION:-0.1.0}"
+BUILD="${AFTERTAKE_BUILD:-1}"
+BUNDLE_ID="com.coden.AfterTake"
+APP_ENTITLEMENTS="$ROOT/app/Resources/AfterTake.entitlements"
+ENGINE_ENTITLEMENTS="$ROOT/app/Resources/AfterTakeEngine.entitlements"
+ML_EXTRA="all-ml"
+FFMPEG=""
+REQUIRE_CUSTOM=1
+IDENTITY=""
+NOTARIZE=0
+PROFILE=""
+SKIP_SMOKE=0
+ALLOW_DIRTY=0
+ALLOW_DEV_SIGN=0
+OUT=""
+
+usage() { awk '/^# Usage:/ {f = 1} /^set -euo/ {exit} f {sub(/^# ?/, ""); print}' "$0" >&2; exit 2; }
+need_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "package-dmg: $1 needs a value" >&2; exit 2; }; }
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --version) need_value "$@"; VERSION="$2"; shift 2 ;;
+        --build) need_value "$@"; BUILD="$2"; shift 2 ;;
+        --ml-extra) need_value "$@"; ML_EXTRA="$2"; shift 2 ;;
+        --ffmpeg) need_value "$@"; FFMPEG="$2"; shift 2 ;;
+        --require-custom-ffmpeg) REQUIRE_CUSTOM=1; shift ;;
+        --allow-gpl-ffmpeg) REQUIRE_CUSTOM=0; shift ;;
+        --identity) need_value "$@"; IDENTITY="$2"; shift 2 ;;
+        --notarize) NOTARIZE=1; shift ;;
+        --keychain-profile) need_value "$@"; PROFILE="$2"; shift 2 ;;
+        --skip-smoke) SKIP_SMOKE=1; shift ;;
+        --allow-dirty) ALLOW_DIRTY=1; shift ;;
+        --allow-dev-sign) ALLOW_DEV_SIGN=1; shift ;;
+        --out) need_value "$@"; OUT="$2"; shift 2 ;;
+        -h|--help) usage ;;
+        *) echo "package-dmg: unknown option $1" >&2; usage ;;
+    esac
+done
+
+say() { printf '\n== %s\n' "$*"; }
+die() { echo "package-dmg: $*" >&2; exit 1; }
+# macOS now and then refuses a change inside a *.app folder for a moment (EPERM) while it looks at the bundle
+retry() { local i; for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 1; done; "$@"; }
+
+# -- what is asked, and what this Mac can do ---------------------------------------------------------------
+[ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "builds the Apple silicon DMG on an Apple silicon Mac"
+case "$VERSION" in ''|*[!0-9.]*|.*|*.|*..*) die "--version must look like 0.1.0: $VERSION" ;; esac
+case "$BUILD" in ''|*[!0-9.]*|.*|*.|*..*) die "--build must be a number like 2 or 2.1: $BUILD" ;; esac
+case "$ML_EXTRA" in all-ml|ml-mlx|ml-onnx|none) ;; *) die "--ml-extra must be all-ml, ml-mlx, ml-onnx or none" ;; esac
+[ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || die "--notarize needs --keychain-profile PROFILE"
+[ -n "$PROFILE" ] && [ "$NOTARIZE" -eq 0 ] && echo "note: --keychain-profile is used only with --notarize" >&2
+[ "$REQUIRE_CUSTOM" -eq 0 ] || [ -n "$FFMPEG" ] || \
+    die "pass --ffmpeg PATH: an LGPL-2.1+ arm64 build (scripts/build-lgpl-ffmpeg-mac.sh makes build/ffmpeg-lgpl-arm64/bin/ffmpeg)"
+[ -z "$FFMPEG" ] || [ -f "$FFMPEG" ] || die "--ffmpeg: no such file: $FFMPEG"
+[ -z "$FFMPEG" ] || FFMPEG="$(cd "$(dirname "$FFMPEG")" && pwd)/$(basename "$FFMPEG")"
+for ent in "$APP_ENTITLEMENTS" "$ENGINE_ENTITLEMENTS"; do
+    [ -f "$ent" ] || die "entitlements not found: $ent"
+    plutil -lint "$ent" >/dev/null || die "entitlements are not a valid plist: $ent"
+    if grep -q '<!--' "$ent"; then die "$ent holds an XML comment: AMFI refuses it at launch"; fi
+done
+if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$ENGINE_ENTITLEMENTS" >/dev/null 2>&1; then
+    die "$ENGINE_ENTITLEMENTS grants the microphone: the engine never records"
+fi
+OUT="${OUT:-$ROOT/build/AfterTake-$VERSION-arm64.dmg}"
+case "$OUT" in *.dmg) ;; *) die "--out must end in .dmg: $OUT" ;; esac
+mkdir -p "$(dirname "$OUT")"
+OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
+HOST_PY="$(command -v python3)" || die "python3 not found (the bundling script runs on Python 3.9+)"
+BUNDLER="$ROOT/scripts/bundle-mac-engine.py"
+
+# a DMG is made from a commit: nothing changed or added beside it (the research notes RESEARCH* are not the app's)
+GIT_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+DIRTY="$(git -C "$ROOT" status --porcelain -- . ':(exclude)RESEARCH*' 2>/dev/null || echo "not a git checkout")"
+if [ -n "$DIRTY" ]; then
+    if [ "$ALLOW_DIRTY" -eq 0 ]; then
+        printf '%s\n' "$DIRTY" | head -20 >&2
+        die "the tree has uncommitted changes (above): commit them first, or pass --allow-dirty for a test build"
+    fi
+    echo "warning: --allow-dirty: packaging uncommitted changes on top of $GIT_COMMIT" >&2
+fi
+
+if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(security find-identity -v -p codesigning | awk '/"Developer ID Application/ {print $2; exit}')"
+    [ -n "$IDENTITY" ] || die "no \"Developer ID Application\" identity in the keychain (pass --identity)"
+fi
+IDENTITY_NAME="$(security find-identity -v -p codesigning | awk -v id="$IDENTITY" -F'"' \
+    'index($1, id) || $2 == id {print $2; exit}')"
+[ -n "$IDENTITY_NAME" ] || die "signing identity not found in the keychain: $IDENTITY"
+TEAM="${IDENTITY_NAME##*(}"; TEAM="${TEAM%)}"   # "Developer ID Application: NAME (TEAMID)"
+case "$IDENTITY_NAME" in
+    "Developer ID Application:"*) ;;
+    *)
+        [ "$ALLOW_DEV_SIGN" -eq 1 ] || \
+            die "$IDENTITY_NAME is not a Developer ID Application identity: Gatekeeper would refuse the DMG (--allow-dev-sign for a test build)"
+        echo "warning: --allow-dev-sign: $IDENTITY_NAME is not a Developer ID Application identity" >&2 ;;
+esac
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/aftertake-dmg.XXXXXX")"
+SMOKE=""
+cleanup() { rm -rf "$WORK"; [ -z "$SMOKE" ] || rm -rf "$SMOKE"; }
+trap cleanup EXIT
+echo "AfterTake $VERSION (build $BUILD), $BUNDLE_ID, engine $ML_EXTRA, commit $GIT_COMMIT, signed by $IDENTITY_NAME"
+
+# -- 1. the release app, built where nothing else lives ----------------------------------------------------
+say "1/9 release build"
+APP="$WORK/AfterTake.app"
+AFTERTAKE_BUNDLE_ID="$BUNDLE_ID" AFTERTAKE_VERSION="$VERSION" AFTERTAKE_BUILD="$BUILD" AFTERTAKE_BUNDLED_RELEASE=1 \
+    AFTERTAKE_ENABLE_LINK=0 "$ROOT/scripts/build-app.sh" --out "$APP" --no-sync-strings --strict-translations >/dev/null
+retry codesign --remove-signature "$APP"
+PLIST="$APP/Contents/Info.plist"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "$BUNDLE_ID" ] \
+    || die "the built app does not carry $BUNDLE_ID"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")" = "$BUILD" ] || die "CFBundleVersion is not $BUILD"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :AfterTakeBundledRelease' "$PLIST" 2>/dev/null)" = "true" ] \
+    || die "Info.plist lacks AfterTakeBundledRelease"
+for key in NSLocalNetworkUsageDescription NSBonjourServices; do
+    if /usr/libexec/PlistBuddy -c "Print :$key" "$PLIST" >/dev/null 2>&1; then
+        die "Info.plist carries $key, but the iPhone link is not released"
+    fi
+done
+for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+    [ -s "$APP/Contents/Resources/$doc" ] || die "the app lacks $doc"
+done
+
+# -- 2. the engine, beside the app -------------------------------------------------------------------------
+say "2/9 engine ($ML_EXTRA)"
+STAGED="$WORK/engine"
+bundle_args=(--out "$STAGED" --ml-extra "$ML_EXTRA")
+[ -z "$FFMPEG" ] || bundle_args+=(--ffmpeg "$FFMPEG")
+[ "$REQUIRE_CUSTOM" -eq 0 ] || bundle_args+=(--require-custom-ffmpeg)
+"$HOST_PY" -I "$BUNDLER" "${bundle_args[@]}"
+
+# -- 3. every Mach-O file of the engine, deepest first -----------------------------------------------------
+say "3/9 signing the engine's Mach-O files"
+# the Python executable runs as a process of its own, so it takes the engine's entitlements
+PY_REAL="$(cd "$STAGED/python/bin" && pwd -P)/$(readlink "$STAGED/python/bin/python3" || echo python3)"
+[ -f "$PY_REAL" ] || die "the engine's Python executable is missing: $PY_REAL"
+libs=()
+while IFS= read -r -d '' f; do
+    chmod u+w "$f"
+    if [ "$f" = "$PY_REAL" ]; then continue; fi
+    libs+=("$f")
+done < <("$HOST_PY" -I "$BUNDLER" --list-macho "$STAGED")
+[ "${#libs[@]}" -gt 0 ] || die "--list-macho found nothing to sign in $STAGED"
+# wheels and python-build-standalone come signed ad hoc: codesign reports each replacement, so its output goes
+# to a log that is shown only when a signature fails
+SIGNLOG="$WORK/codesign.log"
+sign() { codesign --force --options runtime --timestamp --sign "$IDENTITY" "$@" >>"$SIGNLOG" 2>&1 \
+    || { cat "$SIGNLOG" >&2; die "codesign failed"; }; }
+# plain files (no nested bundles), so a batch keeps the deepest-first order and saves a process per file
+for ((i = 0; i < ${#libs[@]}; i += 32)); do
+    sign "${libs[@]:i:32}"
+done
+sign --entitlements "$ENGINE_ENTITLEMENTS" "$PY_REAL"
+for f in "${libs[@]}" "$PY_REAL"; do
+    codesign --verify --strict "$f" 2>/dev/null || die "not signed: $f"
+    codesign -d --verbose=2 "$f" 2>&1 | grep -x "TeamIdentifier=$TEAM" >/dev/null || die "not signed by $TEAM: $f"
+done
+if codesign -d --entitlements - --xml "$PY_REAL" 2>/dev/null | grep -q 'audio-input'; then
+    die "the engine's Python carries the microphone entitlement"
+fi
+echo "signed ${#libs[@]} libraries and executables + the Python executable ($(basename "$PY_REAL"), engine entitlements)"
+
+# -- 4. the manifest from the signed bytes, then the engine into the app -----------------------------------
+say "4/9 refreshing the engine manifest, copying the engine into the app"
+"$HOST_PY" -I "$BUNDLER" --refresh-manifest "$STAGED"
+"$HOST_PY" -I "$BUNDLER" --verify "$STAGED"
+ENGINE="$APP/Contents/Resources/engine"
+retry ditto "$STAGED" "$ENGINE"
+rm -rf "$STAGED"
+"$HOST_PY" -I "$BUNDLER" --verify "$ENGINE"
+MANIFEST="$ENGINE/bundle-manifest.json"
+manifest_get() { "$HOST_PY" -I -c 'import json, sys; v = json.load(open(sys.argv[1])).get(sys.argv[2]); print("" if v is None else str(v).lower() if isinstance(v, bool) else v)' "$MANIFEST" "$1"; }
+FFMPEG_LICENSE="$(manifest_get ffmpeg_license)"
+FFMPEG_VERSION="$(manifest_get ffmpeg_version)"
+FFMPEG_CUSTOM="$(manifest_get ffmpeg_custom)"
+if [ "$REQUIRE_CUSTOM" -eq 1 ] && { [ "$FFMPEG_LICENSE" != "LGPL-2.1+" ] || [ "$FFMPEG_CUSTOM" != "true" ]; }; then
+    die "the bundled ffmpeg is $FFMPEG_LICENSE (custom: $FFMPEG_CUSTOM), not the LGPL-2.1+ build"
+fi
+if [ "$REQUIRE_CUSTOM" -eq 1 ] && { [ ! -f "$ENGINE/licenses/ffmpeg/BUILDINFO.json" ] \
+        || ! ls "$ENGINE/licenses/ffmpeg/"*COPYING.LGPL* >/dev/null 2>&1; }; then
+    die "the engine lacks the LGPL ffmpeg's licence text and BUILDINFO.json (licenses/ffmpeg/)"
+fi
+[ -s "$ENGINE/THIRD_PARTY_PYTHON.md" ] || die "the engine lacks THIRD_PARTY_PYTHON.md"
+
+# -- 5. the app --------------------------------------------------------------------------------------------
+say "5/9 signing the app"
+retry codesign --force --options runtime --timestamp --entitlements "$APP_ENTITLEMENTS" --sign "$IDENTITY" \
+    "$APP/Contents/MacOS/AfterTake"
+retry codesign --force --options runtime --timestamp --entitlements "$APP_ENTITLEMENTS" --sign "$IDENTITY" "$APP"
+
+# -- 6. the signature --------------------------------------------------------------------------------------
+say "6/9 codesign --verify --deep --strict"
+codesign --verify --deep --strict --verbose=2 "$APP"
+codesign -d --verbose=2 "$APP" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Authority|TeamIdentifier|Timestamp|Runtime Version)' || true
+codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -p - 2>/dev/null || true
+
+# -- 7. a copy elsewhere, no uv ----------------------------------------------------------------------------
+say "7/9 checking a copy in /tmp with no uv on PATH"
+SMOKE="$(mktemp -d /tmp/aftertake-smoke.XXXXXX)"
+ditto "$APP" "$SMOKE/AfterTake 앱.app"
+COPY="$SMOKE/AfterTake 앱.app"
+CLEAN_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+env -i HOME="$HOME" PATH="$CLEAN_PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=ko_KR.UTF-8 /bin/sh -c 'command -v uv' >/dev/null \
+    && die "uv is still on the clean PATH $CLEAN_PATH"
+if [ "$SKIP_SMOKE" -eq 1 ]; then
+    SMOKE_RESULT="SKIPPED (--skip-smoke: static checks only)"
+    echo "smoke test skipped (--skip-smoke): static checks only"
+    env -i HOME="$HOME" PATH="$CLEAN_PATH" TMPDIR="${TMPDIR:-/tmp}" "$HOST_PY" -I "$BUNDLER" \
+        --verify "$COPY/Contents/Resources/engine"
+else
+    env -i HOME="$HOME" PATH="$CLEAN_PATH" TMPDIR="${TMPDIR:-/tmp}" "$HOST_PY" -I "$BUNDLER" \
+        --verify "$COPY/Contents/Resources/engine" --run-smoke
+    SMOKE_RESULT="passed"
+fi
+# the smoke run must not have touched the signed copy
+codesign --verify --deep --strict "$COPY" || die "the smoke test changed the signed app"
+echo "signature of the copy intact after the checks"
+
+# -- 8. notarizing the app first, so the copy inside the DMG opens offline ---------------------------------
+notarize() {   # <file> <what>: submit, wait, refuse anything but Accepted (the log is printed on refusal)
+    local file="$1" what="$2" result status id
+    result="$WORK/notary-$what.json"
+    xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format json >"$result" \
+        || { cat "$result" >&2 2>/dev/null; die "notarytool submit failed for the $what"; }
+    status="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$result")"
+    id="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$result")"
+    echo "notary ($what): $status, submission $id"
+    if [ "$status" != "Accepted" ]; then
+        [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$PROFILE" >&2 || true
+        die "the $what was not accepted by the notary service: $status"
+    fi
+}
+if [ "$NOTARIZE" -eq 1 ]; then
+    say "8/9 notarizing the app (profile $PROFILE)"
+    ditto -c -k --keepParent "$APP" "$WORK/AfterTake-app.zip"
+    notarize "$WORK/AfterTake-app.zip" app
+    retry xcrun stapler staple "$APP"
+    xcrun stapler validate "$APP"
+    spctl --assess --type exec --verbose=2 "$APP" || die "Gatekeeper refuses the notarized app"
+    codesign --verify --deep --strict "$APP" || die "stapling broke the app's signature"
+else
+    say "8/9 notarization not asked (--notarize)"
+    echo "Gatekeeper on this Mac (expected: Unnotarized Developer ID until notarized):"
+    spctl --assess --type exec --verbose=2 "$APP" 2>&1 | sed 's/^/  /' || true
+fi
+
+# -- 9. the DMG --------------------------------------------------------------------------------------------
+say "9/9 DMG"
+STAGE="$WORK/stage"
+mkdir -p "$STAGE"
+ditto "$APP" "$STAGE/AfterTake.app"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname AfterTake -srcfolder "$STAGE" -ov -format UDZO "$OUT" >/dev/null
+codesign --force --timestamp --sign "$IDENTITY" "$OUT"
+codesign --verify --strict --verbose=2 "$OUT"
+hdiutil verify "$OUT" >/dev/null 2>&1 || die "hdiutil verify failed for $OUT"
+echo "hdiutil verify: ok"
+if [ "$NOTARIZE" -eq 1 ]; then
+    say "notarizing the DMG (profile $PROFILE)"
+    notarize "$OUT" dmg
+    xcrun stapler staple "$OUT"
+    xcrun stapler validate "$OUT"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$OUT" \
+        || die "Gatekeeper refuses the notarized DMG"
+fi
+
+SIZE_BYTES="$(stat -f %z "$OUT")"
+SHA="$(shasum -a 256 "$OUT" | awk '{print $1}')"
+say "done"
+echo "DMG:          $OUT"
+echo "size:         $SIZE_BYTES bytes ($(du -h "$OUT" | awk '{print $1}'))"
+echo "SHA-256:      $SHA"
+echo "version:      $VERSION (build $BUILD), $BUNDLE_ID"
+echo "git_commit:   $(manifest_get git_commit) (dirty: $(manifest_get git_dirty))"
+echo "ffmpeg:       $FFMPEG_VERSION, ffmpeg_license: $FFMPEG_LICENSE (custom: $FFMPEG_CUSTOM)"
+echo "smoke:        $SMOKE_RESULT"
+echo "signed:       $IDENTITY_NAME (hardened runtime, timestamp)"
+if [ "$NOTARIZE" -eq 1 ]; then
+    echo "notarized:    yes (app and DMG stapled; stapler validate and spctl passed)"
+else
+    echo "notarized:    no: Gatekeeper refuses it on another Mac until it is. To notarize and staple, run again with"
+    echo "  scripts/package-dmg.sh --version $VERSION --build $BUILD --ffmpeg ${FFMPEG:-<an LGPL ffmpeg>} --require-custom-ffmpeg --notarize --keychain-profile <profile>"
+    echo "(stapling changes the file: the SHA-256 above is the unnotarized DMG's)"
+fi
+if [ "$FFMPEG_LICENSE" != "LGPL-2.1+" ]; then
+    echo "warning: the bundled ffmpeg is $FFMPEG_LICENSE: shipping it puts the DMG under that licence's terms." >&2
+    echo "         For a public release pass --ffmpeg with scripts/build-lgpl-ffmpeg-mac.sh's build." >&2
+fi

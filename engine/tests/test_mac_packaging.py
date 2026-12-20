@@ -1,0 +1,549 @@
+"""The Mac app's engine bundle (scripts/bundle-mac-engine.py), assembled here from a made-up python-build-standalone
+folder whose programs are minimal Mach-O headers: the layout, the launchers, the manifest and its refresh after
+codesign, and what --verify refuses. The real bundle (its own Python running, the native stretch library
+loading, MLX and ONNX Runtime importing) is checked by `--run-smoke`, which scripts/package-dmg.sh runs on a
+signed copy of the app outside the repo."""
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from aftertake_engine import _os, _stretch_native, project
+
+pytestmark = pytest.mark.skipif(_os.IS_WINDOWS, reason="the Mac bundle: POSIX links and modes")
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = ROOT / "engine" / "src" / "aftertake_engine"
+SITE = "python/lib/python3.12/site-packages"
+
+
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bundler = _script("bundle-mac-engine")
+
+
+def _macho(filetype: int = 2, minos: tuple[int, int] = (11, 0), dylibs: tuple[str, ...] = (),
+           cpu: int = 0x0100000C, tail: bytes = b"") -> bytes:
+    """A 64-bit Mach-O header with LC_BUILD_VERSION and LC_LOAD_DYLIB commands: what the bundler reads."""
+    cmds = struct.pack("<IIIIII", 0x32, 24, 1, (minos[0] << 16) | (minos[1] << 8), 0, 0)
+    for name in dylibs:
+        raw = name.encode("utf-8") + b"\0"
+        raw += b"\0" * (-(24 + len(raw)) % 8)
+        cmds += struct.pack("<IIIIII", 0x0C, 24 + len(raw), 24, 2, 0, 0) + raw
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, cpu, 0, filetype, 1 + len(dylibs), len(cmds), 0, 0)
+    return header + cmds + tail
+
+
+SYSTEM = ("/usr/lib/libSystem.B.dylib",)
+
+
+def _fake_python(root: Path) -> Path:
+    """A python-build-standalone folder for macOS arm64 as uv installs it, with the engine already in its
+    site-packages (so nothing is installed: --skip-install) and imageio-ffmpeg's binary, plus what must not
+    travel: a pyvenv.cfg, pip and Tcl/Tk, a Mach-O object file, links out of the folder."""
+    py = root / "cpython-3.12.13-macos-aarch64-none"
+    site = py / "lib" / "python3.12" / "site-packages"
+    (py / "bin").mkdir(parents=True)
+    (py / "include" / "python3.12").mkdir(parents=True)
+    (py / "bin" / "python3.12").write_bytes(_macho(2, dylibs=SYSTEM))
+    os.chmod(py / "bin" / "python3.12", 0o700)                     # as uv leaves it: owner only
+    os.symlink("python3.12", py / "bin" / "python3")
+    os.symlink("python3.12", py / "bin" / "python")
+    (py / "bin" / "pip").write_text("#!/install/bin/python3.12\n", encoding="utf-8")
+    (py / "bin" / "python3.12-config").write_text("#!/bin/sh\n", encoding="utf-8")
+    (py / "include" / "python3.12" / "patchlevel.h").write_text('#define PY_VERSION "3.12.13"\n', encoding="utf-8")
+    (py / "pyvenv.cfg").write_text("home = /build/python\n", encoding="utf-8")
+    (py / "lib" / "tcl9.0").mkdir(parents=True)
+    (py / "lib" / "tcl9.0" / "init.tcl").write_text("#\n", encoding="utf-8")
+    (py / "lib" / "libtcl9.0.dylib").write_bytes(_macho(6, dylibs=SYSTEM))
+    (py / "lib" / "libpython3.12.dylib").write_bytes(_macho(6, dylibs=SYSTEM))
+    (py / "lib" / "python3.12" / "tkinter").mkdir(parents=True)
+    (py / "lib" / "python3.12" / "tkinter" / "__init__.py").write_text("", encoding="utf-8")
+    (py / "lib" / "python3.12" / "config-3.12-darwin").mkdir()
+    (py / "lib" / "python3.12" / "config-3.12-darwin" / "python.o").write_bytes(_macho(1))
+    (py / "lib" / "python3.12" / "lib-dynload").mkdir()
+    (py / "lib" / "python3.12" / "lib-dynload" / "_dbm.cpython-312-darwin.so").write_bytes(_macho(8, dylibs=SYSTEM))
+    os.symlink("/etc/hosts", py / "lib" / "python3.12" / "outside.txt")
+    shutil.copytree(PKG, site / "aftertake_engine",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "prebuilt", ".omc", ".omx", "*.dylib", "*.so"))
+    (site / "pip").mkdir()
+    (site / "pip" / "__init__.py").write_text("", encoding="utf-8")
+    bins = site / "imageio_ffmpeg" / "binaries"
+    bins.mkdir(parents=True)
+    (site / "imageio_ffmpeg" / "__init__.py").write_text("", encoding="utf-8")
+    (bins / "ffmpeg-macos-aarch64-v9.0").write_bytes(_macho(2, dylibs=SYSTEM, tail=GPL_FFMPEG + b"imageio ffmpeg"))
+    (bins / "README.md").write_text("binaries\n", encoding="utf-8")
+    _fake_packages(py, site)
+    return py
+
+
+# what a real ffmpeg compiles in: its configure line and its licence string (ffmpeg_info reads them from the bytes
+# when the program cannot run, as these made-up headers cannot)
+LGPL_FFMPEG = b"\0--arch=arm64 --disable-gpl --disable-nonfree --enable-libopus\0LGPL version 2.1 or later\0"
+GPL_FFMPEG = b"\0--arch=arm64 --enable-gpl --enable-libx264 --enable-libx265\0GPL version 2 or later\0"
+NONFREE_FFMPEG = b"\0--enable-gpl --enable-nonfree --enable-libfdk-aac\0nonfree and unredistributable\0"
+APACHE = "\n                                 Apache License\n                           Version 2.0, January 2004\n"
+
+
+def _dist(site: Path, name: str, version: str, meta: str, files: dict[str, str] = (), top: str | None = None) -> Path:
+    dist = site / f"{name.replace('-', '_')}-{version}.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n{meta}\n",
+                                   encoding="utf-8")
+    for rel, text in dict(files).items():
+        (dist / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dist / rel).write_text(text, encoding="utf-8")
+    if top:
+        (dist / "top_level.txt").write_text(top + "\n", encoding="utf-8")
+    return dist
+
+
+def _fake_packages(py: Path, site: Path) -> None:
+    """CPython's licence, and installed distributions the way wheels leave them: one with a licence file in
+    licenses/, an Apache one with its text, one with none at all (flatbuffers ships so), the engine itself, and
+    mlx-audio-io with its compiled-in LGPL libraries' notices."""
+    (py / "lib" / "python3.12" / "LICENSE.txt").write_text("PSF LICENSE AGREEMENT FOR PYTHON\n", encoding="utf-8")
+    _dist(site, "numpy", "2.2.6", "License-Expression: BSD-3-Clause\nLicense-File: LICENSE.txt",
+          {"licenses/LICENSE.txt": "Copyright (c) 2005-2025, NumPy Developers.\n"}, top="numpy")
+    _dist(site, "huggingface-hub", "0.30.2", "License: Apache", {"LICENSE": APACHE}, top="huggingface_hub")
+    _dist(site, "flatbuffers", "25.12.19", "License: Apache 2.0\nClassifier: License :: OSI Approved :: Apache Software "
+          "License", top="flatbuffers")
+    _dist(site, "aftertake-engine", "0.1.0", "License-Expression: MIT", top="aftertake_engine")
+    _dist(site, "mlx-audio-io", "1.3.24", "License-Expression: MIT", {"licenses/LICENSE": "MIT\n"}, top="mlx_audio_io")
+    audio = site / "mlx_audio_io"
+    for rel in ("__init__.py", "THIRD_PARTY_NOTICES.md", "licenses/libsoxr/COPYING.LGPL", "licenses/lame/COPYING"):
+        (audio / rel).parent.mkdir(parents=True, exist_ok=True)
+        (audio / rel).write_text("notice\n", encoding="utf-8")
+
+
+@pytest.fixture
+def python_dir(tmp_path):
+    return _fake_python(tmp_path / "src")
+
+
+def _build(out: Path, python_dir: Path, *more: str) -> int:
+    args = ["--out", str(out), "--python-dir", str(python_dir), "--skip-install", "--ml-extra", "none", *more]
+    if "--stretch-prebuilt" not in more:
+        args.append("--no-stretch")
+    return bundler.main(args)
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _manifest(out: Path) -> dict:
+    return json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
+
+
+# -- the layout ------------------------------------------------------------------------------------------
+def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir, capsys):
+    out = tmp_path / "AfterTake 한글.app" / "Contents" / "Resources" / "engine"
+    assert _build(out, python_dir) == 0
+    py = out / "python"
+    # the program and its link, nothing that names the machine that built it
+    assert (py / "bin" / "python3.12").read_bytes() == (python_dir / "bin" / "python3.12").read_bytes()
+    assert os.readlink(py / "bin" / "python3") == "python3.12" and os.access(py / "bin" / "python3", os.X_OK)
+    assert sorted(p.name for p in (py / "bin").iterdir()) == ["python", "python3", "python3.12"]
+    assert not list(out.rglob("pyvenv.cfg"))
+    assert not (py / "lib" / "python3.12" / "outside.txt").exists()              # a link out stayed behind
+    for gone in ("lib/tcl9.0", "lib/libtcl9.0.dylib", "lib/python3.12/tkinter", "lib/python3.12/config-3.12-darwin",
+                 "lib/python3.12/site-packages/pip"):
+        assert not (py / gone).exists(), gone
+    assert (py / "lib" / "libpython3.12.dylib").is_file()
+    # one ffmpeg, moved beside the Python's folder, where project.bundled_ffmpeg looks
+    bins = out / SITE / "imageio_ffmpeg" / "binaries"
+    assert sorted(p.name for p in bins.iterdir()) == ["README.md"]
+    assert (out / "ffmpeg").read_bytes().endswith(b"imageio ffmpeg")
+    assert project.bundled_ffmpeg(str(py / "bin" / "python3"), windows=False) == (out / "ffmpeg").resolve()
+    # the source folder is as it was
+    assert (python_dir / "pyvenv.cfg").is_file() and (python_dir / "lib" / "tcl9.0").is_dir()
+    assert (python_dir / "lib/python3.12/site-packages/imageio_ffmpeg/binaries/ffmpeg-macos-aarch64-v9.0").is_file()
+    # modes: programs 0755, the rest 0644, nothing group- or world-writable
+    assert stat.S_IMODE(os.lstat(py / "bin" / "python3.12").st_mode) == 0o755
+    assert stat.S_IMODE(os.lstat(out / SITE / "aftertake_engine" / "cli.py").st_mode) == 0o644
+    assert "may be a GPL build" in capsys.readouterr().err
+    manifest = _manifest(out)
+    assert (manifest["target"], manifest["ml_extra"], manifest["python_version"]) == ("darwin-arm64", "none", "3.12.13")
+    assert manifest["python_platform"] == "aarch64-apple-darwin" and manifest["macos_deployment_target"] == "15.0"
+    assert manifest["ffmpeg_source"] == "imageio-ffmpeg ffmpeg-macos-aarch64-v9.0" and manifest["ffmpeg_custom"] is False
+    assert "GPL" in manifest["ffmpeg_license_review"] and manifest["stretch"] is None
+    assert manifest["ffmpeg_license"] == "GPL" and "--enable-gpl" in manifest["ffmpeg_configuration"]
+    assert manifest["ffmpeg_sha256"] == _sha(out / "ffmpeg")                       # before codesign: as given
+    assert {"git_commit", "git_dirty"} <= set(manifest)
+    assert set(manifest["files"]) == {"python/bin/python3.12", "ffmpeg", "aftertake-engine", "aftertake-mcp"}
+    for rel, entry in manifest["files"].items():
+        assert entry == {"sha256": _sha(out / rel), "size": (out / rel).stat().st_size}, rel
+    assert bundler.verify(out) == []
+    assert bundler.main(["--verify", str(out)]) == 0
+    # built again over itself: the earlier bundle is replaced, not mixed in
+    (out / "stale.txt").write_text("old\n", encoding="utf-8")
+    assert _build(out, python_dir) == 0 and not (out / "stale.txt").exists()
+
+
+def test_the_launchers_are_posix_scripts_that_run_the_bundles_python(tmp_path, python_dir):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    for name, call in (("aftertake-engine", "-m aftertake_engine.cli"), ("aftertake-mcp", "-m aftertake_engine.cli mcp")):
+        path = out / name
+        assert stat.S_IMODE(os.lstat(path).st_mode) == 0o755
+        data = path.read_bytes()
+        assert b"\r" not in data and data.endswith(b"\n")
+        lines = data.decode("ascii").split("\n")
+        assert lines[0] == "#!/bin/sh"
+        assert "unset PYTHONPATH PYTHONHOME VIRTUAL_ENV PYTHONSTARTUP PYTHONUSERBASE" in lines
+        for env in ("PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "PYTHONUNBUFFERED=1", "PYTHONNOUSERSITE=1"):
+            assert f"export {env}" in lines
+        assert f'exec "$DIR/python/bin/python3" -I -X utf8 -u -B {call} "$@"' in lines
+
+
+def test_a_launcher_runs_from_a_path_with_spaces_and_hangul_and_through_a_link(tmp_path):
+    """The script itself, run by /bin/sh: the bundle's folder found from wherever it is (and through a link to
+    the script), the arguments passed as they are, the environment cleaned."""
+    engine = tmp_path / "Apps 한글" / "AfterTake.app" / "Contents" / "Resources" / "engine"
+    (engine / "python" / "bin").mkdir(parents=True)
+    fake = engine / "python" / "bin" / "python3"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\necho "PYTHONPATH=${PYTHONPATH-unset}"\n'
+                    'echo "VIRTUAL_ENV=${VIRTUAL_ENV-unset}"\necho "PYTHONUTF8=$PYTHONUTF8"\n', encoding="utf-8")
+    os.chmod(fake, 0o755)
+    launcher = engine / "aftertake-mcp"
+    launcher.write_bytes(bundler.launcher(bundler.LAUNCHERS["aftertake-mcp"]))
+    os.chmod(launcher, 0o755)
+    links = tmp_path / "bin dir"
+    links.mkdir()
+    os.symlink(launcher, links / "aftertake-mcp")
+    env = {**os.environ, "PYTHONPATH": "/somewhere/else", "VIRTUAL_ENV": "/a/venv"}
+    for entry in (launcher, links / "aftertake-mcp"):
+        r = subprocess.run([str(entry), "a b", "곡"], capture_output=True, encoding="utf-8", env=env, check=True)
+        lines = r.stdout.splitlines()
+        assert Path(lines[0]).resolve() == fake.resolve()
+        assert lines[1:9] == ["-I", "-X", "utf8", "-u", "-B", "-m", "aftertake_engine.cli", "mcp"]
+        assert lines[9:11] == ["a b", "곡"]
+        assert "PYTHONPATH=unset" in lines and "VIRTUAL_ENV=unset" in lines and "PYTHONUTF8=1" in lines
+
+
+def _lgpl_build(tmp_path: Path, notices: bool = True) -> Path:
+    """An ffmpeg as scripts/build-lgpl-ffmpeg-mac.sh lays it out: bin/ffmpeg-lgpl, share/licenses/, BUILDINFO.json."""
+    top = tmp_path / "ffmpeg-lgpl-arm64"
+    custom = top / "bin" / "ffmpeg-lgpl"
+    custom.parent.mkdir(parents=True)
+    custom.write_bytes(_macho(2, dylibs=SYSTEM, tail=LGPL_FFMPEG + b"lgpl build"))
+    if notices:
+        (top / "share" / "licenses").mkdir(parents=True)
+        (top / "share" / "licenses" / "ffmpeg-COPYING.LGPLv2.1").write_text("GNU LESSER GENERAL PUBLIC LICENSE\n", encoding="utf-8")
+        (top / "share" / "licenses" / "opus-COPYING").write_text("BSD\n", encoding="utf-8")
+        (top / "BUILDINFO.json").write_text(json.dumps({
+            "license": "LGPL-2.1-or-later",
+            "ffmpeg": {"version": "8.1.4", "url": "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz",
+                       "sha256": "8155bdaf", "configure": "--disable-gpl"},
+            "static_libraries": [{"name": "opus", "version": "1.5.2", "license": "BSD-3-Clause",
+                                  "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
+                                  "sha256": "65c1d2f7"}]}), encoding="utf-8")
+    return custom
+
+
+def test_a_given_ffmpeg_replaces_imageio_ffmpegs(tmp_path, python_dir, capsys):
+    custom = _lgpl_build(tmp_path)
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--ffmpeg", str(custom), "--require-custom-ffmpeg") == 0
+    # the LGPL's text and the way to the source go with the program
+    assert (out / "licenses" / "ffmpeg" / "ffmpeg-COPYING.LGPLv2.1").is_file()
+    assert json.loads((out / "licenses" / "ffmpeg" / "BUILDINFO.json").read_text(encoding="utf-8"))["ffmpeg"]["version"] == "8.1.4"
+    notices = (out / "THIRD_PARTY_PYTHON.md").read_text(encoding="utf-8")
+    assert "## FFmpeg" in notices and "https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz" in notices
+    assert "opus 1.5.2 (BSD-3-Clause)" in notices
+    assert _manifest(out)["ffmpeg_notices"] == ["ffmpeg-COPYING.LGPLv2.1", "opus-COPYING", "BUILDINFO.json"]
+    assert (out / "ffmpeg").read_bytes() == custom.read_bytes()
+    assert not list((out / SITE / "imageio_ffmpeg" / "binaries").glob("ffmpeg*"))
+    manifest = _manifest(out)
+    assert manifest["ffmpeg_source"] == "--ffmpeg ffmpeg-lgpl" and manifest["ffmpeg_custom"] is True
+    assert "ffmpeg_license_review" not in manifest and manifest["files"]["ffmpeg"]["sha256"] == _sha(custom)
+    assert manifest["ffmpeg_license"] == "LGPL-2.1+" and manifest["ffmpeg_sha256"] == _sha(custom)
+    assert "may be a GPL build" not in capsys.readouterr().err
+    intel = tmp_path / "ffmpeg-x86"
+    intel.write_bytes(_macho(2, cpu=0x01000007))
+    assert _build(tmp_path / "out2", python_dir, "--ffmpeg", str(intel)) == 1         # would not run here
+    assert not (tmp_path / "out2").exists()
+
+
+def test_a_release_refuses_an_lgpl_ffmpeg_without_its_licence_texts(tmp_path, python_dir, capsys):
+    custom = _lgpl_build(tmp_path, notices=False)
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--ffmpeg", str(custom), "--require-custom-ffmpeg") == 1
+    assert "BUILDINFO.json" in capsys.readouterr().err and not out.exists()
+    assert _build(out, python_dir, "--ffmpeg", str(custom)) == 0                     # a test bundle: a warning
+    assert "warning:" in capsys.readouterr().err and not (out / "licenses" / "ffmpeg").exists()
+    # a release bundle whose ffmpeg notices went missing later fails --verify
+    out2 = tmp_path / "out2"
+    assert _build(out2, python_dir, "--ffmpeg", str(_lgpl_build(tmp_path / "b")), "--require-custom-ffmpeg") == 0
+    shutil.rmtree(out2 / "licenses" / "ffmpeg")
+    assert any("licenses/ffmpeg" in p for p in bundler.verify(out2))
+
+
+def test_a_release_bundle_requires_a_custom_ffmpeg(tmp_path, python_dir, capsys):
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--require-custom-ffmpeg") == 1
+    assert "--require-custom-ffmpeg" in capsys.readouterr().err and not out.exists()
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--dry-run") == 1
+
+
+@pytest.mark.parametrize("tail, licence", [(GPL_FFMPEG, "GPL"), (NONFREE_FFMPEG, "nonfree"), (b"no strings", "unknown")])
+def test_a_release_refuses_a_gpl_nonfree_or_unreadable_ffmpeg_before_building(tmp_path, python_dir, capsys, tail,
+                                                                             licence):
+    custom = tmp_path / "ffmpeg-custom"
+    custom.write_bytes(_macho(2, dylibs=SYSTEM, tail=tail))
+    assert bundler.ffmpeg_info(custom)["license"] == licence
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--ffmpeg", str(custom), "--require-custom-ffmpeg") == 1
+    err = capsys.readouterr().err
+    assert f"ffmpeg licence {licence}" in err and "LGPL-2.1+" in err and not out.exists()
+    # without --require-custom-ffmpeg it is a warning, and the manifest says what was shipped
+    assert _build(out, python_dir, "--ffmpeg", str(custom)) == 0
+    assert "warning:" in capsys.readouterr().err and _manifest(out)["ffmpeg_license"] == licence
+
+
+def test_ffmpeg_info_reads_the_version_and_configure_line_of_a_program_that_runs(tmp_path):
+    fake = tmp_path / "ffmpeg"
+    fake.write_text("#!/bin/sh\n# LGPL version 2.1 or later\n"
+                    "echo 'ffmpeg version 8.1.4 Copyright (c) 2000-2026 the FFmpeg developers'\n"
+                    "echo 'configuration: --arch=arm64 --disable-gpl --disable-nonfree --enable-libopus'\n",
+                    encoding="utf-8")
+    os.chmod(fake, 0o755)
+    info = bundler.ffmpeg_info(fake)
+    assert info == {"version": "8.1.4", "configuration": "--arch=arm64 --disable-gpl --disable-nonfree --enable-libopus",
+                    "license": "LGPL-2.1+"}
+    fake.write_text(fake.read_text(encoding="utf-8").replace("--disable-gpl", "--enable-gpl"), encoding="utf-8")
+    assert bundler.ffmpeg_info(fake)["license"] == "GPL"
+    fake.write_text(fake.read_text(encoding="utf-8").replace("--disable-nonfree", "--enable-nonfree"), encoding="utf-8")
+    assert bundler.ffmpeg_info(fake)["license"] == "nonfree"
+
+
+# -- the Python packages' licences -------------------------------------------------------------------------
+def test_third_party_python_names_every_package_and_its_licence_files(tmp_path, python_dir):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    text = (out / "THIRD_PARTY_PYTHON.md").read_text(encoding="utf-8")
+    assert stat.S_IMODE(os.lstat(out / "THIRD_PARTY_PYTHON.md").st_mode) == 0o644
+    assert "CPython 3.12.13 (PSF-2.0)" in text and "python/lib/python3.12/LICENSE.txt" in text
+    assert "libsoxr (SoX Resampler) — LGPL-2.1-or-later" in text and "LAME 3.100 (libmp3lame) — LGPL-2.0-or-later" in text
+    for heading in ("### numpy 2.2.6", "### huggingface-hub 0.30.2", "### flatbuffers 25.12.19",
+                    "### aftertake-engine 0.1.0", "### mlx-audio-io 1.3.24"):
+        assert heading in text, heading
+    assert f"{SITE}/numpy-2.2.6.dist-info/licenses/LICENSE.txt" in text
+    assert "- Licence: BSD-3-Clause" in text
+    # flatbuffers' wheel carries no licence: the Apache text another package ships stands in for it
+    assert f"the Apache License 2.0 text is {SITE}/huggingface_hub-0.30.2.dist-info/LICENSE" in text
+    assert "MIT, the LICENSE file in AfterTake.app/Contents/Resources" in text
+    assert bundler.verify(out) == []
+
+    # what --verify refuses: a package whose licence file went, a package added later, a missing CPython licence
+    (out / SITE / "numpy-2.2.6.dist-info" / "licenses" / "LICENSE.txt").unlink()
+    _dist(out / SITE, "late-addition", "1.0", "License-Expression: GPL-3.0-only")
+    problems = bundler.verify(out)
+    assert any("numpy 2.2.6 (BSD-3-Clause): no licence file" in p for p in problems)
+    assert any("late-addition 1.0 is not listed" in p for p in problems)
+    assert any("late-addition 1.0 (GPL-3.0-only): no licence file" in p for p in problems)
+    (out / "python" / "lib" / "python3.12" / "LICENSE.txt").unlink()
+    (out / SITE / "mlx_audio_io" / "licenses" / "lame" / "COPYING").unlink()
+    problems = bundler.verify(out)
+    assert any("CPython's licence is missing" in p for p in problems)
+    assert any("mlx_audio_io/licenses/lame/COPYING: missing" in p for p in problems)
+    (out / "THIRD_PARTY_PYTHON.md").unlink()
+    assert "missing: THIRD_PARTY_PYTHON.md" in bundler.verify(out)
+
+
+def test_the_manifest_names_the_commit_it_was_made_from(tmp_path):
+    state = bundler.git_state()
+    assert set(state) == {"git_commit", "git_dirty"}
+    if state["git_commit"] is not None:
+        assert re.fullmatch(r"[0-9a-f]{40}", state["git_commit"]) and isinstance(state["git_dirty"], bool)
+    assert bundler.git_state(tmp_path) == {"git_commit": None, "git_dirty": None}   # not a checkout
+
+
+# -- the stretch library and the manifest after codesign -------------------------------------------------------
+def _prebuilt(folder: Path, name: str | None = None) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    lib = folder / (name or bundler.stretch_name())
+    lib.write_bytes(_macho(6, minos=(15, 0), dylibs=SYSTEM, tail=b"stretch"))
+    (folder / (lib.name + ".sha256")).write_text(_sha(lib) + "\n", encoding="utf-8")
+    return lib
+
+
+def test_the_stretch_library_name_and_folder_are_the_engines(monkeypatch):
+    monkeypatch.setattr(_os, "shared_lib_suffix", lambda *a: ".dylib")
+    monkeypatch.setattr(_stretch_native, "_arch", lambda: "arm64")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    path = _stretch_native.prebuilt_path()
+    assert path.name == bundler.stretch_name() and path.parent.name == bundler.STRETCH_PLATFORM
+    assert bundler.stretch_dir_rel("3.12").endswith("aftertake_engine/_native/prebuilt/darwin-arm64")
+
+
+def test_codesign_changes_the_library_and_refresh_manifest_writes_its_checksum_again(tmp_path, python_dir):
+    """codesign rewrites every Mach-O file it signs: the stretch library's `.sha256` (which the engine checks
+    before it loads the library) and the manifest no longer match until --refresh-manifest hashes the signed
+    bytes. That is what scripts/package-dmg.sh runs between signing the engine and signing the app."""
+    lib = _prebuilt(tmp_path / "prebuilt")
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--stretch-prebuilt", str(tmp_path / "prebuilt")) == 0
+    rel = f"{bundler.stretch_dir_rel('3.12')}/{lib.name}"
+    manifest = _manifest(out)
+    assert rel in manifest["files"] and rel + ".sha256" in manifest["files"]
+    assert manifest["stretch"]["library"] == lib.name and bundler.verify(out) == []
+    assert (out / rel) in bundler.list_macho(out)
+    signed = out / rel
+    signed.write_bytes(signed.read_bytes() + b"\0" * 64 + b"code signature")      # what codesign does to it
+    problems = bundler.verify(out)
+    assert any("do not match" in p for p in problems) and any("changed since" in p for p in problems)
+    assert not _stretch_native._verify_cached_lib(signed, signed.with_name(signed.name + ".sha256"), allow_root=True)
+    assert bundler.main(["--refresh-manifest", str(out)]) == 0
+    assert bundler.verify(out) == []
+    sidecar = signed.with_name(signed.name + ".sha256")
+    assert sidecar.read_text(encoding="utf-8").strip() == _sha(signed)
+    assert stat.S_IMODE(os.lstat(sidecar).st_mode) == 0o644
+    assert _stretch_native._verify_cached_lib(signed, sidecar, allow_root=True)    # the engine would load it
+    refreshed = _manifest(out)
+    assert refreshed["created_at_utc"] == manifest["created_at_utc"] and "refreshed_at_utc" in refreshed
+    assert refreshed["files"][rel]["sha256"] == _sha(signed)
+    assert refreshed["files"][rel + ".sha256"]["sha256"] == _sha(sidecar)
+
+
+def test_a_stretch_library_from_other_sources_or_with_a_bad_checksum_is_refused(tmp_path, python_dir):
+    stale = _prebuilt(tmp_path / "stale", name="aftertake_stretch-abi1-000000000000.dylib")
+    assert _build(tmp_path / "out1", python_dir, "--stretch-prebuilt", str(stale)) == 1
+    lib = _prebuilt(tmp_path / "bad")
+    (tmp_path / "bad" / (lib.name + ".sha256")).write_text("0" * 64 + "\n", encoding="utf-8")
+    assert _build(tmp_path / "out2", python_dir, "--stretch-prebuilt", str(tmp_path / "bad")) == 1
+    assert not (tmp_path / "out1").exists() and not (tmp_path / "out2").exists()
+
+
+# -- verify --------------------------------------------------------------------------------------------------
+def test_verify_finds_what_was_changed_or_added(tmp_path, python_dir):
+    out = tmp_path / "out"
+    py = out / "python"
+    bins = out / SITE / "imageio_ffmpeg" / "binaries"
+    cases = [
+        (lambda: (out / "ffmpeg").write_bytes(_macho(2, tail=b"tampered")), "changed since"),
+        (lambda: (py / "pyvenv.cfg").write_text("home = /x\n", encoding="utf-8"), "pyvenv.cfg"),
+        (lambda: (bins / "ffmpeg-macos-aarch64-v9.0").write_bytes(_macho(2)), "a second ffmpeg"),
+        (lambda: os.chmod(out / "aftertake-engine", 0o644), "not 0755"),
+        (lambda: os.symlink("/usr/bin/python3", py / "bin" / "python-host"), "a link out of the bundle"),
+        (lambda: os.chmod(out / SITE / "aftertake_engine" / "cli.py", 0o664), "group- or world-writable"),
+        (lambda: (out / SITE / "new.so").write_bytes(_macho(8, minos=(26, 0))), "needs macOS 26.0"),
+        (lambda: (out / SITE / "brew.so").write_bytes(_macho(8, dylibs=("/opt/homebrew/lib/libsndfile.1.dylib",))),
+         "links /opt/homebrew/lib/libsndfile.1.dylib"),
+        (lambda: (out / SITE / "intel.so").write_bytes(_macho(8, cpu=0x01000007)), "no arm64 code"),
+        (lambda: (out / SITE / "obj.o").write_bytes(_macho(1)), "codesign signs executables"),
+        (lambda: (out / "aftertake-mcp").write_bytes(b"#!/bin/sh\nexec python3 -m aftertake_engine.cli mcp\n"),
+         "does not run"),
+    ]
+    for change, expect in cases:
+        shutil.rmtree(out, ignore_errors=True)
+        assert _build(out, python_dir) == 0 and bundler.verify(out) == []
+        change()
+        problems = bundler.verify(out)
+        assert any(expect in p for p in problems), (expect, problems)
+        assert bundler.main(["--verify", str(out)]) == 1
+
+
+def test_the_signing_list_is_every_mach_o_program_and_library_and_nothing_else(tmp_path, python_dir, capsysbinary):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    capsysbinary.readouterr()                                                     # the build's own log
+    assert bundler.main(["--list-macho", str(out)]) == 0
+    listed = [Path(p.decode("utf-8")) for p in capsysbinary.readouterr().out.split(b"\0") if p]
+    rels = sorted(p.relative_to(out).as_posix() for p in listed)
+    assert rels == ["ffmpeg", "python/bin/python3.12", "python/lib/libpython3.12.dylib",
+                    "python/lib/python3.12/lib-dynload/_dbm.cpython-312-darwin.so"]
+    assert len(listed[0].parts) >= len(listed[-1].parts)                          # deepest first
+
+
+def test_a_folder_that_is_not_a_bundle_is_left_alone(tmp_path, python_dir):
+    out = tmp_path / "Documents"
+    out.mkdir()
+    (out / "mine.txt").write_text("keep\n", encoding="utf-8")
+    assert _build(out, python_dir) == 1
+    assert (out / "mine.txt").read_text(encoding="utf-8") == "keep\n" and len(list(out.iterdir())) == 1
+    assert bundler.main(["--out", str(ROOT / "engine" / "x"), "--python-dir", str(python_dir), "--skip-install"]) == 1
+
+
+def test_a_dry_run_writes_nothing(tmp_path, python_dir, capsys):
+    out = tmp_path / "out"
+    assert bundler.main(["--out", str(out), "--dry-run", "--ml-extra", "all-ml"]) == 0
+    printed = capsys.readouterr().out
+    assert not out.exists()
+    assert "--extra all-ml" in printed and "MACOSX_DEPLOYMENT_TARGET=15.0" in printed
+    assert "--python-platform aarch64-apple-darwin" in printed and "_stretch_native" in printed
+
+
+# -- the requirements --------------------------------------------------------------------------------------
+def test_mac_markers_keep_apple_silicon_pins_and_drop_windows_ones():
+    text = "".join(f"{spec} \\\n    --hash=sha256:{'a' * 64}\n" for spec in (
+        "numpy==2.0", "pywin32==312 ; sys_platform == 'win32'",
+        "mlx==0.30 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
+        "colorama==0.4 ; sys_platform == 'win32'", "h11==0.16 ; sys_platform != 'emscripten'"))
+    reqs, kept, dropped = bundler.mac_requirements(text, "3.12.13")
+    assert kept == ["numpy", "mlx", "h11"] and dropped == ["pywin32", "colorama"]
+    assert ";" not in reqs and reqs.count("--hash=sha256:") == 3
+
+
+def test_the_requirement_check_refuses_what_should_not_ship():
+    good = "".join(f"{n}==1.0 \\\n    --hash=sha256:{'b' * 64}\n" for n in bundler.BASE_PINS)
+    assert bundler.check_requirements(good, "none") == []
+    assert bundler.check_requirements(good + "pyyaml==6.0\n", "none")                    # no hash
+    assert bundler.check_requirements(good + "-e ./engine\n", "none")
+    assert bundler.check_requirements(good, "ml-mlx") == [f"ml-mlx: {n} is missing" for n in bundler.EXTRA_WANT["ml-mlx"]]
+    onnx = good + "".join(f"{n}==1.0 \\\n    --hash=sha256:{'c' * 64}\n" for n in bundler.EXTRA_WANT["ml-onnx"])
+    assert bundler.check_requirements(onnx, "ml-onnx") == []
+    assert "ml-onnx: mlx should not be there" in bundler.check_requirements(
+        onnx + "mlx==0.3 \\\n    --hash=sha256:" + "d" * 64 + "\n", "ml-onnx")
+
+
+@pytest.mark.skipif(shutil.which("uv") is None, reason="uv is not on PATH")
+def test_the_lock_has_hashed_arm64_pins_for_every_extra(capsys):
+    assert bundler.main(["--check-exports"]) == 0
+    printed = capsys.readouterr().out
+    assert "0 problems; nothing written" in printed
+    text = bundler.export_requirements(shutil.which("uv"), "all-ml")
+    _, kept, dropped = bundler.mac_requirements(text, "3.12.13")
+    for name in ("mlx", "mlx-metal", "onnxruntime", "swift-f0", "demucs-mlx", "numpy", "python-stretch"):
+        assert name in kept, name
+    assert "pywin32" in dropped and "onnxruntime-directml" not in kept
+
+
+# -- the smoke test's environment -----------------------------------------------------------------------------
+def test_the_smoke_environment_has_no_uv_no_repo_and_a_fresh_home(tmp_path, monkeypatch):
+    uv_dir = tmp_path / "uv bin"
+    uv_dir.mkdir()
+    (uv_dir / "uv").write_bytes(b"")
+    venv = ROOT / "engine" / ".venv" / "bin"
+    monkeypatch.setenv("PATH", f"{uv_dir}:{venv}:/usr/bin:/bin")
+    for var in ("AFTERTAKE_PROJECTS", "PYTHONPATH", "VIRTUAL_ENV", "UV_PROJECT", "IMAGEIO_FFMPEG_EXE", "PYTHONHOME"):
+        monkeypatch.setenv(var, "/repo")
+    env = bundler.smoke_env(tmp_path / "work")
+    assert env["PATH"].split(":") == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    assert shutil.which("uv", path=env["PATH"]) is None or not str(shutil.which("uv", path=env["PATH"])).startswith(str(uv_dir))
+    for var in ("AFTERTAKE_PROJECTS", "PYTHONPATH", "VIRTUAL_ENV", "UV_PROJECT", "IMAGEIO_FFMPEG_EXE", "PYTHONHOME"):
+        assert var not in env, var
+    assert Path(env["HOME"]).is_dir() and Path(env["HOME"]).name == "사용자 home"
+    assert env["HOME"] != os.path.expanduser("~")
+
+
+@pytest.mark.skipif(sys.platform == "darwin" and os.uname().machine == "arm64", reason="runs the real bundle here")
+def test_the_smoke_test_needs_apple_silicon(tmp_path, python_dir):
+    out = tmp_path / "out"
+    assert _build(out, python_dir) == 0
+    assert bundler.run_smoke(out) == ["--run-smoke runs the bundle's arm64 Python: only on a Mac with Apple silicon"]

@@ -20,6 +20,13 @@ struct ProjectListSummary: Equatable, Sendable {
     let title: String
     let kind: Kind
     let status: Status
+    /// When the project last changed: the newest of its files the app and the engine write (project, marks, candidates,
+    /// app, beat, session), else the folder's own time. The start screen's 최신순 sorts by it.
+    let lastModified: Date
+
+    func with(lastModified date: Date) -> ProjectListSummary {
+        ProjectListSummary(url: url, title: title, kind: kind, status: status, lastModified: date)
+    }
 }
 
 /// Thread-safe, size+mtime stamp cache for visible start-screen rows so 2-second refreshes
@@ -35,6 +42,18 @@ final class ProjectListSummaryCache: @unchecked Sendable {
         var marks: FileStamp?
         var candidates: FileStamp?
         var app: FileStamp?
+        var beat: FileStamp?
+        var session: FileStamp?
+        /// 완성본, stem and lyric work done by the engine also counts as a change to the project.
+        var master: FileStamp?
+        var stems: FileStamp?
+        var lyrics: FileStamp?
+
+        /// The newest of the files' modification times, nil when none of them is there.
+        var latest: Date? {
+            [project, marks, candidates, app, beat, session, master, stems, lyrics].compactMap { $0?.mtime }.max()
+                .map { Date(timeIntervalSince1970: $0) }
+        }
     }
 
     private struct Entry: Sendable {
@@ -74,24 +93,45 @@ final class ProjectListSummaryCache: @unchecked Sendable {
         return FileStamp(size: size, mtime: mtime.timeIntervalSince1970)
     }
 
+    static func folderStamp(at key: URL) -> FolderStamp {
+        FolderStamp(
+            project: fileStamp(at: key.appendingPathComponent("project.json")),
+            marks: fileStamp(at: key.appendingPathComponent("marks.json")),
+            candidates: fileStamp(at: key.appendingPathComponent("candidates.json")),
+            app: fileStamp(at: key.appendingPathComponent("app.json")),
+            beat: fileStamp(at: key.appendingPathComponent("beat.json")),
+            session: fileStamp(at: key.appendingPathComponent("session.json")),
+            master: fileStamp(at: key.appendingPathComponent("master.json")),
+            stems: fileStamp(at: key.appendingPathComponent("stems.json")),
+            lyrics: fileStamp(at: key.appendingPathComponent("lyrics.json"))
+        )
+    }
+
+    /// When a project folder last changed (`ProjectListSummary.lastModified`), read from the disk: for a row whose
+    /// summary has not loaded yet.
+    static func lastModified(of url: URL) -> Date {
+        let key = url.standardizedFileURL
+        return lastModified(folderStamp(at: key), folder: key)
+    }
+
+    private static func lastModified(_ stamp: FolderStamp, folder: URL) -> Date {
+        stamp.latest ?? fileStamp(at: folder).map { Date(timeIntervalSince1970: $0.mtime) } ?? .distantPast
+    }
+
     func summary(for url: URL) -> ProjectListSummary {
         let key = url.standardizedFileURL
-        let stamp = FolderStamp(
-            project: Self.fileStamp(at: key.appendingPathComponent("project.json")),
-            marks: Self.fileStamp(at: key.appendingPathComponent("marks.json")),
-            candidates: Self.fileStamp(at: key.appendingPathComponent("candidates.json")),
-            app: Self.fileStamp(at: key.appendingPathComponent("app.json"))
-        )
+        let stamp = Self.folderStamp(at: key)
+        let modified = Self.lastModified(stamp, folder: key)
 
         lock.lock()
         let cached = entries[key]
         lock.unlock()
 
         if let cached, cached.stamp == stamp {
-            return cached.summary
+            return cached.summary.lastModified == modified ? cached.summary : cached.summary.with(lastModified: modified)
         }
 
-        let computed = Self.computeSummary(for: key)
+        let computed = Self.computeSummary(for: key).with(lastModified: modified)
 
         lock.lock()
         misses += 1
@@ -108,21 +148,21 @@ final class ProjectListSummaryCache: @unchecked Sendable {
         let fallbackTitle = url.lastPathComponent
         let f = ProjectFiles(root: url)
         guard let probe = f.read(KindProbe.self, "project.json") else {
-            return ProjectListSummary(url: url, title: fallbackTitle, kind: .song, status: .unreadable)
+            return ProjectListSummary(url: url, title: fallbackTitle, kind: .song, status: .unreadable, lastModified: .distantPast)
         }
         if probe.kind == "beat" {
             let title = probe.title.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackTitle
-            return ProjectListSummary(url: url, title: title, kind: .beat, status: .beat)
+            return ProjectListSummary(url: url, title: title, kind: .beat, status: .beat, lastModified: .distantPast)
         }
         guard let meta = f.read(ProjectMeta.self, "project.json") else {
-            return ProjectListSummary(url: url, title: fallbackTitle, kind: .song, status: .unreadable)
+            return ProjectListSummary(url: url, title: fallbackTitle, kind: .song, status: .unreadable, lastModified: .distantPast)
         }
         let title = meta.title.isEmpty ? fallbackTitle : meta.title
 
         let marks: [Mark]
         if f.exists("marks.json") {
             guard let decoded = f.read(MarksFile.self, "marks.json") else {
-                return ProjectListSummary(url: url, title: title, kind: .song, status: .unreadable)
+                return ProjectListSummary(url: url, title: title, kind: .song, status: .unreadable, lastModified: .distantPast)
             }
             marks = decoded.marks
         } else {
@@ -132,7 +172,7 @@ final class ProjectListSummaryCache: @unchecked Sendable {
         let candidates: [Candidate]
         if f.exists("candidates.json") {
             guard let decoded = f.read(CandidatesFile.self, "candidates.json") else {
-                return ProjectListSummary(url: url, title: title, kind: .song, status: .unreadable)
+                return ProjectListSummary(url: url, title: title, kind: .song, status: .unreadable, lastModified: .distantPast)
             }
             candidates = decoded.candidates
         } else {
@@ -166,6 +206,6 @@ final class ProjectListSummaryCache: @unchecked Sendable {
         } else {
             status = .fresh
         }
-        return ProjectListSummary(url: url, title: title, kind: .song, status: status)
+        return ProjectListSummary(url: url, title: title, kind: .song, status: status, lastModified: .distantPast)
     }
 }

@@ -5,7 +5,8 @@ extension AppModel {
 
     /// A beat opens on its own screen: the song that was open is saved and closed (its player let go).
     @discardableResult
-    func openBeat(_ url: URL, title: String, showVibePicker: Bool = false, force: Bool = false) -> Bool {
+    func openBeat(_ url: URL, title: String, showVibePicker: Bool = false, force: Bool = false,
+                  betaNotice: Bool = true) -> Bool {
         if !force, files != nil || beat != nil {
             guard flush() else {
                 presentUnsavedLeaveError()
@@ -64,6 +65,7 @@ extension AppModel {
         }
         status = String(localized: "\(title) 열림")
         linkServer?.broadcastChange(slug: nil)
+        noteBeatScreenOpened(betaNotice: betaNotice)
         return true
     }
 
@@ -106,7 +108,8 @@ extension AppModel {
     }
 
     /// 새 비트: the engine makes the folder and project.json (`kind: "beat"`), the app writes the beat in it.
-    func newBeat(title: String, template: BeatDocument.Template = .boomBap, showVibePicker: Bool = false) {
+    func newBeat(title: String, template: BeatDocument.Template = .boomBap, showVibePicker: Bool = false,
+                 betaAcknowledged: Bool = false) {
         guard !isImportingOrCreating else { return }
         creatingBeatInApp = true
         let gen = navigationGeneration
@@ -131,7 +134,7 @@ extension AppModel {
                 ProjectFiles(root: url).write(BeatDocument.template(template), "beat.json")
                 self.projectList = Paths.listProjects()
                 if self.navigationGeneration == gen {
-                    self.openBeat(url, title: title, showVibePicker: showVibePicker)
+                    self.openBeat(url, title: title, showVibePicker: showVibePicker, betaNotice: !betaAcknowledged)
                 } else {
                     self.enqueueIncomingProject(IncomingProject(url: url, title: title, isBeat: true))
                 }
@@ -143,7 +146,8 @@ extension AppModel {
                     summary: summary,
                     detail: text,
                     actions: [AppError.Action(label: String(localized: "다시 시도"), primary: true,
-                                              kind: .retryNewBeat(title: title, template: template, showVibePicker: showVibePicker))]
+                                              kind: .retryNewBeat(title: title, template: template, showVibePicker: showVibePicker,
+                                                                  betaAcknowledged: betaAcknowledged))]
                 )
             }
         }

@@ -973,7 +973,8 @@ final class BeatRecordingCompTests: XCTestCase {
         var env = ProcessInfo.processInfo.environment
         env["AFTERTAKE_PROJECTS"] = parent.path
         let song = try BeatSongBridge.createSong(from: doc, beatRoot: beatRoot, title: "Demo", snapshot: snapshot) {
-            try BeatSongBridge.exportMIDI(from: $0, to: $1, uv: uv, engine: engine, environment: env)
+            try BeatSongBridge.exportMIDI(from: $0, to: $1, command: .development(uv: uv, engineDirectory: engine),
+                                          environment: env)
         }
         let model = BeatModel(root: beatRoot, title: "Demo")
         model.player.headless = true
@@ -1036,7 +1037,8 @@ final class BeatRecordingCompTests: XCTestCase {
         XCTAssertEqual(model.doc.linked_song, song.lastPathComponent)
 
         let rebounced = try BeatSongBridge.createSong(from: doc, beatRoot: beatRoot, title: "Demo", snapshot: snapshot) {
-            try BeatSongBridge.exportMIDI(from: $0, to: $1, uv: uv, engine: engine, environment: env)
+            try BeatSongBridge.exportMIDI(from: $0, to: $1, command: .development(uv: uv, engineDirectory: engine),
+                                          environment: env)
         }
         XCTAssertNotEqual(rebounced, song)
         XCTAssertTrue(model.linkSong(rebounced.lastPathComponent))

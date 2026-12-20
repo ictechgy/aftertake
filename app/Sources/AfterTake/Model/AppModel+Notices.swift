@@ -1,0 +1,62 @@
+import Foundation
+
+/// Which 비트 만들기 (베타) notice is up: before making a new beat (계속하기 / 취소), or on entering the beat screen (확인).
+enum BeatBetaPrompt: Equatable, Sendable {
+    case newBeat
+    case entered
+}
+
+extension AppModel {
+    /// A sheet, a confirmation dialog or an alert of the main window is up: the onboarding spotlights wait, and the
+    /// timeline's keys (Space, arrows) are not taken from it.
+    var anyModalOrAlertOpen: Bool {
+        showSetupGuide || showReleaseChecklist || showSaveSheet || showShortcuts
+            || showLinkSheet || showingImportStemsSheet || showingCustomStemRunnersSheet
+            || showNoticesSheet || showHelpSheet || vocalRetakeMark != nil
+            || pendingStemAction != nil || showBeatBetaAlert || showLinkComingSoonAlert
+    }
+
+    // MARK: notices before features that are not finished (beat beta, iPhone link)
+
+    /// 새 비트… (⌘N, the start screen's buttons): the beta notice first; the name box only after 계속하기.
+    func requestNewBeat() {
+        guard beatBetaNoticesEnabled else {
+            Panels.newBeat(self)
+            return
+        }
+        beatBetaPrompt = .newBeat
+        showBeatBetaAlert = true
+    }
+
+    /// 계속하기 on the new-beat notice: the name box, after the alert has closed. The beat that comes of it opens
+    /// without the entry notice (it was just shown).
+    func continueNewBeatAfterBetaNotice() {
+        beatBetaPrompt = nil
+        showBeatBetaAlert = false
+        beatBetaSeenThisSession = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            Panels.newBeat(self, betaAcknowledged: true)
+        }
+    }
+
+    func dismissBeatBetaNotice() {
+        beatBetaPrompt = nil
+        showBeatBetaAlert = false
+    }
+
+    /// The beat screen opened (an existing beat, 비트 편곡, 비트로 전부 보내기, a new beat): the beta notice with 확인,
+    /// once per launch, and not for the beat made right after 계속하기 on the new-beat notice. The new-beat notice
+    /// itself (`requestNewBeat`) still comes every time.
+    func noteBeatScreenOpened(betaNotice: Bool) {
+        guard beatBetaNoticesEnabled, betaNotice, !beatBetaSeenThisSession else { return }
+        beatBetaSeenThisSession = true
+        beatBetaPrompt = .entered
+        showBeatBetaAlert = true
+    }
+
+    /// 휴대폰 앱 연결 (the ⋯ menu, 도움말 → iPhone 연결): not offered yet, so a 준비 중 notice. LinkSheet stays for later.
+    func openPhoneLink() {
+        showLinkComingSoonAlert = true
+    }
+}

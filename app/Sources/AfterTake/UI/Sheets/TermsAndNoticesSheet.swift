@@ -4,8 +4,22 @@ struct TermsAndNoticesSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
-    enum Tab: Hashable { case terms, notices, license }
+    enum Tab: Hashable { case terms, notices, python, license }
     @State private var tab: Tab = .terms
+
+    /// The bundled engine's package list (made by scripts/bundle-mac-engine.py), in the DMG's app only.
+    static let pythonNoticesFile = "engine/THIRD_PARTY_PYTHON.md"
+
+    /// "v0.1.0 (build 2)" from the app's Info.plist; a `swift run` binary has none.
+    static func versionLine(_ info: [String: Any]?) -> String {
+        guard let version = info?["CFBundleShortVersionString"] as? String, !version.isEmpty else {
+            return String(localized: "개발 빌드")
+        }
+        let build = (info?["CFBundleVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return build.map { "v\(version) (build \($0))" } ?? "v\(version)"
+    }
+
+    private var pythonNoticesText: String? { Paths.loadNoticeText(Self.pythonNoticesFile) }
 
     private var noticesText: String {
         Paths.loadNoticeText("THIRD_PARTY_NOTICES.md")
@@ -23,6 +37,10 @@ struct TermsAndNoticesSheet: View {
                 Text("이용 안내 · 라이선스 및 모델 고지")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
+                Text(verbatim: "AfterTake \(Self.versionLine(Bundle.main.infoDictionary))")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Color(Theme.sub))
+                    .textSelection(.enabled)
                 Spacer()
                 Button("닫기") { dismiss() }
                     .buttonStyle(TextButtonStyle())
@@ -33,6 +51,7 @@ struct TermsAndNoticesSheet: View {
                 items: [
                     (Tab.terms, String(localized: "이용 안내 · 면책")),
                     (Tab.notices, String(localized: "오픈소스 · 서드파티 고지")),
+                ] + (pythonNoticesText == nil ? [] : [(Tab.python, String(localized: "내장 엔진 패키지 목록"))]) + [
                     (Tab.license, String(localized: "AfterTake 라이선스")),
                 ],
                 selection: $tab,
@@ -43,6 +62,9 @@ struct TermsAndNoticesSheet: View {
                 switch tab {
                 case .terms: termsView
                 case .notices: rawTextView(noticesText, fileName: "THIRD_PARTY_NOTICES.md")
+                case .python:
+                    rawTextView(pythonNoticesText ?? String(localized: "이 앱에는 내장 엔진이 없어요 (개발 빌드)."),
+                                fileName: Self.pythonNoticesFile)
                 case .license: rawTextView(licenseText, fileName: "LICENSE")
                 }
             }
@@ -61,7 +83,7 @@ struct TermsAndNoticesSheet: View {
                         Text("1. 소프트웨어 라이선스 및 무보증(AS IS)")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
-                        Text("AfterTake 앱과 오디오 엔진은 MIT 라이선스 오픈소스로 제공되며, 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.")
+                        Text("AfterTake 자체(앱과 오디오 엔진의 코드)는 MIT 라이선스 오픈소스입니다. 다만 DMG로 받은 앱에는 실행에 필요한 오픈소스 런타임(Python 3.12, Python 패키지, LGPL FFmpeg 등)이 각자의 라이선스로 함께 들어 있습니다. 목록과 라이선스 원문은 ‘오픈소스 · 서드파티 고지’와 ‘내장 엔진 패키지 목록’ 탭에 있습니다. 법령이 허용하는 범위 내에서 어떠한 명시적·묵시적 보증 없이 현 상태 그대로(AS IS) 제공됩니다.")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
@@ -75,7 +97,7 @@ struct TermsAndNoticesSheet: View {
                         Text("2. AI 모델 온디맨드 다운로드 고지")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
-                        Text("AfterTake 설치 파일 안에는 AI 모델 가중치가 들어 있지 않습니다. 로컬 AI 기능을 처음 실행할 때 제3자 저장소(Hugging Face 등)에서 SHA-256 검증을 거쳐 사용자 캐시 폴더(~/Library/Caches/AfterTake/models/)로 직접 내려받습니다.")
+                        Text("AfterTake 설치 파일에 기본으로 들어 있는 AI 모델은 swift-f0 음높이 모델(약 135 KB, MIT) 하나뿐입니다. 그보다 큰 모델은 로컬 AI 기능을 처음 실행할 때 제3자 저장소(Hugging Face 등)에서 SHA-256 검증을 거쳐 사용자 캐시 폴더(~/Library/Caches/AfterTake/models/)로 직접 내려받습니다.")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)
@@ -86,8 +108,8 @@ struct TermsAndNoticesSheet: View {
                             Text("• Kim MelBand RoFormer (보컬 분리 · 약 435 MB MLX / 464 MB ONNX): 가중치는 2026-04-22 MIT 재라이선스(#18)이나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다(#3). 최초 실행 전 동의가 필요합니다.")
                             Text("• SubRoformer 48k (4스템 고품질 · 약 207 MB MLX / ONNX): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 조건 안내 동의가 필요합니다.")
                             Text("• SCNet Base / SCNet-large (4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.")
-                            Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)입니다. 상업 음원 제작에는 권장하지 않습니다.")
-                            Text("• DeFormer (12스템): 가중치가 CC-BY-NC-4.0(비상업)이라 AfterTake는 내려받거나 번들하지 않습니다. 사용자가 직접 설치한 외부 러너(사용자 지정 러너 프리셋)로만 실행되며, 그 결과는 비상업 조건이 붙은 스템으로 표시됩니다.")
+                            Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)이고, 6스템 모델은 Meta 내부 CC-BY-NC 데이터로도 학습됐습니다. 연구·시험용으로만 쓰고, 상업 음원에는 외부 무손실 WAV 스템을 쓰세요.")
+                            Text("• DeFormer (12스템, 외부 전용): 가중치가 CC-BY-NC-4.0(비상업)이라 AfterTake는 코드도 가중치도 내려받거나 번들하지 않습니다. 사용자가 직접 설치한 외부 러너(사용자 지정 러너 프리셋)로만 실행되며, 그 결과는 비상업 조건이 붙은 스템으로 표시됩니다.")
                             Text("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.")
                         }
                         .font(.system(size: 11.5))
@@ -101,6 +123,7 @@ struct TermsAndNoticesSheet: View {
                             Link("SCNet Base 카드", destination: URL(string: "https://huggingface.co/audiojs/scnet")!)
                             Link("SCNet #35", destination: URL(string: "https://github.com/starrytong/SCNet/issues/35")!)
                             Link("Demucs #327", destination: URL(string: "https://github.com/facebookresearch/demucs/issues/327")!)
+                            Link("DeFormer", destination: URL(string: "https://github.com/facebookresearch/DeFormer")!)
                         }
                         .font(.system(size: 11.5))
                     }

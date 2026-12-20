@@ -224,11 +224,18 @@ extension AppModel {
 
     /// The setup step a failed local split names, from the engine's own message: MLX (`[ml-mlx]`, Apple silicon)
     /// or ONNX Runtime (`[ml-onnx]`; `[ml-win]` is the Windows GPU build of the same). nil: another failure.
-    static func missingStemRuntime(_ text: String) -> String? {
-        if text.contains("ml-mlx") || text.contains("No module named 'mlx") || text.contains("No module named 'demucs_mlx") {
+    static func missingStemRuntime(_ text: String, bundledRelease: Bool = Paths.isBundledRelease) -> String? {
+        let missingMLX = text.contains("ml-mlx") || text.contains("No module named 'mlx")
+            || text.contains("No module named 'demucs_mlx")
+        let missingONNX = text.contains("ml-onnx") || text.contains("ml-win") || text.contains("No module named 'onnxruntime")
+        // the DMG's engine carries both, or was built without them: uv sync means nothing to it
+        if bundledRelease, missingMLX || missingONNX {
+            return String(localized: "로컬 분리에 필요한 AI 모듈이 앱의 내장 엔진에 없어요. DMG에서 AfterTake를 다시 설치해 주세요")
+        }
+        if missingMLX {
             return String(localized: "로컬 분리에 필요한 MLX 모듈이 없어요. engine에서 uv sync --extra ml-mlx 후 다시 해 주세요")
         }
-        if text.contains("ml-onnx") || text.contains("ml-win") || text.contains("No module named 'onnxruntime") {
+        if missingONNX {
             return String(localized: "로컬 분리에 필요한 ONNX Runtime이 없어요. engine에서 uv sync --extra ml-onnx 후 다시 해 주세요")
         }
         return nil
@@ -273,8 +280,10 @@ extension AppModel {
         }
     }
 
-    func presentCustomStemRunners() {
+    /// `deformerGuide`: opened from 12스템 외부 러너 설정 (DeFormer 등)…, the sheet starts with the DeFormer steps.
+    func presentCustomStemRunners(deformerGuide: Bool = false) {
         reloadCustomStemRunners()
+        customStemRunnersDeFormerGuide = deformerGuide
         showingCustomStemRunnersSheet = true
     }
 
@@ -294,6 +303,11 @@ extension AppModel {
 
     func runCustomStemRunner(_ runner: CustomStemRunner, sampleLockedOverride: String? = nil) {
         guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
+        if let example = CustomStemRunnerStore.placeholderPaths(executable: runner.executable, args: runner.args).first {
+            presentError(title: String(localized: "커스텀 러너를 실행하지 않았어요"),
+                         summary: CustomStemRunnerError.placeholderPath(example).localizedDescription)
+            return
+        }
         splittingStems = true
         let sl = (sampleLockedOverride?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
             $0.isEmpty ? nil : $0

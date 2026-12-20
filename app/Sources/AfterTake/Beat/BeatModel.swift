@@ -1853,19 +1853,20 @@ final class BeatModel: ObservableObject {
 
     func exportMIDI() {
         guard !exporting, !exportingMIDI, !exportingStems, !isPreviewingProposal, !unreadable else { return }
-        guard let uv = Paths.uv else { showError(String(localized: "uv를 찾지 못했어요")); return }
+        guard let command = Paths.engineCommand(engineDirectory: Paths.engineDir) else {
+            showError(AppModel.engineMissingText); return   // a DMG app without its engine: reinstall, never uv
+        }
         guard Paths.engineReady else { showError(String(localized: "엔진 폴더를 찾지 못했어요")); return }
         guard flush() else { return }
 
         exportingMIDI = true
         status = String(localized: "MIDI 파일 만드는 중…")
         let root = URL(fileURLWithPath: root.path, isDirectory: true)
-        let engine = Paths.engineDir.path
         let environment = Paths.engineEnvironment
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: uv)
-            process.arguments = ["run", "--project", engine, "aftertake-engine", "beat-midi", root.path]
+            process.executableURL = command.executableURL
+            process.arguments = command.arguments(["beat-midi", root.path])
             process.environment = environment
             let stdout = Pipe()
             process.standardOutput = stdout

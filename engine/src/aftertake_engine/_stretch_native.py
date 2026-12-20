@@ -7,6 +7,10 @@ The library is looked for in four places, first hit wins:
 3. one built here on first use into the cache (`AFTERTAKE_NATIVE_CACHE`), when a C++ compiler is around;
 4. none: `python-stretch`, which has no formant preservation (the caller is told, see `stretch`).
 The digest is of the C++ sources, so a library made from other sources is never picked up.
+In the app's bundled engine (`project.bundled_engine_root()`) only 2 is tried (1 only with
+`AFTERTAKE_ALLOW_EXTERNAL_BINARIES=1`): the shipped library is loaded whoever owns the app (another account
+may have installed it) as long as its `.sha256` matches and nothing is group- or world-writable, and no
+compiler is ever looked for, so the `/usr/bin/clang++` stub never asks to install the command line tools.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from . import _os
+from . import project as _project
 from .project import ProjectError, file_lock
 
 _NATIVE_DIR = Path(__file__).resolve().parent / "_native"
@@ -49,14 +54,14 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _is_trusted_regular_file(path: Path, *, allow_root: bool = False) -> bool:
-    return _os.trusted_file(path, allow_root=allow_root)
+def _is_trusted_regular_file(path: Path, *, allow_root: bool = False, any_owner: bool = False) -> bool:
+    return _os.trusted_file(path, allow_root=allow_root, any_owner=any_owner)
 
 
-def _verify_cached_lib(path: Path, sha_path: Path, *, allow_root: bool = False) -> bool:
+def _verify_cached_lib(path: Path, sha_path: Path, *, allow_root: bool = False, any_owner: bool = False) -> bool:
     """A regular file nobody else could have written, whose bytes are the ones its `.sha256` names."""
-    if not (_is_trusted_regular_file(path, allow_root=allow_root)
-            and _is_trusted_regular_file(sha_path, allow_root=allow_root)):
+    if not (_is_trusted_regular_file(path, allow_root=allow_root, any_owner=any_owner)
+            and _is_trusted_regular_file(sha_path, allow_root=allow_root, any_owner=any_owner)):
         return False
     try:
         expected = sha_path.read_text(encoding="utf-8").strip().lower()
@@ -123,7 +128,7 @@ def _open(path: Path) -> ctypes.CDLL | None:
 
 def _explicit() -> ctypes.CDLL | None:
     raw = os.environ.get("AFTERTAKE_STRETCH_LIB")
-    if not raw:
+    if not raw or not _project.external_binaries_allowed():
         return None
     path = Path(raw).expanduser()
     return _open(path) if _is_trusted_regular_file(path, allow_root=True) else None
@@ -132,7 +137,8 @@ def _explicit() -> ctypes.CDLL | None:
 def _prebuilt() -> ctypes.CDLL | None:
     path = prebuilt_path()
     sha_path = path.with_name(path.name + ".sha256")
-    return _open(path) if _verify_cached_lib(path, sha_path, allow_root=True) else None
+    bundled = _project.bundled_engine_root() is not None
+    return _open(path) if _verify_cached_lib(path, sha_path, allow_root=True, any_owner=bundled) else None
 
 
 def _cached_or_built(cache_dir: Path, key: str) -> ctypes.CDLL | None:
@@ -196,7 +202,9 @@ def _load_lib() -> ctypes.CDLL | None:
     with _LOAD_LOCK:
         if cache_key in _LOADED:
             return _LOADED[cache_key]
-        lib = _explicit() or _prebuilt() or _cached_or_built(cache_dir, key)
+        lib = _explicit() or _prebuilt()
+        if lib is None and _project.bundled_engine_root() is None:   # the app's engine never compiles (no clang++ stub)
+            lib = _cached_or_built(cache_dir, key)
         if lib is not None:
             _LOADED[cache_key] = lib
         return lib

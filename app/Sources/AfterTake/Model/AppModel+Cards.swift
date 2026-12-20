@@ -296,21 +296,21 @@ extension AppModel {
         }
         // the engine reads the cards from marks.json: with saving stopped, made once it saves again (renderWaiting)
         guard marksWritten() else { renderAfterStop.insert(markID); return }
-        guard let uv = Paths.uv else { presentUVMissingError(); return }
         refreshEnvironmentStatus(force: false)
-        guard engineDirPresent else { presentEngineMissingError(); return }
+        guard let command = engineCommand else { presentUVMissingError(); return }
+        guard command.isBundled || engineDirPresent else { presentEngineMissingError(); return }
         renderingMarkID = markID
         renderFailed.removeValue(forKey: markID)
         let gen = renderGeneration[markID] ?? 0
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
         status = String(localized: "이펙트 수정본 만드는 중…")
-        let engine = engineDirectory.path, root = f.root.path
+        let root = f.root.path
         // tracked like an engine job of this project: closing or switching the project stops it at once
         // (cancelProjectJobs), so no render writes into a project that is no longer open
         let jobID = UUID()
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: uv)
-        p.arguments = ["run", "--project", engine, "aftertake-engine", "render", root, markID]
+        p.executableURL = command.executableURL
+        p.arguments = command.arguments(["render", root, markID])
         p.environment = Paths.engineEnvironment
         let out = Pipe()
         p.standardOutput = out

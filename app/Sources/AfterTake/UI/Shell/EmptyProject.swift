@@ -1,9 +1,52 @@
 import AppKit
 import SwiftUI
 
+/// How the start screen's project list is ordered: 최신순 (the folder that changed last first) or 이름순.
+enum LibrarySortOrder: String, CaseIterable, Sendable {
+    case recent, name
+
+    var label: String {
+        switch self {
+        case .recent: return String(localized: "최신순")
+        case .name: return String(localized: "이름순")
+        }
+    }
+}
+
 struct EmptyProject: View {
     @ObservedObject var model: AppModel
     @State private var searchQuery = ""
+    @AppStorage("librarySortOrder") private var sortOrder: LibrarySortOrder = .recent
+
+    /// The project folders in `order`. 최신순: `lastModified` newest first (read from the disk while a row's summary is
+    /// still loading), then by title; 이름순: the title shown (the folder's name until loaded), then by path.
+    static func sortedProjects(_ urls: [URL], summaries: [URL: ProjectListSummary], order: LibrarySortOrder,
+                               modified: (URL) -> Date = ProjectListSummaryCache.lastModified(of:)) -> [URL] {
+        let rows = urls.map { url -> (url: URL, title: String, date: Date?) in
+            let summary = summaries[url.standardizedFileURL] ?? summaries[url]
+            let date = order == .recent ? (summary?.lastModified ?? modified(url)) : nil
+            return (url, summary?.title ?? url.lastPathComponent, date)
+        }
+        return rows.sorted { a, b in
+            if order == .recent, let da = a.date, let db = b.date, da != db { return da > db }
+            switch a.title.localizedStandardCompare(b.title) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame: return a.url.path < b.url.path
+            }
+        }
+        .map(\.url)
+    }
+
+    /// The last project opened, when it sits outside the folder the library lists (a source build kept its songs in
+    /// `<repo>/projects`; the DMG app lists ~/AfterTake/Projects): nil when there is none or it is in the list.
+    static func projectOutsideLibrary(lastProject: String? = UserDefaults.standard.string(forKey: "lastProject"),
+                                      root: URL = Paths.projectsRoot) -> URL? {
+        guard let path = lastProject, !path.isEmpty,
+              FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent("project.json")) else { return nil }
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        return Paths.isOutsideProjectsRoot(url, root: root) ? url : nil
+    }
 
     private var trimmedQuery: String {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -12,12 +55,12 @@ struct EmptyProject: View {
     var body: some View {
         let allProjects = model.projectList
         let visibleProjects: [URL] = {
-            guard !trimmedQuery.isEmpty else { return allProjects }
-            return allProjects.filter { url in
+            let matching = trimmedQuery.isEmpty ? allProjects : allProjects.filter { url in
                 let title = model.recentSummaries[url.standardizedFileURL]?.title ?? ""
                 return title.localizedCaseInsensitiveContains(trimmedQuery)
                     || url.lastPathComponent.localizedCaseInsensitiveContains(trimmedQuery)
             }
+            return Self.sortedProjects(matching, summaries: model.recentSummaries, order: sortOrder)
         }()
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -46,6 +89,9 @@ struct EmptyProject: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
+                    if let earlier = Self.projectOutsideLibrary() {
+                        EarlierProjectNotice(model: model, project: earlier)
+                    }
                     if allProjects.isEmpty {
                         emptyState
                     } else {
@@ -219,6 +265,13 @@ struct EmptyProject: View {
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color(Theme.well)))
                     Spacer(minLength: 8)
+                    if allProjects.count > 1 {
+                        Segmented(items: LibrarySortOrder.allCases.map { ($0, $0.label) }, selection: $sortOrder,
+                                  compact: true)
+                            .fixedSize()
+                            .help(String(localized: "곡 목록 정렬"))
+                            .accessibilityLabel(String(localized: "곡 목록 정렬"))
+                    }
                     Button("다른 프로젝트 열기…") { Panels.openProject(model) }
                         .buttonStyle(TextButtonStyle(size: 12.5))
                 }
@@ -302,7 +355,7 @@ struct EmptyProject: View {
             title: String(localized: "새 반주 만들기"),
             subtitle: String(localized: "드럼 · 코드 · 베이스를 쌓고 Suno로 곡 만들기")
         ) {
-            Button("새 비트…") { Panels.newBeat(model) }
+            Button("새 비트…") { model.requestNewBeat() }
                 .buttonStyle(EasyButtonStyle(kind: .plain))
                 .disabled(model.isImportingOrCreating)
         }
@@ -335,7 +388,7 @@ struct EmptyProject: View {
             text: String(localized: "스타일을 들어 보고 골라 반주를 만든 뒤 AI(Suno)로 노래를 뽑을 수 있어요."),
             dropHint: nil
         ) {
-            Button("새 비트 만들기…") { Panels.newBeat(model) }
+            Button("새 비트 만들기…") { model.requestNewBeat() }
                 .buttonStyle(EasyButtonStyle(kind: .plain))
                 .disabled(model.isImportingOrCreating)
         }
@@ -359,6 +412,51 @@ private enum AppIconCache {
         }
         return nil
     }()
+}
+
+/// The start screen's soft note about a project outside the library's folder: open it where it is, or see it in
+/// Finder to move it in by hand. The app never moves a project folder.
+private struct EarlierProjectNotice: View {
+    @ObservedObject var model: AppModel
+    let project: URL
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "folder.badge.questionmark")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color(Theme.sub))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("이전에 쓰던 프로젝트가 기본 프로젝트 폴더 밖에 있어요")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                Text("그 자리에서 그대로 열 수 있어요. 곡 목록에 함께 보이게 하려면 Finder에서 프로젝트 폴더를 기본 폴더로 옮기세요. 앱이 직접 옮기지는 않아요.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: project.deletingLastPathComponent().path)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color(Theme.sub))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 8) {
+                    Button("이 프로젝트 열기") { model.open(project) }
+                        .buttonStyle(OutlineButtonStyle())
+                    Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting([project]) }
+                        .buttonStyle(OutlineButtonStyle())
+                    Button("기본 프로젝트 폴더 열기") {
+                        try? FileManager.default.createDirectory(at: Paths.projectsRoot, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(Paths.projectsRoot)
+                    }
+                    .buttonStyle(OutlineButtonStyle())
+                }
+                .padding(.top, 2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .studioCard()
+    }
 }
 
 struct AppIconMark: View {

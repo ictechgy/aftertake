@@ -26,6 +26,22 @@ struct CustomStemRunnersSheet: View {
         model.splittingStems || model.importingMIDI || model.isImportingOrCreating
     }
 
+    static let deformerRepo = URL(string: "https://github.com/facebookresearch/DeFormer")!
+
+    /// The arguments as they will be saved: one per line, trimmed, blank lines dropped.
+    static func parsedArgs(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// A preset's `/path/to/...` still in the fields: shown under them, and 저장 / 저장 후 실행 stay off.
+    private var placeholderIssue: String? {
+        CustomStemRunnerStore.placeholderPaths(executable: executable, args: Self.parsedArgs(argsText)).first
+            .map { CustomStemRunnerError.placeholderPath($0).localizedDescription }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
@@ -40,6 +56,9 @@ struct CustomStemRunnersSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if model.customStemRunnersDeFormerGuide {
+                        deformerGuide
+                    }
                     Card {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
@@ -79,6 +98,8 @@ struct CustomStemRunnersSheet: View {
                                         Button("DeFormer CLI (비상업)") { applyPreset(.deformerPreset) }
                                             .buttonStyle(OutlineButtonStyle())
                                             .help("facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). DeFormer 저장소 경로와 체크포인트 경로를 본인 환경에 맞게 바꿔 쓰세요")
+                                        Link("DeFormer 저장소", destination: Self.deformerRepo)
+                                            .font(.system(size: 12))
                                     }
                                 }
                             }
@@ -113,7 +134,14 @@ struct CustomStemRunnersSheet: View {
                                     .scrollContentBackground(.hidden)
                                     .padding(6)
                                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.well)))
-                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(Theme.line), lineWidth: 1))
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color(placeholderIssue == nil ? Theme.line : Theme.accent), lineWidth: 1))
+                                if let placeholderIssue {
+                                    Label(placeholderIssue, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Color(Theme.accentText))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
 
                             RowDivider()
@@ -163,14 +191,14 @@ struct CustomStemRunnersSheet: View {
                     _ = saveDraft(showNotice: true)
                 }
                 .buttonStyle(OutlineButtonStyle(tall: true))
-                .disabled(model.customStemRunnersError != nil)
+                .disabled(model.customStemRunnersError != nil || placeholderIssue != nil)
                 Button("저장 후 실행") {
                     guard let saved = saveDraft(showNotice: false) else { return }
                     dismiss()
                     model.runCustomStemRunner(saved)
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(model.meta == nil || busy || model.customStemRunnersError != nil)
+                .disabled(model.meta == nil || busy || model.customStemRunnersError != nil || placeholderIssue != nil)
             }
         }
         .padding(20)
@@ -197,6 +225,34 @@ struct CustomStemRunnersSheet: View {
             } else if newID.isEmpty {
                 clearFields()
             }
+        }
+    }
+
+    /// 12스템 외부 러너 설정 (DeFormer 등)…: what to install yourself, then the preset in one click. AfterTake
+    /// never downloads or bundles DeFormer's code or weights (CC-BY-NC-4.0).
+    private var deformerGuide: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("12스템 외부 러너: DeFormer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("1. DeFormer 저장소의 안내대로 코드와 체크포인트를 직접 내려받아 설치해요. 가중치는 CC-BY-NC-4.0(비상업·연구용)이라 AfterTake는 내려받거나 넣어 주지 않아요.")
+                    Text("2. 아래 ‘DeFormer 프리셋 채우기’를 누르고, 인자 목록의 /path/to/… 두 곳(pixi.toml, 체크포인트 .pt)을 본인 경로로 바꿔요.")
+                    Text("3. 저장 후 실행: 나온 스템은 비상업 조건이 붙은 스템으로 표시돼요. 상업 발매곡에는 쓰지 마세요.")
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button("DeFormer 프리셋 채우기") { applyPreset(.deformerPreset) }
+                        .buttonStyle(PrimaryButtonStyle())
+                    Link("DeFormer 저장소 열기", destination: Self.deformerRepo)
+                        .font(.system(size: 12.5))
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -259,11 +315,7 @@ struct CustomStemRunnersSheet: View {
     }
 
     private func saveDraft(showNotice: Bool) -> CustomStemRunner? {
-        let args = argsText
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: true)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        let args = Self.parsedArgs(argsText)
         let draft = CustomStemRunner(
             id: selectedID,
             name: name,

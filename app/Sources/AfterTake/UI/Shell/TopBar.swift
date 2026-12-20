@@ -349,10 +349,10 @@ struct TopBar: View {
             }
             Divider()
             Button("발매 전 점검표…") { model.showReleaseChecklist = true }
-            Button(model.linkRunning
+            Button(AppModel.phoneLinkAvailable && model.linkRunning
                    ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
-                   : String(localized: "iPhone 연결")) {
-                model.showLinkSheet = true
+                   : String(localized: "휴대폰 앱 연결…")) {
+                model.openPhoneLink()
             }
             Button(!model.engineReady
                    ? String(localized: "엔진 설정 필요")

@@ -217,8 +217,36 @@ final class CustomStemRunnerTests: XCTestCase {
         }
     }
 
+    func testThePresetsExamplePathsBlockSavingAndRunningButAnOldFileStillLoads() throws {
+        // the DeFormer preset as filled in: its /path/to/... examples must be replaced first
+        XCTAssertEqual(CustomStemRunnerStore.placeholderPaths(executable: CustomStemRunner.deformerPreset.executable,
+                                                              args: CustomStemRunner.deformerPreset.args),
+                       ["/path/to/DeFormer/pixi.toml", "/path/to/deformer_m.pt"])
+        XCTAssertThrowsError(try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset)) { error in
+            XCTAssertEqual(error as? CustomStemRunnerError, .placeholderPath("/path/to/DeFormer/pixi.toml"))
+        }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("runners-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let url = tmp.appendingPathComponent("stem_runners.json")
+        XCTAssertThrowsError(try CustomStemRunnerStore.upsert(CustomStemRunner.deformerPreset, to: url))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        // a stem_runners.json written before the check still loads, so the sheet can fix it
+        var old = CustomStemRunner.deformerPreset
+        old.id = "deformer-cli"
+        let doc = ["schema_version": 1, "runners": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(old))]] as [String: Any]
+        try JSONSerialization.data(withJSONObject: doc).write(to: url)
+        XCTAssertEqual(try CustomStemRunnerStore.load(from: url).map(\.id), ["deformer-cli"])
+        // with the user's own paths it saves
+        var mine = CustomStemRunner.deformerPreset
+        mine.args = mine.args.map { $0.replacingOccurrences(of: "/path/to/", with: "/Users/me/ml/") }
+        mine.id = "deformer-cli"
+        XCTAssertEqual(try CustomStemRunnerStore.upsert(mine, to: url).id, "deformer-cli")
+        XCTAssertEqual(CustomStemRunnersSheet.parsedArgs("a\r\n\n  b  \n"), ["a", "b"])
+    }
+
     func testDeFormerPresetAndAuthorRestrictedClassification() throws {
-        let validated = try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset)
+        let validated = try CustomStemRunnerStore.validate(CustomStemRunner.deformerPreset, rejectPlaceholders: false)
         XCTAssertFalse(validated.commercial_cleared)
         XCTAssertEqual(validated.terms_url, "https://huggingface.co/facebook/DeFormer")
         XCTAssertTrue(validated.args.contains("{input}"))
