@@ -223,7 +223,7 @@ jobs:
           install: >-
             make diffutils patch tar gzip xz curl pkgconf
             mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: ffmpeg
         with:
           path: build/ffmpeg-lgpl-win-x64
@@ -235,6 +235,12 @@ jobs:
       - name: Verify LGPL FFmpeg including cached builds
         shell: msys2 {0}
         run: bash scripts/build-lgpl-ffmpeg-win.sh --verify-only
+      - name: Cache the verified FFmpeg build
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
       - name: Build the bundle
         shell: pwsh
         run: |

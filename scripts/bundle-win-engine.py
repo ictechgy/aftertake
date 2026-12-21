@@ -854,15 +854,26 @@ def verify_release(out: Path, manifest: dict) -> None:
     if manifest.get("ffmpeg_custom") is not True:
         raise Problem("--require-custom-ffmpeg: a custom LGPL build is required")
     ff = out / FFMPEG
-    check_ffmpeg_license(ffmpeg_info(ff), ff, True)
+    actual = ffmpeg_info(ff)
+    check_ffmpeg_license(actual, ff, True)
+    recorded_ffmpeg = manifest.get("ffmpeg")
+    if not isinstance(recorded_ffmpeg, dict) or recorded_ffmpeg.get("license") != actual["license"]:
+        raise Problem(f"{MANIFEST}: wrong or missing FFmpeg licence")
     folder = out / FFMPEG_NOTICES
     for path in [*(folder / name for name in FFMPEG_TEXTS), folder / "BUILDINFO.json", out / PY / "LICENSE.txt"]:
         if not path.is_file() or not path.stat().st_size:
             raise Problem(f"missing or empty: {path}")
     info = json.loads((folder / "BUILDINFO.json").read_text(encoding="utf-8"))
     if (not isinstance(info, dict) or info.get("license") != "LGPL-2.1-or-later"
-            or info.get("binary_sha256") != sha256(ff) or not info.get("ffmpeg") or not info.get("static_libraries")):
+            or info.get("binary_sha256") != sha256(ff) or not isinstance(info.get("ffmpeg"), dict)):
         raise Problem("BUILDINFO.json: missing provenance or wrong FFmpeg hash/licence")
+    version = info["ffmpeg"].get("version")
+    if not version or (actual["version"] and version != actual["version"]):
+        raise Problem("BUILDINFO.json: missing or mismatched FFmpeg version")
+    libs = info.get("static_libraries")
+    if not isinstance(libs, list) or not {"libogg", "libvorbis", "opus"}.issubset(
+            lib.get("name") for lib in libs if isinstance(lib, dict) and isinstance(lib.get("name"), str)):
+        raise Problem("BUILDINFO.json: missing static library provenance")
     if not installed_names(out / SITE):
         raise Problem("missing Python package metadata")
     if (out / PYTHON_NOTICES).read_bytes() != python_notices(out, manifest["python_version"]):

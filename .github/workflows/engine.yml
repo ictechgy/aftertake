@@ -11,6 +11,8 @@ on:
       # tests/test_win_packaging.py runs these two scripts on the Mac app's icon
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
+      - "scripts/build-lgpl-ffmpeg-win.sh"
+      - "scripts/build-lgpl-ffmpeg-mac.sh"
       - "app/Resources/AppIcon.icns"
       # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
       - "scripts/bundle-mac-engine.py"
@@ -21,6 +23,8 @@ on:
       - ".github/workflows/engine.yml"
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
+      - "scripts/build-lgpl-ffmpeg-win.sh"
+      - "scripts/build-lgpl-ffmpeg-mac.sh"
       - "app/Resources/AppIcon.icns"
       # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
       - "scripts/bundle-mac-engine.py"

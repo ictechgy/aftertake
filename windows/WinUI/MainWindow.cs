@@ -321,7 +321,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         top.Children.Add(Button(Ui.T("AfterTake Link", "AfterTake Link"), ShowLinkAsync));
         top.Children.Add(Button(Ui.T("새 비트…", "새 비트…"), CreateBeatAsync));
         top.Children.Add(Button(Ui.T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
-        top.IsEnabled = _importJob is null;
+        foreach (var control in top.Children.OfType<Control>()) control.IsEnabled = _importJob is null;
         page.Children.Add(top);
         var intro = new TextBlock { Text = Ui.T("곡을 골라 작업을 이어가세요.", "곡을 골라 작업을 이어가세요."), FontSize = 17, Foreground = Ui.Brush("AfterTakeSubBrush") };
         Grid.SetRow(intro, 1); page.Children.Add(intro);

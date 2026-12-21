@@ -186,13 +186,15 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>The notes' words in the app's language, by the state's <c>note_keys</c>.</summary>
     public void SetNoteWords(IReadOnlyDictionary<string, string> words) => Command(new { type = "SetNoteWords", words = new Dictionary<string, string>(words) });
 
-    // the checkup (곡 점검)
+    /// <summary>Save the open song's marks and start a master job that refuses stale fixes.</summary>
+    public JsonObject StartMaster() => StartMaster(allowStale: false);
 
-    /// <summary>Starts the engine's checkup; its end is an engine_done event with "app": "checkup".</summary>
-    /// <summary>Save the open song's marks and start its guarded master job.</summary>
-    public JsonObject StartMaster(bool allowStale = false, string? exportFolder = null) =>
+    public JsonObject StartMaster(bool allowStale, string? exportFolder = null) =>
         Command(new { type = "StartMaster", allow_stale = allowStale, export_folder = exportFolder });
 
+    // the checkup (곡 점검)
+
+    /// <summary>Starts the engine's checkup. Its end is an engine_done event with "app": "checkup".</summary>
     public void RunCheckup() => Command(new { type = "RunCheckup" });
 
     public string? AcceptFinding(string id, string? note = null) => MarkId(Command(new { type = "AcceptFinding", id, note }));

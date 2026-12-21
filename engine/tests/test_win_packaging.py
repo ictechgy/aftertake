@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import struct
 import sys
@@ -526,6 +527,18 @@ def test_the_imageio_ffmpeg_fallback_warns_and_is_recorded(tmp_path, python_dir,
     assert "GPL" in manifest["ffmpeg_license_review"]
 
 
+def test_lgpl_builds_use_the_same_pinned_sources():
+    def pins(platform):
+        script = (ROOT / "scripts" / f"build-lgpl-ffmpeg-{platform}.sh").read_text(encoding="utf-8")
+        return dict(re.findall(r'^([A-Z]+_(?:VERSION|SHA256))="([a-f0-9.]+)"$', script, re.M))
+
+    windows = pins("win")
+    assert windows == pins("mac")
+    for source in ("FFMPEG", "OGG", "VORBIS", "OPUS"):
+        assert windows[f"{source}_VERSION"]
+        assert len(windows[f"{source}_SHA256"]) == 64
+
+
 def test_a_release_bundle_requires_a_custom_ffmpeg(tmp_path, python_dir, capsys):
     out = tmp_path / "out"
     assert _build(out, python_dir, "--require-custom-ffmpeg") == 1
@@ -561,7 +574,8 @@ def test_release_notices_and_reverification(tmp_path, python_dir):
     for name in bundler.FFMPEG_TEXTS:
         (texts / name).write_bytes(b"notice")
     (tmp_path / "BUILDINFO.json").write_text(json.dumps({"license": "LGPL-2.1-or-later",
-        "binary_sha256": _sha(custom), "ffmpeg": {"version": "8.1.4"}, "static_libraries": [{"name": "opus"}]}), encoding="utf-8")
+        "binary_sha256": _sha(custom), "ffmpeg": {"version": "8.1.4"},
+        "static_libraries": [{"name": name} for name in ("libogg", "libvorbis", "opus")]}), encoding="utf-8")
     (python_dir / "LICENSE.txt").write_bytes(b"PSF")
     dist = python_dir / "Lib/site-packages/example-1.dist-info"
     dist.mkdir()
@@ -570,6 +584,15 @@ def test_release_notices_and_reverification(tmp_path, python_dir):
     (dist / "LICENSE").write_bytes(b"MIT")
     assert _build(out, python_dir, *args) == 0
     verify = ["--verify", str(out), "--require-custom-ffmpeg"]
+    assert bundler.main(verify) == 0
+    buildinfo = out / bundler.FFMPEG_NOTICES / "BUILDINFO.json"
+    provenance = json.loads(buildinfo.read_text(encoding="utf-8"))
+    provenance["static_libraries"].pop()
+    buildinfo.write_text(json.dumps(provenance), encoding="utf-8")
+    bundler.refresh_manifest(out)
+    assert bundler.main(verify) == 1
+    shutil.copyfile(tmp_path / "BUILDINFO.json", buildinfo)
+    bundler.refresh_manifest(out)
     assert bundler.main(verify) == 0
     notices = out / bundler.PYTHON_NOTICES
     assert "### example 1" in notices.read_text(encoding="utf-8")
