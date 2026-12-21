@@ -11,7 +11,6 @@ namespace AfterTake;
 internal static class SetupGuideDialog
 {
     private static readonly string Bundle = Path.Combine(AppContext.BaseDirectory, "engine");
-    private static readonly string Launcher = Path.Combine(Bundle, "aftertake-mcp.cmd");
 
     private static string? DevEngine()
     {
@@ -52,7 +51,8 @@ internal static class SetupGuideDialog
         copy.Click += (_, _) => copy.Content = T("명령을 복사했어요");
         void Refresh()
         {
-            bool bundled = File.Exists(Launcher) && File.Exists(Path.Combine(Bundle, "python", "python.exe"));
+            string? launcher = SetupGuideLogic.BundledLauncher(AppContext.BaseDirectory);
+            bool bundled = launcher != null;
             string? dev = bundled ? null : DevEngine();
             bool ready = bundled || dev != null && File.Exists(Path.Combine(dev, "pyproject.toml")) &&
                 (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(p => File.Exists(Path.Combine(p, "uv.exe")));
@@ -64,7 +64,7 @@ internal static class SetupGuideDialog
             status.Text = Status() switch { Connection.Connected => T("AI 연결됨"), Connection.SeenBefore => T("이전 연결 기록"), _ => T("아직 연결 안 됨") };
             copy.Content = T("명령 복사");
             copy.IsEnabled = ready;
-            command.Text = ready ? SetupGuideLogic.RegisterCommand((AiTool)tools.SelectedIndex, bundled ? Launcher : null, dev ?? Bundle)
+            command.Text = ready ? SetupGuideLogic.RegisterCommand((AiTool)tools.SelectedIndex, launcher, dev ?? Bundle)
                 : T("엔진 설정 필요");
         }
         tools.SelectionChanged += (_, _) => Refresh();

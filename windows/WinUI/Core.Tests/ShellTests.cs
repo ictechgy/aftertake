@@ -79,9 +79,16 @@ internal static partial class Program
             Check(LibraryCatalog.SortedProjects(all, "recent", "").First().Folder == song, "Session mtime");
             Check(LibraryCatalog.SortedProjects(all, "name", " TAKE ").First().Status == LibraryStatus.Beat, "Numeric title sort and trimmed search");
             Check(LibraryCatalog.SortedProjects(all, "name", "DeMo").Single().Folder == song, "Folder search");
+            string appRoot = Path.Combine(root, "O'Brien Audio");
+            string python = Directory.CreateDirectory(Path.Combine(appRoot, "engine", "python")).FullName;
+            File.WriteAllText(Path.Combine(python, "python.exe"), "");
+            Check(SetupGuideLogic.BundledLauncher(appRoot) == null, "Python alone cannot register MCP");
+            string launcher = Path.Combine(appRoot, "aftertake-mcp.cmd");
+            File.WriteAllText(launcher, "");
+            Check(SetupGuideLogic.BundledLauncher(appRoot) == launcher, "MCP launcher beside AfterTake.exe");
             foreach (AiTool tool in Enum.GetValues<AiTool>())
             {
-                string cmd = SetupGuideLogic.RegisterCommand(tool, Path.Combine(root, "O'Brien Audio", "aftertake-mcp.cmd"), root);
+                string cmd = SetupGuideLogic.RegisterCommand(tool, SetupGuideLogic.BundledLauncher(appRoot), root);
                 Check(cmd.Contains("aftertake ") && cmd.Contains("O''Brien Audio") && cmd.EndsWith("aftertake-mcp.cmd'"), tool + " quoted launcher");
             }
             Check(SetupGuideLogic.RegisterCommand(AiTool.Codex, null, root).Contains("uv run --project '"), "Development MCP command");

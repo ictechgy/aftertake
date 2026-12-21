@@ -9,6 +9,14 @@ public enum Connection { NotConnected, Connected, SeenBefore }
 
 public static class SetupGuideLogic
 {
+    // bundle-win-engine.py puts the launcher beside AfterTake.exe and CPython in engine/python.
+    public static string? BundledLauncher(string appDirectory)
+    {
+        string cmd = Path.Combine(appDirectory, "aftertake-mcp.cmd");
+        string python = Path.Combine(appDirectory, "engine", "python", "python.exe");
+        return File.Exists(cmd) && File.Exists(python) ? cmd : null;
+    }
+
     // PowerShell single quotes also protect $, &, parentheses and spaces in user paths.
     private static string Quote(string path) => "'" + Path.GetFullPath(path).Replace("'", "''") + "'";
 
