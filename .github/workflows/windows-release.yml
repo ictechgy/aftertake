@@ -1,0 +1,715 @@
+# Provider-agnostic Windows release build, Authenticode signing, verification, and optional GitHub Release upload.
+# Supports three signing tracks (see windows/SIGNING.md):
+#   - signpath        : SignPath Foundation (free for MIT OSS; GitHub-hosted runners only, async 2-stage signing)
+#   - azure           : Microsoft Azure Artifact Signing (OIDC inline signing; KR corporations/entities only)
+#   - signtool        : PFX / CA certificate via signtool.exe (inline signing)
+#   - unsigned-dryrun : Build and verify installer/ZIP without signing or release upload
+name: windows-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing_provider:
+        description: Windows signing provider
+        type: choice
+        default: signpath
+        options:
+          - signpath
+          - azure
+          - signtool
+          - unsigned-dryrun
+      build_number:
+        description: Monotonic Windows build number (>= 1)
+        type: string
+        default: "1"
+      release_tag:
+        description: Target GitHub release tag (blank defaults to v<csproj version>)
+        type: string
+        default: ""
+      signpath_policy:
+        description: SignPath signing policy slug (test-signing cannot upload to a release)
+        type: choice
+        default: test-signing
+        options:
+          - test-signing
+          - release-signing
+      upload_to_release:
+        description: Upload verified signed assets to the GitHub Release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  build-inline:
+    name: Build & sign (${{ inputs.signing_provider }})
+    if: inputs.signing_provider != 'signpath'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate dispatch inputs
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ($env:INPUT_BUILD_NUMBER -notmatch '^[1-9][0-9]*$') {
+            throw "build_number must be a positive integer, got '$($env:INPUT_BUILD_NUMBER)'"
+          }
+          $version = ([xml](Get-Content -Raw -LiteralPath windows/WinUI/AfterTake.csproj)).Project.PropertyGroup.Version
+          $tag = if ([string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) { "v$version" } else { $env:INPUT_RELEASE_TAG.Trim() }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release_tag: '$tag'"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release_tag=$tag" >> $env:GITHUB_OUTPUT
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version && cargo --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make diffutils patch tar gzip xz curl pkgconf
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+      - uses: actions/cache/restore@v4
+        id: ffmpeg
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ffmpeg-lgpl-mingw64-${{ hashFiles('scripts/build-lgpl-ffmpeg-win.sh') }}
+      - name: Build LGPL FFmpeg from verified sources
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh
+      - name: Verify LGPL FFmpeg
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh --verify-only
+      - name: Cache verified FFmpeg build
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+      - name: Validate Azure Artifact Signing configuration
+        if: inputs.signing_provider == 'azure'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_CODE_SIGNING_ENDPOINT: ${{ vars.AZURE_CODE_SIGNING_ENDPOINT }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ vars.AZURE_CODE_SIGNING_ACCOUNT }}
+          AZURE_CODE_SIGNING_CERT_PROFILE: ${{ vars.AZURE_CODE_SIGNING_CERT_PROFILE }}
+        run: |
+          foreach ($name in 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID',
+                            'AZURE_CODE_SIGNING_ENDPOINT', 'AZURE_CODE_SIGNING_ACCOUNT',
+                            'AZURE_CODE_SIGNING_CERT_PROFILE') {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Missing required Azure Artifact Signing setting: $name (see windows/SIGNING.md)"
+            }
+          }
+      - name: Azure login (OIDC)
+        if: inputs.signing_provider == 'azure'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Install Microsoft.Trusted.Signing.Client
+        if: inputs.signing_provider == 'azure'
+        shell: pwsh
+        run: |
+          $dir = 'C:\azsign'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          nuget install Microsoft.Trusted.Signing.Client -OutputDirectory $dir -ExcludeVersion -NonInteractive
+          $dlib = Join-Path $dir 'Microsoft.Trusted.Signing.Client\bin\x64\Azure.CodeSigning.Dlib.dll'
+          if (-not (Test-Path -LiteralPath $dlib -PathType Leaf)) {
+            throw "Azure.CodeSigning.Dlib.dll missing after nuget install: $dlib"
+          }
+          "AZURE_CODE_SIGNING_DLIB=$dlib" >> $env:GITHUB_ENV
+      - name: Stage PFX certificate for signtool
+        if: inputs.signing_provider == 'signtool'
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          WINDOWS_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_BASE64)) {
+            throw 'Missing required secret WINDOWS_SIGN_PFX_BASE64 (see windows/SIGNING.md)'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX_PASSWORD)) {
+            throw 'Missing required secret WINDOWS_SIGN_PFX_PASSWORD (see windows/SIGNING.md)'
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'aftertake-sign.pfx'
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64.Trim()))
+          "AFTERTAKE_SIGN_PFX=$pfxPath" >> $env:GITHUB_ENV
+      - name: Build bundle, ZIP and installer
+        shell: pwsh
+        env:
+          AFTERTAKE_SIGN_PROVIDER: ${{ inputs.signing_provider }}
+          AFTERTAKE_SIGN_EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGN_EXPECTED_SUBJECT }}
+          AZURE_CODE_SIGNING_ENDPOINT: ${{ vars.AZURE_CODE_SIGNING_ENDPOINT }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ vars.AZURE_CODE_SIGNING_ACCOUNT }}
+          AZURE_CODE_SIGNING_CERT_PROFILE: ${{ vars.AZURE_CODE_SIGNING_CERT_PROFILE }}
+          AFTERTAKE_SIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          AFTERTAKE_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_PROVIDER: ${{ inputs.signing_provider }}
+        run: |
+          $params = @{
+            Configuration = 'Release'
+            MlExtra = 'ml-onnx'
+            SkipTests = $true
+            Zip = $true
+            Installer = $true
+            RequireCustomFfmpeg = $true
+            RequireVcRedist = $true
+            BuildNumber = [int]$env:INPUT_BUILD_NUMBER
+            FfmpegPath = 'build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe'
+          }
+          if ($env:INPUT_PROVIDER -ne 'unsigned-dryrun') {
+            $params.SignToolCommand = 'scripts\sign-win.ps1'
+            $params.RequireSigned = $true
+          }
+          & ./scripts/build-win.ps1 @params
+      - name: Remove temporary PFX certificate
+        if: always() && inputs.signing_provider == 'signtool'
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'aftertake-sign.pfx'
+          if (Test-Path -LiteralPath $pfxPath) { Remove-Item -LiteralPath $pfxPath -Force }
+      - name: Build and verify windows-update.json
+        shell: pwsh
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python scripts/make-win-update-manifest.py `
+            --version $env:APP_VERSION `
+            --build $env:INPUT_BUILD_NUMBER `
+            --installer "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe" `
+            --zip "windows/dist/AfterTake-win-x64.zip" `
+            --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$($env:RELEASE_TAG)/" `
+            --out windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
+          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
+      - name: Verify extracted ZIP, signatures, and silent install/uninstall
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          INPUT_PROVIDER: ${{ inputs.signing_provider }}
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGN_EXPECTED_SUBJECT }}
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP ("한글 사용자 ! " + [guid]::NewGuid())
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'windows/dist/AfterTake-win-x64.zip').Path, $dest)
+          $app = Join-Path $dest 'AfterTake-win-x64'
+          python scripts/bundle-win-engine.py --verify $app --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted engine smoke failed' }
+          $exe = Join-Path $app 'AfterTake.exe'
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
+
+          $setup = (Resolve-Path "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe").Path
+          $installRoot = Join-Path $env:RUNNER_TEMP ("설치 테스트 ! " + [guid]::NewGuid())
+          $installDir = Join-Path $installRoot 'AfterTake'
+          $projectsDir = Join-Path $env:RUNNER_TEMP ("keep-projects-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $projectsDir -Force | Out-Null
+          $marker = Join-Path $projectsDir 'keep.txt'
+          [IO.File]::WriteAllText($marker, 'user-data')
+          $instLog = Join-Path $env:RUNNER_TEMP 'aftertake-install.log'
+          $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR="' + $installDir + '" /LOG="' + $instLog + '"'
+          $inst = Start-Process -FilePath $setup -ArgumentList $instArgs -Wait -PassThru
+          if (Test-Path -LiteralPath $instLog) { Get-Content -LiteralPath $instLog | Select-Object -Last 30 }
+          if ($inst.ExitCode -ne 0) { throw "Installer exited $($inst.ExitCode)" }
+          $installedExe = Join-Path $installDir 'AfterTake.exe'
+          if ($env:INPUT_PROVIDER -ne 'unsigned-dryrun') {
+            $stretch = @(Get-ChildItem (Join-Path $installDir 'engine\python\Lib\site-packages\aftertake_engine\_native\prebuilt\win32-amd64') -Filter 'aftertake_stretch-*.dll' -File)
+            $targets = @($setup, $installedExe, (Join-Path $installDir 'aftertake_core.dll'), (Join-Path $installDir 'engine\ffmpeg.exe'), (Join-Path $installDir 'unins000.exe')) + ($stretch | ForEach-Object { $_.FullName })
+            $vp = @{ VerifyOnly = $true; Path = $targets }
+            if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) { $vp.ExpectedSubject = $env:EXPECTED_SUBJECT }
+            & ./scripts/sign-win.ps1 @vp
+            if ($LASTEXITCODE -ne 0) { throw 'Installed binary signature verification failed' }
+          }
+          python scripts/bundle-win-engine.py --verify $installDir --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Installed engine smoke failed' }
+          $env:AFTERTAKE_PROJECTS = $projectsDir
+          $sc = Start-Process -FilePath $installedExe -WorkingDirectory $installDir -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($sc.ExitCode -ne 0) { throw "Installed AfterTake.exe --self-check exited $($sc.ExitCode)" }
+          $uninst = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uninst.ExitCode -ne 0) { throw "Uninstaller exited $($uninst.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(20)
+          while ((Test-Path -LiteralPath $installedExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+          if (Test-Path -LiteralPath $installedExe) { throw "Installed exe still present after uninstall: $installedExe" }
+          if (-not (Test-Path -LiteralPath $marker)) { throw 'Uninstall removed user projects!' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aftertake-win-x64-release
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            windows/dist/AfterTake-*-win-x64-setup.exe
+            windows/dist/AfterTake-*-win-x64-setup.exe.sha256
+            windows/dist/AfterTake-win-x64.zip
+            windows/dist/AfterTake-win-x64.zip.sha256
+            windows/dist/AfterTake-win-x64/bundle-manifest.json
+            windows/dist/windows-update.json
+
+  signpath-build:
+    name: SignPath 1/5 Build unsigned payload
+    if: inputs.signing_provider == 'signpath'
+    runs-on: windows-latest
+    timeout-minutes: 80
+    outputs:
+      payload_artifact_id: ${{ steps.upload-payload.outputs.artifact-id }}
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate dispatch inputs
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if ($env:INPUT_BUILD_NUMBER -notmatch '^[1-9][0-9]*$') {
+            throw "build_number must be a positive integer, got '$($env:INPUT_BUILD_NUMBER)'"
+          }
+          $version = ([xml](Get-Content -Raw -LiteralPath windows/WinUI/AfterTake.csproj)).Project.PropertyGroup.Version
+          $tag = if ([string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)) { "v$version" } else { $env:INPUT_RELEASE_TAG.Trim() }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release_tag: '$tag'"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "release_tag=$tag" >> $env:GITHUB_OUTPUT
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version && cargo --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make diffutils patch tar gzip xz curl pkgconf
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+      - uses: actions/cache/restore@v4
+        id: ffmpeg
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ffmpeg-lgpl-mingw64-${{ hashFiles('scripts/build-lgpl-ffmpeg-win.sh') }}
+      - name: Build LGPL FFmpeg from verified sources
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh
+      - name: Verify LGPL FFmpeg
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh --verify-only
+      - name: Cache verified FFmpeg build
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
+      - name: Build unsigned bundle
+        shell: pwsh
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          & ./scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests `
+            -RequireCustomFfmpeg -BuildNumber ([int]$env:INPUT_BUILD_NUMBER) `
+            -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+      - name: Stage owned PE binaries for SignPath
+        shell: pwsh
+        run: |
+          $bundle = 'windows/dist/AfterTake-win-x64'
+          $stage = 'signpath-payload'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          $rels = @(
+            'AfterTake.exe',
+            'aftertake_core.dll',
+            'engine\ffmpeg.exe'
+          )
+          $stretchRel = 'engine\python\Lib\site-packages\aftertake_engine\_native\prebuilt\win32-amd64'
+          $stretchHits = @(Get-ChildItem -Path (Join-Path $bundle $stretchRel) -Filter 'aftertake_stretch-*.dll' -File -ErrorAction SilentlyContinue)
+          if ($stretchHits.Count -ne 1) { throw "Expected 1 native stretch DLL, found $($stretchHits.Count)" }
+          $rels += (Join-Path $stretchRel $stretchHits[0].Name)
+          foreach ($rel in $rels) {
+            $src = Join-Path $bundle $rel
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing payload binary: $src" }
+            $dst = Join-Path $stage $rel
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+          }
+      - name: Upload unsigned payload artifact for SignPath
+        id: upload-payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-payload-unsigned
+          path: signpath-payload
+          if-no-files-found: error
+      - name: Upload full staged bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-bundle-staging
+          compression-level: 0
+          path: windows/dist/AfterTake-win-x64
+          if-no-files-found: error
+
+  signpath-sign-payload:
+    name: SignPath 2/5 Sign owned binaries
+    needs: signpath-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate SignPath secrets
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          [ -n "$SIGNPATH_API_TOKEN" ] || { echo "Missing secret SIGNPATH_API_TOKEN (see windows/SIGNING.md)" >&2; exit 1; }
+          [ -n "$SIGNPATH_ORGANIZATION_ID" ] || { echo "Missing secret SIGNPATH_ORGANIZATION_ID (see windows/SIGNING.md)" >&2; exit 1; }
+      - name: Submit payload signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'aftertake' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_PAYLOAD_CONFIG_SLUG || 'windows-payload-zip' }}
+          signing-policy-slug: ${{ inputs.signpath_policy }}
+          github-artifact-id: ${{ needs.signpath-build.outputs.payload_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signpath-payload-signed
+          path: signed-payload
+          if-no-files-found: error
+
+  signpath-package:
+    name: SignPath 3/5 Package signed ZIP and unsigned installer
+    needs: [signpath-build, signpath-sign-payload]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      installer_artifact_id: ${{ steps.upload-installer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+      - uses: actions/download-artifact@v4
+        with:
+          name: signpath-bundle-staging
+          path: windows/dist/AfterTake-win-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: signpath-payload-signed
+          path: signed-payload
+      - name: Overlay signed binaries onto bundle
+        shell: pwsh
+        run: |
+          $root = 'signed-payload'
+          $zips = @(Get-ChildItem -Path $root -Filter '*.zip' -File -ErrorAction SilentlyContinue)
+          if ($zips.Count -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $root 'AfterTake.exe'))) {
+            $extract = 'signed-payload-extracted'
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zips[0].FullName, $extract)
+            $root = $extract
+          }
+          $bundle = 'windows/dist/AfterTake-win-x64'
+          $stretchRel = 'engine\python\Lib\site-packages\aftertake_engine\_native\prebuilt\win32-amd64'
+          $expectedStretch = @(Get-ChildItem -Path (Join-Path $bundle $stretchRel) -Filter 'aftertake_stretch-*.dll' -File)
+          if ($expectedStretch.Count -ne 1) { throw "Expected 1 stretch DLL in bundle, found $($expectedStretch.Count)" }
+          $rels = @(
+            'AfterTake.exe',
+            'aftertake_core.dll',
+            'engine\ffmpeg.exe',
+            (Join-Path $stretchRel $expectedStretch[0].Name)
+          )
+          foreach ($rel in $rels) {
+            $src = Join-Path $root $rel
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
+              throw "SignPath output missing expected signed file: $src"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $bundle $rel) -Force
+          }
+      - name: Refresh manifest, verify signed payload, build ZIP and installer
+        shell: pwsh
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGN_EXPECTED_SUBJECT }}
+        run: |
+          $params = @{
+            PackageOnly = $true
+            OutDir = 'windows/dist/AfterTake-win-x64'
+            BuildNumber = [int]$env:INPUT_BUILD_NUMBER
+            SkipTests = $true
+            Zip = $true
+            Installer = $true
+            RequireCustomFfmpeg = $true
+            RequireVcRedist = $true
+            RequireSignedPayload = $true
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) {
+            $params.ExpectedSignerSubject = $env:EXPECTED_SUBJECT
+          }
+          & ./scripts/build-win.ps1 @params
+      - name: Upload unsigned installer for SignPath
+        id: upload-installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-installer-unsigned
+          path: windows/dist/AfterTake-*-win-x64-setup.exe
+          if-no-files-found: error
+      - name: Upload signed portable ZIP and manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-zip-signed
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            windows/dist/AfterTake-win-x64.zip
+            windows/dist/AfterTake-win-x64.zip.sha256
+            windows/dist/AfterTake-win-x64/bundle-manifest.json
+
+  signpath-sign-installer:
+    name: SignPath 4/5 Sign installer executable
+    needs: signpath-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate SignPath secrets
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          [ -n "$SIGNPATH_API_TOKEN" ] || { echo "Missing secret SIGNPATH_API_TOKEN (see windows/SIGNING.md)" >&2; exit 1; }
+          [ -n "$SIGNPATH_ORGANIZATION_ID" ] || { echo "Missing secret SIGNPATH_ORGANIZATION_ID (see windows/SIGNING.md)" >&2; exit 1; }
+      - name: Submit installer signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'aftertake' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_CONFIG_SLUG || 'windows-installer-exe' }}
+          signing-policy-slug: ${{ inputs.signpath_policy }}
+          github-artifact-id: ${{ needs.signpath-package.outputs.installer_artifact_id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signpath-installer-signed
+          path: signed-installer
+          if-no-files-found: error
+
+  signpath-verify:
+    name: SignPath 5/5 Verify signed release assets
+    needs: [signpath-build, signpath-package, signpath-sign-installer]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: signpath-zip-signed
+          path: windows/dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: signpath-installer-signed
+          path: signed-installer
+      - name: Place signed installer, verify signature and write checksum
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.signpath-build.outputs.version }}
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGN_EXPECTED_SUBJECT }}
+        run: |
+          $root = 'signed-installer'
+          $zips = @(Get-ChildItem -Path $root -Filter '*.zip' -File -ErrorAction SilentlyContinue)
+          $exes = @(Get-ChildItem -Path $root -Filter 'AfterTake-*-win-x64-setup.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          if ($exes.Count -eq 0 -and $zips.Count -eq 1) {
+            $extract = 'signed-installer-extracted'
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zips[0].FullName, $extract)
+            $exes = @(Get-ChildItem -Path $extract -Filter 'AfterTake-*-win-x64-setup.exe' -File -Recurse)
+          }
+          if ($exes.Count -ne 1) { throw "Expected 1 signed setup EXE, found $($exes.Count)" }
+          $setup = Join-Path 'windows/dist' ("AfterTake-$($env:APP_VERSION)-win-x64-setup.exe")
+          Copy-Item -LiteralPath $exes[0].FullName -Destination $setup -Force
+          $vp = @{ VerifyOnly = $true; Path = @($setup) }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) { $vp.ExpectedSubject = $env:EXPECTED_SUBJECT }
+          & ./scripts/sign-win.ps1 @vp
+          if ($LASTEXITCODE -ne 0) { throw 'Signed installer verification failed' }
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$setup.sha256", "$hash  $(Split-Path -Leaf $setup)`n", (New-Object System.Text.UTF8Encoding($false)))
+      - name: Build and verify windows-update.json
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.signpath-build.outputs.version }}
+          RELEASE_TAG: ${{ needs.signpath-build.outputs.release_tag }}
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          python scripts/make-win-update-manifest.py `
+            --version $env:APP_VERSION `
+            --build $env:INPUT_BUILD_NUMBER `
+            --installer "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe" `
+            --zip "windows/dist/AfterTake-win-x64.zip" `
+            --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$($env:RELEASE_TAG)/" `
+            --out windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
+          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
+      - name: Verify extracted ZIP and silent install/uninstall
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.signpath-build.outputs.version }}
+          EXPECTED_SUBJECT: ${{ vars.WINDOWS_SIGN_EXPECTED_SUBJECT }}
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP ("한글 사용자 ! " + [guid]::NewGuid())
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'windows/dist/AfterTake-win-x64.zip').Path, $dest)
+          $app = Join-Path $dest 'AfterTake-win-x64'
+          $stretch = @(Get-ChildItem (Join-Path $app 'engine\python\Lib\site-packages\aftertake_engine\_native\prebuilt\win32-amd64') -Filter 'aftertake_stretch-*.dll' -File)
+          $zipTargets = @((Join-Path $app 'AfterTake.exe'), (Join-Path $app 'aftertake_core.dll'), (Join-Path $app 'engine\ffmpeg.exe')) + ($stretch | ForEach-Object { $_.FullName })
+          $vp = @{ VerifyOnly = $true; Path = $zipTargets }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) { $vp.ExpectedSubject = $env:EXPECTED_SUBJECT }
+          & ./scripts/sign-win.ps1 @vp
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted ZIP signature verification failed' }
+          python scripts/bundle-win-engine.py --verify $app --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted engine smoke failed' }
+          $exe = Join-Path $app 'AfterTake.exe'
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
+
+          $setup = (Resolve-Path "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe").Path
+          $installRoot = Join-Path $env:RUNNER_TEMP ("설치 테스트 ! " + [guid]::NewGuid())
+          $installDir = Join-Path $installRoot 'AfterTake'
+          $projectsDir = Join-Path $env:RUNNER_TEMP ("keep-projects-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $projectsDir -Force | Out-Null
+          $marker = Join-Path $projectsDir 'keep.txt'
+          [IO.File]::WriteAllText($marker, 'user-data')
+          $instLog = Join-Path $env:RUNNER_TEMP 'aftertake-install.log'
+          $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR="' + $installDir + '" /LOG="' + $instLog + '"'
+          $inst = Start-Process -FilePath $setup -ArgumentList $instArgs -Wait -PassThru
+          if (Test-Path -LiteralPath $instLog) { Get-Content -LiteralPath $instLog | Select-Object -Last 30 }
+          if ($inst.ExitCode -ne 0) { throw "Installer exited $($inst.ExitCode)" }
+          $installedExe = Join-Path $installDir 'AfterTake.exe'
+          $installedStretch = @(Get-ChildItem (Join-Path $installDir 'engine\python\Lib\site-packages\aftertake_engine\_native\prebuilt\win32-amd64') -Filter 'aftertake_stretch-*.dll' -File)
+          $instTargets = @($installedExe, (Join-Path $installDir 'aftertake_core.dll'), (Join-Path $installDir 'engine\ffmpeg.exe')) + ($installedStretch | ForEach-Object { $_.FullName })
+          $vp2 = @{ VerifyOnly = $true; Path = $instTargets }
+          if (-not [string]::IsNullOrWhiteSpace($env:EXPECTED_SUBJECT)) { $vp2.ExpectedSubject = $env:EXPECTED_SUBJECT }
+          & ./scripts/sign-win.ps1 @vp2
+          if ($LASTEXITCODE -ne 0) { throw 'Installed binary signature verification failed' }
+          python scripts/bundle-win-engine.py --verify $installDir --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Installed engine smoke failed' }
+          $env:AFTERTAKE_PROJECTS = $projectsDir
+          $sc = Start-Process -FilePath $installedExe -WorkingDirectory $installDir -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($sc.ExitCode -ne 0) { throw "Installed AfterTake.exe --self-check exited $($sc.ExitCode)" }
+          $uninst = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uninst.ExitCode -ne 0) { throw "Uninstaller exited $($uninst.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(20)
+          while ((Test-Path -LiteralPath $installedExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+          if (Test-Path -LiteralPath $installedExe) { throw "Installed exe still present after uninstall: $installedExe" }
+          if (-not (Test-Path -LiteralPath $marker)) { throw 'Uninstall removed user projects!' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aftertake-win-x64-release
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            windows/dist/AfterTake-*-win-x64-setup.exe
+            windows/dist/AfterTake-*-win-x64-setup.exe.sha256
+            windows/dist/AfterTake-win-x64.zip
+            windows/dist/AfterTake-win-x64.zip.sha256
+            windows/dist/AfterTake-win-x64/bundle-manifest.json
+            windows/dist/windows-update.json
+
+  publish-release:
+    name: Upload signed assets to GitHub Release
+    needs: [build-inline, signpath-build, signpath-verify]
+    if: >-
+      always() &&
+      inputs.upload_to_release &&
+      inputs.signing_provider != 'unsigned-dryrun' &&
+      !(inputs.signing_provider == 'signpath' && inputs.signpath_policy == 'test-signing') &&
+      (needs.build-inline.result == 'success' || needs.signpath-verify.result == 'success') &&
+      needs.build-inline.result != 'failure' &&
+      needs.build-inline.result != 'cancelled' &&
+      needs.signpath-verify.result != 'failure' &&
+      needs.signpath-verify.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aftertake-win-x64-release
+          path: release-assets
+      - name: Upload assets to existing GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INLINE_TAG: ${{ needs.build-inline.outputs.release_tag }}
+          SIGNPATH_TAG: ${{ needs.signpath-build.outputs.release_tag }}
+        run: |
+          tag="${INLINE_TAG:-$SIGNPATH_TAG}"
+          [ -n "$tag" ] || { echo "Missing release tag" >&2; exit 1; }
+          find release-assets -maxdepth 3 -type f ! -name 'bundle-manifest.json' -print0 | sort -z | xargs -0 gh release upload "$tag"

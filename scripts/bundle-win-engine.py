@@ -66,6 +66,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,46 @@ def is_pe(path: Path) -> bool:
             return f.read(2) == b"MZ"
     except OSError:
         return False
+
+
+def pe_authenticode_info(path: Path) -> tuple[str, bool] | None:
+    """Return (pe_content_sha256, is_signed) for a Windows x64 PE32+ image, or None if malformed/truncated."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 64 or data[:2] != b"MZ":
+        return None
+    pe_off = struct.unpack_from("<I", data, 60)[0]
+    if pe_off + 24 > len(data) or data[pe_off:pe_off + 4] != b"PE\0\0":
+        return None
+    machine = struct.unpack_from("<H", data, pe_off + 4)[0]
+    opt_off = pe_off + 24
+    if machine != 0x8664 or len(data) < opt_off + 152:
+        return None
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    num_rva = struct.unpack_from("<I", data, opt_off + 108)[0]
+    if magic != 0x020B or num_rva < 5:
+        return None
+    cert_off, cert_size = struct.unpack_from("<II", data, opt_off + 144)
+    if cert_off == 0 and cert_size == 0:
+        is_signed = False
+        body_end = len(data)
+    else:
+        if cert_off < opt_off + 152 or cert_off % 8 != 0 or cert_size < 8 or cert_off + cert_size != len(data):
+            return None
+        dw_len, _w_rev, w_type = struct.unpack_from("<IHH", data, cert_off)
+        if dw_len < 8 or dw_len > cert_size or w_type != 0x0002:
+            return None
+        is_signed = True
+        body_end = cert_off
+    h = hashlib.sha256()
+    h.update(data[:opt_off + 64])
+    h.update(b"\x00\x00\x00\x00")
+    h.update(data[opt_off + 68:opt_off + 144])
+    h.update(b"\x00" * 8)
+    h.update(data[opt_off + 152:body_end].rstrip(b"\x00"))
+    return h.hexdigest(), is_signed
 
 
 def write_bytes_atomic(path: Path, data: bytes) -> None:
@@ -864,8 +905,22 @@ def verify_release(out: Path, manifest: dict) -> None:
         if not path.is_file() or not path.stat().st_size:
             raise Problem(f"missing or empty: {path}")
     info = json.loads((folder / "BUILDINFO.json").read_text(encoding="utf-8"))
+    actual_sha = sha256(ff)
+    buildinfo_sha = info.get("binary_sha256") if isinstance(info, dict) else None
+    unsigned_match = isinstance(buildinfo_sha, str) and buildinfo_sha == actual_sha
+    pe_expected = manifest.get("ffmpeg_pe_content_sha256")
+    pe_info = pe_authenticode_info(ff) if (not unsigned_match and isinstance(pe_expected, str)) else None
+    signed_match = (
+        isinstance(buildinfo_sha, str)
+        and buildinfo_sha == manifest.get("ffmpeg_unsigned_sha256")
+        and isinstance(pe_expected, str)
+        and bool(re.fullmatch(r"[0-9a-f]{64}", pe_expected))
+        and pe_info is not None
+        and pe_info[1] is True
+        and pe_info[0] == pe_expected
+    )
     if (not isinstance(info, dict) or info.get("license") != "LGPL-2.1-or-later"
-            or info.get("binary_sha256") != sha256(ff) or not isinstance(info.get("ffmpeg"), dict)):
+            or not (unsigned_match or signed_match) or not isinstance(info.get("ffmpeg"), dict)):
         raise Problem("BUILDINFO.json: missing provenance or wrong FFmpeg hash/licence")
     version = info["ffmpeg"].get("version")
     if not version or (actual["version"] and version != actual["version"]):
@@ -953,13 +1008,27 @@ def write_manifest(out: Path, base: dict) -> dict:
     return manifest
 
 
+def write_sha256_sidecars(out: Path) -> list[str]:
+    """Each stretch library's .sha256 from its bytes as they are now (after Authenticode signing)."""
+    written = []
+    for rel in stretch_files(out):
+        if rel.endswith(".dll"):
+            lib = out / rel
+            write_bytes_atomic(lib.with_name(lib.name + ".sha256"), f"{sha256(lib)}\n".encode("ascii"))
+            written.append(rel)
+    return written
+
+
 def refresh_manifest(out: Path) -> dict:
     try:
         old = json.loads((out / MANIFEST).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise Problem(f"{out / MANIFEST}: {e}") from e
+    sidecars = write_sha256_sidecars(out)
     base = {k: v for k, v in old.items() if k not in ("files", "winui_resources")}
     base["refreshed_at_utc"] = now_utc()
+    if old.get("stretch") and sidecars:
+        base["stretch"] = {**old["stretch"], "sha256": sha256(out / sidecars[0])}
     return write_manifest(out, base)
 
 
@@ -1277,10 +1346,14 @@ def build(args) -> int:
         check_ffmpeg_license(ff, out / FFMPEG, args.require_custom_ffmpeg)
         texts = place_ffmpeg_notices(out, args.ffmpeg, ff["license"], args.require_custom_ffmpeg)
         write_bytes_atomic(out / PYTHON_NOTICES, python_notices(out, pyver))
+        ff_pe = pe_authenticode_info(out / FFMPEG)
         base = {"name": "AfterTake", "version": engine_version(), "target": TARGET, "ml_extra": args.ml_extra,
                 "python_version": pyver, "python_platform": PYTHON_PLATFORM, "created_at_utc": now_utc(),
                 "uv_lock_sha256": sha256(ENGINE / "uv.lock"), "pins": npins, "ffmpeg_source": ffmpeg_source,
-                "ffmpeg_custom": bool(args.ffmpeg), "ffmpeg": ff, "ffmpeg_notices": texts, **git_state(),
+                "ffmpeg_custom": bool(args.ffmpeg), "ffmpeg": ff, "ffmpeg_notices": texts,
+                "ffmpeg_unsigned_sha256": sha256(out / FFMPEG),
+                **({"ffmpeg_pe_content_sha256": ff_pe[0]} if ff_pe is not None else {}),
+                **git_state(),
                 **({} if args.ffmpeg else {"ffmpeg_license_review": "imageio-ffmpeg build, may be GPL: "
                                                                      "pass --ffmpeg for a release"}),
                 "stretch": ({"library": dll.name, "abi": stretch_abi(), "source_digest": stretch_digest()}

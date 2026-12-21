@@ -49,6 +49,10 @@ OutputBaseFilename={#MyOutputBaseFilename}
 CloseApplications=yes
 RestartApplications=no
 AppMutex=Local\AfterTakeRunning
+#ifdef MyUseSignTool
+SignTool=aftertake
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

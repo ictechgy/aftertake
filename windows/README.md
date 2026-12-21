@@ -234,7 +234,16 @@ and its `.sha256` (`<hex>  AfterTake-win-x64.zip`); with `-Installer` the Inno S
 (`windows\installer\AfterTake.iss` -> `AfterTake-<version>-win-x64-setup.exe` + `.sha256`, embedding a
 Microsoft-signed `vc_redist.x64.exe` when found or `-RequireVcRedist` is set, installing silently on
 clean PCs that lack `msvcp140*.dll`). `scripts/make-win-update-manifest.py` generates and verifies
-`windows-update.json` for in-app update checks. `-SkipCore`, `-SkipEngine` and `-SkipTests` leave a step out.
+`windows-update.json` for in-app update checks. `-SignToolCommand scripts\sign-win.ps1 -RequireSigned`
+signs the owned binaries (`AfterTake.exe`, `aftertake_core.dll`, `aftertake_stretch-*.dll`,
+`engine\ffmpeg.exe`), refreshes stretch `.sha256` sidecars and `bundle-manifest.json` (verifying FFmpeg's
+masked PE content hash against `BUILDINFO.json`), signs the Inno Setup installer and uninstaller via
+`ISCC.exe /Saftertake=...` (`SignedUninstaller=yes`), and verifies every signature and RFC 3161 timestamp
+with `scripts/sign-win.ps1 -VerifyOnly`. `-PackageOnly` with `-RequireSignedPayload` packages binaries
+already signed externally (used by the two-stage SignPath Foundation pipeline in
+`.github/workflows/windows-release.yml`). See [`windows/SIGNING.md`](SIGNING.md) for SignPath Foundation,
+Azure Artifact Signing, and `signtool.exe` setup. `-SkipCore`, `-SkipEngine` and `-SkipTests` leave a
+step out.
 
 **The icon.** `scripts/export-winui-icons.py` reads `app/Resources/AppIcon.icns` with the standard library
 only (no Pillow, no Xcode) and writes `WinUI\Assets\`: `AppIcon.ico` (16, 24, 32, 48, 64, 128 and 256 px,
@@ -349,8 +358,10 @@ WAV bounce and Song export until the project can be rendered completely.
 
 ## Remaining before public Windows release
 
-The Inno Setup installer (with Microsoft-signed `vc_redist.x64.exe` bundling) and daily HTTPS update check
-(`windows-update.json` + quiet bottom-right reminder badge) are in place. Before activating the public
-download link on `justd2veloper.com`: verify live WASAPI playback and microphone capture on a PC with
-active audio devices, complete Authenticode code signing (Azure Trusted Signing or OV/EV certificate) for
-the app, core DLL and installer, and publish the signed release assets + `windows-update.json`.
+The Inno Setup installer (with Microsoft-signed `vc_redist.x64.exe` bundling), daily HTTPS update check
+(`windows-update.json` + quiet bottom-right reminder badge), and provider-agnostic Authenticode signing
+tooling (`scripts/sign-win.ps1`, `.github/workflows/windows-release.yml`, [`SIGNING.md`](SIGNING.md)) are
+in place. Before activating the public download link on `justd2veloper.com`: verify live WASAPI playback
+and microphone capture on a PC with active audio devices, complete enrollment with a signing provider
+(SignPath Foundation, Azure Artifact Signing for registered entities, or a CA certificate via
+`signtool.exe`), run `windows-release.yml`, and publish the signed release assets + `windows-update.json`.

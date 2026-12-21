@@ -18,6 +18,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/sign-win.ps1"
       - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
@@ -41,6 +42,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/sign-win.ps1"
       - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
@@ -217,9 +219,9 @@ jobs:
             if ($errors) { $errors | ForEach-Object { Write-Host $_.ToString() }; exit 1 }
             Write-Host ("$Path parses in PowerShell " + $PSVersionTable.PSVersion)
           }
-          foreach ($name in 'build-win.ps1', 'qa-win-live.ps1') {
+          foreach ($name in 'build-win.ps1', 'sign-win.ps1', 'qa-win-live.ps1') {
             $file = Join-Path $PWD "scripts\$name"
-            if ($name -eq 'qa-win-live.ps1' -and [IO.File]::ReadAllText($file) -cmatch '[^\x00-\x7F]') {
+            if ([IO.File]::ReadAllText($file) -cmatch '[^\x00-\x7F]') {
               throw "$name must stay ASCII for Windows PowerShell 5.1"
             }
             & $parse $file
@@ -227,6 +229,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip -Installer
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip -Installer -SignToolCommand scripts/sign-win.ps1 -RequireSigned
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -PackageOnly -Zip -Installer -RequireSignedPayload
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-win.ps1 -Path windows/dist/AfterTake-win-x64/AfterTake.exe -Provider azure -DryRun
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sign-win.ps1 -Path windows/dist/AfterTake-win-x64/AfterTake.exe -Provider signtool -DryRun
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Ensure Inno Setup 6 is available
         shell: pwsh
@@ -267,6 +277,30 @@ jobs:
         shell: pwsh
         run: |
           pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+      - name: Verify sign-win.ps1 -VerifyOnly positive and negative gates
+        shell: pwsh
+        run: |
+          $vc = @(Get-ChildItem -Path 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Redist\MSVC\*\vc_redist.x64.exe' -ErrorAction SilentlyContinue | Sort-Object FullName -Descending)
+          if ($vc.Count -eq 0) { throw 'vc_redist.x64.exe not found on runner for signature gate test' }
+          & ./scripts/sign-win.ps1 -VerifyOnly -Path $vc[0].FullName -ExpectedSubject '*Microsoft Corporation*'
+          if ($LASTEXITCODE -ne 0) { throw 'Expected Microsoft-signed vc_redist.x64.exe to pass -VerifyOnly' }
+          $badSubjectOk = $false
+          try {
+            & ./scripts/sign-win.ps1 -VerifyOnly -Path $vc[0].FullName -ExpectedSubject '*Definitely Not Microsoft*'
+            $badSubjectOk = ($LASTEXITCODE -eq 0)
+          } catch {
+            $badSubjectOk = $false
+          }
+          if ($badSubjectOk) { throw 'Expected wrong ExpectedSubject to fail -VerifyOnly' }
+          $unsignedOk = $false
+          try {
+            & ./scripts/sign-win.ps1 -VerifyOnly -Path 'windows/dist/AfterTake-win-x64/AfterTake.exe'
+            $unsignedOk = ($LASTEXITCODE -eq 0)
+          } catch {
+            $unsignedOk = $false
+          }
+          if ($unsignedOk) { throw 'Expected unsigned AfterTake.exe to fail -VerifyOnly' }
+          Write-Host 'sign-win.ps1 -VerifyOnly positive and negative gates passed'
       - name: Build and verify windows-update.json
         shell: pwsh
         run: |

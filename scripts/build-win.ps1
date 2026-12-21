@@ -52,6 +52,10 @@ param(
     [string]$InnoSetupPath = '',
     [int]$BuildNumber = 1,
     [string]$SignToolCommand = '',
+    [switch]$PackageOnly,
+    [switch]$RequireSigned,
+    [switch]$RequireSignedPayload,
+    [string]$ExpectedSignerSubject = '',
     [switch]$RequireCustomFfmpeg,
     [switch]$DevZip,
     [switch]$DryRun
@@ -61,12 +65,23 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 if ($BuildNumber -lt 1) { throw 'BuildNumber must be 1 or greater.' }
+if ($PackageOnly) {
+    $SkipCore = $true
+    $SkipEngine = $true
+    $SkipWinUI = $true
+    $SkipStretch = $true
+}
 if (($Zip -or $Installer) -and -not $DevZip) {
-    if ($SkipCore -or $SkipEngine -or $SkipWinUI) { throw 'A release ZIP or installer needs the core, engine and WinUI.' }
+    if (-not $PackageOnly -and ($SkipCore -or $SkipEngine -or $SkipWinUI)) {
+        throw 'A release ZIP or installer needs the core, engine and WinUI.'
+    }
     $RequireCustomFfmpeg = $true
 }
 if ($RequireCustomFfmpeg -and -not $SkipEngine -and -not $FfmpegPath -and -not $DryRun) {
     throw 'Supply -FfmpegPath to an LGPL build from scripts/build-lgpl-ffmpeg-win.sh.'
+}
+if ($RequireSigned -and [string]::IsNullOrEmpty($SignToolCommand) -and -not $PackageOnly -and -not $DryRun) {
+    throw '-RequireSigned requires -SignToolCommand (or -PackageOnly with already-signed binaries).'
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -221,13 +236,57 @@ function Assert-MicrosoftSignedVcRedist([string]$Path) {
     Write-Host ('  verified Microsoft signature: ' + $Path)
 }
 
+function Resolve-SignToolCommand([string]$Command) {
+    if ([string]::IsNullOrEmpty($Command)) { return '' }
+    if (Test-Path -LiteralPath $Command -PathType Leaf) { return (Get-FullPath $Command) }
+    $fromRepo = Join-Path $RepoRoot $Command
+    if (Test-Path -LiteralPath $fromRepo -PathType Leaf) { return (Get-FullPath $fromRepo) }
+    if ($script:IsDryRun -and ($Command -match '[\\/]' -or $Command -like '*.ps1')) {
+        return (Get-FullPath $fromRepo)
+    }
+    return $Command
+}
+
+function Get-OwnedSignTargets([string]$BundleDir) {
+    $targets = @(
+        (Join-Path $BundleDir 'AfterTake.exe'),
+        (Join-Path $BundleDir 'aftertake_core.dll'),
+        (Join-Parts $BundleDir @('engine', 'ffmpeg.exe'))
+    )
+    $stretchDir = Join-Parts $BundleDir @('engine', 'python', 'Lib', 'site-packages', 'aftertake_engine', '_native', 'prebuilt', 'win32-amd64')
+    if (Test-Path -LiteralPath $stretchDir -PathType Container) {
+        $stretchHits = @(Get-ChildItem -Path $stretchDir -Filter 'aftertake_stretch-*.dll' -File -ErrorAction SilentlyContinue | Sort-Object FullName)
+        foreach ($hit in $stretchHits) { $targets += $hit.FullName }
+    }
+    return $targets
+}
+
 function Invoke-SignHook([string]$TargetPath) {
-    if ([string]::IsNullOrEmpty($SignToolCommand)) { return }
-    Write-Host ('  sign: ' + $SignToolCommand + ' "' + $TargetPath + '"')
+    if ([string]::IsNullOrEmpty($script:ResolvedSignCmd)) { return }
+    Write-Host ('  sign: ' + $script:ResolvedSignCmd + ' "' + $TargetPath + '"')
     if ($script:IsDryRun) { return }
-    & $SignToolCommand $TargetPath
+    $global:LASTEXITCODE = 0
+    & $script:ResolvedSignCmd $TargetPath
     if ($LASTEXITCODE -ne 0) { throw "SignToolCommand failed with exit code $LASTEXITCODE on $TargetPath" }
 }
+
+function Invoke-VerifySigned([string[]]$Targets) {
+    $verifyScript = Join-Parts $RepoRoot @('scripts', 'sign-win.ps1')
+    $verifyParams = @{
+        VerifyOnly = $true
+        Path = $Targets
+    }
+    if (-not [string]::IsNullOrEmpty($ExpectedSignerSubject)) {
+        $verifyParams.ExpectedSubject = $ExpectedSignerSubject
+    }
+    if ($script:IsDryRun) { $verifyParams.DryRun = $true }
+    Write-Host ('  verify signatures: ' + $verifyScript + ' (' + $Targets.Count + ' file(s))')
+    $global:LASTEXITCODE = 0
+    & $verifyScript @verifyParams
+    if ($LASTEXITCODE -ne 0) { throw "Signature verification failed with exit code $LASTEXITCODE" }
+}
+
+$script:ResolvedSignCmd = Resolve-SignToolCommand $SignToolCommand
 
 $CargoProfile = 'debug'
 if ($Configuration -eq 'Release') { $CargoProfile = 'release' }
@@ -252,9 +311,13 @@ try {
 
     # 1 ------------------------------------------------------------------------------------------------
     Write-Stage '1/8 WinUI resources (strings, theme, icons)'
-    Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-strings.py')))
-    Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-theme.py')))
-    Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-icons.py')))
+    if ($PackageOnly) {
+        Write-Host '  skipped (-PackageOnly): pre-built WinUI resources are kept as staged'
+    } else {
+        Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-strings.py')))
+        Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-theme.py')))
+        Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'export-winui-icons.py')))
+    }
 
     # 2 ------------------------------------------------------------------------------------------------
     Write-Stage '2/8 Rust core (aftertake_core.dll)'
@@ -307,33 +370,52 @@ try {
 
     # 5 ------------------------------------------------------------------------------------------------
     Write-Stage '5/8 Core, WinUI resources and app into the bundle'
-    if ($script:IsDryRun -or (Test-Path -LiteralPath $CoreDll)) {
-        Copy-Fresh $CoreDll (Join-Path $OutDir 'aftertake_core.dll')
+    if ($PackageOnly) {
+        Write-Host '  skipped (-PackageOnly): pre-built bundle binaries and resources are kept as staged'
     } else {
-        Write-Host ('  no ' + $CoreDll + ': the bundle goes without the core')
-    }
-    Copy-Fresh (Join-Path $WinUI 'Strings') (Join-Path $OutDir 'Strings')
-    Copy-Fresh (Join-Parts $WinUI @('Themes', 'ThemeResources.xaml')) (Join-Parts $OutDir @('Themes', 'ThemeResources.xaml'))
-    Copy-Fresh (Join-Path $WinUI 'Assets') (Join-Path $OutDir 'Assets')
-    if ($SkipWinUI) {
-        Write-Host '  WinUI app: skipped (-SkipWinUI); the core and engine bundle are staged without AfterTake.exe'
-    } elseif (Test-Path -LiteralPath $Csproj) {
-        Invoke-Native @('dotnet', 'publish', $Csproj, '-c', $Configuration, '-r', 'win-x64', '-p:Platform=x64',
-            "-p:AfterTakeBuild=$BuildNumber", '-o', $OutDir)
-        Invoke-SignHook (Join-Path $OutDir 'AfterTake.exe')
-        Invoke-SignHook (Join-Path $OutDir 'aftertake_core.dll')
-    } else {
-        Write-Host ('  WinUI app: ' + $Csproj + ' is not there yet (windows\README.md, "Starting the WinUI 3 ' +
-            'app"); the core and engine bundle are staged without AfterTake.exe') -ForegroundColor Yellow
+        if ($script:IsDryRun -or (Test-Path -LiteralPath $CoreDll)) {
+            Copy-Fresh $CoreDll (Join-Path $OutDir 'aftertake_core.dll')
+        } else {
+            Write-Host ('  no ' + $CoreDll + ': the bundle goes without the core')
+        }
+        Copy-Fresh (Join-Path $WinUI 'Strings') (Join-Path $OutDir 'Strings')
+        Copy-Fresh (Join-Parts $WinUI @('Themes', 'ThemeResources.xaml')) (Join-Parts $OutDir @('Themes', 'ThemeResources.xaml'))
+        Copy-Fresh (Join-Path $WinUI 'Assets') (Join-Path $OutDir 'Assets')
+        if ($SkipWinUI) {
+            Write-Host '  WinUI app: skipped (-SkipWinUI); the core and engine bundle are staged without AfterTake.exe'
+        } elseif (Test-Path -LiteralPath $Csproj) {
+            Invoke-Native @('dotnet', 'publish', $Csproj, '-c', $Configuration, '-r', 'win-x64', '-p:Platform=x64',
+                "-p:AfterTakeBuild=$BuildNumber", '-o', $OutDir)
+            if (-not [string]::IsNullOrEmpty($script:ResolvedSignCmd)) {
+                foreach ($signTarget in (Get-OwnedSignTargets $OutDir)) {
+                    Invoke-SignHook $signTarget
+                }
+            }
+        } else {
+            Write-Host ('  WinUI app: ' + $Csproj + ' is not there yet (windows\README.md, "Starting the WinUI 3 ' +
+                'app"); the core and engine bundle are staged without AfterTake.exe') -ForegroundColor Yellow
+        }
     }
 
     # 6 ------------------------------------------------------------------------------------------------
     Write-Stage '6/8 Manifest and checks'
+    if ($PackageOnly -and -not $script:IsDryRun) {
+        foreach ($rel in @('AfterTake.exe', 'aftertake_core.dll', 'engine\python\python.exe', 'engine\ffmpeg.exe',
+                           'bundle-manifest.json', 'Strings\strings.manifest.json',
+                           'Themes\ThemeResources.xaml', 'Assets\AppIcon.ico')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $OutDir $rel) -PathType Leaf)) {
+                throw "-PackageOnly missing staged file: $rel"
+            }
+        }
+    }
     Invoke-Python @($Bundler, '--refresh-manifest', $OutDir)
     $verify = @($Bundler, '--verify', $OutDir)
     if ($RequireCustomFfmpeg) { $verify += '--require-custom-ffmpeg' }
     if (-not $SkipTests) { $verify += '--run-smoke' }
     Invoke-Python $verify
+    if ($RequireSigned -or $RequireSignedPayload) {
+        Invoke-VerifySigned (Get-OwnedSignTargets $OutDir)
+    }
 
     # 7 ------------------------------------------------------------------------------------------------
     Write-Stage '7/8 Zip'
@@ -391,10 +473,21 @@ try {
         if (-not [string]::IsNullOrEmpty($vcRedist)) {
             $isccArgs += ('/DMyVcRedistPath=' + $vcRedist)
         }
+        if (-not [string]::IsNullOrEmpty($script:ResolvedSignCmd)) {
+            $isccArgs += '/DMyUseSignTool=1'
+            if ($script:ResolvedSignCmd -like '*.ps1') {
+                $innoSign = '/Saftertake=powershell.exe -NoProfile -ExecutionPolicy Bypass -File $q' + $script:ResolvedSignCmd + '$q $f'
+            } else {
+                $innoSign = '/Saftertake=$q' + $script:ResolvedSignCmd + '$q $f'
+            }
+            $isccArgs += $innoSign
+        }
         $isccArgs += $iss
         Invoke-Native $isccArgs
         $setupPath = Join-Path $installerOutDir ($installerBase + '.exe')
-        Invoke-SignHook $setupPath
+        if ($RequireSigned) {
+            Invoke-VerifySigned @($setupPath)
+        }
         if (-not $script:IsDryRun) {
             $setupHash = Write-Sha256File $setupPath
             $setupSize = (Get-Item -LiteralPath $setupPath).Length / 1MB

@@ -661,3 +661,135 @@ def test_win_update_manifest_and_installer_sanity(tmp_path):
     ps1 = (ROOT / "scripts" / "build-win.ps1").read_text(encoding="ascii")
     for token in ("-Installer", "Assert-MicrosoftSignedVcRedist", "Find-InnoSetup", "AfterTake.iss"):
         assert token in ps1, token
+
+
+def _make_pe32_plus(payload: bytes) -> bytes:
+    """Build a minimal valid x64 PE32+ image large enough to contain DataDirectory[4] (Certificate Table)."""
+    import struct
+    pe_off = 0x40
+    opt_off = pe_off + 24
+    opt_size = 240  # standard PE32+ optional header with 16 data directories
+    buf = bytearray(opt_off + opt_size)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 60, pe_off)
+    buf[pe_off:pe_off + 4] = b"PE\0\0"
+    struct.pack_into("<H", buf, pe_off + 4, 0x8664)  # IMAGE_FILE_MACHINE_AMD64
+    struct.pack_into("<H", buf, pe_off + 20, opt_size)
+    struct.pack_into("<H", buf, opt_off, 0x020B)  # PE32+ magic
+    struct.pack_into("<I", buf, opt_off + 108, 16)  # NumberOfRvaAndSizes
+    return bytes(buf) + payload
+
+
+def _simulate_authenticode_sign(data: bytes) -> bytes:
+    """Append an 8-byte aligned WIN_CERTIFICATE (PKCS_SIGNED_DATA) and mutate PE CheckSum."""
+    import struct
+    buf = bytearray(data)
+    pe_off = struct.unpack_from("<I", buf, 60)[0]
+    opt_off = pe_off + 24
+    struct.pack_into("<I", buf, opt_off + 64, 0x12345678)  # CheckSum updated by signtool
+    pad = (-len(buf)) % 8
+    buf.extend(b"\x00" * pad)
+    cert_off = len(buf)
+    pkcs7 = b"FAKE_PKCS7_SIGNED_DATA_BLOCK"
+    dw_len = 8 + len(pkcs7)
+    cert_pad = (-dw_len) % 8
+    cert_size = dw_len + cert_pad
+    buf.extend(struct.pack("<IHH", dw_len, 0x0200, 0x0002))
+    buf.extend(pkcs7)
+    buf.extend(b"\x00" * cert_pad)
+    struct.pack_into("<II", buf, opt_off + 144, cert_off, cert_size)
+    return bytes(buf)
+
+
+def test_signed_ffmpeg_and_stretch_survive_refresh_and_reject_tampering(tmp_path, python_dir):
+    import struct
+    custom = tmp_path / "bin" / "ffmpeg.exe"
+    custom.parent.mkdir()
+    unsigned_ff = _make_pe32_plus(b"--disable-gpl --disable-nonfree --disable-version3\0LGPL version 2.1 or later\0")
+    custom.write_bytes(unsigned_ff)
+    texts = tmp_path / "share" / "licenses"
+    texts.mkdir(parents=True)
+    for name in bundler.FFMPEG_TEXTS:
+        (texts / name).write_bytes(b"notice")
+    buildinfo_src = tmp_path / "BUILDINFO.json"
+    buildinfo_src.write_text(json.dumps({
+        "license": "LGPL-2.1-or-later",
+        "binary_sha256": _sha(custom),
+        "ffmpeg": {"version": "8.1.4"},
+        "static_libraries": [{"name": name} for name in ("libogg", "libvorbis", "opus")],
+    }), encoding="utf-8")
+    (python_dir / "LICENSE.txt").write_bytes(b"PSF")
+    dist = python_dir / "Lib" / "site-packages" / "example-1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_bytes(b"Name: example\nVersion: 1\nLicense: MIT\n")
+    (dist / "LICENSE").write_bytes(b"MIT")
+    stretch_dll = _prebuilt(tmp_path / "prebuilt")
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--ffmpeg", str(custom),
+                  "--stretch-prebuilt", str(tmp_path / "prebuilt")) == 0
+    verify = ["--verify", str(out), "--require-custom-ffmpeg"]
+    assert bundler.main(verify) == 0
+
+    ff_bundle = out / bundler.FFMPEG
+    signed_ff = _simulate_authenticode_sign(unsigned_ff)
+    ff_bundle.write_bytes(signed_ff)
+    stretch_bundle = out / bundler.STRETCH_DIR / stretch_dll.name
+    signed_stretch = _simulate_authenticode_sign(_make_pe32_plus(b"stretch"))
+    stretch_bundle.write_bytes(signed_stretch)
+
+    # Before refresh_manifest, both manifest hashes and stretch .sha256 disagree.
+    assert bundler.main(verify) == 1
+
+    bundler.refresh_manifest(out)
+    assert stretch_bundle.with_name(stretch_bundle.name + ".sha256").read_text(encoding="utf-8").strip() == _sha(stretch_bundle)
+    assert bundler.main(verify) == 0
+
+    # Tampering with 1 byte inside the PE body must fail even after refresh_manifest.
+    tampered = bytearray(signed_ff)
+    pe_off = struct.unpack_from("<I", tampered, 60)[0]
+    tampered[pe_off + 24 + 240] ^= 0x01
+    ff_bundle.write_bytes(bytes(tampered))
+    bundler.refresh_manifest(out)
+    assert bundler.main(verify) == 1
+
+    # Restoring signed ffmpeg.exe but altering BUILDINFO binary_sha256 must also fail.
+    ff_bundle.write_bytes(signed_ff)
+    bi_path = out / bundler.FFMPEG_NOTICES / "BUILDINFO.json"
+    bi_data = json.loads(bi_path.read_text(encoding="utf-8"))
+    bi_data["binary_sha256"] = "0" * 64
+    bi_path.write_text(json.dumps(bi_data), encoding="utf-8")
+    bundler.refresh_manifest(out)
+    assert bundler.main(verify) == 1
+
+
+def test_windows_signing_scripts_and_release_workflow_sanity():
+    import yaml
+    sign_ps1 = (ROOT / "scripts" / "sign-win.ps1").read_text(encoding="ascii")
+    for token in ("-VerifyOnly", "Azure.CodeSigning.Dlib.dll", "AFTERTAKE_SIGN_THUMBPRINT",
+                  "AFTERTAKE_SIGN_PFX", "TimeStamperCertificate"):
+        assert token in sign_ps1, token
+    build_ps1 = (ROOT / "scripts" / "build-win.ps1").read_text(encoding="ascii")
+    for token in ("$RequireSigned", "$RequireSignedPayload", "$PackageOnly", "Get-OwnedSignTargets",
+                  "MyUseSignTool", "Saftertake="):
+        assert token in build_ps1, token
+    iss = (ROOT / "windows" / "installer" / "AfterTake.iss").read_text(encoding="ascii")
+    for token in ("MyUseSignTool", "SignedUninstaller=yes", "SignTool=aftertake"):
+        assert token in iss, token
+
+    rel_wf = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8"))
+    assert rel_wf["permissions"] == {"contents": "read"}
+    dispatch = rel_wf[True]["workflow_dispatch"]
+    assert dispatch["inputs"]["signing_provider"]["options"] == ["signpath", "azure", "signtool", "unsigned-dryrun"]
+    rel_text = (ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8")
+    for token in ("signpath/github-action-submit-signing-request@v3", "azure/login@v2", "scripts/sign-win.ps1"):
+        assert token in rel_text, token
+
+    core_wf = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-core.yml").read_text(encoding="utf-8"))
+    assert "scripts/sign-win.ps1" in core_wf[True]["push"]["paths"]
+    assert "scripts/sign-win.ps1" in core_wf[True]["pull_request"]["paths"]
+    core_text = (ROOT / ".github" / "workflows" / "windows-core.yml").read_text(encoding="utf-8")
+    assert "'sign-win.ps1'" in core_text
+
+    signing_md = (ROOT / "windows" / "SIGNING.md").read_text(encoding="utf-8")
+    for token in ("SignPath Foundation", "Azure Artifact Signing", "signtool.exe"):
+        assert token in signing_md, token

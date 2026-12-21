@@ -10,11 +10,14 @@ Instead, report suspected vulnerabilities privately using GitHub Security Adviso
 
 Please include:
 - The AfterTake version and build number (Help → Terms & Notices)
-- macOS version and hardware architecture
+- Operating system version (macOS or Windows) and hardware architecture
 - Clear reproduction steps or a minimal synthetic example (never attach copyrighted audio or private credentials)
 
 We will acknowledge reports and work on a fix before public disclosure.
 
-## Supported Versions
+## Supported Versions & Release Integrity
 
-Only the latest published macOS release (`v0.1.0` and newer) receives security updates.
+Only the latest published release (`v0.1.0` and newer) receives security updates.
+
+- **macOS:** Release DMGs are Developer ID signed, Apple notarized, and Sparkle EdDSA verified.
+- **Windows:** Code-signing policy, provider setup, and Authenticode verification steps are documented in [windows/SIGNING.md](windows/SIGNING.md).
