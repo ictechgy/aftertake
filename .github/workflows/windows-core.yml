@@ -320,7 +320,10 @@ jobs:
           New-Item -ItemType Directory -Path $projectsDir -Force | Out-Null
           $marker = Join-Path $projectsDir 'keep.txt'
           [IO.File]::WriteAllText($marker, 'user-data')
-          $inst = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$installDir", '/NORESTART') -Wait -PassThru
+          $instLog = Join-Path $env:RUNNER_TEMP 'aftertake-install.log'
+          $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR="' + $installDir + '" /LOG="' + $instLog + '"'
+          $inst = Start-Process -FilePath $setup -ArgumentList $instArgs -Wait -PassThru
+          if (Test-Path -LiteralPath $instLog) { Get-Content -LiteralPath $instLog | Select-Object -Last 30 }
           if ($inst.ExitCode -ne 0) { throw "Installer exited $($inst.ExitCode)" }
           $installedExe = Join-Path $installDir 'AfterTake.exe'
           if (-not (Test-Path -LiteralPath $installedExe)) { throw "Installed exe missing: $installedExe" }
