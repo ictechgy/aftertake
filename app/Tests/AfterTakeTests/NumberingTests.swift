@@ -210,8 +210,11 @@ final class NumberingTests: ProjectTestCase {
         let model = AppModel()
         model.open(d)
         model.selectMark("mA")
-        wait { model.loadedSlots.contains(1) }
+        // The two reads run independently. Leaving the fix needs a playable original.
+        wait(10) { model.loadedSlots.isSuperset(of: [0, 1]) }
+        XCTAssertTrue(model.loadedSlots.isSuperset(of: [0, 1]))
         model.pressDigit(1)
+        XCTAssertEqual(model.activeSlot, 1)
         model.seek(0.6)
         model.addMark()                            // M opens a marker without a seek: A's fix leaves for the original
         XCTAssertEqual(model.activeSlot, 0)
@@ -617,7 +620,9 @@ final class NumberingTests: ProjectTestCase {
                 model.listen(to: try XCTUnwrap(model.candidates.first { $0.id == "a10" }), at: "mA")   // the spare slot
                 press(key, on: timeline)                              // then ` / R: fix 1
                 XCTAssertEqual(model.status, "1번 수정본을 읽는 중이에요", name)
-                wait(10) { model.loadedSlots.isSuperset(of: [1, Player.spareSlot]) }
+                // The deliberately slow, minute-long fixture can take over ten seconds on a loaded runner.
+                wait(30) { model.loadedSlots.isSuperset(of: [1, Player.spareSlot]) }
+                XCTAssertTrue(model.loadedSlots.isSuperset(of: [1, Player.spareSlot]), name)
                 settle(0.2)
                 model.stop()
                 XCTAssertEqual(order, spareFirst ? [Player.spareSlot, 1] : [1, Player.spareSlot], "\(name): which read was in first")
