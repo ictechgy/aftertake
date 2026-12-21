@@ -401,7 +401,7 @@ def test_models_require_valid_sha256_and_isolate_hf_downloads(tmp_path, monkeypa
             model_id="kim-melband-roformer",
         )
 
-    # Non-URL HF Hub download uses an isolated per-download cache_dir under _hf_tmp, never shared _hf
+    # Non-URL HF Hub downloads use an isolated cache_dir, never shared _hf.
     payload_main = b"isolated-rmvpe-weights"
     monkeypatch.setitem(models.MODELS["rmvpe-onnx"], "sha256", hashlib.sha256(payload_main).hexdigest())
     seen_cache_dirs: list[Path] = []
@@ -421,6 +421,9 @@ def test_models_require_valid_sha256_and_isolate_hf_downloads(tmp_path, monkeypa
     resolved = models.resolve_model("rmvpe-onnx", allow_download=True)
     assert resolved.read_bytes() == payload_main
     assert len(seen_cache_dirs) == 1
-    assert seen_cache_dirs[0].parent == (models.cache_root() / "_hf_tmp")
+    if sys.platform == "win32":
+        assert seen_cache_dirs[0].name.startswith("athf")
+    else:
+        assert seen_cache_dirs[0].parent == models.cache_root() / "_hf_tmp"
     assert not seen_cache_dirs[0].exists()
     assert not (models.cache_root() / "_hf").exists()

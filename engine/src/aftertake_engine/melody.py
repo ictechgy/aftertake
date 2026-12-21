@@ -21,6 +21,7 @@ note-moving card and the candidate checks never take a guess from the mix for a 
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
@@ -46,7 +47,7 @@ ML_ONNX = "uv sync --extra ml-onnx"
 SWIFT_SR = 16000           # SwiftF0 listens at 16 kHz ...
 SWIFT_FRAME = 0.016        # ... in 256-sample (16 ms) frames
 SWIFT_RANGE = (46.875, 2093.75)   # Hz the model can report
-SWIFT_CONFIDENCE = 0.9     # the package's own voicing threshold, used when a result carries no voicing
+SWIFT_LEGACY_CONFIDENCE = 0.9  # detect_from_array, before 0.3 calibrated confidence
 SWIFT_MIN_RUN = 0.01       # seconds: SwiftF0 runs this short or shorter are specks, not pitch
 RMVPE_SR = 16000           # RMVPE: 16 kHz, one frame every 160 samples (10 ms, frame i at i * 10 ms)
 RMVPE_HOP = 160
@@ -272,18 +273,25 @@ def _onto_grid(times: np.ndarray, midi: np.ndarray, n: int, frame: float) -> np.
     return out
 
 
+@lru_cache(maxsize=1)
+def _swift_session(cls):
+    # Since 0.3 the pitch range belongs to each call. Share the ONNX session across parts.
+    return cls(spin=False)
+
+
 def _swift_detector(mod, fmin: float, fmax: float):
-    lo, hi = max(fmin, SWIFT_RANGE[0]), min(fmax, SWIFT_RANGE[1])
     cls = getattr(mod, "SwiftF0", None)
     if cls is None:
         return mod                               # a package exposing detect_from_array itself
+    if hasattr(cls, "detect"):
+        return _swift_session(cls)
     try:
-        return cls(fmin=lo, fmax=hi, confidence_threshold=SWIFT_CONFIDENCE)
+        return cls(fmin=fmin, fmax=fmax, confidence_threshold=SWIFT_LEGACY_CONFIDENCE)
     except TypeError:                            # an older signature: its own defaults
         return cls()
 
 
-def _swift_result(res) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _swift_result(res, *, calibrated: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(pitch Hz, voiced, frame centre seconds) from a SwiftF0 result (object, dict or tuple)."""
     if isinstance(res, dict):
         get = res.get
@@ -299,7 +307,8 @@ def _swift_result(res) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     if voicing is not None:
         voiced = np.asarray(voicing, dtype=bool).reshape(-1)
     elif conf is not None:
-        voiced = np.asarray(conf, dtype=np.float64).reshape(-1) > SWIFT_CONFIDENCE
+        scores = np.asarray(conf, dtype=np.float64).reshape(-1)
+        voiced = scores >= 0.5 if calibrated else scores > SWIFT_LEGACY_CONFIDENCE
     else:
         voiced = hz > 0
     ts = get("timestamps")
@@ -320,7 +329,12 @@ def _swift_contour(x: np.ndarray, sr: int, part: str) -> np.ndarray:
         x = x.mean(axis=1)
     n = _frames(x, sr)
     y = resample(x, sr, SWIFT_SR).astype(np.float32)
-    hz, voiced, ts = _swift_result(_swift_detector(mod, fmin, fmax).detect_from_array(y, SWIFT_SR))
+    lo, hi = max(fmin, SWIFT_RANGE[0]), min(fmax, SWIFT_RANGE[1])
+    detector = _swift_detector(mod, lo, hi)
+    if hasattr(detector, "detect"):
+        hz, voiced, ts = _swift_result(detector.detect(y, SWIFT_SR, fmin=lo, fmax=hi))
+    else:
+        hz, voiced, ts = _swift_result(detector.detect_from_array(y, SWIFT_SR), calibrated=False)
     ok = voiced & np.isfinite(hz) & (hz >= fmin) & (hz <= fmax)
     midi = np.full(len(hz), np.nan)
     midi[ok] = 69 + 12 * np.log2(hz[ok] / 440.0)

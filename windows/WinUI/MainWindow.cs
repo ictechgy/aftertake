@@ -233,7 +233,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             await LoadComparisonPeaksAsync(version);
             if (!_disposed && version == _projectVersion && !_pump.RefreshPending) ShowWorkbench();
         }
-        catch (CoreException e) { _status = EngineJobs.ErrorMessage(e); }
+        catch (CoreException e) when (e.IsExpectedRefusal) { _status = EngineJobs.ErrorMessage(e); }
         catch (Exception e) { App.LogCrash("MainWindow.RefreshOnceAsync", e, e.Message); _status = EngineJobs.ErrorMessage(e); }
     }
 
@@ -829,7 +829,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         catch (Exception e)
         {
-            App.LogCrash("MainWindow.Safe", e, e.Message);
+            if (e is not CoreException { IsExpectedRefusal: true })
+                App.LogCrash("MainWindow.Safe", e, e.Message);
             _status = EngineJobs.ErrorMessage(e);
             await Alert("AfterTake", _status);
         }

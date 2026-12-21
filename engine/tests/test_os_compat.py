@@ -425,6 +425,16 @@ def test_rename_waits_unless_the_name_was_taken(tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
+def test_remove_staging_tree_retries_a_sharing_violation(tmp_path, monkeypatch):
+    stage = tmp_path / "staging"
+    stage.mkdir()
+    (stage / "partial").write_bytes(b"x")
+    call, calls = _failing(_os.shutil.rmtree, [_held(32)])
+    monkeypatch.setattr(_os.shutil, "rmtree", call)
+    _os.remove_tree(stage, wait=0)
+    assert len(calls) == 2 and not stage.exists()
+
+
 def test_unlink_says_whether_the_file_went(tmp_path, monkeypatch):
     f = tmp_path / "x"
     f.write_bytes(b"1")

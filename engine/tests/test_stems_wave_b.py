@@ -340,7 +340,13 @@ def test_stem_sessions_run_lean_and_others_as_before(tmp_path, monkeypatch):
     melody.open_ort_session(tmp_path / "m.onnx")
     assert made[-1] == (["CoreMLExecutionProvider", "CPUExecutionProvider"], None)   # Basic Pitch, melody: as before
     fake.get_available_providers = lambda: ["DmlExecutionProvider", "CPUExecutionProvider"]
-    stems_local._open_session(tmp_path / "m.onnx", _scnet_cfg())
+    for model_id in ("scnet-onnx", "scnet-large-onnx"):
+        cfg = models.get_spec(model_id)["onnx"]
+        assert set(cfg["ort_exclude"]) == {"CoreMLExecutionProvider", "DmlExecutionProvider"}
+        stems_local._open_session(tmp_path / "m.onnx", cfg)
+        providers, opts = made[-1]
+        assert providers == ["CPUExecutionProvider"] and opts.execution_mode is None
+    stems_local._open_session(tmp_path / "m.onnx", _kim_cfg())
     providers, opts = made[-1]
     assert providers == ["DmlExecutionProvider", "CPUExecutionProvider"]
     assert opts.enable_cpu_mem_arena is False and opts.execution_mode == "sequential"

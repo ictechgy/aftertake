@@ -67,6 +67,12 @@ public static class Strings
         return "S_" + Convert.ToHexString(hash, 0, 6).ToLowerInvariant();
     }
 
+    // Check the payload beside this executable, even if a manifest was copied from a different build.
+    internal static string ModelNotice(string bundleRoot) =>
+        File.Exists(Path.Combine(bundleRoot, "engine", "python", "Lib", "site-packages", "swift_f0", "model.onnx"))
+            ? T("Windows 번들에는 swift-f0 음정 분석용 ONNX 모델(약 135 KB, MIT)이 포함돼요. 스템 분리 모델은 해당 기능을 처음 사용할 때 별도로 내려받아요.")
+            : T("이 Windows 버전에는 AI 모델 가중치가 포함되지 않아요. 음높이는 내장 YIN 알고리즘으로 분석하고, 스템 분리 모델은 처음 사용할 때 내려받아요.");
+
     /// <summary>The text for a key in the app's language, with its arguments put in. A key that has no
     /// resource comes back as the key itself (as on the Mac), so a missing text is seen, not blank.</summary>
     public static string T(string key, params object?[] args)

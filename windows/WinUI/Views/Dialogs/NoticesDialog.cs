@@ -54,7 +54,7 @@ internal static class NoticesDialog
                 bodyPanel.Children.Add(new TextBlock { Text = "2. AI 모델 온디맨드 다운로드 고지", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
                 bodyPanel.Children.Add(new TextBlock
                 {
-                    Text = Strings.T("Windows 번들에는 swift-f0 음정 분석용 ONNX 모델(약 135 KB, MIT)이 포함돼요. 스템 분리 모델은 해당 기능을 처음 사용할 때 별도로 내려받아요."),
+                    Text = Strings.ModelNotice(AppContext.BaseDirectory),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });

@@ -43,6 +43,12 @@ public sealed class CoreException : Exception
     public string Code { get; }
     public int[] Marks { get; init; } = [];
 
+    // Handled commands still show the user why they were refused. Unexpected codes stay diagnostic.
+    internal bool IsExpectedRefusal => Code is
+        "mac_beat_audio" or "unsupported_format" or "unsupported_schema_version" or
+        "invalid_argument" or "invalid_state" or "invalid_audio" or "invalid_name" or
+        "no_project" or "missing_fixes" or "stale_fixes" or "engine_cancelled";
+
     public CoreException(string code, string message) : base(message)
     {
         Code = code;

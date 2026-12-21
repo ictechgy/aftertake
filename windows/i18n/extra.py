@@ -112,4 +112,9 @@ T: "dict[str, tuple[str, str, str]]" = {
         "Windows版には音程解析用のswift-f0 ONNXモデル（約135 KB、MIT）が含まれます。ステム分離モデルは初回使用時に別途ダウンロードされます。",
         "Windows 版内置 swift-f0 ONNX 音高分析模型（约 135 KB，MIT）。分轨模型在首次使用时另行下载。",
     ),
+    "이 Windows 버전에는 AI 모델 가중치가 포함되지 않아요. 음높이는 내장 YIN 알고리즘으로 분석하고, 스템 분리 모델은 처음 사용할 때 내려받아요.": (
+        "This Windows build includes no AI model weights. Pitch analysis uses the built-in YIN algorithm. Stem separation models download on first use.",
+        "この Windows 版には AI モデルの重みは含まれていません。音高の解析には内蔵の YIN アルゴリズムを使用し、ステム分離モデルは初回使用時にダウンロードします。",
+        "此 Windows 版本不包含 AI 模型权重。音高分析使用内置的 YIN 算法，分轨模型在首次使用时下载。",
+    ),
 }

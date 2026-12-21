@@ -32,6 +32,7 @@ internal static class Program
         {
             Layout();
             StringsInEveryLanguage();
+            HandledRefusals();
             GuardedMasterAndWrites();
             ASongThroughTheCore();
             ABeatThroughTheCore();
@@ -61,6 +62,14 @@ internal static class Program
     }
 
     private static bool HasHangul(string text) => text.Any(c => c is >= '가' and <= '힣' or >= 'ㄱ' and <= 'ㆎ');
+
+    private static void HandledRefusals()
+    {
+        foreach (string code in new[] { "mac_beat_audio", "unsupported_format", "invalid_argument", "invalid_state" })
+            Check(new CoreException(code, "refused").IsExpectedRefusal, $"{code} is a user-facing refusal");
+        foreach (string code in new[] { "internal", "unknown" })
+            Check(!new CoreException(code, "unexpected").IsExpectedRefusal, $"{code} stays diagnostic");
+    }
 
     // MARK: the layout
 
@@ -129,6 +138,7 @@ internal static class Program
             Check(reading.Contains('3') && !reading.Contains("{0", StringComparison.Ordinal), $"{locale}: {reading}");
             Check(offset.Contains("+0", StringComparison.Ordinal) && offset.Contains("25", StringComparison.Ordinal), $"{locale}: {offset}");
             Check(Strings.Has(Saved) && Strings.Has(WindowsAac), $"{locale}: the catalogue's and the Windows-only text are there");
+            CheckModelNotices(locale);
             // a text object as the core gives it (GetAppState), argument within argument
             JsonNode said = JsonNode.Parse("{\"key\":\"%lld번 수정본을 읽는 중이에요\",\"args\":[3],\"ko\":\"3번 수정본을 읽는 중이에요\"}")!;
             Check(Strings.Render(said) == reading, $"{locale}: Render gives what T gives");
@@ -148,6 +158,24 @@ internal static class Program
         Strings.Use(_ => null, CultureInfo.InvariantCulture);
         Check(Strings.T(Reading, 3L) == Reading, "a key without a resource shows as itself");
         Check(Strings.Render(JsonNode.Parse("{\"key\":\"mark.kind.other\",\"args\":[],\"default\":\"그 외\"}")) == "그 외", "a symbolic key falls back to its default");
+    }
+
+    private static void CheckModelNotices(string locale)
+    {
+        DirectoryInfo bundle = Directory.CreateTempSubdirectory("aftertake-notices-");
+        try
+        {
+            string plain = Strings.ModelNotice(bundle.FullName);
+            Check(plain.Contains("YIN") && !plain.Contains("swift-f0") && HasHangul(plain) == (locale == "ko-KR"),
+                  $"{locale}: no weights in the YIN build");
+            string model = Path.Combine(bundle.FullName, "engine", "python", "Lib", "site-packages", "swift_f0", "model.onnx");
+            Directory.CreateDirectory(Path.GetDirectoryName(model)!);
+            File.WriteAllBytes(model, [1]);
+            string bundled = Strings.ModelNotice(bundle.FullName);
+            Check(bundled.Contains("swift-f0") && bundled.Contains("135 KB") && bundled.Contains("MIT")
+                  && HasHangul(bundled) == (locale == "ko-KR"), $"{locale}: bundled pitch model notice");
+        }
+        finally { bundle.Delete(recursive: true); }
     }
 
     // MARK: a song through the core

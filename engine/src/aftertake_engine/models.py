@@ -352,7 +352,8 @@ MODELS: dict[str, dict] = {
             # Core ML (onnxruntime 1.32, macOS 27, Apple silicon) takes 993 of the 1050 nodes in 33 partitions,
             # spends ~674 s building the session and then runs one 11 s segment in ~5.3 s, against ~0.1 s and
             # ~3.0 s on the CPU (2026-12-14, agreeing to 52.5 dB): the CPU is faster from the first segment.
-            "ort_exclude": ["CoreMLExecutionProvider"],
+            # DirectML failed to initialize this INT8 graph on an RTX 5090 (Windows 11), then retried on CPU.
+            "ort_exclude": ["CoreMLExecutionProvider", "DmlExecutionProvider"],
         },
     },
     # SCNet Base (starrytong/SCNet, ICASSP 2024) as audiojs exported it to int8 ONNX: same STFT/iSTFT and tensor
@@ -394,7 +395,8 @@ MODELS: dict[str, dict] = {
             "window": "ones",
             "normalized": True,
             "standardize": True,
-            "ort_exclude": ["CoreMLExecutionProvider"],
+            # As with SCNet-large, DirectML session creation failed on the Windows 11 RTX 5090.
+            "ort_exclude": ["CoreMLExecutionProvider", "DmlExecutionProvider"],
         },
     },
     # SubRoformer (ArchiMickey/SubRoformer, arXiv:2611.08130): 48 kHz native subband time-domain 4-stem model.
@@ -471,9 +473,8 @@ def cache_root() -> Path:
     """Global on-demand AI model cache (kept strictly outside song projects/): `AFTERTAKE_MODEL_CACHE`, else
     `models/` in this user's cache folder (`_os.user_cache_dir`)."""
     env = os.environ.get("AFTERTAKE_MODEL_CACHE")
-    if env:
-        return Path(env).expanduser()
-    return _os.user_cache_dir() / "models"
+    root = Path(env).expanduser() if env else _os.user_cache_dir() / "models"
+    return _os.extended_path(root, reserve=40)  # manifest, its atomic-write suffix and the lock
 
 
 def manifest_path() -> Path:
@@ -542,7 +543,7 @@ def _record_manifest_entry(
         "repo_id": repo_id,
         "revision": revision,
         "filename": spec["filename"],
-        "file": str(target),
+        "file": str(_os.plain_path(target)),
         "sha256": actual_sha,
         "code_license": spec["code_license"],
         "weights_license": spec["weights_license"],
@@ -585,12 +586,12 @@ def check_commercial_gate(
 
 
 def _local_candidate(model_id: str, spec: dict) -> Path:
-    return cache_root() / model_id / Path(spec["filename"]).name
+    return _os.extended_path(cache_root() / model_id / Path(spec["filename"]).name, reserve=16)
 
 
 def _copy_atomic(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+    fd, tmp = tempfile.mkstemp(prefix=".at-", suffix=".tmp", dir=dst.parent)
     os.close(fd)
     tmp_p = Path(tmp)
     try:
@@ -630,10 +631,23 @@ def _require_sha256(sha: str | None, *, label: str) -> str:
 
 @contextlib.contextmanager
 def _isolated_hf_dir():
-    tmp_parent = cache_root() / "_hf_tmp"
-    tmp_parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="dl-", dir=tmp_parent, ignore_cleanup_errors=True) as dl_dir:
-        yield Path(dl_dir)
+    # The Hub extends long blob and lock paths, but its snapshots/<revision>/checkpoints/... can
+    # still exceed MAX_PATH. Allow 200 characters under TEMP for the unique dir and SubRoformer.
+    staging = None
+    if _os.IS_WINDOWS:
+        try:
+            parent = _os.extended_path(Path(tempfile.gettempdir()), reserve=200)
+            staging = tempfile.mkdtemp(prefix="athf", dir=parent)
+        except OSError:
+            pass  # TEMP may no longer be writable. Use our own cache below.
+    if staging is None:
+        parent = _os.extended_path(cache_root() / "_hf_tmp", reserve=200)
+        parent.mkdir(parents=True, exist_ok=True)
+        staging = tempfile.mkdtemp(prefix="dl-", dir=parent)
+    try:
+        yield Path(staging)
+    finally:
+        _os.remove_tree(staging)
 
 
 def _download_url(url: str, dst: Path, expected_sha: str | None = None, name: str = "") -> str:
@@ -886,7 +900,7 @@ def list_models() -> list[dict]:
             "size_mb": spec["size_mb"],
             "notice": spec.get("notice"),
             "cached": ready,
-            "file": str(local) if ready else None,
+            "file": str(_os.plain_path(local)) if ready else None,
             "sha256": (entry or {}).get("sha256") or spec.get("sha256"),
         })
     return out

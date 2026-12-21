@@ -1104,6 +1104,24 @@ missing = [e for e in ("aac", "alac", "libopus", "libvorbis") if e not in enc]
 assert not missing, ("encoders missing", missing)
 report = {"engine": str(pkg.parent), "projects": str(project.projects_root()), "ffmpeg": str(ff),
           "encoders": sorted(e for e in enc if e in ("aac", "alac", "libopus", "libvorbis", "flac", "libmp3lame"))}
+if json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))["ml_extra"] == "ml-onnx":
+    from importlib.metadata import version
+
+    import numpy as np
+    import swift_f0
+    from aftertake_engine import melody
+
+    assert py_root in Path(swift_f0.__file__).resolve().parents, swift_f0.__file__
+    sr = 16000
+    tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(sr) / sr)
+    report["pitch"] = {"swift-f0 version": version("swift-f0")}
+    for backend in ("swift-f0", "auto"):
+        track = melody.track(tone, sr, "vocals", backend=backend)
+        voiced = [pitch for pitch in track["contour"] if pitch is not None]
+        assert track["algorithm"] == "swift-f0" and len(voiced) > 70, (backend, track)
+        midi = float(np.median(voiced))
+        assert abs(midi - 69) < 0.1, (backend, midi)
+        report["pitch"][backend] = midi
 if want_stretch:
     import numpy as np
 

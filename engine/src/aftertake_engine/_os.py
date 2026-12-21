@@ -135,13 +135,31 @@ def _plain(path: str) -> str:
     return path[4:] if path.startswith("\\\\?\\") else path
 
 
+def extended_path(path: Path, *, reserve: int = 0) -> Path:
+    """Allow long Windows paths, leaving room for children or temporary suffixes (UTF-16 units)."""
+    if not IS_WINDOWS:
+        return path
+    absolute = os.path.abspath(path)
+    if len(absolute.encode("utf-16-le", "surrogatepass")) // 2 + reserve <= 247:
+        return path
+    if absolute.startswith("\\\\?\\") or not Path(absolute).drive:
+        return path
+    if absolute.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + absolute[2:])
+    return Path("\\\\?\\" + absolute)
+
+
+def plain_path(path: Path) -> Path:
+    """Keep Windows filesystem prefixes out of user-visible paths and manifests."""
+    return Path(_plain(str(path))) if IS_WINDOWS else path
+
+
 def resolve(path) -> Path:
     """`Path(path).resolve()`, always as a plain path. Windows' realpath gets a file's final path as
     `\\\\?\\C:\\...` and takes the prefix off only when the plain form opens to the same file; while another
     thread replaces that file the second open fails and the prefix stays, and a project file then does not
     compare as inside its folder (four fixes of one marker added at once)."""
-    p = Path(path).resolve()
-    return Path(_plain(str(p))) if IS_WINDOWS else p
+    return plain_path(Path(path).resolve())
 
 
 def trusted_file(path, *, allow_root: bool = False, any_owner: bool = False) -> bool:
@@ -255,6 +273,18 @@ def rename(src, dst, *, tries: int = 40, wait: float = 0.05) -> None:
             return
         except OSError as exc:
             if left == 0 or not _held(exc) or os.path.lexists(dst):
+                raise
+        time.sleep(wait)
+
+
+def remove_tree(path, *, tries: int = 40, wait: float = 0.05) -> None:
+    """Clean a private staging tree, retrying short Windows sharing violations as for replace()."""
+    for left in range(max(1, tries) - 1, -1, -1):
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError as exc:
+            if left == 0 or not _held(exc):
                 raise
         time.sleep(wait)
 

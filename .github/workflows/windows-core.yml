@@ -18,6 +18,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
       # what the generators and the core's tests read
       - "app/Localizable.xcstrings"
@@ -39,6 +40,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
       - "app/Localizable.xcstrings"
       - "app/Resources/AppIcon.icns"
@@ -162,6 +164,9 @@ jobs:
       # writes windows/WinUI/Strings/<locale>/Resources.resw and strings.manifest.json
       - name: WinUI strings
         run: python scripts/export-winui-strings.py
+      - name: Check live QA matchers with Korean and English WinUI resources
+        shell: powershell
+        run: .\windows\WinUI\Core.Tests\LiveQa.ps1
       - name: What the test reads
         shell: bash
         run: ls -l windows/target/release/aftertake_core.dll windows/WinUI/Strings/strings.manifest.json windows/WinUI/Strings/*/Resources.resw
@@ -200,20 +205,25 @@ jobs:
           dotnet-version: "8.0.x"
       # the script is written for Windows PowerShell 5.1 and PowerShell 7: both must read it, and 5.1 walks
       # it end to end without building anything
-      - name: build-win.ps1 parses in PowerShell 7 and Windows PowerShell 5.1
+      - name: Parse the build and live QA scripts in PowerShell 7 and Windows PowerShell 5.1
         shell: pwsh
         run: |
-          $file = Join-Path $PWD 'scripts\build-win.ps1'
           $parse = {
             param($Path)
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors) | Out-Null
             if ($errors) { $errors | ForEach-Object { Write-Host $_.ToString() }; exit 1 }
-            Write-Host ('build-win.ps1 parses in PowerShell ' + $PSVersionTable.PSVersion)
+            Write-Host ("$Path parses in PowerShell " + $PSVersionTable.PSVersion)
           }
-          & $parse $file
-          powershell -NoProfile -ExecutionPolicy Bypass -Command $parse -args $file
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($name in 'build-win.ps1', 'qa-win-live.ps1') {
+            $file = Join-Path $PWD "scripts\$name"
+            if ($name -eq 'qa-win-live.ps1' -and [IO.File]::ReadAllText($file) -cmatch '[^\x00-\x7F]') {
+              throw "$name must stay ASCII for Windows PowerShell 5.1"
+            }
+            & $parse $file
+            powershell -NoProfile -ExecutionPolicy Bypass -Command $parse -args $file
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - uses: msys2/setup-msys2@v2
@@ -267,12 +277,14 @@ jobs:
           Show-Imports "$root/engine/ffmpeg.exe" $true
           Show-Imports "$site/onnxruntime/capi/onnxruntime.dll" $false
           Show-Imports "$site/onnxruntime/capi/onnxruntime_pybind11_state.pyd" $false
-      - name: Run AfterTake.exe --self-check from extracted ZIP
+      - name: Smoke-test the engine and run AfterTake.exe --self-check from extracted ZIP
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP ("한글 사용자 ! " + [guid]::NewGuid())
           [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'windows/dist/AfterTake-win-x64.zip').Path, $dest)
           $app = Join-Path $dest 'AfterTake-win-x64'
+          python scripts/bundle-win-engine.py --verify $app --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted engine smoke failed' }
           $exe = Join-Path $app 'AfterTake.exe'
           $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
