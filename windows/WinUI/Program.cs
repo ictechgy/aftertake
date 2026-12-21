@@ -27,6 +27,7 @@ internal static class Program
             }
         }
 
+        using var runningMutex = new Mutex(false, @"Local\AfterTakeRunning");
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Application.Start(p =>
         {

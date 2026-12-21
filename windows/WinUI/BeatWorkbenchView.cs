@@ -116,7 +116,7 @@ public sealed partial class MainWindow
         {
             ResetSongShell();
             _timeline.Detach();
-            _root.Children.Clear();
+            _contentHost.Children.Clear();
             var page = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -150,7 +150,7 @@ public sealed partial class MainWindow
             page.Children.Add(_beatFooterHost);
 
             _beatPage = page;
-            _root.Children.Add(page);
+            _contentHost.Children.Add(page);
             _viewKind = WorkbenchView.Beat;
         }
 

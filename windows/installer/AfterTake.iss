@@ -1,0 +1,153 @@
+; Inno Setup 6 installer script for AfterTake for Windows (x64).
+; Invoked by scripts\build-win.ps1 -Installer with /D preprocessor defines.
+; Keep this file 7-bit ASCII so ISCC compiles it consistently across code pages.
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+#ifndef MyAppBuild
+  #define MyAppBuild "1"
+#endif
+#ifndef MySourceDir
+  #define MySourceDir "..\dist\AfterTake-win-x64"
+#endif
+#ifndef MyOutputDir
+  #define MyOutputDir "..\dist"
+#endif
+#ifndef MyOutputBaseFilename
+  #define MyOutputBaseFilename "AfterTake-" + MyAppVersion + "-win-x64-setup"
+#endif
+
+[Setup]
+AppId={{7E8E6A52-4D9C-4E8D-9C64-2B8D8F7F3A19}
+AppName=AfterTake
+AppVersion={#MyAppVersion}
+AppVerName=AfterTake {#MyAppVersion}
+AppPublisher=justd2veloper
+AppPublisherURL=https://justd2veloper.com/aftertake/
+AppSupportURL=https://github.com/ictechgy/aftertake/issues
+AppUpdatesURL=https://github.com/ictechgy/aftertake/releases
+VersionInfoVersion={#MyAppVersion}.{#MyAppBuild}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoCompany=justd2veloper
+VersionInfoDescription=AfterTake for Windows installer
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.19041
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DefaultDirName={autopf}\AfterTake
+DefaultGroupName=AfterTake
+DisableProgramGroupPage=yes
+SetupIconFile={#MySourceDir}\Assets\AppIcon.ico
+UninstallDisplayIcon={app}\AfterTake.exe
+SolidCompression=yes
+Compression=lzma2/normal
+WizardStyle=modern
+OutputDir={#MyOutputDir}
+OutputBaseFilename={#MyOutputBaseFilename}
+CloseApplications=yes
+RestartApplications=no
+AppMutex=Local\AfterTakeRunning
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Korean.isl")
+Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Japanese.isl")
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+; Clear prior runtime packages and generated WinUI resources before extracting so upgrades never mix versions.
+Type: filesandordirs; Name: "{app}\engine\python\Lib\site-packages\*"
+Type: filesandordirs; Name: "{app}\Strings\*"
+Type: filesandordirs; Name: "{app}\Themes\*"
+Type: filesandordirs; Name: "{app}\Assets\*"
+
+[UninstallDelete]
+; Clean Python bytecode and leftovers inside the install folder only.
+; Never touch %USERPROFILE%\AfterTake\Projects, %APPDATA%\AfterTake, or %LOCALAPPDATA%\AfterTake\models.
+Type: filesandordirs; Name: "{app}\engine"
+
+[Files]
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#ifdef MyVcRedistPath
+Source: "{#MyVcRedistPath}"; DestDir: "{tmp}"; DestName: "vc_redist.x64.exe"; Flags: deleteafterinstall
+#endif
+
+[Icons]
+Name: "{autoprograms}\AfterTake"; Filename: "{app}\AfterTake.exe"
+Name: "{autodesktop}\AfterTake"; Filename: "{app}\AfterTake.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\AfterTake.exe"; Description: "{cm:LaunchProgram,AfterTake}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function NeedsVcRedist(): Boolean;
+var
+  Installed: Cardinal;
+  Major: Cardinal;
+  Minor: Cardinal;
+  HasReg: Boolean;
+begin
+  Result := True;
+  HasReg :=
+    RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) and
+    RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Major', Major) and
+    RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor);
+  if HasReg and (Installed = 1) and ((Major > 14) or ((Major = 14) and (Minor >= 38))) and
+     FileExists(ExpandConstant('{sys}\msvcp140.dll')) and
+     FileExists(ExpandConstant('{sys}\msvcp140_1.dll')) then
+  begin
+    Result := False;
+  end;
+end;
+
+#ifdef MyVcRedistPath
+procedure InstallVcRedistIfNeeded();
+var
+  ErrorCode: Integer;
+  SetupPath: String;
+begin
+  if not NeedsVcRedist() then
+    Exit;
+  SetupPath := ExpandConstant('{tmp}\vc_redist.x64.exe');
+  if not FileExists(SetupPath) then
+    Exit;
+  Log('Installing Microsoft Visual C++ 2015-2022 Redistributable (x64)...');
+  if not ShellExec('runas', SetupPath, '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode) then
+  begin
+    Log('VC++ Redistributable launch failed with code ' + IntToStr(ErrorCode));
+    if not WizardSilent() then
+      MsgBox(
+        'Microsoft Visual C++ 2015-2022 Redistributable (x64) could not be installed automatically (code ' +
+        IntToStr(ErrorCode) + '). Local ONNX stem separation requires it.',
+        mbError, MB_OK);
+  end
+  else
+  begin
+    Log('VC++ Redistributable exited with code ' + IntToStr(ErrorCode));
+    if (ErrorCode <> 0) and (ErrorCode <> 1638) and (ErrorCode <> 3010) and not WizardSilent() then
+      MsgBox(
+        'Microsoft Visual C++ 2015-2022 Redistributable (x64) returned exit code ' +
+        IntToStr(ErrorCode) + '. Local ONNX stem separation may require a manual install.',
+        mbError, MB_OK);
+  end;
+end;
+#endif
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+#ifdef MyVcRedistPath
+  if CurStep = ssPostInstall then
+    InstallVcRedistIfNeeded();
+#endif
+end;

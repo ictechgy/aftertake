@@ -38,12 +38,15 @@ The DMG's app carries its own engine so that nothing has to be installed (Apple 
 
 ---
 
-## 1b. Windows ZIP bundle (AfterTake-win-x64)
+## 1b. Windows ZIP bundle and Installer (`AfterTake-win-x64`)
 
 - **CPython 3.12** (python-build-standalone, PSF-2.0) ships with `engine/python/LICENSE.txt`. The generated `engine/THIRD_PARTY_PYTHON.md` lists the exact installed wheels, versions and licence paths.
 - **FFmpeg 8.1.4** (LGPL-2.1-or-later) runs separately as `engine/ffmpeg.exe`. It includes static **libogg 1.3.6**, **libvorbis 1.3.7** and **opus 1.5.2** (BSD-3-Clause). Find the licence texts and pinned source URLs, hashes and configuration in `engine/licenses/ffmpeg/` and its `BUILDINFO.json`. Rebuild with `scripts/build-lgpl-ffmpeg-win.sh` or replace the executable with a compatible modified build.
 - The self-contained desktop app includes **.NET 8**, **Microsoft.WindowsAppSDK** and **Microsoft.Graphics.Win2D**. See the [runtime notices](https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT), [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) and [Win2D](https://github.com/microsoft/Win2D) for their licences and components.
-- **swift-f0** includes its MIT-licensed ONNX pitch model (~135 KB) in the wheel. Stem separation weights download on demand as described in section 3.
+- **swift-f0** includes its MIT-licensed ONNX pitch model (~135 KB) in the `ml-onnx` wheel; the `ml-win` DirectML build does not bundle it and uses built-in YIN instead. Stem separation weights download on demand as described in section 3.
+- **Microsoft Visual C++ 2015–2022 Redistributable (x64)** (`vc_redist.x64.exe`, Microsoft-signed) may be embedded inside the Inno Setup installer and installed quietly only when `msvcp140.dll` / `msvcp140_1.dll` or the matching VC++ runtime registry version is missing. It is redistributed unmodified under Microsoft’s Visual Studio redistributable terms (required by `onnxruntime`).
+- **Inno Setup 6** (Modified BSD / Inno Setup License) provides the Windows setup/uninstall stub for `AfterTake-<version>-win-x64-setup.exe`.
+- **Update checks:** the Windows app checks `https://github.com/ictechgy/aftertake/releases/latest/download/windows-update.json` once a day (`자동으로 업데이트 확인`, toggleable in the Update dialog; off during `--self-check` or when `AFTERTAKE_DISABLE_UPDATES=1`). **No system profile or telemetry is sent.** Found updates show a quiet bottom-right badge and open the validated HTTPS GitHub Releases / download page in the default browser.
 
 ---
 

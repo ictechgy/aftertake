@@ -33,6 +33,7 @@
     <Compile Include="../Core/AfterTakeCoreClient.Link.cs" Link="Core/AfterTakeCoreClient.Link.cs" />
     <Compile Include="../Core/AfterTakeCoreClient.Retake.cs" Link="Core/AfterTakeCoreClient.Retake.cs" />
     <Compile Include="../Core/Strings.cs" Link="Core/Strings.cs" />
+    <Compile Include="../Core/UpdateChecker.cs" Link="Core/UpdateChecker.cs" />
   </ItemGroup>
 
   <ItemGroup>

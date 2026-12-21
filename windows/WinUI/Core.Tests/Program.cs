@@ -33,6 +33,7 @@ internal static class Program
             Layout();
             StringsInEveryLanguage();
             HandledRefusals();
+            UpdateCheckerChecks();
             GuardedMasterAndWrites();
             ASongThroughTheCore();
             ABeatThroughTheCore();
@@ -69,6 +70,93 @@ internal static class Program
             Check(new CoreException(code, "refused").IsExpectedRefusal, $"{code} is a user-facing refusal");
         foreach (string code in new[] { "internal", "unknown" })
             Check(!new CoreException(code, "unexpected").IsExpectedRefusal, $"{code} stays diagnostic");
+    }
+
+    private static void UpdateCheckerChecks()
+    {
+        Console.WriteLine("update checker");
+        Check(UpdateChecker.TryCompareVersions("0.1.0", 1, "0.1.0", 2, out int c1) && c1 < 0, "build tie-breaker");
+        Check(UpdateChecker.TryCompareVersions("0.10.0", 1, "0.2.0", 9, out int c2) && c2 > 0, "numeric semver comparison");
+        Check(!UpdateChecker.TryCompareVersions("0.1.0-beta", 1, "0.1.0", 1, out _), "prerelease rejected");
+        Check(UpdateChecker.IsAllowedUpdateUrl("https://github.com/ictechgy/aftertake/releases"), "github HTTPS allowed");
+        Check(UpdateChecker.IsAllowedUpdateUrl("https://justd2veloper.com/aftertake/"), "justd2veloper HTTPS allowed");
+        Check(!UpdateChecker.IsAllowedUpdateUrl("http://github.com/ictechgy/aftertake/releases"), "HTTP rejected");
+        Check(!UpdateChecker.IsAllowedUpdateUrl("https://evil.example/AfterTake.exe"), "unknown host rejected");
+        Check(!UpdateChecker.IsAllowedUpdateUrl("https://user:pass@github.com/ictechgy/aftertake"), "credentials in URL rejected");
+        Check(!UpdateChecker.IsAllowedUpdateUrl("file:///C:/AfterTake.exe"), "file URL rejected");
+
+        string sha = new string('a', 64);
+        string manifest = "{\"schema_version\":1,\"version\":\"0.2.0\",\"build\":3,\"published_at\":\"2026-12-21T00:00:00Z\",\"min_windows_build\":19041," +
+            "\"installer_url\":\"https://github.com/ictechgy/aftertake/releases/download/v0.2.0/AfterTake-0.2.0-win-x64-setup.exe\"," +
+            "\"installer_sha256\":\"" + sha + "\",\"installer_size\":1024,\"release_notes_url\":\"https://github.com/ictechgy/aftertake/releases/tag/v0.2.0\"}";
+        UpdateCheckResult avail = UpdateChecker.ParseManifest(manifest, "0.1.0", 1, 22631);
+        Check(avail.Status == UpdateCheckStatus.Available && avail.Update?.Version == "0.2.0" && avail.Update.Build == 3, "newer manifest parsed");
+        Check(UpdateChecker.ParseManifest(manifest, "0.2.0", 3, 22631).Status == UpdateCheckStatus.UpToDate, "same version/build is up to date");
+        Check(UpdateChecker.ParseManifest(manifest.Replace("19041", "26100"), "0.1.0", 1, 19045).Status == UpdateCheckStatus.UpToDate, "min_windows_build gates older OS");
+        Check(UpdateChecker.ParseManifest(manifest.Replace("https://github.com", "https://evil.example"), "0.1.0", 1, 22631).Status == UpdateCheckStatus.Failed, "manifest rejects untrusted host");
+
+        DirectoryInfo dir = Directory.CreateTempSubdirectory("aftertake-update-");
+        try
+        {
+            string prefs = Path.Combine(dir.FullName, "update.json");
+            var now = new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero);
+            var checker = new UpdateChecker(prefs, currentVersion: "0.1.0", currentBuild: 1, currentOsBuild: 22631, clock: () => now);
+            Check(checker.ShouldRunScheduledCheck(false, _ => null), "scheduled check allowed initially");
+            Check(!checker.ShouldRunScheduledCheck(true, _ => null), "self-check skips scheduled check");
+            Check(!checker.ShouldRunScheduledCheck(false, k => k == "AFTERTAKE_DISABLE_UPDATES" ? "1" : null), "env disables scheduled check");
+            checker.DismissBadge(avail.Update!);
+            Check(!checker.IsBadgeVisible(avail.Update), "dismissed exact update hidden");
+            var newer = avail.Update! with { Build = 4 };
+            Check(checker.IsBadgeVisible(newer), "newer build re-surfaces badge");
+            checker.AutoCheck = false;
+            var reloaded = new UpdateChecker(prefs, currentVersion: "0.1.0", currentBuild: 1, currentOsBuild: 22631, clock: () => now);
+            Check(!reloaded.AutoCheck && !reloaded.ShouldRunScheduledCheck(false, _ => null), "auto_check=false persists");
+
+            using var listener = new System.Net.HttpListener();
+            int port = GetFreeLoopbackPort();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            listener.Start();
+            string mode = "ok";
+            var server = System.Threading.Tasks.Task.Run(async () =>
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    var ctx = await listener.GetContextAsync();
+                    byte[] payload = mode switch
+                    {
+                        "ok" => Encoding.UTF8.GetBytes(manifest),
+                        "large" => new byte[UpdateChecker.MaxManifestBytes + 10],
+                        _ => Array.Empty<byte>(),
+                    };
+                    ctx.Response.StatusCode = mode == "404" ? 404 : 200;
+                    ctx.Response.ContentType = "application/json";
+                    ctx.Response.ContentLength64 = payload.Length;
+                    if (payload.Length > 0) await ctx.Response.OutputStream.WriteAsync(payload);
+                    ctx.Response.Close();
+                }
+            });
+            var httpChecker = new UpdateChecker(Path.Combine(dir.FullName, "http.json"),
+                feedUrl: $"http://127.0.0.1:{port}/windows-update.json",
+                currentVersion: "0.1.0", currentBuild: 1, currentOsBuild: 22631,
+                clock: () => now, allowLoopbackHttp: true);
+            Check(httpChecker.CheckAsync(manual: true).GetAwaiter().GetResult().Status == UpdateCheckStatus.Available, "loopback HTTP returns Available");
+            Check(!httpChecker.ShouldRunScheduledCheck(false, _ => null), "24 h cooldown active after check");
+            mode = "404";
+            Check(httpChecker.CheckAsync(manual: true).GetAwaiter().GetResult().Status == UpdateCheckStatus.NotPublished, "404 returns NotPublished");
+            mode = "large";
+            Check(httpChecker.CheckAsync(manual: true).GetAwaiter().GetResult().Status == UpdateCheckStatus.Failed, "oversize manifest rejected");
+            server.GetAwaiter().GetResult();
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static int GetFreeLoopbackPort()
+    {
+        var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        l.Start();
+        int port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        return port;
     }
 
     // MARK: the layout

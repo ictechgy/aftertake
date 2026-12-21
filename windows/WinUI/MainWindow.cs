@@ -35,6 +35,17 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 {
     private readonly AfterTakeCoreClient _core;
     private readonly Grid _root = new();
+    private readonly Grid _contentHost = new();
+    private readonly Border _updateBadgeHost = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new Thickness(0, 0, 20, 20),
+        Visibility = Visibility.Collapsed,
+    };
+    private readonly UpdateChecker _updater = new();
+    private UpdateInfo? _availableUpdate;
+    private UpdateCheckResult? _lastUpdateResult;
     private readonly EngineJobs _jobs;
     private readonly TimelineCanvas _timeline;
     private readonly EventPump _pump;
@@ -79,12 +90,15 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Content = _root;
         _root.Background = Ui.Brush("AfterTakeCanvasBrush");
         _root.RequestedTheme = ElementTheme.Light;
+        _root.Children.Add(_contentHost);
+        _root.Children.Add(_updateBadgeHost);
         SetWindowIcon();
         try { AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 900)); } catch { }
         ShowLibrary();
         _pump.Start();
         Shortcuts.Attach(this, _timeline);
         AppWindow.Closing += OnWindowClosing;
+        _ = RunScheduledUpdateCheckAsync();
     }
 
     private async void OnWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -290,6 +304,76 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private Task ShowNoticesAsync() => NoticesDialog.ShowAsync(_root);
 
+    private Task ShowUpdateDialogAsync(bool recheck) => Safe(async () =>
+    {
+        UpdateCheckResult? initial = recheck ? null : _lastUpdateResult;
+        await UpdateDialog.ShowAsync(_root, _updater, initial, SetAvailableUpdate);
+    });
+
+    private void SetAvailableUpdate(UpdateInfo? info)
+    {
+        _availableUpdate = info;
+        if (_disposed || !_updater.IsBadgeVisible(info))
+        {
+            _updateBadgeHost.Child = null;
+            _updateBadgeHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(new TextBlock
+        {
+            Text = Strings.T("새 버전 %@", $"v{info!.Version}"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var updateBtn = new Button
+        {
+            Content = Strings.T("업데이트하기"),
+            Padding = new Thickness(10, 4, 10, 4),
+        };
+        updateBtn.Click += async (_, _) => await ShowUpdateDialogAsync(recheck: false);
+        row.Children.Add(updateBtn);
+        var dismissBtn = new Button
+        {
+            Content = "×",
+            Padding = new Thickness(8, 2, 8, 2),
+            MinWidth = 28,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dismissBtn, Strings.T("이 알림 닫기"));
+        dismissBtn.Click += (_, _) =>
+        {
+            if (_availableUpdate is UpdateInfo current) _updater.DismissBadge(current);
+            SetAvailableUpdate(null);
+        };
+        row.Children.Add(dismissBtn);
+        _updateBadgeHost.Child = new Border
+        {
+            Background = Ui.Brush("AfterTakeSurfaceBrush"),
+            BorderBrush = Ui.Brush("AfterTakeHairlineBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 10, 10, 10),
+            Child = row,
+        };
+        _updateBadgeHost.Visibility = Visibility.Visible;
+    }
+
+    private async Task RunScheduledUpdateCheckAsync()
+    {
+        if (!_updater.ShouldRunScheduledCheck(isSelfCheck: false)) return;
+        try
+        {
+            await Task.Delay(3000);
+            if (_disposed) return;
+            UpdateCheckResult result = await _updater.CheckAsync(manual: false);
+            if (_disposed) return;
+            _lastUpdateResult = result;
+            if (result.Status == UpdateCheckStatus.Available && result.Update is UpdateInfo info)
+                DispatcherQueue.TryEnqueue(() => SetAvailableUpdate(info));
+        }
+        catch { }
+    }
+
     private Task ShowLinkAsync() => PhoneLinkAvailable
         ? Safe(() => new LinkDialog(this).ShowAsync())
         : Alert(Strings.T("휴대폰 앱 연결 준비 중"), Strings.T("iPhone 앱(AfterTake Link) 연결 기능은 현재 준비 중이에요. 정식 출시 후 이용하실 수 있어요."));
@@ -309,7 +393,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _statusLabel = null; _progressLabel = null; _progressBar = null; _cancelButton = null;
         _timeline.Detach();
         _timeline.ClearSpectrum();
-        _root.Children.Clear();
+        _contentHost.Children.Clear();
         var page = new Grid { RowSpacing = 22, Background = Ui.Brush("AfterTakeCanvasBrush") };
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -321,6 +405,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         top.Children.Add(Button(Ui.T("AfterTake Link", "AfterTake Link"), ShowLinkAsync));
         top.Children.Add(Button(Ui.T("새 비트…", "새 비트…"), CreateBeatAsync));
         top.Children.Add(Button(Ui.T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
+        top.Children.Add(Button(Ui.T("업데이트 확인…", "업데이트 확인…"), () => ShowUpdateDialogAsync(recheck: true)));
         foreach (var control in top.Children.OfType<Control>()) control.IsEnabled = _importJob is null;
         page.Children.Add(top);
         var intro = new TextBlock { Text = Ui.T("곡을 골라 작업을 이어가세요.", "곡을 골라 작업을 이어가세요."), FontSize = 17, Foreground = Ui.Brush("AfterTakeSubBrush") };
@@ -331,7 +416,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Grid.SetRow(scroll, 2); page.Children.Add(scroll);
         page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         PopulateFooter(page, 3);
-        _root.Children.Add(new Border { Padding = new Thickness(44), Child = page, Background = Ui.Brush("AfterTakeCanvasBrush") });
+        _contentHost.Children.Add(new Border { Padding = new Thickness(44), Child = page, Background = Ui.Brush("AfterTakeCanvasBrush") });
         LoadLibraryItems(list);
     }
 
@@ -552,7 +637,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             ResetBeatShell();
             _timeline.Detach();
-            _root.Children.Clear();
+            _contentHost.Children.Clear();
             var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -576,7 +661,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
             PopulateFooter(layout);
             _songLayout = layout;
-            _root.Children.Add(layout);
+            _contentHost.Children.Add(layout);
             _viewKind = WorkbenchView.Song;
         }
         else
@@ -639,6 +724,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         finish.Children.Add(Button("발매 전 점검표", ShowChecklistAsync));
         row.Children.Add(Button("Link", ShowLinkAsync));
         row.Children.Add(Button(Ui.T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
+        row.Children.Add(Button(Ui.T("업데이트 확인…", "업데이트 확인…"), () => ShowUpdateDialogAsync(recheck: true)));
         if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
             row.Children.Add(Button("이전 스템 복원", async () => { _core.RestoreStemsBackup(); await RefreshStateAsync(); }));
         if (_state?["master"] is JsonObject master && master["loaded"]?.GetValue<bool>() == true)

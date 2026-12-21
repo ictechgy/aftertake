@@ -664,13 +664,18 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $playBtn = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 5000
 
             Invoke-Button $playBtn 950
-            $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames $PauseNames -TimeoutMs 3000
-            $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2000
-            $advanced = ($null -ne $playingTime) -and (-not ($playingTime -match '^00:00(?:\.0+)? /'))
-            if ($null -ne $pauseBtn) { Invoke-Button $pauseBtn 250 }
-            $backPlay = Wait-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 3000
-            $playOk = ($null -ne $pauseBtn) -and $advanced -and ($null -ne $backPlay)
-            Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'" -f $playingTime)
+            if ($null -ne (Find-DialogCloseButton $proc.Id)) {
+                $audioAlert = Dismiss-AnyAlert $proc.Id
+                Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $false ("audio alert dismissed: '{0}'" -f $audioAlert)
+            } else {
+                $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames $PauseNames -TimeoutMs 3000
+                $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2000
+                $advanced = ($null -ne $playingTime) -and (-not ($playingTime -match '^00:00(?:\.0+)? /'))
+                if ($null -ne $pauseBtn) { Invoke-Button $pauseBtn 250 }
+                $backPlay = Wait-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 3000
+                $playOk = ($null -ne $pauseBtn) -and $advanced -and ($null -ne $backPlay)
+                Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'" -f $playingTime)
+            }
 
             $markBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
             $markersBefore = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count

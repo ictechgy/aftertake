@@ -18,6 +18,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
       # what the generators and the core's tests read
@@ -40,6 +41,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
       - "app/Localizable.xcstrings"
@@ -224,8 +226,18 @@ jobs:
             powershell -NoProfile -ExecutionPolicy Bypass -Command $parse -args $file
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip -Installer
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe') -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) { $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path -LiteralPath $iscc)) { throw 'ISCC.exe not found after setup' }
+          Write-Host "Using Inno Setup: $iscc"
       - uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
@@ -251,10 +263,18 @@ jobs:
         with:
           path: build/ffmpeg-lgpl-win-x64
           key: ${{ steps.ffmpeg.outputs.cache-primary-key }}
-      - name: Build the bundle
+      - name: Build the bundle, ZIP and installer
         shell: pwsh
         run: |
-          pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip -RequireCustomFfmpeg -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+          pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+      - name: Build and verify windows-update.json
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -Raw -LiteralPath windows/WinUI/AfterTake.csproj)).Project.PropertyGroup.Version
+          python scripts/make-win-update-manifest.py --version $version --build 1 --installer "windows/dist/AfterTake-$version-win-x64-setup.exe" --zip "windows/dist/AfterTake-win-x64.zip" --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/v$version/" --out windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
+          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
+          if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
       - name: Check the bundle and run it
         run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --require-custom-ffmpeg --run-smoke
       - name: Check native runtime dependencies
@@ -289,12 +309,44 @@ jobs:
           $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
           Write-Host "AfterTake.exe --self-check: exit 0"
+      - name: Silent install and uninstall check (Hangul path, preserves user projects)
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -Raw -LiteralPath windows/WinUI/AfterTake.csproj)).Project.PropertyGroup.Version
+          $setup = (Resolve-Path "windows/dist/AfterTake-$version-win-x64-setup.exe").Path
+          $installRoot = Join-Path $env:RUNNER_TEMP ("설치 테스트 ! " + [guid]::NewGuid())
+          $installDir = Join-Path $installRoot 'AfterTake'
+          $projectsDir = Join-Path $env:RUNNER_TEMP ("keep-projects-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $projectsDir -Force | Out-Null
+          $marker = Join-Path $projectsDir 'keep.txt'
+          [IO.File]::WriteAllText($marker, 'user-data')
+          $inst = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$installDir", '/NORESTART') -Wait -PassThru
+          if ($inst.ExitCode -ne 0) { throw "Installer exited $($inst.ExitCode)" }
+          $installedExe = Join-Path $installDir 'AfterTake.exe'
+          if (-not (Test-Path -LiteralPath $installedExe)) { throw "Installed exe missing: $installedExe" }
+          python scripts/bundle-win-engine.py --verify $installDir --require-custom-ffmpeg --run-smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Installed engine smoke failed' }
+          $env:AFTERTAKE_PROJECTS = $projectsDir
+          $sc = Start-Process -FilePath $installedExe -WorkingDirectory $installDir -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          if ($sc.ExitCode -ne 0) { throw "Installed AfterTake.exe --self-check exited $($sc.ExitCode)" }
+          $uninstExe = Join-Path $installDir 'unins000.exe'
+          if (-not (Test-Path -LiteralPath $uninstExe)) { throw "Uninstaller missing: $uninstExe" }
+          $uninst = Start-Process -FilePath $uninstExe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+          if ($uninst.ExitCode -ne 0) { throw "Uninstaller exited $($uninst.ExitCode)" }
+          $deadline = (Get-Date).AddSeconds(20)
+          while ((Test-Path -LiteralPath $installedExe) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+          if (Test-Path -LiteralPath $installedExe) { throw "Installed exe still present after uninstall: $installedExe" }
+          if (-not (Test-Path -LiteralPath $marker)) { throw 'Uninstall removed user projects!' }
+          Write-Host 'Silent install, self-check and uninstall verified'
       - uses: actions/upload-artifact@v4
         with:
           name: aftertake-bundle-win-x64
           compression-level: 0
           if-no-files-found: error
           path: |
+            windows/dist/AfterTake-*-win-x64-setup.exe
+            windows/dist/AfterTake-*-win-x64-setup.exe.sha256
             windows/dist/AfterTake-win-x64.zip
             windows/dist/AfterTake-win-x64.zip.sha256
             windows/dist/AfterTake-win-x64/bundle-manifest.json
+            windows/dist/windows-update.json

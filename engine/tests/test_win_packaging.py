@@ -615,3 +615,49 @@ def test_bundled_engine_isolation(tmp_path, monkeypatch, layout):
     monkeypatch.setattr(project.sys, "prefix", str(engine / (".venv" if layout == "dev" else "python")))
     monkeypatch.delenv("AFTERTAKE_ALLOW_EXTERNAL_BINARIES", raising=False)
     assert project.external_binaries_allowed() is (layout == "dev")
+
+
+def test_win_update_manifest_and_installer_sanity(tmp_path):
+    import subprocess
+    script = ROOT / "scripts" / "make-win-update-manifest.py"
+    installer = tmp_path / "AfterTake-0.2.0-win-x64-setup.exe"
+    installer.write_bytes(b"MZsetup")
+    portable = tmp_path / "AfterTake-win-x64.zip"
+    portable.write_bytes(b"PKzip")
+    out = tmp_path / "windows-update.json"
+    r = subprocess.run([
+        sys.executable, str(script),
+        "--version", "0.2.0",
+        "--build", "3",
+        "--installer", str(installer),
+        "--zip", str(portable),
+        "--download-url-prefix", "https://github.com/ictechgy/aftertake/releases/download/v0.2.0/",
+        "--out", str(out),
+    ], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 1
+    assert data["version"] == "0.2.0" and data["build"] == 3
+    assert data["installer_sha256"] == _sha(installer) and data["installer_size"] == 7
+    assert data["zip_sha256"] == _sha(portable) and data["zip_size"] == 5
+    assert subprocess.run([sys.executable, str(script), "--verify", str(out)], capture_output=True, text=True).returncode == 0
+
+    for bad_patch in (
+        {"installer_url": "http://github.com/ictechgy/aftertake/releases/download/v0.2.0/a.exe"},
+        {"installer_url": "https://evil.example/a.exe"},
+        {"installer_sha256": "not-a-hash"},
+        {"version": "0.2"},
+        {"min_windows_build": 10000},
+    ):
+        bad = dict(data, **bad_patch)
+        bad_path = tmp_path / "bad.json"
+        bad_path.write_text(json.dumps(bad), encoding="utf-8")
+        assert subprocess.run([sys.executable, str(script), "--verify", str(bad_path)], capture_output=True, text=True).returncode == 1
+
+    iss = (ROOT / "windows" / "installer" / "AfterTake.iss").read_text(encoding="ascii")
+    for token in ("NeedsVcRedist", "[InstallDelete]", "AppMutex=Local\\AfterTakeRunning", "MinVersion=10.0.19041",
+                  "vc_redist.x64.exe", "HKLM64"):
+        assert token in iss, token
+    ps1 = (ROOT / "scripts" / "build-win.ps1").read_text(encoding="ascii")
+    for token in ("-Installer", "Assert-MicrosoftSignedVcRedist", "Find-InnoSetup", "AfterTake.iss"):
+        assert token in ps1, token

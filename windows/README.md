@@ -219,10 +219,10 @@ AfterTake-win-x64\
 ```
 
 ```powershell
-scripts\build-win.ps1 -Zip -FfmpegPath build\ffmpeg-lgpl-win-x64\bin\ffmpeg.exe
+scripts\build-win.ps1 -Zip -Installer -FfmpegPath build\ffmpeg-lgpl-win-x64\bin\ffmpeg.exe
 scripts\build-win.ps1 -MlExtra ml-win         # DirectML instead of the CPU ONNX Runtime; none: no AI extra
 scripts\build-win.ps1 -FfmpegPath C:\ffmpeg-lgpl\bin\ffmpeg.exe -IncludeUv
-scripts\build-win.ps1 -DryRun                 # the commands, nothing run
+scripts\build-win.ps1 -DryRun -Zip -Installer # the commands, nothing run
 ```
 
 Its steps: the three generators; `cargo test` and `cargo build` with `check-core-exports.py`; the native
@@ -230,8 +230,11 @@ stretch library (`python -m aftertake_engine._stretch_native`, MSVC; or `-Stretc
 to ship without formant preservation); `scripts/bundle-win-engine.py --out`; the core and the resources
 copied in, and `dotnet publish` when `WinUI\AfterTake.csproj` exists (`-SkipWinUI` leaves it out); the
 manifest refreshed, `--verify` and `--run-smoke`; with `-Zip` the zip (written to a temp name, then moved)
-and its `.sha256` (`<hex>  AfterTake-win-x64.zip`). `-SkipCore`, `-SkipEngine` and `-SkipTests` (no cargo
-test, no smoke test) leave a step out.
+and its `.sha256` (`<hex>  AfterTake-win-x64.zip`); with `-Installer` the Inno Setup 6 installer
+(`windows\installer\AfterTake.iss` -> `AfterTake-<version>-win-x64-setup.exe` + `.sha256`, embedding a
+Microsoft-signed `vc_redist.x64.exe` when found or `-RequireVcRedist` is set, installing silently on
+clean PCs that lack `msvcp140*.dll`). `scripts/make-win-update-manifest.py` generates and verifies
+`windows-update.json` for in-app update checks. `-SkipCore`, `-SkipEngine` and `-SkipTests` leave a step out.
 
 **The icon.** `scripts/export-winui-icons.py` reads `app/Resources/AppIcon.icns` with the standard library
 only (no Pillow, no Xcode) and writes `WinUI\Assets\`: `AppIcon.ico` (16, 24, 32, 48, 64, 128 and 256 px,
@@ -278,14 +281,17 @@ launchers exit 0, and with no compiler the prebuilt stretch library shifts a ste
 `{"backend": "native", "formant": "ok"}`. `--refresh-manifest DIR` hashes again after the core and the
 resources went in; `--check-exports` exports the lock for the three extras and writes nothing.
 
-**CI.** The `windows-bundle` job parses the build script in PowerShell 7 and Windows PowerShell 5.1,
-builds or restores the cached LGPL executable and reruns its gate. It builds the full Release ZIP
-with `-MlExtra ml-onnx -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe -RequireCustomFfmpeg -SkipTests -Zip`,
-then runs `bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --require-custom-ffmpeg --run-smoke`.
-Smoke checks include ebur128 and launchers with a polluted Python environment. `dumpbin /dependents`
-checks the core, stretch and FFmpeg for dynamic compiler runtimes and reports ONNX Runtime dependencies.
-CI extracts the ZIP into a fresh path containing Hangul and spaces, runs `AfterTake.exe --self-check`
-there and uploads the ZIP, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
+**CI.** The `windows-bundle` job parses the build and QA scripts in PowerShell 7 and Windows PowerShell 5.1,
+ensures Inno Setup 6 is available, builds or restores the cached LGPL executable and reruns its gate. It builds
+the full Release ZIP and installer with `-MlExtra ml-onnx -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
+-RequireCustomFfmpeg -RequireVcRedist -SkipTests -Zip -Installer`, generates and verifies
+`windows-update.json`, then runs `bundle-win-engine.py --verify windows/dist/AfterTake-win-x64
+--require-custom-ffmpeg --run-smoke`. Smoke checks include ebur128 and launchers with a polluted Python
+environment. `dumpbin /dependents` checks the core, stretch and FFmpeg for dynamic compiler runtimes and
+reports ONNX Runtime dependencies. CI extracts the ZIP into a fresh path containing Hangul and spaces, runs
+`AfterTake.exe --self-check` there, silently installs and uninstalls the setup EXE into a Hangul path
+(verifying user projects stay intact), and uploads the installer, ZIP, checksums, `bundle-manifest.json`
+and `windows-update.json` as `aftertake-bundle-win-x64`.
 
 ## WinUI 3 desktop app
 
@@ -341,9 +347,10 @@ WAV bounce and Song export until the project can be rendered completely.
   up in its `.resw` (`Strings.T`).
 - **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
 
-## Phase 2
+## Remaining before public Windows release
 
-Verify the unsigned artifact on clean Windows 10 and 11 PCs, including GUI, live WASAPI playback,
-device changes, GPU and DirectML, and any runtime dependencies of ONNX. Signing, an installer,
-auto-update and public download activation are pending. Keep the Windows download disabled until
-clean-PC verification and signing are complete.
+The Inno Setup installer (with Microsoft-signed `vc_redist.x64.exe` bundling) and daily HTTPS update check
+(`windows-update.json` + quiet bottom-right reminder badge) are in place. Before activating the public
+download link on `justd2veloper.com`: verify live WASAPI playback and microphone capture on a PC with
+active audio devices, complete Authenticode code signing (Azure Trusted Signing or OV/EV certificate) for
+the app, core DLL and installer, and publish the signed release assets + `windows-update.json`.
