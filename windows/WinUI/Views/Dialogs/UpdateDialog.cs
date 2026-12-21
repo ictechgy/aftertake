@@ -61,6 +61,7 @@ internal static class UpdateDialog
 
         var dialog = new ContentDialog
         {
+            RequestedTheme = Ui.Theme,
             Title = Strings.T("업데이트"),
             Content = body,
             PrimaryButtonText = Strings.T("다운로드 페이지 열기"),

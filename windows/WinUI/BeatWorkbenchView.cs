@@ -35,13 +35,13 @@ public sealed partial class MainWindow
 
     private void EnsureBeatBrushes()
     {
-        _beatActiveFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 63, 122, 207));
-        _beatDrumInactiveFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 240, 243));
-        _beatBlackKeyFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 224, 224, 229));
-        _beatWhiteKeyFillBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 243, 243, 246));
-        _beatActiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255));
-        _beatInactiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 70, 70, 74));
-        _beatRollInactiveInkBrush ??= new SolidColorBrush(Windows.UI.Color.FromArgb(255, 80, 80, 84));
+        _beatActiveFillBrush = Ui.Brush("AfterTakeWaveNowBrush");
+        _beatDrumInactiveFillBrush = Ui.Brush("AfterTakeButtonBrush");
+        _beatBlackKeyFillBrush = Ui.Brush("AfterTakeRailBrush");
+        _beatWhiteKeyFillBrush = Ui.Brush("AfterTakeWellBrush");
+        _beatActiveInkBrush = Ui.Brush("AfterTakePrimaryInkBrush");
+        _beatInactiveInkBrush = Ui.Brush("AfterTakeInkBrush");
+        _beatRollInactiveInkBrush = Ui.Brush("AfterTakeSoftBrush");
     }
 
     private void ResetBeatShell()
@@ -56,40 +56,20 @@ public sealed partial class MainWindow
 
     private bool IsBeatProject => _state?["project"]?["kind"]?.GetValue<string>() == "beat";
 
-    private string ProjectLabel(string folder)
-    {
-        string title = Path.GetFileName(folder);
-        string kind = "Song";
-        string projectFile = Path.Combine(folder, "project.json");
-        try
-        {
-            if (File.Exists(projectFile))
-            {
-                using JsonDocument document = JsonDocument.Parse(File.ReadAllText(projectFile));
-                JsonElement root = document.RootElement;
-                if (root.TryGetProperty("title", out JsonElement titleNode) && titleNode.ValueKind == JsonValueKind.String)
-                    title = titleNode.GetString() ?? title;
-                if (root.TryGetProperty("kind", out JsonElement kindNode) && kindNode.ValueKind == JsonValueKind.String && kindNode.GetString() == "beat")
-                    kind = "Beat";
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
-        return $"{kind} · {title}";
-    }
-
     private async Task CreateBeatAsync()
     {
-        var titleInput = new TextBox { PlaceholderText = "Beat title", Width = 360 };
+        var titleInput = new TextBox { PlaceholderText = Strings.T("새 비트"), Width = 360 };
         var template = new ComboBox { Width = 180, SelectedIndex = 0, ItemsSource = new[] { "boombap", "lofi", "trap" } };
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(titleInput);
         content.Children.Add(template);
         var dialog = new ContentDialog
         {
-            Title = "Create a Beat",
+            RequestedTheme = Ui.Theme,
+            Title = Strings.T("새 반주 만들기"),
             Content = content,
-            PrimaryButtonText = "Create",
-            CloseButtonText = "Cancel",
+            PrimaryButtonText = Strings.T("만들기"),
+            CloseButtonText = Strings.T("취소"),
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = _root.XamlRoot,
         };
@@ -170,6 +150,7 @@ public sealed partial class MainWindow
     {
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(16, 10, 16, 10), Background = Ui.Brush("AfterTakeSurfaceBrush"), VerticalAlignment = VerticalAlignment.Center };
         header.Children.Add(Button(Ui.T("곡 목록", "곡 목록"), CloseProjectAsync));
+        header.Children.Add(OverflowButton());
         header.Children.Add(new TextBlock { Text = _state?["project"]?["title"]?.GetValue<string>() ?? "Beat", FontSize = 19, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 12, 0) });
         header.Children.Add(Button("|<", () => { _core.BeatSeek(0); return Task.CompletedTask; }));
         _playButton = Button("Play", () => { _core.BeatTogglePlay(); return Task.CompletedTask; });

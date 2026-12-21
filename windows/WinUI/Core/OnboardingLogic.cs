@@ -1,0 +1,75 @@
+using System;
+using System.Collections.Generic;
+
+namespace AfterTake.Core;
+
+public enum LibrarySpotlightStep { ImportSong, ProjectList, AiStatus }
+public enum SongSpotlightStep { Mark, Stage, Panel, Save }
+public enum ContextualGuide { DetailOpened, DetailClosed, CheckupTab, MasterTab, Spectrogram, MarkerDetail, Stems, StemsDownload }
+
+public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
+{
+    public static bool Suppressed(bool selfCheck, Func<string, string?> env) =>
+        selfCheck || env("AFTERTAKE_TEST") == "1" || env("AFTERTAKE_SKIP_ONBOARDING") == "1";
+
+    public bool ShouldShowFirstLaunchLanguage(bool hasProjects, bool debug = false) =>
+        !suppressed && !debug && !hasProjects && !preferences.LanguagePromptSeen &&
+        !preferences.LibraryTourSeen && !preferences.SpotlightTourSeen && !preferences.OnboardingSkipped;
+
+    public int Index { get; private set; }
+    public int Count { get; private set; }
+    public bool IsOpen => Count != 0;
+    public bool Library { get; private set; }
+    public ContextualGuide? Guide { get; private set; }
+
+    public bool Start(bool library, bool replay = false)
+    {
+        if (suppressed || IsOpen) return false;
+        if (replay)
+        {
+            preferences.OnboardingSkipped = false;
+            preferences.GuidesSeen.Clear();
+        }
+        else if (preferences.OnboardingSkipped || (library ? preferences.LibraryTourSeen : preferences.SpotlightTourSeen)) return false;
+        Library = library;
+        Count = library ? Enum.GetValues<LibrarySpotlightStep>().Length : Enum.GetValues<SongSpotlightStep>().Length;
+        return true;
+    }
+
+    private static string Key(ContextualGuide guide) =>
+        guide is ContextualGuide.DetailClosed or ContextualGuide.DetailOpened ? "DetailToggle" : guide.ToString();
+
+    public bool Trigger(ContextualGuide guide)
+    {
+        if (suppressed || IsOpen || preferences.OnboardingSkipped || preferences.GuidesSeen.GetValueOrDefault(Key(guide))) return false;
+        Library = false;
+        Guide = guide;
+        Count = 1;
+        return true;
+    }
+
+    public void Previous() => Index = Math.Max(0, Index - 1);
+    public void Next()
+    {
+        if (Index + 1 >= Count) Skip();
+        else Index++;
+    }
+
+    public void Skip()
+    {
+        if (!IsOpen) return;
+        if (Guide is { } guide) preferences.GuidesSeen[Key(guide)] = true;
+        else if (Library) preferences.LibraryTourSeen = true;
+        else preferences.SpotlightTourSeen = true;
+        Guide = null;
+        Index = Count = 0;
+    }
+
+    public void DisableAll()
+    {
+        Skip();
+        preferences.OnboardingSkipped = true;
+        preferences.LibraryTourSeen = preferences.SpotlightTourSeen = true;
+        foreach (var guide in Enum.GetValues<ContextualGuide>()) preferences.GuidesSeen[Key(guide)] = true;
+    }
+}

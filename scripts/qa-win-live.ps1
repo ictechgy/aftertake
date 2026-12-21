@@ -183,7 +183,6 @@ public static class QaUtil {
 
 $S_NOTICES     = [QaUtil]::U(@(51060,50857,32,50504,45236,32,183,32,44256,51648))
 $S_CLOSE_KR    = [QaUtil]::U(@(45803,44592))
-$S_SONG_PREFIX = "Song $([char]183) "
 $S_NEW_BEAT    = [QaUtil]::U(@(49352,32,48708,53944,8230))
 $S_DETAIL      = [QaUtil]::U(@(51221,48128,32,48372,44592))
 $S_MANUAL      = [QaUtil]::U(@(51649,51217,32,49688,51221))
@@ -513,6 +512,18 @@ function Expand-ManualTools([int]$ProcessId) {
     }
 }
 
+function Require-ShellControl([int]$ProcessId, [string]$AutomationId, [switch]$Menu) {
+    $type = if ($Menu) { [System.Windows.Automation.ControlType]::MenuItem } else { [System.Windows.Automation.ControlType]::Button }
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($item in (Find-ElementsByType $ProcessId $type)) {
+            if ((Get-SafeAutomationId $item) -eq $AutomationId) { return $item }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 5000)
+    throw "Missing shell control $AutomationId"
+}
+
 function Find-DialogCloseButton([int]$ProcessId) {
     $buttons = Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button)
     foreach ($b in $buttons) {
@@ -576,6 +587,8 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
     $psi.EnvironmentVariables['AFTERTAKE_PROJECTS'] = $ProjectsRoot
+    $psi.EnvironmentVariables['AFTERTAKE_TEST'] = '1'
+    $psi.EnvironmentVariables['AFTERTAKE_PREFERENCES'] = Join-Path $ProjectsRoot 'qa-preferences.json'
     $psi.EnvironmentVariables['AFTERTAKE_CRASH_LOG'] = $CrashLog
 
     $proc = [System.Diagnostics.Process]::Start($psi)
@@ -596,13 +609,14 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
         if ($null -eq $mainWin) { throw 'Timed out waiting for AfterTake.exe main window' }
         $rect = $mainWin.Current.BoundingRectangle
         $hwnd = [IntPtr]$mainWin.Current.NativeWindowHandle
-        $songLabel = "{0}{1}" -f $S_SONG_PREFIX, 'Synthetic QA Song'
-        $retakeSongLabel = "{0}{1}" -f $S_SONG_PREFIX, 'Retake QA Song'
+        $songLabel = 'Synthetic QA Song'
+        $retakeSongLabel = 'Retake QA Song'
 
-        $linkBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('AfterTake Link') -TimeoutMs 10000
         $newBeatBtn = Wait-Button -ProcessId $proc.Id -ExactNames $NewBeatNames -TimeoutMs 5000
         $songBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($songLabel) -TimeoutMs 5000
-        $noticesBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_NOTICES, 'Terms & Notices') -TimeoutMs 3000
+        Invoke-Button (Require-ShellControl $proc.Id 'Overflow')
+        $linkBtn = Require-ShellControl $proc.Id 'Phone' -Menu
+        $noticesBtn = Require-ShellControl $proc.Id 'Notices' -Menu
 
         $libOk = ($hwnd -ne [IntPtr]::Zero) -and ($rect.Width -ge 400) -and ($null -ne $linkBtn) -and ($null -ne $newBeatBtn) -and ($null -ne $songBtn) -and ($null -ne $noticesBtn)
         Record-Result '1. Library Window & Projects' $libOk ("rect={0}x{1} hwnd={2}" -f [int]$rect.Width, [int]$rect.Height, $hwnd)
@@ -642,7 +656,8 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
 
         # 3. Notices Dialog
         try {
-            $noticesBtn = Wait-Button -ProcessId $proc.Id -ExactNames @($S_NOTICES, 'Terms & Notices') -TimeoutMs 4000
+            Invoke-Button (Require-ShellControl $proc.Id 'Overflow')
+            $noticesBtn = Require-ShellControl $proc.Id 'Notices' -Menu
             Invoke-Button $noticesBtn 350
             $allTexts = Get-AllTexts $proc.Id
             $hasTexts = ($allTexts.Count -gt 4)
@@ -678,7 +693,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             }
 
             $markBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
-            $markersBefore = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
+            $markersBefore = Get-SafeName (Require-ShellControl $proc.Id 'Pane.Marks')
             Invoke-Button $markBtn 450
             Expand-ManualTools $proc.Id
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
@@ -701,7 +716,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $vp = $noteBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $noteVal = [string]$vp.Current.Value
             $stillPaused = ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames $PlayNames))
-            $markersAfter = @((Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button)) | Where-Object { (Get-SafeName $_) -match '^\d{2}:\d{2}(?:\.\d+)?\s+' }).Count
+            $markersAfter = Get-SafeName (Require-ShellControl $proc.Id 'Pane.Marks')
             $focusOk = ($noteVal.Length -ge 8) -and $stillPaused -and ($markersAfter -eq $markersBefore)
             Record-Result '4b. TextBox Focus Guard (F-03)' $focusOk ("note='{0}' stillPaused={1} markers={2}->{3} focused={4}" -f $noteVal, $stillPaused, $markersBefore, $markersAfter, $focused)
         }
@@ -713,6 +728,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
         # 5. Release Checklist Dialog
         try {
             Assert-ProcessAlive $proc 'Step 5'
+            Invoke-Button (Require-ShellControl $proc.Id 'Pane.Master')
             $chkBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_CHECKLIST, 'Release checklist') -TimeoutMs 5000
             Invoke-Button $chkBtn 450
             $texts = Get-AllTexts $proc.Id
@@ -798,7 +814,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
             if ($edits.Count -eq 0) { throw ("New Beat title box not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
             ($edits[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)).SetValue('Live QA Beat')
-            $createBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Create', $S_MASTER_GO) -TimeoutMs 3000
+            $createBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Create', 'Make', $S_MASTER_GO) -TimeoutMs 3000
             Invoke-Button $createBtn 500
             # The first Beat opens a beta notice asynchronously, after project creation.
             $beta = Wait-TextMatching -ProcessId $proc.Id -Regex $BeatBeta -TimeoutMs 8000

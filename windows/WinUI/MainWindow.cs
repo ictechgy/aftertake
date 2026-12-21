@@ -33,7 +33,7 @@ namespace AfterTake;
 
 public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventPump.ISink
 {
-    private readonly AfterTakeCoreClient _core;
+    private AfterTakeCoreClient _core;
     private readonly Grid _root = new();
     private readonly Grid _contentHost = new();
     private readonly Border _updateBadgeHost = new()
@@ -46,9 +46,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private readonly UpdateChecker _updater = new();
     private UpdateInfo? _availableUpdate;
     private UpdateCheckResult? _lastUpdateResult;
-    private readonly EngineJobs _jobs;
+    private EngineJobs _jobs;
     private readonly TimelineCanvas _timeline;
-    private readonly EventPump _pump;
+    private EventPump _pump;
     private JsonObject? _state;
     private string? _projectDir;
     private int _projectVersion;
@@ -72,6 +72,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private long? _importJob, _exportJob;
     private string? _exportedFolder;
     private bool _beatNoticeShown;
+    private bool _opening;
     private static readonly bool PhoneLinkAvailable = false;
     private enum WorkbenchView { None, Library, Song, Beat }
     private WorkbenchView _viewKind;
@@ -88,12 +89,15 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _pump = new EventPump(core, DispatcherQueue, this);
         Title = "AfterTake";
         Content = _root;
-        _root.Background = Ui.Brush("AfterTakeCanvasBrush");
-        _root.RequestedTheme = ElementTheme.Light;
+        ApplyTheme();
+        SyncTheme();
         _root.Children.Add(_contentHost);
         _root.Children.Add(_updateBadgeHost);
         SetWindowIcon();
         try { AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 900)); } catch { }
+        _root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(RefreshTheme);
+        _root.Loaded += FirstLaunch;
+        _root.PreviewKeyDown += OnTourKey;
         ShowLibrary();
         _pump.Start();
         Shortcuts.Attach(this, _timeline);
@@ -118,6 +122,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_disposed) return;
         _disposed = true;
         _pump.Stop();
+        _aiTimer?.Stop();
         ResetSongShell();
         ResetBeatShell();
         _viewKind = WorkbenchView.None;
@@ -127,6 +132,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void ResetSongShell()
     {
+        _previousMark = null;
+        _previousDetail = _previousSpectrum = _previousStems = null;
         _songLayout = null;
         _songTransportHost = null;
         _songSidePanelHost = null;
@@ -244,6 +251,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (beat) { if (!_pump.RefreshPending) ShowBeatWorkbench(); return; }
             _detailStage = state["detail_stage"]?.GetValue<bool>() ?? !(state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _selectedMark = state["selected_mark"]?.GetValue<string>();
+            if (_selectedMark != null && _selectedMark != _previousMark) _pane = Pane.Marks;
             await LoadComparisonPeaksAsync(version);
             if (!_disposed && version == _projectVersion && !_pump.RefreshPending) ShowWorkbench();
         }
@@ -276,6 +284,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _core.SetSongEasy(!_detailStage);
         await RefreshStateAsync();
     }
+    bool IWorkbench.OverlayOpen => _tour.IsOpen;
     bool IWorkbench.IsClosed => _disposed;
     bool IWorkbench.IsBusy => _blockingCommand;
     void IWorkbench.SelectMark(string? id) => _selectedMark = id;
@@ -292,7 +301,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     // MARK: the dialogs (Views/Dialogs)
 
-    private Task SeparateStemsAsync() => new StemsDialog(this).SeparateAsync();
+    private async Task SeparateStemsAsync()
+    {
+        await new StemsDialog(this).SeparateAsync();
+        if (_jobs.Busy) Guide(ContextualGuide.StemsDownload);
+    }
 
     private Task ImportExternalStemsAsync() => new StemsDialog(this).ImportAsync();
 
@@ -383,6 +396,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void ShowLibrary()
     {
         _projectDir = null;
+        _selectedMark = null;
         _state = null;
         _exportJob = null;
         _exportedFolder = null;
@@ -394,54 +408,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _timeline.Detach();
         _timeline.ClearSpectrum();
         _contentHost.Children.Clear();
-        var page = new Grid { RowSpacing = 22, Background = Ui.Brush("AfterTakeCanvasBrush") };
-        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        page.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        top.Children.Add(new TextBlock { Text = "AfterTake", FontSize = 30, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 0, 20, 0) });
-        top.Children.Add(Button(Ui.T("곡 가져오기…", "곡 가져오기…"), ImportFileAsync));
-        top.Children.Add(Button(Ui.T("폴더 열기…", "폴더 열기…"), PickProjectAsync));
-        top.Children.Add(Button(Ui.T("AfterTake Link", "AfterTake Link"), ShowLinkAsync));
-        top.Children.Add(Button(Ui.T("새 비트…", "새 비트…"), CreateBeatAsync));
-        top.Children.Add(Button(Ui.T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
-        top.Children.Add(Button(Ui.T("업데이트 확인…", "업데이트 확인…"), () => ShowUpdateDialogAsync(recheck: true)));
-        foreach (var control in top.Children.OfType<Control>()) control.IsEnabled = _importJob is null;
-        page.Children.Add(top);
-        var intro = new TextBlock { Text = Ui.T("곡을 골라 작업을 이어가세요.", "곡을 골라 작업을 이어가세요."), FontSize = 17, Foreground = Ui.Brush("AfterTakeSubBrush") };
-        Grid.SetRow(intro, 1); page.Children.Add(intro);
-        var list = new StackPanel { Spacing = 8 };
-        var scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        scroll.IsEnabled = _importJob is null;
-        Grid.SetRow(scroll, 2); page.Children.Add(scroll);
-        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        PopulateFooter(page, 3);
-        _contentHost.Children.Add(new Border { Padding = new Thickness(44), Child = page, Background = Ui.Brush("AfterTakeCanvasBrush") });
-        LoadLibraryItems(list);
+        RenewIdleSession();
+        BuildLibrary();
     }
 
     private string ProjectsPath => Environment.GetEnvironmentVariable("AFTERTAKE_PROJECTS") is { Length: > 0 } custom
         ? custom : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AfterTake", "Projects");
-
-    private void LoadLibraryItems(Panel list)
-    {
-        list.Children.Clear();
-        string dir = ProjectsPath;
-        try
-        {
-            if (Directory.Exists(dir))
-            {
-                foreach (string project in Directory.EnumerateDirectories(dir).OrderByDescending(Directory.GetLastWriteTimeUtc))
-                {
-                    string captured = project;
-                    list.Children.Add(Button(ProjectLabel(project), () => OpenProjectAsync(captured)));
-                }
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _status = EngineJobs.ErrorMessage(e); UpdateFooter(); }
-        if (list.Children.Count == 0)
-            list.Children.Add(new TextBlock { Text = Ui.T("아직 곡이 없어요. 곡을 가져오거나 폴더를 열어 주세요.", "아직 곡이 없어요. 곡을 가져오거나 폴더를 열어 주세요."), Margin = new Thickness(0, 14, 0, 0), Foreground = Ui.Brush("AfterTakeSubBrush") });
-    }
 
     private void RefreshLibrary()
     {
@@ -464,7 +436,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         var file = await picker.PickSingleFileAsync();
         if (file is null) return;
-        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--json", "--", file.Path } });
+        ImportPath(file.Path);
+    }
+
+    private void ImportPath(string path)
+    {
+        if (_importJob != null || _projectDir != null) return;
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--json", "--", path } });
         _importJob = EngineJobs.JobOf(job);
         _jobs.Begin(Strings.T("오디오 가져오는 중…"));
         _jobs.Track(_importJob);
@@ -485,7 +463,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private async Task OpenProjectAsync(string folder)
     {
-        await Safe(async () =>
+        if (_opening) return;
+        _opening = true;
+        _contentHost.IsHitTestVisible = false;
+        try { await Safe(Open); }
+        finally
+        {
+            _opening = false;
+            _contentHost.IsHitTestVisible = !_tour.IsOpen;
+        }
+        async Task Open()
         {
             string? previousDir = _projectDir;
             while (true)
@@ -549,8 +536,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _state = await _core.GetAppStateAsync();
             _detailStage = _state["detail_stage"]?.GetValue<bool>() ?? !(_state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _projectDir = folder;
+            _pane = Pane.Marks;
+            _selectedMark = _state["selected_mark"]?.GetValue<string>();
             ShowWorkbench();
-        });
+            StartTour(false);
+        }
     }
 
     private async Task CloseProjectAsync()
@@ -590,6 +580,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             var dialog = new ContentDialog
             {
+                RequestedTheme = Ui.Theme,
                 Title = Ui.T("편집 내용을 저장하지 못했어요", "편집 내용을 저장하지 못했어요"),
                 Content = new TextBlock
                 {
@@ -653,7 +644,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Grid.SetRow(body, 1);
             layout.Children.Add(body);
 
-            body.Children.Add(_timeline.Attach());
+            var stage = new Grid { Background = Ui.Brush("AfterTakeCanvasBrush") };
+            stage.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            stage.RowDefinitions.Add(new RowDefinition());
+            stage.Children.Add(_stageHost = new Border());
+            _waveform = _timeline.Attach();
+            Grid.SetRow(_waveform, 1);
+            stage.Children.Add(_waveform);
+            body.Children.Add(stage);
 
             _songSidePanelHost = new Border();
             Grid.SetColumn(_songSidePanelHost, 1);
@@ -670,92 +668,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
 
         _songTransportHost.Child = BuildTransportBar();
+        _stageHost.Child = BuildStageControls();
         _songSidePanelHost.Child = BuildSidePanel();
 
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_detailStage && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
         _timeline.Invalidate();
-    }
-
-    private FrameworkElement BuildTransportBar()
-    {
-        var panel = new StackPanel { Spacing = 8, Padding = new Thickness(18, 12, 18, 12), Background = Ui.Brush("AfterTakeSurfaceBrush") };
-
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        panel.Children.Add(new ScrollViewer { Content = row, HorizontalScrollMode = ScrollMode.Enabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
-        row.Children.Add(Button(Ui.T("‹ 곡 목록", "‹ 곡 목록"), CloseProjectAsync));
-        row.Children.Add(new TextBlock { Text = Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 14, 0) });
-        row.Children.Add(Button(_detailStage ? Ui.T("접기", "접기") : Ui.T("정밀 보기", "정밀 보기"), ToggleDetailStageAsync));
-        row.Children.Add(Button("|<", async () => { _core.SongSeek(0); await Task.CompletedTask; }));
-        _playButton = Button("▶", async () => { _core.SongTogglePlay(); await Task.CompletedTask; }); row.Children.Add(_playButton);
-        _timeLabel = new TextBlock { Text = "00:00 / 00:00", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 5, 0) }; row.Children.Add(_timeLabel);
-        _slotLabel = new TextBlock { Text = Ui.T("원본", "원본"), VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Brush("AfterTakeSubBrush") }; row.Children.Add(_slotLabel);
-        row.Children.Add(Button("구간 반복", async () => { _core.SongSetLooping(!_core.TrySnapshot(out var s) || !s.IsLooping); await Task.CompletedTask; }));
-        row.Children.Add(new TextBlock { Text = "L", VerticalAlignment = VerticalAlignment.Center }); _meterL = Ui.Meter(); row.Children.Add(_meterL);
-        row.Children.Add(new TextBlock { Text = "R", VerticalAlignment = VerticalAlignment.Center }); _meterR = Ui.Meter(); row.Children.Add(_meterR);
-        var speed = new ComboBox { Width = 82, ItemsSource = new[] { "0.25x", "0.5x", "0.75x", "1x" }, SelectedIndex = _speedIndex };
-        speed.SelectionChanged += (_, _) =>
-        {
-            _speedIndex = Math.Clamp(speed.SelectedIndex, 0, 3);
-            _core.Command(new { type = "SetSpeed", rate = new[] { 0.25, 0.5, 0.75, 1.0 }[_speedIndex] });
-        };
-        row.Children.Add(speed);
-        row.Children.Add(Button("음량 맞춤", async () => { bool on = !_core.TrySnapshot(out var snap) || !snap.IsLoudnessMatched; _core.Command(new { type = "SetLoudnessMatch", on }); await Task.CompletedTask; }));
-        row.Children.Add(Button("곡 점검", async () => { var job = _core.Command(new { type = "RunCheckup" }); _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job); await Task.CompletedTask; }));
-        row.Children.Add(Button("스템 분리", SeparateStemsAsync));
-        row.Children.Add(Button("외부 스템 가져오기", ImportExternalStemsAsync));
-        row.Children.Add(Button("커스텀 러너", ShowCustomStemRunnersAsync));
-        if (StemSummaryBadge() is string stemBadge)
-            row.Children.Add(new Border
-            {
-                Padding = new Thickness(8, 4, 8, 4),
-                CornerRadius = new CornerRadius(5),
-                Background = Ui.Brush("AfterTakeSurfaceBrush"),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock { Text = stemBadge, FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush") },
-            });
-        var finish = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        panel.Children.Add(finish);
-        finish.Children.Add(Button("완성본 만들기", () => MasterAsync(false)));
-        finish.Children.Add(Button("완성본 저장…", () => MasterAsync(true)));
-        finish.Children.Add(Button("폴더 열기", OpenOutputFolderAsync));
-        finish.Children.Add(Button("발매 전 점검표", ShowChecklistAsync));
-        row.Children.Add(Button("Link", ShowLinkAsync));
-        row.Children.Add(Button(Ui.T("이용 안내 · 고지", "이용 안내 · 고지"), ShowNoticesAsync));
-        row.Children.Add(Button(Ui.T("업데이트 확인…", "업데이트 확인…"), () => ShowUpdateDialogAsync(recheck: true)));
-        if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
-            row.Children.Add(Button("이전 스템 복원", async () => { _core.RestoreStemsBackup(); await RefreshStateAsync(); }));
-        if (_state?["master"] is JsonObject master && master["loaded"]?.GetValue<bool>() == true)
-            finish.Children.Add(Button("완성본 듣기", async () => { _core.ListenMaster(); await Task.CompletedTask; }));
-        if (_state?["codec"] is JsonArray codecs)
-            foreach (JsonNode? codec in codecs)
-                if (codec?["ready"]?.GetValue<bool>() == true && codec["preset"]?.GetValue<string>() is string preset)
-                    row.Children.Add(Button(Strings.Render(codec["name"]) ?? preset, async () => { _core.ListenCodec(preset); await Task.CompletedTask; }));
-
-        if (_detailStage)
-        {
-            var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            panel.Children.Add(options);
-            options.Children.Add(Button(Ui.T("스펙트로그램", "스펙트로그램"), async () =>
-            {
-                bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
-                _core.SetShowSpectrum(on);
-                if (!on) _timeline.ClearSpectrum();
-                await RefreshStateAsync();
-            }));
-            options.Children.Add(Button("테이크 접기 / 펼치기", async () => { _core.ToggleTakesFold(); await RefreshStateAsync(); }));
-            options.Children.Add(Button("스템 표시", async () => { bool on = _state?["folds"]?["show_stems"]?.GetValue<bool>() != true; _core.SetShowStems(on); await RefreshStateAsync(); }));
-            if (_state?["folds"]?["has_notes"]?.GetValue<bool>() == true)
-            {
-                bool notesShown = _state?["folds"]?["notes_shown"]?.GetValue<bool>() == true;
-                options.Children.Add(Button(notesShown ? "음표 숨기기" : "음표 표시", async () => { _core.SetNotesShown(!notesShown); await RefreshStateAsync(); }));
-            }
-            options.Children.Add(new TextBlock { Text = "가로 확대 / 이동", VerticalAlignment = VerticalAlignment.Center });
-            options.Children.Add(_timeline.BuildScroll());
-        }
-        return panel;
+        ObserveGuides();
     }
 
     private void PopulateFooter(Grid layout, int footerRow = 2)
@@ -857,6 +777,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             var dialog = new ContentDialog
             {
+                RequestedTheme = Ui.Theme,
                 Title = title,
                 Content = keepOld
                     ? Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", stale)
@@ -924,13 +845,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private async Task Alert(string title, string message)
     {
-        try { await new ContentDialog { Title = title, Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, CloseButtonText = Strings.T("닫기"), XamlRoot = _root.XamlRoot }.ShowAsync(); }
+        try { await new ContentDialog { RequestedTheme = Ui.Theme, Title = title, Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, CloseButtonText = Strings.T("닫기"), XamlRoot = _root.XamlRoot }.ShowAsync(); }
         catch { }
     }
     private Button Button(string label, Func<Task> action)
     {
-        var button = new Button { Content = label, Padding = new Thickness(10, 6, 10, 6), MinWidth = 36 };
-        button.Content = Strings.Has(label) ? Strings.T(label) : label;
+        var button = StudioUi.OutlineButton(Strings.Has(label) ? Strings.T(label) : label);
         button.Click += async (_, _) => await Safe(action); return button;
     }
 }

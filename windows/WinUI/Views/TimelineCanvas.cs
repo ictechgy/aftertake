@@ -53,46 +53,33 @@ internal sealed class TimelineCanvas
             Caution = caution; CautionSoft = cautionSoft;
         }
 
-        // Exact RGB values from app/Sources/AfterTake/UI/Theme.swift.
-        public static Palette For(bool dark) => dark
-            ? new Palette(
-                canvas: D2DColor.FromArgb(255, 28, 28, 30),
-                lane: D2DColor.FromArgb(255, 44, 44, 46),
-                hairline: D2DColor.FromArgb(255, 56, 56, 58),
-                ink: D2DColor.FromArgb(255, 242, 242, 247),
-                sub: D2DColor.FromArgb(255, 152, 152, 159),
-                dim: D2DColor.FromArgb(255, 142, 142, 147),
-                wave: D2DColor.FromArgb(255, 80, 104, 168),
-                waveNow: D2DColor.FromArgb(255, 143, 168, 240),
-                diff: D2DColor.FromArgb(255, 152, 152, 159),
-                markTone: D2DColor.FromArgb(255, 255, 128, 115),
-                markSoft: D2DColor.FromArgb(33, 255, 128, 115),
-                caution: D2DColor.FromArgb(255, 240, 166, 74),
-                cautionSoft: D2DColor.FromArgb(36, 240, 166, 74))
-            : new Palette(
-                canvas: D2DColor.FromArgb(255, 255, 255, 255),
-                lane: D2DColor.FromArgb(255, 246, 246, 248),
-                hairline: D2DColor.FromArgb(255, 235, 235, 238),
-                ink: D2DColor.FromArgb(255, 28, 28, 30),
-                sub: D2DColor.FromArgb(255, 110, 110, 115),
-                dim: D2DColor.FromArgb(255, 142, 142, 147),
-                wave: D2DColor.FromArgb(255, 169, 187, 236),
-                waveNow: D2DColor.FromArgb(255, 91, 127, 214),
-                diff: D2DColor.FromArgb(255, 110, 110, 115),
-                markTone: D2DColor.FromArgb(255, 229, 101, 91),
-                markSoft: D2DColor.FromArgb(20, 229, 101, 91),
-                caution: D2DColor.FromArgb(255, 143, 80, 14),
-                cautionSoft: D2DColor.FromArgb(32, 143, 80, 14));
+        public static Palette Current()
+        {
+            var caution = Ui.Color("AfterTakeCautionColor");
+            var faint = caution;
+            faint.A = 34;
+            return new(Ui.Color("AfterTakeCanvasColor"), Ui.Color("AfterTakeWellColor"),
+                Ui.Color("AfterTakeHairlineColor"), Ui.Color("AfterTakeInkColor"), Ui.Color("AfterTakeSubColor"),
+                Ui.Color("AfterTakeDimColor"), Ui.Color("AfterTakeWaveColor"), Ui.Color("AfterTakeWaveNowColor"),
+                Ui.Color("AfterTakeDiffColor"), Ui.Color("AfterTakeMarkToneColor"), Ui.Color("AfterTakeMarkSoftColor"),
+                caution, faint);
+        }
     }
 
     private readonly IWorkbench _host;
-    private readonly AfterTakeCoreClient _core;
+    private AfterTakeCoreClient _core => _host.Core;
     private CanvasControl? _canvas;
     private Slider? _scroll;
     private bool _dragging;
     private DragZone _dragZone;
     private double _dragStart;
     private double _dragEnd;
+    private float _spectrumTop, _dragY, _dragEndY;
+    private double _minHz, _maxHz;
+    private bool _spectrumDrag;
+    private bool HasBox => _spectrumDrag && Math.Abs(_dragY - _dragEndY) >= 6;
+    private double Frequency(float y, float height) =>
+        _minHz * Math.Pow(_maxHz / _minHz, Math.Clamp((height - y) / Math.Max(1, height - _spectrumTop), 0, 1));
     private double _time;
     private double _duration;
     private double _zoom = 1;
@@ -110,7 +97,6 @@ internal sealed class TimelineCanvas
     public TimelineCanvas(IWorkbench host)
     {
         _host = host;
-        _core = host.Core;
     }
 
     // MARK: what the window sets
@@ -205,7 +191,7 @@ internal sealed class TimelineCanvas
     /// <summary>The slider that pans the view, for the transport bar being built; the wheel and the keys keep it in step.</summary>
     public Slider BuildScroll()
     {
-        _scroll = new Slider { Minimum = 0, Maximum = 100, Value = _zoom > 1 ? _pan * 100 / (1 - 1 / _zoom) : 0, Width = 220 };
+        _scroll = new Slider { Minimum = 0, Maximum = 100, Value = _zoom > 1 ? _pan * 100 / (1 - 1 / _zoom) : 0, Width = 106 };
         _scroll.ValueChanged += (_, e) => { _pan = e.NewValue / 100d * Math.Max(0, 1 - 1 / _zoom); _canvas?.Invalidate(); };
         return _scroll;
     }
@@ -241,6 +227,8 @@ internal sealed class TimelineCanvas
         {
             JsonObject result = await _core.CommandAsync(new { type = "ComputeSpectrogram", slot = 0 });
             if (_host.IsClosed || version != _spectrumVersion) return;
+            _minHz = result["f_min"]!.GetValue<double>();
+            _maxHz = result["f_max"]!.GetValue<double>();
             _spectrum = SpectrogramLayout.From(result);
             _canvas?.Invalidate();
         }
@@ -328,8 +316,7 @@ internal sealed class TimelineCanvas
         try
         {
             var ds = args.DrawingSession;
-            bool dark = _host.Root.ActualTheme == ElementTheme.Dark;
-            var p = Palette.For(dark);
+            var p = Palette.Current();
             ds.Clear(p.Canvas);
             float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
             if (w <= 1 || h <= 60) return;
@@ -405,7 +392,7 @@ internal sealed class TimelineCanvas
             bool showSpectrum = _host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
             bool hasCompare = _compareMin.Length > 0;
             float specH = showSpectrum ? Math.Max(80, lanesH * 0.30f) : 0;
-            float specTop = h - specH;
+            float specTop = _spectrumTop = h - specH;
             float diffH = hasCompare ? Math.Max(48, Math.Min(72, (lanesH - specH) * 0.25f)) : 0;
             float diffTop = specTop - diffH;
             float waveH = Math.Max(48, diffTop - lanesTop);
@@ -505,6 +492,12 @@ internal sealed class TimelineCanvas
                 float x2 = Math.Max(Gutter, XAt(_dragEnd, w));
                 float yTop = _dragZone == DragZone.Ruler ? rulerTop : lanesTop;
                 float yH = _dragZone == DragZone.Ruler ? RulerH : Math.Max(1, h - lanesTop);
+                if (HasBox)
+                {
+                    yTop = Math.Min(_dragY, _dragEndY);
+                    yH = Math.Abs(_dragY - _dragEndY);
+                    ds.DrawRectangle(Math.Min(x1, x2), yTop, Math.Abs(x2 - x1), yH, p.WaveNow, 2);
+                }
                 ds.FillRectangle(Math.Min(x1, x2), yTop, Math.Abs(x2 - x1), yH, D2DColor.FromArgb(35, p.WaveNow.R, p.WaveNow.G, p.WaveNow.B));
             }
 
@@ -530,7 +523,9 @@ internal sealed class TimelineCanvas
         float w = (float)_canvas.ActualWidth;
         float h = (float)_canvas.ActualHeight;
         float overviewH = OverviewHeight(h);
-        if (_host.IsDetailStage && pos.X < Gutter) return;
+        if (_host.IsDetailStage && pos.Y >= overviewH && pos.X < Gutter) return;
+        _spectrumDrag = _host.IsDetailStage && _spectrum != null && _spectrumTop > 0 && pos.Y >= _spectrumTop;
+        _dragY = _dragEndY = (float)pos.Y;
         if (!_host.IsDetailStage || pos.Y < overviewH)
         {
             _dragZone = DragZone.Overview;
@@ -555,7 +550,9 @@ internal sealed class TimelineCanvas
     private void TimelineMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_dragging || _canvas is null) return;
-        double x = e.GetCurrentPoint(_canvas).Position.X;
+        var position = e.GetCurrentPoint(_canvas).Position;
+        double x = position.X;
+        if (_spectrumDrag) _dragEndY = Math.Clamp((float)position.Y, _spectrumTop, Math.Max(_spectrumTop, (float)_canvas.ActualHeight));
         float w = (float)_canvas.ActualWidth;
         _dragEnd = _dragZone == DragZone.Overview ? OverviewTimeAt(x, w) : TimeAt(x, w);
         _canvas.Invalidate();
@@ -568,6 +565,7 @@ internal sealed class TimelineCanvas
             if (!_dragging || _canvas is null) return;
             double x = e.GetCurrentPoint(_canvas).Position.X;
             float w = (float)_canvas.ActualWidth;
+            float h = (float)_canvas.ActualHeight;
             DragZone zone = _dragZone;
             _dragEnd = zone == DragZone.Overview ? OverviewTimeAt(x, w) : TimeAt(x, w);
             _dragging = false;
@@ -580,6 +578,12 @@ internal sealed class TimelineCanvas
                 {
                     double lo = Math.Min(_dragStart, _dragEnd), hi = Math.Max(_dragStart, _dragEnd);
                     if (zone == DragZone.Ruler) _core.SongSetSelection(lo, hi);
+                    else if (HasBox && _spectrum != null)
+                    {
+                        _core.SongSetSelection(lo, hi);
+                        _core.SongSetSelectionBand(Frequency(Math.Max(_dragY, _dragEndY), h), Frequency(Math.Min(_dragY, _dragEndY), h));
+                        _host.SelectMark(_core.AddMark());
+                    }
                     else _host.SelectMark(_core.MarkRange(lo, hi));
                 }
                 else _core.SongClickTo(_dragEnd);

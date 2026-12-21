@@ -20,7 +20,7 @@ using AfterTake.Core;
 
 namespace AfterTake.Core.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _failures;
     private static int _checks;
@@ -30,6 +30,7 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
+            ShellTests();
             Layout();
             StringsInEveryLanguage();
             HandledRefusals();

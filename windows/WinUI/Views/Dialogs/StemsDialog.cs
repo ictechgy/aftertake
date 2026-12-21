@@ -60,7 +60,7 @@ internal sealed class StemsDialog
         panel.Children.Add(new TextBlock { Text = "분리 방식" }); panel.Children.Add(mode);
         panel.Children.Add(new TextBlock { Text = "품질" }); panel.Children.Add(quality);
         panel.Children.Add(fourModelLabel); panel.Children.Add(fourModel);
-        var choose = new ContentDialog { Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
+        var choose = new ContentDialog { RequestedTheme = Ui.Theme, Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
         if (await choose.ShowAsync() != ContentDialogResult.Primary) return;
         bool isFour = mode.SelectedIndex == 1;
         string? chosenModel = !isFour ? null : fourModel.SelectedIndex switch
@@ -123,6 +123,7 @@ internal sealed class StemsDialog
         {
             var confirm = new ContentDialog
             {
+                RequestedTheme = Ui.Theme,
                 Title = isFour ? "연구용·데이터셋 안내" : "데이터셋 라이선스 안내",
                 Content = notice,
                 PrimaryButtonText = "확인하고 분리",
@@ -146,6 +147,7 @@ internal sealed class StemsDialog
             JsonObject job = chosenModel is null
                 ? _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept })
                 : _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", model = chosenModel, accept_research_weights = accept });
+            _jobs.Begin(Strings.T("로컬에서 스템 나누는 중…"));
             _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
@@ -162,6 +164,7 @@ internal sealed class StemsDialog
 
         var dialog = new ContentDialog
         {
+            RequestedTheme = Ui.Theme,
             Title = Ui.T("외부 스템 가져오기", "외부 스템 가져오기"),
             PrimaryButtonText = Ui.T("가져오기", "가져오기"),
             CloseButtonText = Ui.T("취소", "취소"),
@@ -519,6 +522,7 @@ internal sealed class StemsDialog
 
         var dialog = new ContentDialog
         {
+            RequestedTheme = Ui.Theme,
             Title = "커스텀 스템 러너",
             Content = new ScrollViewer { Content = content, MaxHeight = 560 },
             PrimaryButtonText = "저장 후 실행",

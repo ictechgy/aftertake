@@ -10,6 +10,21 @@ that is the same in every language. A key that is already in the catalogue is re
 """
 
 T: "dict[str, tuple[str, str, str]]" = {
+    # Live Windows language changes and the PowerShell setup flow.
+    "시스템 언어 따르기": ("Follow system language", "システム言語に合わせる", "跟随系统语言"),
+    "시작 화면의 지구본 메뉴에서 언제든 언어를 바꿀 수 있어요.": (
+        "You can change the language anytime from the globe menu on the start screen.",
+        "スタート画面の地球アイコンからいつでも言語を変更できます。",
+        "可随时通过开始界面的地球图标切换语言。",
+    ),
+    "1. PowerShell에 위 명령을 한 번 붙여넣어 등록하세요.": (
+        "1. Paste the command above into PowerShell once to register AfterTake.",
+        "1. 上のコマンドを PowerShell に一度貼り付けて登録します。",
+        "1. 将上述命令粘贴到 PowerShell 中执行一次，完成注册。",
+    ),
+    "이전 연결 기록": ("Previously connected", "接続履歴あり", "曾经连接"),
+    "다시 실행": ("Redo", "やり直す", "重做"),
+    "완성본 듣기": ("Listen to master", "完成版を聴く", "试听成品"),
     # 발매 전 점검표 and the codec rows: Windows has no Apple AAC encoder, so the engine's Apple Music preview is
     # FFmpeg's `aac`, an approximation (the Mac app's own sentence says "이 Mac에").
     "Apple Music처럼 AAC 256kbps로 압축했어요. Windows에는 Apple 인코더가 없어 FFmpeg 인코더로 비슷하게 만들었어요. Apple Music에서 들리는 소리와 조금 다를 수 있어요": (

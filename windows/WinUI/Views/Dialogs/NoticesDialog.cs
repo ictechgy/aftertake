@@ -102,6 +102,7 @@ internal static class NoticesDialog
         root.Children.Add(new ScrollViewer { Content = bodyPanel, MaxHeight = 460, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         await new ContentDialog
         {
+            RequestedTheme = Ui.Theme,
             Title = Ui.T("이용 안내 · 라이선스 및 모델 고지", "이용 안내 · 라이선스 및 모델 고지"),
             Content = root,
             CloseButtonText = Strings.T("닫기"),

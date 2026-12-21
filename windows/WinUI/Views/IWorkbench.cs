@@ -46,6 +46,7 @@ internal interface IWorkbench
 
     /// <summary>The window was closed: nothing is shown or asked of the core any more.</summary>
     bool IsClosed { get; }
+    bool OverlayOpen { get; }
 
     /// <summary>A command that holds the core is running off the UI thread: nothing else is sent meanwhile.</summary>
     bool IsBusy { get; }

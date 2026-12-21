@@ -10,18 +10,20 @@ public partial class App : Application
 {
     public static AfterTakeCoreClient Core { get; private set; } = null!;
     private static readonly object LogLock = new();
+    internal static readonly AppPreferences Preferences = AppPreferences.Load();
+    internal static readonly ReswStringLoader Loader = new(Path.Combine(AppContext.BaseDirectory, "Strings"));
+    internal static string CoreLanguage { get; private set; } = "";
     private MainWindow? _window;
 
     public App()
     {
         InitializeComponent();
-        var strings = new ReswStringLoader(Path.Combine(AppContext.BaseDirectory, "Strings"));
-        strings.UseCurrentLanguage();
+        ApplyLanguage();
 #if DEBUG
         string manifest = Path.Combine(AppContext.BaseDirectory, "Strings", "strings.manifest.json");
         if (File.Exists(manifest)) Strings.LoadManifest(manifest);
 #endif
-        Core = new AfterTakeCoreClient(new { output = "device", lang = LanguageTag() });
+        CreateSession();
         UnhandledException += (_, e) =>
         {
             LogCrash("Xaml.UnhandledException", e.Exception, e.Message);
@@ -68,8 +70,23 @@ public partial class App : Application
         _window.Activate();
     }
 
-    private static string LanguageTag()
+    internal static void ApplyLanguage()
     {
+        Loader.Use(LanguageTag() switch { "ja" => "ja-JP", "zh-Hans" => "zh-Hans", "en" => "en-US", _ => "ko-KR" });
+    }
+
+    internal static AfterTakeCoreClient CreateSession()
+    {
+        string language = LanguageTag();
+        var next = new AfterTakeCoreClient(new { output = "device", lang = language });
+        CoreLanguage = language;
+        Core?.Dispose();
+        return Core = next;
+    }
+
+    internal static string LanguageTag()
+    {
+        if (Preferences.Language != "system") return Preferences.Language;
         string name = System.Globalization.CultureInfo.CurrentUICulture.Name;
         return name.StartsWith("ja", StringComparison.OrdinalIgnoreCase) ? "ja" :
             name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-Hans" :

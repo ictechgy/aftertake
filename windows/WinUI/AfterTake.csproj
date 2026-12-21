@@ -20,6 +20,8 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <UseWinUI>true</UseWinUI>
+    <!-- WinAppSDK includes .resw after project evaluation, including stale test copies. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Core.Tests\**</DefaultItemExcludes>
     <EnableMsixTooling>true</EnableMsixTooling>
     <PublishTrimmed>false</PublishTrimmed>
     <PublishSingleFile>false</PublishSingleFile>

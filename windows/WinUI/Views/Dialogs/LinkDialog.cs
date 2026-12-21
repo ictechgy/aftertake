@@ -76,7 +76,7 @@ internal sealed class LinkDialog
         actions.Children.Add(_host.Button("Revoke devices", async () => { _core.RevokeLinkDevices(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
         actions.Children.Add(_host.Button("Stop Link", async () => { _core.StopLink(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
         content.Children.Add(actions);
-        try { await new ContentDialog { Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync(); }
+        try { await new ContentDialog { RequestedTheme = Ui.Theme, Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync(); }
         finally { qr.RemoveFromVisualTree(); }
     }
 

@@ -45,6 +45,7 @@ internal sealed class RetakeDialog
         {
             var guide = new ContentDialog
             {
+                RequestedTheme = Ui.Theme,
                 Title = Ui.T("직접 다시 부르기", "직접 다시 부르기"),
                 Content = new TextBlock
                 {
@@ -175,6 +176,7 @@ internal sealed class RetakeDialog
 
             var dialog = new ContentDialog
             {
+                RequestedTheme = Ui.Theme,
                 Title = Ui.T("직접 다시 부르기", "직접 다시 부르기"),
                 CloseButtonText = "닫기",
                 XamlRoot = _root.XamlRoot,

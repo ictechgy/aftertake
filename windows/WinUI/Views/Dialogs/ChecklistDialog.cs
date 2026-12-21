@@ -32,6 +32,7 @@ internal sealed class ChecklistDialog
         }
         await new ContentDialog
         {
+            RequestedTheme = Ui.Theme,
             Title = Strings.T("발매 전 점검표"), Content = new ScrollViewer { Content = content, MaxHeight = 520 },
             CloseButtonText = Strings.T("닫기"), XamlRoot = _root.XamlRoot,
         }.ShowAsync();

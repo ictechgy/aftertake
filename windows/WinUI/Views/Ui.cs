@@ -12,10 +12,24 @@ namespace AfterTake;
 /// <summary>The theme's brushes, the catalogue's texts, a time as text and the level meter.</summary>
 internal static class Ui
 {
-    public static Brush Brush(string key) =>
-        Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush value
-            ? value
-            : throw new KeyNotFoundException($"Missing theme brush resource: {key}");
+    public static ElementTheme Theme { get; set; }
+    private static ResourceDictionary Tokens => _tokens ??= Application.Current.Resources.MergedDictionaries
+        .First(d => d.ThemeDictionaries.ContainsKey("Light") && d.ThemeDictionaries.ContainsKey("Dark")
+            && d.ContainsKey("AfterTakeRadiusCard"));
+    private static ResourceDictionary? _tokens;
+
+    private static object Token(string key)
+    {
+        var dictionaries = Tokens.ThemeDictionaries;
+        string mode = Theme == ElementTheme.Dark ? "Dark" : "Light";
+        if (dictionaries.TryGetValue(mode, out var dictionary) && dictionary is ResourceDictionary values
+            && values.TryGetValue(key, out var value)) return value;
+        throw new KeyNotFoundException($"Missing {mode} theme resource: {key}");
+    }
+
+    public static SolidColorBrush Brush(string key) => (SolidColorBrush)Token(key);
+    public static Windows.UI.Color Color(string key) => (Windows.UI.Color)Token(key);
+    public static CornerRadius Radius(string key) => (CornerRadius)Tokens[key];
 
     public static string T(string key, string fallback) => Strings.Has(key) ? Strings.T(key) : fallback;
 

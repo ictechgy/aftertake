@@ -1,0 +1,87 @@
+using AfterTake.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using static AfterTake.StudioUi;
+using static AfterTake.Core.Strings;
+
+namespace AfterTake;
+
+internal static class SetupGuideDialog
+{
+    private static readonly string Bundle = Path.Combine(AppContext.BaseDirectory, "engine");
+    private static readonly string Launcher = Path.Combine(Bundle, "aftertake-mcp.cmd");
+
+    private static string? DevEngine()
+    {
+        if (Environment.GetEnvironmentVariable("AFTERTAKE_ENGINE_DIR") is { Length: > 0 } path) return path;
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+        {
+            string engine = Path.Combine(dir.FullName, "engine");
+            if (File.Exists(Path.Combine(engine, "pyproject.toml"))) return engine;
+        }
+        return null;
+    }
+
+    internal static Connection Status()
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterTake");
+        string path = Path.Combine(folder, "mcp-status.json");
+        if (!File.Exists(path)) path = Path.Combine(folder, "mcp_seen.json");
+        if (Environment.GetEnvironmentVariable("AFTERTAKE_MCP_STATE") is { Length: > 0 } custom) path = custom;
+        return SetupGuideLogic.Status(path, DateTimeOffset.UtcNow);
+    }
+
+    internal static async Task ShowAsync(FrameworkElement root)
+    {
+        var tools = new ComboBox { ItemsSource = new[] { "Claude Code", "Codex", "Antigravity", "Grok", "OpenCode" }, SelectedIndex = 0 };
+        var command = Label("");
+        command.FontFamily = new FontFamily("Consolas");
+        command.IsTextSelectionEnabled = true;
+        var status = Label("", 13, true);
+        var engine = Label("", 13, true);
+        var local = Label("");
+        var copy = OutlineButton(T("명령 복사"), () =>
+        {
+            var data = new DataPackage();
+            data.SetText(command.Text);
+            Clipboard.SetContent(data);
+            Clipboard.Flush();
+        });
+        copy.Click += (_, _) => copy.Content = T("명령을 복사했어요");
+        void Refresh()
+        {
+            bool bundled = File.Exists(Launcher) && File.Exists(Path.Combine(Bundle, "python", "python.exe"));
+            string? dev = bundled ? null : DevEngine();
+            bool ready = bundled || dev != null && File.Exists(Path.Combine(dev, "pyproject.toml")) &&
+                (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Any(p => File.Exists(Path.Combine(p, "uv.exe")));
+            engine.Text = T(bundled ? "내장 오디오 처리 엔진" : "오디오 처리 엔진 (uv)") + "  ·  " + T(ready ? "준비됨" : "설정 필요");
+            string ort = Path.Combine(bundled ? Path.Combine(Bundle, "python") : Path.Combine(dev ?? Bundle, ".venv"),
+                "Lib", "site-packages", "onnxruntime");
+            local.Text = "ONNX Runtime  ·  " + T(Directory.Exists(ort) ? "준비됨" : "설정 필요") + "      DirectML  ·  " +
+                T(File.Exists(Path.Combine(ort, "capi", "DirectML.dll")) ? "내장됨" : "설정 필요");
+            status.Text = Status() switch { Connection.Connected => T("AI 연결됨"), Connection.SeenBefore => T("이전 연결 기록"), _ => T("아직 연결 안 됨") };
+            copy.Content = T("명령 복사");
+            copy.IsEnabled = ready;
+            command.Text = ready ? SetupGuideLogic.RegisterCommand((AiTool)tools.SelectedIndex, bundled ? Launcher : null, dev ?? Bundle)
+                : T("엔진 설정 필요");
+        }
+        tools.SelectionChanged += (_, _) => Refresh();
+        Refresh();
+        var content = Column(14, StudioCard(Column(6, engine, local), 14),
+            Label(T("AI 도구 연결 (선택 사항)"), 16, true),
+            Label(T("AI를 연결하지 않아도 앱 안의 '직접 수정'과 스템 분리·완성본 만들기는 모두 바로 쓸 수 있어요. AI를 연결하면 대화로 다듬고, 비트에서 Suno로 곡을 뽑을 수 있어요.")),
+            Across(8, (tools, -1), (status, 0)), StudioWell(command, 12),
+            Row(8, copy, QuietButton(T("상태 다시 확인"), Refresh)),
+            Label(T("1. PowerShell에 위 명령을 한 번 붙여넣어 등록하세요.")),
+            Label(T("2. 이미 열어 둔 AI 창이 있다면 닫았다가 다시 여세요 (새로 열어야 연결돼요).")),
+            Label(T("3. AI에게 \"AfterTake 프로젝트 목록 보여 줘\"라고 말하면 연결 상태가 초록색으로 바뀌어요.")));
+        await new ContentDialog
+        {
+            RequestedTheme = Ui.Theme, XamlRoot = root.XamlRoot, Title = T("엔진 및 AI 연결 안내"),
+            Content = new ScrollViewer { Content = content, MaxHeight = Math.Clamp(root.ActualHeight - 220, 160, 560) },
+            CloseButtonText = T("닫기")
+        }.ShowAsync();
+    }
+}

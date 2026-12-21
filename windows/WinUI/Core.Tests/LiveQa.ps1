@@ -13,13 +13,21 @@ function Read-Labels([string]$Locale) {
 
 # Only the UIA boundary is replaced. Fail on a second click that would fold the section again.
 function Find-ElementsByType($ProcessId, $ControlType) {
-    return [pscustomobject]@{ Current = [pscustomobject]@{ Name = $script:visible; AutomationId = '' } }
+    return [pscustomobject]@{ Current = [pscustomobject]@{ Name = $script:visible; AutomationId = $script:controlId } }
 }
 function Invoke-Button($btn) {
     if ($script:visible -eq $script:expanded) { throw "Refolding $script:visible" }
     $script:visible = $script:expanded
 }
 
+$script:visible = ''
+$script:controlId = ''
+foreach ($id in @('Overflow', 'Phone', 'Notices', 'Pane.Marks', 'Pane.Master')) {
+    $script:controlId = $id
+    $item = Require-ShellControl 1 $id -Menu:($id -in @('Phone', 'Notices'))
+    if ($item.Current.AutomationId -ne $id) { throw "Missing $id" }
+}
+$script:controlId = ''
 $ko = Read-Labels 'ko-KR'
 $en = Read-Labels 'en-US'
 $keys = @{}
