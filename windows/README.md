@@ -46,7 +46,7 @@ A Mac is fine: no test needs Windows or an audio device (the player's tests driv
 ```sh
 cargo test   --manifest-path windows/Cargo.toml --locked            # everything below
 cargo clippy --manifest-path windows/Cargo.toml --locked --all-targets -- -D warnings
-cargo build  --manifest-path windows/Cargo.toml --locked --release  # target/release/aftertake_core.dll on Windows
+cargo build  --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --release  # target/release/aftertake_core.dll on Windows
 python3 scripts/check-core-exports.py windows/target/release/libaftertake_core.dylib   # or ...\aftertake_core.dll
 python3 scripts/export-winui-strings.py --check          # the .resw files from app/Localizable.xcstrings
 python3 scripts/export-winui-theme.py --check            # ThemeResources.xaml from Theme.swift
@@ -59,7 +59,7 @@ What `cargo test` runs: the unit tests (the Mac app's player tests among them, n
 `app/easy_tests.rs` from EasyTests, `app/fold_tests.rs` from TimelineFoldTests, `app/checklist_tests.rs`
 from ReleaseChecklistTests, `app/model_state_tests.rs` from ModelStateTests' state, slot, marker and undo
 tests, and `app/catalogue_tests.rs`: every text the song screen gives is a key of
-`app/Localizable.xcstrings`, the one Windows-only text is in `i18n/extra.py`), the contract fixtures, a real
+`app/Localizable.xcstrings`, Windows-only text is in `i18n/extra.py`), the contract fixtures, a real
 engine process, the C ABI walked through its `extern "C"` functions (`tests/ffi_smoke.rs`), the audio
 callback path counted for heap allocations (`tests/render_no_alloc.rs`: 0), every crate's licence, and
 AfterTake Link: the Mac app's eight `LinkSyncTests` test for test (`tests/link_sync.rs`) and a loopback
@@ -143,6 +143,9 @@ the header and `NativeCore.cs` and fails when one of the three says something el
 
 ## AfterTake Link (the iPhone app)
 
+Phone Link is gated in the Windows UI for 0.1.0. Both entry points show a localized coming-soon
+notice. The dialog, server, loopback tests and headless `--self-check` remain available for development.
+
 The iPhone companion talks to the desktop app over Tailscale (100.64.0.0/10) through a small HTTP/1.1 +
 Server-Sent Events server: the Mac app's `AfterTakeLinkServer.swift`, here `core/src/link/`, with no crate
 beyond the standard library (SHA-256 is in `link/crypto.rs`; the random bytes are `BCryptGenRandom` on
@@ -195,7 +198,7 @@ routes under the names the Windows plan used.
 ## Packaging
 
 `scripts/build-win.ps1` (Windows PowerShell 5.1 or PowerShell 7, in a "Developer PowerShell for VS 2022")
-makes one folder that runs on a PC with nothing installed, `windows\dist\AfterTake-win-x64\`:
+produces a portable x64 folder at `windows\dist\AfterTake-win-x64\`:
 
 ```
 AfterTake-win-x64\
@@ -206,6 +209,8 @@ AfterTake-win-x64\
   engine\python\Lib\site-packages\       engine/uv.lock's pins and aftertake-engine, not editable,
       aftertake_engine\_native\prebuilt\win32-amd64\aftertake_stretch-<abi>-<digest>.dll (+ .sha256)
   engine\ffmpeg.exe           the only ffmpeg in the bundle
+  engine\licenses\ffmpeg\     FFmpeg and Xiph notices, BUILDINFO.json
+  engine\THIRD_PARTY_PYTHON.md  runtime and installed wheel licences
   engine\uv.exe               with -IncludeUv
   aftertake-engine.cmd        the engine's CLI:  "%~dp0engine\python\python.exe" -m aftertake_engine.cli %*
   aftertake-mcp.cmd           the stdio MCP server: ... -m aftertake_engine.cli mcp %*
@@ -214,7 +219,7 @@ AfterTake-win-x64\
 ```
 
 ```powershell
-scripts\build-win.ps1 -Zip                    # + AfterTake-win-x64.zip and .zip.sha256 beside the folder
+scripts\build-win.ps1 -Zip -FfmpegPath build\ffmpeg-lgpl-win-x64\bin\ffmpeg.exe
 scripts\build-win.ps1 -MlExtra ml-win         # DirectML instead of the CPU ONNX Runtime; none: no AI extra
 scripts\build-win.ps1 -FfmpegPath C:\ffmpeg-lgpl\bin\ffmpeg.exe -IncludeUv
 scripts\build-win.ps1 -DryRun                 # the commands, nothing run
@@ -245,11 +250,21 @@ target calls the machine `x86_64` where CPython on Windows says `AMD64`, the val
 (onnxruntime-directml and its protobuf, sympy, flatbuffers): so the script decides the markers for Windows
 x64 CPython itself, hands uv the pins without markers, and fails when a pin it kept was not installed.
 
-**One ffmpeg.** imageio-ffmpeg's binary is moved (not copied) to `engine\ffmpeg.exe`, or `--ffmpeg` (a
-pinned LGPL build) is copied there and imageio-ffmpeg's deleted. The core finds it beside the app
-(`find_ffmpeg_from`: `<exe dir>\engine\ffmpeg.exe`), the engine beside its Python (`project.ffmpeg()`:
-`IMAGEIO_FFMPEG_EXE`, `AFTERTAKE_FFMPEG`, then `<python.exe>\..\..\ffmpeg.exe`, then imageio-ffmpeg's, then
-PATH; a development `.venv` has nothing there, so it is unchanged).
+**Runtime and FFmpeg.** Cargo looks for configuration from the working directory. From the repo root,
+use `--config windows/.cargo/config.toml` as the build script and CI do. On MSVC x64 this enables
+`+crt-static` for the Rust DLL and the C++ player. The separate stretch DLL uses `/MT`.
+
+In an MSYS2 MINGW64 shell, install the packages listed in `.github/workflows/windows-core.yml` and run
+`bash scripts/build-lgpl-ffmpeg-win.sh` before building the ZIP. It verifies the macOS source pins for
+FFmpeg 8.1.4, libogg 1.3.6, libvorbis 1.3.7 and opus 1.5.2 and builds a static LGPL-2.1+ audio executable.
+`--verify-only` repeats the x64, system DLL, configuration, path, codec, filter and round-trip checks.
+The default output is `build/ffmpeg-lgpl-win-x64`. Keep its notices and build record beside `bin`.
+
+`-Zip` implies `-RequireCustomFfmpeg` and rejects `-SkipCore`, `-SkipWinUI` and `-SkipEngine`.
+Only `-DevZip` explicitly opts out for local development. The release bundler removes imageio-ffmpeg’s
+executable. Both build and verify check the actual FFmpeg licence and build record and require Python
+licences for the installed packages. The bundled Python ignores external binary overrides unless the
+developer explicitly sets `AFTERTAKE_ALLOW_EXTERNAL_BINARIES=1`.
 
 **Checks.** `bundle-win-engine.py --verify DIR` fails on: a missing file, a `pyvenv.cfg` anywhere, a second
 ffmpeg, a file whose SHA-256 or size is not the manifest's (or a key file the manifest does not name), a
@@ -263,14 +278,14 @@ launchers exit 0, and with no compiler the prebuilt stretch library shifts a ste
 `{"backend": "native", "formant": "ok"}`. `--refresh-manifest DIR` hashes again after the core and the
 resources went in; `--check-exports` exports the lock for the three extras and writes nothing.
 
-CI: the `windows-bundle` job in `windows-core.yml` parses `build-win.ps1` in PowerShell 7 and Windows
-PowerShell 5.1 (and dry-runs it in 5.1), runs `build-win.ps1 -Configuration Release -MlExtra ml-onnx
--SkipTests -Zip` (including `dotnet publish` of `AfterTake.csproj`), runs
-`bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke` and `AfterTake.exe --self-check`,
-and uploads the zip, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
-`engine/tests/test_win_packaging.py` tests both scripts on any system (a made-up Python folder for the bundle).
-
-Not yet: an installer (MSIX or setup.exe) and signing.
+**CI.** The `windows-bundle` job parses the build script in PowerShell 7 and Windows PowerShell 5.1,
+builds or restores the cached LGPL executable and reruns its gate. It builds the full Release ZIP
+with `-MlExtra ml-onnx -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe -RequireCustomFfmpeg -SkipTests -Zip`,
+then runs `bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --require-custom-ffmpeg --run-smoke`.
+Smoke checks include ebur128 and launchers with a polluted Python environment. `dumpbin /dependents`
+checks the core, stretch and FFmpeg for dynamic compiler runtimes and reports ONNX Runtime dependencies.
+CI extracts the ZIP into a fresh path containing Hangul and spaces, runs `AfterTake.exe --self-check`
+there and uploads the ZIP, its `.sha256` and `bundle-manifest.json` as `aftertake-bundle-win-x64`.
 
 ## WinUI 3 desktop app
 
@@ -296,11 +311,16 @@ self-contained app to `windows\dist\AfterTake-win-x64`; `-Zip` also writes a zip
 `AfterTake.exe --self-check` validates localization, core commands and media processing using a synthetic
 WAV project in the system temporary folder, then removes it.
 
-The Song Workbench, Beat Workbench and AfterTake Link are available. The Beat Workbench supports typed
+The Song Workbench checks `missing_chosen_marks` and `stale_chosen_marks` before saving. Missing files
+stop mastering and export. Stale renders require consent for that job (`allow_stale` defaults to false).
+`StartMaster` with `export_folder` uses the same guards and invokes `export-master`. The checklist has
+no audio comparison action. Its optional `similar_matches` value counts passages.
+
+The Beat Workbench shows a beta notice once per session. The Beat Workbench supports typed
 beat projects, deterministic drum patterns, keys and bass, instrument and MIDI notes, mixer controls,
 WAV bounce and sample-locked export to a Song project. Windows keeps unknown Mac fields when it edits a
-Beat document. Mac-only audio-track clips and AU instrument state are preserved but are not rendered by
-the Windows BeatMixer yet. An installer and code signing remain pending.
+Beat document. A warning identifies audio clips and Audio Unit instruments or inserts. The core blocks
+WAV bounce and Song export until the project can be rendered completely.
 
 ## Rules the core keeps
 
@@ -321,4 +341,9 @@ the Windows BeatMixer yet. An installer and code signing remain pending.
   up in its `.resw` (`Strings.T`).
 - **No UI toolkit, permissive licences only** (`tests/licenses.rs`; the list is in THIRD_PARTY_NOTICES.md).
 
-Not here yet: Windows rendering for Mac-only audio-track clips and AU instrument state in a Beat project, plus an installer and code signing.
+## Phase 2
+
+Verify the unsigned artifact on clean Windows 10 and 11 PCs, including GUI, live WASAPI playback,
+device changes, GPU and DirectML, and any runtime dependencies of ONNX. Signing, an installer,
+auto-update and public download activation are pending. Keep the Windows download disabled until
+clean-PC verification and signing are complete.

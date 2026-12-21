@@ -366,7 +366,9 @@ fn device_thread(rx: Receiver<Msg>, tx: Sender<Msg>, ready: Sender<Result<Output
                         Ok((s, f)) => {
                             set_format(f);
                             on_event(&OutputEvent::Rebuilt(f));
-                            let playing = was_running && s.play().is_ok();
+                            let playing = was_running && s.play().map_err(|e| {
+                                on_event(&OutputEvent::Lost(e.to_string()));
+                            }).is_ok();
                             if !playing {
                                 let _ = s.pause();
                             }

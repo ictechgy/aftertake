@@ -48,6 +48,7 @@ pub enum BeatCommand {
     BeatRedo,
     BeatApplyProposal { id: String },
     BeatDismissProposal { id: String },
+    #[serde(alias = "BeatBounce")]
     BeatBounceWav,
     BeatExportToSong { #[serde(default)] title: Option<String>, #[serde(default)] open_dir: Option<String> },
     BeatImportMidi { paths: Vec<String> },

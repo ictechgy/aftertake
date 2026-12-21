@@ -22,7 +22,7 @@ Runs on Windows PowerShell 5.1 and PowerShell 7+. Keep this file ASCII: 5.1 read
 in the system's code page.
 
 .EXAMPLE
-scripts\build-win.ps1 -Zip
+scripts\build-win.ps1 -Zip -FfmpegPath build\ffmpeg-lgpl-win-x64\bin\ffmpeg.exe
 .EXAMPLE
 scripts\build-win.ps1 -MlExtra ml-win -FfmpegPath C:\tools\ffmpeg-lgpl\bin\ffmpeg.exe -IncludeUv
 .EXAMPLE
@@ -44,11 +44,21 @@ param(
     [switch]$SkipStretch,
     [switch]$SkipTests,
     [switch]$Zip,
+    [switch]$RequireCustomFfmpeg,
+    [switch]$DevZip,
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Zip -and -not $DevZip) {
+    if ($SkipCore -or $SkipEngine -or $SkipWinUI) { throw 'A release ZIP needs the core, engine and WinUI.' }
+    $RequireCustomFfmpeg = $true
+}
+if ($RequireCustomFfmpeg -and -not $SkipEngine -and -not $FfmpegPath -and -not $DryRun) {
+    throw 'Supply -FfmpegPath to an LGPL build from scripts/build-lgpl-ffmpeg-win.sh.'
+}
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $script:IsDryRun = [bool]$DryRun
@@ -145,6 +155,10 @@ $CargoManifest = Join-Parts $RepoRoot @('windows', 'Cargo.toml')
 $CoreDll = Join-Parts $RepoRoot @('windows', 'target', $CargoProfile, 'aftertake_core.dll')
 $WinUI = Join-Parts $RepoRoot @('windows', 'WinUI')
 $Csproj = Join-Path $WinUI 'AfterTake.csproj'
+$version = ([xml](Get-Content -Raw -LiteralPath $Csproj)).Project.PropertyGroup.Version
+$engineVersion = (Select-String -Path (Join-Parts $RepoRoot @('engine', 'pyproject.toml')) -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+if ($version -ne $engineVersion) { throw "App version $version differs from engine $engineVersion" }
+$CargoConfig = Join-Parts $RepoRoot @('windows', '.cargo', 'config.toml')
 $Bundler = Join-Parts $RepoRoot @('scripts', 'bundle-win-engine.py')
 $StretchDefault = Join-Parts $RepoRoot @('engine', 'src', 'aftertake_engine', '_native', 'prebuilt', 'win32-amd64')
 $Started = Get-Date
@@ -168,9 +182,9 @@ try {
         Write-Host '  skipped (-SkipCore): an aftertake_core.dll already built is staged when it is there'
     } else {
         if (-not $SkipTests) {
-            Invoke-Native @('cargo', 'test', '--manifest-path', $CargoManifest, '--locked')
+            Invoke-Native @('cargo', 'test', '--config', $CargoConfig, '--manifest-path', $CargoManifest, '--locked')
         }
-        $build = @('cargo', 'build', '--manifest-path', $CargoManifest, '--locked')
+        $build = @('cargo', 'build', '--config', $CargoConfig, '--manifest-path', $CargoManifest, '--locked')
         if ($Configuration -eq 'Release') { $build += '--release' }
         Invoke-Native $build
         Invoke-Python @((Join-Parts $RepoRoot @('scripts', 'check-core-exports.py')), $CoreDll)
@@ -206,6 +220,7 @@ try {
         $bundle = @($Bundler, '--out', $OutDir, '--ml-extra', $MlExtra)
         if (-not [string]::IsNullOrEmpty($FfmpegPath)) { $bundle += @('--ffmpeg', $FfmpegPath) }
         if (-not [string]::IsNullOrEmpty($StretchSource)) { $bundle += @('--stretch-prebuilt', $StretchSource) }
+        if ($RequireCustomFfmpeg) { $bundle += '--require-custom-ffmpeg' }
         if ($IncludeUv) { $bundle += '--include-uv' }
         Invoke-Python $bundle
     }
@@ -234,6 +249,7 @@ try {
     Write-Stage '6/7 Manifest and checks'
     Invoke-Python @($Bundler, '--refresh-manifest', $OutDir)
     $verify = @($Bundler, '--verify', $OutDir)
+    if ($RequireCustomFfmpeg) { $verify += '--require-custom-ffmpeg' }
     if (-not $SkipTests) { $verify += '--run-smoke' }
     Invoke-Python $verify
 
@@ -242,6 +258,11 @@ try {
     if (-not $Zip) {
         Write-Host '  skipped (no -Zip)'
     } else {
+        if (-not $DevZip -and -not $DryRun) {
+            foreach ($file in @('AfterTake.exe', 'aftertake_core.dll', 'engine\python\python.exe')) {
+                if (-not (Test-Path -LiteralPath (Join-Path $OutDir $file) -PathType Leaf)) { throw "Missing $file" }
+            }
+        }
         $zipPath = $OutDir + '.zip'
         $partial = $OutDir + '.partial.zip'
         Write-Host ('  ' + $OutDir + ' -> ' + $zipPath + ' (+ .sha256)')

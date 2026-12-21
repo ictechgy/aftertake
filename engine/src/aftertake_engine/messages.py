@@ -950,6 +950,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "モデルをダウンロード中…（{name}、約 {mb} MB）",
         "zh-Hans": "正在下载模型…（{name}，约 {mb} MB）",
     },
+    "마커 {marks}의 수정본 파일이 없어요. 다시 만들거나 원본으로 대체해야 저장할 수 있어요.": {
+        "en": "The fixes for markers {marks} are missing. Rebuild them or choose the original before saving.",
+        "ja": "マーカー {marks} の修正版がありません。保存する前に作り直すか、元の音に戻してください。",
+        "zh-Hans": "标记 {marks} 的修正版文件缺失。请重新生成或选用原版后再保存。",
+    },
     "마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.": {
         "en": "Marker {marks} moved or changed after its effect fix was made, and the fix was not made again. Remake it on that marker before saving, or choose to keep the old fix as it is and try again.",
         "ja": "マーカー {marks} の位置または設定が変わった後、エフェクト修正版が作り直されていません。そのマーカーで作り直してから保存するか、以前の修正版のまま保存することを選んでからもう一度試してください。",

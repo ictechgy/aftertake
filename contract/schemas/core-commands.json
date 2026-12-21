@@ -28,7 +28,7 @@
     {"type": "GetState"},
     {"type": "ComputePeaks", "slot": 0},
     {"type": "ComputeSpectrogram", "slot": 0},
-    {"type": "StartMaster"},
+    {"type": "StartMaster", "allow_stale": false, "export_folder": null},
     {"type": "RunEngine", "args": []},
     {"type": "CancelEngine", "job": 1},
     {"type": "ListStemRunners"},
@@ -190,7 +190,7 @@
     {"type": "SetMasterSettings", "settings": {}},
     {"type": "NudgeLyrics", "delta": 1.0},
     {"type": "ResetLyricsOffset"},
-    {"type": "ReleaseChecklist"},
+    {"type": "ReleaseChecklist", "similar_matches": null},
     {"type": "RefreshMcp"}
   ]
 }

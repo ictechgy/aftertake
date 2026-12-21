@@ -60,11 +60,16 @@ def bundled_ffmpeg(executable: str | None = None, windows: bool | None = None) -
 
 
 def bundled_engine_root(prefix: str | None = None) -> Path | None:
-    """The app's bundled engine folder when this Python is the one scripts/bundle-mac-engine.py put in it
-    (`<engine>/python` is `sys.prefix` and `<engine>/bundle-manifest.json` is there), else None (a development
-    `.venv`, a pip install)."""
-    root = Path(sys.prefix if prefix is None else prefix).resolve().parent
-    return root if (root / "bundle-manifest.json").is_file() else None
+    """The manifest is in the engine folder on macOS and at the ZIP root on Windows."""
+    python = Path(sys.prefix if prefix is None else prefix).resolve()
+    root = python.parent
+    if python.name.lower() != "python":
+        return None
+    if (root / "bundle-manifest.json").is_file():
+        return root
+    if root.name.lower() == "engine" and (root.parent / "bundle-manifest.json").is_file():
+        return root
+    return None
 
 
 def external_binaries_allowed() -> bool:

@@ -285,10 +285,10 @@ pub enum SongCommand {
     SetMasterSettings { settings: MasterSettings },
     NudgeLyrics { delta: f64 },
     ResetLyricsOffset,
-    /// 발매 전 점검표: its six rows (and its states), compared with a slot when one is given.
+    /// 발매 전 점검표: optional number of similar passages found, independent of audio slots.
     ReleaseChecklist {
         #[serde(default)]
-        comparison: Option<usize>,
+        similar_matches: Option<usize>,
     },
     /// Whether an AI read the requests lately (the engine's `mcp_seen.json`).
     RefreshMcp,
@@ -716,12 +716,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.reset_lyrics_offset();
             json!({"offset": app.lyrics_offset()})
         }
-        C::ReleaseChecklist { comparison } => {
-            if comparison.is_some_and(|s| s >= SLOT_COUNT) {
-                return Err(invalid(format!("slot {comparison:?} (there are {SLOT_COUNT})")));
-            }
-            app.checklist_json(comparison)
-        }
+        C::ReleaseChecklist { similar_matches } => app.checklist_json(similar_matches),
         C::RefreshMcp => {
             let status = app.refresh_mcp(&crate::files::Host::current().mcp_seen_path(), now_ms());
             let (last_seen, profile) = match &status {

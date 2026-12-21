@@ -5,6 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -35,6 +36,7 @@ pub struct BeatApp {
     pub mixer: SharedBeatMixer,
     pub looked: Instant,
     output: Option<Box<dyn Output>>,
+    output_failed: Arc<AtomicBool>,
     handled: BTreeMap<String, String>,
     disk_signature: Option<[u8; 32]>,
     pub last_conflict_backup: Option<PathBuf>,
@@ -103,7 +105,7 @@ impl BeatApp {
                 m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect()
             }).unwrap_or_default();
         let mixer = Arc::new(Mutex::new(BeatMixer::new(doc.clone())));
-        Ok(BeatApp { root: root.to_path_buf(), meta, doc, proposals, files, undo: vec![], redo: vec![], mixer, looked: Instant::now(), output: None, handled, disk_signature, last_conflict_backup: None })
+        Ok(BeatApp { root: root.to_path_buf(), meta, doc, proposals, files, undo: vec![], redo: vec![], mixer, looked: Instant::now(), output: None, output_failed: Arc::default(), handled, disk_signature, last_conflict_backup: None })
     }
 
     pub fn state_json(&self) -> Value {
@@ -113,16 +115,28 @@ impl BeatApp {
             "project": {"dir": self.root.to_string_lossy(), "kind": "beat", "title": self.meta.title,
                 "slug": self.meta.slug, "sample_rate": self.meta.sample_rate, "channels": self.meta.channels},
             "beat": self.doc,
+            "needs_mac_audio": self.doc.needs_mac_audio(),
             "proposals": pending,
             "can_undo": !self.undo.is_empty(), "can_redo": !self.redo.is_empty(),
         })
+    }
+
+    pub(crate) fn take_output_failure(&self) -> bool {
+        self.output_failed.swap(false, Ordering::AcqRel)
     }
 
     pub fn play(&mut self, kind: OutputKind) -> Result<()> {
         if self.output.is_none() {
             let mixer = self.mixer.clone();
             let make_chain = Arc::new(move |device| Chain::new_beat(mixer.clone(), device));
-            let on_event = Arc::new(|_: &crate::audio::output::OutputEvent| {});
+            let mixer = self.mixer.clone();
+            let failed = self.output_failed.clone();
+            let on_event = Arc::new(move |event: &output::OutputEvent| {
+                if matches!(event, output::OutputEvent::Lost(_)) {
+                    mixer.lock().unwrap_or_else(|e| e.into_inner()).pause();
+                    failed.store(true, Ordering::Release);
+                }
+            });
             self.output = Some(output::open(&kind, make_chain, on_event)?);
         }
         if let Some(output) = self.output.as_mut() { output.start()?; }

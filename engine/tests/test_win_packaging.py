@@ -354,7 +354,7 @@ def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir, monkey
         data = (out / name).read_bytes()
         assert data.count(b"\r\n") == data.count(b"\n") > 5 and data.endswith(b"\r\n")
         lines = data.decode("ascii").split("\r\n")
-        assert lines[0] == "@echo off" and "setlocal" in lines
+        assert lines[0] == "@echo off" and "setlocal disabledelayedexpansion" in lines
         for env in ("set PYTHONUTF8=1", "set PYTHONIOENCODING=utf-8", "set PYTHONUNBUFFERED=1"):
             assert env in lines
         assert f'"%~dp0engine\\python\\python.exe" {call}' in lines              # quoted: spaces and Hangul
@@ -364,7 +364,7 @@ def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir, monkey
     assert (manifest["target"], manifest["ml_extra"], manifest["python_version"]) == ("win-x64", "none", "3.12.13")
     assert manifest["version"] == bundler.engine_version() == "0.1.0" and manifest["created_at_utc"].endswith("Z")
     assert set(manifest["files"]) == {"engine/python/python.exe", "engine/ffmpeg.exe", "aftertake-engine.cmd",
-                                      "aftertake-mcp.cmd", "LICENSE", "THIRD_PARTY_NOTICES.md"}
+                                      "aftertake-mcp.cmd", "LICENSE", "THIRD_PARTY_NOTICES.md", bundler.PYTHON_NOTICES}
     for rel, entry in manifest["files"].items():
         assert entry == {"sha256": _sha(out / rel), "size": (out / rel).stat().st_size}, rel
     assert manifest["stretch"] is None and manifest["winui_resources"]["assets"]["present"] is False
@@ -533,7 +533,62 @@ def test_a_release_bundle_requires_a_custom_ffmpeg(tmp_path, python_dir, capsys)
     assert _build(out, python_dir, "--require-custom-ffmpeg", "--dry-run") == 1
     custom = tmp_path / "ffmpeg-lgpl.exe"
     custom.write_bytes(MZ + b"lgpl build")
-    assert _build(out, python_dir, "--require-custom-ffmpeg", "--ffmpeg", str(custom)) == 0
-    manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
-    assert manifest["ffmpeg_custom"] is True and "ffmpeg_license_review" not in manifest
-    assert "may be a GPL build" not in capsys.readouterr().err
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--ffmpeg", str(custom)) == 1
+    assert _build(out, python_dir) == 0
+    assert bundler.main(["--verify", str(out), "--require-custom-ffmpeg"]) == 1
+
+
+@pytest.mark.parametrize("flags", [b"--enable-gpl", b"--enable-version3", b"--enable-nonfree", b"--enable-libx264", b""])
+def test_release_rejects_forged_mz_or_non_lgpl(tmp_path, python_dir, flags):
+    fake = tmp_path / "ffmpeg.exe"
+    fake.write_bytes(MZ + b"\0--disable-gpl " + flags + b"\0LGPL version 2.1 or later")
+    out = tmp_path / "out"
+    assert _build(out, python_dir, "--require-custom-ffmpeg", "--ffmpeg", str(fake)) == 1
+    assert not out.exists()
+
+
+def test_release_notices_and_reverification(tmp_path, python_dir):
+    custom = tmp_path / "bin/ffmpeg.exe"
+    custom.parent.mkdir()
+    # The same PE32+ machine and magic fields and embedded configuration as the release.
+    custom.write_bytes(b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86" + bytes(18)
+                       + b"\x0b\x02\0--disable-gpl --disable-nonfree --disable-version3\0LGPL version 2.1 or later")
+    out = tmp_path / "out"
+    args = ["--require-custom-ffmpeg", "--ffmpeg", str(custom)]
+    assert _build(tmp_path / "missing-texts", python_dir, *args) == 1
+    texts = tmp_path / "share/licenses"
+    texts.mkdir(parents=True)
+    for name in bundler.FFMPEG_TEXTS:
+        (texts / name).write_bytes(b"notice")
+    (tmp_path / "BUILDINFO.json").write_text(json.dumps({"license": "LGPL-2.1-or-later",
+        "binary_sha256": _sha(custom), "ffmpeg": {"version": "8.1.4"}, "static_libraries": [{"name": "opus"}]}), encoding="utf-8")
+    (python_dir / "LICENSE.txt").write_bytes(b"PSF")
+    dist = python_dir / "Lib/site-packages/example-1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_bytes(b"Name: example\nVersion: 1\nLicense: MIT\n")
+    assert _build(tmp_path / "missing-license", python_dir, *args) == 1
+    (dist / "LICENSE").write_bytes(b"MIT")
+    assert _build(out, python_dir, *args) == 0
+    verify = ["--verify", str(out), "--require-custom-ffmpeg"]
+    assert bundler.main(verify) == 0
+    notices = out / bundler.PYTHON_NOTICES
+    assert "### example 1" in notices.read_text(encoding="utf-8")
+    assert (out / bundler.FFMPEG_NOTICES / "opus-COPYING").read_bytes() == b"notice"
+    for path in (notices, out / bundler.FFMPEG_NOTICES / "BUILDINFO.json", out / bundler.FFMPEG_NOTICES / "libogg-COPYING",
+                 out / bundler.FFMPEG, out / bundler.SITE / dist.name / "LICENSE"):
+        before = path.read_bytes()
+        path.write_bytes(b"MZ\0--enable-gpl\0GPL version 3 or later" if path.name == "ffmpeg.exe" else b"")
+        bundler.refresh_manifest(out)
+        assert bundler.main(verify) == 1
+        path.write_bytes(before)
+
+
+@pytest.mark.parametrize("layout", ["windows", "mac", "dev"])
+def test_bundled_engine_isolation(tmp_path, monkeypatch, layout):
+    from aftertake_engine import project
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    (tmp_path if layout == "windows" else engine).joinpath("bundle-manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(project.sys, "prefix", str(engine / (".venv" if layout == "dev" else "python")))
+    monkeypatch.delenv("AFTERTAKE_ALLOW_EXTERNAL_BINARIES", raising=False)
+    assert project.external_binaries_allowed() is (layout == "dev")

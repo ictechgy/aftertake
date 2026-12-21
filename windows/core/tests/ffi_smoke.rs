@@ -577,6 +577,9 @@ fn the_song_screen_through_the_c_abi() {
 
     // the release checklist: six rows, each with its catalogue key
     let sheet = ok(handle, json!({"type": "ReleaseChecklist"}));
+    refused(handle, json!({"type":"ReleaseChecklist", "slot":11}), "invalid_argument");
+    let compared = ok(handle, json!({"type":"ReleaseChecklist", "similar_matches":32}));
+    assert_ne!(sheet["rows"][5]["state"], compared["rows"][5]["state"]);
     let rows = sheet["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 6);
     assert!(rows.iter().all(|r| r["title"]["key"].is_string() && r["state"].is_string()));
@@ -1248,4 +1251,63 @@ fn beat_export_to_song_does_not_block_concurrent_snapshot_and_poll_and_hashes_au
     ok(handle, json!({"type": "CloseProject", "force": true}));
     // SAFETY: handle created cleanly and never double-destroyed.
     unsafe { aftertake_core_destroy(handle); }
+}
+
+#[test]
+fn windows_refuses_incomplete_beat_audio_without_modifying_the_document() {
+    let dir = TempDir::new("mac-audio");
+    let config = CString::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+    for (key, value) in [
+        ("audio_clips", json!([{"track_id":"row","file":"sample.wav"}])),
+        ("instruments", json!([{"id":"i1","au_instrument":{"state":"opaque"}}])),
+        ("mixer", json!({"keys":{"au_inserts":[{"type":"aufx"}]}})),
+        ("master", json!({"au_inserts":[{"type":"aufx"}]})),
+    ] {
+        let root = aftertake_core::beat::app::BeatApp::create(key, None, None, &dir.0).unwrap();
+        let path = root.join("beat.json");
+        let mut beat: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        beat[key] = value;
+        let original = serde_json::to_vec(&beat).unwrap();
+        std::fs::write(&path, &original).unwrap();
+        // SAFETY: headless handle is used until destroy below.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        assert_eq!(ok(h, json!({"type":"GetBeatState"}))["needs_mac_audio"], true);
+        refused(h, json!({"type":"BeatBounce"}), "mac_beat_audio");
+        refused(h, json!({"type":"BeatBounceWav"}), "mac_beat_audio");
+        refused(h, json!({"type":"BeatExportToSong"}), "mac_beat_audio");
+        unsafe { aftertake_core_destroy(h) };
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(!root.join("bases").exists());
+    }
+}
+
+#[test]
+fn stale_consent_is_explicit_and_never_overrides_missing_audio() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("stale-consent");
+    let root = &dir.0;
+    make_project(root);
+    let marks = json!({"schema_version":1,"marks":[{"id":"m1","start":0.4,"end":0.8,"kind":"noise","note":"",
+        "amount":"normal","keep":[],"status":"resolved","chosen_candidate_id":"cards-m1","created":"","updated":""}]});
+    let fixes = json!({"schema_version":1,"candidates":[{"id":"cards-m1","label":"test","file":"candidates/c1.wav",
+        "mark_id":"m1","cards":true,"region":[0.0,1.5],"rendered_mark":{"start":0.2,"end":0.8}}]});
+    std::fs::write(root.join("marks.json"), marks.to_string()).unwrap();
+    std::fs::write(root.join("candidates.json"), fixes.to_string()).unwrap();
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle is used until destroy below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    assert_eq!(ok(h, json!({"type":"GetAppState"}))["stale_chosen_marks"], json!([1]));
+    let refusal = command(h, json!({"type":"StartMaster"}));
+    assert_eq!(refusal["error"]["code"], "stale_fixes");
+    assert_eq!(refusal["error"]["marks"], json!([1]));
+    ok(h, json!({"type":"StartMaster","allow_stale":true}));
+    assert!(until_done(h, 30).iter().any(|e| e["ok"] == true));
+    std::fs::remove_file(root.join("candidates/c1.wav")).unwrap();
+    assert_eq!(ok(h, json!({"type":"GetAppState"}))["missing_chosen_marks"], json!([1]));
+    refused(h, json!({"type":"StartMaster","allow_stale":true}), "missing_fixes");
+    refused(h, json!({"type":"StartMaster","allow_stale":true,"export_folder":root}), "missing_fixes");
+    unsafe { aftertake_core_destroy(h) };
 }

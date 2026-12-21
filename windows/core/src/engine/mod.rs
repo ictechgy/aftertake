@@ -201,9 +201,15 @@ impl Engine {
             .stdin(if job.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if matches!(self.command, EngineCommand::Bundled { .. }) {
+            command.env("PYTHONNOUSERSITE", "1");
+            for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE", "VIRTUAL_ENV"] {
+                command.env_remove(key);
+            }
+        }
         tree::prepare(&mut command);
-        let mut child = command.spawn().map_err(|source| CoreError::EngineSpawn { program, source })?;
-        let tree = tree::Tree::attach(&child);
+        let mut child = command.spawn().map_err(|source| CoreError::EngineSpawn { program: program.clone(), source })?;
+        let tree = tree::Tree::attach(&child).map_err(|source| CoreError::EngineSpawn { program, source })?;
 
         if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), job.stdin.clone()) {
             // on a thread of its own: a command that prints before it reads would otherwise fill its pipe

@@ -186,6 +186,21 @@ impl SongApp {
             .collect()
     }
 
+    /// Recheck the actual WAVs even when candidates.json has not changed.
+    pub fn master_guards(&self) -> (Vec<usize>, Vec<usize>) {
+        let mut missing = Vec::new();
+        let mut stale = Vec::new();
+        let stale_ids = self.stale_chosen_marks();
+        for (number, id, candidate) in self.chosen_fixes() {
+            if !candidate.is_some_and(|c| self.files.as_ref().is_some_and(|f| f.path(&c.file).is_file())) {
+                missing.push(number);
+            } else if stale_ids.contains(&id) {
+                stale.push(number);
+            }
+        }
+        (missing, stale)
+    }
+
     /// Markers with fixed versions (not put away) but none chosen: they stay original in the 완성본.
     pub fn unchosen_marks(&self) -> Vec<usize> {
         self.marks.iter().enumerate().filter(|(_, m)| m.chosen_candidate_id.is_none() && !self.shown_candidates(Some(&m.id)).is_empty()).map(|(i, _)| i + 1).collect()

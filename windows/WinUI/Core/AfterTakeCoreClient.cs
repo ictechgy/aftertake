@@ -41,6 +41,7 @@ namespace AfterTake.Core;
 public sealed class CoreException : Exception
 {
     public string Code { get; }
+    public int[] Marks { get; init; } = [];
 
     public CoreException(string code, string message) : base(message)
     {
@@ -296,7 +297,8 @@ public sealed partial class AfterTakeCoreClient : IDisposable
     {
         if (errorJson is not null && JsonNode.Parse(errorJson) is JsonObject error)
         {
-            return new CoreException(error["code"]?.GetValue<string>() ?? "internal", error["message"]?.GetValue<string>() ?? fallback);
+            return new CoreException(error["code"]?.GetValue<string>() ?? "internal", error["message"]?.GetValue<string>() ?? fallback)
+            { Marks = error["marks"]?.Deserialize<int[]>() ?? [] };
         }
         return new CoreException("internal", fallback);
     }

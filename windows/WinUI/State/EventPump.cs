@@ -8,14 +8,8 @@ using Microsoft.UI.Dispatching;
 
 namespace AfterTake;
 
-/// <summary>The core never calls back: a timer on the UI thread takes the transport's snapshot and drains the
-/// events, and what they change is read again from the core.
-///
-/// A tick's handler is <c>async void</c>, as a timer's has to be, and it can be waiting (for a project to
-/// open, for the state to be read) when the next tick comes: the snapshot and the events are still taken
-/// every 16 ms, so the playhead keeps moving. What must not overlap is the refresh, and it does not:
-/// <see cref="RefreshAsync"/> runs one round at a time, and a request made while a round runs makes it run
-/// once more when that round is done, however many asked.</summary>
+/// <summary>The dispatcher schedules one background read at a time. Events are delivered on the UI
+/// thread in order, including when a command pauses polling while a read is in flight.</summary>
 internal sealed class EventPump
 {
     /// <summary>Where a tick's findings go (the window).</summary>
@@ -41,7 +35,8 @@ internal sealed class EventPump
     private readonly AfterTakeCoreClient _core;
     private readonly ISink _sink;
     private DispatcherQueueTimer? _timer;
-    private bool _refreshInFlight, _refreshPending;
+    private bool _refreshInFlight, _refreshPending, _reading;
+    private readonly System.Collections.Generic.Queue<JsonObject> _pending = new();
 
     public EventPump(AfterTakeCoreClient core, DispatcherQueue queue, ISink sink)
     {
@@ -66,21 +61,31 @@ internal sealed class EventPump
 
     private async void OnTick(DispatcherQueueTimer sender, object args)
     {
+        if (_reading || !_sink.Polling) return;
+        _reading = true;
         try
         {
-            if (!_sink.Polling) return;
-            if (_core.TrySnapshot(out TransportSnapshot snap)) _sink.Snapshot(snap);
-            bool refresh = false;
-            foreach (JsonObject ev in _core.PollEvents())
+            if (_pending.Count == 0)
             {
-                if (await _sink.EventAsync(ev)) refresh = true;
+                var batch = await Task.Run(() =>
+                {
+                    bool ready = _core.TrySnapshot(out TransportSnapshot snap);
+                    return (ready, snap, events: _core.PollEvents());
+                });
+                if (_timer is null) return;
+                foreach (var ev in batch.events) _pending.Enqueue(ev);
+                if (batch.ready && _sink.Polling) _sink.Snapshot(batch.snap);
             }
+            bool refresh = false;
+            while (_sink.Polling && _pending.TryDequeue(out var ev))
+                refresh |= await _sink.EventAsync(ev);
             if (refresh) await RefreshAsync();
         }
         catch (Exception e)
         {
-            App.LogCrash("EventPump.OnTick", e, e.Message);
+            if (_timer is not null) App.LogCrash("EventPump.OnTick", e, e.Message);
         }
+        finally { _reading = false; }
     }
 
     /// <summary>Reads the state again, single-flight: at most one round runs, and at most one more is owed.</summary>

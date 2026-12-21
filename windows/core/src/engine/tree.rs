@@ -56,8 +56,8 @@ pub(crate) struct Tree {
 
 #[cfg(unix)]
 impl Tree {
-    pub(crate) fn attach(child: &Child) -> Tree {
-        Tree { pgid: child.id() as libc::pid_t }
+    pub(crate) fn attach(child: &Child) -> std::io::Result<Tree> {
+        Ok(Tree { pgid: child.id() as libc::pid_t })
     }
 
     fn signal(&self, signal: libc::c_int) {
@@ -94,10 +94,8 @@ impl Tree {
     /// Puts the child (started suspended by [`prepare`]) in a job of its own, then lets it run. Not one
     /// instruction of the child has run before it is in the job, so whatever it starts is in the job too.
     ///
-    /// The child is resumed whatever happens to the job (without one it still runs, as before; only the
-    /// tree-wide stop is lost). A child that cannot be resumed is ended: it would otherwise wait for ever,
-    /// and the caller with it.
-    pub(crate) fn attach(child: &Child) -> Tree {
+    /// Fail closed. Drop closes the job and the caller releases the terminated child's handles.
+    pub(crate) fn attach(child: &Child) -> std::io::Result<Tree> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -108,21 +106,24 @@ impl Tree {
         // handle, alive as long as `child`); the struct is zeroed, which is its documented empty state.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if !job.is_null() {
-                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                SetInformationJobObject(
+            let tree = Tree { job };
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if job.is_null()
+                || SetInformationJobObject(
                     job,
                     JobObjectExtendedLimitInformation,
                     std::ptr::addr_of!(info).cast(),
                     std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                );
-                AssignProcessToJobObject(job, child.as_raw_handle() as _);
-            }
-            if !resume(child.id()) {
+                ) == 0
+                || AssignProcessToJobObject(job, child.as_raw_handle() as _) == 0
+                || !resume(child.id())
+            {
+                let error = std::io::Error::last_os_error();
                 TerminateProcess(child.as_raw_handle() as _, 1);
+                return Err(error);
             }
-            Tree { job }
+            Ok(tree)
         }
     }
 
@@ -200,8 +201,8 @@ pub(crate) struct Tree;
 
 #[cfg(not(any(unix, windows)))]
 impl Tree {
-    pub(crate) fn attach(_child: &Child) -> Tree {
-        Tree
+    pub(crate) fn attach(_child: &Child) -> std::io::Result<Tree> {
+        Ok(Tree)
     }
     pub(crate) fn terminate(&self) {}
     pub(crate) fn kill(&self) {}
@@ -236,7 +237,7 @@ mod tests {
         command.args(["/c", "echo", "started"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         prepare(&mut command);
         let child = command.spawn().unwrap();
-        let tree = Tree::attach(&child);
+        let tree = Tree::attach(&child).unwrap();
         assert!(tree.holds(&child), "in the job before it has run");
         let out = child.wait_with_output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains("started"), "and it ran: it was resumed");
@@ -251,7 +252,7 @@ mod tests {
         command.args(["/c", "ping", "-n", "60", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         prepare(&mut command);
         let mut child = command.spawn().unwrap();
-        let tree = Tree::attach(&child);
+        let tree = Tree::attach(&child).unwrap();
         assert!(tree.holds(&child));
         std::thread::sleep(std::time::Duration::from_millis(500));
         let began = std::time::Instant::now();

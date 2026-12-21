@@ -38,6 +38,15 @@ The DMG's app carries its own engine so that nothing has to be installed (Apple 
 
 ---
 
+## 1b. Windows ZIP bundle (AfterTake-win-x64)
+
+- **CPython 3.12** (python-build-standalone, PSF-2.0) ships with `engine/python/LICENSE.txt`. The generated `engine/THIRD_PARTY_PYTHON.md` lists the exact installed wheels, versions and licence paths.
+- **FFmpeg 8.1.4** (LGPL-2.1-or-later) runs separately as `engine/ffmpeg.exe`. It includes static **libogg 1.3.6**, **libvorbis 1.3.7** and **opus 1.5.2** (BSD-3-Clause). Find the licence texts and pinned source URLs, hashes and configuration in `engine/licenses/ffmpeg/` and its `BUILDINFO.json`. Rebuild with `scripts/build-lgpl-ffmpeg-win.sh` or replace the executable with a compatible modified build.
+- The self-contained desktop app includes **.NET 8**, **Microsoft.WindowsAppSDK** and **Microsoft.Graphics.Win2D**. See the [runtime notices](https://github.com/dotnet/runtime/blob/main/THIRD-PARTY-NOTICES.TXT), [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) and [Win2D](https://github.com/microsoft/Win2D) for their licences and components.
+- **swift-f0** includes its MIT-licensed ONNX pitch model (~135 KB) in the wheel. Stem separation weights download on demand as described in section 3.
+
+---
+
 ## 2. Swift macOS App Components (`app/`)
 
 - **CTinySoundFont** (`app/Sources/CTinySoundFont/include/tsf.h`, pinned commit `790a219810cb0fca5defa8cdbd88e2487e5efc7a`, `sha256:70d55963c98f60ebb81518eaa1f25d46888d5180eb5f5289fd6b74ffc177d197`) — **MIT License** (`schellingb/TinySoundFont`, `Copyright (C) 2017-2025 Bernhard Schelling`, based on SFZero by Steve Folta, `Copyright (C) 2012 Steve Folta`, MIT License):

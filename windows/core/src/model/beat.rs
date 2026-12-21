@@ -479,6 +479,27 @@ fn default_section() -> BeatSection {
         chords: vec![None], mute: vec![], fills: None, extra: Extra::new() }
 }
 
+impl BeatDocument {
+    /// The Windows mixer cannot render Mac audio clips or Audio Units. Keep their state opaque.
+    pub fn needs_mac_audio(&self) -> bool {
+        fn present(value: &Value) -> bool {
+            match value {
+                Value::Null => false,
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(fields) => !fields.is_empty(),
+                _ => true,
+            }
+        }
+        fn inserts(v: &Value) -> bool { v.get("au_inserts").is_some_and(present) }
+        self.audio_clips.as_ref().is_some_and(present)
+            || self.instruments.iter().flatten().any(|i| i.au_instrument.is_some())
+            || self.master.as_ref().is_some_and(inserts)
+            || self.mixer.iter().flat_map(|rows| rows.values()).any(inserts)
+            || self.extra.get("au_inserts").is_some_and(present)
+            || self.tracks.iter().any(|row| ["au_instrument", "au_inserts"].iter().any(|k| row.extra.get(*k).is_some_and(present)))
+    }
+}
+
 /// A deterministic starter beat, with the same named templates as the Mac and Python engine.
 pub fn starter_beat(template: &str) -> BeatDocument {
     let preset = match template { "boombap" => "boombap", "trap" => "trap", "lofi" => "lofi", _ => "boombap" };
@@ -607,5 +628,16 @@ mod tests {
         assert_eq!(Chord::parse("Bbmaj7").unwrap().root, Some(10));
         assert_eq!(Chord::parse("N.C.").unwrap().root, None);
         assert!(Chord::parse("Cunknown").is_none());
+    }
+
+    #[test]
+    fn empty_mac_tracks_and_insert_lists_do_not_block_a_native_beat() {
+        let mut doc = starter_beat("lofi");
+        doc.audio_tracks = Some(serde_json::json!([{"id":"empty"}]));
+        doc.audio_clips = Some(serde_json::json!([]));
+        doc.master = Some(serde_json::json!({"au_inserts":[]}));
+        assert!(!doc.needs_mac_audio());
+        doc.audio_clips = Some(serde_json::json!([{"track_id":"empty"}]));
+        assert!(doc.needs_mac_audio());
     }
 }

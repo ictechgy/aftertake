@@ -315,7 +315,8 @@ impl SongApp {
             "has_sections": self.has_sections(),
             "has_lyrics": self.has_lyrics(),
         });
-        json!({
+        let (missing, stale) = self.master_guards();
+        let mut state = json!({
             "open": true,
             "project": {
                 "dir": self.root.as_ref().map(|r| r.to_string_lossy().into_owned()),
@@ -365,7 +366,10 @@ impl SongApp {
             "marks_unreadable": self.marks_unreadable,
             "easy_sounds": easy_sounds,
             "note_keys": note_keys(),
-        })
+        });
+        state["missing_chosen_marks"] = json!(missing);
+        state["stale_chosen_marks"] = json!(stale);
+        state
     }
 
     /// The release checklist as JSON.

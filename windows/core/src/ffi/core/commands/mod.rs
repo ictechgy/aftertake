@@ -130,7 +130,12 @@ pub enum Command {
     },
     // the engine
     /// Save marks and master the current song, with the same guards as Link.
-    StartMaster,
+    StartMaster {
+        #[serde(default)]
+        allow_stale: bool,
+        #[serde(default)]
+        export_folder: Option<String>,
+    },
     /// Starts an engine command and answers at once with its job number; its lines and its end come as events.
     RunEngine {
         args: Vec<String>,
@@ -268,7 +273,7 @@ impl Core {
                 self.compute_spectrogram(slot, &analysis::spectrogram_options(fft_size, hop, rows, f_min, f_max, floor_db))
             }
             // the engine (engine.rs)
-            C::StartMaster => self.start_master(None),
+            C::StartMaster { allow_stale, export_folder } => self.start_master(None, allow_stale, export_folder),
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => self.cancel_engine(job),
             C::ListStemRunners => self.list_stem_runners(),

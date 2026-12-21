@@ -18,6 +18,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/build-lgpl-ffmpeg-win.sh"
       # what the generators and the core's tests read
       - "app/Localizable.xcstrings"
       - "app/Resources/AppIcon.icns"
@@ -38,6 +39,7 @@ on:
       - "scripts/export-winui-icons.py"
       - "scripts/bundle-win-engine.py"
       - "scripts/build-win.ps1"
+      - "scripts/build-lgpl-ffmpeg-win.sh"
       - "app/Localizable.xcstrings"
       - "app/Resources/AppIcon.icns"
       - "app/Sources/AfterTake/UI/Theme.swift"
@@ -86,23 +88,23 @@ jobs:
 
       - name: Test
         run: |
-          cargo build --manifest-path windows/Cargo.toml --locked --lib
-          cargo test --manifest-path windows/Cargo.toml --locked
+          cargo build --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --lib
+          cargo test --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked
         env:
           AFTERTAKE_REQUIRE_ENGINE: "1"      # tests/real_engine.rs fails, not skips, if the engine is not found
 
       - name: Clippy
         run: |
           rustup component add clippy
-          cargo clippy --manifest-path windows/Cargo.toml --locked --all-targets -- -D warnings
+          cargo clippy --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --all-targets -- -D warnings
 
       # every crate's licence, as cargo reports it (the test above fails on one that is not permissive)
       - name: Crates and licences
-        run: cargo test --manifest-path windows/Cargo.toml --locked --test licenses -- --nocapture
+        run: cargo test --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --test licenses -- --nocapture
 
       # the library the WinUI 3 app loads: aftertake_core.dll, built with MSVC (libaftertake_core.dylib on the Mac)
       - name: Build the library
-        run: cargo build --manifest-path windows/Cargo.toml --locked --release
+        run: cargo build --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --release
       # the C ABI: every function aftertake_core.h declares is in the library's export table
       # (aftertake_core_abi_version, aftertake_core_command, aftertake_core_transport_snapshot, ...), and no
       # aftertake_core_* symbol is exported that the header does not declare
@@ -156,7 +158,7 @@ jobs:
         with:
           dotnet-version: "8.0.x"
       - name: Build the library
-        run: cargo build --manifest-path windows/Cargo.toml --locked --release
+        run: cargo build --config windows/.cargo/config.toml --manifest-path windows/Cargo.toml --locked --release
       # writes windows/WinUI/Strings/<locale>/Resources.resw and strings.manifest.json
       - name: WinUI strings
         run: python scripts/export-winui-strings.py
@@ -173,7 +175,7 @@ jobs:
   windows-bundle:
     name: Windows bundle (win-x64, ml-onnx)
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -214,21 +216,67 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1 -DryRun -Zip
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make diffutils patch tar gzip xz curl pkgconf
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: build/ffmpeg-lgpl-win-x64
+          key: ffmpeg-lgpl-mingw64-${{ hashFiles('scripts/build-lgpl-ffmpeg-win.sh') }}
+      - name: Build LGPL FFmpeg from verified sources
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh
+      - name: Verify LGPL FFmpeg including cached builds
+        shell: msys2 {0}
+        run: bash scripts/build-lgpl-ffmpeg-win.sh --verify-only
       - name: Build the bundle
         shell: pwsh
-        run: pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests
-      # -SkipTests left the bundle's smoke test out of the build (and the core's tests, which the core job runs)
+        run: |
+          pwsh -File scripts/build-win.ps1 -Configuration Release -MlExtra ml-onnx -SkipTests -Zip -RequireCustomFfmpeg -FfmpegPath build/ffmpeg-lgpl-win-x64/bin/ffmpeg.exe
       - name: Check the bundle and run it
-        run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --run-smoke
-      - name: Run AfterTake.exe --self-check
+        run: python scripts/bundle-win-engine.py --verify windows/dist/AfterTake-win-x64 --require-custom-ffmpeg --run-smoke
+      - name: Check native runtime dependencies
         shell: pwsh
         run: |
-          foreach ($f in @('AfterTake.exe', 'aftertake_core.dll', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
-            $p = Join-Path 'windows\dist\AfterTake-win-x64' $f
-            if (-not (Test-Path -LiteralPath $p)) { throw "Missing bundle file: $p" }
+          $root = 'windows/dist/AfterTake-win-x64'
+          $site = "$root/engine/python/Lib/site-packages"
+          function Show-Imports([string]$file, [bool]$enforce) {
+            $imports = & dumpbin /nologo /dependents $file
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin failed for $file" }
+            $imports | Write-Host
+            if ($enforce -and ($imports -match '^\s*(vcruntime|msvcp|msvcr\d|concrt|vcomp|libgcc|libstdc|libwinpthread|msys-|cygwin).*\.dll\s*$')) {
+              throw "Unexpected runtime DLL in $file"
+            }
           }
-          $exe = (Resolve-Path 'windows\dist\AfterTake-win-x64\AfterTake.exe').Path
-          $proc = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
+          Show-Imports "$root/aftertake_core.dll" $true
+          $stretch = @(Get-ChildItem "$site/aftertake_engine/_native/prebuilt/win32-amd64/aftertake_stretch-*.dll")
+          if ($stretch.Count -ne 1) { throw 'Expected one native stretch library' }
+          Show-Imports $stretch[0].FullName $true
+          Show-Imports "$root/engine/ffmpeg.exe" $true
+          Show-Imports "$site/onnxruntime/capi/onnxruntime.dll" $false
+          Show-Imports "$site/onnxruntime/capi/onnxruntime_pybind11_state.pyd" $false
+      - name: Run AfterTake.exe --self-check from extracted ZIP
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP ("한글 사용자 ! " + [guid]::NewGuid())
+          [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'windows/dist/AfterTake-win-x64.zip').Path, $dest)
+          $app = Join-Path $dest 'AfterTake-win-x64'
+          $exe = Join-Path $app 'AfterTake.exe'
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
           Write-Host "AfterTake.exe --self-check: exit 0"
-      # Windows bundle artifact upload is intentionally omitted until it ships with a verified LGPL FFmpeg build.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aftertake-bundle-win-x64
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            windows/dist/AfterTake-win-x64.zip
+            windows/dist/AfterTake-win-x64.zip.sha256
+            windows/dist/AfterTake-win-x64/bundle-manifest.json

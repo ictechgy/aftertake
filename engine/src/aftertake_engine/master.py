@@ -138,7 +138,7 @@ def chosen(project: Project) -> list[dict]:
         if not cid or cid == "original":
             continue
         c = by_id.get(cid)
-        ok = c is not None and (project.root / c["file"]).exists()
+        ok = c is not None and (project.root / c["file"]).is_file()
         out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "file": c["file"] if ok else None})
     return out
 
@@ -257,6 +257,12 @@ def stale_chosen_marks(project: Project) -> list[dict]:
         if why := stale_reasons(m, c):
             out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "why": why})
     return out
+
+
+def require_chosen_files(fixes: list[dict]) -> None:
+    if missing := [str(f["number"]) for f in fixes if not f["file"]]:
+        raise ProjectError(tr("마커 {marks}의 수정본 파일이 없어요. 다시 만들거나 원본으로 대체해야 저장할 수 있어요.",
+                              marks=", ".join(missing)))
 
 
 def refuse_stale(project: Project, allow_stale: bool) -> None:
@@ -445,7 +451,9 @@ def _composite(project: Project) -> tuple[np.ndarray, list[dict], np.ndarray]:
     meta = project.meta
     sr, ch = int(meta["sample_rate"]), int(meta["channels"])
     x = decode(project.audio_path, sr, ch)
-    members = _members(project, chosen(project))
+    fixes = chosen(project)
+    require_chosen_files(fixes)
+    members = _members(project, fixes)
     by_id = {c["id"]: c for c in project.candidates}
     number = {m["id"]: n for n, m in enumerate(project.marks, 1)}
     cache: dict[str, np.ndarray] = {}
@@ -728,6 +736,7 @@ def build(project: Project, allow_stale: bool = False) -> dict:
     since it was made (stale_chosen_marks) is refused unless `allow_stale` (the user chose to keep the old fix
     as made; the 완성본 then notes it as `stale`)."""
     with _building(project):
+        require_chosen_files(chosen(project))
         refuse_stale(project, allow_stale)
         return _build(project)
 
@@ -1203,6 +1212,7 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
     if not base.is_dir():
         raise ProjectError(tr("폴더가 없어요: {path}", path=base))
     with _building(project):
+        require_chosen_files(chosen(project))
         refuse_stale(project, allow_stale)
         st = status(project)
         m = _build(project) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}

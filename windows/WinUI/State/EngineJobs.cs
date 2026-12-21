@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using AfterTake.Core;
+using System.IO;
 
 namespace AfterTake;
 
@@ -74,7 +75,8 @@ internal sealed class EngineJobs
         {
             Busy = false;
             Job = null;
-            Progress = ev["ok"]?.GetValue<bool>() == true ? "작업이 끝났어요" : ev["error"]?.ToJsonString() ?? "작업을 마치지 못했어요";
+            Progress = ev["ok"]?.GetValue<bool>() == true ? Strings.T("작업이 끝났어요") :
+                ErrorMessage(ev["error"]?["code"]?.GetValue<string>());
         }
         return active;
     }
@@ -82,8 +84,30 @@ internal sealed class EngineJobs
     /// <summary>Asks the core to stop the job followed.</summary>
     public void Cancel()
     {
-        if (Job is long jobId) _core.Command(new { type = "CancelEngine", job = jobId });
+        if (Job is long jobId && _core.Command(new { type = "CancelEngine", job = jobId })["cancelled"]?.GetValue<bool>() == true)
+            Progress = Strings.T("취소하는 중…");
     }
+
+    public static string ErrorMessage(Exception error) => error switch
+    {
+        CoreException core => ErrorMessage(core.Code),
+        IOException or UnauthorizedAccessException => ErrorMessage("io"),
+        System.Text.Json.JsonException => ErrorMessage("decode"),
+        _ => ErrorMessage("internal"),
+    };
+
+    public static string ErrorMessage(string? code) => Strings.T(code switch
+    {
+        "io" or "encode" or "invalid_name" => "파일 위치와 쓰기 권한, 남은 저장 공간을 확인해 주세요.",
+        "decode" or "unsupported_schema_version" => "프로젝트를 읽지 못했어요. 파일과 앱 버전을 확인해 주세요.",
+        "engine_not_found" or "engine_spawn" => "엔진을 시작하지 못했어요. ZIP 파일 전체를 다시 풀어 주세요.",
+        "engine_cancelled" => "작업을 취소했어요",
+        "engine_timed_out" => "처리 시간이 초과됐어요. 다시 시도해 주세요.",
+        "no_project" => "곡을 먼저 열어 주세요.",
+        "mac_beat_audio" => "이 비트에는 Windows에서 재생할 수 없는 오디오 클립이나 Audio Unit이 있어요. 모든 소리를 포함하려면 Mac에서 WAV나 곡으로 내보내세요.",
+        "output_error" => "오디오 출력 장치를 확인한 뒤 다시 재생해 주세요.",
+        _ => "작업을 마치지 못했어요. 입력 파일을 확인한 뒤 다시 시도해 주세요.",
+    });
 
     /// <summary>The retake dialog waits for its commit: every retake's <c>engine_done</c> is handed to it.</summary>
     public void AwaitRetake(Action<JsonObject> done) => _retakeDone = done;

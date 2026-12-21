@@ -1049,7 +1049,6 @@ impl SongApp {
         if self.files.is_none() {
             return;
         }
-        self.session_dirty = false;
         let selection = self.selection.map(|(a, b)| SessionRange {
             start: round_to(a, 4),
             end: round_to(b, 4),
@@ -1086,7 +1085,7 @@ impl SongApp {
             extra: Default::default(),
         };
         if let Some(f) = self.files.as_mut() {
-            let _ = f.write("session.json", &session);
+            self.session_dirty = f.write("session.json", &session).is_err();
         }
     }
 

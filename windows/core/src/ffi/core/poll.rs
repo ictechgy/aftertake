@@ -149,11 +149,17 @@ impl Core {
         inner.seq += 1;
         let seq = inner.seq;
         if let Some(beat) = inner.beat.as_ref() {
+            if beat.take_output_failure() {
+                self.shared.push(json!({"type": "output_error"}));
+            }
             let state = beat.mixer.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
             return Snapshot { seq, time: state.time, duration: state.duration, level_l: state.level_l, level_r: state.level_r,
                 playing: state.is_playing, project_open: true, sample_rate: crate::beat::schedule::SAMPLE_RATE, ..Snapshot::default() };
         }
         let Some(s) = inner.session.as_mut() else { return Snapshot { seq, ..Snapshot::default() } };
+        if s.player().take_output_failure() {
+            self.shared.push(json!({"type": "output_error"}));
+        }
         if s.transport.tick() {
             self.shared.push(json!({"type": "playing_changed", "playing": s.transport.is_playing(), "time": s.transport.cursor()}));
         }

@@ -202,6 +202,7 @@ $script:GuiFailed = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchRows = New-Object 'System.Collections.Generic.List[string]'
 
 function Record-Result([string]$name, [bool]$ok, [string]$detail) {
+    $detail = $detail -replace '(?i)(pin[ =:]+)\d+', '$1[redacted]'
     if ($ok) {
         $script:GuiPassed.Add($name)
         Write-Host ("[PASS] {0}: {1}" -f $name, $detail)
@@ -565,24 +566,30 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
         # 2. Link Dialog (P0-5)
         try {
             Invoke-Button $linkBtn 300
-            $pinBefore = Wait-TextMatching -ProcessId $proc.Id -Regex 'PIN \d{6}' -TimeoutMs 6000
-            $texts = Get-AllTexts $proc.Id
-            $uriLine = ($texts | Where-Object { $_ -match '^aftertake://' } | Select-Object -First 1)
-            $hasPrivateLan = $false
-            if ($uriLine -and $uriLine -match 'https?://(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)') {
-                $hasPrivateLan = $true
+            $notice = Wait-TextMatching -ProcessId $proc.Id -Regex 'Phone app connection coming soon|AfterTake Link.*iPhone|iPhone.*AfterTake Link' -TimeoutMs 2000
+            if ($notice) {
+                $closed = Close-DialogIfPresent $proc.Id
+                Record-Result '2. Phone Link gated' $closed 'Coming soon notice'
+            } else {
+                $pinBefore = Wait-TextMatching -ProcessId $proc.Id -Regex 'PIN \d{6}' -TimeoutMs 6000
+                $texts = Get-AllTexts $proc.Id
+                $uriLine = ($texts | Where-Object { $_ -match '^aftertake-link://' } | Select-Object -First 1)
+                $hasPrivateLan = $false
+                if ($uriLine -and $uriLine -match 'https?://(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)') {
+                    $hasPrivateLan = $true
+                }
+                $rotateBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Rotate PIN') -TimeoutMs 3000
+                $pinAfter = $pinBefore
+                if ($null -ne $rotateBtn) {
+                    Invoke-Button $rotateBtn 300
+                    $pinAfter = Wait-TextMatching -ProcessId $proc.Id -Regex 'PIN \d{6}' -TimeoutMs 4000
+                }
+                $stopBtn = Find-Button -ProcessId $proc.Id -ExactNames @('Stop Link')
+                if ($null -ne $stopBtn) { Invoke-Button $stopBtn 200 }
+                $closed = Close-DialogIfPresent $proc.Id
+                $linkOk = ($null -ne $uriLine) -and ($null -ne $pinBefore) -and ($null -ne $pinAfter) -and ($pinBefore -ne $pinAfter) -and (-not $hasPrivateLan) -and $closed
+                Record-Result '2. Link Dialog (Tailscale-default & PIN rotate)' $linkOk ("rotated={0} lanInUri={1}" -f ($pinBefore -ne $pinAfter), $hasPrivateLan)
             }
-            $rotateBtn = Wait-Button -ProcessId $proc.Id -ExactNames @('Rotate PIN') -TimeoutMs 3000
-            $pinAfter = $pinBefore
-            if ($null -ne $rotateBtn) {
-                Invoke-Button $rotateBtn 300
-                $pinAfter = Wait-TextMatching -ProcessId $proc.Id -Regex 'PIN \d{6}' -TimeoutMs 4000
-            }
-            $stopBtn = Find-Button -ProcessId $proc.Id -ExactNames @('Stop Link')
-            if ($null -ne $stopBtn) { Invoke-Button $stopBtn 200 }
-            $closed = Close-DialogIfPresent $proc.Id
-            $linkOk = ($null -ne $pinBefore) -and ($null -ne $pinAfter) -and ($pinBefore -ne $pinAfter) -and (-not $hasPrivateLan) -and $closed
-            Record-Result '2. Link Dialog (Tailscale-default & PIN rotate)' $linkOk ("before='{0}' after='{1}' lanInUri={2}" -f $pinBefore, $pinAfter, $hasPrivateLan)
         }
         catch {
             Close-DialogIfPresent $proc.Id | Out-Null

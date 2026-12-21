@@ -127,7 +127,11 @@ fn seconds(name: &str, v: Option<f64>, default: f64) -> Result<Duration> {
 }
 
 fn error_value(e: &CoreError) -> Value {
-    json!({"code": e.code(), "message": e.to_string()})
+    let mut error = json!({"code": e.code(), "message": e.to_string()});
+    if let CoreError::MissingFixes(numbers) | CoreError::StaleFixes(numbers) = e {
+        error["marks"] = json!(numbers);
+    }
+    error
 }
 
 /// `{"ok":false,"error":{…}}`.

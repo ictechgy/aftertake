@@ -11,7 +11,7 @@ impl Core {
     pub(super) fn play(&self) -> Result<Value> {
         self.with_session(|s| {
             s.transport.play();
-            Ok(json!({"playing": true, "output_error": s.player().output_error()}))
+            Ok(json!({"playing": s.transport.is_playing(), "output_error": s.player().output_error()}))
         })
     }
 

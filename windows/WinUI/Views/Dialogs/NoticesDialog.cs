@@ -1,6 +1,7 @@
 // NoticesDialog.cs: 이용 안내 · 고지 (the terms, the third-party notices, the licence).
 
 using System;
+using AfterTake.Core;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
@@ -8,7 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace AfterTake;
 
-/// <summary>Three pages in one dialog: what the app says about itself and the models it downloads, then
+/// <summary>Four pages in one dialog: what the app says about itself and the models it downloads, then
 /// THIRD_PARTY_NOTICES.md and LICENSE as they are beside the program.</summary>
 internal static class NoticesDialog
 {
@@ -33,7 +34,7 @@ internal static class NoticesDialog
         var bodyPanel = new StackPanel { Spacing = 10 };
         var sectionPicker = new ComboBox
         {
-            ItemsSource = new[] { "이용 안내 · 면책", "오픈소스 · 서드파티 고지", "AfterTake 라이선스" },
+            ItemsSource = new[] { Strings.T("이용 안내 · 면책"), Strings.T("오픈소스 · 서드파티 고지"), Strings.T("내장 엔진 패키지 목록"), Strings.T("AfterTake 라이선스") },
             SelectedIndex = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
@@ -53,7 +54,7 @@ internal static class NoticesDialog
                 bodyPanel.Children.Add(new TextBlock { Text = "2. AI 모델 온디맨드 다운로드 고지", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
                 bodyPanel.Children.Add(new TextBlock
                 {
-                    Text = "AfterTake 설치 파일 안에는 AI 모델 가중치가 들어 있지 않습니다. 로컬 AI 기능을 처음 실행할 때 제3자 저장소(Hugging Face 등)에서 SHA-256 검증을 거쳐 사용자 캐시 폴더(%LOCALAPPDATA%\\AfterTake\\models\\)로 직접 내려받습니다.",
+                    Text = Strings.T("Windows 번들에는 swift-f0 음정 분석용 ONNX 모델(약 135 KB, MIT)이 포함돼요. 스템 분리 모델은 해당 기능을 처음 사용할 때 별도로 내려받아요."),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = Ui.Brush("AfterTakeSubBrush"),
                 });
@@ -80,10 +81,8 @@ internal static class NoticesDialog
             }
             else
             {
-                string fileName = index == 1 ? "THIRD_PARTY_NOTICES.md" : "LICENSE";
-                string text = LoadNoticeText(fileName) ?? (index == 1
-                    ? "THIRD_PARTY_NOTICES.md 파일을 찾지 못했어요. 배포 폴더의 안내 문서를 확인해 주세요."
-                    : "LICENSE 파일을 찾지 못했어요. AfterTake는 MIT 라이선스로 배포됩니다.");
+                string fileName = index switch { 1 => "THIRD_PARTY_NOTICES.md", 2 => "engine/THIRD_PARTY_PYTHON.md", _ => "LICENSE" };
+                string text = LoadNoticeText(fileName) ?? Strings.T("라이선스 문서를 찾지 못했어요. ZIP 파일 전체를 다시 풀어 주세요.");
                 bodyPanel.Children.Add(new TextBlock
                 {
                     Text = text,
@@ -95,7 +94,7 @@ internal static class NoticesDialog
             }
         }
 
-        sectionPicker.SelectionChanged += (_, _) => RenderTab(Math.Clamp(sectionPicker.SelectedIndex, 0, 2));
+        sectionPicker.SelectionChanged += (_, _) => RenderTab(Math.Clamp(sectionPicker.SelectedIndex, 0, 3));
         RenderTab(0);
 
         var root = new StackPanel { Spacing = 10, Width = 580 };
@@ -105,7 +104,7 @@ internal static class NoticesDialog
         {
             Title = Ui.T("이용 안내 · 라이선스 및 모델 고지", "이용 안내 · 라이선스 및 모델 고지"),
             Content = root,
-            CloseButtonText = "닫기",
+            CloseButtonText = Strings.T("닫기"),
             XamlRoot = owner.XamlRoot,
         }.ShowAsync();
     }

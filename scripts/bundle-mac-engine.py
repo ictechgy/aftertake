@@ -664,43 +664,7 @@ def place_ffmpeg_notices(out: Path, custom: Path | None, license_: str, required
     return [src.name for src in sources]
 
 
-def ffmpeg_info(path: Path) -> dict:
-    """What an ffmpeg is: {"version", "configuration", "license"}. `<ffmpeg> -hide_banner -version` gives the
-    version and the configure line; the licence comes from that line (--enable-gpl, --enable-nonfree,
-    --enable-version3) and from the licence string every FFmpeg library compiles in ("LGPL version 2.1 or
-    later", "GPL version 2 or later", "nonfree and unredistributable"), which is read from the file's bytes,
-    so a program that cannot run here is still judged. `license`: LGPL-2.1+, LGPL-3.0+, GPL, nonfree, unknown."""
-    version = configuration = None
-    try:
-        r = subprocess.run([str(path), "-hide_banner", "-version"], capture_output=True, text=True, timeout=60,
-                           env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL)
-        if r.returncode == 0:
-            m = re.search(r"^ffmpeg version (\S+)", r.stdout, re.M)
-            version = m.group(1) if m else None
-            m = re.search(r"^configuration:(.*)$", r.stdout, re.M)
-            configuration = m.group(1).strip() if m else None
-    except (OSError, subprocess.SubprocessError):
-        pass
-    try:
-        data = path.read_bytes()
-    except OSError:
-        data = b""
-    if configuration is None:      # the configure line is compiled in as one string of options
-        found = [m.group(0).decode("ascii", "replace") for m in re.finditer(rb"--[a-z][\x20-\x7e]{2,}", data)
-                 if b"able-" in m.group(0)]
-        configuration = max(found, key=len) if found else None
-    cfg = f" {configuration or ''} "
-    if " --enable-nonfree " in cfg or b"nonfree and unredistributable" in data:
-        license_ = "nonfree"
-    elif " --enable-gpl " in cfg or re.search(rb"(?<!L)GPL version [23] or later", data):
-        license_ = "GPL"
-    elif " --enable-version3 " in cfg or b"LGPL version 3 or later" in data:
-        license_ = "LGPL-3.0+"
-    elif b"LGPL version 2.1 or later" in data:
-        license_ = FFMPEG_LGPL
-    else:
-        license_ = "unknown"
-    return {"version": version, "configuration": configuration, "license": license_}
+ffmpeg_info = _win.ffmpeg_info
 
 
 def check_ffmpeg_license(info: dict, path: Path, required: bool) -> None:
@@ -717,108 +681,14 @@ def check_ffmpeg_license(info: dict, path: Path, required: bool) -> None:
     print(f"warning: {what}: shipping it puts the bundle under that licence's terms", file=sys.stderr)
 
 
-def git_state(root: Path = ROOT) -> dict:
-    """The commit the bundle is made from and whether the tree had changes (the research notes RESEARCH*, never
-    part of the app, are not counted). None for both outside a git checkout."""
-    try:
-        commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
-                                timeout=30, check=True).stdout.strip()
-        status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", ".", ":(exclude)RESEARCH*"],
-                                capture_output=True, text=True, timeout=60, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {"git_commit": None, "git_dirty": None}
-    return {"git_commit": commit or None, "git_dirty": bool(status.strip())}
-
-
-# -- the Python packages' licences (THIRD_PARTY_PYTHON.md) -------------------------------------------------------
-LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|copyright|authors|thirdpartynotices|third_party_notices)"
-                          r"([._-].*)?$", re.I)
-APACHE_TEXT = (b"Apache License", b"Version 2.0, January 2004")
-# packages that carry no licence file of their own and what stands in for it
-OWN_PACKAGE = "aftertake-engine"
-
-
-def _metadata(dist: Path):
-    from email.parser import HeaderParser
-
-    try:
-        return HeaderParser().parsestr((dist / "METADATA").read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return None
-
-
-def _license_of(meta) -> str:
-    if meta is None:
-        return "UNKNOWN"
-    if meta.get("License-Expression"):
-        return " ".join(meta["License-Expression"].split())
-    text = (meta.get("License") or "").strip()
-    if text and "\n" not in text and len(text) <= 80 and text.upper() != "UNKNOWN":
-        return text
-    classifiers = [c.split("::")[-1].strip() for c in meta.get_all("Classifier") or [] if c.startswith("License ::")]
-    if classifiers:
-        return "; ".join(dict.fromkeys(classifiers))
-    return text.splitlines()[0][:80] if text and text.upper() != "UNKNOWN" else "UNKNOWN"
-
-
-def _top_levels(dist: Path) -> list[str]:
-    names: list[str] = []
-    top = dist / "top_level.txt"
-    if top.is_file():
-        names = [n.strip() for n in top.read_text(encoding="utf-8", errors="replace").split() if n.strip()]
-    elif (dist / "RECORD").is_file():
-        for line in (dist / "RECORD").read_text(encoding="utf-8", errors="replace").splitlines():
-            first = line.split(",", 1)[0].split("/", 1)[0]
-            if first and not first.endswith((".dist-info", ".data")) and first not in names and first != "..":
-                names.append(first.removesuffix(".py"))
-    return names
+git_state = _win.git_state
+_apache_text = _win._apache_text
+_is_apache = _win._is_apache
+OWN_PACKAGE = _win.OWN_PACKAGE
 
 
 def python_packages(out: Path, minor: str) -> list[dict]:
-    """Every installed distribution in the bundle's site-packages: name, version, licence, licence files (in its
-    .dist-info, its licenses/ folder, and beside its top-level packages), as paths relative to the bundle."""
-    site = out / site_rel(minor)
-    found = []
-    for dist in sorted(site.glob("*.dist-info")) if site.is_dir() else []:
-        meta = _metadata(dist)
-        name = (meta.get("Name") if meta else None) or dist.name.split("-")[0]
-        version = (meta.get("Version") if meta else None) or dist.name[:-len(".dist-info")].split("-")[-1]
-        files: set[Path] = set()
-        for declared in (meta.get_all("License-File") or []) if meta else []:
-            for cand in (dist / "licenses" / declared, dist / declared):
-                if cand.is_file():
-                    files.add(cand)
-        for p in dist.rglob("*"):
-            if p.is_file() and (LICENSE_NAME.match(p.name) or "licenses" in p.relative_to(dist).parts[:-1]):
-                files.add(p)
-        for top in _top_levels(dist):
-            folder = site / top
-            if not folder.is_dir():
-                continue
-            for p in folder.iterdir():
-                if p.is_file() and LICENSE_NAME.match(p.name):
-                    files.add(p)
-                elif p.is_dir() and p.name.lower() in ("licenses", "license", "licences"):
-                    files.update(q for q in p.rglob("*") if q.is_file())
-        found.append({"name": name, "version": version, "license": _license_of(meta),
-                      "files": sorted(f.relative_to(out).as_posix() for f in files)})
-    return found
-
-
-def _apache_text(out: Path, packages: list[dict]) -> str | None:
-    for pkg in packages:
-        for rel in pkg["files"]:
-            try:
-                head = (out / rel).read_bytes()[:4096]
-            except OSError:
-                continue
-            if all(t in head for t in APACHE_TEXT):
-                return rel
-    return None
-
-
-def _is_apache(license_: str) -> bool:
-    return "apache" in license_.lower()
+    return _win.packages_at(out, out / site_rel(minor))
 
 
 def license_fallback(pkg: dict, apache: str | None) -> str | None:

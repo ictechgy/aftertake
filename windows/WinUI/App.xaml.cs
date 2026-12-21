@@ -26,7 +26,7 @@ public partial class App : Application
         {
             LogCrash("Xaml.UnhandledException", e.Exception, e.Message);
             e.Handled = true;
-            _window?.ShowError(e.Message);
+            _window?.ShowError(EngineJobs.ErrorMessage(e.Exception));
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
             LogCrash("AppDomain.UnhandledException", e.ExceptionObject as Exception, e.ExceptionObject?.ToString());
@@ -37,7 +37,9 @@ public partial class App : Application
     private static string? CrashLogPath()
     {
         string? logPath = Environment.GetEnvironmentVariable("AFTERTAKE_CRASH_LOG");
-        return string.IsNullOrWhiteSpace(logPath) ? null : logPath;
+        return string.IsNullOrWhiteSpace(logPath)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterTake", "logs", $"crash-{DateTime.UtcNow:yyyy-MM-dd}.log")
+            : logPath;
     }
 
     internal static void LogCrash(string source, Exception? ex, string? message)
@@ -48,6 +50,7 @@ public partial class App : Application
             string entry = $"[{DateTimeOffset.UtcNow:O}] {source}: {message}\n{ex}\n\n";
             lock (LogLock)
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(logPath))!);
                 File.AppendAllText(logPath, entry);
             }
         }

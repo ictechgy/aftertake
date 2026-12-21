@@ -22,4 +22,94 @@ T: "dict[str, tuple[str, str, str]]" = {
     ),
     # WinUI compares peak envelopes until sample-level diff data exists (dB stays hidden).
     "피크 비교": ("Peak compare", "ピーク比較", "峰值比较"),
+    "완성본 저장…": (
+        "Save finished song…",
+        "完成版を保存…",
+        "保存成品…",
+    ),
+    "폴더 열기": (
+        "Open folder",
+        "フォルダを開く",
+        "打开文件夹",
+    ),
+    "이 곡의 완성본을 만들까요?": (
+        "Create the finished version of this song?",
+        "この曲の完成版を作成しますか？",
+        "要生成这首歌的成品吗？",
+    ),
+    "취소하고 다시 만들기": (
+        "Cancel and rebuild fixes",
+        "キャンセルして作り直す",
+        "取消并重新生成",
+    ),
+    "이 비트에는 Windows에서 재생할 수 없는 오디오 클립이나 Audio Unit이 있어요. 모든 소리를 포함하려면 Mac에서 WAV나 곡으로 내보내세요.": (
+        "This beat has audio clips or Audio Units that Windows cannot play. Export the WAV or song on a Mac to include all sounds.",
+        "このビートにはWindowsで再生できないオーディオクリップまたはAudio Unitがあります。すべての音を含めるにはMacでWAVまたは曲に書き出してください。",
+        "此节拍含有 Windows 无法播放的音频片段或 Audio Unit。请在 Mac 上导出 WAV 或歌曲以保留所有声音。",
+    ),
+    "오디오 출력 장치를 확인한 뒤 다시 재생해 주세요.": (
+        "Check your audio output device and press Play again.",
+        "音声出力デバイスを確認して、もう一度再生してください。",
+        "请检查音频输出设备，然后重新播放。",
+    ),
+    "가져온 프로젝트 폴더를 찾지 못했어요. 곡 목록에서 다시 열어 주세요.": (
+        "Couldn’t find the imported project folder. Reopen it from the library.",
+        "読み込んだプロジェクトのフォルダが見つかりません。曲一覧から開き直してください。",
+        "找不到导入的项目文件夹。请从曲库重新打开。",
+    ),
+    "작업이 끝났어요": (
+        "Task complete",
+        "処理が完了しました",
+        "任务已完成",
+    ),
+    "작업을 취소했어요": (
+        "Task canceled",
+        "処理をキャンセルしました",
+        "任务已取消",
+    ),
+    "작업을 마치지 못했어요. 입력 파일을 확인한 뒤 다시 시도해 주세요.": (
+        "Couldn’t complete the task. Check the input file and try again.",
+        "処理を完了できませんでした。入力ファイルを確認して再試行してください。",
+        "无法完成任务。请检查输入文件后重试。",
+    ),
+    "처리 시간이 초과됐어요. 다시 시도해 주세요.": (
+        "Processing timed out. Try again.",
+        "処理がタイムアウトしました。再試行してください。",
+        "处理超时。请重试。",
+    ),
+    "엔진을 시작하지 못했어요. ZIP 파일 전체를 다시 풀어 주세요.": (
+        "Couldn’t start the engine. Extract the entire ZIP again.",
+        "エンジンを起動できませんでした。ZIP全体をもう一度展開してください。",
+        "无法启动引擎。请重新解压整个 ZIP 文件。",
+    ),
+    "파일 위치와 쓰기 권한, 남은 저장 공간을 확인해 주세요.": (
+        "Check the file location, write permissions, and available disk space.",
+        "ファイルの場所、書き込み権限、空き容量を確認してください。",
+        "请检查文件位置、写入权限和可用空间。",
+    ),
+    "프로젝트를 읽지 못했어요. 파일과 앱 버전을 확인해 주세요.": (
+        "Couldn’t read the project. Check the files and app version.",
+        "プロジェクトを読み込めません。ファイルとアプリのバージョンを確認してください。",
+        "无法读取项目。请检查文件和应用版本。",
+    ),
+    "곡을 먼저 열어 주세요.": (
+        "Open a song first.",
+        "先に曲を開いてください。",
+        "请先打开歌曲。",
+    ),
+    "AfterTake를 시작하지 못했어요. ZIP 파일 전체를 다시 풀어 주세요.": (
+        "AfterTake couldn’t start. Extract the entire ZIP again.",
+        "AfterTakeを起動できませんでした。ZIP全体をもう一度展開してください。",
+        "AfterTake 无法启动。请重新解压整个 ZIP 文件。",
+    ),
+    "라이선스 문서를 찾지 못했어요. ZIP 파일 전체를 다시 풀어 주세요.": (
+        "Licence document missing. Extract the entire ZIP again.",
+        "ライセンス文書がありません。ZIP全体をもう一度展開してください。",
+        "未找到许可文件。请重新解压整个 ZIP 文件。",
+    ),
+    "Windows 번들에는 swift-f0 음정 분석용 ONNX 모델(약 135 KB, MIT)이 포함돼요. 스템 분리 모델은 해당 기능을 처음 사용할 때 별도로 내려받아요.": (
+        "The Windows bundle includes the swift-f0 ONNX pitch model (about 135 KB, MIT). Stem separation models download separately on first use.",
+        "Windows版には音程解析用のswift-f0 ONNXモデル（約135 KB、MIT）が含まれます。ステム分離モデルは初回使用時に別途ダウンロードされます。",
+        "Windows 版内置 swift-f0 ONNX 音高分析模型（约 135 KB，MIT）。分轨模型在首次使用时另行下载。",
+    ),
 }

@@ -212,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
     cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
     cd.add_argument("project")
-    ex = sub.add_parser("export", help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
+    ex = sub.add_parser("export", aliases=["export-master"], help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
+    ex.add_argument("--json", action="store_true")
     ex.add_argument("project")
     ex.add_argument("folder")
     ex.add_argument("--daw", choices=["reaper"], help="DAW 프로젝트 함께 내보내기 (reaper)")
@@ -511,12 +512,12 @@ def main(argv: list[str] | None = None) -> int:
                       + (f", 0 dBFS를 넘는 샘플 {o}개" if o else ""))
             for k in c["skipped"]:
                 print(f"건너뜀: {k['preset']} ({k['why']})")
-        elif args.cmd == "export":
+        elif args.cmd in ("export", "export-master"):
             from .master import export
 
             r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format,
                        allow_stale=args.allow_stale)
-            print(f"내보냄: {r['folder']}")
+            print(json.dumps({"folder": r["folder"]}, ensure_ascii=False) if args.json else f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run
 

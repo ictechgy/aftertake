@@ -141,7 +141,7 @@ impl Transport {
                 self.player.seek(self.cursor);
             }
             self.player.play();
-            self.is_playing = true;
+            self.is_playing = self.player.is_playing();
         }
     }
 

@@ -103,7 +103,7 @@ PE_FILES = (f"{PY}/python.exe", FFMPEG, UV_EXE, CORE, "AfterTake.exe")
 BASE_PINS = ("numpy", "imageio-ffmpeg", "mcp", "pyyaml", "mido", "python-stretch")
 # variables that would make the bundle's Python look elsewhere; cleared for --run-smoke
 SMOKE_DROP = ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONSAFEPATH", "VIRTUAL_ENV",
-              "AFTERTAKE_PROJECTS", "AFTERTAKE_FFMPEG", "IMAGEIO_FFMPEG_EXE", "AFTERTAKE_STRETCH_LIB",
+              "AFTERTAKE_ALLOW_EXTERNAL_BINARIES", "AFTERTAKE_PROJECTS", "AFTERTAKE_FFMPEG", "IMAGEIO_FFMPEG_EXE", "AFTERTAKE_STRETCH_LIB",
               "AFTERTAKE_NATIVE_CACHE", "AFTERTAKE_MODEL_CACHE", "AFTERTAKE_MCP_STATE")
 
 
@@ -647,6 +647,228 @@ def place_ffmpeg(out: Path, custom: Path | None) -> str:
     return source
 
 
+FFMPEG_LGPL = "LGPL-2.1+"
+FFMPEG_NOTICES = "engine/licenses/ffmpeg"
+FFMPEG_TEXTS = ("ffmpeg-COPYING.LGPLv2.1", "ffmpeg-LICENSE.md", "libogg-COPYING", "libvorbis-COPYING", "opus-COPYING")
+PYTHON_NOTICES = "engine/THIRD_PARTY_PYTHON.md"
+
+
+def ffmpeg_info(path: Path) -> dict:
+    """What an ffmpeg is: {"version", "configuration", "license"}. `<ffmpeg> -hide_banner -version` gives the
+    version and the configure line; the licence comes from that line (--enable-gpl, --enable-nonfree,
+    --enable-version3) and from the licence string every FFmpeg library compiles in ("LGPL version 2.1 or
+    later", "GPL version 2 or later", "nonfree and unredistributable"), which is read from the file's bytes,
+    so a program that cannot run here is still judged. `license`: LGPL-2.1+, LGPL-3.0+, GPL, nonfree, unknown."""
+    version = configuration = None
+    try:
+        r = subprocess.run([str(path), "-hide_banner", "-version"], capture_output=True, text=True, timeout=60,
+                           env=None if os.name == "nt" else {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            m = re.search(r"^ffmpeg version (\S+)", r.stdout, re.M)
+            version = m.group(1) if m else None
+            m = re.search(r"^configuration:(.*)$", r.stdout, re.M)
+            configuration = m.group(1).strip() if m else None
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pass
+    try:
+        data = path.read_bytes()
+    except OSError:
+        data = b""
+    if configuration is None:      # the configure line is compiled in as one string of options
+        found = [m.group(0).decode("ascii", "replace") for m in re.finditer(rb"--[a-z][\x20-\x7e]{2,}", data)
+                 if b"able-" in m.group(0)]
+        configuration = max(found, key=len) if found else None
+    cfg = f" {configuration or ''} "
+    if " --enable-nonfree " in cfg or b"nonfree and unredistributable" in data:
+        license_ = "nonfree"
+    elif " --enable-gpl " in cfg or re.search(rb"(?<!L)GPL version [23] or later", data):
+        license_ = "GPL"
+    elif " --enable-version3 " in cfg or b"LGPL version 3 or later" in data:
+        license_ = "LGPL-3.0+"
+    elif b"LGPL version 2.1 or later" in data:
+        license_ = FFMPEG_LGPL
+    else:
+        license_ = "unknown"
+    return {"version": version, "configuration": configuration, "license": license_}
+
+
+def git_state(root: Path = ROOT) -> dict:
+    """The commit the bundle is made from and whether the tree had changes (the research notes RESEARCH*, never
+    part of the app, are not counted). None for both outside a git checkout."""
+    try:
+        commit = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True,
+                                timeout=30, check=True).stdout.strip()
+        status = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", ".", ":(exclude)RESEARCH*",
+                                 ":(exclude)projects", ":(exclude)exports", ":(exclude).omx", ":(exclude).omc"],
+                                capture_output=True, text=True, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {"git_commit": None, "git_dirty": None}
+    return {"git_commit": commit or None, "git_dirty": bool(status.strip())}
+
+
+# -- the Python packages' licences (THIRD_PARTY_PYTHON.md) -------------------------------------------------------
+LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|copyright|authors|thirdpartynotices|third_party_notices)"
+                          r"([._-].*)?$", re.I)
+APACHE_TEXT = (b"Apache License", b"Version 2.0, January 2004")
+# packages that carry no licence file of their own and what stands in for it
+OWN_PACKAGE = "aftertake-engine"
+
+
+def _metadata(dist: Path):
+    from email.parser import HeaderParser
+
+    try:
+        return HeaderParser().parsestr((dist / "METADATA").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def _license_of(meta) -> str:
+    if meta is None:
+        return "UNKNOWN"
+    if meta.get("License-Expression"):
+        return " ".join(meta["License-Expression"].split())
+    text = (meta.get("License") or "").strip()
+    if text and "\n" not in text and len(text) <= 80 and text.upper() != "UNKNOWN":
+        return text
+    classifiers = [c.split("::")[-1].strip() for c in meta.get_all("Classifier") or [] if c.startswith("License ::")]
+    if classifiers:
+        return "; ".join(dict.fromkeys(classifiers))
+    return text.splitlines()[0][:80] if text and text.upper() != "UNKNOWN" else "UNKNOWN"
+
+
+def _top_levels(dist: Path) -> list[str]:
+    names: list[str] = []
+    top = dist / "top_level.txt"
+    if top.is_file():
+        names = [n.strip() for n in top.read_text(encoding="utf-8", errors="replace").split() if n.strip()]
+    elif (dist / "RECORD").is_file():
+        for line in (dist / "RECORD").read_text(encoding="utf-8", errors="replace").splitlines():
+            first = line.split(",", 1)[0].split("/", 1)[0]
+            if first and not first.endswith((".dist-info", ".data")) and first not in names and first != "..":
+                names.append(first.removesuffix(".py"))
+    return names
+
+
+def packages_at(out: Path, site: Path) -> list[dict]:
+    """Every installed distribution in the bundle's site-packages: name, version, licence, licence files (in its
+    .dist-info, its licenses/ folder, and beside its top-level packages), as paths relative to the bundle."""
+    found = []
+    for dist in sorted(site.glob("*.dist-info")) if site.is_dir() else []:
+        meta = _metadata(dist)
+        name = (meta.get("Name") if meta else None) or dist.name.split("-")[0]
+        version = (meta.get("Version") if meta else None) or dist.name[:-len(".dist-info")].split("-")[-1]
+        files: set[Path] = set()
+        for declared in (meta.get_all("License-File") or []) if meta else []:
+            for cand in (dist / "licenses" / declared, dist / declared):
+                if ".." not in cand.parts and dist in cand.parents and cand.is_file() and cand.stat().st_size:
+                    files.add(cand)
+        for p in dist.rglob("*"):
+            if p.is_file() and p.stat().st_size and (LICENSE_NAME.match(p.name) or "licenses" in p.relative_to(dist).parts[:-1]):
+                files.add(p)
+        for top in _top_levels(dist):
+            folder = site / top
+            if folder.parent != site or not folder.is_dir():
+                continue
+            for p in folder.iterdir():
+                if p.is_file() and p.stat().st_size and LICENSE_NAME.match(p.name):
+                    files.add(p)
+                elif p.is_dir() and p.name.lower() in ("licenses", "license", "licences"):
+                    files.update(q for q in p.rglob("*") if q.is_file() and q.stat().st_size)
+        found.append({"name": name, "version": version, "license": _license_of(meta),
+                      "files": sorted(f.relative_to(out).as_posix() for f in files)})
+    return found
+
+
+def _apache_text(out: Path, packages: list[dict]) -> str | None:
+    for pkg in packages:
+        for rel in pkg["files"]:
+            try:
+                head = (out / rel).read_bytes()[:4096]
+            except OSError:
+                continue
+            if all(t in head for t in APACHE_TEXT):
+                return rel
+    return None
+
+
+def _is_apache(license_: str) -> bool:
+    return "apache" in license_.lower()
+
+
+def check_ffmpeg_license(info: dict, path: Path, required: bool) -> None:
+    if not required:
+        if info["license"] != FFMPEG_LGPL:
+            log(f"warning: ffmpeg licence {info['license']} (development only)")
+        return
+    cfg = info.get("configuration") or ""
+    if (info["license"] != FFMPEG_LGPL or "--disable-gpl" not in cfg.split()
+            or re.search(r"--enable-(?:gpl|nonfree|version3)|x26[45]", cfg)):
+        raise Problem(f"--require-custom-ffmpeg: expected LGPL-2.1+ ffmpeg, got {info['license']} ({cfg})")
+    with path.open("rb") as f:
+        mz = f.read(64)
+        if len(mz) == 64 and mz.startswith(b"MZ"):
+            f.seek(int.from_bytes(mz[60:], "little"))
+            header = f.read(26)
+            if header.startswith(b"PE\0\0\x64\x86") and header[24:] == b"\x0b\x02":
+                return
+    raise Problem(f"{path}: expected a Windows x64 PE32+ executable")
+
+
+def place_ffmpeg_notices(out: Path, custom: Path | None, license_: str, required: bool) -> list[str]:
+    if custom is None or license_ != FFMPEG_LGPL:
+        return []
+    top = custom.resolve().parent.parent
+    sources = [top / "share/licenses" / name for name in FFMPEG_TEXTS] + [top / "BUILDINFO.json"]
+    if not all(p.is_file() and p.stat().st_size for p in sources):
+        if required:
+            raise Problem(f"{custom}: incomplete share/licenses or BUILDINFO.json")
+        return []
+    dest = out / FFMPEG_NOTICES
+    dest.mkdir(parents=True, exist_ok=True)
+    for src in sources:
+        shutil.copy2(src, dest / src.name)
+    return [src.name for src in sources]
+
+
+def python_notices(out: Path, pyver: str) -> bytes:
+    packages = packages_at(out, out / SITE)
+    apache = _apache_text(out, packages)
+    lines = ["# AfterTake for Windows", "", f"CPython {pyver} (python-build-standalone, PSF-2.0)",
+             f"- {PY}/LICENSE.txt", "", f"## Python packages ({len(packages)})", ""]
+    for pkg in packages:
+        lines.extend([f"### {pkg['name']} {pkg['version']}", "", f"- Licence: {pkg['license']}"])
+        if pkg["files"]:
+            lines.extend(f"- {rel}" for rel in pkg["files"])
+        elif _canonical(pkg["name"]) == OWN_PACKAGE:
+            lines.append("- LICENSE (AfterTake, MIT)")
+        elif _is_apache(pkg["license"]) and apache:
+            lines.append(f"- Apache License 2.0 text at {apache}")
+        else:
+            raise Problem(f"{pkg['name']} {pkg['version']}: no licence file in the bundle")
+        lines.append("")
+    return "\n".join(lines).encode("utf-8")
+
+
+def verify_release(out: Path, manifest: dict) -> None:
+    if manifest.get("ffmpeg_custom") is not True:
+        raise Problem("--require-custom-ffmpeg: a custom LGPL build is required")
+    ff = out / FFMPEG
+    check_ffmpeg_license(ffmpeg_info(ff), ff, True)
+    folder = out / FFMPEG_NOTICES
+    for path in [*(folder / name for name in FFMPEG_TEXTS), folder / "BUILDINFO.json", out / PY / "LICENSE.txt"]:
+        if not path.is_file() or not path.stat().st_size:
+            raise Problem(f"missing or empty: {path}")
+    info = json.loads((folder / "BUILDINFO.json").read_text(encoding="utf-8"))
+    if (not isinstance(info, dict) or info.get("license") != "LGPL-2.1-or-later"
+            or info.get("binary_sha256") != sha256(ff) or not info.get("ffmpeg") or not info.get("static_libraries")):
+        raise Problem("BUILDINFO.json: missing provenance or wrong FFmpeg hash/licence")
+    if not installed_names(out / SITE):
+        raise Problem("missing Python package metadata")
+    if (out / PYTHON_NOTICES).read_bytes() != python_notices(out, manifest["python_version"]):
+        raise Problem(f"{PYTHON_NOTICES} is incomplete or outdated")
+
+
 def place_stretch(out: Path, dll: Path) -> None:
     folder = out / STRETCH_DIR
     folder.mkdir(parents=True, exist_ok=True)
@@ -662,11 +884,14 @@ def launcher(args: str) -> bytes:
     lines = [
         "@echo off",
         "rem Made by scripts/bundle-win-engine.py. Starts AfterTake's engine with the Python bundled beside it.",
-        "setlocal",
+        "setlocal disabledelayedexpansion",
         *LAUNCHER_ENV,
         "set PYTHONNOUSERSITE=1",
         'set "PYTHONHOME="',
         'set "PYTHONPATH="',
+        'set "PYTHONUSERBASE="',
+        'set "PYTHONSTARTUP="',
+        'set "VIRTUAL_ENV="',
         f'"%~dp0engine\\python\\python.exe" {args}',
         "exit /b %ERRORLEVEL%",
     ]
@@ -687,7 +912,8 @@ def stretch_files(out: Path) -> list[str]:
 
 def recorded(out: Path) -> list[str]:
     """The files whose hash the manifest keeps: the key files that are there, and the stretch library."""
-    return [rel for rel in KEY_FILES if (out / rel).is_file()] + stretch_files(out)
+    notices = sorted(p.relative_to(out).as_posix() for p in (out / FFMPEG_NOTICES).glob("*") if p.is_file())
+    return [rel for rel in (*KEY_FILES, PYTHON_NOTICES) if (out / rel).is_file()] + notices + stretch_files(out)
 
 
 def winui_summary(out: Path) -> dict:
@@ -727,7 +953,7 @@ def refresh_manifest(out: Path) -> dict:
 
 
 # -- verify ----------------------------------------------------------------------------------------------
-def verify(out: Path) -> list[str]:
+def verify(out: Path, require_custom_ffmpeg: bool = False) -> list[str]:
     problems: list[str] = []
     if not out.is_dir():
         return [f"{out}: no such folder"]
@@ -760,6 +986,11 @@ def verify(out: Path) -> list[str]:
     problems += verify_launchers(out)
     problems += verify_stretch(out)
     problems += verify_manifest(out)
+    if require_custom_ffmpeg and not problems:
+        try:
+            verify_release(out, json.loads((out / MANIFEST).read_text(encoding="utf-8")))
+        except (Problem, OSError, ValueError) as e:
+            problems.append(str(e))
     return problems
 
 
@@ -777,7 +1008,7 @@ def verify_launchers(out: Path) -> list[str]:
         except UnicodeDecodeError:
             problems.append(f"{name}: not ASCII")
             continue
-        if lines[0] != "@echo off" or "setlocal" not in lines:
+        if lines[0] != "@echo off" or "setlocal disabledelayedexpansion" not in lines:
             problems.append(f"{name}: does not start with @echo off and setlocal")
         problems += [f"{name}: no `{env}`" for env in LAUNCHER_ENV if env not in lines]
         call = f'"%~dp0engine\\python\\python.exe" {args}'
@@ -835,7 +1066,7 @@ def verify_manifest(out: Path) -> list[str]:
 
 # -- the smoke test (Windows) ------------------------------------------------------------------------------
 SMOKE = r'''
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 out = Path(sys.argv[1]).resolve()
@@ -854,6 +1085,9 @@ home = Path(os.environ["USERPROFILE"])
 assert project.projects_root() == home / "AfterTake" / "Projects", ("projects", str(project.projects_root()))
 ff = Path(project.ffmpeg()).resolve()
 assert ff == (out / "engine" / "ffmpeg.exe").resolve(), ("ffmpeg", str(ff))
+assert not project.external_binaries_allowed()
+filters = subprocess.check_output([ff, "-hide_banner", "-filters"], text=True)
+assert "ebur128" in filters.split()
 enc = codec.encoders()
 missing = [e for e in ("aac", "alac", "libopus", "libvorbis") if e not in enc]
 assert not missing, ("encoders missing", missing)
@@ -902,8 +1136,10 @@ def run_smoke(out: Path) -> list[str]:
             ("aftertake-engine.cmd --help", [out / "aftertake-engine.cmd", "--help"]),
             ("aftertake-mcp.cmd --help", [out / "aftertake-mcp.cmd", "--help"]),
         ]
+        polluted = dict(env, **{key: str(work / "invalid") for key in SMOKE_DROP[:6]})
         for what, cmd in checks:
-            r = run(cmd, capture=True, check=False, env=env, cwd=work, timeout=600)
+            child_env = polluted if str(cmd[0]).endswith(".cmd") else env
+            r = run(cmd, capture=True, check=False, env=child_env, cwd=work, timeout=600)
             if r.returncode != 0:
                 problems.append(f"smoke {what}: exit {r.returncode}\n{r.stdout[-2000:]}{r.stderr[-4000:]}")
             elif what == "engine":
@@ -967,6 +1203,8 @@ def build(args) -> int:
         for i, step in enumerate(plan(args, uv), 1):
             log(f"  {i}. {step}")
         return 0
+    if args.require_custom_ffmpeg:
+        check_ffmpeg_license(ffmpeg_info(args.ffmpeg), args.ffmpeg, True)
     check_out(out)
     dll = find_prebuilt(args.stretch_prebuilt)          # fail before anything is made
     uv_src = None
@@ -1006,10 +1244,14 @@ def build(args) -> int:
             shutil.copy2(ROOT / name, out / name)
         if args.stage_core:
             stage_core(out, args.stage_core)
+        ff = ffmpeg_info(out / FFMPEG)
+        check_ffmpeg_license(ff, out / FFMPEG, args.require_custom_ffmpeg)
+        texts = place_ffmpeg_notices(out, args.ffmpeg, ff["license"], args.require_custom_ffmpeg)
+        write_bytes_atomic(out / PYTHON_NOTICES, python_notices(out, pyver))
         base = {"name": "AfterTake", "version": engine_version(), "target": TARGET, "ml_extra": args.ml_extra,
                 "python_version": pyver, "python_platform": PYTHON_PLATFORM, "created_at_utc": now_utc(),
                 "uv_lock_sha256": sha256(ENGINE / "uv.lock"), "pins": npins, "ffmpeg_source": ffmpeg_source,
-                "ffmpeg_custom": bool(args.ffmpeg),
+                "ffmpeg_custom": bool(args.ffmpeg), "ffmpeg": ff, "ffmpeg_notices": texts, **git_state(),
                 **({} if args.ffmpeg else {"ffmpeg_license_review": "imageio-ffmpeg build, may be GPL: "
                                                                      "pass --ffmpeg for a release"}),
                 "stretch": ({"library": dll.name, "abi": stretch_abi(), "source_digest": stretch_digest()}
@@ -1017,7 +1259,7 @@ def build(args) -> int:
         manifest = write_manifest(out, base)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    problems = verify(out)
+    problems = verify(out, args.require_custom_ffmpeg)
     if args.run_smoke and not problems:
         problems += run_smoke(out)
     for p in problems:
@@ -1058,7 +1300,7 @@ def main(argv: list[str]) -> int:
         if args.check_exports:
             return check_exports(find_uv())
         if args.verify:
-            problems = verify(args.verify)
+            problems = verify(args.verify, args.require_custom_ffmpeg)
             if args.run_smoke and not problems:
                 problems += run_smoke(args.verify)
             for p in problems:

@@ -37,7 +37,7 @@ impl Core {
         Ok(json!({"removed": removed}))
     }
 
-    pub(in crate::ffi::core) fn start_master(&self, asked: Option<&Path>) -> Result<Value> {
+    pub(in crate::ffi::core) fn start_master(&self, asked: Option<&Path>, allow_stale: bool, export_folder: Option<String>) -> Result<Value> {
         let id = self.next_job();
         let (generation, root) = self.begin_load(|s| {
             if asked.is_some_and(|dir| dir != s.root) { return Err(CoreError::NoProject); }
@@ -49,11 +49,20 @@ impl Core {
                 return Err(invalid("effect render in progress"));
             }
             if !s.app.marks_written() { return Err(invalid("marks.json could not be saved")); }
+            let (missing, stale) = s.app.master_guards();
+            if !missing.is_empty() { return Err(CoreError::MissingFixes(missing)); }
+            if !allow_stale && !stale.is_empty() { return Err(CoreError::StaleFixes(stale)); }
             s.app.say_key("완성본 만드는 중…");
             s.absorb_own_writes();
             s.app_jobs.insert(id, AppJob::Master);
             Ok(s.root.clone())
         })?;
-        self.spawn_registered(generation, id, vec!["master".into(), root.to_string_lossy().into_owned()])
+        let path = root.to_string_lossy().into_owned();
+        let mut args = match export_folder {
+            Some(folder) => vec!["export-master".into(), path, folder, "--json".into()],
+            None => vec!["master".into(), path],
+        };
+        if allow_stale { args.push("--allow-stale".into()); }
+        self.spawn_registered(generation, id, args)
     }
 }

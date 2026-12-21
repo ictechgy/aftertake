@@ -25,6 +25,7 @@ pub fn bounce_wav(app: &mut BeatApp) -> Result<Value> {
 }
 
 pub fn bounce_wav_from(root: &Path, doc: &BeatDocument) -> Result<Value> {
+    if doc.needs_mac_audio() { return Err(CoreError::MacBeatAudio); }
     let hash = render_hash(doc)?;
     let frames = Schedule::compile(doc).total_frames;
     let path = root.join("bases").join(format!("beat-{hash}.wav"));

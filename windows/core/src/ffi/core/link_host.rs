@@ -159,7 +159,7 @@ impl Core {
     /// The 완성본 the phone asked for (`buildMaster`), when its project is still the open one.
     pub(super) fn start_link_master(&self) {
         let Some(asked) = self.link_master.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        if let Err(err) = self.start_master(Some(&asked)) {
+        if let Err(err) = self.start_master(Some(&asked), false, None) {
             self.shared.push(json!({"type": "link_master_failed", "dir": asked.to_string_lossy(), "error": err.to_string()}));
         }
     }

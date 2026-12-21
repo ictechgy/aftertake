@@ -566,6 +566,21 @@ fn switching_projects_keeps_marks_in_their_own_project() {
 }
 
 #[test]
+fn failed_session_write_is_retried_after_the_file_becomes_writable() {
+    let d = make_project("retry-session");
+    let mut model = Model::new();
+    model.open(&d);
+    d.write("session.json", r#"{"schema_version":9999}"#);
+    model.app.session_dirty = true;
+    model.app.write_session_if_needed(&model.deck);
+    assert!(model.app.session_dirty);
+    std::fs::remove_file(d.join("session.json")).unwrap();
+    model.app.write_session_if_needed(&model.deck);
+    assert!(!model.app.session_dirty);
+    assert!(d.join("session.json").is_file());
+}
+
+#[test]
 fn adding_a_mark_clears_the_session_selection() {
     let a = make_project("c");
     let mut model = Model::new();

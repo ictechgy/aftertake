@@ -57,6 +57,15 @@ def _at(a, t0, t1):
     return a[int(t0 * SR):int(t1 * SR)]
 
 
+def test_missing_choices_stop_master_and_export_even_with_stale_consent(song, tmp_path):
+    _choose(song, m1="gone", m2="original", m3="also-gone")
+    with pytest.raises(ProjectError, match="1, 3"):
+        M.build(song, allow_stale=True)
+    with pytest.raises(ProjectError, match="1, 3"):
+        M.export(song, tmp_path, allow_stale=True)
+    assert not (song.root / "master.json").exists()
+
+
 def test_a_fix_stacked_on_a_chosen_fix_counts_once(song):
     b = _region(song, "m1", 0.9, 1.3, 0.5, "chik")
     c = _region(song, "m2", 2.9, 3.3, 0.25, "deess", base=b["id"])

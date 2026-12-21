@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum CoreError {
+    MissingFixes(Vec<usize>),
+    StaleFixes(Vec<usize>),
+    MacBeatAudio,
     /// A file or folder could not be read, written, moved or removed.
     Io { path: PathBuf, source: io::Error },
     /// A file is there but is not what the contract says (or not JSON at all).
@@ -42,6 +45,9 @@ impl CoreError {
     /// A short name that never changes, for callers that cannot match on the enum.
     pub fn code(&self) -> &'static str {
         match self {
+            CoreError::MissingFixes(_) => "missing_fixes",
+            CoreError::StaleFixes(_) => "stale_fixes",
+            CoreError::MacBeatAudio => "mac_beat_audio",
             CoreError::Io { .. } => "io",
             CoreError::Decode { .. } => "decode",
             CoreError::Encode { .. } => "encode",
@@ -67,6 +73,9 @@ impl CoreError {
 impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            CoreError::MissingFixes(numbers) => write!(f, "Missing chosen fixes on marks {numbers:?}"),
+            CoreError::StaleFixes(numbers) => write!(f, "Stale chosen fixes on marks {numbers:?}"),
+            CoreError::MacBeatAudio => f.write_str("Bounce on a Mac to include audio clips and Audio Units"),
             CoreError::Io { path, source } => write!(f, "{}: {source}", path.display()),
             CoreError::Decode { file, message } => write!(f, "cannot read {file}: {message}"),
             CoreError::Encode { file, message } => write!(f, "cannot write {file}: {message}"),

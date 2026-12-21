@@ -190,7 +190,8 @@ public sealed partial class AfterTakeCoreClient
 
     /// <summary>Starts the engine's checkup; its end is an engine_done event with "app": "checkup".</summary>
     /// <summary>Save the open song's marks and start its guarded master job.</summary>
-    public JsonObject StartMaster() => Command(new { type = "StartMaster" });
+    public JsonObject StartMaster(bool allowStale = false, string? exportFolder = null) =>
+        Command(new { type = "StartMaster", allow_stale = allowStale, export_folder = exportFolder });
 
     public void RunCheckup() => Command(new { type = "RunCheckup" });
 
@@ -300,7 +301,7 @@ public sealed partial class AfterTakeCoreClient
 
     /// <summary>발매 전 점검표: <c>rows</c> (six, each with title, state, state_label, detail, caution) and the
     /// warning counts; compared with a slot's audio when one is given.</summary>
-    public JsonObject ReleaseChecklist(int? comparison = null) => Command(new { type = "ReleaseChecklist", comparison });
+    public JsonObject ReleaseChecklist() => Command(new { type = "ReleaseChecklist" });
 
     /// <summary>Whether an AI read the requests lately: <c>mcp</c> is not_connected, connected or seen_before.</summary>
     public JsonObject RefreshMcp() => Command(new { type = "RefreshMcp" });

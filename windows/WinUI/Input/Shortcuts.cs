@@ -6,6 +6,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace AfterTake;
@@ -35,17 +36,18 @@ internal sealed class Shortcuts
         shortcuts._root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(shortcuts.OnKeyDown), true);
     }
 
-    private static bool InEditor(DependencyObject? node)
+    private static bool InEditor(DependencyObject? node, bool space)
     {
         for (; node is not null; node = VisualTreeHelper.GetParent(node))
-            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox) return true;
+            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox || (space && node is ButtonBase or ToggleSwitch or Slider)) return true;
         return false;
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (_host.IsClosed || _host.IsBusy || !_host.HasProject || _root.XamlRoot is null || InEditor(e.OriginalSource as DependencyObject)
-            || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject)) return;
+        bool space = e.Key == Windows.System.VirtualKey.Space;
+        if (e.Handled || _host.IsClosed || _host.IsBusy || !_host.HasProject || _root.XamlRoot is null || InEditor(e.OriginalSource as DependencyObject, space)
+            || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject, space)) return;
         bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         try
@@ -54,6 +56,8 @@ internal sealed class Shortcuts
             {
                 if (e.Key == Windows.System.VirtualKey.Space) _core.BeatTogglePlay();
                 else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.BeatRedo(); else _core.BeatUndo(); _ = _host.RefreshStateAsync(); }
+                else return;
+                e.Handled = true;
                 return;
             }
             if (ctrl && e.Key == Windows.System.VirtualKey.Number0) { _ = _host.ToggleDetailStageAsync(); }
@@ -100,7 +104,9 @@ internal sealed class Shortcuts
             else if (e.Key == Windows.System.VirtualKey.Number0 || e.Key == Windows.System.VirtualKey.Number1 || e.Key == Windows.System.VirtualKey.Number2 || e.Key == Windows.System.VirtualKey.Number3 || e.Key == Windows.System.VirtualKey.Number4 || e.Key == Windows.System.VirtualKey.Number5 || e.Key == Windows.System.VirtualKey.Number6 || e.Key == Windows.System.VirtualKey.Number7 || e.Key == Windows.System.VirtualKey.Number8 || e.Key == Windows.System.VirtualKey.Number9) _core.PressDigit((int)e.Key - (int)Windows.System.VirtualKey.Number0);
             else if (e.Key == Windows.System.VirtualKey.Add) _timeline.ZoomIn();
             else if (e.Key == Windows.System.VirtualKey.Subtract) _timeline.ZoomOut();
+            else return;
+            e.Handled = true;
         }
-        catch (CoreException ex) { _host.Report(ex.Message); }
+        catch (CoreException ex) { e.Handled = true; _ = _host.Alert("AfterTake", EngineJobs.ErrorMessage(ex)); }
     }
 }

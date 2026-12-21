@@ -154,7 +154,12 @@ public sealed partial class MainWindow
             _viewKind = WorkbenchView.Beat;
         }
 
-        _beatHeaderHost.Child = BuildBeatHeader(beat);
+        var header = new StackPanel();
+        header.Children.Add(BuildBeatHeader(beat));
+        if (_state?["needs_mac_audio"]?.GetValue<bool>() == true)
+            header.Children.Add(new InfoBar { Severity = InfoBarSeverity.Warning, IsClosable = false,
+                IsOpen = true, Message = EngineJobs.ErrorMessage("mac_beat_audio") });
+        _beatHeaderHost.Child = header;
         _beatSectionsHost.Child = BuildBeatSections(beat);
         _beatEditorScroll.Content = BuildBeatEditor(beat);
         _beatInstrumentsScroll.Content = BuildBeatInstruments(beat);

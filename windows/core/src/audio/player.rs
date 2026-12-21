@@ -40,6 +40,7 @@ pub(crate) struct Controls {
     silent: AtomicBool,
     /// how many times the device changed under the stream
     device_changes: AtomicU64,
+    output_failed: AtomicBool,
     /// buffers the chain has filled
     callbacks: AtomicU64,
 }
@@ -59,6 +60,7 @@ impl Controls {
             playhead_offset_ms: AtomicI64::new(0),
             silent: AtomicBool::new(false),
             device_changes: AtomicU64::new(0),
+            output_failed: AtomicBool::new(false),
             callbacks: AtomicU64::new(0),
         }
     }
@@ -286,7 +288,7 @@ pub struct Player {
     /// that makes many players, never binds one).
     output: Mutex<Option<Box<dyn Output>>>,
     /// why the device could not be opened or started, the last time it was tried
-    output_error: Mutex<Option<String>>,
+    output_error: Arc<Mutex<Option<String>>>,
 }
 
 impl Player {
@@ -304,7 +306,7 @@ impl Player {
             s.seam_frames = ((sample_rate * 0.010) as i64).max(1);
             s.end_frames = ((sample_rate * 0.010) as i64).max(1);
         });
-        Player { state, controls: Arc::new(Controls::new()), sample_rate, channels: channels.clamp(1, 2), kind, output: Mutex::new(None), output_error: Mutex::new(None) }
+        Player { state, controls: Arc::new(Controls::new()), sample_rate, channels: channels.clamp(1, 2), kind, output: Mutex::new(None), output_error: Arc::default() }
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -335,8 +337,13 @@ impl Player {
     /// rises again from silence, since starting again at full level clicks.
     fn event_handler(&self) -> OnEvent {
         let (state, controls) = (self.state.clone(), self.controls.clone());
+        let error = self.output_error.clone();
         Arc::new(move |event| {
-            if matches!(event, OutputEvent::Rerouted | OutputEvent::Rebuilt(_)) {
+            if let OutputEvent::Lost(reason) = event {
+                *error.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason.clone());
+                state.with(|s| s.pause(0));
+                controls.output_failed.store(true, Ordering::Release);
+            } else {
                 let gone = state.with(|s| s.rearm_after_restart());
                 drop(gone); // their audio is released here, after the lock
             }
@@ -345,10 +352,11 @@ impl Player {
         })
     }
 
-    /// Opens the output if it is not open, and starts it. A failure is kept for `output_error` and does not
-    /// stop the caller: play is still pressed, as on the Mac when the engine does not start.
+    /// Opens the output lazily. A new play request retries a failed device.
     fn start_output(&self) {
         let mut out = self.output();
+        *self.output_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.controls.output_failed.store(false, Ordering::Release);
         let mut problem = None;
         if out.is_none() {
             match output::open(&self.kind, self.chain_maker(), self.event_handler()) {
@@ -363,7 +371,14 @@ impl Player {
                 }
             }
         }
-        *self.output_error.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+        if problem.is_some() {
+            *self.output_error.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+            self.controls.output_failed.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn take_output_failure(&self) -> bool {
+        self.controls.output_failed.swap(false, Ordering::AcqRel)
     }
 
     /// Why nothing is heard, when the output device could not be opened or started at the last play.
@@ -491,7 +506,9 @@ impl Player {
 
     pub fn play(&self) {
         self.start_output();
-        self.state.with(|s| s.start());
+        if self.output_error.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            self.state.with(|s| s.start());
+        }
     }
 
     /// Stops where the listener is (the render position minus output latency), so play resumes there.
@@ -710,6 +727,21 @@ mod tests {
 
     fn ramp(n: usize) -> Vec<f32> {
         (0..n).map(|i| i as f32 / n as f32).collect()
+    }
+
+    #[test]
+    fn lost_output_stops_playback_reports_once_and_retries() {
+        let p = headless(SR);
+        p.set_source(0, Some(stereo(&vec![0.5; 4800])));
+        p.play();
+        p.event_handler()(&OutputEvent::Lost("unplugged".into()));
+        assert!(!p.is_playing());
+        assert_eq!(p.output_error().as_deref(), Some("unplugged"));
+        assert!(p.take_output_failure());
+        assert!(!p.take_output_failure());
+        p.play();
+        assert!(p.is_playing());
+        assert_eq!(p.output_error(), None);
     }
 
     #[test]

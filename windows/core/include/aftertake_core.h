@@ -91,7 +91,7 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *              SetLoudnessMatch{on}  SetSpeed{rate}  SetBandSolo{band?}  SetStemMix{solo,mute}
  *              SetPlayheadOffset{ms}  SetEasy{on}  LevelsAt{time?}  GetState
  *   analysis   ComputePeaks{slot,block_size?}  ComputeSpectrogram{slot,fft_size?,hop?,rows?,f_min?,f_max?,floor_db?}
- *   engine     StartMaster -> {"job":n} (open song, saved marks, no pending master or effect render)
+ *   engine     StartMaster{allow_stale?,export_folder?} -> {"job":n} (open song, saved marks, no pending master or effect render)
  *              RunEngine{args,stdin?,timeout_seconds?} -> {"job":n}  CancelEngine{job}
  *   headless   Pump{frames}  SimulateDeviceChange{sample_rate,channels}
  *   link       StartLink{bind_host?,allow_lan?,port?,token_store_path?,cache_dir?,server_name?,pairing_seconds?,
@@ -136,7 +136,7 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *              RetakeImportTake{path}  RetakeUpdate{active_take_id?,gain_db?,latency_comp_ms?,tail_fade_ms?,room_blend?}
  *              RetakeDeleteTake{id}  RetakePreview{solo?}  RetakeCommit  RetakeClose
  *   cards      SetCard{mark,kind,on?,amount?,cents?,shift_ms?,formant?,render?}  ResetCards{mark}
- *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{comparison?}
+ *   other      SetMasterSettings{settings}  NudgeLyrics{delta}  ResetLyricsOffset  ReleaseChecklist{similar_matches?}
  *              RefreshMcp
  * The audio a song command asks for (a marker's fixes, the finished song) is read before its reply; the engine
  * commands it asks for (a card render, the song checkup, a local stem split or restore) start then, and their
