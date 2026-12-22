@@ -68,6 +68,39 @@ final class LanguageTests: XCTestCase {
         XCTAssertEqual(AppLanguage.systemResolvedCode(preferredLanguages: []), "en")
     }
 
+    /// contract/cases/language-resolution.json: the Windows app runs the same cases (UiLogicTests.cs), so a system
+    /// language gives the same app language on both.
+    func testLanguageContract() throws {
+        struct Contract: Decodable {
+            struct Fallback: Decodable { var unsupported: String; var none: String }
+            struct One: Decodable { var id: String; var language: String? }
+            struct Several: Decodable { var languages: [String]; var language: String }
+            var supported: [String]
+            var fallback: Fallback
+            var identifiers: [One]
+            var preferred_lists: [Several]
+        }
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("contract/cases/language-resolution.json")
+        let contract = try JSONDecoder().decode(Contract.self, from: Data(contentsOf: url))
+        XCTAssertEqual(contract.supported, AppLanguage.supportedCodes)
+        XCTAssertEqual(contract.supported, AppLanguage.explicitCases.map(\.rawValue))
+        XCTAssertEqual(contract.fallback.unsupported, AppLanguage.fallbackCode)
+        XCTAssertGreaterThan(contract.identifiers.count, 20)
+        XCTAssertGreaterThan(contract.preferred_lists.count, 3)
+        for one in contract.identifiers {
+            XCTAssertEqual(AppLanguage.supportedCode(for: one.id), one.language, "'\(one.id)'")
+            XCTAssertEqual(AppLanguage.resolvedBundleLanguage(preferredLocalizations: [one.id]),
+                           one.language ?? contract.fallback.unsupported, "'\(one.id)'")
+        }
+        XCTAssertEqual(AppLanguage.resolvedBundleLanguage(preferredLocalizations: []), contract.fallback.none)
+        for several in contract.preferred_lists {
+            XCTAssertEqual(AppLanguage.systemResolvedCode(preferredLanguages: several.languages), several.language,
+                           "\(several.languages)")
+        }
+    }
+
     func testEffectiveCodeAndRelaunch() {
         XCTAssertEqual(AppLanguage.effectiveCode(saved: .ja, bundlePreferred: "ko"), "ja")
         XCTAssertEqual(AppLanguage.effectiveCode(saved: .system, bundlePreferred: "zh-Hans"), "zh-Hans")

@@ -1,0 +1,452 @@
+{
+  "schema_version": 1,
+  "tempo": 96,
+  "swing": 0.57,
+  "key": {
+    "root": 9,
+    "mode": "minor"
+  },
+  "tracks": [
+    {
+      "id": "kick",
+      "name": "킥",
+      "sound": "kick",
+      "gain_db": -1.5,
+      "pan": 0,
+      "room_send": 0
+    },
+    {
+      "id": "snare",
+      "name": "스네어",
+      "sound": "snare",
+      "gain_db": 0,
+      "pan": 0,
+      "pitch_semi": -1.5,
+      "color": "#C8553D"
+    },
+    {
+      "id": "hat",
+      "name": "하이햇",
+      "sound": "hat",
+      "gain_db": -3,
+      "pan": 0.25,
+      "room_send": 0.12
+    },
+    {
+      "id": "drum-7a",
+      "name": "가상 샘플",
+      "sound": "sample",
+      "gain_db": 0,
+      "pan": -0.3,
+      "sample": "samples/imaginary-click.wav"
+    }
+  ],
+  "sections": [
+    {
+      "id": "a1b2c3d4",
+      "name": "전주",
+      "bars": 4,
+      "pattern": {
+        "bars": 1,
+        "hits": {
+          "hat": [
+            {
+              "step": 0,
+              "vel": 0.6
+            },
+            {
+              "step": 8,
+              "vel": 0.5,
+              "prob": 0.75
+            }
+          ]
+        }
+      },
+      "chords": [
+        "Am9",
+        null,
+        "Fmaj7",
+        "N.C."
+      ],
+      "mute": [
+        "bass"
+      ]
+    },
+    {
+      "id": "e5f60718",
+      "name": "1절",
+      "bars": 8,
+      "pattern": {
+        "bars": 2,
+        "hits": {
+          "kick": [
+            {
+              "step": 0,
+              "vel": 1
+            },
+            {
+              "step": 10,
+              "vel": 0.8,
+              "offset": 0.04
+            },
+            {
+              "step": 16,
+              "vel": 0.95
+            }
+          ],
+          "snare": [
+            {
+              "step": 4,
+              "vel": 0.9
+            },
+            {
+              "step": 12,
+              "vel": 0.92
+            },
+            {
+              "step": 28,
+              "vel": 0.9
+            }
+          ],
+          "hat": [
+            {
+              "step": 0,
+              "vel": 0.7
+            },
+            {
+              "step": 14,
+              "vel": 0.6,
+              "ratchet": 3
+            },
+            {
+              "step": 30,
+              "vel": 0.5,
+              "offset": -0.05,
+              "ratchet": 2,
+              "prob": 0.5
+            }
+          ],
+          "drum-7a": [
+            {
+              "step": 6,
+              "vel": 0.4
+            }
+          ]
+        }
+      },
+      "chords": [
+        "Am9",
+        "Fmaj7",
+        "C",
+        "G"
+      ],
+      "mute": [],
+      "fills": [
+        {
+          "id": "f1a2b3c4",
+          "name": "끝 채우기",
+          "start_bar": 7,
+          "bars": 1,
+          "hits": {
+            "snare": [
+              {
+                "step": 8,
+                "vel": 0.7
+              },
+              {
+                "step": 10,
+                "vel": 0.8
+              },
+              {
+                "step": 12,
+                "vel": 0.9
+              }
+            ]
+          },
+          "replace": true
+        }
+      ]
+    }
+  ],
+  "keys": {
+    "sound": "ep",
+    "rhythm": "comp",
+    "gain_db": -2,
+    "pan": -0.1,
+    "room_send": 0.35
+  },
+  "bass": {
+    "sound": "808",
+    "rhythm": "kick",
+    "gain_db": -1,
+    "pan": 0,
+    "room_send": 0
+  },
+  "humanize": true,
+  "seed": 20261222,
+  "updated": "2026-12-01T20:20:00.000+09:00",
+  "room": 0.22,
+  "instruments": [
+    {
+      "id": "inst-lead",
+      "name": "신스 리드",
+      "sound": "lead",
+      "gain_db": -4,
+      "pan": 0.2,
+      "room_send": 0.3,
+      "octave": 1,
+      "color": "#3D7EC8",
+      "muted": true
+    },
+    {
+      "id": "inst-au",
+      "name": "가상 악기",
+      "sound": "pluck",
+      "gain_db": 0,
+      "pan": 0,
+      "room_send": 0.25,
+      "au_instrument": {
+        "type": 1635085685,
+        "subtype": 1684828960,
+        "manufacturer": 1634758764,
+        "name": "Imaginary Synth",
+        "manufacturer_name": "Example",
+        "state_b64": "ZXhhbXBsZQ==",
+        "preset_name": "가상 프리셋"
+      }
+    }
+  ],
+  "clips": [
+    {
+      "id": "clip-1f2e3d4c",
+      "track_id": "inst-lead",
+      "name": "가상 선율",
+      "start_bar": 4,
+      "bars": 4,
+      "loop_bars": 2,
+      "notes": [
+        {
+          "id": "n1",
+          "pitch": 69,
+          "step": 0,
+          "len": 2,
+          "vel": 0.8
+        },
+        {
+          "id": "n2",
+          "pitch": 72,
+          "step": 6.5,
+          "len": 1.5,
+          "vel": 0.7
+        }
+      ]
+    },
+    {
+      "id": "clip-5b6a7988",
+      "track_id": "bass",
+      "name": "",
+      "start_bar": 0,
+      "bars": 1,
+      "notes": [
+        {
+          "id": "n1",
+          "pitch": 33,
+          "step": 0,
+          "len": 4,
+          "vel": 0.9
+        }
+      ],
+      "muted": true
+    }
+  ],
+  "mixer": {
+    "snare": {
+      "eq": {
+        "hp_hz": 90,
+        "low_db": -2,
+        "low_hz": 120,
+        "mid_db": 1.5,
+        "mid_hz": 1200,
+        "mid_q": 0.8,
+        "high_db": 2,
+        "high_hz": 8000,
+        "bypass": false
+      },
+      "comp": {
+        "threshold_db": -20,
+        "ratio": 4,
+        "attack_ms": 8,
+        "release_ms": 120,
+        "makeup_db": 2
+      },
+      "delay_send": 0.1,
+      "au_inserts": [
+        {
+          "type": 1635083896,
+          "subtype": 1819304812,
+          "manufacturer": 1634758764,
+          "name": "Imaginary Filter",
+          "manufacturer_name": "Example",
+          "bypass": true
+        }
+      ]
+    },
+    "bass": {
+      "comp": {
+        "threshold_db": -24,
+        "ratio": 3,
+        "attack_ms": 5,
+        "release_ms": 90,
+        "sidechain_source": "kick",
+        "bypass": false
+      },
+      "mute": false
+    }
+  },
+  "delay": {
+    "enabled": true,
+    "division": "1/8d",
+    "feedback": 0.35,
+    "mix": 0.25,
+    "hp_hz": 150,
+    "lp_hz": 6000,
+    "ping_pong": true
+  },
+  "master": {
+    "gain_db": -0.5,
+    "eq": {
+      "low_db": 0.5,
+      "mid_db": 0,
+      "high_db": 1
+    },
+    "comp": {
+      "threshold_db": -12,
+      "ratio": 2,
+      "attack_ms": 20,
+      "release_ms": 150
+    },
+    "limiter_ceiling_db": -1,
+    "limiter_drive_db": 1.5,
+    "pan": 0,
+    "delay_send": 0
+  },
+  "automation": [
+    {
+      "id": "auto-1",
+      "target": "inst-lead",
+      "param": "gain_db",
+      "points": [
+        {
+          "id": "pt-1",
+          "step": 64,
+          "value": -12,
+          "curve": "linear"
+        },
+        {
+          "id": "pt-2",
+          "step": 128,
+          "value": -4
+        }
+      ]
+    },
+    {
+      "id": "auto-2",
+      "target": "master",
+      "param": "pan",
+      "points": [
+        {
+          "id": "pt-1",
+          "step": 0,
+          "value": 0,
+          "curve": "step"
+        }
+      ],
+      "muted": true
+    }
+  ],
+  "audio_tracks": [
+    {
+      "id": "audio-1",
+      "name": "가상 녹음",
+      "gain_db": -2,
+      "pan": 0.1,
+      "room_send": 0.2,
+      "color": "#6BA368",
+      "muted": false,
+      "input_channel": 1,
+      "monitor": false
+    }
+  ],
+  "audio_clips": [
+    {
+      "id": "aclip-1",
+      "track_id": "audio-1",
+      "name": "후보 두 개",
+      "start_bar": 4,
+      "length_bars": 2,
+      "offset_s": 0.1,
+      "gain_db": -1,
+      "fade_in_ms": 10,
+      "fade_out_ms": 40,
+      "takes": [
+        {
+          "id": "take-1",
+          "file": "recordings/imaginary-1.wav",
+          "name": "테이크 1",
+          "recorded_at": "2026-12-01T20:18:00.000+09:00",
+          "duration_s": 6,
+          "latency_comp_ms": 12.5,
+          "gain_db": 0.5
+        },
+        {
+          "id": "take-2",
+          "file": "recordings/imaginary-2.wav",
+          "duration_s": 6
+        }
+      ],
+      "active_take_id": "take-1",
+      "comp": [
+        {
+          "id": "seg-1",
+          "take_id": "take-1",
+          "start_s": 0,
+          "end_s": 2.5,
+          "fade_ms": 8
+        },
+        {
+          "id": "seg-2",
+          "take_id": "take-2",
+          "start_s": 2.5,
+          "end_s": 5
+        }
+      ]
+    },
+    {
+      "id": "aclip-2",
+      "track_id": "audio-1",
+      "start_bar": 8.5,
+      "length_bars": 1,
+      "file": "recordings/imaginary-3.wav",
+      "muted": true
+    }
+  ],
+  "linked_song": "가상의-노래",
+  "midi_mappings": [
+    {
+      "id": "map-1",
+      "cc": 21,
+      "channel": 0,
+      "target": "snare",
+      "param": "gain_db",
+      "min_val": -24,
+      "max_val": 6
+    },
+    {
+      "id": "map-2",
+      "cc": 74,
+      "target": "master",
+      "param": "gain_db"
+    }
+  ],
+  "stems_weights_license": "research-only"
+}

@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "proposals": [
+    {
+      "id": "p1a2b3c4",
+      "label": "조금 느리게",
+      "note": "96에서 88로 낮췄어요",
+      "created": "2026-12-01T20:30:00.000+09:00",
+      "base_updated": "2026-12-01T20:20:00.000+09:00",
+      "beat": {
+        "schema_version": 1,
+        "tempo": 88,
+        "swing": 0.57,
+        "key": {
+          "root": 9,
+          "mode": "minor"
+        },
+        "tracks": [
+          {
+            "id": "kick",
+            "name": "킥",
+            "sound": "kick",
+            "gain_db": -1.5,
+            "pan": 0,
+            "room_send": 0
+          },
+          {
+            "id": "snare",
+            "name": "스네어",
+            "sound": "snare",
+            "gain_db": 0,
+            "pan": 0,
+            "pitch_semi": -1.5,
+            "color": "#C8553D"
+          },
+          {
+            "id": "hat",
+            "name": "하이햇",
+            "sound": "hat",
+            "gain_db": -3,
+            "pan": 0.25,
+            "room_send": 0.12
+          }
+        ],
+        "sections": [
+          {
+            "id": "a1b2c3d4",
+            "name": "느린 전주",
+            "bars": 4,
+            "pattern": {
+              "bars": 1,
+              "hits": {
+                "hat": [
+                  {
+                    "step": 0,
+                    "vel": 0.6
+                  },
+                  {
+                    "step": 8,
+                    "vel": 0.5,
+                    "prob": 0.75
+                  }
+                ]
+              }
+            },
+            "chords": [
+              "Am9",
+              null,
+              "Fmaj7",
+              "N.C."
+            ],
+            "mute": [
+              "bass"
+            ]
+          }
+        ],
+        "keys": {
+          "sound": "ep",
+          "rhythm": "comp",
+          "gain_db": -2,
+          "pan": -0.1,
+          "room_send": 0.35
+        },
+        "bass": {
+          "sound": "808",
+          "rhythm": "kick",
+          "gain_db": -1,
+          "pan": 0,
+          "room_send": 0
+        },
+        "humanize": true,
+        "seed": 20261222,
+        "updated": "2026-12-01T20:30:00.000+09:00",
+        "room": 0.22
+      }
+    },
+    {
+      "id": "p5d6e7f8",
+      "label": "녹음 줄이기",
+      "note": "",
+      "created": "2026-12-01T20:31:00.000+09:00",
+      "base_updated": "2026-12-01T20:20:00.000+09:00",
+      "beat": {
+        "schema_version": 1,
+        "tempo": 96,
+        "swing": 0.57,
+        "key": {
+          "root": 9,
+          "mode": "minor"
+        },
+        "tracks": [
+          {
+            "id": "kick",
+            "name": "킥",
+            "sound": "kick",
+            "gain_db": -1.5,
+            "pan": 0,
+            "room_send": 0
+          },
+          {
+            "id": "snare",
+            "name": "스네어",
+            "sound": "snare",
+            "gain_db": 0,
+            "pan": 0,
+            "pitch_semi": -1.5,
+            "color": "#C8553D"
+          },
+          {
+            "id": "hat",
+            "name": "하이햇",
+            "sound": "hat",
+            "gain_db": -3,
+            "pan": 0.25,
+            "room_send": 0.12
+          }
+        ],
+        "sections": [
+          {
+            "id": "a1b2c3d4",
+            "name": "전주",
+            "bars": 4,
+            "pattern": {
+              "bars": 1,
+              "hits": {
+                "hat": [
+                  {
+                    "step": 0,
+                    "vel": 0.6
+                  },
+                  {
+                    "step": 8,
+                    "vel": 0.5,
+                    "prob": 0.75
+                  }
+                ]
+              }
+            },
+            "chords": [
+              "Am9",
+              null,
+              "Fmaj7",
+              "N.C."
+            ],
+            "mute": [
+              "bass"
+            ]
+          }
+        ],
+        "keys": {
+          "sound": "ep",
+          "rhythm": "comp",
+          "gain_db": -2,
+          "pan": -0.1,
+          "room_send": 0.35
+        },
+        "bass": {
+          "sound": "808",
+          "rhythm": "kick",
+          "gain_db": -1,
+          "pan": 0,
+          "room_send": 0
+        },
+        "humanize": true,
+        "seed": 20261222,
+        "updated": "2026-12-01T20:31:00.000+09:00",
+        "room": 0.22,
+        "audio_tracks": [
+          {
+            "id": "audio-1",
+            "name": "가상 녹음",
+            "gain_db": -6,
+            "pan": 0.1,
+            "room_send": 0.2,
+            "color": "#6BA368",
+            "muted": false,
+            "input_channel": 1,
+            "monitor": false
+          }
+        ],
+        "audio_clips": [
+          {
+            "id": "aclip-2",
+            "track_id": "audio-1",
+            "start_bar": 8.5,
+            "length_bars": 1,
+            "file": "recordings/imaginary-3.wav",
+            "muted": true
+          }
+        ]
+      },
+      "audio_base": {
+        "audio_tracks": [
+          {
+            "id": "audio-1",
+            "name": "가상 녹음",
+            "gain_db": -2,
+            "pan": 0.1,
+            "room_send": 0.2,
+            "color": "#6BA368",
+            "muted": false,
+            "input_channel": 1,
+            "monitor": false
+          }
+        ],
+        "audio_clips": [
+          {
+            "id": "aclip-2",
+            "track_id": "audio-1",
+            "start_bar": 8.5,
+            "length_bars": 1,
+            "file": "recordings/imaginary-3.wav",
+            "muted": true
+          }
+        ]
+      }
+    }
+  ]
+}

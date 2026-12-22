@@ -14,12 +14,15 @@ namespace AfterTake.Core;
 public static class AppLanguages
 {
     public const string System = "system";
+    /// <summary>The languages the app has texts for.</summary>
+    public static readonly string[] Supported = ["ko", "en", "ja", "zh-Hans"];
 
     /// <summary>The language the system's own means here. Traditional Chinese is not Simplified Chinese: like
-    /// every language the app has no texts for, it gets English. Korean only without any system language.</summary>
+    /// every language the app has no texts for, it gets English. Korean only without any system language. The Mac app
+    /// answers the same (AppLanguage.swift): contract/cases/language-resolution.json.</summary>
     public static string OfSystem(string? name)
     {
-        string[] parts = (name ?? "").Replace('_', '-').ToLowerInvariant().Split('-', StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = (name ?? "").Trim().Replace('_', '-').ToLowerInvariant().Split('-', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return "ko";
         if (parts[0] is "ko" or "en" or "ja") return parts[0];
         if (parts[0] != "zh") return "en";

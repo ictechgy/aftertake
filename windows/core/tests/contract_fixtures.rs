@@ -227,17 +227,52 @@ fn link_messages() {
 
 #[test]
 fn beat_documents_are_carried_whole() {
-    // beat.json has no fixture of its own yet (its typed port is a later stage); any object goes through
+    // any object goes through the untyped reader, a field nobody has named yet included
     let doc = json!({"schema_version": 1, "tempo": 92.5, "tracks": [{"id": "kick", "steps": [1, 0, 0, 0]}], "updated": "2026-12-01T20:15:00.000+09:00"});
     let raw: BeatDocumentRaw = round_trip_value("beat.json", &doc);
     assert_eq!(raw.tempo(), Some(92.5));
+    let whole: BeatDocumentRaw = round_trip("beat");
+    assert_eq!(whole.schema_version(), Some(SCHEMA_VERSION));
+    assert_eq!(whole.updated(), Some("2026-12-01T20:20:00.000+09:00"));
+}
+
+/// beat.json with every optional part filled in, read with the types the beat screen edits. Tidying a beat whose
+/// values are all in range changes nothing, so opening a Mac beat here and saving it loses nothing.
+#[test]
+fn beat_document() {
+    let doc = fixture("beat");
+    let beat: BeatDocument = round_trip("beat");
+    assert_eq!((beat.tracks.len(), beat.sections.len(), beat.total_bars()), (4, 2, 12));
+    assert!(beat.sections.iter().any(|s| s.chords.contains(&None)), "a bar that holds the chord before it");
+    assert!(beat.sections.iter().any(|s| s.fills.as_ref().is_some_and(|f| !f.is_empty())));
+    assert!(beat.needs_mac_audio(), "it has recordings and an Audio Unit, which only the Mac app plays");
+    let tidied = serde_json::to_value(beat.sanitized()).unwrap();
+    assert_eq!(first_difference(&tidied, &doc, "$"), None);
+    // nothing rode along as a field without a name, except what this app keeps opaque on purpose
+    let typed: BeatDocument = serde_json::from_value(doc).unwrap();
+    assert!(typed.extra.is_empty(), "{:?}", typed.extra);
+}
+
+#[test]
+fn beat_proposals() {
+    let f: BeatProposalsFile = round_trip("beat_proposals");
+    let beat: BeatDocument = round_trip("beat");
+    assert!(f.proposals.len() >= 2);
+    assert!(f.proposals.iter().any(|p| p.audio_base.is_some()));
+    for p in &f.proposals {
+        assert_eq!(p.base_updated.as_deref(), Some(beat.updated.as_str()), "{}", p.id);
+        // the proposed beat is read only when it is applied: it must read then
+        let proposed: BeatDocument = serde_json::from_value(p.beat.clone().unwrap()).unwrap();
+        assert_eq!(first_difference(&serde_json::to_value(proposed.sanitized()).unwrap(), p.beat.as_ref().unwrap(), "$"), None);
+    }
 }
 
 /// Every fixture is covered by a test above: a new file in the folder fails here until it is.
 #[test]
 fn every_fixture_is_covered() {
     let covered: BTreeSet<&str> = ["marks", "app", "session", "project-song", "project-song-from-beat", "project-beat", "lyrics",
-        "candidates", "ai_marks", "stems", "melody", "tempo", "master", "codec", "checkup", "suggestions", "donors", "link-messages"].into();
+        "candidates", "ai_marks", "stems", "melody", "tempo", "master", "codec", "checkup", "suggestions", "donors", "link-messages",
+        "beat", "beat_proposals"].into();
     let found: BTreeSet<String> = std::fs::read_dir(contract().join("fixtures")).unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter_map(|n| n.strip_suffix(".json").map(str::to_string))
@@ -288,6 +323,8 @@ fn no_key_of_any_fixture_is_dropped() {
     check!("checkup", CheckupFile);
     check!("suggestions", SuggestionsFile);
     check!("donors", DonorsFile);
+    check!("beat", BeatDocument);
+    check!("beat_proposals", BeatProposalsFile);
 }
 
 /// The folders, as the engine computes them (`contract/cases/paths.json`; the Python test reads the same

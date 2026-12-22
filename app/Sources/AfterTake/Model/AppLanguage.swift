@@ -39,7 +39,9 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// `ko-KR` -> `ko`, `en-GB` -> `en`, `ja_JP` -> `ja`, `zh-Hans-CN` / `zh-CN` / `zh` -> `zh-Hans`; traditional
-    /// Chinese and every other language -> nil (the app has no such translation).
+    /// Chinese and every other language -> nil (the app has no such translation). A named script says more than the
+    /// region: `zh-Hans-HK` is Simplified Chinese. The Windows app answers the same (`AppLanguages.OfSystem`):
+    /// contract/cases/language-resolution.json.
     static func supportedCode(for identifier: String) -> String? {
         let id = identifier.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "_", with: "-").lowercased()
         let parts = id.split(separator: "-").map(String.init)
@@ -50,8 +52,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         case "ja": return "ja"
         case "zh":
             let rest = Set(parts.dropFirst())
-            if rest.contains("hant") || !rest.isDisjoint(with: ["tw", "hk", "mo"]) { return nil }
-            return "zh-Hans"
+            if rest.contains("hans") { return "zh-Hans" }
+            return rest.isDisjoint(with: ["hant", "tw", "hk", "mo", "cht"]) ? "zh-Hans" : nil
         default: return nil
         }
     }

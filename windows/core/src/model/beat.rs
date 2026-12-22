@@ -1,9 +1,9 @@
-//! A beat project's files, as far as Part 1 goes.
+//! A beat project's files.
 //!
-//! `project.json` of a beat is typed here. `beat.json` (the Mac app's `BeatDocument`, 1,100 lines of music:
-//! tracks, sections, patterns, mixer, automation, audio clips) is **not** ported yet: the beat screens are a
-//! later stage. Until then the document is carried whole ([`BeatDocumentRaw`]): read, checked for a newer
-//! contract, and written back without touching a field, so nothing the Mac wrote is lost on Windows.
+//! `project.json` of a beat, `beat.json` ([`BeatDocument`]) and `beat_proposals.json` ([`BeatProposalsFile`]).
+//! What Windows cannot play (recordings, Audio Units, automation) and any field without a name here is kept as it
+//! is and written back, so nothing the Mac wrote is lost on Windows (`contract/fixtures/beat.json`).
+//! [`BeatDocumentRaw`] carries the document untyped, to look at `schema_version`, `tempo` and `updated` only.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

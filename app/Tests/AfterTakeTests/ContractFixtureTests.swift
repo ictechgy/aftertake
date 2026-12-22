@@ -8,7 +8,7 @@ import XCTest
 /// message. Each side reads them with its own types, writes them back, and compares.
 ///
 /// What this side can promise differs by who owns the file:
-/// - a file the app writes (`marks.json`, `app.json`, `session.json`) must come back whole: every field of
+/// - a file the app writes (`marks.json`, `app.json`, `session.json`, `beat.json`) must come back whole: every field of
 ///   the fixture, with the same value;
 /// - a file the engine writes holds fields the app does not read; those are dropped here (the app never
 ///   writes these files), so what comes back must be a part of the fixture, value for value.
@@ -106,7 +106,31 @@ final class ContractFixtureTests: XCTestCase {
         XCTAssertNotNil(f.open_mark_chain)
     }
 
+    /// beat.json with every optional part filled in: the instruments, the mixer, automation, recordings with their
+    /// takes, the MIDI knobs. It comes back whole, and tidying a beat whose values are all in range changes nothing.
+    func testBeatDocumentComesBackWhole() throws {
+        let doc = try roundTrip(BeatDocument.self, "beat", whole: true)
+        XCTAssertEqual(doc.tracks.count, 4)
+        XCTAssertEqual(doc.sections.first?.chords.count, 4)
+        XCTAssertTrue(doc.sections.contains { $0.chords.contains { $0 == nil } }, "a bar that holds the chord before it")
+        XCTAssertTrue(doc.sections.contains { !$0.effectiveFills.isEmpty })
+        XCTAssertNotNil(doc.effectiveInstruments.last?.au_instrument?.state_b64)
+        XCTAssertNotNil(doc.effectiveAudioClips.first?.comp)
+        XCTAssertNotNil(doc.master)
+        XCTAssertNotNil(doc.midi_mappings)
+        XCTAssertEqual(differences(try encoded(doc.sanitized()), try tree(try fixture("beat")), whole: true), [])
+    }
+
     // MARK: - the engine's files: what the app reads is what the engine wrote
+
+    func testBeatProposals() throws {
+        let f = try roundTrip(BeatProposalsFile.self, "beat_proposals", whole: true)
+        let rows = try XCTUnwrap((try tree(try fixture("beat_proposals")) as? [String: Any])?["proposals"] as? [Any])
+        XCTAssertEqual(f.proposals.count, rows.count, "no proposal was skipped as broken")
+        XCTAssertTrue(f.proposals.contains { $0.audio_base != nil })
+        let doc = try JSONDecoder().decode(BeatDocument.self, from: try fixture("beat"))
+        XCTAssertTrue(f.proposals.allSatisfy { $0.base_updated == doc.updated })
+    }
 
     func testSongProjectMeta() throws {
         let p = try roundTrip(ProjectMeta.self, "project-song")
@@ -232,6 +256,7 @@ final class ContractFixtureTests: XCTestCase {
         let covered: Set<String> = [
             "marks", "app", "session", "project-song", "project-song-from-beat", "project-beat", "lyrics", "candidates",
             "ai_marks", "stems", "melody", "tempo", "master", "codec", "checkup", "suggestions", "donors", "link-messages",
+            "beat", "beat_proposals",
         ]
         let dir = Self.contract.appendingPathComponent("fixtures")
         let found = try FileManager.default.contentsOfDirectory(atPath: dir.path)

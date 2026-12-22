@@ -21,15 +21,15 @@ from pathlib import Path, PureWindowsPath
 import pytest
 
 from aftertake_engine import _os
-from aftertake_engine.project import SCHEMA_VERSION, clean_numbering, json_int, read_json, write_json
+from aftertake_engine.project import SCHEMA_VERSION, Project, clean_numbering, json_int, read_json, write_json
 
 CONTRACT = Path(__file__).resolve().parents[2] / "contract"
 FIXTURES = CONTRACT / "fixtures"
 
 # which side writes each file (DESIGN.md "Single writer per file")
 ENGINE_FILES = ["project-song", "project-song-from-beat", "project-beat", "lyrics", "candidates", "ai_marks", "stems",
-                "melody", "tempo", "master", "codec", "checkup", "suggestions", "donors"]
-APP_FILES = ["marks", "app", "session"]
+                "melody", "tempo", "master", "codec", "checkup", "suggestions", "donors", "beat_proposals"]
+APP_FILES = ["marks", "app", "session", "beat"]
 WIRE = ["link-messages"]
 ALL = ENGINE_FILES + APP_FILES + WIRE
 
@@ -63,6 +63,8 @@ def test_fixture_round_trips_through_the_engines_json(name, tmp_path):
 
 @pytest.mark.parametrize("path", [
     *(FIXTURES / f"{name}.json" for name in ALL),
+    *sorted((CONTRACT / "product").glob("*.json")),
+    CONTRACT / "cases" / "language-resolution.json",
     CONTRACT / "cases" / "link-http.json",
     CONTRACT / "cases" / "stem-runners.json",
     CONTRACT / "golden" / "beat-schedule.json",
@@ -140,6 +142,47 @@ def test_beat_schedule_matches_section_times_canonical_mix_and_midi(tmp_path):
     assert events == golden["events"]
 
 
+def _lost(ours, theirs, at: str = "$") -> list[str]:
+    """Where two documents differ, a null counting as a missing field."""
+    if isinstance(ours, dict) and isinstance(theirs, dict):
+        out = []
+        for k in sorted(set(ours) | set(theirs)):
+            x, y = ours.get(k), theirs.get(k)
+            if x is not None or y is not None:
+                out += [f"{at}.{k}: {x!r} against {y!r}"] if x is None or y is None else _lost(x, y, f"{at}.{k}")
+        return out
+    if isinstance(ours, list) and isinstance(theirs, list) and len(ours) == len(theirs):
+        return [d for i, (x, y) in enumerate(zip(ours, theirs)) for d in _lost(x, y, f"{at}[{i}]")]
+    return [] if ours == theirs and isinstance(ours, bool) == isinstance(theirs, bool) else [f"{at}: {ours!r} against {theirs!r}"]
+
+
+def test_the_engine_reads_a_whole_beat_without_changing_it():
+    """`get_beat` and `propose_beat` start from the tidied document (`_sanitize_doc`). A beat whose values are
+    all in range, with every optional part filled in, must come out of it as it went in: what is dropped here
+    is dropped from every proposal the user then applies."""
+    from aftertake_engine import beat
+
+    doc = _fixture("beat")
+    assert _lost(beat._sanitize_doc(doc), doc) == []
+    for p in _fixture("beat_proposals")["proposals"]:
+        assert _lost(beat._sanitize_doc(p["beat"]), p["beat"]) == [], p["id"]
+    # the comparison can tell a lost field from a kept one
+    worse = json.loads(json.dumps(doc))
+    worse["tracks"][0].pop("room_send")
+    assert _lost(worse, doc) == ["$.tracks[0].room_send: None against 0"]
+
+
+def test_beat_and_its_proposals_belong_together():
+    doc, proposals = _fixture("beat"), _fixture("beat_proposals")["proposals"]
+    assert len({p["id"] for p in proposals}) == len(proposals) >= 2
+    assert {p["base_updated"] for p in proposals} == {doc["updated"]}          # made from this very beat
+    assert any("audio_base" in p for p in proposals) and any("audio_base" not in p for p in proposals)
+    assert doc["linked_song"] == _fixture("project-song")["slug"]
+    rows = {r["id"] for part in ("tracks", "instruments", "audio_tracks") for r in doc[part]} | {"keys", "bass", "master"}
+    assert {a["target"] for a in doc["automation"] + doc["midi_mappings"]} | set(doc["mixer"]) <= rows
+    assert {c["track_id"] for c in doc["clips"] + doc["audio_clips"]} <= rows
+
+
 def test_fixture_marks_and_candidates_belong_together():
     """The fixtures describe one made-up project: what points at something points at something that is there."""
     marks = {m["id"]: m for m in _fixture("marks")["marks"]}
@@ -180,7 +223,8 @@ def test_folders_are_where_the_windows_core_puts_them():
 
 # -- the fixtures are not behind the engine -----------------------------------------------------------
 # objects whose keys are ids or names, not fields: one `*` stands for all of them
-_MAPS = ("numbering", "findings[].msg.args", "marks[].msg.args")
+_MAPS = ("numbering", "findings[].msg.args", "marks[].msg.args", "mixer", "sections[].pattern.hits", "sections[].fills[].hits",
+         "proposals[].beat.mixer", "proposals[].beat.sections[].pattern.hits", "proposals[].beat.sections[].fills[].hits")
 
 
 def _key_paths(data, at: str = "") -> set[str]:
@@ -244,12 +288,13 @@ def live(tmp_path_factory):
         write_json(p.root / "marks.json", marks)                # the app's part: choosing a fix
         master.build(p)
         codec.build(p)
-        beat.create_beat("가상 비트", tempo=96.0)
+        made_beat = Project(tmp / beat.create_beat("가상 비트", tempo=96.0)["slug"])
+        beat.propose_beat(made_beat, label="느리게", note="가상 제안", tempo=88)
 
         out = {f.name: read_json(f) for f in sorted(p.root.glob("*.json"))}
-        for folder in tmp.iterdir():
-            if (folder / "beat.json").exists():
-                out["project-beat.json"] = read_json(folder / "project.json")
+        out["project-beat.json"] = read_json(made_beat.root / "project.json")
+        out["beat.json"] = read_json(made_beat.root / "beat.json")
+        out["beat_proposals.json"] = read_json(made_beat.root / "beat_proposals.json")
         yield out
     finally:
         mp.undo()
@@ -259,7 +304,7 @@ def live(tmp_path_factory):
     ("project.json", "project-song"), ("project-beat.json", "project-beat"), ("candidates.json", "candidates"),
     ("ai_marks.json", "ai_marks"), ("stems.json", "stems"), ("melody.json", "melody"), ("tempo.json", "tempo"),
     ("master.json", "master"), ("codec.json", "codec"), ("checkup.json", "checkup"), ("suggestions.json", "suggestions"),
-    ("donors.json", "donors"),
+    ("donors.json", "donors"), ("beat.json", "beat"), ("beat_proposals.json", "beat_proposals"),
 ])
 def test_every_field_the_engine_writes_is_in_the_fixture(live, written, fixture):
     assert written in live, f"the engine did not write {written} (wrote {sorted(live)})"

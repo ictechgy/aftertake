@@ -32,6 +32,7 @@ internal static partial class Program
                      ("zh-TW", "en"), ("zh-Hant-HK", "en"), ("zh_HK", "en"), ("", "ko"),
                  })
             Check(AppLanguages.OfSystem(system) == language, $"system language '{system}' is {language}");
+        LanguageContract();
         Check(AppLanguages.OfSystem(null) == "ko" && AppLanguages.Resolve("system", "ja-JP") == "ja" && AppLanguages.Resolve("ko", "ja-JP") == "ko",
             "a choice wins over the system's language");
         Check(AppLanguages.FirstChoice("ko", "ko-KR") == "system" && AppLanguages.FirstChoice("en", "zh-TW") == "system",
@@ -47,6 +48,37 @@ internal static partial class Program
             Check(AppPreferences.Load(file).Language == "system", "the saved preference still says system");
         }
         finally { Directory.Delete(Path.GetDirectoryName(file)!, true); }
+    }
+
+    // contract/cases/language-resolution.json: the Mac app runs the same cases (LanguageTests.swift), so a system
+    // language gives the same app language on both. Windows names one display language, so of the lists of preferred
+    // languages only those with a single one apply here.
+    private static void LanguageContract()
+    {
+        var contract = ContractCase("language-resolution.json");
+        var supported = contract["supported"]!.AsArray().Select(n => (string)n!).ToArray();
+        string unsupported = (string)contract["fallback"]!["unsupported"]!, none = (string)contract["fallback"]!["none"]!;
+        var wrong = contract["identifiers"]!.AsArray()
+            .Select(c => (Id: (string)c!["id"]!, Want: (string?)c["language"] ?? unsupported))
+            .Concat(contract["preferred_lists"]!.AsArray().Where(c => c!["languages"]!.AsArray().Count == 1)
+                .Select(c => (Id: (string)c!["languages"]![0]!, Want: (string)c["language"]!)))
+            .Where(c => AppLanguages.OfSystem(c.Id) != c.Want)
+            .Select(c => $"'{c.Id}' is {AppLanguages.OfSystem(c.Id)}, not {c.Want}").ToArray();
+        Check(contract["identifiers"]!.AsArray().Count > 20 && wrong.Length == 0,
+            "every system language means what the contract says" + (wrong.Length == 0 ? "" : ": " + string.Join("; ", wrong)));
+        Check(AppLanguages.OfSystem("") == none && AppLanguages.OfSystem(null) == none, "no system language at all is the contract's");
+        Check(supported.SequenceEqual(AppLanguages.Supported), "the contract's languages are the ones the app has texts for");
+    }
+
+    /// <summary>A file of the contract folder, found from the checkout this program was built in.</summary>
+    private static JsonNode ContractCase(string name)
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            string file = Path.Combine(folder.FullName, "contract", "cases", name);
+            if (File.Exists(file)) return JsonNode.Parse(File.ReadAllText(file))!;
+        }
+        throw new FileNotFoundException("contract/cases/" + name);
     }
 
     private static void TourBeforeGuides()
