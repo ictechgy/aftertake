@@ -32,6 +32,7 @@ internal static partial class Program
         {
             ShellTests();
             UiLogicTests();
+            SmokeTests();
             Layout();
             StringsInEveryLanguage();
             HandledRefusals();

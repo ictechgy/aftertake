@@ -114,7 +114,7 @@ public sealed class UpdateChecker
     }
 
     public static string DefaultPreferencesPath() =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AfterTake", "update.json");
+        Path.Combine(UserFolders.Roaming, "AfterTake", "update.json");
 
     public static (string Version, int Build) ReadAssemblyVersion(Assembly? assembly = null)
     {

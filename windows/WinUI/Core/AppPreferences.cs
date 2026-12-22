@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 
 namespace AfterTake.Core;
@@ -9,7 +10,7 @@ public sealed class AppPreferences
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, WriteIndented = true };
     private static string DefaultPath => Environment.GetEnvironmentVariable("AFTERTAKE_PREFERENCES") is { Length: > 0 } path
-        ? path : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AfterTake", "preferences.json");
+        ? path : Path.Combine(UserFolders.Roaming, "AfterTake", "preferences.json");
 
     public string Theme { get; set; } = "system";
     public string Language { get; set; } = "system";
@@ -26,7 +27,7 @@ public sealed class AppPreferences
         {
             var p = JsonSerializer.Deserialize<AppPreferences>(File.ReadAllText(path ?? DefaultPath), Json) ?? new();
             if (p.Theme is not ("light" or "dark")) p.Theme = "system";
-            if (p.Language is not ("ko" or "en" or "ja" or "zh-Hans")) p.Language = "system";
+            if (!AppLanguages.Supported.Contains(p.Language)) p.Language = AppLanguages.System;
             if (p.LibrarySort != "name") p.LibrarySort = "recent";
             p.GuidesSeen ??= new();
             return p;

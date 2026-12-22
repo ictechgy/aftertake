@@ -112,6 +112,13 @@ public sealed partial class MainWindow
         }
     }
 
+    private void SwitchTheme(string code)
+    {
+        _prefs.Theme = code;
+        SavePreferences();
+        ApplyTheme(refresh: true);
+    }
+
     private void SwitchLanguage(string code)
     {
         string before = App.LanguageTag();
@@ -160,7 +167,7 @@ public sealed partial class MainWindow
             var item = MenuItem(label, () =>
             {
                 if (language) SwitchLanguage(code);
-                else { _prefs.Theme = code; SavePreferences(); ApplyTheme(refresh: true); }
+                else SwitchTheme(code);
                 return Task.CompletedTask;
             }, (language ? "Language." : "Theme.") + code);
             if (code == (language ? _prefs.Language : _prefs.Theme)) item.Icon = new SymbolIcon(Symbol.Accept);

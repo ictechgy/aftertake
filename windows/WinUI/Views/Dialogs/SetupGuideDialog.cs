@@ -25,7 +25,7 @@ internal static class SetupGuideDialog
 
     internal static Connection Status()
     {
-        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AfterTake");
+        string folder = Path.Combine(UserFolders.Local, "AfterTake");
         string path = Path.Combine(folder, "mcp-status.json");
         if (!File.Exists(path)) path = Path.Combine(folder, "mcp_seen.json");
         if (Environment.GetEnvironmentVariable("AFTERTAKE_MCP_STATE") is { Length: > 0 } custom) path = custom;
