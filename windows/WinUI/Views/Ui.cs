@@ -17,6 +17,7 @@ internal static class Ui
         .First(d => d.ThemeDictionaries.ContainsKey("Light") && d.ThemeDictionaries.ContainsKey("Dark")
             && d.ContainsKey("AfterTakeRadiusCard"));
     private static ResourceDictionary? _tokens;
+    private static readonly Dictionary<(ElementTheme, string), SolidColorBrush> Brushes = new();
 
     private static object Token(string key)
     {
@@ -27,7 +28,15 @@ internal static class Ui
         throw new KeyNotFoundException($"Missing {mode} theme resource: {key}");
     }
 
-    public static SolidColorBrush Brush(string key) => (SolidColorBrush)Token(key);
+    public static SolidColorBrush Brush(string key)
+    {
+        var mode = Theme == ElementTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        if (Brushes.TryGetValue((mode, key), out var cached)) return cached;
+        string colorKey = key.EndsWith("Brush", StringComparison.Ordinal) ? key[..^5] + "Color" : key;
+        var brush = new SolidColorBrush(Color(colorKey));
+        Brushes[(mode, key)] = brush;
+        return brush;
+    }
     public static Windows.UI.Color Color(string key) => (Windows.UI.Color)Token(key);
     public static CornerRadius Radius(string key) => (CornerRadius)Tokens[key];
 

@@ -23,24 +23,47 @@ public sealed partial class MainWindow
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
-    private void ApplyTheme() => _root.RequestedTheme = _prefs.Theme switch
+    private ElementTheme ResolvedTheme() => _root.RequestedTheme != ElementTheme.Default
+        ? _root.RequestedTheme
+        : _root.IsLoaded
+            ? _root.ActualTheme
+            : (Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light);
+
+    private void ApplyTheme(bool refresh = false)
     {
-        "dark" => ElementTheme.Dark, "light" => ElementTheme.Light, _ => ElementTheme.Default
-    };
+        _root.RequestedTheme = _prefs.Theme switch
+        {
+            "dark" => ElementTheme.Dark, "light" => ElementTheme.Light, _ => ElementTheme.Default
+        };
+        if (refresh) RefreshTheme();
+    }
 
     private void SyncTheme()
     {
-        Ui.Theme = _root.RequestedTheme == ElementTheme.Default ? _root.ActualTheme : _root.RequestedTheme;
+        Ui.Theme = ResolvedTheme();
         int dark = Ui.Theme == ElementTheme.Dark ? 1 : 0;
         DwmSetWindowAttribute(WindowNative.GetWindowHandle(this), 20, ref dark, sizeof(int));
-        var bar = AppWindow.TitleBar;
-        bar.BackgroundColor = bar.ButtonBackgroundColor = bar.InactiveBackgroundColor =
-            bar.ButtonInactiveBackgroundColor = Ui.Color("AfterTakeCanvasColor");
-        bar.ForegroundColor = bar.ButtonForegroundColor = Ui.Color("AfterTakeInkColor");
-        bar.InactiveForegroundColor = bar.ButtonInactiveForegroundColor = Ui.Color("AfterTakeSubColor");
-        bar.ButtonHoverBackgroundColor = Ui.Color("AfterTakeWellColor");
-        bar.ButtonHoverForegroundColor = Ui.Color("AfterTakeInkColor");
+        if (Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported())
+        {
+            var bar = AppWindow.TitleBar;
+            bar.BackgroundColor = bar.ButtonBackgroundColor = bar.InactiveBackgroundColor =
+                bar.ButtonInactiveBackgroundColor = Ui.Color("AfterTakeCanvasColor");
+            bar.ForegroundColor = bar.ButtonForegroundColor = Ui.Color("AfterTakeInkColor");
+            bar.InactiveForegroundColor = bar.ButtonInactiveForegroundColor = Ui.Color("AfterTakeSubColor");
+            bar.ButtonHoverBackgroundColor = Ui.Color("AfterTakeWellColor");
+            bar.ButtonHoverForegroundColor = Ui.Color("AfterTakeInkColor");
+            bar.ButtonPressedBackgroundColor = Ui.Color("AfterTakeSelectedColor");
+            bar.ButtonPressedForegroundColor = Ui.Color("AfterTakeInkColor");
+        }
         _root.Background = Ui.Brush("AfterTakeCanvasBrush");
+        foreach (var child in _notices.Children)
+            if (child is Border ground) ground.Background = Ui.Brush("AfterTakeSurfaceBrush");
+    }
+
+    private void OnActualThemeChanged()
+    {
+        if (_disposed || ResolvedTheme() == Ui.Theme) return;
+        RefreshTheme();
     }
 
     private void RefreshTheme()
@@ -67,6 +90,7 @@ public sealed partial class MainWindow
     private async void FirstLaunch(object sender, RoutedEventArgs args)
     {
         _root.Loaded -= FirstLaunch;
+        if (ResolvedTheme() != Ui.Theme) RefreshTheme();
         _aiTimer = DispatcherQueue.CreateTimer();
         _aiTimer.Interval = TimeSpan.FromSeconds(10);
         _aiTimer.Tick += (_, _) => UpdateAiStatus();
@@ -136,7 +160,7 @@ public sealed partial class MainWindow
             var item = MenuItem(label, () =>
             {
                 if (language) SwitchLanguage(code);
-                else { _prefs.Theme = code; SavePreferences(); ApplyTheme(); }
+                else { _prefs.Theme = code; SavePreferences(); ApplyTheme(refresh: true); }
                 return Task.CompletedTask;
             }, (language ? "Language." : "Theme.") + code);
             if (code == (language ? _prefs.Language : _prefs.Theme)) item.Icon = new SymbolIcon(Symbol.Accept);

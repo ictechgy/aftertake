@@ -100,7 +100,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         SetWindowIcon();
         SetWindowSize();
         WatchPointer();
-        _root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(RefreshTheme);
+        _root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(OnActualThemeChanged);
         _root.Loaded += FirstLaunch;
         _root.PreviewKeyDown += OnTourKey;
         ShowLibrary();

@@ -383,7 +383,7 @@ internal sealed class TimelineCanvas
     {
         float gutter = Gutter(width), height = lanes.Bottom - lanes.Spectrum;
         if (_spectrum is not { } layout || _duration <= 0 || width <= gutter || height <= 4) return;
-        bool dark = _host.Root.ActualTheme == ElementTheme.Dark;
+        bool dark = Ui.Theme == ElementTheme.Dark;
         var (first, end) = layout.VisibleTiles(_duration, _view.Pan, _view.Zoom);
         foreach (int index in _spectrumTiles.Keys.Where(i => dark != _spectrumDark || i < first || i >= end).ToArray())
         {

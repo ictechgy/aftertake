@@ -13,7 +13,7 @@ and writes windows/WinUI/Themes/ThemeResources.xaml: a WinUI 3 ResourceDictionar
 `Light` and `Dark` hold, for each token, a Color and a SolidColorBrush
 
     <Color x:Key="AfterTakeCanvasColor">#FFFFFFFF</Color>
-    <SolidColorBrush x:Key="AfterTakeCanvasBrush" Color="{StaticResource AfterTakeCanvasColor}" />
+    <SolidColorBrush x:Key="AfterTakeCanvasBrush" Color="#FFFFFFFF" />
 
 to be used as `{ThemeResource AfterTakeCanvasBrush}`. The corner radii (`Theme.Radius`) are written once,
 outside the theme dictionaries, as CornerRadius and as plain numbers.
@@ -139,7 +139,7 @@ def xaml(tokens: list, radii: dict) -> str:
         for token in tokens:
             key = PREFIX + pascal(token[0])
             out.append(f'      <Color x:Key="{key}Color">{pick(token)}</Color>')
-            out.append(f'      <SolidColorBrush x:Key="{key}Brush" Color="{{StaticResource {key}Color}}" />')
+            out.append(f'      <SolidColorBrush x:Key="{key}Brush" Color="{pick(token)}" />')
         out.append("    </ResourceDictionary>")
     out.append("  </ResourceDictionary.ThemeDictionaries>")
     for name, value in radii.items():
@@ -177,9 +177,10 @@ def verify(path: Path, tokens: list, radii: dict) -> list[str]:
             if not re.fullmatch(r"#[0-9A-F]{8}", value or ""):
                 problems.append(f"{theme}: {name} is {value!r}, not #AARRGGBB")
         for brush in d.findall(f"{{{XAML}}}SolidColorBrush"):
-            m = re.fullmatch(r"\{StaticResource (\w+)\}", brush.get("Color") or "")
-            if not m or m[1] not in colours or m[1][:-5] != brush.get(key)[:-5]:
-                problems.append(f"{theme}: {brush.get(key)} does not point at its own colour")
+            brush_key = brush.get(key) or ""
+            color_key = brush_key[:-5] + "Color" if brush_key.endswith("Brush") else ""
+            if color_key not in colours or brush.get("Color") != colours[color_key]:
+                problems.append(f"{theme}: {brush_key} does not match its own colour")
         seen[theme] = colours
     for token in tokens:
         name = f"{PREFIX}{pascal(token[0])}Color"
