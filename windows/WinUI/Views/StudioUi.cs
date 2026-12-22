@@ -73,7 +73,7 @@ internal static class StudioUi
         Background = Ui.Brush("AfterTakeWellBrush"), VerticalAlignment = VerticalAlignment.Center
     };
 
-    public static Button OutlineButton(string text, Action? action = null)
+    private static Button MakeButton(string text, Action? action, string hoverBackground, string hoverForeground)
     {
         var b = new Button
         {
@@ -82,20 +82,21 @@ internal static class StudioUi
             Foreground = Ui.Brush("AfterTakeInkBrush"), CornerRadius = Ui.Radius("AfterTakeRadiusControl"),
             VerticalAlignment = VerticalAlignment.Center, MinHeight = 30
         };
-        b.Resources["ButtonBackgroundPointerOver"] = b.Resources["ButtonBackgroundPressed"] = Ui.Brush("AfterTakeSelectedBrush");
-        b.Resources["ButtonForegroundPointerOver"] = b.Resources["ButtonForegroundPressed"] = Ui.Brush("AfterTakeInkBrush");
+        b.Resources["ButtonBackgroundPointerOver"] = Ui.Brush(hoverBackground);
+        b.Resources["ButtonBackgroundPressed"] = Ui.Brush(hoverBackground);
+        b.Resources["ButtonForegroundPointerOver"] = Ui.Brush(hoverForeground);
+        b.Resources["ButtonForegroundPressed"] = Ui.Brush(hoverForeground);
         if (action != null) b.Click += (_, _) => action();
         return b;
     }
 
+    public static Button OutlineButton(string text, Action? action = null) =>
+        MakeButton(text, action, "AfterTakeSelectedBrush", "AfterTakeInkBrush");
+
     public static Button PrimaryButton(string text, Action? action = null)
     {
-        var b = OutlineButton(text, action);
+        var b = MakeButton(text, action, "AfterTakeSoftBrush", "AfterTakePrimaryInkBrush");
         b.Background = b.BorderBrush = Ui.Brush("AfterTakeInkBrush");
-        b.Resources["ButtonBackgroundPointerOver"] = Ui.Brush("AfterTakeSoftBrush");
-        b.Resources["ButtonBackgroundPressed"] = Ui.Brush("AfterTakeSoftBrush");
-        b.Resources["ButtonForegroundPointerOver"] = Ui.Brush("AfterTakePrimaryInkBrush");
-        b.Resources["ButtonForegroundPressed"] = Ui.Brush("AfterTakePrimaryInkBrush");
         b.Foreground = Ui.Brush("AfterTakePrimaryInkBrush");
         b.FontWeight = FontWeights.SemiBold;
         b.MinHeight = 34;

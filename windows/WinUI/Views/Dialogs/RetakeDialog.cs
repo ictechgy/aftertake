@@ -251,6 +251,11 @@ internal sealed class RetakeDialog
             dialog.Closing += (sender, e) =>
             {
                 if (leaving || _host.IsClosed) return;
+                if (question is null && !editing && rs["recording"]?.GetValue<bool>() != true && takeIds.Count == 0)
+                {
+                    leaving = true;
+                    return;
+                }
                 e.Cancel = true;
                 if (!editing) _ = LeaveAsync();
             };

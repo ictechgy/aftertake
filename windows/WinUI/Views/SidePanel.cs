@@ -24,7 +24,7 @@ public sealed partial class MainWindow
     private Pane _pane;
 
     private Grid? _side;
-    private readonly Border _sideTabs = new(), _sideTop = new(), _sideFoot = new();
+    private Border _sideTabs = null!, _sideTop = null!, _sideFoot = null!;
     private ScrollViewer _sideScroll = null!;
     private Control? _sideFirst;
     private (int Version, Pane Pane, string? Mark) _sidePage;
@@ -42,8 +42,14 @@ public sealed partial class MainWindow
 
     private void ResetSidePanel()
     {
-        _side = null;
-        _sideTabs.Child = _sideTop.Child = _sideFoot.Child = null;
+        if (_side is not null)
+        {
+            _side.Children.Clear();
+            _side = null;
+        }
+        if (_sideTabs is not null) _sideTabs.Child = null;
+        if (_sideTop is not null) _sideTop.Child = null;
+        if (_sideFoot is not null) _sideFoot.Child = null;
         _sideFirst = null;
         _sideOwed = _looseOpen = false;
         _listOffset = 0;
@@ -91,12 +97,13 @@ public sealed partial class MainWindow
         _side = new Grid { Background = Ui.Brush("AfterTakePanelBrush") };
         foreach (var height in new[] { new GridLength(36), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             _side.RowDefinitions.Add(new RowDefinition { Height = height });
+        _sideTabs = new Border();
+        _sideTop = new Border();
         _sideScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        _sideFoot = new Border();
         FrameworkElement[] rows = [_sideTabs, _sideTop, _sideScroll, _sideFoot];
         for (int i = 0; i < rows.Length; i++)
         {
-            // The hosts outlive a window's layout: out of the one before first.
-            (rows[i].Parent as Panel)?.Children.Remove(rows[i]);
             Grid.SetRow(rows[i], i);
             _side.Children.Add(rows[i]);
         }
