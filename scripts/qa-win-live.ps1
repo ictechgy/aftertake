@@ -190,7 +190,8 @@ $S_COMING_SOON = [QaUtil]::U(@(51456,48708,32,51473))
 $S_BETA        = [QaUtil]::U(@(48288,53440))
 $S_CANCEL      = [QaUtil]::U(@(52712,49548))
 $S_PLAY        = [QaUtil]::U(@(51116,49373))
-$S_PAUSE       = [QaUtil]::U(@(51068,49884,32,51221,51648))
+$S_PAUSE         = [QaUtil]::U(@(51068,49884,32,51221,51648))
+$S_PAUSE_COMPACT = [QaUtil]::U(@(51068,49884,51221,51648))
 $S_HUMANIZE    = [QaUtil]::U(@(49552,47579))
 $S_EXPORT_SONG = [QaUtil]::U(@(44257,51004,47196,32,45236,48372,45236,44592))
 $S_ROTATE_PIN  = [QaUtil]::U(@(80,73,78,32,48320,44221))
@@ -208,7 +209,7 @@ $S_RETAKE_BTN  = [QaUtil]::U(@(51649,51217,32,45796,49884,32,48512,47476,44592,8
 $NewBeatNames  = @($S_NEW_BEAT, 'New Beat')
 $BackNames     = @($S_SONGS, 'Songs', $S_BACK_LIST, "$([char]8249) Songs", "$([char]8249) Song list")
 $PlayNames     = @($S_PLAY_SYM, $S_PLAY, 'Play')
-$PauseNames    = @($S_PAUSE_SYM, $S_PAUSE, 'Pause')
+$PauseNames    = @($S_PAUSE_SYM, $S_PAUSE, $S_PAUSE_COMPACT, 'Pause')
 $HumanizeNames = @($S_HUMANIZE, 'Humanize')
 $ExportNames   = @($S_EXPORT_SONG, 'Export to Song')
 $RetakeNames   = @($S_RETAKE_BTN, 'Record Your Own Vocals')
@@ -836,8 +837,8 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             Invoke-Button (Require-ShellControl $proc.Id 'PrimaryButton') 500
 
             $beatPlay = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 8000
-            $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames $HumanizeNames -TimeoutMs 4000
             Invoke-Button $beatPlay 400
+            $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames $HumanizeNames -TimeoutMs 4000
             Invoke-Button $humanizeBtn 750
             $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2500
             $beatPause = Find-Button -ProcessId $proc.Id -ExactNames $PauseNames
