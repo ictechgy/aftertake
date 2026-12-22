@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "about": "What is checked, when, and with which AFTERTAKE_* names. scripts/harness.py runs tiers 0 and 1; tier0 itself checks that the steps here are the ones it runs, and that every AFTERTAKE_* name in the source is in one group below.",
+  "verdicts": {
+    "pass": "ran, and everything asked for held",
+    "fail": "ran and something did not hold, or could not be read",
+    "blocked_env": "this machine cannot run it (no desktop to show a window on). Said out loud, never counted as a pass",
+    "skip": "not run here, with the reason. Never counted as a pass"
+  },
+  "tiers": [
+    {
+      "tier": 0,
+      "when": "every push, and before every commit: seconds, nothing to build",
+      "where": "macos-15 and windows-latest",
+      "command": "python3 scripts/harness.py tier0",
+      "steps": [
+        "translations", "winui-theme", "winui-strings", "onboarding-lottie", "spotlight-lottie",
+        "winui-safety", "script-tests", "product-spec", "environment", "workflows", "privacy", "shell-syntax", "powershell-ascii"
+      ]
+    },
+    {
+      "tier": 1,
+      "when": "every push (split over the workflows), and by hand before a larger change",
+      "where": "macos-15 and windows-latest",
+      "command": "python3 scripts/harness.py tier1",
+      "steps": ["engine-tests", "core-tests", "app-tests", "mac-ui-smoke", "win-ui-smoke"]
+    },
+    {
+      "tier": 2,
+      "when": "a release or a milestone, by the owner",
+      "where": "the owner's own Windows PC (NVIDIA GPU) and Mac. Never a self-hosted runner: this repository is public, and a pull request could then run code on that machine",
+      "command": "scripts/qa-win-live.ps1, and listening",
+      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening"]
+    }
+  ],
+  "environment": {
+    "isolated": {
+      "what": "Where the app and the engine keep things. A test run points every one of them into its own folder.",
+      "names": [
+        "AFTERTAKE_PROJECTS", "AFTERTAKE_PREFERENCES", "AFTERTAKE_CRASH_LOG", "AFTERTAKE_MODEL_CACHE",
+        "AFTERTAKE_MCP_STATE", "AFTERTAKE_STEM_RUNNERS", "AFTERTAKE_RUNNER_ROOT", "AFTERTAKE_NATIVE_CACHE"
+      ]
+    },
+    "test_run": {
+      "what": "Set to 1 in a test run: no tours, no update check.",
+      "names": ["AFTERTAKE_TEST", "AFTERTAKE_DISABLE_UPDATES"]
+    },
+    "test_switches": {
+      "what": "Asked for by a test or by CI; no meaning to a user.",
+      "names": [
+        "AFTERTAKE_TEST_UI_SMOKE", "AFTERTAKE_STRICT_XAML", "AFTERTAKE_AUDIO_OUTPUT", "AFTERTAKE_SKIP_ONBOARDING",
+        "AFTERTAKE_REQUIRE_ENGINE", "AFTERTAKE_TEST_PYTHON", "AFTERTAKE_WRITE_GOLDEN", "AFTERTAKE_RUN_LIVE_LINK_SERVER",
+        "AFTERTAKE_LIVE_LINK_HOST", "AFTERTAKE_LIVE_LINK_PORT", "AFTERTAKE_LIVE_LINK_PIN", "AFTERTAKE_LIVE_LINK_SLUG",
+        "AFTERTAKE_LIVE_LINK_ALT_HOST", "AFTERTAKE_LIVE_LINK_ALT_PORT", "AFTERTAKE_LIVE_LINK_MARKS_PATH", "AFTERTAKE_LIVE_LINK_WRONG_SERVER_PORT"
+      ]
+    },
+    "user": {
+      "what": "A user or an installer may set these.",
+      "names": [
+        "AFTERTAKE_LANG", "AFTERTAKE_FFMPEG", "AFTERTAKE_UV", "AFTERTAKE_PYTHON", "AFTERTAKE_ENGINE_DIR", "AFTERTAKE_STRETCH_LIB",
+        "AFTERTAKE_STEM_BACKEND", "AFTERTAKE_4STEM_BACKEND", "AFTERTAKE_ALLOW_EXTERNAL_BINARIES",
+        "AFTERTAKE_DISABLE_NC_RUNNER_INSTALL", "AFTERTAKE_MCP_EXPORT_DIRS"
+      ]
+    },
+    "mac_debug": {
+      "what": "The Mac app's test hooks: read by a debug build or one made with build-app.sh --test-hooks, never by a release (README \"Debugging\").",
+      "names": [
+        "AFTERTAKE_SCRIPT", "AFTERTAKE_SCRIPT_LOG", "AFTERTAKE_SCRIPT_BACKGROUND", "AFTERTAKE_SCRIPT_VERBOSE",
+        "AFTERTAKE_SNAPSHOT", "AFTERTAKE_SNAPSHOT_DELAY", "AFTERTAKE_SNAPSHOT_SETTLE",
+        "AFTERTAKE_OPEN", "AFTERTAKE_SILENT", "AFTERTAKE_WINDOW", "AFTERTAKE_VIEW", "AFTERTAKE_APPEARANCE", "AFTERTAKE_DETAIL", "AFTERTAKE_EASY",
+        "AFTERTAKE_HINTS", "AFTERTAKE_REVEAL", "AFTERTAKE_CURSOR", "AFTERTAKE_LOOP", "AFTERTAKE_SPEED", "AFTERTAKE_BAND", "AFTERTAKE_SPECTRUM",
+        "AFTERTAKE_MARK", "AFTERTAKE_SELECT", "AFTERTAKE_SELECT_MARK", "AFTERTAKE_DELETE_MARK", "AFTERTAKE_ACCEPT_FINDING",
+        "AFTERTAKE_ACTIVE", "AFTERTAKE_PICK", "AFTERTAKE_TAKES", "AFTERTAKE_REMOVED", "AFTERTAKE_RENDER", "AFTERTAKE_NOTES",
+        "AFTERTAKE_STEMS", "AFTERTAKE_SOLO", "AFTERTAKE_MUTE", "AFTERTAKE_MASTER", "AFTERTAKE_BUILD_MASTER",
+        "AFTERTAKE_BEAT_OPEN", "AFTERTAKE_BEAT_PICKER", "AFTERTAKE_BEAT_DETAILED", "AFTERTAKE_BEAT_TAB", "AFTERTAKE_BEAT_SECTION",
+        "AFTERTAKE_BEAT_MIXER_ROW", "AFTERTAKE_BEAT_AUTOMATION", "AFTERTAKE_BEAT_PREVIEW_PROPOSAL", "AFTERTAKE_BEAT_EXPORT", "AFTERTAKE_BEAT_BENCH"
+      ]
+    },
+    "ios_demo": {
+      "what": "The iPhone app's demo screens, in a debug build.",
+      "names": ["AFTERTAKE_DEMO", "AFTERTAKE_DEMO_ARCHIVE", "AFTERTAKE_DEMO_HEAR", "AFTERTAKE_DEMO_MARK", "AFTERTAKE_DEMO_SCREEN", "AFTERTAKE_DEMO_TIME"]
+    },
+    "build_and_sign": {
+      "what": "Read by the build, packaging and signing scripts.",
+      "names": [
+        "AFTERTAKE_BUILD", "AFTERTAKE_VERSION", "AFTERTAKE_BUNDLE_ID", "AFTERTAKE_BUNDLED_RELEASE", "AFTERTAKE_ENABLE_LINK", "AFTERTAKE_ENTITLEMENTS",
+        "AFTERTAKE_SPARKLE_FEED_URL", "AFTERTAKE_SPARKLE_PUBLIC_KEY", "AFTERTAKE_SPARKLE_ALLOW_DEV",
+        "AFTERTAKE_SIGN", "AFTERTAKE_SIGNTOOL_PATH", "AFTERTAKE_TIMESTAMP_URL", "AFTERTAKE_SIGN_PROVIDER", "AFTERTAKE_SIGN_PFX",
+        "AFTERTAKE_SIGN_PFX_PASSWORD", "AFTERTAKE_SIGN_THUMBPRINT", "AFTERTAKE_SIGN_CERT_SUBJECT", "AFTERTAKE_SIGN_EXPECTED_SUBJECT",
+        "AFTERTAKE_SIGN_CSP", "AFTERTAKE_SIGN_KEY_CONTAINER", "AFTERTAKE_SIGN_MACHINE_STORE"
+      ]
+    },
+    "not_environment": {
+      "what": "Constants and compile conditions with the same prefix.",
+      "names": ["AFTERTAKE_CORE_ABI_VERSION", "AFTERTAKE_PIXEL_BGRA8", "AFTERTAKE_PIXEL_RGBA8", "AFTERTAKE_TESTHOOKS", "AFTERTAKE_SIGN_"]
+    }
+  }
+}

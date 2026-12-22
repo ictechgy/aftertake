@@ -22,10 +22,14 @@ on:
       - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
-      # what the generators and the core's tests read
+      - "scripts/harness.py"
+      - "scripts/lint-winui-xaml-safety.py"
+      - "scripts/tests/**"
+      # what the generators, the core's tests and tier0's Mac/Windows comparison read
       - "app/Localizable.xcstrings"
       - "app/Resources/AppIcon.icns"
-      - "app/Sources/AfterTake/UI/Theme.swift"
+      - "app/Sources/AfterTake/Model/AppLanguage.swift"
+      - "app/Sources/AfterTake/UI/**"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
       - "global.json"
@@ -46,9 +50,13 @@ on:
       - "scripts/make-win-update-manifest.py"
       - "scripts/qa-win-live.ps1"
       - "scripts/build-lgpl-ffmpeg-win.sh"
+      - "scripts/harness.py"
+      - "scripts/lint-winui-xaml-safety.py"
+      - "scripts/tests/**"
       - "app/Localizable.xcstrings"
       - "app/Resources/AppIcon.icns"
-      - "app/Sources/AfterTake/UI/Theme.swift"
+      - "app/Sources/AfterTake/Model/AppLanguage.swift"
+      - "app/Sources/AfterTake/UI/**"
       - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
       - "engine/**"
       - "global.json"
@@ -82,10 +90,15 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           rustc --version && cargo --version
-      # the engine bridge's tests run a few lines of Python; the two generators are Python too
+      # the engine bridge's tests run a few lines of Python; the generators and the harness are Python too
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # everything that needs no build, first: the generated WinUI files, the WinUI linter, contract/product/*.json
+      # against the source, what must not be in git, and the scripts' syntax
+      - name: Tier 0
+        run: python scripts/harness.py tier0 --evidence-out build/tier0-evidence.json
 
       # the real engine, so the bridge is tested against it and not only against a stand-in
       - uses: astral-sh/setup-uv@v6
@@ -122,10 +135,7 @@ jobs:
           ls -l "$lib"
           python scripts/check-core-exports.py "$lib"
 
-      - name: WinUI strings (.resw) from the Mac app's catalogue
-        run: python scripts/export-winui-strings.py --check
-      - name: WinUI theme (XAML) from the Mac app's colours
-        run: python scripts/export-winui-theme.py --check
+      # (the .resw strings and the XAML theme are in tier 0)
       - name: WinUI icon (.ico) and tile images from the Mac app's icon
         run: python scripts/export-winui-icons.py --check
 
@@ -343,6 +353,22 @@ jobs:
           $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
           Write-Host "AfterTake.exe --self-check: exit 0"
+          "EXTRACTED_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # the same program with its real window, on made-up songs in a folder of its own. Exit 0: win.gui=PASS.
+      # Exit 1: the app failed, and so does this step. Exit 2: this runner cannot show even an empty window;
+      # win.gui=BLOCKED_ENV is written as a warning, and is not a pass.
+      - name: Walk through the window (AfterTake.exe --ui-smoke) from the extracted ZIP
+        id: window
+        shell: pwsh
+        run: |
+          python scripts/harness.py ui-smoke --exe $env:EXTRACTED_EXE --out build/ui-smoke/ui-smoke.json --commit (git rev-parse HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'win.gui=FAIL' }
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.window.outcome != 'skipped'
+        with:
+          name: ui-smoke
+          path: build/ui-smoke/ui-smoke.json
+          if-no-files-found: error
       - name: Silent install and uninstall check (Hangul path, preserves user projects)
         shell: pwsh
         run: |

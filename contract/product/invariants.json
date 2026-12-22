@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "about": "What must stay true, and what proves it. Each of these broke once (fixed_in) or would hurt a user if it did. scripts/harness.py tier0 checks that every proof named here is in the source, and that every check of the Windows smoke (UiSmoke.cs) and every rule of scripts/lint-winui-xaml-safety.py belongs to one of them. A proof is a test that fails when the old mistake is put back.",
+  "invariants": [
+    {
+      "id": "W1",
+      "platform": "windows",
+      "rule": "The window and every kind of button StudioUi makes are created without an exception. A brush is given to one resource key, once.",
+      "fixed_in": "37d031a",
+      "lint": ["W02"],
+      "ui_smoke": ["W1.window", "W1.controls"],
+      "tests": ["scripts/tests/test_lint_winui_xaml_safety.py#test_the_old_buttons_are_found"]
+    },
+    {
+      "id": "W2",
+      "platform": "windows",
+      "rule": "Going between the library, songs and beats any number of times builds each view anew: no element is put in a second place while it is in the first (0x800F1000).",
+      "fixed_in": "37d031a",
+      "lint": ["W03"],
+      "ui_smoke": ["W2.cycle", "W2.panes"],
+      "tests": ["scripts/tests/test_lint_winui_xaml_safety.py#test_the_old_side_panel_is_found"]
+    },
+    {
+      "id": "W3",
+      "platform": "windows",
+      "rule": "The vocal retake dialog with no takes closes on the first press. With takes it asks first, and closes when told to.",
+      "fixed_in": "37d031a",
+      "lint": ["W04"],
+      "ui_smoke": ["W3.close_once", "W3.guard"],
+      "tests": ["scripts/tests/test_lint_winui_xaml_safety.py#test_the_old_retake_dialog_is_found"]
+    },
+    {
+      "id": "W4",
+      "platform": "windows",
+      "rule": "Changing the theme changes the colours on screen, both ways, to Theme.swift's numbers.",
+      "fixed_in": "f27bedb",
+      "lint": ["W01"],
+      "ui_smoke": ["W4.theme"],
+      "tests": ["scripts/tests/test_lint_winui_xaml_safety.py#test_a_static_colour_inside_a_theme_is_found"]
+    },
+    {
+      "id": "P1",
+      "platform": "windows",
+      "rule": "Play, pause and the clock work with no sound device (AFTERTAKE_AUDIO_OUTPUT=headless_clocked), so a machine without one can still test them.",
+      "ui_smoke": ["P1.playback"],
+      "tests": ["windows/WinUI/Core.Tests/SmokeTests.cs#SoundOutput"]
+    },
+    {
+      "id": "M1",
+      "platform": "mac",
+      "rule": "Reading an Audio Unit's state back is not an edit. States are compared by what they hold, not by the bytes they were written in, so an undo keeps its redo and nothing is registered outside a gesture.",
+      "fixed_in": "the commit that added this file",
+      "tests": [
+        "app/Tests/AfterTakeTests/BeatAUAndMIDITests.swift#testReadingTheStateAnUndoRestoredKeepsTheRedo",
+        "app/Tests/AfterTakeTests/BeatAUAndMIDITests.swift#testSettlingTakesTheWaitingChangeIntoItsOwnGesture",
+        "app/Tests/AfterTakeTests/BeatAUAndMIDITests.swift#testEncodedStatesAreComparedByWhatTheyHold"
+      ]
+    },
+    {
+      "id": "H1",
+      "platform": "all",
+      "rule": "A run that crashed, logged a crash, failed a row, skipped or could not start is never reported as a pass.",
+      "fixed_in": "the commit that added this file",
+      "ui_smoke": ["END.quiet"],
+      "tests": [
+        "windows/WinUI/Core.Tests/LiveQa.ps1#Get-QaVerdict",
+        "windows/WinUI/Core.Tests/SmokeTests.cs#WhatAResultMeans",
+        "scripts/tests/test_harness.py#test_a_skip_is_not_a_pass",
+        "scripts/tests/test_harness.py#test_a_crash_beside_a_pass_is_a_failure"
+      ]
+    },
+    {
+      "id": "PRIVACY-01",
+      "platform": "all",
+      "rule": "No song, project, research note, home folder name, e-mail address or secret of a real person is in git, and a test run never opens a user's own projects or settings.",
+      "tests": [
+        "engine/tests/test_contract_fixtures.py#test_fixtures_hold_nothing_from_a_real_machine",
+        "scripts/tests/test_harness.py#test_what_must_not_be_in_git_is_found",
+        "scripts/tests/test_harness.py#test_a_run_has_its_own_folders",
+        "windows/WinUI/Core.Tests/SmokeTests.cs#OnlyInItsOwnFolder",
+        "windows/WinUI/Core.Tests/LiveQa.ps1#Remove-QaRun"
+      ]
+    },
+    {
+      "id": "I18N-FALLBACK-01",
+      "platform": "all",
+      "rule": "Both apps choose the same language for the same system: contract/cases/language-resolution.json. A language the app does not have is English.",
+      "fixed_in": "the commit that added this file",
+      "ui_smoke": ["I18N.locales"],
+      "tests": [
+        "app/Tests/AfterTakeTests/LanguageTests.swift#testLanguageContract",
+        "windows/WinUI/Core.Tests/UiLogicTests.cs#LanguageContract"
+      ]
+    }
+  ]
+}

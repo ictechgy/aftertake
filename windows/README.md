@@ -52,6 +52,7 @@ python3 scripts/export-winui-strings.py --check          # the .resw files from 
 python3 scripts/export-winui-theme.py --check            # ThemeResources.xaml from Theme.swift
 python3 scripts/export-winui-icons.py --check            # AppIcon.ico and the tile PNGs from AppIcon.icns
 python3 scripts/bundle-win-engine.py --check-exports     # engine/uv.lock exports for ml-onnx, ml-win, none
+python3 scripts/harness.py tier0                         # these generators, the WinUI linter, contract/product, privacy
 ```
 
 What `cargo test` runs: the unit tests (the Mac app's player tests among them, name for name:
@@ -75,8 +76,8 @@ To type-check the Windows-only code on a Mac: `rustup target add x86_64-pc-windo
 part is not compiled for that target on a Mac (no MSVC headers): the build script says so and goes on, which
 is enough for `cargo check` and not for a build. The DLL itself is built on Windows.
 
-CI: `.github/workflows/windows-core.yml` (macOS and Windows): test, clippy, the release library, its
-export table against the header, the three generators. The Windows run uploads `aftertake_core.dll` and
+CI: `.github/workflows/windows-core.yml` (macOS and Windows): tier 0, test, clippy, the release library, its
+export table against the header, the icon generator. The Windows run uploads `aftertake_core.dll` and
 `aftertake_core.h` as the artifact `aftertake-core-win-x64`. A second job (`winui-binding`, windows-latest,
 .NET 8) builds the library, writes the strings, and runs `WinUI/Core.Tests` against them (see "Checking
 the binding without the UI"). A third (`windows-bundle`) builds the whole bundle and runs it (see
@@ -298,7 +299,7 @@ the full Release ZIP and installer with `-MlExtra ml-onnx -FfmpegPath build/ffmp
 --require-custom-ffmpeg --run-smoke`. Smoke checks include ebur128 and launchers with a polluted Python
 environment. `dumpbin /dependents` checks the core, stretch and FFmpeg for dynamic compiler runtimes and
 reports ONNX Runtime dependencies. CI extracts the ZIP into a fresh path containing Hangul and spaces, runs
-`AfterTake.exe --self-check` there, silently installs and uninstalls the setup EXE into a Hangul path
+`AfterTake.exe --self-check` and `--ui-smoke` there, silently installs and uninstalls the setup EXE into a Hangul path
 (verifying user projects stay intact), and uploads the installer, ZIP, checksums, `bundle-manifest.json`
 and `windows-update.json` as `aftertake-bundle-win-x64`.
 
@@ -325,6 +326,25 @@ dotnet publish windows\WinUI\AfterTake.csproj -c Release -r win-x64 -p:Platform=
 self-contained app to `windows\dist\AfterTake-win-x64`; `-Zip` also writes a zip and SHA-256 file.
 `AfterTake.exe --self-check` validates localization, core commands and media processing using a synthetic
 WAV project in the system temporary folder, then removes it.
+
+`AfterTake.exe --ui-smoke [--ui-smoke-out FILE]` shows the real window and walks through it on made-up songs
+(`UiSmoke.cs`): library, songs, a beat and back several times, playback, the retake dialog, both themes against
+`Theme.swift`'s colours, and the four languages. It is in the release build and runs only when
+`AFTERTAKE_TEST_UI_SMOKE=1` is set as well and `AFTERTAKE_PROJECTS`, `AFTERTAKE_PREFERENCES` and
+`AFTERTAKE_CRASH_LOG` are in one new folder under the temporary folder, so it cannot open a user's own.
+`python scripts/harness.py ui-smoke --exe AfterTake.exe` makes that folder, runs it and reads the result:
+
+| exit | meaning |
+|---|---|
+| 0 | `win.gui=PASS`: every check passed, nothing was thrown, the crash log is empty |
+| 1 | `win.gui=FAIL`: the app failed, or the run was refused or timed out |
+| 2 | `win.gui=BLOCKED_ENV`: this machine cannot show even an empty window. Not a pass |
+
+In a smoke run (`AFTERTAKE_STRICT_XAML=1`) an exception nobody caught ends the app; for a user it is logged and
+the app goes on. `AFTERTAKE_AUDIO_OUTPUT=headless_clocked` plays into nothing on a machine without a sound device.
+`scripts/lint-winui-xaml-safety.py` finds the four mistakes behind these checks in the source, before a build
+(W01 to W04, explained at its top). `scripts/qa-win-live.ps1` is the longer pass on a real PC with a GPU: its own
+folder for everything the app keeps, a non-zero exit for a crash log line or a failed row, and `qa-result.json`.
 
 The Song Workbench checks `missing_chosen_marks` and `stale_chosen_marks` before saving. Missing files
 stop mastering and export. Stale renders require consent for that job (`allow_stale` defaults to false).

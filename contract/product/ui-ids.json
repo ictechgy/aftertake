@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "about": "The AutomationIds of the Windows app: what a test (UiSmoke.cs) or a screen reader script finds a control by, whatever the language. An id ending in a dot is a family; its members are listed or, where they come from data, described. scripts/harness.py tier0 checks this against the source both ways.",
+  "windows": {
+    "windows/WinUI/Views/LibraryView.cs": {
+      "Import": "import a song folder or a ZIP",
+      "ImportFolder": "import a folder",
+      "NewBeat": "start a beat",
+      "ClearSearch": "empty the search box",
+      "ResetSearch": "show every song again after a search found none",
+      "ReplayLibrary": "show the library tour again"
+    },
+    "windows/WinUI/Views/ShellSettings.cs": {
+      "Language": "choose the language",
+      "Language.": ["system", "ko", "en", "ja", "zh-Hans"],
+      "Theme": "choose light or dark",
+      "Theme.": ["system", "light", "dark"],
+      "Overflow": "the ⋯ menu",
+      "Shortcuts": "the shortcut list",
+      "Phone": "the phone link notice",
+      "Notices": "terms and licences",
+      "AiSetup": "connect an AI tool"
+    },
+    "windows/WinUI/Views/SongTopBar.cs": {
+      "BackToLibrary": "leave the song",
+      "Play": "play or pause",
+      "AbSwitch": "original or fix",
+      "Save": "save the fixed song"
+    },
+    "windows/WinUI/Views/SidePanel.cs": {
+      "Pane.": ["Marks", "Checkup", "Master"],
+      "ReplaySong": "show the song tour again",
+      "StaleBanner": "a chosen fix was made for an older place",
+      "UndoDelete": "bring a deleted marker back",
+      "CheckupEmpty": "the checkup found nothing",
+      "MasterStatus": "how the finished song is coming along",
+      "MakeMaster": "make the finished song",
+      "Master.": "one switch for each setting of the finished song",
+      "MakeCodecs": "make the streaming previews"
+    },
+    "windows/WinUI/Views/MarkerDetail.cs": {
+      "BackToMarks": "close the marker",
+      "PreviousMark": "the marker before",
+      "NextMark": "the marker after",
+      "Choose": "use this fix",
+      "ListenWhole": "leave the difference and hear the fix",
+      "KeepOriginal": "keep the original here",
+      "ClearChoice": "undo the choice",
+      "DecisionHint": "why a fix cannot be chosen yet",
+      "Archive": "put a fix away",
+      "MarkNote": "what is wrong here",
+      "Amount.": "one slider for each quick fix",
+      "AddRequest": "leave a request for the AI tool",
+      "CopyRequest": "copy the request",
+      "CancelRequest": "take the request back",
+      "RequestStatus": "whether the request was read"
+    },
+    "windows/WinUI/Views/Notices.cs": {
+      "SavingStopped": "saving stopped, and why"
+    },
+    "windows/WinUI/Views/Dialogs/StemsDialog.cs": {
+      "StemsConsent": "agree to the research-only weights"
+    },
+    "windows/WinUI/Views/Dialogs/RetakeDialog.cs": {
+      "Retake.": ["Record", "Import", "Delete", "Preview", "PreviewVoice", "Commit", "Keep", "Discard"]
+    },
+    "windows/WinUI/BeatWorkbenchView.cs": {
+      "BackToLibrary": "leave the beat",
+      "Beat.Title": "the beat's name",
+      "Beat.Apply": "take the beat an AI proposed"
+    },
+    "windows/WinUI/Views/BeatPianoRoll.cs": {
+      "Beat.Clip": "which clip the piano roll shows"
+    }
+  }
+}

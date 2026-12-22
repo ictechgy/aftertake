@@ -55,6 +55,8 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - 서명: 엔진의 Mach-O 파일을 안쪽부터 Developer ID·hardened runtime·타임스탬프로 서명하고(Python 실행 파일만 `app/Resources/AfterTakeEngine.entitlements`: 라이브러리 검증 끔 하나, 마이크 없음), `--refresh-manifest`로 stretch의 `.sha256`과 매니페스트를 서명된 바이트로 다시 쓰고, 그다음 앱을 `app/Resources/AfterTake.entitlements`(마이크, 라이브러리 검증 끔)로 서명한다. `/tmp`의 복사본을 uv 없는 PATH로 `--verify --run-smoke` 해 본다. 스냅숏·`AFTERTAKE_OPEN` 같은 점검용 환경 변수는 디버그 빌드와 `build-app.sh --test-hooks`에만 있다.
   - imageio-ffmpeg의 ffmpeg는 `--enable-gpl`(libx264, libx265) 빌드라 개발용으로만 쓴다. 공개 배포는 `--ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg`이고, 번들러는 GPL·nonfree·판별 불가 ffmpeg를 묶기 전에 거절한다.
 
+- 점검은 세 층이다(2026-12-22): 빌드 없이 몇 초(`scripts/harness.py tier0`), 푸시마다 도는 테스트와 실제 창(맥 `scripts/mac-ui-smoke.py`, Windows `AfterTake.exe --ui-smoke`), 출시 때 실제 PC와 맥에서 하는 점검. 기능, 화면 ID, 지켜야 할 것, 층별 점검은 `contract/product/*.json`에 적고 tier0가 소스와 맞는지 본다. 통과는 pass뿐이고, 건너뜀과 이 컴퓨터에서 못 돌림(`blocked_env`)은 통과로 세지 않는다.
+
 ## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 
 | 파일 | 쓰는 쪽 | 내용 |
@@ -351,7 +353,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
 - marks.json이 있는데 읽히지 않으면 앱은 그 파일에 쓰지 않는다. 쓰기 직전에도 다시 읽어 본다. 예전에는 빈 목록으로 읽고, 다음 저장이 모든 마커 위에 빈 목록을 썼다(아래 "앱 화면"의 저장 멈춤).
 - 템포 보정처럼 시간축 자체를 바꾸는 처리는 v0 범위 밖이다. 나중에 후보에 `time_map`(원본 시각 → 후보 시각 기준점 목록)을 붙여, A/B 전환 때 같은 음악적 위치로 옮긴다.
 
-**언어** (2026-11-14). 앱은 한국어, 영어, 일본어, 중국어(간체)로 보인다. 맥의 언어를 따르고(앱별 언어 설정도 된다), 그 밖의 언어면 영어.
+**언어** (2026-11-14). 앱은 한국어, 영어, 일본어, 중국어(간체)로 보인다. 맥의 언어를 따르고(앱별 언어 설정도 된다), 그 밖의 언어면 영어. 어떤 시스템 언어에 어떤 언어를 보이는지는 `contract/cases/language-resolution.json`에 있고 맥과 Windows가 같이 따른다(`zh-Hans-HK`처럼 간체라고 적힌 것은 지역과 상관없이 간체, 번체는 영어).
 - 앱 안에서 고르기 (2026-12-20): 설정 › 언어, 시작 화면의 지구본 단추, 보기 메뉴의 언어에서 `시스템 설정 따르기`·한국어·English·日本語·简体中文을 고른다(언어 이름은 늘 그 언어 글자로). 고른 값은 UserDefaults `appLanguage`에 두고, 이 앱의 `AppleLanguages`에도 써서(시스템 설정 따르기면 지운다) macOS가 다음 실행 때 그 언어로 연다. 실행 중에는 언어를 바꾸지 않는다(`.environment(\.locale)`로 바꾸면 `String(localized:)`, AppKit 메뉴, Sparkle 창이 옛 언어로 남는다). 그래서 화면 언어와 다르면 `언어를 변경할까요?`(지금 다시 열기 / 나중에)를 묻고, 지금 다시 열기는 편집을 모두 저장한 뒤 새 인스턴스를 열고 이 앱을 끝낸다. XCTest, 디버그·스크린샷 실행, `AFTERTAKE_SCRIPT`에서는 다시 열지 않고, `.app`이 아닌 실행(`swift run`)은 상태줄로 다시 열라고만 알린다. 엔진의 `AFTERTAKE_LANG`은 고른 언어(시스템 설정 따르기면 지금 보이는 언어)다.
 - 첫 실행 언어 선택: 처음 여는 앱(언어 선택·투어를 본 적 없고 프로젝트가 없음, 디버그·테스트 실행 아님)은 투어 전에 `언어 선택 · Language · 言語 · 语言` 창을 띄운다. 지금 보이는 언어가 골라져 있고, 단추(시작하기/Continue/はじめる/开始)와 안내는 고른 언어로 바로 바뀐다. 맥이 어차피 고를 언어를 고르면 `시스템 설정 따르기`로 둔다(나중에 시스템 설정을 바꾸면 따라가게). 다른 언어면 저장하고 다시 연다.
 - 앱 글자: 한국어 문장이 그대로 키다. `app/Localizable.xcstrings`(String Catalog, 원어 ko)에 언어별 번역이 있고, `scripts/sync-strings.sh`가 Xcode처럼 컴파일러(`-emit-localized-strings`)에게 쓰이는 글자를 받아 `xcstringstool sync`로 카탈로그를 맞춘다. 번역은 `app/translations.py`(키 → 영어, 일본어, 중국어)에 쓰고 `scripts/apply-translations.py`가 카탈로그에 넣으며 자리표(`%@`, `%lld`, 위치 지정 `%1$@`)가 키와 같은지 본다. `build-app.sh`는 둘을 돌린 뒤(번역 안 된 글자가 있으면 경고) 카탈로그를 언어별 `.lproj`로 컴파일해 넣는다. Info.plist의 기본 지역은 `en`이라 다른 언어는 영어로 떨어지고, 한국어는 빈 `ko.lproj`로 키(한국어)를 그대로 쓴다.
@@ -1046,7 +1048,7 @@ Codex 19차·20차와 Grok이 같이 말한 것: 전환 구조, 열자마자 훑
   - MCP `get_beat`는 오디오 트랙·클립·테이크·컴프·연결된 곡 정보를 준다. `propose_beat`는 전달된 `audio_track_edits`와 `audio_clip_edits`만 반영해 `beat_proposals.json`에 쓴다. 제안 뒤 앱에서 바꾼 오디오 항목은 적용할 때 보존한다.
 - **DAW Phase 4 — Audio Unit과 하드웨어 MIDI**
   - 자세히 고치기의 악기 음색 메뉴에서 설치된 macOS AUv3/AUv2 악기를 고른다. 채널과 마스터 믹서에서 AU 이펙트를 슬롯 순서대로 최대 네 개 사용하며, 각 슬롯에서 바이패스, 순서 변경, 제거를 한다. 플러그인 창은 제조사가 제공한 UI나 파라미터 슬라이더를 표시한다. 바이패스, 팩토리 프리셋, 파라미터 편집을 되돌림으로 관리한다.
-  - 악기 트랙의 `au_instrument`와 채널·마스터의 `au_inserts`는 선택 필드다. 각 기술자는 UInt32 FourCC `type`, `subtype`, `manufacturer`와 `name`, `manufacturer_name`을 저장한다. `bypass`, `preset_name`, `state_b64`를 선택으로 저장한다. 상태는 플러그인의 plist를 엄격한 Base64로 인코딩하며, 디코딩 후 2 MiB 및 인코딩 시 2,796,204바이트를 상한으로 둔다. 잘못된 상태는 건너뛴다. 설치되지 않거나 준비할 수 없는 악기는 트랙의 `sound`로 재생하고, 이펙트는 건너뛰며 상태 메시지를 표시한다.
+  - 악기 트랙의 `au_instrument`와 채널·마스터의 `au_inserts`는 선택 필드다. 각 기술자는 UInt32 FourCC `type`, `subtype`, `manufacturer`와 `name`, `manufacturer_name`을 저장한다. `bypass`, `preset_name`, `state_b64`를 선택으로 저장한다. 상태는 플러그인의 plist를 엄격한 Base64로 인코딩하며, 디코딩 후 2 MiB 및 인코딩 시 2,796,204바이트를 상한으로 둔다. 잘못된 상태는 건너뛴다. 설치되지 않거나 준비할 수 없는 악기는 트랙의 `sound`로 재생하고, 이펙트는 건너뛰며 상태 메시지를 표시한다. 같은 상태인지는 적힌 바이트가 아니라 풀어 본 값으로 견준다(2026-12-22): Swift 사전은 같은 값이라도 키 순서가 달라 plist 바이트가 매번 다를 수 있고, 바이트로 견주면 되돌린 직후의 읽기가 새 편집으로 잡혀 다시 실행이 사라진다.
   - 빌드 큐에서 AU 악기의 다성 MIDI 클립을 48 kHz 음원 버퍼에 렌더하고, 예약된 MIDI 타이밍·템포·옥타브·플러그인 상태가 같으면 재사용한다. 일반 재생, 반복, A/B, WAV·스템 내보내기는 같은 클립 버퍼의 프레임을 참조한다. 채널 인서트는 EQ·컴프·페이더 앞에서, 마스터 인서트는 리턴 합산과 마스터 EQ 뒤에서 동작한다. 인서트 인스턴스와 입출력 버퍼는 스냅샷과 회수 풀에서 소유한다. 오프라인 렌더링은 별도의 인스턴스를 사용한다. 마스터 AU의 처리는 각 스템에도 적용하며, 비선형 마스터 플러그인을 사용하면 개별 스템 합과 전체 믹스가 달라질 수 있다.
   - MIDI 기기 설정에서 입력(특정 기기 또는 모든 기기), 24 PPQN 클럭과 Start/Stop을 보낼 출력, 입력 퀀타이즈(끄기·1/16·1/8), 오버더빙 또는 교체, QWERTY 건반을 고른다. 키보드와 하드웨어 MIDI로 고른 파트를 연주한다. MIDI 녹음 대기 버튼을 켠 트랙은 녹음 버튼의 대상으로 지정된다. 카운트인 중 입력은 기록에서 제외하고, CC64로 음표 길이를 페달에서 발을 뗄 때까지 유지한다. 한 번의 녹음을 하나의 되돌림으로 피아노 롤에 저장한다.
   - `midi_mappings`는 최대 64개의 선택 필드다. 각 항목은 `id`, `cc`(0…127), 선택 `channel`(0…15, 생략하면 옴니), `target`(행 ID 또는 `master`), `param`(오토메이션 파라미터), 선택 `min_val`과 `max_val`을 가진다. MIDI Learn으로 장치 조절기를 움직이면 같은 CC·채널 또는 같은 대상·파라미터의 기존 매핑을 교체한다. 채널이 일치하는 매핑을 우선하며, 연속 CC 변경은 한 되돌림으로 묶는다. 비어 있는 Phase 4 필드는 JSON과 해시에서 생략한다.

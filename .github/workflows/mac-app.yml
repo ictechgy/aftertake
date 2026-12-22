@@ -1,8 +1,9 @@
 # The Mac app (`app/`: AfterTakeCore, AfterTake app, and `swift test`) and the iPhone app
 # (`ios/AfterTakeiOS.xcodeproj`: Release device build and Debug simulator `AfterTakeiOSTests` via `xcodebuild`)
-# on macOS. `contract/` holds the fixtures the contract tests read. The generator `--check` runs catch
-# translations, WinUI strings/theme and the onboarding/spotlight Lottie files falling out of step with the Swift
-# sources (they write nothing).
+# on macOS. `contract/` holds the fixtures the contract tests read. `scripts/harness.py tier0` is everything that
+# needs no build: the generated files (translations, WinUI strings/theme, Lottie) against the Swift sources, the WinUI
+# linter, `contract/product/*.json` against the source, what must not be in git, and the scripts' syntax. The window
+# job starts the built app on made-up songs (`scripts/mac-ui-smoke.py`).
 name: mac-app
 
 on:
@@ -13,7 +14,7 @@ on:
       - "engine/src/**"
       - "ios/**"
       - "scripts/**"
-      - ".github/workflows/mac-app.yml"
+      - ".github/workflows/*.yml"      # tier0 reads them all (no self-hosted runner)
   pull_request:
     paths:
       - "app/**"
@@ -21,7 +22,7 @@ on:
       - "engine/src/**"
       - "ios/**"
       - "scripts/**"
-      - ".github/workflows/mac-app.yml"
+      - ".github/workflows/*.yml"      # tier0 reads them all (no self-hosted runner)
   workflow_dispatch:
 
 permissions:
@@ -46,21 +47,27 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-      - name: Check generated files (translations, WinUI strings/theme, Lottie)
-        run: |
-          python3 scripts/apply-translations.py --check
-          python3 scripts/export-winui-theme.py --check
-          python3 scripts/export-winui-strings.py --check
-          python3 scripts/generate-onboarding-lottie.py --check
-          python3 scripts/generate-spotlight-lottie.py --check
-      - name: Check the release scripts' shell syntax
-        run: |
-          bash -n scripts/build-app.sh
-          bash -n scripts/package-dmg.sh
-          bash -n scripts/build-lgpl-ffmpeg-mac.sh
-          bash -n scripts/make-appcast.sh
+      - name: Tier 0 (everything that needs no build)
+        run: python3 scripts/harness.py tier0 --evidence-out build/tier0-evidence.json
       - name: Test (BundledEngineTests included)
         run: swift test --package-path app
+
+  # the app as built for a user, plus its test hooks: a song, its markers, a beat and 설정 in a real window, on
+  # made-up songs in a folder of their own
+  window:
+    name: the app's window (made-up songs)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with test hooks and walk through the window
+        run: python3 scripts/mac-ui-smoke.py --out build/mac-ui-smoke/mac-ui-smoke.json --shots build/mac-ui-smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-ui-smoke
+          path: build/mac-ui-smoke
+          if-no-files-found: warn
 
   ios:
     name: xcodebuild (ios/)

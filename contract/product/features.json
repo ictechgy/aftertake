@@ -1,0 +1,232 @@
+{
+  "schema_version": 1,
+  "about": "What AfterTake does and on which platform. scripts/harness.py tier0 checks that every anchor is in the source and that every member of the enums below is claimed by a feature, so a new lane, tab or guide cannot appear on one platform unrecorded. scripts/harness.py parity-table prints this as a table.",
+  "statuses": {
+    "shipped": "in the app a user has",
+    "beta": "in the app, and the app says it is not finished",
+    "gap": "the other platform has it and this one does not",
+    "off": "in the source, switched off in every build",
+    "n/a": "has no meaning on this platform"
+  },
+  "enums": {
+    "mac.lane": {"source": "app/Sources/AfterTake/UI/TimelineView.swift", "declaration": "enum LaneIcon"},
+    "mac.pane": {"source": "app/Sources/AfterTake/Model/AppModel.swift", "declaration": "enum PanePage"},
+    "mac.beat_tab": {"source": "app/Sources/AfterTake/Beat/BeatModel.swift", "declaration": "enum EditorTab"},
+    "mac.guide": {"source": "app/Sources/AfterTake/UI/Shell/SpotlightOnboardingOverlay.swift", "declaration": "enum ContextualGuide"},
+    "win.lane": {"source": "windows/WinUI/Views/TimelineCanvas.cs", "declaration": "record struct Lanes", "not_features": ["Bottom"]},
+    "win.pane": {"source": "windows/WinUI/Views/SidePanel.cs", "declaration": "enum Pane"},
+    "win.guide": {"source": "windows/WinUI/Core/OnboardingLogic.cs", "declaration": "enum ContextualGuide"}
+  },
+  "features": [
+    {
+      "id": "library",
+      "title": "Library: import a song, find it, open it",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/EmptyProject.swift#EmptyProject", "app/Sources/AfterTake/Model/AppModel+Import.swift#AppModel"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/LibraryView.cs#MainWindow", "windows/WinUI/Core/LibraryCatalog.cs#LibraryCatalog"]}
+    },
+    {
+      "id": "timeline.overview",
+      "title": "Timeline: the whole song as one waveform, with its time ruler",
+      "claims": ["mac.lane.overview", "win.lane.Ruler"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawRuler"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawOverview"]}
+    },
+    {
+      "id": "timeline.markers",
+      "title": "Markers: drag over a spot, name what is wrong, see it on the timeline",
+      "claims": ["mac.lane.markers", "mac.guide.markerDetail", "win.lane.Markers", "win.pane.Marks", "win.guide.MarkerDetail"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawFlags", "app/Sources/AfterTake/UI/MarkDetail/MarkDetail.swift#MarkDetail"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawFlags", "windows/WinUI/Views/MarkerDetail.cs#MainWindow"]}
+    },
+    {
+      "id": "timeline.original",
+      "title": "Timeline: the original's waveform",
+      "claims": ["mac.lane.original", "win.lane.Wave"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawWave"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawWave"]}
+    },
+    {
+      "id": "timeline.difference",
+      "title": "Timeline: what a fix changed, and hearing only that",
+      "claims": ["mac.lane.diff", "win.lane.Diff"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawDiff"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawDetail"]}
+    },
+    {
+      "id": "timeline.spectrogram",
+      "title": "Timeline: spectrogram, and marking a frequency band on it",
+      "claims": ["mac.lane.spectrum", "mac.guide.spectrogram", "win.lane.Spectrum", "win.guide.Spectrogram"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSpectrogram"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSpectrum"]}
+    },
+    {
+      "id": "timeline.fixes",
+      "title": "Timeline: one lane for each fixed version of the open marker",
+      "claims": ["mac.lane.takes"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawTake"]},
+      "windows": {"status": "gap", "note": "Fixed versions are listed and played from the side panel; the timeline shows only the one being heard."}
+    },
+    {
+      "id": "timeline.lyrics",
+      "title": "Timeline: the sung words under the waveform",
+      "claims": ["mac.lane.lyrics"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawLyrics"]},
+      "windows": {"status": "gap", "note": "The core reads lyrics.json; no lane draws it."}
+    },
+    {
+      "id": "timeline.sections",
+      "title": "Timeline: song sections, bars and tempo",
+      "claims": ["mac.lane.sections", "mac.lane.tempo"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSections", "app/Sources/AfterTake/UI/TimelineView.swift#drawBars"]},
+      "windows": {"status": "gap", "note": "The core reads tempo.json; no lane draws it."}
+    },
+    {
+      "id": "timeline.notes",
+      "title": "Timeline: transcribed or imported notes as a piano roll",
+      "claims": ["mac.lane.notes"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawNotes"]},
+      "windows": {"status": "gap", "note": "Notes show only in the beat workbench."}
+    },
+    {
+      "id": "stems",
+      "title": "Stems: split on this computer or import, play and mute one part",
+      "claims": ["mac.lane.stems", "mac.pane.stems", "mac.guide.stems", "mac.guide.stemsDownload", "win.guide.Stems", "win.guide.StemsDownload"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Stems/StemsSection.swift#StemsSection", "app/Sources/AfterTake/UI/TimelineView.swift#drawStems"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#StemsDialog"], "note": "In the top bar and a dialog: no stem lanes on the timeline, and no MLX-only splits."}
+    },
+    {
+      "id": "stems.runners",
+      "title": "Stems: a separation tool the user installed",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/CustomStemRunnersSheet.swift#CustomStemRunnersSheet"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/StemsDialog.cs#CustomRunnersAsync"]}
+    },
+    {
+      "id": "stages",
+      "title": "Two stages: the simple one, and the detailed one that opens under it",
+      "claims": ["mac.guide.detailClosed", "mac.guide.detailOpened", "win.guide.DetailClosed", "win.guide.DetailOpened"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/EasyStage.swift#EasyStage"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#Lanes"]}
+    },
+    {
+      "id": "compare",
+      "title": "A/B: original against fixes on the number keys, in step",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppModel+Slots.swift#AppModel"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SongTopBar.cs#AbSwitch"]}
+    },
+    {
+      "id": "requests",
+      "title": "Ask an AI tool for a fix, and take the ones it brings",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/MarkDetail/AskClaude.swift#AskClaude"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/MarkerDetail.cs#AddRequest"]}
+    },
+    {
+      "id": "ai-setup",
+      "title": "Connect an AI tool over MCP",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Sheets/SetupGuideSheet.swift#SetupGuideSheet"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/SetupGuideDialog.cs#SetupGuideDialog"]}
+    },
+    {
+      "id": "checkup",
+      "title": "Checkup: places the app thinks may need a listen",
+      "claims": ["mac.pane.checkup", "mac.guide.checkupTab", "win.pane.Checkup", "win.guide.CheckupTab"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Marks/CheckupSection.swift#CheckupSection"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#CheckupEmpty"]}
+    },
+    {
+      "id": "master",
+      "title": "Finished song: put the chosen fixes together, and hear it as streaming services send it",
+      "claims": ["mac.pane.master", "mac.guide.masterTab", "win.pane.Master", "win.guide.MasterTab"],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Master/MasterSection.swift#MasterSection", "app/Sources/AfterTake/UI/Master/CodecBlock.swift#CodecBlock"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SidePanel.cs#MakeMaster", "windows/WinUI/Views/SidePanel.cs#MakeCodecs"]}
+    },
+    {
+      "id": "vocal-retake",
+      "title": "Sing one spot again and put it in the song",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/VocalRetakeSheet.swift#VocalRetakeSheet"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/RetakeDialog.cs#RetakeDialog"]}
+    },
+    {
+      "id": "release-checklist",
+      "title": "Checks before a release",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/ReleaseChecklistSheet.swift#ReleaseChecklistSheet"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/Dialogs/ChecklistDialog.cs#ChecklistDialog"]}
+    },
+    {
+      "id": "beat.sections",
+      "title": "Beat: sections, drum steps and chords",
+      "claims": ["mac.beat_tab.section"],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatEasyPanels.swift#BeatSectionDock"]},
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/BeatWorkbenchView.cs#MainWindow"]}
+    },
+    {
+      "id": "beat.piano-roll",
+      "title": "Beat: notes in a piano roll, MIDI files in and out",
+      "claims": ["mac.beat_tab.pianoRoll"],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/PianoRollView.swift#PianoRollView"]},
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/Views/BeatPianoRoll.cs#MainWindow"]}
+    },
+    {
+      "id": "beat.proposals",
+      "title": "Beat: take or leave a beat an AI proposed",
+      "claims": [],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatView.swift#BeatView"]},
+      "windows": {"status": "beta", "anchors": ["windows/WinUI/Core/BeatProposal.cs#BeatProposal"]}
+    },
+    {
+      "id": "beat.mixer",
+      "title": "Beat: a mixer with effects, automation and Audio Units",
+      "claims": ["mac.beat_tab.mixer"],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatMixerView.swift#BeatMixerView", "app/Sources/AfterTake/UI/AutomationLaneView.swift#AutomationLaneView", "app/Sources/AfterTake/Beat/BeatAUHost.swift#BeatAUHost"]},
+      "windows": {"status": "gap", "note": "Level, pan, mute and solo only. A beat that uses the Mac's effects, automation or Audio Units is kept whole and not bounced (needs_mac_audio)."}
+    },
+    {
+      "id": "beat.recording",
+      "title": "Beat: record or drop audio, and choose the best of several takes",
+      "claims": ["mac.beat_tab.tracks"],
+      "mac": {"status": "beta", "anchors": ["app/Sources/AfterTake/UI/BeatAudioCompView.swift#BeatAudioCompView", "app/Sources/AfterTake/Beat/BeatRecorder.swift#BeatRecorder"]},
+      "windows": {"status": "gap", "note": "Audio tracks in beat.json are kept and not played."}
+    },
+    {
+      "id": "onboarding",
+      "title": "First run: language question and guided tours",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Shell/SpotlightOnboardingOverlay.swift#SpotlightOnboardingOverlay", "app/Sources/AfterTake/UI/Sheets/FirstLaunchLanguageSheet.swift#FirstLaunchLanguageSheet"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/SpotlightOverlay.cs#MainWindow", "windows/WinUI/Views/Dialogs/FirstLaunchLanguageDialog.cs#FirstLaunchLanguageDialog"]}
+    },
+    {
+      "id": "languages",
+      "title": "Korean, English, Japanese and Simplified Chinese",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppLanguage.swift#AppLanguage"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UiLogic.cs#AppLanguages"]}
+    },
+    {
+      "id": "theme",
+      "title": "Light and dark, following the system or set by hand",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/Theme.swift#Theme"]},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/ShellSettings.cs#ApplyTheme"]}
+    },
+    {
+      "id": "updates",
+      "title": "Tell the user about a newer version",
+      "claims": [],
+      "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppUpdater.swift#AppUpdater"], "note": "Sparkle: downloads and installs after asking."},
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UpdateChecker.cs#UpdateChecker"], "note": "Says there is one and opens its page; the user installs it."}
+    },
+    {
+      "id": "phone-link",
+      "title": "Listen and mark from a phone",
+      "claims": [],
+      "mac": {"status": "off", "anchors": ["app/Sources/AfterTake/Model/AppModel.swift#phoneLinkAvailable"]},
+      "windows": {"status": "off", "anchors": ["windows/WinUI/MainWindow.cs#PhoneLinkAvailable"]}
+    }
+  ]
+}

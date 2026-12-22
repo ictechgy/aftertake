@@ -22,7 +22,13 @@ cargo test --manifest-path windows/Cargo.toml
 
 - `fixtures/` — the examples. One per project file (`project-song.json`, `marks.json`, `candidates.json`, …)
   and `link-messages.json`, an object with one example of every AfterTake Link message. `project-beat.json`
-  is a beat's `project.json`; `project-song-from-beat.json` a song made from a beat.
+  is a beat's `project.json`; `project-song-from-beat.json` a song made from a beat. `beat.json` has every field
+  the beat screen writes, the Mac-only ones included (the Windows core keeps what it cannot play);
+  `beat_proposals.json` is what an AI proposed for that beat.
+- `product/` — what the app does, in JSON that `scripts/harness.py tier0` holds to the source on every push:
+  `features.json` (each feature, on the Mac and on Windows: shipped, beta, or a gap; `harness.py parity-table`
+  prints it), `ui-ids.json` (the Windows app's AutomationIds), `invariants.json` (what must stay true, the commit
+  that fixed it, and the tests that prove it) and `gates.json` (what is checked when, and every `AFTERTAKE_*` name).
 - `cases/paths.json` — where each side puts the user's folders (cache, projects), by platform. The engine and
   the Windows core must agree: the app reads files the engine writes there.
 - `golden/analysis.json` — what the Mac app's own waveform and spectrogram code gives for a fixed test
@@ -31,6 +37,8 @@ cargo test --manifest-path windows/Cargo.toml
 
 ## Shared behavior
 
+- `cases/language-resolution.json` is the language both apps show for a system language or a list of preferred
+  ones, and what they show when they have none of them. Swift `LanguageTests` and C# `UiLogicTests` run it.
 - `cases/link-http.json` covers peer admission, raw HTTP requests, hosts allowed in pairing links and the
   32-stream limit. Swift `LinkPolicyTests` and Rust `link_sync` run the cases against loopback servers.
   Rust checks synthetic peer addresses directly with the server's `peer_allowed` function.

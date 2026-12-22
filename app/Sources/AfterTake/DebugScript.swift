@@ -21,6 +21,7 @@ import AppKit
 ///     clicktext 이걸로 선택 [#2]    the n-th thing with exactly that text (label, title or value)
 ///     key space [cmd,shift]       a name (space return esc tab delete left right up down) or one character
 ///     type some text
+///     undo                        the top bar's ↩ (⌘Z goes to the key window, and a background run has none)
 ///     import /folder   open /project-folder   export /folder      what the file panels would have handed over
 ///     newbeat 이름                 what the 새 비트 name box would have handed over
 ///     until candidates=1 [30]     waits (seconds, 30 if not given) until a value of `state` is that: a list by its
@@ -180,6 +181,10 @@ enum DebugScript {
         case "type":
             for ch in rest { await key(String(ch), mods: []) }
             log("type \(rest)")
+        case "undo":
+            let can = model.canUndo
+            model.performUndo()
+            log(can ? "undo" : "FAILED: undo (nothing to undo)")
         case "import":
             model.importSong(URL(fileURLWithPath: rest))
             log("import \(rest)")
