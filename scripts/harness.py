@@ -626,14 +626,17 @@ def judge_smoke(code: Optional[int], result: Optional[dict], expected: Iterable[
         found.need(not any(s in (PASS, FAIL) for s in by_id.values()), "blocked_env, though checks had run")
         found.need(result.get("unhandled_exceptions") == 0, "blocked_env, though something was thrown")
         return Outcome(FAIL, "\n".join(found), result) if found else Outcome(BLOCKED, str(result.get("blocked_reason")), result)
+    # What went wrong first: the checks after it never ran, and say nothing.
+    found.need(not result.get("problem"), str(result.get("problem")))
+    never = [str(c.get("id")) for c in checks if c.get("status") == "not_run"]
     for check in checks:
-        found.need(check.get("status") == PASS, f"{check.get('id')}: {check.get('status')} {check.get('detail') or ''}".rstrip())
+        found.need(check.get("status") in (PASS, "not_run"), f"{check.get('id')}: {check.get('status')} {check.get('detail') or ''}".rstrip())
+    found.need(not never, f"not run: {', '.join(never)}")
     for name in expected:
         found.need(name in by_id, f"{name}: not in the result")
     found.need(checks, "no check ran")
     found.need(result.get("unhandled_exceptions") == 0, f"{result.get('unhandled_exceptions')} exceptions nobody caught: {result.get('unhandled')}")
     found.need(result.get("crash_log_lines") == 0, f"{result.get('crash_log_lines')} lines in the crash log")
-    found.need(not result.get("problem"), str(result.get("problem")))
     found.need(status == PASS and code == 0, f"it says {status} (exit {code})")
     return Outcome(FAIL, "\n".join(found), result) if found else Outcome(PASS, f"{len(checks)} checks in {result.get('elapsed_ms')} ms", result)
 
