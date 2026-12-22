@@ -5,9 +5,20 @@ AfterTake.exe desktop window and benchmarks RTX 5090 DirectML stem separation
 using strictly isolated synthetic projects.
 
 .DESCRIPTION
-All paths and synthetic WAV fixtures live inside $WorkDir (defaulting to
-C:\aftertake\build\win-verify\live-qa). Real user projects, Local Media, and
-system environment variables outside this child process are never touched.
+Each run gets a folder of its own, $WorkDir\aftertake-qa-<guid> ($WorkDir is
+C:\aftertake\build\win-verify\live-qa by default). The synthetic projects, the
+crash log and everything AfterTake keeps for a user (%APPDATA%\AfterTake and
+%LOCALAPPDATA%\AfterTake: preferences, link.json, update.json, models, MCP state,
+stem runners) are inside it, so the real ones are never read or written. A folder
+is only ever deleted when it carries the marker file this script put there.
+
+The run ends with $WorkDir\qa-result.json. Exit code 0: every GUI step passed, the
+app logged no crash, and every stem benchmark passed (or -SkipStemsBench was given,
+which reads SKIPPED, not PASS). Anything else is 1, and the run's folder is kept.
+
+-ModelSeedDir copies already downloaded stem models into the run, so the benchmark
+does not download them again. It is only read.
+
 Keep this file 7-bit ASCII so Windows PowerShell 5.1 parses it cleanly under
 any system code page.
 #>
@@ -15,7 +26,9 @@ any system code page.
 param(
     [string]$BundleDir = 'C:\aftertake\windows\dist\AfterTake-win-x64',
     [string]$WorkDir = 'C:\aftertake\build\win-verify\live-qa',
+    [string]$ModelSeedDir = '',
     [switch]$SkipStemsBench,
+    [switch]$KeepRun,
     [switch]$LoadOnly
 )
 
@@ -219,6 +232,14 @@ $BeatBeta      = "$S_BETA|Beat Maker.*beta"
 $script:GuiPassed = New-Object 'System.Collections.Generic.List[string]'
 $script:GuiFailed = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchRows = New-Object 'System.Collections.Generic.List[string]'
+$script:BenchPassed = New-Object 'System.Collections.Generic.List[string]'
+$script:BenchFailed = New-Object 'System.Collections.Generic.List[string]'
+$BenchCases = @(
+    @{ slug = 'bench-vocals';      args = @('--mode', 'vocals', '--accept-research-weights') },
+    @{ slug = 'bench-scnet';       args = @('--mode', '4stems', '--model', 'scnet', '--accept-research-weights') },
+    @{ slug = 'bench-hybrid';      args = @('--mode', '4stems', '--model', 'hybrid', '--accept-research-weights') },
+    @{ slug = 'bench-subroformer'; args = @('--mode', '4stems', '--model', 'subroformer', '--accept-research-weights') }
+)
 
 function Record-Result([string]$name, [bool]$ok, [string]$detail) {
     $detail = $detail -replace '(?i)(pin[ =:]+)\d+', '$1[redacted]'
@@ -236,9 +257,127 @@ function Write-Utf8NoBom([string]$path, [string]$text) {
     [System.IO.File]::WriteAllText($path, $text, $enc)
 }
 
+# --- The run's own folder. Nothing outside it is written, and only it is ever deleted. ---
+
+$RunMarkerName = '.aftertake-qa-run'
+
+function New-QaRun([string]$Parent) {
+    $name = 'aftertake-qa-' + [guid]::NewGuid().ToString('N')
+    $root = [System.IO.Path]::GetFullPath((Join-Path $Parent $name))
+    if (Test-Path -LiteralPath $root) { throw "The run folder is already there: $root" }
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
+    Write-Utf8NoBom (Join-Path $root $RunMarkerName) $name
+    foreach ($sub in @('projects', 'AppData\Roaming', 'AppData\Local', 'models', 'native', 'runners')) {
+        New-Item -ItemType Directory -Path (Join-Path $root $sub) -Force | Out-Null
+    }
+    return $root
+}
+
+function Test-QaRun([string]$Root) {
+    if ([string]::IsNullOrWhiteSpace($Root)) { return $false }
+    $name = Split-Path -Leaf $Root
+    if ($name -cnotmatch '^aftertake-qa-[0-9a-f]{32}$') { return $false }
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return $false }
+    $attributes = (Get-Item -LiteralPath $Root -Force).Attributes
+    if ($attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false }
+    $marker = Join-Path $Root $RunMarkerName
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { return $false }
+    return ([System.IO.File]::ReadAllText($marker).Trim() -ceq $name)
+}
+
+# The only recursive delete in this script.
+function Remove-QaRun([string]$Root) {
+    if (-not (Test-QaRun $Root)) { throw "Refusing to delete a folder this script did not make: $Root" }
+    Remove-Item -LiteralPath $Root -Recurse -Force
+}
+
+# Everything AfterTake.exe, its core and its engine keep for a user, moved into the run.
+function Get-QaEnvironment([string]$Root) {
+    return [ordered]@{
+        APPDATA                    = Join-Path $Root 'AppData\Roaming'
+        LOCALAPPDATA               = Join-Path $Root 'AppData\Local'
+        AFTERTAKE_PROJECTS         = Join-Path $Root 'projects'
+        AFTERTAKE_PREFERENCES      = Join-Path $Root 'preferences.json'
+        AFTERTAKE_CRASH_LOG        = Join-Path $Root 'crash.log'
+        AFTERTAKE_MODEL_CACHE      = Join-Path $Root 'models'
+        AFTERTAKE_MCP_STATE        = Join-Path $Root 'mcp_seen.json'
+        AFTERTAKE_STEM_RUNNERS     = Join-Path $Root 'stem_runners.json'
+        AFTERTAKE_RUNNER_ROOT      = Join-Path $Root 'runners'
+        AFTERTAKE_NATIVE_CACHE     = Join-Path $Root 'native'
+        AFTERTAKE_TEST             = '1'
+        AFTERTAKE_DISABLE_UPDATES  = '1'
+    }
+}
+
+# A child's variables: no AFTERTAKE_* of this machine's reaches it, then the run's own are set.
+function Set-ChildEnvironment($StartInfo, $Values) {
+    foreach ($key in @($StartInfo.EnvironmentVariables.Keys)) {
+        if ($key -like 'AFTERTAKE_*') { $StartInfo.EnvironmentVariables.Remove($key) }
+    }
+    foreach ($key in $Values.Keys) { $StartInfo.EnvironmentVariables[$key] = [string]$Values[$key] }
+}
+
+# The same for a command run from this shell. Returns what was there, for Restore-ShellEnvironment.
+function Push-ShellEnvironment($Values) {
+    $before = @{}
+    foreach ($entry in @(Get-ChildItem Env:)) {
+        if ($entry.Name -like 'AFTERTAKE_*') {
+            $before[$entry.Name] = $entry.Value
+            Remove-Item -LiteralPath ("Env:" + $entry.Name)
+        }
+    }
+    foreach ($key in $Values.Keys) {
+        if (-not $before.ContainsKey($key)) { $before[$key] = [Environment]::GetEnvironmentVariable($key) }
+        [Environment]::SetEnvironmentVariable($key, [string]$Values[$key])
+    }
+    return $before
+}
+
+function Restore-ShellEnvironment($Before) {
+    foreach ($key in $Before.Keys) { [Environment]::SetEnvironmentVariable($key, $Before[$key]) }
+}
+
+# How many lines the app put in its crash log. A log that is there and cannot be read counts as one.
+function Get-CrashLogLines([string]$CrashLog) {
+    if (-not (Test-Path -LiteralPath $CrashLog)) { return 0 }
+    try { $body = [System.IO.File]::ReadAllText($CrashLog) }
+    catch { return 1 }
+    return @($body -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+}
+
+# The one place a run becomes PASS or FAIL. Nothing that did not run counts as passed.
+function Get-QaVerdict([int]$GuiPassed, [int]$GuiFailed, [int]$CrashLogLines, [int]$BenchPassed, [int]$BenchFailed,
+                       [int]$BenchExpected, [bool]$SkipBench, [string]$ErrorText = '') {
+    $gui = 'PASS'
+    if (($GuiFailed -gt 0) -or ($GuiPassed -le 0) -or ($CrashLogLines -gt 0)) { $gui = 'FAIL' }
+    $bench = 'PASS'
+    if ($SkipBench) { $bench = 'SKIPPED' }
+    elseif (($BenchFailed -gt 0) -or ($BenchPassed -ne $BenchExpected) -or ($BenchExpected -le 0)) { $bench = 'FAIL' }
+    $code = 0
+    if (($gui -ne 'PASS') -or ($bench -eq 'FAIL') -or (-not [string]::IsNullOrEmpty($ErrorText))) { $code = 1 }
+    return [pscustomobject]@{ gui_status = $gui; bench_status = $bench; exit_code = $code }
+}
+
+# The commit the bundle was built from, as its own manifest says it. Never guessed from the folder's git.
+function Get-BundleCommit([string]$BundleDir) {
+    $manifest = Join-Path $BundleDir 'bundle-manifest.json'
+    if (-not (Test-Path -LiteralPath $manifest)) { return $null }
+    try {
+        $doc = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $doc.PSObject.Properties['git_commit']) { return $null }
+        return $doc.git_commit
+    }
+    catch { return $null }
+}
+
+function Get-Sha256([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 function Initialize-SyntheticProjects([string]$ProjectsRoot) {
-    if (Test-Path -LiteralPath $ProjectsRoot) {
-        Remove-Item -LiteralPath $ProjectsRoot -Recurse -Force
+    if (@(Get-ChildItem -LiteralPath $ProjectsRoot -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+        throw "The projects folder of a new run is not empty: $ProjectsRoot"
     }
     New-Item -ItemType Directory -Path $ProjectsRoot -Force | Out-Null
 
@@ -589,18 +728,14 @@ function Assert-ProcessAlive($proc, [string]$StepName) {
     }
 }
 
-function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLog) {
-    if (Test-Path -LiteralPath $CrashLog) {
-        Remove-Item -LiteralPath $CrashLog -Force -ErrorAction SilentlyContinue
-    }
+function Run-LiveGuiQA([string]$ExePath, $Environment) {
+    $ProjectsRoot = $Environment['AFTERTAKE_PROJECTS']
+    $CrashLog = $Environment['AFTERTAKE_CRASH_LOG']
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $ExePath
     $psi.WorkingDirectory = Split-Path -Parent $ExePath
     $psi.UseShellExecute = $false
-    $psi.EnvironmentVariables['AFTERTAKE_PROJECTS'] = $ProjectsRoot
-    $psi.EnvironmentVariables['AFTERTAKE_TEST'] = '1'
-    $psi.EnvironmentVariables['AFTERTAKE_PREFERENCES'] = Join-Path $ProjectsRoot 'qa-preferences.json'
-    $psi.EnvironmentVariables['AFTERTAKE_CRASH_LOG'] = $CrashLog
+    Set-ChildEnvironment $psi $Environment
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     if ($null -eq $proc) { throw ("Failed to start {0}" -f $ExePath) }
@@ -907,10 +1042,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
     }
 }
 
-function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string]$BenchRoot) {
-    if (Test-Path -LiteralPath $BenchRoot) {
-        Remove-Item -LiteralPath $BenchRoot -Recurse -Force
-    }
+function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string]$BenchRoot, $Environment) {
     New-Item -ItemType Directory -Path $BenchRoot -Force | Out-Null
 
     try {
@@ -924,20 +1056,14 @@ function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string
     $engineCmd = Join-Path $BundleDir 'aftertake-engine.cmd'
     if (-not (Test-Path -LiteralPath $engineCmd)) {
         Write-Host ("DIRECTML_BENCH: missing {0}" -f $engineCmd)
+        $script:BenchFailed.Add('missing aftertake-engine.cmd')
         return
     }
 
-    $cases = @(
-        @{ slug = 'bench-vocals';      args = @('--mode', 'vocals', '--accept-research-weights') },
-        @{ slug = 'bench-scnet';       args = @('--mode', '4stems', '--model', 'scnet', '--accept-research-weights') },
-        @{ slug = 'bench-hybrid';      args = @('--mode', '4stems', '--model', 'hybrid', '--accept-research-weights') },
-        @{ slug = 'bench-subroformer'; args = @('--mode', '4stems', '--model', 'subroformer', '--accept-research-weights') }
-    )
-
-    $prevProjects = $env:AFTERTAKE_PROJECTS
+    $before = Push-ShellEnvironment $Environment
     $env:AFTERTAKE_PROJECTS = $BenchRoot
     try {
-        foreach ($c in $cases) {
+        foreach ($c in $BenchCases) {
             $dst = Join-Path $BenchRoot $c.slug
             Copy-Item -LiteralPath $SeedSongDir -Destination $dst -Recurse -Force
             $pjson = Get-Content -LiteralPath (Join-Path $dst 'project.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -959,12 +1085,14 @@ function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string
                 $stems = Get-Content -LiteralPath $stemsPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 $line = "{0}: exit=0 time={1:N2}s provider={2} model={3} locked={4} residual_db={5}" -f $c.slug, $sw.Elapsed.TotalSeconds, $stems.source.provider, $stems.source.model, $stems.source.sample_locked, $stems.source.residual_rms_db
                 $script:BenchRows.Add($line)
+                $script:BenchPassed.Add($c.slug)
                 Write-Host ("[BENCH] {0}" -f $line)
             } else {
                 $firstErr = (($outText -split "`r?`n") | Where-Object { $_ -match 'Error|Exception|10013|failed' } | Select-Object -Last 3) -join ' | '
                 if (-not $firstErr) { $firstErr = ($outText -split "`r?`n" | Select-Object -Last 2) -join ' | ' }
                 $line = "{0}: exit={1} time={2:N2}s error={3}" -f $c.slug, $exit, $sw.Elapsed.TotalSeconds, $firstErr
                 $script:BenchRows.Add($line)
+                $script:BenchFailed.Add($c.slug)
                 Write-Host ("[BENCH] {0}" -f $line)
                 if ($outText -match '10013|WinError 10013|Connection|NameResolutionError|offline') {
                     Write-Host '[BENCH] Network/socket block detected; stopping remaining download attempts cleanly.'
@@ -974,45 +1102,97 @@ function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string
         }
     }
     finally {
-        if ($null -eq $prevProjects) { Remove-Item Env:AFTERTAKE_PROJECTS -ErrorAction SilentlyContinue }
-        else { $env:AFTERTAKE_PROJECTS = $prevProjects }
+        Restore-ShellEnvironment $before
     }
 }
 
 if ($LoadOnly) { return }  # Headless tests load the matchers without starting the app or creating projects.
 
+$runRoot = $null
+$runError = ''
+$crashLines = 0
+$exe = Join-Path $BundleDir 'AfterTake.exe'
+$started = [DateTime]::UtcNow
 try {
-    $exe = Join-Path $BundleDir 'AfterTake.exe'
     if (-not (Test-Path -LiteralPath $exe)) {
         throw ("Missing AfterTake.exe at {0}" -f $exe)
     }
 
-    $projectsRoot = Join-Path $WorkDir 'projects'
+    $runRoot = New-QaRun $WorkDir
+    $runEnv = Get-QaEnvironment $runRoot
+    $projectsRoot = $runEnv['AFTERTAKE_PROJECTS']
+    Write-Host ("ISOLATION_ROOT={0}" -f $runRoot)
     Initialize-SyntheticProjects $projectsRoot
 
-    $crashLog = Join-Path $WorkDir 'crash.log'
     Write-Host ("=== Part A: Live WinUI 3 GUI Click-Through ({0}) ===" -f $exe)
-    Run-LiveGuiQA -ExePath $exe -ProjectsRoot $projectsRoot -CrashLog $crashLog
+    Run-LiveGuiQA -ExePath $exe -Environment $runEnv
 
     if (-not $SkipStemsBench) {
         Write-Host ("=== Part B: RTX 5090 DirectML Stem Separation ({0}) ===" -f $BundleDir)
-        Run-DirectMLStemBench -BundleDir $BundleDir -SeedSongDir (Join-Path $projectsRoot 'synthetic-qa-song') -BenchRoot (Join-Path $WorkDir 'stems-bench')
+        if ($ModelSeedDir) {
+            Copy-Item -Path (Join-Path $ModelSeedDir '*') -Destination $runEnv['AFTERTAKE_MODEL_CACHE'] -Recurse -Force
+        }
+        Run-DirectMLStemBench -BundleDir $BundleDir -SeedSongDir (Join-Path $projectsRoot 'synthetic-qa-song') -BenchRoot (Join-Path $runRoot 'stems-bench') -Environment $runEnv
     }
-
-    Write-Host '=== Summary ==='
-    Write-Host ("LIVE_GUI_PASSED={0}" -f $script:GuiPassed.Count)
-    Write-Host ("LIVE_GUI_FAILED={0}" -f $script:GuiFailed.Count)
-    if ($script:GuiFailed.Count -gt 0) {
-        Write-Host ("FAILED_ITEMS={0}" -f ($script:GuiFailed -join '; '))
-    }
-    if ($script:BenchRows.Count -gt 0) {
-        Write-Host ("DIRECTML_BENCH={0}" -f ($script:BenchRows -join ' || '))
-    }
-
-    if ($script:GuiFailed.Count -gt 0) { exit 1 }
-    exit 0
 }
 catch {
-    Write-Host ("UNHANDLED_ERROR at line {0}: {1}`n{2}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message, $_.ScriptStackTrace)
-    exit 1
+    $runError = "line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message
+    Write-Host ("UNHANDLED_ERROR at {0}`n{1}" -f $runError, $_.ScriptStackTrace)
 }
+
+if ($runRoot) { $crashLines = Get-CrashLogLines (Join-Path $runRoot 'crash.log') }
+$verdict = Get-QaVerdict -GuiPassed $script:GuiPassed.Count -GuiFailed $script:GuiFailed.Count -CrashLogLines $crashLines `
+    -BenchPassed $script:BenchPassed.Count -BenchFailed $script:BenchFailed.Count -BenchExpected $BenchCases.Count `
+    -SkipBench ([bool]$SkipStemsBench) -ErrorText $runError
+
+Write-Host '=== Summary ==='
+Write-Host ("LIVE_GUI_PASSED={0}" -f $script:GuiPassed.Count)
+Write-Host ("LIVE_GUI_FAILED={0}" -f $script:GuiFailed.Count)
+if ($script:GuiFailed.Count -gt 0) {
+    Write-Host ("FAILED_ITEMS={0}" -f ($script:GuiFailed -join '; '))
+}
+Write-Host ("CRASH_LOG_LINES={0}" -f $crashLines)
+if ($script:BenchRows.Count -gt 0) {
+    Write-Host ("DIRECTML_BENCH={0}" -f ($script:BenchRows -join ' || '))
+}
+Write-Host ("GUI_STATUS={0} BENCH_STATUS={1}" -f $verdict.gui_status, $verdict.bench_status)
+
+$exitCode = $verdict.exit_code
+try {
+    $result = [ordered]@{
+        schema_version  = 1
+        kind            = 'qa-win-live'
+        gui_status      = $verdict.gui_status
+        bench_status    = $verdict.bench_status
+        exit_code       = $exitCode
+        crash_log_lines = $crashLines
+        git_commit      = Get-BundleCommit $BundleDir
+        exe_sha256      = Get-Sha256 $exe
+        # AfterTake.exe only starts the program: this is the program.
+        app_sha256      = Get-Sha256 (Join-Path (Split-Path -Parent $exe) 'AfterTake.dll')
+        isolation_root  = $runRoot
+        started_at      = $started.ToString('yyyy-MM-ddTHH:mm:ssZ')
+        gui_passed      = $script:GuiPassed.ToArray()
+        gui_failed      = $script:GuiFailed.ToArray()
+        bench_rows      = $script:BenchRows.ToArray()
+        bench_failed    = $script:BenchFailed.ToArray()
+        error           = $runError
+    }
+    New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
+    $resultPath = Join-Path $WorkDir 'qa-result.json'
+    Write-Utf8NoBom $resultPath ($result | ConvertTo-Json -Depth 5)
+    Write-Host ("QA_RESULT={0}" -f $resultPath)
+}
+catch {
+    Write-Host ("Could not write qa-result.json: {0}" -f $_.Exception.Message)
+    $exitCode = 1
+}
+
+if ($runRoot) {
+    if (($exitCode -eq 0) -and (-not $KeepRun)) {
+        try { Remove-QaRun $runRoot }
+        catch { Write-Host ("The run folder stays: {0}" -f $_.Exception.Message) }
+    }
+    else { Write-Host ("The run folder stays for a look: {0}" -f $runRoot) }
+}
+exit $exitCode
