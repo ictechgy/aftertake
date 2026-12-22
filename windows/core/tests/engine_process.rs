@@ -31,9 +31,14 @@ fn engine(lang: &str) -> Engine {
     Engine::new(EngineCommand::Other { program: python(), args: vec![script.to_string_lossy().into_owned()] }, lang)
 }
 
+/// Tests run at the same time, and two can start within one tick of the clock (a microsecond on macOS): the count keeps
+/// their files apart, so none removes another's when it ends.
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn temp_file(label: &str) -> PathBuf {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    std::env::temp_dir().join(format!("aftertake-core-{label}-{}-{stamp}", std::process::id()))
+    let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("aftertake-core-{label}-{}-{stamp}-{count}", std::process::id()))
 }
 
 #[test]

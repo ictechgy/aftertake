@@ -22,10 +22,15 @@ use aftertake_core::ffi::*;
 
 struct TempDir(PathBuf);
 
+/// Tests run at the same time, and two can start within one tick of the clock (a microsecond on macOS): the count keeps
+/// their folders apart, so none removes another's when it ends.
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 impl TempDir {
     fn new(label: &str) -> TempDir {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("aftertake-ffi-{label}-{}-{stamp}", std::process::id()));
+        let count = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("aftertake-ffi-{label}-{}-{stamp}-{count}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
