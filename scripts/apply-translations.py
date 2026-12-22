@@ -29,7 +29,7 @@ def placeholders(s: str) -> list[str]:
 
 def main() -> int:
     check = "--check" in sys.argv
-    cat = json.loads(CATALOG.read_text())
+    cat = json.loads(CATALOG.read_text(encoding="utf-8"))
     keys = {k: v for k, v in cat["strings"].items() if v.get("extractionState") != "stale"}
     problems = []
     for k in keys:
@@ -57,7 +57,7 @@ def main() -> int:
     if not check and not problems:
         for k in [k for k, v in cat["strings"].items() if v.get("extractionState") == "stale"]:
             del cat["strings"][k]                     # text the code no longer has
-        CATALOG.write_text(json.dumps(cat, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        CATALOG.write_bytes((json.dumps(cat, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     print(f"{len(keys)} keys, {len(T)} translations, {len(problems)} problems")
     return 1 if problems else 0
 

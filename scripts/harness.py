@@ -568,15 +568,21 @@ def speaking_utf8() -> dict:
     return {**os.environ, "PYTHONIOENCODING": "utf-8"}
 
 
+# Text read or written without saying in which encoding works on a Mac and breaks on Windows: this makes it break here.
+def python(*args) -> list:
+    strict = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"] if sys.version_info >= (3, 10) else []
+    return [sys.executable, *strict, *args]
+
+
 def script_step(name: str, *more: str) -> Callable[[], Outcome]:
     def step() -> Outcome:
-        code, said = run([sys.executable, ROOT / "scripts" / name, *(more or ("--check",))], env=speaking_utf8())
+        code, said = run(python(ROOT / "scripts" / name, *(more or ("--check",))), env=speaking_utf8())
         return Outcome(PASS if code == 0 else FAIL, tail(said, 1) if code == 0 else said)
     return step
 
 
 def script_tests() -> Outcome:
-    code, said = run([sys.executable, "-m", "unittest", "discover", "-s", "scripts/tests"], env=speaking_utf8(), timeout=600)
+    code, said = run(python("-m", "unittest", "discover", "-s", "scripts/tests"), env=speaking_utf8(), timeout=600)
     ran = re.search(r"Ran (\d+) tests?", said)
     if code == 0 and not (ran and int(ran.group(1))):
         return Outcome(FAIL, f"no tests ran\n{said}")

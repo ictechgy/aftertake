@@ -96,10 +96,10 @@ class Privacy(Folder):
         for name in h.load(h.ROOT, "gates")["environment"]["isolated"]["names"]:
             self.assertTrue(Path(env[name]).is_relative_to(self.root) if hasattr(Path, "is_relative_to") else env[name].startswith(str(self.root)), name)
         with h.run_folder("test") as folder:
-            (folder / "x").write_text("x")
+            (folder / "x").write_bytes(b"x")
         self.assertFalse(folder.exists())
         with h.run_folder("test") as folder:
-            (folder / h.MARKER).write_text("another run's")
+            (folder / h.MARKER).write_bytes(b"another run's")
         self.assertTrue(folder.exists(), "a folder that is not this run's was removed")
         (folder / h.MARKER).unlink()
         folder.rmdir()
@@ -298,6 +298,12 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(say("nothing"), h.FAIL)
             self.assertEqual(say("3 passed, 1 failed", 1), h.FAIL)
             self.assertEqual(h.suite(["aftertake-there-is-no-such-tool"], r"(\d+)")(t).status, h.FAIL)
+
+    @unittest.skipIf(sys.version_info < (3, 10), "Python 3.9 cannot tell")
+    def test_a_script_that_reads_text_in_the_computers_own_encoding(self):
+        said = lambda read: h.run(h.python("-c", f"from pathlib import Path; Path({__file__!r}).{read}"))[0]
+        self.assertNotEqual(said("read_text()"), 0)
+        self.assertEqual(said("read_text(encoding='utf-8')"), 0)
 
     def test_a_program_that_leaves_something_running_or_never_ends(self):
         with h.run_folder("test") as folder:
