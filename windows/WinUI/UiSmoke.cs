@@ -25,6 +25,7 @@ using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.XamlTypeInfo;
 
 namespace AfterTake;
 
@@ -339,6 +340,7 @@ internal static class UiSmoke
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
                 new ProbeApp(Say);
+                Say("constructed");
             });
             return SmokeReport.FailCode;    // it ends itself as soon as its window is there
         }
@@ -349,9 +351,16 @@ internal static class UiSmoke
         }
     }
 
-    private sealed partial class ProbeApp(Action<string> say) : Application
+    /// <summary>It hands out the XAML types App.xaml would have: without them a C# Application dies with 0xC000027B before
+    /// OnLaunched, on a machine whose desktop is fine (seen on Windows Server 2022 and 2025).</summary>
+    private sealed partial class ProbeApp(Action<string> say) : Application, IXamlMetadataProvider
     {
+        private readonly XamlControlsXamlMetaDataProvider _types = new();
         private Window? _window;
+
+        public IXamlType GetXamlType(Type type) => _types.GetXamlType(type);
+        public IXamlType GetXamlType(string fullName) => _types.GetXamlType(fullName);
+        public XmlnsDefinition[] GetXmlnsDefinitions() => _types.GetXmlnsDefinitions();
 
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
