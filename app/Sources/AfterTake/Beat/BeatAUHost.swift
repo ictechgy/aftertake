@@ -52,6 +52,15 @@ enum BeatAUHost {
         return state
     }
 
+    /// Whether two encoded states hold the same settings. Their text cannot say: a binary plist keeps a dictionary's
+    /// keys in the order the dictionary hands them over, and two equal Swift dictionaries need not agree on it (each
+    /// one hashes with its own seed). Different text is therefore read back and compared by what is in it.
+    static func sameState(_ a: String?, _ b: String?) -> Bool {
+        if a == b { return true }
+        guard let a, let b, let left = try? decodeState(a), let right = try? decodeState(b) else { return false }
+        return (left as NSDictionary).isEqual(to: right)
+    }
+
     private final class Load: @unchecked Sendable {
         private let lock = NSLock()
         private var result: Result<AVAudioUnit, Error>?

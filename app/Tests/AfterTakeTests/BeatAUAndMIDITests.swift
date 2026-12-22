@@ -227,7 +227,7 @@ final class BeatAUAndMIDITests: XCTestCase {
 
     @MainActor
     private func eventually(_ predicate: @MainActor () -> Bool) async throws {
-        for _ in 0..<250 {
+        for _ in 0..<1_000 {
             if predicate() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -240,21 +240,42 @@ final class BeatAUAndMIDITests: XCTestCase {
         return try XCTUnwrap(model.recordingPlan?.snap)
     }
 
+    /// Runs what the main queue holds now. A block that was handed to it before this call has run when it returns,
+    /// so "nothing came of it" can be checked without guessing how long to wait.
     @MainActor
-    private func spinMain(_ seconds: TimeInterval) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            RunLoop.main.run(until: min(deadline, Date().addingTimeInterval(0.01)))
-        }
+    private func drainMain() {
+        var reached = false
+        DispatchQueue.main.async { reached = true }
+        eventuallySync { reached }
     }
 
     @MainActor
     private func eventuallySync(_ predicate: @MainActor () -> Bool) {
-        for _ in 0..<250 {
+        for _ in 0..<1_000 {
             if predicate() { return }
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         XCTFail("Timed out waiting for the synthetic Beat build or edit")
+    }
+
+    /// Sets a parameter and waits until its tree has reported the change and the main queue has taken the reports in.
+    @MainActor
+    private func change(_ parameter: AUParameter, to value: AUValue, in au: AUAudioUnit) throws {
+        let tree = try XCTUnwrap(au.parameterTree)
+        let address = parameter.address
+        let told = Atomic<Bool>(false)
+        let token = tree.token(byAddingParameterObserver: { changed, _ in
+            if changed == address { told.store(true, ordering: .releasing) }
+        })
+        defer { tree.removeParameterObserver(token) }
+        parameter.value = value
+        eventuallySync { told.load(ordering: .acquiring) }
+        drainMain()
+    }
+
+    private func level(in descriptor: AUPluginDescriptor?) -> Float? {
+        guard let encoded = descriptor?.state_b64 else { return nil }
+        return (try? BeatAUHost.decodeState(encoded)["level"] as? NSNumber)?.floatValue
     }
 
     @MainActor
@@ -286,15 +307,14 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertNil(window.customView)
         let reply = try XCTUnwrap(au.viewRequests.popLast())
         staleReply(NSViewController())
-        spinMain(0.025)
+        drainMain()
         XCTAssertNil(window.customView)
         let current = NSViewController()
         reply(current)
         eventuallySync { window.customView === current }
 
         let revision = window.revision
-        au.meter.value = 0.7
-        spinMain(0.025)
+        try change(au.meter, to: 0.7, in: au)
         XCTAssertEqual(window.revision, revision)
         XCTAssertEqual(window.parameters.map(\.address), [au.level.address])
         XCTAssertEqual(au.level.value, 0.5)
@@ -303,14 +323,9 @@ final class BeatAUAndMIDITests: XCTestCase {
             undo.beginUndoGrouping()
             au.level.value = value
             XCTAssertEqual(model.liveAU(at: slot, matching: descriptor)?.unit.auAudioUnit.parameterTree?.parameter(withAddress: 1)?.value, value)
-            eventuallySync {
-                guard let encoded = model.auDescriptor(at: slot)?.state_b64 else { return false }
-                return (try? BeatAUHost.decodeState(encoded)["level"] as? NSNumber)?.floatValue == value
-            }
-            // The edit's after-work stays in its own group, as the app's event grouping keeps it: the window's gesture
-            // ends 0.28 s after the last change and the plan built from the edit is installed. With the group closed
-            // first, a slow runner (macos-15 CI) had that work register undo outside any group (an exception).
-            spinMain(0.300)
+            eventuallySync { level(in: model.auDescriptor(at: slot)) == value }
+            // The gesture ends here and not 0.28 s after the last change: how long a runner takes decides nothing.
+            window.settle()
             _ = try waitForPlanSync(model)
             undo.endUndoGrouping()
         }
@@ -352,6 +367,96 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertNil(window.unit)
         XCTAssertNil(window.customView)
         XCTAssertEqual(model.status, String(localized: "Audio Unit 슬롯이 바뀌어 편집기를 닫았어요."))
+    }
+
+    /// Two equal states are one state however their keys were written; one that differs in a value is another.
+    func testEncodedStatesAreComparedByWhatTheyHold() throws {
+        func state(_ level: Float) -> [String: Any] {
+            Dictionary(uniqueKeysWithValues: (0..<12).map { ("key\($0)", $0 as Any) } + [("level", level as Any)])
+        }
+        // Kept alive, so that no two of them share a place in memory, and with it a hash seed.
+        let states = (0..<64).map { _ in state(0.25) }
+        let texts = try states.map { try XCTUnwrap(BeatAUHost.encodeState($0)) }
+        XCTAssertGreaterThan(Set(texts).count, 1, "A binary plist used to keep each dictionary's own key order; this test no longer covers it")
+        for text in texts { XCTAssertTrue(BeatAUHost.sameState(text, texts[0])) }
+        XCTAssertFalse(BeatAUHost.sameState(texts[0], try BeatAUHost.encodeState(state(0.26))))
+        XCTAssertFalse(BeatAUHost.sameState(texts[0], nil))
+        XCTAssertFalse(BeatAUHost.sameState(nil, texts[0]))
+        XCTAssertTrue(BeatAUHost.sameState(nil, nil))
+        XCTAssertFalse(BeatAUHost.sameState(texts[0], "%%%="))
+    }
+
+    /// M1: the unit reports the parameters an undo gave it, and the window reads its state again. That is the state the
+    /// undo put there, so it is no edit: the redo stays, and nothing new can be undone.
+    @MainActor
+    func testReadingTheStateAnUndoRestoredKeepsTheRedo() throws {
+        let descriptor = TestEditableAudioUnit.register(0x7265646f)
+        let slot = BeatAUSlot.insert("kick", 0)
+        var doc = beatFixture()
+        doc.mixer = ["kick": ChannelStrip(au_inserts: [descriptor])]
+        let model = try modelFixture(doc)
+        defer { model.close() }
+        _ = try waitForPlanSync(model)
+        let undo = UndoManager()          // groups by event, as the app's does
+        model.attachUndo(undo)
+        let window = model.auWindow
+        window.open(slot, of: model)
+        let au = try XCTUnwrap(model.liveAU(at: slot, matching: descriptor)?.unit.auAudioUnit as? TestEditableAudioUnit)
+
+        au.level.value = 0.2
+        window.scheduleCapture()
+        window.settle()
+        XCTAssertEqual(level(in: model.auDescriptor(at: slot)), 0.2)
+        drainMain()
+        undo.undo()
+        XCTAssertEqual(au.level.value, 0.5)
+        XCTAssertNil(model.auDescriptor(at: slot)?.state_b64)
+        XCTAssertTrue(undo.canRedo)
+
+        // The key order is drawn anew for every dictionary, so one reading could agree by luck; forty do not.
+        for reading in 0..<40 {
+            window.scheduleCapture()
+            window.settle()
+            XCTAssertNil(model.auDescriptor(at: slot)?.state_b64, "reading \(reading) became an edit")
+            XCTAssertTrue(undo.canRedo, "reading \(reading) threw the redo away")
+            guard undo.canRedo else { return }
+        }
+        XCTAssertFalse(undo.canUndo)
+        undo.redo()
+        XCTAssertEqual(au.level.value, 0.2)
+        XCTAssertEqual(level(in: model.auDescriptor(at: slot)), 0.2)
+    }
+
+    /// A change that still waits when its gesture ends belongs to that gesture, and the next one is a step of its own.
+    @MainActor
+    func testSettlingTakesTheWaitingChangeIntoItsOwnGesture() throws {
+        let descriptor = TestEditableAudioUnit.register(0x73746c65)
+        let slot = BeatAUSlot.insert("kick", 0)
+        var doc = beatFixture()
+        doc.mixer = ["kick": ChannelStrip(au_inserts: [descriptor])]
+        let model = try modelFixture(doc)
+        defer { model.close() }
+        _ = try waitForPlanSync(model)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.attachUndo(undo)
+        let window = model.auWindow
+        window.open(slot, of: model)
+        let au = try XCTUnwrap(model.liveAU(at: slot, matching: descriptor)?.unit.auAudioUnit as? TestEditableAudioUnit)
+        for value: AUValue in [0.3, 0.6] {
+            undo.beginUndoGrouping()
+            au.level.value = value
+            window.scheduleCapture()
+            window.settle()
+            XCTAssertEqual(level(in: model.auDescriptor(at: slot)), value)
+            window.settle()               // nothing waits any more
+            undo.endUndoGrouping()
+        }
+        undo.undo()
+        XCTAssertEqual(level(in: model.auDescriptor(at: slot)), 0.3)
+        undo.undo()
+        XCTAssertNil(model.auDescriptor(at: slot)?.state_b64)
+        XCTAssertFalse(undo.canUndo)
     }
 
     @MainActor
@@ -713,10 +818,7 @@ final class BeatAUAndMIDITests: XCTestCase {
         defer { beat.close() }
         beat.midiQuantize = .off
         beat.countInBars = 1
-        for _ in 0..<100 {
-            if beat.recordingPlan != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await eventually { beat.recordingPlan != nil }
         let plan = try XCTUnwrap(beat.recordingPlan)
         let barFrames = Int((plan.snap.stepFrames * 16).rounded())
         let size = 512
@@ -905,6 +1007,9 @@ private final class TestEditableAudioUnit: TestGainAudioUnit {
     private let factory = AUAudioUnitPreset()
     private var selectedPreset: AUAudioUnitPreset?
     var viewRequests: [(NSViewController?) -> Void] = []
+    /// A dictionary's key order comes from where it lies in memory. One that is freed gives its place, and with it its
+    /// order, to the next; these stay, so that each reading of the state is as different as readings get.
+    private var issued: [[String: Any]] = []
 
     override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions) throws {
         try super.init(componentDescription: componentDescription, options: options)
@@ -919,7 +1024,11 @@ private final class TestEditableAudioUnit: TestGainAudioUnit {
     }
 
     override var fullState: [String: Any]? {
-        get { ["level": level.value, "preset": selectedPreset?.number ?? 0] }
+        get {
+            let state: [String: Any] = ["level": level.value, "preset": selectedPreset?.number ?? 0]
+            issued.append(state)
+            return state
+        }
         set {
             if let value = newValue?["level"] as? NSNumber { level.value = value.floatValue }
             selectedPreset = newValue?["preset"] as? Int == factory.number ? factory : nil

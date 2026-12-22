@@ -94,6 +94,7 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
             return
         }
         edit?.cancel()
+        edit = nil
         endGesture()
         self.expected = descriptor
         if let instance {
@@ -170,9 +171,7 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
         generation &+= 1
         opening?.cancel()
         opening = nil
-        edit?.cancel()
-        edit = nil
-        capture()
+        captureNow()
         removeObserver()
         endGesture()
         customView = nil
@@ -201,9 +200,17 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
         gesture = nil
     }
 
+    /// What the two timers below still owe, done now and in their order: the change that waits, then the end of the
+    /// gesture it belongs to. A busy main thread can run both timers late, and a gesture that ended before its own
+    /// last change would leave that change in a gesture nothing ends (the next one would then undo together with it).
+    func settle() {
+        if edit != nil { captureNow() }
+        endGesture()
+    }
+
     private func scheduleGestureEnd() {
         idle?.cancel()
-        let pending = DispatchWorkItem { [weak self] in self?.endGesture() }
+        let pending = DispatchWorkItem { [weak self] in self?.settle() }
         idle = pending
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: pending)
     }
@@ -224,10 +231,16 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
     func scheduleCapture() {
         revision &+= 1
         edit?.cancel()
-        let pending = DispatchWorkItem { [weak self] in self?.capture() }
+        let pending = DispatchWorkItem { [weak self] in self?.captureNow() }
         edit = pending
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: pending)
         scheduleGestureEnd()
+    }
+
+    private func captureNow() {
+        edit?.cancel()
+        edit = nil
+        capture()
     }
 
     private func capture() {
@@ -244,7 +257,9 @@ final class BeatAUWindow: NSObject, NSWindowDelegate, ObservableObject {
         }
         do {
             let state = try BeatAUHost.encodeState(stored)
-            if state != lastState { next.state_b64 = state }
+            // An undo sets the unit's parameters, the unit reports them and a capture follows: the same settings
+            // written in another key order must not become an edit, which would throw the redo away.
+            if !BeatAUHost.sameState(state, lastState) { next.state_b64 = state }
         } catch {
             beat.showSoundWarnings([String(localized: "AU 상태를 저장할 수 없어요. 상태 파일 한도는 2 MiB예요.")])
         }
