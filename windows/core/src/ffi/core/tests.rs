@@ -82,3 +82,25 @@ fn idle_link_polls_skip_fingerprints_but_marker_changes_are_detected() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn the_recovery_copy_holds_the_edits_a_stopped_marks_file_cannot_take() {
+    let project = make_project("recovery-copy");
+    let core = Core::new(r#"{"output":"headless"}"#).unwrap();
+    core.open_project(project.path()).unwrap();
+    core.run(Command::Song(SongCommand::AddMark)).unwrap();
+    let marks = project.join("marks.json");
+    std::fs::remove_file(&marks).unwrap();
+    std::fs::create_dir(&marks).unwrap(); // nothing can be written over it
+    core.run(Command::Seek { time: 0.7 }).unwrap();
+    core.run(Command::Song(SongCommand::AddMark)).unwrap();
+    assert!(core.close_project(false).is_err());
+
+    let answer = core.command(r#"{"type":"MarksRecovery"}"#);
+    let file: crate::model::MarksFile = serde_json::from_value(answer["file"].clone()).unwrap();
+    assert_eq!(file.marks.len(), 2);
+    assert_eq!(file.schema_version, crate::model::SCHEMA_VERSION);
+    assert_eq!(std::fs::read_dir(&marks).unwrap().count(), 0, "the copy is the caller's to write");
+    assert_eq!(core.command(r#"{"type":"GetAppState"}"#)["master_settings"]["target"], json!(-14.0));
+    core.close_project(true).unwrap();
+}

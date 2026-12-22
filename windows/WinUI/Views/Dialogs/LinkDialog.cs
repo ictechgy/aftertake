@@ -19,13 +19,11 @@ internal sealed class LinkDialog
 {
     private readonly IWorkbench _host;
     private readonly AfterTakeCoreClient _core;
-    private readonly FrameworkElement _root;
 
     public LinkDialog(IWorkbench host)
     {
         _host = host;
         _core = host.Core;
-        _root = host.Root;
     }
 
     public async Task ShowAsync()
@@ -55,13 +53,14 @@ internal sealed class LinkDialog
             int left = state["pairing_seconds_left"]?.GetValue<int>() ?? 0;
             info.Text = $"{host}  |  PIN {pin}  |  {left}s";
             string? uri = state["pairing_uri"]?.GetValue<string>();
-            uriText.Text = uri ?? "Pairing QR is unavailable until a Tailscale address is ready.";
+            uriText.Text = uri ?? Strings.T("Tailscale 꺼짐");
             matrix = uri is null ? null : NativeQrEncoder.Encode(uri);
             warning.Text = state["pairing_host_is_tailscale"]?.GetValue<bool>() == true
-                ? "Pairing is open for new devices. Connections use the Tailscale network."
-                : "A Tailscale address was not found. Start Tailscale before pairing a phone.";
+                ? Strings.T("페어링 창이 열려 있는 동안에만 새 기기를 등록할 수 있고, Tailscale 네트워크 밖에서는 접속할 수 없어요.")
+                : Strings.T("Tailscale 꺼짐");
             if (state["devices"] is JsonArray list)
-                devices.Text = list.Count == 0 ? "No paired devices." : string.Join("\n", list.Select(d => d?["name"]?.GetValue<string>() ?? d?["device_id"]?.GetValue<string>() ?? "Paired device"));
+                devices.Text = list.Count == 0 ? Strings.T("페어링된 iPhone이 없어요. 서버를 켠 뒤 iPhone에서 QR 스캔 또는 PIN을 입력하세요.")
+                    : string.Join("\n", list.Select(d => d?["name"]?.GetValue<string>() ?? d?["device_id"]?.GetValue<string>() ?? "iPhone"));
             else devices.Text = "";
             qr.Invalidate();
         }
@@ -72,14 +71,14 @@ internal sealed class LinkDialog
         content.Children.Add(warning);
         content.Children.Add(devices);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        actions.Children.Add(_host.Button("Rotate PIN", async () => { _core.RotateLinkPin(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
-        actions.Children.Add(_host.Button("Revoke devices", async () => { _core.RevokeLinkDevices(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
-        actions.Children.Add(_host.Button("Stop Link", async () => { _core.StopLink(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+        actions.Children.Add(_host.Button(Strings.T("새 PIN"), async () => { _core.RotateLinkPin(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+        actions.Children.Add(_host.Button(Strings.T("모든 기기 연결 해제"), async () => { _core.RevokeLinkDevices(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
+        actions.Children.Add(_host.Button(Strings.T("끄기"), async () => { _core.StopLink(); UpdateStatus(_core.GetLinkStatus()); await Task.CompletedTask; }));
         content.Children.Add(actions);
-        try { await new ContentDialog { RequestedTheme = Ui.Theme, Title = "AfterTake Link", Content = content, CloseButtonText = "Close", XamlRoot = _root.XamlRoot }.ShowAsync(); }
+        try { await _host.ShowDialogAsync(new ContentDialog { Title = "AfterTake Link", Content = content, CloseButtonText = Strings.T("닫기") }); }
         finally { qr.RemoveFromVisualTree(); }
     }
 
     private static string LinkHost(JsonObject status) =>
-        status["pairing_host"]?.GetValue<string>() ?? status["bind_host"]?.GetValue<string>() ?? "No network address";
+        status["pairing_host"]?.GetValue<string>() ?? status["bind_host"]?.GetValue<string>() ?? "—";
 }

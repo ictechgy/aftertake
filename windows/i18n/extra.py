@@ -182,4 +182,133 @@ T: "dict[str, tuple[str, str, str]]" = {
         "1日に1回 GitHub リリース情報のみを確認し、PC 情報は送信しません。",
         "每天仅检查一次 GitHub 发布信息，不发送任何设备信息。",
     ),
+    # Closing, opening and taking files in: what the window says when it cannot go on.
+    "프로젝트를 닫지 못했어요": ("Could not close the project", "プロジェクトを閉じられませんでした", "无法关闭项目"),
+    "저장하지 않고 닫기": ("Close without saving", "保存せずに閉じる", "不保存并关闭"),
+    "한 번에 하나만 열 수 있어요": ("Only one project can be opened at a time", "一度に開けるのは1つだけです", "一次只能打开一个项目"),
+    "프로젝트 폴더는 다른 파일 없이 하나만 골라 주세요.": (
+        "Choose one project folder on its own, with no other files.",
+        "プロジェクトフォルダーは、ほかのファイルなしで1つだけ選んでください。",
+        "请只选择一个项目文件夹，不要同时选择其他文件。",
+    ),
+    "한 번에 한 곡만 가져올 수 있어요": ("Only one song can be imported at a time", "一度に取り込めるのは1曲だけです", "一次只能导入一首歌"),
+    "ZIP이나 곡 폴더는 하나씩 골라 주세요.": (
+        "Choose one ZIP or song folder at a time.",
+        "ZIPや曲フォルダーは1つずつ選んでください。",
+        "请逐个选择 ZIP 或歌曲文件夹。",
+    ),
+    "전체 곡 파일이 여러 개예요. 한 곡의 전체 곡과 스템만 함께 골라 주세요.": (
+        "There is more than one full mix. Choose the full mix and the stems of a single song.",
+        "全体の曲ファイルが複数あります。1曲分の全体の曲とステムだけを選んでください。",
+        "包含多个完整混音文件。请只选择同一首歌的完整混音和分轨。",
+    ),
+    "곡 폴더 고르기…": ("Choose song folder…", "曲フォルダーを選ぶ…", "选择歌曲文件夹…"),
+    "언어를 바꿨어요. 엔진이 쓰는 일부 문구는 곡 목록으로 돌아가면 새 언어로 바뀌어요.": (
+        "Language changed. Some text written by the engine switches after you return to the song list.",
+        "言語を変更しました。エンジンが書く一部の文言は、曲リストに戻ると新しい言語になります。",
+        "语言已更改。引擎写入的部分文字会在返回歌曲列表后切换为新语言。",
+    ),
+    # Putting the stems from before back: the two sets side by side.
+    "지금 스템": ("Current stems", "今のステム", "当前分轨"),
+    "되돌릴 스템": ("Stems to restore", "元に戻すステム", "要还原的分轨"),
+    # The guides: what the Windows screen has where the Mac has stem lanes.
+    "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 같은 자리 ‘정밀 닫기(⌘0)’를 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요.": (
+        "Work with the zoomed waveform, the comparison lane and the spectrogram below. Click ‘Hide detail (⌘0)’ in the same spot to fold back while keeping all work.",
+        "下で拡大波形・比較レーン・スペクトログラムを扱えます。同じ場所の「詳細を閉じる (⌘0)」を押すと、作業を残したまま曲全体に戻ります。",
+        "在下方操作放大波形、对比轨和频谱图。点击同一位置的“收起详细 (⌘0)”即可在保留工作的情况下回到整首视图。",
+    ),
+    "보컬과 악기를 나눠 두었어요": ("Vocals and instruments are split", "ボーカルと楽器を分けておきました", "人声和乐器已经分离"),
+    "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. ‘스템 분리’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요.": (
+        "The stems are used under a marker’s ‘Manual’, to correct a note or record your own vocals. In the ‘Split stems’ menu you can split again with another model or import external stems.",
+        "分けたステムは、マーカーの「手動で修正」で音程を直したり自分で歌い直したりするときに使います。「ステム分離」メニューから別のモデルで分け直したり、外部ステムを取り込んだりできます。",
+        "分好的分轨用于标记的“手动修复”，可校正音高或亲自重唱。在“分轨分离”菜单中可以换模型重新分离，或导入外部分轨。",
+    ),
+    "처음 한 번만 모델을 받아 이 PC에서 나눠요": (
+        "Downloads the model once, then splits on this PC",
+        "最初に一度だけモデルを取得し、このPCで分離します",
+        "仅首次下载模型，之后在这台电脑上分离",
+    ),
+    "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 ‘스템 분리’ 옆에 어떤 스템인지 표시돼요.": (
+        "The first split downloads an AI model (about 13–480 MB) once; after that it splits with the saved model right away. Progress shows at the bottom of the window, and when it is done the kind of stems is shown next to ‘Split stems’.",
+        "最初の分離時にAIモデル（約13〜480 MB）を一度ダウンロードし、次回からは保存済みのモデルですぐに分離します。進み具合はウィンドウの下に表示され、完了すると「ステム分離」の横にどのステムかが表示されます。",
+        "首次分离时会下载一次 AI 模型（约 13–480 MB），之后直接使用已保存的模型分离。进度显示在窗口底部，完成后“分轨分离”旁会显示分轨类型。",
+    ),
+    "가로로 끌면 시간 구간, 위아래로 네모 박스를 끌면 삐 소리·치찰음 같은 특정 주파수 대역만 콕 집어 마킹해요. 대역이 필요 없으면 위쪽 파형에서 끌어도 돼요.": (
+        "Drag horizontally for a time range, or drag a box up and down to mark only a specific frequency band like a whistle or harsh sibilance. If you do not need a band, drag on the waveform above.",
+        "横にドラッグすれば時間範囲、上下に四角く囲めばピー音や歯擦音などの特定周波数帯だけを指定できます。帯域が不要なら上の波形をドラッグしても構いません。",
+        "横向拖动选择时间区间，上下框选则可锁定啸叫或齿音等特定频段。不需要频段时，在上方波形上拖动即可。",
+    ),
+    "곡 전체·확대 파형·스펙트로그램 어디든 거슬리는 구간을 마우스로 끌면 마커가 만들어져요. 스펙트로그램에서는 위아래로 네모 박스를 끌어 특정 주파수 대역만 콕 집을 수도 있어요.": (
+        "Drag across rough spots anywhere—full song, zoomed waveform or spectrogram—to add a marker. On the spectrogram, drag a box up and down to pinpoint a specific frequency band.",
+        "曲全体・拡大波形・スペクトログラムのどこでも気になる箇所をドラッグするとマーカーを作れます。スペクトログラムでは上下に四角く囲って特定の周波数帯だけを指定できます。",
+        "在整首歌、放大波形或频谱图的任意位置拖动有问题的片段即可添加标记。在频谱图上还可以上下框选，精准锁定特定频段。",
+    ),
+    # 직접 다시 부르기: the recording window.
+    "WAV 테이크 가져오기…": ("Import WAV take…", "WAVテイクを取り込む…", "导入 WAV 录音…"),
+    "목소리만 듣기": ("Voice only", "声だけ聴く", "只听人声"),
+    "녹음 중… 마커 끝까지 불러 주세요": ("Recording… sing to the end of the marker", "録音中… マーカーの終わりまで歌ってください", "正在录音… 请唱到标记结束"),
+    "미리듣기 재생 중…": ("Playing the preview…", "プレビューを再生中…", "正在播放预览…"),
+    "녹음하거나 WAV 테이크를 가져오세요": ("Record, or import a WAV take", "録音するか、WAVテイクを取り込んでください", "请录音或导入 WAV 录音"),
+    "녹음 시간이 한도에 닿아 멈췄어요. 여기까지는 테이크로 남겼어요.": (
+        "Recording stopped at the time limit. What was recorded is kept as a take.",
+        "録音時間の上限に達したため停止しました。ここまではテイクとして残しました。",
+        "已达到录音时长上限并停止。已录部分保留为录音片段。",
+    ),
+    "지금 스템은 상업 이용 조건이 확인되지 않았어요. 발매 전에 이용 조건을 확인하세요.": (
+        "The commercial-use terms of these stems are not confirmed. Check them before you release.",
+        "このステムは商用利用の条件が確認されていません。リリース前に利用条件を確認してください。",
+        "当前分轨的商业使用条件尚未确认。发行前请核实使用条件。",
+    ),
+    "연구용 가중치로 나눈 스템으로는 직접 다시 부르기를 쓸 수 없어요.": (
+        "Record Your Own Vocals cannot use stems split with research weights.",
+        "研究用の重みで分けたステムでは「自分で歌い直す」を使えません。",
+        "使用研究权重分离的分轨无法用于“亲自重唱”。",
+    ),
+    "녹음을 시작하지 못했어요. 마이크가 연결돼 있는지, Windows 설정의 ‘개인 정보 및 보안’에서 데스크톱 앱의 마이크 사용을 허용했는지 확인해 주세요.": (
+        "Could not start recording. Check that a microphone is connected and that Windows Settings > Privacy & security lets desktop apps use the microphone.",
+        "録音を開始できませんでした。マイクが接続されているか、Windowsの設定の「プライバシーとセキュリティ」でデスクトップアプリのマイク使用が許可されているか確認してください。",
+        "无法开始录音。请检查麦克风是否已连接，并在 Windows 设置的“隐私和安全性”中允许桌面应用使用麦克风。",
+    ),
+    # Stem split, stem import and external tools.
+    "체크포인트 · 라이선스 고지": ("Checkpoint and license notice", "チェックポイント・ライセンスのお知らせ", "检查点与许可说明"),
+    "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.": (
+        "Kim + SCNet-large hybrid uses MIT weights whose authors disclosed non-commercial/research datasets (MUSDB18, MoisesDB, MUSDB18-HQ) in training. Weights download from Hugging Face (~509 MB) at your choice, and you are responsible for verifying commercial legality.",
+        "Kim + SCNet-large ハイブリッドは MIT の重みですが、学習データに研究・非商用音源（MUSDB18・MoisesDB・MUSDB18-HQ）が含まれます。重みは Hugging Face（約 509 MB）からユーザーの選択で取得され、商用利用の適法性確認は利用者の責任となります。",
+        "Kim + SCNet-large 混合方案采用 MIT 权重，但训练数据包含研究/非商业音频（MUSDB18、MoisesDB、MUSDB18-HQ）。权重由您选择从 Hugging Face（约 509 MB）下载，商业使用合法性由您自行核实。",
+    ),
+    "안내를 확인했고, 결과물의 이용 조건은 제가 확인할게요": (
+        "I have read this and will check the terms for using the result myself",
+        "案内を確認しました。結果の利用条件は自分で確認します",
+        "我已阅读说明，并会自行确认成果的使用条件",
+    ),
+    "처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@": (
+        "Downloaded once (about %lld MB). Saved in: %@",
+        "ダウンロードは最初の一度だけです（約 %lld MB）。保存先: %@",
+        "仅首次下载（约 %lld MB）。保存位置：%@",
+    ),
+    "파일 고르기…": ("Choose file…", "ファイルを選ぶ…", "选择文件…"),
+    "제한 시간 (초, %lld~%lld)": ("Time limit (seconds, %lld–%lld)", "制限時間（秒、%lld〜%lld）", "超时时间（秒，%lld–%lld）"),
+    "셸 없이 인자를 그대로 넘겨 실행해요. 외부 도구와 모델의 라이선스는 직접 확인해 주세요.": (
+        "Runs without a shell, passing the arguments as they are. Check the licenses of the external tool and its model yourself.",
+        "シェルを使わず、引数をそのまま渡して実行します。外部ツールとモデルのライセンスはご自身で確認してください。",
+        "不经过 Shell，直接按原样传递参数运行。请自行确认外部工具及其模型的许可。",
+    ),
+    "원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘외부 스템 가져오기’) 사용을 권장합니다.": (
+        "You are responsible for verifying copyrights on your songs, stems, lyrics, and MIDI, complying with third-party AI service terms and downloaded model weight terms, and confirming lawful commercial release. For commercial releases, we recommend importing lossless WAV stems created in your DAW or a licensed commercial stem tool (‘Import external stems’).",
+        "原曲・ステム・歌詞・MIDIの著作権、外部AIサービスの利用規約、ダウンロードしたモデル重みの条件遵守、および成果物の商用利用における適法性の確認責任はユーザーにあります。商用リリースにはDAWや商用ステムツールで書き出したロスレスWAVの取り込み（「外部ステムを取り込む」）をおすすめします。",
+        "用户需自行确认原曲、分轨、歌词及 MIDI 的版权，遵守第三方 AI 服务条款与所下载模型权重的使用条件，并确保作品商业发行的合法性。用于商业发行时，建议通过 DAW 或已获商业授权的工具导入无损 WAV 分轨（“导入外部分轨”）。",
+    ),
+    # The beat workbench.
+    "곡으로 내보내기": ("Export to Song", "曲として書き出す", "导出为歌曲"),
+    "이 마디는 고른 클립 밖이에요. 클립은 %lld–%lld마디에 있어요.": (
+        "This bar is outside the chosen clip, which covers bars %lld–%lld.",
+        "この小節は選んだクリップの外です。クリップは%lld–%lld小節にあります。",
+        "此小节不在所选片段内。片段位于第 %lld–%lld 小节。",
+    ),
+    "클립으로 가기": ("Go to the clip", "クリップへ移動", "前往片段"),
+    "빈 칸을 누르면 음표를 넣고, 음표의 첫 칸을 누르면 지워요. 이어진 칸을 누르면 음표를 골라요.": (
+        "Click an empty cell to add a note and a note’s first cell to delete it. Click the rest of a note to select it.",
+        "空いたマスを押すと音符を入れ、音符の最初のマスを押すと消えます。続きのマスを押すと音符を選びます。",
+        "点击空格添加音符，点击音符的首格将其删除。点击音符的其余部分可选中它。",
+    ),
 }

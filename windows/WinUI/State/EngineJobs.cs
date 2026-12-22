@@ -109,6 +109,15 @@ internal sealed class EngineJobs
         _ => "작업을 마치지 못했어요. 입력 파일을 확인한 뒤 다시 시도해 주세요.",
     });
 
+    /// <summary>What the engine said last of a job that failed (its own words, in the session's language), or what the code means.</summary>
+    public static string Says(JsonObject ev)
+    {
+        string said = ev["error"]?["message"]?.GetValue<string>() ?? "";
+        int at = said.LastIndexOf('✗');
+        string line = at < 0 ? "" : said[(at + 1)..].Split('\n')[0].Trim();
+        return line.Length == 0 ? ErrorMessage(ev["error"]?["code"]?.GetValue<string>()) : line;
+    }
+
     /// <summary>The retake dialog waits for its commit: every retake's <c>engine_done</c> is handed to it.</summary>
     public void AwaitRetake(Action<JsonObject> done) => _retakeDone = done;
 

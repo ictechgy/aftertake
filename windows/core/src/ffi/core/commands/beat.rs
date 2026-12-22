@@ -41,7 +41,7 @@ pub enum BeatCommand {
     BeatApplyDrumPreset { section_id: String, preset: String },
     BeatAddInstrument { name: String, #[serde(default)] sound: Option<String> },
     BeatSetMidiNote { #[serde(default)] clip_id: Option<String>, track_id: String, note_id: String, pitch: i64, step: f64, len: f64,
-        #[serde(default)] vel: Option<f64> },
+        #[serde(default)] vel: Option<f64>, #[serde(default)] start_bar: Option<i64> },
     BeatRemoveMidiNote { clip_id: String, note_id: String },
     BeatAuditionRow { row_id: String },
     BeatUndo,
@@ -128,11 +128,11 @@ impl Core {
             B::BeatAddInstrument { name, sound } => self.with_beat(|b| {
                 let id = b.add_instrument(name, sound)?; Ok(json!({"id": id, "beat": b.doc}))
             }),
-            B::BeatSetMidiNote { clip_id, track_id, note_id, pitch, step, len, vel } => self.with_beat(|b| {
+            B::BeatSetMidiNote { clip_id, track_id, note_id, pitch, step, len, vel, start_bar } => self.with_beat(|b| {
                 if !step.is_finite() || !len.is_finite() || vel.is_some_and(|v| !v.is_finite()) { return Err(invalid("MIDI note contains a non-finite number")); }
                 let note = crate::model::beat::MidiNote { id: note_id, pitch: pitch.clamp(0, 127), step: step.max(0.0), len: len.clamp(0.25, 64.0),
                     vel: vel.unwrap_or(0.85).clamp(0.05, 1.0), extra: Default::default() };
-                let id = b.set_midi_note(clip_id, track_id, note)?; Ok(json!({"clip_id": id, "beat": b.doc}))
+                let id = b.set_midi_note(clip_id, track_id, note, start_bar)?; Ok(json!({"clip_id": id, "beat": b.doc}))
             }),
             B::BeatRemoveMidiNote { clip_id, note_id } => self.with_beat(|b| { b.remove_midi_note(&clip_id, &note_id)?; Ok(json!({"beat": b.doc})) }),
             B::BeatAuditionRow { row_id } => self.with_beat(|b| {

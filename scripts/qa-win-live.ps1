@@ -196,6 +196,7 @@ $S_EXPORT_SONG = [QaUtil]::U(@(44257,51004,47196,32,45236,48372,45236,44592))
 $S_ROTATE_PIN  = [QaUtil]::U(@(80,73,78,32,48320,44221))
 $S_STOP_LINK   = [QaUtil]::U(@(50672,44208,32,51473,51648))
 $S_BACK_LIST   = [QaUtil]::U(@(8249,32,44257,32,47785,47197))
+$S_SONGS       = [QaUtil]::U(@(44257,32,47785,47197))
 $S_SPECTRUM    = [QaUtil]::U(@(49828,54169,53944,47196,44536,47016))
 $S_CHECKLIST   = [QaUtil]::U(@(48156,47588,32,51204,32,51216,44160,54364))
 $S_MASTER_BTN  = [QaUtil]::U(@(50756,49457,48376,32,47564,46308,44592))
@@ -204,14 +205,12 @@ $S_MASTER_PLAY = [QaUtil]::U(@(50756,49457,48376,32,46307,44592))
 $S_PLAY_SYM    = [QaUtil]::U(@(9654))
 $S_PAUSE_SYM   = [QaUtil]::U(@(8545))
 $S_RETAKE_BTN  = [QaUtil]::U(@(51649,51217,32,45796,49884,32,48512,47476,44592,8230))
-$S_RETAKE_REC  = [QaUtil]::U(@(45433,51020))
-$S_RETAKE_STOP = [QaUtil]::U(@(51221,51648))
-$S_RETAKE_IMP  = [QaUtil]::U(@(87,65,86,32,53580,51060,53356,32,44032,51256,50724,44592,8230))
-$S_RETAKE_PUT  = [QaUtil]::U(@(49688,51221,48376,51004,47196,32,45347,44592))
 $NewBeatNames  = @($S_NEW_BEAT, 'New Beat')
-$BackNames     = @($S_BACK_LIST, "$([char]8249) Songs", "$([char]8249) Song list")
+$BackNames     = @($S_SONGS, 'Songs', $S_BACK_LIST, "$([char]8249) Songs", "$([char]8249) Song list")
 $PlayNames     = @($S_PLAY_SYM, $S_PLAY, 'Play')
 $PauseNames    = @($S_PAUSE_SYM, $S_PAUSE, 'Pause')
+$HumanizeNames = @($S_HUMANIZE, 'Humanize')
+$ExportNames   = @($S_EXPORT_SONG, 'Export to Song')
 $RetakeNames   = @($S_RETAKE_BTN, 'Record Your Own Vocals')
 $PhoneGate     = "$S_COMING_SOON|Phone app connection coming soon|AfterTake Link.*still in the works"
 $BeatBeta      = "$S_BETA|Beat Maker.*beta"
@@ -524,6 +523,17 @@ function Require-ShellControl([int]$ProcessId, [string]$AutomationId, [switch]$M
     throw "Missing shell control $AutomationId"
 }
 
+function Require-Edit([int]$ProcessId, [string]$AutomationId) {
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($item in (Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Edit))) {
+            if ((Get-SafeAutomationId $item) -eq $AutomationId) { return $item }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 5000)
+    throw ("Missing text box {0} ({1})" -f $AutomationId, (Get-UiSnapshot $ProcessId))
+}
+
 function Find-DialogCloseButton([int]$ProcessId) {
     $buttons = Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button)
     foreach ($b in $buttons) {
@@ -696,9 +706,7 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             $markersBefore = Get-SafeName (Require-ShellControl $proc.Id 'Pane.Marks')
             Invoke-Button $markBtn 450
             Expand-ManualTools $proc.Id
-            $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
-            if ($edits.Count -eq 0) { throw ("Marker note TextBox not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
-            $noteBox = $edits[0]
+            $noteBox = Require-Edit $proc.Id 'MarkNote'
             [QaUtil]::ForceForeground($hwnd)
             Start-Sleep -Milliseconds 150
             try { $noteBox.SetFocus() } catch { }
@@ -783,19 +791,25 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             }
             $openRetakeBtn = Require-Button -ProcessId $proc.Id -ExactNames $RetakeNames -TimeoutMs 5000
             Invoke-Button $openRetakeBtn 500
-            $recBtn = Require-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_REC, 'Record') -TimeoutMs 5000
-            $impBtn = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_IMP, 'Import WAV take')
-            $putBtn = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_PUT, 'Add as Fix')
-            $micNote = 'rec-present'
+            $recBtn = Require-ShellControl $proc.Id 'Retake.Record'
+            $impBtn = Require-ShellControl $proc.Id 'Retake.Import'
+            $putBtn = Require-ShellControl $proc.Id 'Retake.Commit'
+            $idleName = Get-SafeName $recBtn
             Invoke-Button $recBtn 550
-            $stopRec = Find-Button -ProcessId $proc.Id -ExactNames @($S_RETAKE_STOP, 'Stop')
-            if ($null -ne $stopRec) {
-                Invoke-Button $stopRec 300
+            $recBtn = Require-ShellControl $proc.Id 'Retake.Record'
+            if ((Get-SafeName $recBtn) -ne $idleName) {
+                Invoke-Button $recBtn 600
                 $micNote = 'wasapi-capture-started-and-stopped'
             } else {
                 $micNote = 'no-mic-handled-cleanly'
             }
             $closed = Close-DialogIfPresent $proc.Id
+            if (-not $closed) {
+                # A recorded take is not thrown away by closing: the dialog asks first.
+                Invoke-Button (Require-ShellControl $proc.Id 'Retake.Discard') 500
+                $closed = ($null -eq (Find-DialogCloseButton $proc.Id))
+                $micNote = "$micNote, take-discard-asked"
+            }
             $retakeOk = ($null -ne $impBtn) -and ($null -ne $putBtn) -and $closed -and (-not $proc.HasExited)
             Record-Result '7. Vocal Retake Dialog & Capture Guard' $retakeOk ("mic={0} closed={1}" -f $micNote, $closed)
         }
@@ -811,26 +825,25 @@ function Run-LiveGuiQA([string]$ExePath, [string]$ProjectsRoot, [string]$CrashLo
             if ($null -ne $backBtn) { Invoke-Button $backBtn 450 }
             $newBeatBtn = Require-Button -ProcessId $proc.Id -ExactNames $NewBeatNames -TimeoutMs 5000
             Invoke-Button $newBeatBtn 400
-            $edits = Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit)
-            if ($edits.Count -eq 0) { throw ("New Beat title box not found ({0})" -f (Get-UiSnapshot $proc.Id)) }
-            ($edits[0].GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)).SetValue('Live QA Beat')
-            $createBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Create', 'Make', $S_MASTER_GO) -TimeoutMs 3000
-            Invoke-Button $createBtn 500
-            # The first Beat opens a beta notice asynchronously, after project creation.
+            # The beta notice comes before anything is made, and a Beat needs a title.
             $beta = Wait-TextMatching -ProcessId $proc.Id -Regex $BeatBeta -TimeoutMs 8000
-            if (-not $beta -or -not (Close-DialogIfPresent $proc.Id)) {
-                throw 'Expected the first Beat beta notice to appear and close'
-            }
+            if (-not $beta) { throw 'Expected the Beat beta notice before the title' }
+            Invoke-Button (Require-ShellControl $proc.Id 'PrimaryButton') 500
+            $titleBox = Require-Edit $proc.Id 'Beat.Title'
+            if ((Require-ShellControl $proc.Id 'PrimaryButton').Current.IsEnabled) { throw 'A Beat without a title could be made' }
+            ($titleBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)).SetValue('Live QA Beat')
+            Start-Sleep -Milliseconds 200
+            Invoke-Button (Require-ShellControl $proc.Id 'PrimaryButton') 500
 
             $beatPlay = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 8000
-            $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Toggle humanize', $S_HUMANIZE) -TimeoutMs 4000
+            $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames $HumanizeNames -TimeoutMs 4000
             Invoke-Button $beatPlay 400
             Invoke-Button $humanizeBtn 750
             $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2500
             $beatPause = Find-Button -ProcessId $proc.Id -ExactNames $PauseNames
             if ($null -ne $beatPause) { Invoke-Button $beatPause 250 }
 
-            $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames @('Export to Song', $S_EXPORT_SONG) -TimeoutMs 4000
+            $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames $ExportNames -TimeoutMs 4000
             Invoke-Button $exportBtn 500
             $exportedBack = Require-Button -ProcessId $proc.Id -ExactNames $BackNames -TimeoutMs 25000
             $exportedSpec = Require-SpectrumButton $proc.Id

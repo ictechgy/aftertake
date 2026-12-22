@@ -367,6 +367,7 @@ impl SongApp {
             "easy_sounds": easy_sounds,
             "note_keys": note_keys(),
         });
+        state["master_settings"] = json!(self.master_settings());
         state["missing_chosen_marks"] = json!(missing);
         state["stale_chosen_marks"] = json!(stale);
         state

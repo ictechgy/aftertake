@@ -15,7 +15,8 @@ public sealed partial class MainWindow
     private Canvas? _overlay;
     private string? _previousMark;
     private bool? _previousDetail, _previousSpectrum, _previousStems;
-    private sealed record Hint(FrameworkElement? Anchor, string Badge, string Title, string Body);
+    private sealed record Hint(FrameworkElement? Anchor, string Badge, string Title, string Body, Func<Rect?>? Part = null);
+    private StackPanel? _tourCard;
 
     private void ObserveGuides()
     {
@@ -51,11 +52,11 @@ public sealed partial class MainWindow
             ContextualGuide.DetailClosed => new(_stageHost, "정밀 보기 안내", "정밀 보기를 접어 곡 전체만 크게 봐요",
                 "마커·수정본·스템 작업은 사라지지 않고 그대로 유지돼요. 왼쪽 위 ‘정밀 보기’ 버튼이나 ⌘0을 다시 누르면 바로 되돌아와요."),
             ContextualGuide.DetailOpened => new(_stageHost, "정밀 보기 안내", "정밀 보기가 열렸어요",
-                "아래에서 확대 파형·수정본 비교 줄·스펙트로그램·스템을 다뤄요. 같은 자리 ‘정밀 닫기(⌘0)’를 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요."),
-            ContextualGuide.Stems => new(_stageHost, "스템 분리 안내", "보컬과 악기를 나눠 따로 듣고 다듬어요",
-                "보컬·악기 스템 분리 및 관리"),
-            ContextualGuide.StemsDownload => new(_stageHost, "스템 다운로드 안내", "스템 분리 안내",
-                "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. ‘분리 옵션’과 ‘다시 분리 · 고급 설정’에서 모델·품질을 바꾸거나 외부 WAV를 가져올 수 있고, 완료되면 왼쪽에 스템 줄이 열려요."),
+                "아래에서 확대 파형·비교 줄·스펙트로그램을 다뤄요. 같은 자리 ‘정밀 닫기(⌘0)’를 누르면 작업은 유지한 채 곡 전체 화면으로 접혀요."),
+            ContextualGuide.Stems => new(_stemsButton ?? (FrameworkElement)_stageHost, "스템 분리 안내", "보컬과 악기를 나눠 두었어요",
+                "나눈 스템은 마커의 ‘직접 수정’에서 음정을 고치거나 직접 다시 부를 때 쓰여요. ‘스템 분리’ 메뉴에서 다른 모델로 다시 나누거나 외부 스템을 가져올 수 있어요."),
+            ContextualGuide.StemsDownload => new(_stemsButton ?? (FrameworkElement)_stageHost, "스템 다운로드 안내", "처음 한 번만 모델을 받아 이 PC에서 나눠요",
+                "처음 분리할 때 AI 모델(약 13~480 MB)을 한 번 내려받고, 다음부터는 저장된 모델로 바로 나눠요. 진행 상황은 창 아래에 나오고, 끝나면 ‘스템 분리’ 옆에 어떤 스템인지 표시돼요."),
             ContextualGuide.MarkerDetail => new(_songSidePanelHost, "마커 안내", "마커에서 수정본을 만들고 골라요",
                 "거슬리는 소리 종류를 고르면 수정본이 자동으로 만들어져요. 원본과 수정본을 번갈아 들어 본 뒤, 아래에서 ‘이걸로 선택’ 또는 ‘원본 유지’를 누르세요."),
             ContextualGuide.CheckupTab => new(_songSidePanelHost, "곡 점검 안내", "곡 점검이 잡음·끊김 후보를 먼저 찾아요",
@@ -63,14 +64,15 @@ public sealed partial class MainWindow
             ContextualGuide.MasterTab => new(_songSidePanelHost, "완성본 안내", "고른 수정본을 한 곡으로 합치고 마무리해요",
                 "선택한 마커들을 원곡에 자연스럽게 이어 붙이고, 음량·고음 다듬기와 스트리밍 코덱 미리듣기까지 여기서 확인한 뒤 저장할 수 있어요."),
             ContextualGuide.Spectrogram => new(_waveform, "스펙트로그램 안내", "스펙트로그램에서는 특정 주파수 대역만 골라요",
-                "가로로 끌면 시간 구간, 위아래로 네모 박스를 끌면 삐 소리·치찰음 같은 특정 주파수 대역만 콕 집어 마킹해요. 원본·스템·스펙트로그램 어느 줄에서나 드래그로 마커를 만들 수 있어요."),
+                "가로로 끌면 시간 구간, 위아래로 네모 박스를 끌면 삐 소리·치찰음 같은 특정 주파수 대역만 콕 집어 마킹해요. 대역이 필요 없으면 위쪽 파형에서 끌어도 돼요.",
+                () => _timeline.SpectrumArea),
             _ => throw new ArgumentOutOfRangeException()
         };
         if (_tour.Library) return (LibrarySpotlightStep)_tour.Index switch
         {
             LibrarySpotlightStep.ImportSong => new(_libraryStart, "곡 목록", "노래를 불러오거나 새 비트로 시작해요",
                 "‘노래 파일 가져오기…’로 .mp3·.wav·ZIP이나 곡 폴더를 열거나 창에 바로 끌어다 놓으세요. 원본은 건드리지 않고 사본으로 작업하며, 새 반주(비트)를 만들어 곡을 뽑을 수도 있어요."),
-            LibrarySpotlightStep.ProjectList => new(_libraryList, "곡 목록", "작업하던 곡과 남은 선택을 한눈에 봐요",
+            LibrarySpotlightStep.ProjectList => new(_libraryHero ?? _libraryList, "곡 목록", "작업하던 곡과 남은 선택을 한눈에 봐요",
                 "목록에서 각 곡의 진행 상태(고를 것·마커·끝남)를 확인하고 눌러 이어서 작업해요. 곡이 많아지면 검색으로 찾고, ‘다른 프로젝트 열기…’로 폴더를 고를 수도 있어요."),
             LibrarySpotlightStep.AiStatus => new(_aiPill, "곡 목록", "AI 연결은 선택 사항 · 오른쪽 위에서 확인해요",
                 "AI를 연결하지 않아도 직접 수정·스템 분리·완성본 저장을 모두 쓸 수 있어요. Claude Code·Codex 같은 AI를 연결하면 대화로 곡을 다듬고 Suno 반주 작업도 함께할 수 있어요."),
@@ -79,7 +81,8 @@ public sealed partial class MainWindow
         return (SongSpotlightStep)_tour.Index switch
         {
             SongSpotlightStep.Mark => new(_waveform, "AfterTake", "어느 파형이든 끌어 마커를 표시해요",
-                "곡 전체·확대 원본·스템·스펙트로그램 어디든 거슬리는 구간을 마우스로 끌면 마커가 만들어져요. 스펙트로그램에서는 위아래로 네모 박스를 끌어 특정 주파수 대역만 콕 집을 수도 있어요."),
+                "곡 전체·확대 파형·스펙트로그램 어디든 거슬리는 구간을 마우스로 끌면 마커가 만들어져요. 스펙트로그램에서는 위아래로 네모 박스를 끌어 특정 주파수 대역만 콕 집을 수도 있어요.",
+                () => _timeline.OverviewArea),
             SongSpotlightStep.Stage => new(_stageHost, "AfterTake", "정밀 보기 · 닫기와 스템 분리는 왼쪽 위에서",
                 "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열고, ‘정밀 닫기’를 눌러도 작업은 그대로 남으며 같은 버튼으로 언제든 되돌아와요. 옆 ‘스템 분리’로 보컬·악기를 나눠요."),
             SongSpotlightStep.Panel => new(_songSidePanelHost, "AfterTake", "오른쪽에서 마커·곡 점검·완성본을 오가요",
@@ -93,6 +96,8 @@ public sealed partial class MainWindow
     private void OnTourKey(object sender, KeyRoutedEventArgs e)
     {
         if (!_tour.IsOpen) return;
+        // Space and Enter press the button that has the focus (skip, back, a dot), as they do everywhere else.
+        if (e.Key is VirtualKey.Space or VirtualKey.Enter && _tourCard is { } card && Focused() is Button pressed && Inside(card, pressed)) return;
         switch (e.Key)
         {
             case VirtualKey.Right:
@@ -110,6 +115,7 @@ public sealed partial class MainWindow
     {
         if (_overlay != null) _root.Children.Remove(_overlay);
         _overlay = null;
+        _tourCard = null;
         _contentHost.IsHitTestVisible = _updateBadgeHost.IsHitTestVisible = !_tour.IsOpen;
         _contentHost.TabFocusNavigation = _tour.IsOpen ? KeyboardNavigationMode.Once : KeyboardNavigationMode.Local;
         if (!_tour.IsOpen)
@@ -126,19 +132,27 @@ public sealed partial class MainWindow
                 if (guide) _tour.DisableAll(); else _tour.Skip();
                 DrawTour();
             }), 0));
-        var dots = Row(5);
+        var dots = Row(0);
         if (!guide)
             for (int i = 0; i < _tour.Count; i++)
-                dots.Children.Add(new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
-                    Background = Ui.Brush(i == _tour.Index ? "AfterTakeWaveNowBrush" : "AfterTakeRailBrush") });
+            {
+                int step = i;
+                var dot = QuietButton("", () => { _tour.GoTo(step); DrawTour(); });
+                dot.Content = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4),
+                    Background = Ui.Brush(i == _tour.Index ? "AfterTakeWaveNowBrush" : "AfterTakeRailBrush") };
+                dot.Padding = new Thickness(0);
+                dot.MinWidth = dot.MinHeight = 24;
+                Named(dot, $"{i + 1} / {_tour.Count}", "TourStep." + (i + 1));
+                dots.Children.Add(dot);
+            }
         var back = QuietButton(T("이전"), () => { _tour.Previous(); DrawTour(); });
         if (_tour.Index == 0) back.Visibility = Visibility.Collapsed;
         var next = PrimaryButton(T(guide ? "알겠어요" : _tour.Index == _tour.Count - 1 ? "시작하기" : "다음"),
             () => { _tour.Next(); DrawTour(); });
-        var body = Label(T(hint.Body).Replace("⌘", "Ctrl+"), 14, color: "AfterTakeSoftBrush");
+        var body = Label(Ui.Keys(T(hint.Body)), 14, color: "AfterTakeSoftBrush");
         body.LineHeight = 21;
-        var card = StudioCard(Column(12, header, Label(T(hint.Title), 18, true), body,
-            Across(10, (dots, -1), (back, 0), (next, 0))), 20);
+        _tourCard = Column(12, header, Label(Ui.Keys(T(hint.Title)), 18, true), body, Across(10, (dots, -1), (back, 0), (next, 0)));
+        var card = StudioCard(_tourCard, 20);
         card.BorderBrush = Ui.Brush("AfterTakeEdgeBrush");
         var layer = new Canvas { Background = Ui.Brush("AfterTakeGlowEdgeBrush"), TabFocusNavigation = KeyboardNavigationMode.Cycle };
         var shade = Ui.Color("AfterTakeHudColor");
@@ -158,16 +172,13 @@ public sealed partial class MainWindow
             if (layer != _overlay || w < 100 || h < 100) return;
             var target = CurrentHint().Anchor;
             if (target?.XamlRoot == null) return;
-            var rect = target.TransformToVisual(_root).TransformBounds(new Rect(0, 0, target.ActualWidth, target.ActualHeight));
+            // A part of the timeline is where the timeline says it draws it.
+            var part = hint.Part?.Invoke();
+            var rect = target.TransformToVisual(_root).TransformBounds(part ?? new Rect(0, 0, target.ActualWidth, target.ActualHeight));
             if (rect.Top > h - 32 || rect.Bottom < 32) target.StartBringIntoView();
             double x = Math.Clamp(rect.X - 5, 4, w - 50), y = Math.Clamp(rect.Y - 5, 4, h - 50);
             double right = Math.Clamp(rect.Right + 5, x + 32, w - 4), bottom = Math.Clamp(rect.Bottom + 5, y + 32, h - 4);
-            if (target == _libraryList || target == _waveform) bottom = Math.Min(bottom, y + h * .42);
-            if (_tour.Guide == ContextualGuide.Spectrogram)
-            {
-                bottom = Math.Min(h - 4, rect.Bottom);
-                y = Math.Max(4, bottom - h * .3);
-            }
+            if (target == _libraryList || target == _waveform && part is null) bottom = Math.Min(bottom, y + h * .42);
             scrim.Data = Cutout(w, h, x, y, right, bottom);
             void Frame(Border border, int outset)
             {

@@ -88,9 +88,10 @@ public static class LibraryCatalog
             var pending = new HashSet<string>();
             foreach (var c in Rows("candidates"))
             {
-                string id = Id(c, "id"), markId = Id(c, "mark_id");
+                string id = Id(c, "id");
                 candidates.Add(id);
-                if (!archived.Contains(id)) pending.Add(markId);
+                // A fix of no marker is there to compare with: nothing waits for a choice.
+                if (c!["mark_id"]?.GetValue<string>() is { Length: > 0 } markId && !archived.Contains(id)) pending.Add(markId);
             }
             int waiting = 0, done = 0;
             foreach (var m in marks)

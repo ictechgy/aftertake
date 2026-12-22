@@ -39,13 +39,21 @@ public sealed class OnboardingLogic(AppPreferences preferences, bool suppressed)
     private static string Key(ContextualGuide guide) =>
         guide is ContextualGuide.DetailClosed or ContextualGuide.DetailOpened ? "DetailToggle" : guide.ToString();
 
+    /// <summary>A guide to what the user just opened. The song tour comes first: until it has been seen, a guide
+    /// would only take its place.</summary>
     public bool Trigger(ContextualGuide guide)
     {
-        if (suppressed || IsOpen || preferences.OnboardingSkipped || preferences.GuidesSeen.GetValueOrDefault(Key(guide))) return false;
+        if (suppressed || IsOpen || !preferences.SpotlightTourSeen || preferences.OnboardingSkipped || preferences.GuidesSeen.GetValueOrDefault(Key(guide))) return false;
         Library = false;
         Guide = guide;
         Count = 1;
         return true;
+    }
+
+    /// <summary>To one of the tour's steps (its dots).</summary>
+    public void GoTo(int index)
+    {
+        if (IsOpen) Index = Math.Clamp(index, 0, Count - 1);
     }
 
     public void Previous() => Index = Math.Max(0, Index - 1);

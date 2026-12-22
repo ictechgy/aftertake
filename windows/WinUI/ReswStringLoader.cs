@@ -12,12 +12,8 @@ public sealed class ReswStringLoader(string root)
 
     public void UseCurrentLanguage()
     {
-        string current = CultureInfo.CurrentUICulture.Name;
-        string locale = Locales.FirstOrDefault(x => x.Equals(current, StringComparison.OrdinalIgnoreCase))
-            ?? (current.StartsWith("ja", StringComparison.OrdinalIgnoreCase) ? "ja-JP"
-            : current.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-Hans"
-            : current.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en-US" : "ko-KR");
-        Use(locale);
+        string language = AppLanguages.OfSystem(CultureInfo.CurrentUICulture.Name);
+        Use(Locales.First(x => x.StartsWith(language, StringComparison.Ordinal)));
     }
 
     public void Use(string locale)

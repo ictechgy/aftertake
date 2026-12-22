@@ -40,8 +40,17 @@ internal static class Ui
     }
 
     public static Border Meter() => new() { Width = 62, Height = 8, CornerRadius = new CornerRadius(4), Background = Brush("AfterTakeHairlineBrush"), Child = new Border { Width = 2, HorizontalAlignment = HorizontalAlignment.Left, Background = Brush("AfterTakeWaveNowBrush"), CornerRadius = new CornerRadius(4) } };
+    /// <summary>The level, in the colour of how close to clipping it is (the Mac meter's thresholds).</summary>
     public static void SetMeter(Border? border, double value)
     {
-        if (border?.Child is Border fill) fill.Width = Math.Clamp(value, 0, 1) * border.Width;
+        if (border?.Child is not Border fill) return;
+        fill.Width = Math.Clamp(value, 0, 1) * border.Width;
+        string tone = value > 0.97 ? "AfterTakeAccentBrush" : value > 0.85 ? "AfterTakeCautionBrush" : "AfterTakeWaveNowBrush";
+        if (tone.Equals(fill.Tag)) return;
+        fill.Tag = tone;
+        fill.Background = Brush(tone);
     }
+
+    /// <summary>The Mac's key signs in a shared text, as they are on this keyboard.</summary>
+    public static string Keys(string text) => text.Replace("⌘", "Ctrl+").Replace("⌥", "Alt+").Replace("⇧", "Shift+");
 }

@@ -59,8 +59,9 @@ public sealed partial class AfterTakeCoreClient
     public JsonObject BeatApplyDrumPreset(string sectionId, string preset) =>
         Command(new { type = "BeatApplyDrumPreset", section_id = sectionId, preset });
     public JsonObject BeatAddInstrument(string name, string? sound = null) => Command(new { type = "BeatAddInstrument", name, sound });
-    public JsonObject BeatSetMidiNote(string? clipId, string trackId, string noteId, int pitch, double step, double length, double? velocity = null) =>
-        Command(new { type = "BeatSetMidiNote", clip_id = clipId, track_id = trackId, note_id = noteId, pitch, step, len = length, vel = velocity });
+    /// <summary><paramref name="startBar"/>: where a clip that is not there yet begins (song bars from 0); one that is there stays put.</summary>
+    public JsonObject BeatSetMidiNote(string? clipId, string trackId, string noteId, int pitch, double step, double length, double? velocity = null, int? startBar = null) =>
+        Command(new { type = "BeatSetMidiNote", clip_id = clipId, track_id = trackId, note_id = noteId, pitch, step, len = length, vel = velocity, start_bar = startBar });
     public JsonObject BeatRemoveMidiNote(string clipId, string noteId) => Command(new { type = "BeatRemoveMidiNote", clip_id = clipId, note_id = noteId });
     public JsonObject BeatAuditionRow(string rowId) => Command(new { type = "BeatAuditionRow", row_id = rowId });
     public bool BeatUndo() => Command(new { type = "BeatUndo" })["changed"]?.GetValue<bool>() == true;

@@ -14,7 +14,7 @@ namespace AfterTake;
 public sealed partial class MainWindow
 {
     private ProjectListSummary[] _catalog = [];
-    private FrameworkElement? _libraryStart, _libraryList;
+    private FrameworkElement? _libraryStart, _libraryList, _libraryHero;
     private string _query = "";
 
     private void BuildLibrary()
@@ -38,9 +38,10 @@ public sealed partial class MainWindow
         var center = Column(20);
         center.MaxWidth = 780;
         center.Margin = new Thickness(24, 36, 24, 30);
+        _libraryHero = null;
         if (_catalog.Length == 0)
         {
-            center.Children.Add(EmptyHero());
+            center.Children.Add(_libraryHero = EmptyHero());
             center.Children.Add(_libraryStart = Across(16, (StartCard(false, false), -1), (StartCard(true, false), -1)));
             var open = QuietButton(T("기존 프로젝트 열기…"), () => _ = Safe(PickProjectAsync));
             open.HorizontalAlignment = HorizontalAlignment.Center;
@@ -83,20 +84,19 @@ public sealed partial class MainWindow
             drop.Visibility = Visibility.Collapsed;
             if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
             var view = e.DataView;
-            var deferral = e.GetDeferral();
+            DragOperationDeferral? deferral = e.GetDeferral();
             try
             {
                 await Safe(async () =>
                 {
-                    var item = (await view.GetStorageItemsAsync()).FirstOrDefault();
-                    if (item == null || _viewKind != WorkbenchView.Library || _importJob != null) return;
-                    if (item is StorageFolder && File.Exists(System.IO.Path.Combine(item.Path, "project.json")))
-                        await OpenProjectAsync(item.Path);
-                    else if (item is StorageFolder || System.IO.Path.GetExtension(item.Path).ToLowerInvariant() is ".wav" or ".mp3" or ".flac" or ".m4a" or ".zip")
-                        ImportPath(item.Path);
+                    var items = (await view.GetStorageItemsAsync()).Select(i => (i.Path, i is StorageFolder)).ToArray();
+                    // The files are known: whoever dragged them need not wait for what is said or opened next.
+                    deferral.Complete();
+                    deferral = null;
+                    if (_viewKind == WorkbenchView.Library) await TakeInAsync(items);
                 });
             }
-            finally { deferral.Complete(); }
+            finally { deferral?.Complete(); }
         };
         _contentHost.Children.Add(page);
     }
@@ -138,17 +138,21 @@ public sealed partial class MainWindow
         var action = beat ? OutlineButton(T(compact ? "새 비트…" : "새 비트 만들기…"), () => _ = Safe(CreateBeatAsync))
             : PrimaryButton(T(compact ? "가져오기…" : "노래 파일 가져오기…"), () => _ = Safe(ImportFileAsync));
         AutomationProperties.SetAutomationId(action, beat ? "NewBeat" : "Import");
+        // A picker shows files or folders, never both: a song's folder has a button of its own.
+        var folder = beat ? null : compact ? SymbolButton("\uE8B7", T("곡 폴더 고르기…"), () => _ = Safe(ImportFolderAsync))
+            : OutlineButton(T("곡 폴더 고르기…"), () => _ = Safe(ImportFolderAsync));
+        if (folder != null) AutomationProperties.SetAutomationId(folder, "ImportFolder");
         if (compact)
         {
             var sub = Label(T(beat ? "드럼 · 코드 · 베이스를 쌓고 Suno로 곡 만들기" : "MP3 · WAV · ZIP · 폴더 가져오기 또는 드래그앤드롭"), 12, color: "AfterTakeSubBrush");
-            return StudioCard(Across(10, (KindBadge(beat, 36), 0), (Column(3, title, sub), -1), (action, 0)), 14);
+            return StudioCard(Across(10, (KindBadge(beat, 36), 0), (Column(3, title, sub), -1), (folder is null ? action : Row(6, folder, action), 0)), 14);
         }
         var stack = Column(14, Row(11, KindBadge(beat, 36), title));
         var description = Label(T(beat ? "스타일을 들어 보고 골라 반주를 만든 뒤 AI(Suno)로 노래를 뽑을 수 있어요." :
             "Suno에서 받은 .mp3·.wav·ZIP이나 곡 폴더를 창에 끌어다 놓거나 고르세요. 원본은 그대로 두고 사본으로 작업해요."), 14, color: "AfterTakeSoftBrush");
         description.MinHeight = 64;
         stack.Children.Add(description);
-        stack.Children.Add(action);
+        stack.Children.Add(folder is null ? action : Row(8, action, folder));
         if (!beat)
         {
             var hint = Label(T("또는 이 창에 파일·폴더를 끌어다 놓으세요"), 12, color: "AfterTakeSubBrush");
@@ -165,6 +169,13 @@ public sealed partial class MainWindow
     {
         var rows = Column(0);
         if (_catalog.Length <= 4) _query = "";
+        TextBox? search = null;
+        void ClearSearch()
+        {
+            if (search is null) return;
+            search.Text = "";
+            search.Focus(FocusState.Programmatic);
+        }
         void Filter()
         {
             rows.Children.Clear();
@@ -173,7 +184,11 @@ public sealed partial class MainWindow
                 if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = Ui.Brush("AfterTakeLine2Brush") });
                 rows.Children.Add(RecentRow(summary));
             }
-            if (rows.Children.Count == 0) rows.Children.Add(StudioWell(Label(T("‘%@’와 일치하는 곡이 없어요", _query)), 16));
+            if (rows.Children.Count > 0) return;
+            var reset = OutlineButton(T("검색 지우기"), ClearSearch);
+            reset.HorizontalAlignment = HorizontalAlignment.Left;
+            AutomationProperties.SetAutomationId(reset, "ResetSearch");
+            rows.Children.Add(StudioWell(Column(10, Label(T("‘%@’와 일치하는 곡이 없어요", _query)), reset), 16));
         }
         var sort = new Border();
         void Sort()
@@ -186,15 +201,24 @@ public sealed partial class MainWindow
                 Filter();
             });
         }
-        Sort();
+        if (_catalog.Length > 1) Sort();
         var header = Across(12, (Row(8, Label(T("최근 프로젝트"), 17, true), PillBadge(_catalog.Length.ToString())), -1),
             (sort, 0), (QuietButton(T("다른 프로젝트 열기…"), () => _ = Safe(PickProjectAsync)), 0));
         var list = Column(10, header);
         if (_catalog.Length > 4)
         {
-            var search = new TextBox { PlaceholderText = T("곡 검색…"), Text = _query, CornerRadius = Ui.Radius("AfterTakeRadiusControl") };
-            search.TextChanged += (_, _) => { _query = search.Text; Filter(); };
-            list.Children.Add(search);
+            // A single-line TextBox has a clear button of its own, only while it has the focus; this one stays.
+            var clear = SymbolButton("\uE711", T("검색 지우기"), ClearSearch);
+            AutomationProperties.SetAutomationId(clear, "ClearSearch");
+            search = new TextBox { PlaceholderText = T("곡 검색…"), Text = _query, CornerRadius = Ui.Radius("AfterTakeRadiusControl") };
+            clear.Visibility = Seen(_query.Length > 0);
+            search.TextChanged += (_, _) =>
+            {
+                _query = search.Text;
+                clear.Visibility = Seen(_query.Length > 0);
+                Filter();
+            };
+            list.Children.Add(Across(6, (search, -1), (clear, 0)));
         }
         Filter();
         list.Children.Add(StudioCard(rows, 3));

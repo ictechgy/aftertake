@@ -31,6 +31,7 @@ internal static partial class Program
         try
         {
             ShellTests();
+            UiLogicTests();
             Layout();
             StringsInEveryLanguage();
             HandledRefusals();
@@ -634,6 +635,14 @@ internal static partial class Program
                 Check(core.RetakeClose()["active"]?.GetValue<bool>() == false, "RetakeClose ends session");
                 Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState confirms closed");
 
+                JsonObject song = core.GetAppState();
+                string[] noteKeys = (song["note_keys"] as JsonArray)?.Select(k => k!.GetValue<string>()).ToArray() ?? [];
+                core.SetNoteWords(noteKeys.Where(k => !k.Contains('%')).ToDictionary(k => k, k => "word"));
+                Check(noteKeys.Length > 0 && core.GetAppState()["note_keys"] is JsonArray, "an open song says which memo words it writes, and takes them in another language");
+                JsonNode recovery = JsonNode.Parse(core.MarksRecovery())!;
+                Check(recovery["marks"]?.AsArray().Count == (song["marks"] as JsonArray)?.Count && recovery["schema_version"] is not null, "MarksRecovery gives marks.json as it would be written");
+                Check(new CoreException("io", "could not write marks.json").IsUnsavedMarks && !new CoreException("io", "could not write app.json").IsUnsavedMarks, "only marks that did not save are unsaved edits");
+
                 core.Command(new { type = "CloseProject" });
                 Check(core.TrySnapshot(out TransportSnapshot closed) && !closed.IsProjectOpen, "CloseProject");
             }
@@ -691,6 +700,15 @@ internal static partial class Program
             Check(kickTrack?["gain_db"]?.GetValue<double>() == -3 && mixBeat["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat mixer settings persist by row");
             Check(core.BeatUndo() && core.GetBeatState()["beat"]?["mixer"]?["kick"] is null, "Beat undo restores a mixer edit");
             Check(core.BeatRedo() && core.GetBeatState()["beat"]?["mixer"]?["kick"]?["mute"]?.GetValue<bool>() == true, "Beat redo reapplies a mixer edit");
+            string second = core.BeatAddSection("Second", 4)["id"]!.GetValue<string>();
+            string lead = core.BeatAddInstrument("Lead", "lead")["id"]!.GetValue<string>();
+            core.BeatSetMidiNote("clip-new", lead, "note-1", 60, 3, 2, startBar: 5);
+            JsonNode Clip() => core.GetBeatState()["beat"]!["clips"]!.AsArray().Single(c => c!["id"]!.GetValue<string>() == "clip-new")!;
+            Check(!string.IsNullOrEmpty(second) && Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]![0]!["step"]!.GetValue<double>() == 3, "a new clip begins where its first note was put");
+            core.BeatSetMidiNote("clip-new", lead, "note-2", 62, 5, 2, startBar: 0);
+            Check(Clip()["start_bar"]!.GetValue<int>() == 5 && Clip()["notes"]!.AsArray().Count == 2, "a clip that is there stays where it is");
+            try { core.BeatSetMidiNote("clip-out", lead, "note-3", 60, 0, 1, startBar: 4000); Check(false, "a clip outside the song is refused"); }
+            catch (CoreException e) { Check(e.Code == "invalid_argument", "a clip outside the song is refused"); }
             core.BeatTogglePlay();
             core.Command(new { type = "Pump", frames = 4800 });
             Check(core.TrySnapshot(out TransportSnapshot snapshot) && snapshot.IsProjectOpen && snapshot.SampleRate == 48000, "Beat playback uses the shared 48 kHz transport");

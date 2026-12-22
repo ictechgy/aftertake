@@ -112,6 +112,7 @@ void aftertake_core_destroy(AfterTakeCoreHandle *handle);
  *              BeginMarkDrag{id}  EndMarkDrag{id}  SetMarkTiming{id,start,end}  NudgeMark{delta,edge?}
  *              SetKind{id,kind}  SetNote{id,note}  SetAmount{id,amount}  SetKeep{id,keep}  ClearBand{id}
  *              Request{id}  CancelRequest{id}  RequestText{id}  RequestCopied  RemoveAiMarks{ids}
+ *              MarksRecovery -> {"file":marks.json as it would be written now} (writes nothing)
  *   choosing   Choose{candidate?,mark?}  KeepOriginal{mark?}  ClearChoice{mark}  Archive{ids}  Unarchive{ids}
  *              Undo  Redo
  *   listening  PressDigit{digit}  ToggleAB  ToggleRemoved  ListenTo{candidate?,mark?,removed?,focus?}

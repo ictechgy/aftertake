@@ -10,14 +10,13 @@ internal static class FirstLaunchLanguageDialog
     internal static readonly (string Code, string Native, string Locale)[] Languages =
         [("ko", "한국어", "ko-KR"), ("en", "English", "en-US"), ("ja", "日本語", "ja-JP"), ("zh-Hans", "简体中文", "zh-Hans")];
 
-    public static async Task<string> ShowAsync(FrameworkElement root)
+    public static async Task<string> ShowAsync(IWorkbench host)
     {
         var caption = Label("", 13, color: "AfterTakeSubBrush");
         var cards = Column(8);
         string selected = App.LanguageTag();
         var dialog = new ContentDialog
         {
-            XamlRoot = root.XamlRoot, RequestedTheme = Ui.Theme,
             Content = Column(18, Row(12, AppIconView(40), Column(2, Label("AfterTake", 18, true),
                 Label("언어 선택 · Language · 言語 · 语言", 13, color: "AfterTakeSubBrush"))), cards, caption),
             DefaultButton = ContentDialogButton.Primary
@@ -47,7 +46,7 @@ internal static class FirstLaunchLanguageDialog
         }
         Select(selected);
         dialog.Closing += (_, e) => e.Cancel = e.Result != ContentDialogResult.Primary;
-        await dialog.ShowAsync();
+        await host.ShowDialogAsync(dialog);
         return selected;
     }
 }

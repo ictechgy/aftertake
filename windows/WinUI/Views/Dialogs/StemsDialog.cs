@@ -8,146 +8,119 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
+using static AfterTake.Core.Strings;
+using static AfterTake.StudioUi;
 
 namespace AfterTake;
 
-/// <summary>The two ways a song gets its stems. A local split asks which model, then for the person's
-/// agreement to that model's weights and dataset notice before the engine is started; an import takes
+/// <summary>The ways a song gets its stems. A local split asks which model, shows that model's weights and
+/// dataset notice, and starts the engine only with the person's agreement to it; an import takes
 /// files, a folder or a ZIP from a DAW or another tool, with what the person says about their terms.</summary>
 internal sealed class StemsDialog
 {
     private readonly IWorkbench _host;
     private readonly AfterTakeCoreClient _core;
-    private readonly FrameworkElement _root;
     private readonly EngineJobs _jobs;
 
     public StemsDialog(IWorkbench host)
     {
         _host = host;
         _core = host.Core;
-        _root = host.Root;
         _jobs = host.Jobs;
+    }
+
+    private sealed record Model(string? Id, string Name, string Notice, int Megabytes, (string Text, string Url)[] Links);
+
+    private static readonly (string, string) KimCard = ("Kim 모델 카드", "https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"),
+        KimData = ("Kim #3 데이터셋 공지", "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"),
+        ScnetLicence = ("SCNet #35 라이선스", "https://github.com/starrytong/SCNet/issues/35");
+
+    private static readonly Model Vocals = new(null, "보컬 · 반주 분리",
+        "Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.",
+        464, [KimCard, KimData]);
+
+    private static readonly Model[] FourStems =
+    [
+        new("subroformer", "SubRoformer 48k (고품질 · 207 MB)",
+            "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, MUSDB18-HQ 100곡과 내부 500곡이 학습 데이터에 포함되어 있어요. 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+            207, [("SubRoformer 카드", "https://huggingface.co/archimickey/SubRoformer"), ("체크포인트 · 라이선스 고지", "https://github.com/ArchiMickey/SubRoformer/blob/main/docs/checkpoints.md")]),
+        new("scnet", "SCNet Base (빠름 · 13 MB)",
+            "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었어요. 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+            13, [("SCNet Base 카드", "https://huggingface.co/audiojs/scnet"), ScnetLicence]),
+        new("hybrid", "Kim + SCNet-large (하이브리드)",
+            "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
+            509, [KimCard, KimData, ScnetLicence]),
+    ];
+
+    private static ComboBox Choice(string name, params string[] items)
+    {
+        var box = new ComboBox { ItemsSource = items, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(box, name);
+        return box;
     }
 
     public async Task SeparateAsync()
     {
-        var panel = new StackPanel { Spacing = 10 };
-        var mode = new ComboBox { ItemsSource = new[] { "vocals", "4stems" }, SelectedIndex = 0 };
-        var quality = new ComboBox { ItemsSource = new[] { "fast", "precise" }, SelectedIndex = 0 };
-        var fourModel = new ComboBox
+        var mode = Choice(T("분리 옵션"), T(Vocals.Name), T("4스템 분리"));
+        var four = Choice(T("4스템 모델"), FourStems.Select(m => T(m.Name)).ToArray());
+        var fourPart = Column(5, Label(T("4스템 모델"), 13, true), four);
+        var quality = Choice(T("품질"), T("빠르게"), T("정밀하게"));
+        var notice = Label("");
+        var size = Label("", 12, color: "AfterTakeSubBrush");
+        var links = Row(14);
+        var agree = new CheckBox { Content = Label(T("안내를 확인했고, 결과물의 이용 조건은 제가 확인할게요"), 13, true) };
+        AutomationProperties.SetAutomationId(agree, "StemsConsent");
+
+        // Splitting waits for the box: a button that did nothing without it would look broken.
+        var dialog = new ContentDialog
         {
-            ItemsSource = new[]
+            Title = T("스템 분리"),
+            Content = new ScrollViewer
             {
-                "SubRoformer 48k (고품질 · 207 MB)",
-                "SCNet Base (빠름 · 13 MB)",
-                "Kim + SCNet-large (하이브리드 · 509 MB)",
+                MaxHeight = 540,
+                Content = Column(14, Column(5, Label(T("분리 옵션"), 13, true), mode), fourPart,
+                    Column(5, Label(T("품질"), 13, true), quality, Label(T("정밀하게는 곡을 더 촘촘히 겹쳐 나눠 경계가 매끄럽지만, 시간이 두 배쯤 걸려요"), 12, color: "AfterTakeSubBrush")),
+                    StudioCard(Column(9, Label(T("데이터셋 안내"), 13, true), notice, links, size), 14), agree),
             },
-            SelectedIndex = 0,
-            IsEnabled = false,
+            PrimaryButtonText = T("동의하고 나누기"),
+            SecondaryButtonText = T("이용 안내 · 고지"),
+            CloseButtonText = T("취소"),
+            IsPrimaryButtonEnabled = false,
         };
-        var fourModelLabel = new TextBlock { Text = "4스템 모델", Visibility = Visibility.Collapsed };
-        fourModel.Visibility = Visibility.Collapsed;
-        mode.SelectionChanged += (_, _) =>
+        agree.Checked += (_, _) => dialog.IsPrimaryButtonEnabled = true;
+        agree.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
+
+        Model Chosen() => mode.SelectedIndex == 1 ? FourStems[Math.Max(0, four.SelectedIndex)] : Vocals;
+        void ShowNotice()
         {
-            bool showFour = mode.SelectedIndex == 1;
-            fourModel.IsEnabled = showFour;
-            fourModel.Visibility = showFour ? Visibility.Visible : Visibility.Collapsed;
-            fourModelLabel.Visibility = showFour ? Visibility.Visible : Visibility.Collapsed;
-        };
-        panel.Children.Add(new TextBlock { Text = "분리 방식" }); panel.Children.Add(mode);
-        panel.Children.Add(new TextBlock { Text = "품질" }); panel.Children.Add(quality);
-        panel.Children.Add(fourModelLabel); panel.Children.Add(fourModel);
-        var choose = new ContentDialog { RequestedTheme = Ui.Theme, Title = "스템 분리", Content = panel, PrimaryButtonText = "계속", CloseButtonText = "취소", XamlRoot = _root.XamlRoot };
-        if (await choose.ShowAsync() != ContentDialogResult.Primary) return;
-        bool isFour = mode.SelectedIndex == 1;
-        string? chosenModel = !isFour ? null : fourModel.SelectedIndex switch
-        {
-            0 => "subroformer",
-            1 => "scnet",
-            _ => "hybrid",
-        };
-        var notice = new StackPanel { Spacing = 8 };
-        string consentLead = !isFour
-            ? "로컬 보컬 분리(Kim MelBand RoFormer)는 MIT 가중치(2026-04-22 재라이선스)이지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔습니다. 상업 발매 전 이용 조건을 확인하세요."
-            : chosenModel switch
-            {
-                "subroformer" => "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, 학습 데이터에 MUSDB18-HQ 100곡과 내부 500곡이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요.",
-                "scnet" => "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었습니다. 상업 발매 전 이용 조건을 확인하세요.",
-                _ => "4개 스템(Kim + SCNet-large)은 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있습니다. 상업 발매 전 이용 조건을 확인하세요.",
-            };
-        string downloadNote = !isFour
-            ? "모델 가중치는 제3자 저장소(Hugging Face, 약 464 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다."
-            : chosenModel switch
-            {
-                "subroformer" => "모델 가중치는 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
-                "scnet" => "모델 가중치는 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
-                _ => "모델 가중치는 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 %LOCALAPPDATA%\\AfterTake\\models\\에 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
-            };
-        notice.Children.Add(new TextBlock { Text = consentLead, TextWrapping = TextWrapping.Wrap });
-        var check = new CheckBox { Content = "안내를 확인했고 계속합니다" };
-        notice.Children.Add(check);
-        notice.Children.Add(new TextBlock
-        {
-            Text = downloadNote,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush"),
-        });
-        var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        if (!isFour)
-        {
-            links.Children.Add(new HyperlinkButton { Content = "Kim #18 (MIT)", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "Kim #3 (데이터셋 공지)", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
+            var model = Chosen();
+            // Agreed to for one model's terms, not for the next one's.
+            agree.IsChecked = false;
+            fourPart.Visibility = mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            notice.Text = T(model.Notice);
+            size.Text = T("처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@", model.Megabytes, @"%LOCALAPPDATA%\AfterTake\models\");
+            links.Children.Clear();
+            foreach (var (text, url) in model.Links)
+                links.Children.Add(new HyperlinkButton { Content = T(text), NavigateUri = new Uri(url), Padding = new Thickness(0) });
         }
-        else if (chosenModel == "subroformer")
-        {
-            links.Children.Add(new HyperlinkButton { Content = "SubRoformer 카드", NavigateUri = new Uri("https://huggingface.co/archimickey/SubRoformer"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "라이선스 · 체크포인트 고지", NavigateUri = new Uri("https://github.com/ArchiMickey/SubRoformer/blob/main/docs/checkpoints.md"), Padding = new Thickness(0) });
-        }
-        else if (chosenModel == "scnet")
-        {
-            links.Children.Add(new HyperlinkButton { Content = "SCNet Base 카드", NavigateUri = new Uri("https://huggingface.co/audiojs/scnet"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "SCNet #35 (라이선스)", NavigateUri = new Uri("https://github.com/starrytong/SCNet/issues/35"), Padding = new Thickness(0) });
-        }
-        else
-        {
-            links.Children.Add(new HyperlinkButton { Content = "Kim #18 (MIT)", NavigateUri = new Uri("https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "Kim #3 (데이터셋 공지)", NavigateUri = new Uri("https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"), Padding = new Thickness(0) });
-            links.Children.Add(new HyperlinkButton { Content = "SCNet #35 (라이선스)", NavigateUri = new Uri("https://github.com/starrytong/SCNet/issues/35"), Padding = new Thickness(0) });
-        }
-        notice.Children.Add(links);
-        bool accept = false;
-        while (true)
-        {
-            var confirm = new ContentDialog
-            {
-                RequestedTheme = Ui.Theme,
-                Title = isFour ? "연구용·데이터셋 안내" : "데이터셋 라이선스 안내",
-                Content = notice,
-                PrimaryButtonText = "확인하고 분리",
-                SecondaryButtonText = Ui.T("이용 안내 · 고지", "이용 안내 · 고지"),
-                CloseButtonText = "취소",
-                XamlRoot = _root.XamlRoot
-            };
-            ContentDialogResult outcome = await confirm.ShowAsync();
-            if (outcome == ContentDialogResult.Secondary)
-            {
-                await NoticesDialog.ShowAsync(_root);
-                continue;
-            }
-            accept = outcome == ContentDialogResult.Primary && check.IsChecked == true;
-            break;
-        }
-        if (!accept) return;
+        mode.SelectionChanged += (_, _) => ShowNotice();
+        four.SelectionChanged += (_, _) => ShowNotice();
+        ShowNotice();
+
+        ContentDialogResult answer;
+        while ((answer = await _host.ShowDialogAsync(dialog)) == ContentDialogResult.Secondary) await NoticesDialog.ShowAsync(_host);
+        if (answer != ContentDialogResult.Primary || agree.IsChecked != true) return;
         await _host.Safe(async () =>
         {
-            string modeValue = isFour ? "4stems" : "vocals";
-            JsonObject job = chosenModel is null
-                ? _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", accept_research_weights = accept })
-                : _core.Command(new { type = "SeparateLocalStems", mode = modeValue, quality = quality.SelectedIndex == 1 ? "precise" : "fast", model = chosenModel, accept_research_weights = accept });
-            _jobs.Begin(Strings.T("로컬에서 스템 나누는 중…"));
+            string kind = mode.SelectedIndex == 1 ? "4stems" : "vocals", how = quality.SelectedIndex == 1 ? "precise" : "fast";
+            JsonObject job = Chosen().Id is string model
+                ? _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, model, accept_research_weights = true })
+                : _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, accept_research_weights = true });
+            _jobs.Begin(T("로컬에서 스템 나누는 중…"));
             _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
@@ -156,90 +129,65 @@ internal sealed class StemsDialog
     public async Task ImportAsync()
     {
         var picked = new List<string>();
-        var selectedText = new TextBlock { Text = "선택한 파일·폴더가 없어요", TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush") };
-        var sampleLockedCheck = new CheckBox { Content = "무손실 샘플 동기화 WAV로 검증", IsChecked = true };
-        var toolBox = new TextBox { PlaceholderText = "분리 도구 / DAW 이름 (예: Logic Pro, Moises, LALAL.AI)" };
-        var termsBox = new TextBox { PlaceholderText = "이용 약관 URL (선택)" };
-        var clearedCheck = new CheckBox { Content = "상업 사용 조건이 확인된 외부 스템으로 표시" };
-
+        var selected = Label(T("선택한 파일·폴더가 없어요"), 13, color: "AfterTakeSubBrush");
+        var locked = new CheckBox { Content = T("무손실 샘플 동기화 WAV로 검증"), IsChecked = true };
+        var tool = new TextBox { PlaceholderText = T("예: Logic Pro, Moises, LALAL.AI") };
+        AutomationProperties.SetName(tool, T("분리 도구 / DAW (선택)"));
+        var terms = new TextBox { PlaceholderText = "https://…" };
+        AutomationProperties.SetName(terms, T("이용 약관 URL (선택)"));
+        var cleared = new CheckBox { Content = T("상업 사용 조건이 확인된 외부 스템으로 표시") };
         var dialog = new ContentDialog
         {
-            RequestedTheme = Ui.Theme,
-            Title = Ui.T("외부 스템 가져오기", "외부 스템 가져오기"),
-            PrimaryButtonText = Ui.T("가져오기", "가져오기"),
-            CloseButtonText = Ui.T("취소", "취소"),
+            Title = T("외부 스템 가져오기"),
+            PrimaryButtonText = T("가져오기"),
+            CloseButtonText = T("취소"),
             IsPrimaryButtonEnabled = false,
-            XamlRoot = _root.XamlRoot,
         };
 
-        void UpdateSelectedLabel()
+        void Pick(IReadOnlyList<string> paths)
         {
-            dialog.IsPrimaryButtonEnabled = picked.Count > 0;
-            if (picked.Count == 0) selectedText.Text = "선택한 파일·폴더가 없어요";
-            else selectedText.Text = $"선택한 항목 {picked.Count}개: " + string.Join(", ", picked.Select(Path.GetFileName).Take(4)) + (picked.Count > 4 ? " …" : "");
+            if (paths.Count == 0) return;
+            picked.Clear();
+            picked.AddRange(paths);
+            dialog.IsPrimaryButtonEnabled = true;
+            selected.Text = T("선택한 항목 %lld개", picked.Count) + "\n" + string.Join("\n", picked.Select(Path.GetFileName).Take(4)) + (picked.Count > 4 ? "\n…" : "");
         }
-
-        var pickFilesBtn = new Button { Content = "파일 고르기…" };
-        pickFilesBtn.Click += async (_, _) =>
+        var files = OutlineButton(T("파일 고르기…"));
+        files.Click += async (_, _) =>
         {
             var picker = new FileOpenPicker();
-            foreach (string ext in new[] { ".wav", ".flac", ".aif", ".aiff", ".mp3", ".m4a", ".zip", ".mid", ".midi" }) picker.FileTypeFilter.Add(ext);
+            foreach (string type in DropPlan.AudioTypes.Append(".zip").Concat(DropPlan.MidiTypes)) picker.FileTypeFilter.Add(type);
             InitializeWithWindow.Initialize(picker, _host.WindowHandle);
-            var files = await picker.PickMultipleFilesAsync();
-            if (files is not null && files.Count > 0)
-            {
-                picked.Clear();
-                foreach (var f in files) picked.Add(f.Path);
-                UpdateSelectedLabel();
-            }
+            Pick((await picker.PickMultipleFilesAsync()).Select(f => f.Path).ToArray());
         };
-
-        var pickFolderBtn = new Button { Content = "폴더 고르기…" };
-        pickFolderBtn.Click += async (_, _) =>
+        var folder = OutlineButton(T("폴더 선택"));
+        folder.Click += async (_, _) =>
         {
             var picker = new FolderPicker();
             picker.FileTypeFilter.Add("*");
             InitializeWithWindow.Initialize(picker, _host.WindowHandle);
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is not null)
-            {
-                picked.Clear();
-                picked.Add(folder.Path);
-                UpdateSelectedLabel();
-            }
+            if (await picker.PickSingleFolderAsync() is { } found) Pick([found.Path]);
         };
 
-        var pickButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        pickButtons.Children.Add(pickFilesBtn);
-        pickButtons.Children.Add(pickFolderBtn);
-
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock
+        dialog.Content = new ScrollViewer
         {
-            Text = "DAW나 상용 도구에서 내보낸 스템 WAV·폴더·ZIP을 가져와요. 무손실 WAV 합산 검증을 통과하면 음정/박자 수정과 직접 다시 부르기를 바로 쓸 수 있어요.",
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush"),
-        });
-        content.Children.Add(pickButtons);
-        content.Children.Add(selectedText);
-        content.Children.Add(sampleLockedCheck);
-        content.Children.Add(new TextBlock { Text = "분리 도구 / DAW (선택)" });
-        content.Children.Add(toolBox);
-        content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
-        content.Children.Add(termsBox);
-        content.Children.Add(clearedCheck);
-        dialog.Content = new ScrollViewer { Content = content, MaxHeight = 520 };
-
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || picked.Count == 0) return;
+            MaxHeight = 520,
+            Content = Column(12,
+                Label(T("DAW나 상용 스템 분리 도구에서 내보낸 스템 파일·폴더 또는 Suno ZIP을 지금 곡에 가져와요. 함께 있는 MIDI 파일(.mid)도 자동으로 가져와요."), color: "AfterTakeSubBrush"),
+                Row(8, files, folder), selected, locked,
+                Label(T("무손실 WAV 스템이 원곡과 샘플 단위로 합산되면 로컬 ML 가중치 없이도 음정/박자 수정과 직접 다시 부르기를 바로 쓸 수 있어요."), 12, color: "AfterTakeSubBrush"),
+                Column(5, Label(T("분리 도구 / DAW (선택)")), tool), Column(5, Label(T("이용 약관 URL (선택)")), terms), cleared),
+        };
+        if (await _host.ShowDialogAsync(dialog) != ContentDialogResult.Primary || picked.Count == 0) return;
         await _host.Safe(async () =>
         {
-            _jobs.Begin("외부 스템 가져오는 중…");
+            _jobs.Begin(T("외부 스템 가져오는 중…"));
             JsonObject job = _core.ImportStems(
                 picked,
-                tool: string.IsNullOrWhiteSpace(toolBox.Text) ? null : toolBox.Text.Trim(),
-                termsUrl: string.IsNullOrWhiteSpace(termsBox.Text) ? null : termsBox.Text.Trim(),
-                commercialCleared: clearedCheck.IsChecked == true,
-                sampleLocked: sampleLockedCheck.IsChecked == true);
+                tool: string.IsNullOrWhiteSpace(tool.Text) ? null : tool.Text.Trim(),
+                termsUrl: string.IsNullOrWhiteSpace(terms.Text) ? null : terms.Text.Trim(),
+                commercialCleared: cleared.IsChecked == true,
+                sampleLocked: locked.IsChecked == true);
             _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
@@ -252,39 +200,39 @@ internal sealed class StemsDialog
         bool updatingList = false;
 
         var selector = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        var deleteBtn = new Button { Content = "삭제", IsEnabled = false };
-        var selectorRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        selectorRow.Children.Add(selector);
-        selectorRow.Children.Add(deleteBtn);
+        AutomationProperties.SetName(selector, T("등록된 러너"));
+        var deleteBtn = OutlineButton(T("삭제"));
+        deleteBtn.IsEnabled = false;
+        var selectorRow = Across(8, (selector, -1), (deleteBtn, 0));
 
-        var nameBox = new TextBox { PlaceholderText = "표시 이름 (예: audio-separator RoFormer)" };
-        var exeBox = new TextBox { PlaceholderText = "실행 파일 또는 명령 (예: audio-separator, demucs, python)" };
-        var browseBtn = new Button { Content = "찾아보기…" };
-        var exeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        exeRow.Children.Add(exeBox);
-        exeRow.Children.Add(browseBtn);
+        TextBox Field(string name, string hint)
+        {
+            var box = new TextBox { PlaceholderText = hint };
+            AutomationProperties.SetName(box, name);
+            return box;
+        }
+        var nameBox = Field(T("이름"), T("예: audio-separator RoFormer"));
+        var exeBox = Field(T("실행 파일 / 명령"), T("예: audio-separator, demucs, python3"));
+        var browseBtn = OutlineButton(T("찾아보기…"));
+        var exeRow = Across(8, (exeBox, -1), (browseBtn, 0));
 
         var argsBox = new TextBox
         {
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
             MinHeight = 96,
-            PlaceholderText = "한 줄에 인자 하나씩 ({input}, {output_dir} 필수)",
         };
+        string argsLabel = T("인자 목록 (한 줄에 하나 · {input}, {output_dir} 필수 · {sample_rate}, {channels} 선택)");
+        AutomationProperties.SetName(argsBox, argsLabel);
         var sampleLockModes = new[] { "auto", "require", "off" };
-        var sampleLockBox = new ComboBox
-        {
-            ItemsSource = new[]
-            {
-                "자동 감지 (auto: 무손실 합산 일치 시 검증)",
-                "무손실 샘플 일치 필수 (require)",
-                "검증 끄기 (off: 정렬만 확인)",
-            },
-            SelectedIndex = 0,
-        };
-        var termsBox = new TextBox { PlaceholderText = "이용 약관 / 모델 카드 URL (선택, https://...)" };
-        var timeoutBox = new TextBox { PlaceholderText = "1800", Text = "1800" };
-        var clearedCheck = new CheckBox { Content = "상업 사용 조건이 직접 확인된 러너로 표시" };
+        var sampleLockBox = Choice(T("무손실 샘플 동기화 검증"),
+            T("자동 감지 (auto: 무손실 합산 일치 시 검증)"), T("무손실 샘플 일치 필수 (require)"), T("검증 끄기 (off: 정렬만 확인)"));
+        var termsBox = Field(T("이용 약관 URL (선택)"), "https://…");
+        const int LeastSeconds = 10, MostSeconds = 7200;
+        string timeoutLabel = T("제한 시간 (초, %lld~%lld)", LeastSeconds, MostSeconds);
+        var timeoutBox = Field(timeoutLabel, "1800");
+        timeoutBox.Text = "1800";
+        var clearedCheck = new CheckBox { Content = T("상업 사용 조건이 직접 확인된 러너로 표시") };
         var statusText = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
@@ -335,10 +283,10 @@ internal sealed class StemsDialog
                         if (node is JsonObject obj) runners.Add(obj);
                     }
                 }
-                var labels = new List<string> { "새 러너…" };
+                var labels = new List<string> { T("새 러너…") };
                 foreach (var r in runners)
                 {
-                    string name = r["name"]?.GetValue<string>() ?? r["id"]?.GetValue<string>() ?? "(이름 없음)";
+                    string name = r["name"]?.GetValue<string>() ?? r["id"]?.GetValue<string>() ?? "—";
                     string id = r["id"]?.GetValue<string>() ?? "";
                     labels.Add(string.IsNullOrEmpty(id) ? name : $"{name} ({id})");
                 }
@@ -379,7 +327,7 @@ internal sealed class StemsDialog
             }
             catch (Exception ex)
             {
-                statusText.Text = ex.Message;
+                statusText.Text = RunnerSays(ex, termsBox.Text.Trim());
                 statusText.Visibility = Visibility.Visible;
             }
         };
@@ -411,45 +359,35 @@ internal sealed class StemsDialog
             statusText.Visibility = Visibility.Collapsed;
         }
 
-        var presetRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var pSep = new Button { Content = "audio-separator" };
+        var pSep = OutlineButton("audio-separator");
         pSep.Click += (_, _) => ApplyPreset("audio-separator", "audio-separator", new[] { "--output_format", "WAV", "--output_dir", "{output_dir}", "{input}" });
-        var pDemucs = new Button { Content = "Demucs CLI" };
+        var pDemucs = OutlineButton("Demucs CLI");
         pDemucs.Click += (_, _) => ApplyPreset("Demucs CLI", "demucs", new[] { "-o", "{output_dir}", "{input}" });
-        var pPy = new Button { Content = "Python 스크립트" };
-        pPy.Click += (_, _) => ApplyPreset("Python 스크립트", "python", new[] { @"C:\path\to\my_split.py", "{input}", "{output_dir}" });
-        presetRow1.Children.Add(pSep);
-        presetRow1.Children.Add(pDemucs);
-        presetRow1.Children.Add(pPy);
-
-        var presetRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var pDeformer = new Button { Content = "DeFormer CLI (비상업)" };
+        var pPy = OutlineButton(T("Python 스크립트"));
+        pPy.Click += (_, _) => ApplyPreset(T("Python 스크립트"), "python", new[] { @"C:\path\to\my_split.py", "{input}", "{output_dir}" });
+        var pDeformer = OutlineButton(T("DeFormer CLI (비상업)"));
         pDeformer.Click += (_, _) => ApplyPreset(
-            "DeFormer CLI (비상업·연구용)",
+            T("DeFormer CLI (비상업)"),
             "pixi",
             new[] { "run", "--manifest-path", @"C:\path\to\DeFormer\pixi.toml", "separate", "--ckpt", @"C:\path\to\deformer_m.pt", "{input}", "-o", "{output_dir}" },
             "auto",
             "https://huggingface.co/facebook/DeFormer"
         );
-        ToolTipService.SetToolTip(pDeformer, "facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). DeFormer 저장소 경로와 체크포인트 경로를 본인 환경에 맞게 바꿔 쓰세요.");
-        presetRow2.Children.Add(pDeformer);
-
-        var presetRow = new StackPanel { Spacing = 6 };
-        presetRow.Children.Add(presetRow1);
-        presetRow.Children.Add(presetRow2);
+        ToolTipService.SetToolTip(pDeformer, T("facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). 체크포인트(.pt) 경로를 본인 환경에 맞게 바꿔 쓰세요"));
+        var presetRow = Column(6, Row(6, pSep, pDemucs, pPy), Row(6, pDeformer));
 
         string? SaveCurrent(bool showSavedNote)
         {
             if (!int.TryParse(timeoutBox.Text.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int timeoutSeconds)
-                || timeoutSeconds < 10 || timeoutSeconds > 7200)
+                || timeoutSeconds is < LeastSeconds or > MostSeconds)
             {
                 statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
-                statusText.Text = "제한 시간은 10~7200초 사이의 정수여야 해요.";
+                statusText.Text = T("제한 시간은 %lld~%lld초 사이의 정수여야 해요.", LeastSeconds, MostSeconds);
                 statusText.Visibility = Visibility.Visible;
                 return null;
             }
             var argArray = new JsonArray();
-            foreach (string rawLine in argsBox.Text.Replace("\r\n", "\n").Split('\n'))
+            foreach (string rawLine in Typed(argsBox).Split('\n'))
             {
                 string line = rawLine.Trim();
                 if (!string.IsNullOrEmpty(line)) argArray.Add(line);
@@ -474,7 +412,7 @@ internal sealed class StemsDialog
                 if (showSavedNote)
                 {
                     statusText.Foreground = Ui.Brush("AfterTakeSubBrush");
-                    statusText.Text = $"저장했어요: {savedId}";
+                    statusText.Text = T("저장했어요: %@", savedId);
                     statusText.Visibility = Visibility.Visible;
                 }
                 else
@@ -486,7 +424,7 @@ internal sealed class StemsDialog
             catch (Exception ex)
             {
                 statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
-                statusText.Text = ex.Message;
+                statusText.Text = RunnerSays(ex, termsBox.Text.Trim());
                 statusText.Visibility = Visibility.Visible;
                 return null;
             }
@@ -494,42 +432,24 @@ internal sealed class StemsDialog
 
         ReloadRunners(null);
 
-        var content = new StackPanel { Spacing = 8 };
-        content.Children.Add(new TextBlock
-        {
-            Text = "사용자가 직접 설치한 로컬 스템 분리 CLI·스크립트를 실행해 스템을 가져와요. 셸 없이 인자 배열(argv)로 실행되며, 외부 도구·모델 라이선스 확인 책임은 사용자에게 있어요.",
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = Ui.Brush("AfterTakeSubBrush"),
-        });
-        content.Children.Add(new TextBlock { Text = "등록된 러너" });
-        content.Children.Add(selectorRow);
-        content.Children.Add(new TextBlock { Text = "템플릿 채우기" });
-        content.Children.Add(presetRow);
-        content.Children.Add(new TextBlock { Text = "이름" });
-        content.Children.Add(nameBox);
-        content.Children.Add(new TextBlock { Text = "실행 파일 / 명령" });
-        content.Children.Add(exeRow);
-        content.Children.Add(new TextBlock { Text = "인자 목록 (한 줄에 하나 · {input}, {output_dir} 필수 · {sample_rate}, {channels} 선택)" });
-        content.Children.Add(argsBox);
-        content.Children.Add(new TextBlock { Text = "무손실 샘플 동기화 검증" });
-        content.Children.Add(sampleLockBox);
-        content.Children.Add(new TextBlock { Text = "이용 약관 URL (선택)" });
-        content.Children.Add(termsBox);
-        content.Children.Add(new TextBlock { Text = "제한 시간 (초, 10~7200)" });
-        content.Children.Add(timeoutBox);
-        content.Children.Add(clearedCheck);
-        content.Children.Add(statusText);
-
         var dialog = new ContentDialog
         {
-            RequestedTheme = Ui.Theme,
-            Title = "커스텀 스템 러너",
-            Content = new ScrollViewer { Content = content, MaxHeight = 560 },
-            PrimaryButtonText = "저장 후 실행",
-            SecondaryButtonText = "저장",
-            CloseButtonText = "닫기",
-            XamlRoot = _root.XamlRoot,
+            Title = T("외부 스템 러너"),
+            Content = new ScrollViewer
+            {
+                MaxHeight = 560,
+                Content = Column(12,
+                    Label(T("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요"), color: "AfterTakeSubBrush"),
+                    Label(T("셸 없이 인자를 그대로 넘겨 실행해요. 외부 도구와 모델의 라이선스는 직접 확인해 주세요."), 12, color: "AfterTakeSubBrush"),
+                    Part(T("등록된 러너"), selectorRow), Part(T("템플릿 채우기"), presetRow), Part(T("이름"), nameBox),
+                    Part(T("실행 파일 / 명령"), exeRow), Part(argsLabel, argsBox), Part(T("무손실 샘플 동기화 검증"), sampleLockBox),
+                    Part(T("이용 약관 URL (선택)"), termsBox), Part(timeoutLabel, timeoutBox), clearedCheck, statusText),
+            },
+            PrimaryButtonText = T("저장 후 실행"),
+            SecondaryButtonText = T("저장"),
+            CloseButtonText = T("닫기"),
         };
+        static StackPanel Part(string name, UIElement control) => Column(5, Label(name), control);
 
         string? runId = null;
         dialog.SecondaryButtonClick += (_, args) =>
@@ -548,13 +468,25 @@ internal sealed class StemsDialog
             runId = savedId;
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrEmpty(runId)) return;
+        if (await _host.ShowDialogAsync(dialog) != ContentDialogResult.Primary || string.IsNullOrEmpty(runId)) return;
         await _host.Safe(async () =>
         {
-            _jobs.Begin("커스텀 스템 러너 실행 중…");
+            _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
             JsonObject job = _core.RunCustomStemRunner(runId);
             _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
             await _host.RefreshStateAsync();
         });
+    }
+
+    /// <summary>What is wrong with a runner, in the catalogue's words: the core names the field that it refused.</summary>
+    private static string RunnerSays(Exception e, string url)
+    {
+        bool Names(string field) => e.Message.Contains("runner." + field, StringComparison.Ordinal);
+        return Names("name") ? T("러너 이름은 1~80자의 한 줄 텍스트여야 해요.")
+            : Names("executable") ? T("실행 파일 경로 또는 명령을 입력해 주세요.")
+            : Names("args items") ? T("실행 인자에 사용할 수 없는 문자가 있어요.")
+            : Names("args") ? T("실행 인자에는 {input}과 {output_dir} 자리표시자가 모두 포함되어야 해요.")
+            : Names("terms_url") ? T("이용 약관 URL은 http:// 또는 https://로 시작해야 해요: %@", url)
+            : EngineJobs.ErrorMessage(e);
     }
 }

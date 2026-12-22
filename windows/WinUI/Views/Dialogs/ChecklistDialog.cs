@@ -11,18 +11,16 @@ namespace AfterTake;
 /// <summary>Read-only release checks. Audio slots cannot supply a similarity match count.</summary>
 internal sealed class ChecklistDialog
 {
-    private readonly AfterTakeCoreClient _core;
-    private readonly FrameworkElement _root;
+    private readonly IWorkbench _host;
 
     public ChecklistDialog(IWorkbench host)
     {
-        _core = host.Core;
-        _root = host.Root;
+        _host = host;
     }
 
     public async Task ShowAsync()
     {
-        JsonObject sheet = await Task.Run(() => _core.ReleaseChecklist());
+        JsonObject sheet = await Task.Run(() => _host.Core.ReleaseChecklist());
         var content = new StackPanel { Spacing = 7 };
         foreach (JsonNode? row in sheet["rows"]?.AsArray() ?? [])
         {
@@ -30,11 +28,10 @@ internal sealed class ChecklistDialog
             if (Strings.Render(row?["detail"]) is string detail) content.Children.Add(new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush") });
             if (Strings.Render(row?["caution"]) is string caution) content.Children.Add(new TextBlock { Text = caution, TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeAccentTextBrush") });
         }
-        await new ContentDialog
+        await _host.ShowDialogAsync(new ContentDialog
         {
-            RequestedTheme = Ui.Theme,
             Title = Strings.T("발매 전 점검표"), Content = new ScrollViewer { Content = content, MaxHeight = 520 },
-            CloseButtonText = Strings.T("닫기"), XamlRoot = _root.XamlRoot,
-        }.ShowAsync();
+            CloseButtonText = Strings.T("닫기"),
+        });
     }
 }

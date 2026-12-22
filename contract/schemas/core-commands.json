@@ -127,6 +127,7 @@
     {"type": "CancelRequest", "id": "example"},
     {"type": "RequestText", "id": "example"},
     {"type": "RequestCopied"},
+    {"type": "MarksRecovery"},
     {"type": "RemoveAiMarks", "ids": []},
     {"type": "Choose"},
     {"type": "KeepOriginal"},

@@ -6,7 +6,10 @@
 //   State/EngineJobs.cs       the engine job the footer follows; who waits for a retake commit
 //   Input/Shortcuts.cs        the keys
 //   Views/TimelineCanvas.cs   the timeline (Win2D): waveform, markers, the spectrogram's tiles, the pointer
-//   Views/SidePanel.cs        the markers and the open marker's tools (a part of this class)
+//   Views/SongTopBar.cs       the song's transport bar and the bar over the timeline (a part of this class)
+//   Views/SidePanel.cs        the markers, the check-up and the finished song (a part of this class)
+//   Views/MarkerDetail.cs     the open marker's fixes and tools (a part of this class)
+//   Views/Notices.cs          alerts, dialogs one at a time, the bars that stay, leaving with unsaved edits
 //   Views/Dialogs/            retake, Link, stems, the release checklist, the notices
 //   Views/Ui.cs               brushes, texts, the meter
 //   BeatWorkbenchView.cs      the beat workbench (a part of this class)
@@ -25,7 +28,6 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -61,6 +63,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private bool _disposed;
     private TextBlock? _timeLabel;
     private TextBlock? _slotLabel;
+    private bool _shownPlaying;
     private TextBlock? _statusLabel;
     private TextBlock? _progressLabel;
     private ProgressBar? _progressBar;
@@ -69,15 +72,15 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _meterL;
     private Border? _meterR;
     private string _status = "AfterTake";
-    private long? _importJob, _exportJob;
+    private long? _importJob, _exportJob, _codecJob;
     private string? _exportedFolder;
-    private bool _beatNoticeShown;
     private bool _opening;
     private static readonly bool PhoneLinkAvailable = false;
     private enum WorkbenchView { None, Library, Song, Beat }
     private WorkbenchView _viewKind;
     private Grid? _songLayout;
     private Border? _songTransportHost;
+    private Border? _songBannerHost;
     private Border? _songSidePanelHost;
     private int _speedIndex = 3;
 
@@ -93,8 +96,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         SyncTheme();
         _root.Children.Add(_contentHost);
         _root.Children.Add(_updateBadgeHost);
+        _root.Children.Add(_notices);
         SetWindowIcon();
-        try { AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 900)); } catch { }
+        SetWindowSize();
+        WatchPointer();
         _root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(RefreshTheme);
         _root.Loaded += FirstLaunch;
         _root.PreviewKeyDown += OnTourKey;
@@ -136,10 +141,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _previousDetail = _previousSpectrum = _previousStems = null;
         _songLayout = null;
         _songTransportHost = null;
+        _songBannerHost = null;
         _songSidePanelHost = null;
+        ResetSidePanel();
     }
 
-    public void ShowError(string message) => _ = Alert("AfterTake", message);
+    /// <summary>A failure nobody waits for (App's last resort): a bar in the window, not a dialog.</summary>
+    public void ShowError(string message) => Notify(message);
 
     private void SetWindowIcon()
     {
@@ -163,27 +171,37 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         bool redraw = _timeline.Follow(snap);
         if (_timeLabel is not null) _timeLabel.Text = $"{Ui.Time(snap.Time)} / {Ui.Time(snap.Duration)}";
-        if (_playButton is not null) _playButton.Content = snap.IsPlaying ? "Ⅱ" : "▶";
-        if (_slotLabel is not null) _slotLabel.Text = Strings.Render(_state?["audio"]?["active_label"]) ?? $"{Ui.T("원본", "원본")} · {snap.ActiveSlot}";
+        ShowPlaying(snap.IsPlaying);
+        if (_slotLabel is not null) _slotLabel.Text = HeardLabel(snap.ActiveSlot);
         Ui.SetMeter(_meterL, snap.LevelL);
         Ui.SetMeter(_meterR, snap.LevelR);
         if (redraw) _timeline.Invalidate();
+        CatchUp();
     }
 
-    async Task<bool> EventPump.ISink.EventAsync(JsonObject ev)
+    /// <summary>The play button as a picture and as a name; touched only when it changes.</summary>
+    private void ShowPlaying(bool playing, bool always = false)
+    {
+        if (_playButton is null || playing == _shownPlaying && !always) return;
+        _shownPlaying = playing;
+        StudioUi.SetSymbol(_playButton, playing ? "\uE769" : "\uE768", Strings.T(playing ? "일시정지" : "재생"), "Space");
+    }
+
+    Task<bool> EventPump.ISink.EventAsync(JsonObject ev)
     {
         string type = ev["type"]?.GetValue<string>() ?? "";
+        // Nothing here waits for the user: the tick that carries playback waits for this method.
         if (type == "output_error")
         {
-            if (_playButton is not null) _playButton.Content = "▶";
+            ShowPlaying(false);
             _status = EngineJobs.ErrorMessage("output_error");
             if (_statusLabel is not null) _statusLabel.Text = _status;
-            await Alert("AfterTake", _status);
-            return false;
+            Notify(_status);
+            return Task.FromResult(false);
         }
         if (type == "engine_progress")
         {
-            if (!_jobs.Progressed(ev)) return false;
+            if (!_jobs.Progressed(ev)) return Task.FromResult(false);
             if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
             if (_progressBar is not null)
             {
@@ -193,7 +211,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 _progressBar.Visibility = Visibility.Visible;
             }
             if (_cancelButton is not null) _cancelButton.Visibility = _jobs.Job is null ? Visibility.Collapsed : Visibility.Visible;
-            return false;
+            return Task.FromResult(false);
         }
         if (type == "engine_done")
         {
@@ -218,23 +236,29 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 RefreshLibrary();
                 if (!success)
                 {
-                    if (!cancelled) await Alert(Strings.T("곡을 가져오지 못했어요"), _jobs.Progress);
+                    if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("곡을 가져오지 못했어요"));
                 }
-                else if (ResultFolder(ev) is string folder) await OpenProjectAsync(folder);
-                else await Alert(Strings.T("곡을 가져오지 못했어요"), Strings.T("가져온 프로젝트 폴더를 찾지 못했어요. 곡 목록에서 다시 열어 주세요."));
-                return false;
+                else if (ResultFolder(ev) is string folder) _ = OpenProjectAsync(folder);
+                else Notify(Strings.T("가져온 프로젝트 폴더를 찾지 못했어요. 곡 목록에서 다시 열어 주세요."), Strings.T("곡을 가져오지 못했어요"));
+                return Task.FromResult(false);
+            }
+            if (job is not null && job == _codecJob)
+            {
+                _codecJob = null;
+                if (success) Notify(Strings.T("코덱 미리듣기를 만들었어요"), severity: InfoBarSeverity.Success);
+                else if (!cancelled) Notify(EngineJobs.Says(ev), Strings.T("코덱 미리듣기를 만들지 못했어요"));
+                return Task.FromResult(true);
             }
             if (job is not null && job == _exportJob)
             {
                 _exportJob = null;
                 if (success && _projectDir is not null) _exportedFolder = ResultFolder(ev);
             }
-            if (active && !success && !cancelled && ev["app"]?.GetValue<string>() != "retake")
-                await Alert("AfterTake", _jobs.Progress);
+            if (active && !success && !cancelled && ev["app"]?.GetValue<string>() != "retake") Notify(EngineJobs.Says(ev), _jobs.Progress);
             if (active && _projectDir is null) RefreshLibrary();
-            return true;
+            return Task.FromResult(true);
         }
-        return type is "files_changed" or "link_changed" or "mobile_ops_applied";
+        return Task.FromResult(type is "files_changed" or "link_changed" or "mobile_ops_applied");
     }
 
     private Task RefreshStateAsync() => _pump.RefreshAsync();
@@ -296,6 +320,18 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     Task<JsonObject> IWorkbench.BlockingCommandAsync(Func<JsonObject> command) => BlockingCommandAsync(command);
     Task IWorkbench.Safe(Func<Task> action) => Safe(action);
     Task IWorkbench.Alert(string title, string message) => Alert(title, message);
+    Task<ContentDialogResult> IWorkbench.ShowDialogAsync(ContentDialog dialog) => ShowDialogAsync(dialog);
+    void IWorkbench.Notify(string message, string? title, InfoBarSeverity severity) => Notify(message, title, severity);
+    Task IWorkbench.SaveSongAsync() => MasterAsync(true);
+    Task IWorkbench.StepBackAsync() => ChangeSong(() =>
+    {
+        if (_soundPickerMarkId is null && !_showManualTools) CloseOpenMark();
+        else
+        {
+            _soundPickerMarkId = null;
+            _showManualTools = false;
+        }
+    });
     Button IWorkbench.Button(string label, Func<Task> action) => Button(label, action);
     Task IWorkbench.RefreshStateAsync() => RefreshStateAsync();
 
@@ -315,12 +351,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private Task ShowChecklistAsync() => Safe(() => new ChecklistDialog(this).ShowAsync());
 
-    private Task ShowNoticesAsync() => NoticesDialog.ShowAsync(_root);
+    private Task ShowNoticesAsync() => NoticesDialog.ShowAsync(this);
 
     private Task ShowUpdateDialogAsync(bool recheck) => Safe(async () =>
     {
         UpdateCheckResult? initial = recheck ? null : _lastUpdateResult;
-        await UpdateDialog.ShowAsync(_root, _updater, initial, SetAvailableUpdate);
+        await UpdateDialog.ShowAsync(this, _updater, initial, SetAvailableUpdate);
     });
 
     private void SetAvailableUpdate(UpdateInfo? info)
@@ -432,17 +468,52 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private async Task ImportFileAsync()
     {
         var picker = new FileOpenPicker();
-        foreach (string ext in new[] { ".wav", ".mp3", ".flac", ".m4a", ".zip" }) picker.FileTypeFilter.Add(ext);
+        foreach (string type in DropPlan.AudioTypes.Append(".zip").Concat(DropPlan.MidiTypes)) picker.FileTypeFilter.Add(type);
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        var file = await picker.PickSingleFileAsync();
-        if (file is null) return;
-        ImportPath(file.Path);
+        var files = await picker.PickMultipleFilesAsync();
+        await TakeInAsync(files.Select(f => (f.Path, false)).ToArray());
     }
 
-    private void ImportPath(string path)
+    private async Task ImportFolderAsync()
+    {
+        var picker = new FolderPicker();
+        picker.FileTypeFilter.Add("*");
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        if (await picker.PickSingleFolderAsync() is { } folder) await TakeInAsync([(folder.Path, true)]);
+    }
+
+    /// <summary>What was picked or dropped, looked at as a whole: one song starts, anything else is said and left alone.</summary>
+    private async Task TakeInAsync(IReadOnlyList<(string Path, bool Folder)> items)
     {
         if (_importJob != null || _projectDir != null) return;
-        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--json", "--", path } });
+        if (items.Any(i => string.IsNullOrEmpty(i.Path)))
+        {
+            await Alert(Strings.T("가져올 수 없는 파일이에요"), Strings.T("일부 파일의 경로를 읽지 못했어요. 다시 놓아 주세요."));
+            return;
+        }
+        DropPlan plan = DropPlan.Of(items, folder => File.Exists(Path.Combine(folder, "project.json")));
+        switch (plan.Action)
+        {
+            case DropAction.OpenProject: await OpenProjectAsync(plan.Paths[0]); break;
+            case DropAction.Import: ImportPaths(plan.Paths); break;
+            case DropAction.Nothing: break;
+            default:
+                (string title, string message) = plan.Action switch
+                {
+                    DropAction.Unsupported => ("가져올 수 없는 파일이에요", "오디오, 스템, MIDI 파일이나 Suno ZIP, 곡 폴더를 놓아 주세요."),
+                    DropAction.OnlyOneProject => ("한 번에 하나만 열 수 있어요", "프로젝트 폴더는 다른 파일 없이 하나만 골라 주세요."),
+                    DropAction.SeveralBundles => ("한 번에 한 곡만 가져올 수 있어요", "ZIP이나 곡 폴더는 하나씩 골라 주세요."),
+                    _ => ("한 번에 한 곡만 가져올 수 있어요", "전체 곡 파일이 여러 개예요. 한 곡의 전체 곡과 스템만 함께 골라 주세요."),
+                };
+                string named = string.Join("\n", plan.Rejected.Take(6)) + (plan.Rejected.Count > 6 ? "\n…" : "");
+                await Alert(Strings.T(title), Strings.T(message) + (named.Length == 0 ? "" : "\n\n" + named));
+                break;
+        }
+    }
+
+    private void ImportPaths(IReadOnlyList<string> paths)
+    {
+        var job = _core.Command(new { type = "RunEngine", args = new[] { "import", "--json", "--" }.Concat(paths).ToArray() });
         _importJob = EngineJobs.JobOf(job);
         _jobs.Begin(Strings.T("오디오 가져오는 중…"));
         _jobs.Track(_importJob);
@@ -474,6 +545,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         async Task Open()
         {
+            CommitNoteDraft();
             string? previousDir = _projectDir;
             while (true)
             {
@@ -482,16 +554,13 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     await _core.CommandAsync(new { type = "OpenProject", dir = folder });
                     break;
                 }
-                catch (CoreException ex) when (previousDir is not null && ex.Message.Contains("marks.json", StringComparison.OrdinalIgnoreCase))
+                catch (CoreException ex) when (previousDir is not null && ex.IsUnsavedMarks)
                 {
-                    int choice = await ConfirmUnsavedLeaveAsync();
-                    if (choice == 1) continue;
-                    if (choice == 2)
-                    {
-                        await _core.CommandAsync(new { type = "OpenProject", dir = folder, force = true });
-                        break;
-                    }
-                    return;
+                    Leave choice = await ConfirmLeaveAsync(ex);
+                    if (choice == Leave.Retry) continue;
+                    if (choice == Leave.Stay) return;
+                    await _core.CommandAsync(new { type = "OpenProject", dir = folder, force = true });
+                    break;
                 }
             }
             _projectDir = null;
@@ -512,16 +581,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 if (kind == "beat")
                 {
                     _timeline.ClearPeaks(); _timeline.ClearComparison();
-                    _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
                     _state = _core.GetBeatState();
                     _projectDir = folder;
+                    StartBeatView();
                     ShowBeatWorkbench();
-                    // --self-check and binding tests never create a MainWindow.
-                    if (!_beatNoticeShown)
-                    {
-                        _beatNoticeShown = true;
-                        await Alert(Strings.T("비트 만들기 (베타)"), Strings.T("비트 만들기 기능은 현재 베타 모드여서 일부 기능이 완벽하지 않을 수 있어요."));
-                    }
                     return;
                 }
                 if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
@@ -536,6 +599,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _state = await _core.GetAppStateAsync();
             _detailStage = _state["detail_stage"]?.GetValue<bool>() ?? !(_state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _projectDir = folder;
+            SendNoteWords();
             _pane = Pane.Marks;
             _selectedMark = _state["selected_mark"]?.GetValue<string>();
             ShowWorkbench();
@@ -543,10 +607,20 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
     }
 
+    /// <summary>The words the core writes into memos (an effect's name), in the app's language. A core opens every
+    /// project with the Korean ones, so they are sent after each opening and when the language changes.</summary>
+    private void SendNoteWords()
+    {
+        if (_state?["note_keys"] is not JsonArray keys) return;
+        _core.SetNoteWords(keys.Select(k => k!.GetValue<string>()).Distinct()
+            .Where(k => !k.Contains('%') && Strings.Has(k)).ToDictionary(k => k, k => Strings.T(k)));
+    }
+
     private async Task CloseProjectAsync()
     {
         await Safe(async () =>
         {
+            CommitNoteDraft();
             while (true)
             {
                 try
@@ -554,49 +628,20 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     await _core.CommandAsync(new { type = "CloseProject" });
                     break;
                 }
-                catch (CoreException)
+                catch (CoreException e) when (e.Code != "no_project")
                 {
-                    int choice = await ConfirmUnsavedLeaveAsync();
-                    if (choice == 1) continue;
-                    if (choice == 2)
-                    {
-                        await _core.CommandAsync(new { type = "CloseProject", force = true });
-                        break;
-                    }
-                    return;
+                    Leave choice = await ConfirmLeaveAsync(e);
+                    if (choice == Leave.Retry) continue;
+                    if (choice == Leave.Stay) return;
+                    await _core.CommandAsync(new { type = "CloseProject", force = true });
+                    break;
                 }
+                catch (CoreException) { break; } // nothing is open there any more
             }
             _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _timeline.ClearPeaks();
-            _beatSectionId = null; _beatPatternBar = 0; _beatLooping = false; _beatMetronome = false;
             _projectVersion++;
             ShowLibrary();
         });
-    }
-
-    // 1 = Retry, 2 = Discard & Close, 0 = Cancel
-    private async Task<int> ConfirmUnsavedLeaveAsync()
-    {
-        try
-        {
-            var dialog = new ContentDialog
-            {
-                RequestedTheme = Ui.Theme,
-                Title = Ui.T("편집 내용을 저장하지 못했어요", "편집 내용을 저장하지 못했어요"),
-                Content = new TextBlock
-                {
-                    Text = Ui.T("변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하거나 복구 사본을 저장하세요.", "변경 사항이 아직 저장되지 않아 화면을 닫지 않았어요. 저장 권한을 확인한 뒤 다시 시도하세요."),
-                    TextWrapping = TextWrapping.Wrap,
-                },
-                PrimaryButtonText = Ui.T("다시 시도", "다시 시도"),
-                SecondaryButtonText = Ui.T("지우고 닫기", "지우고 닫기"),
-                CloseButtonText = Ui.T("취소", "취소"),
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = _root.XamlRoot,
-            };
-            var result = await dialog.ShowAsync();
-            return result == ContentDialogResult.Primary ? 1 : result == ContentDialogResult.Secondary ? 2 : 0;
-        }
-        catch { return 0; }
     }
 
     private async Task LoadComparisonPeaksAsync(int version)
@@ -624,24 +669,26 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void ShowWorkbench()
     {
-        if (_viewKind != WorkbenchView.Song || _songLayout is null || _songTransportHost is null || _songSidePanelHost is null)
+        if (_viewKind != WorkbenchView.Song || _songLayout is null || _songTransportHost is null || _songBannerHost is null || _songSidePanelHost is null)
         {
             ResetBeatShell();
             _timeline.Detach();
             _contentHost.Children.Clear();
             var layout = new Grid { RowSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            _songTransportHost = new Border();
-            Grid.SetRow(_songTransportHost, 0);
-            layout.Children.Add(_songTransportHost);
+            layout.Children.Add(_songTransportHost = new Border());
+            _songBannerHost = new Border();
+            Grid.SetRow(_songBannerHost, 1);
+            layout.Children.Add(_songBannerHost);
 
             var body = new Grid { ColumnSpacing = 1, Background = Ui.Brush("AfterTakeHairlineBrush") };
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(344) });
-            Grid.SetRow(body, 1);
+            Grid.SetRow(body, 2);
             layout.Children.Add(body);
 
             var stage = new Grid { Background = Ui.Brush("AfterTakeCanvasBrush") };
@@ -657,7 +704,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             Grid.SetColumn(_songSidePanelHost, 1);
             body.Children.Add(_songSidePanelHost);
 
-            PopulateFooter(layout);
+            PopulateFooter(layout, 3);
             _songLayout = layout;
             _contentHost.Children.Add(layout);
             _viewKind = WorkbenchView.Song;
@@ -665,11 +712,18 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         else
         {
             UpdateFooter();
+            if (Held())
+            {
+                _drawOwed = true;
+                return;
+            }
         }
+        _drawOwed = false;
 
-        _songTransportHost.Child = BuildTransportBar();
-        _stageHost.Child = BuildStageControls();
-        _songSidePanelHost.Child = BuildSidePanel();
+        KeepFocus(_songTransportHost, () => _songTransportHost.Child = BuildTransportBar());
+        _songBannerHost.Child = SavingStoppedBar();
+        KeepFocus(_stageHost, () => _stageHost.Child = BuildStageControls());
+        RefreshSidePanel();
 
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
@@ -680,27 +734,35 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void PopulateFooter(Grid layout, int footerRow = 2)
     {
-        var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 8, 16, 8), Background = Ui.Brush("AfterTakeSurfaceBrush") };
+        var panel = new StackPanel { Spacing = 4, Padding = new Thickness(16, 6, 16, 6), Background = Ui.Brush("AfterTakeSurfaceBrush") };
         Grid.SetRow(panel, footerRow);
         layout.Children.Add(panel);
-        _statusLabel = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
-        _progressLabel = new TextBlock { FontSize = 12, Foreground = Ui.Brush("AfterTakeSubBrush") };
+        _statusLabel = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        _progressLabel = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.Brush("AfterTakeSubBrush") };
         _progressBar = new ProgressBar { Height = 4 };
-        panel.Children.Add(_statusLabel); panel.Children.Add(_progressLabel);
-        panel.Children.Add(_progressBar);
-        _cancelButton = Button("취소", async () =>
+        _cancelButton = Button("취소", () =>
         {
             _jobs.Cancel();
             UpdateFooter();
-            await Task.CompletedTask;
+            return Task.CompletedTask;
         });
-        panel.Children.Add(_cancelButton);
+        var line = StudioUi.Across(12, (_statusLabel, -1), (_progressLabel, -1), (_cancelButton, 0));
+        line.MinHeight = 30;
+        panel.Children.Add(line);
+        panel.Children.Add(_progressBar);
         UpdateFooter();
     }
 
     private void UpdateFooter()
     {
-        if (_statusLabel is not null) _statusLabel.Text = Strings.Render(_state?["status"]) ?? _status;
+        JsonNode? said = _state?["status"];
+        if (said is JsonObject && said["key"]?.GetValue<string>() == "스템 %lld개가 왼쪽 줄에 생겼어요")
+        {
+            // Said of the Mac's stem lanes, which this window does not draw yet.
+            said = said.DeepClone();
+            said["key"] = "로컬 분리 %lld개";
+        }
+        if (_statusLabel is not null) _statusLabel.Text = Strings.Render(said) ?? _status;
         if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
         if (_progressBar is not null)
         {
@@ -710,32 +772,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         if (_cancelButton is not null)
             _cancelButton.Visibility = _jobs.Busy && _jobs.Job is not null ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private string? StemSummaryBadge()
-    {
-        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() != true) return null;
-        JsonObject stems = _state["stems"]!.AsObject();
-        string? provider = stems["provider"]?.GetValue<string>();
-        string? tool = stems["tool"]?.GetValue<string>();
-        string? tier = stems["license_tier"]?.GetValue<string>();
-        bool sampleLocked = stems["sample_locked"]?.GetValue<bool>() == true;
-        string origin = !string.IsNullOrWhiteSpace(tool) ? tool : provider switch
-        {
-            "aftertake-beat" => Ui.T("비트에서 만든 스템", "비트에서 만든 스템"),
-            "external" or "import" => Ui.T("외부 스템", "외부 스템"),
-            "local-mlx" or "local-onnx" => Ui.T("로컬 분리", "로컬 분리"),
-            "suno" => Ui.T("Suno 스템", "Suno 스템"),
-            _ => provider ?? Ui.T("스템", "스템"),
-        };
-        string tierLabel = tier switch
-        {
-            "cleared" => "확인됨",
-            "dataset_notice" => "데이터셋 안내",
-            "author_restricted" => "연구용",
-            _ => "미확인",
-        };
-        return sampleLocked ? $"{origin} · 샘플 동기화 · {tierLabel}" : $"{origin} · {tierLabel}";
     }
 
     private Task OpenOutputFolderAsync()
@@ -777,7 +813,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             var dialog = new ContentDialog
             {
-                RequestedTheme = Ui.Theme,
                 Title = title,
                 Content = keepOld
                     ? Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", stale)
@@ -785,9 +820,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 PrimaryButtonText = Strings.T(keepOld ? "예전 위치/설정으로 만든 수정본 그대로 저장" : "만들기"),
                 CloseButtonText = Strings.T(keepOld ? "취소하고 다시 만들기" : "취소"),
                 DefaultButton = ContentDialogButton.Close,
-                XamlRoot = _root.XamlRoot,
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         }
         if (_disposed || version != _projectVersion) return;
         var job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, destination));
@@ -797,17 +831,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _exportJob = export ? _jobs.Job : null;
         UpdateFooter();
         await RefreshStateAsync();
-    }
-
-    private async Task CopyRequestAsync(string id)
-    {
-        await Safe(async () =>
-        {
-            JsonNode? text = _core.Request(id);
-            string copy = Strings.Render(text) ?? "";
-            var package = new DataPackage(); package.SetText(copy); Clipboard.SetContent(package);
-            _core.RequestCopied(); await Alert("AI에게 요청", copy);
-        });
     }
 
     // MARK: commands and failures
@@ -843,11 +866,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
     }
 
-    private async Task Alert(string title, string message)
-    {
-        try { await new ContentDialog { RequestedTheme = Ui.Theme, Title = title, Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap }, CloseButtonText = Strings.T("닫기"), XamlRoot = _root.XamlRoot }.ShowAsync(); }
-        catch { }
-    }
     private Button Button(string label, Func<Task> action)
     {
         var button = StudioUi.OutlineButton(Strings.Has(label) ? Strings.T(label) : label);

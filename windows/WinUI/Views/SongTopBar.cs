@@ -1,6 +1,13 @@
+// SongTopBar.cs: the song's transport bar (what is heard, where, and saving it) and the bar over the timeline.
+//
+// A part of MainWindow. The transport bar gives things up one by one as the window gets narrower, measured with
+// the words the language really has; what is heard, the switch and saving stay to the last.
+
+using System.Globalization;
 using System.Text.Json.Nodes;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using static AfterTake.StudioUi;
@@ -23,26 +30,41 @@ public sealed partial class MainWindow
     private FrameworkElement BuildTransportBar()
     {
         var audio = _state?["audio"];
-        var back = QuietButton("‹ " + T("곡 목록"), () => _ = CloseProjectAsync());
+        var backWord = Label(T("곡 목록"), 13);
+        var back = QuietButton("", () => _ = CloseProjectAsync());
+        back.Content = Row(6, new FontIcon { Glyph = "\uE76B", FontSize = 11 }, backWord);
+        Named(back, T("곡 목록"), "BackToLibrary");
         var title = Label(Strings.Render(_state?["project"]?["title"]) ?? Path.GetFileName(_projectDir) ?? "", 15, true);
-        title.MaxLines = 1;
-        var home = Named(QuietButton("|<", () => _ = Safe(() => ChangeSong(() => _core.SongSeek(0)))), T("처음으로"));
-        _playButton = PrimaryButton(audio?["playing"]?.GetValue<bool>() == true ? "Ⅱ" : "▶", () => _ = Safe(() => ChangeSong(() => _core.SongTogglePlay())));
-        _playButton.Width = 38;
-        _playButton.Padding = new Thickness(0);
-        _playButton.CornerRadius = new CornerRadius(20);
+        title.TextWrapping = TextWrapping.NoWrap;
+        var home = SymbolButton("\uE892", T("처음으로"), () => _ = Safe(() => ChangeSong(() => _core.SongSeek(0))), "Home");
+        _playButton = PlayButton(() => _ = Safe(() => ChangeSong(() => _core.SongTogglePlay())));
+        ShowPlaying(audio?["playing"]?.GetValue<bool>() == true, always: true);
         _timeLabel = Label("00:00.0 / 00:00.0", 13, true);
-        _slotLabel = Label(T("원본"), 11, color: "AfterTakeSubBrush");
-        _timeLabel.FontFamily = _slotLabel.FontFamily = new FontFamily("Consolas");
-        _slotLabel.MaxLines = 1;
-        _slotLabel.MaxWidth = 136;
-        var meters = Column(1, Row(4, Label("L", 10), _meterL = Ui.Meter()), Row(4, Label("R", 10), _meterR = Ui.Meter()));
-        var loop = OutlineButton(T("구간 반복"), () => _ = Safe(() => ChangeSong(() =>
+        _slotLabel = Label(HeardLabel(audio?["active_slot"]?.GetValue<int>() ?? 0), 11, color: "AfterTakeSubBrush");
+        _timeLabel.FontFamily = new FontFamily("Consolas");
+        _timeLabel.TextWrapping = _slotLabel.TextWrapping = TextWrapping.NoWrap;
+        // A width of its own: the numbers and names that change while playing move nothing beside them.
+        var readout = Column(1, _timeLabel, _slotLabel);
+        readout.Width = 130;
+        readout.VerticalAlignment = VerticalAlignment.Center;
+        var range = RangeReadout();
+        var meters = Column(3, Row(4, Label("L", 10), _meterL = Ui.Meter()), Row(4, Label("R", 10), _meterR = Ui.Meter()));
+        meters.VerticalAlignment = VerticalAlignment.Center;
+
+        bool looping = audio?["looping"]?.GetValue<bool>() == true;
+        var loopWord = Label(T("구간 반복"), 13);
+        var loop = OutlineButton("", () => _ = Safe(() => ChangeSong(() =>
             _core.SongSetLooping(!_core.TrySnapshot(out var s) || !s.IsLooping))));
-        loop.CornerRadius = new CornerRadius(16);
-        if (audio?["looping"]?.GetValue<bool>() == true) loop.Background = Ui.Brush("AfterTakeMarkSoftBrush");
+        loop.Content = Row(6, new FontIcon { Glyph = "\uE8EE", FontSize = 13 }, loopWord);
+        AutomationProperties.SetName(loop, T(looping ? "구간 반복, 켜짐" : "구간 반복, 꺼짐"));
+        ToolTipService.SetToolTip(loop, T(looping ? "구간 반복 끄기 (L)" : "구간 반복 (L) · 구간이 없으면 현재 위치 앞뒤 2초를 반복해요"));
+        if (looping)
+        {
+            loop.Background = Ui.Brush("AfterTakeSelectedBrush");
+            loop.BorderBrush = Ui.Brush("AfterTakeInkBrush");
+        }
+
         string[] speeds = ["0.25×", "0.5×", "0.75×", "1×"];
-        var speed = Named(QuietButton(speeds[_speedIndex] + " ⌄"), T("재생 속도"));
         var menu = new MenuFlyout();
         for (int i = 0; i < speeds.Length; i++)
         {
@@ -53,68 +75,256 @@ public sealed partial class MainWindow
                 return Task.CompletedTask;
             }));
         }
-        speed.Flyout = menu;
-        var tools = Row(6, home, _playButton, Column(0, _timeLabel, _slotLabel), meters, loop, speed);
+        var speed = MenuButton(speeds[_speedIndex], menu, quiet: true);
+        AutomationProperties.SetName(speed, T("재생 속도") + " " + speeds[_speedIndex]);
+        ToolTipService.SetToolTip(speed, T("재생 속도") + " ([ ])");
+
+        var tools = Row(6, home, _playButton, readout, range, meters, loop, speed);
         if (audio?["hearing_removed"]?.GetValue<bool>() == true)
-            tools.Children.Add(OutlineButton(T("차이 듣기") + " ×", () => _ = Safe(() => ChangeSong(() => _core.ToggleRemoved()))));
+            tools.Children.Add(EndButton(T("차이 듣기"), () => _core.ToggleRemoved()));
         if (_state?["band_solo"]?.GetValue<bool>() == true)
-            tools.Children.Add(OutlineButton(T("대역만") + " ×", () => _ = Safe(() => ChangeSong(_core.ToggleBandSolo))));
-        int slot = audio?["active_slot"]?.GetValue<int>() ?? 0;
-        tools.Children.Add(SegmentedControl([T("원본"), Strings.Render(audio?["fixed_label"]) ?? T("수정본")], slot == 0 ? 0 : 1,
-            i => _ = Safe(() => ChangeSong(() =>
-            {
-                if (_core.TrySnapshot(out var s) && (s.ActiveSlot == 0) != (i == 0)) _core.ToggleAB();
-            }))));
-        tools.Children.Add(SymbolButton("\uE9A6", T("곡 전체 보기 (F)"), _timeline.ResetZoom));
-        tools.Children.Add(SymbolButton("\uE71F", T("축소 (−)"), _timeline.ZoomOut));
-        tools.Children.Add(SymbolButton("\uE8A3", T("확대 (+)"), () => _ = Safe(async () =>
+            tools.Children.Add(EndButton(T("대역만"), _core.ToggleBandSolo));
+        if (AbSwitch(audio) is { } ab) tools.Children.Add(ab);
+        var zoom = Row(0, SymbolButton("\uE71F", T("축소 (−)"), _timeline.ZoomOut),
+            SymbolButton("\uE8A3", T(_detailStage ? "확대 (+)" : "정밀 보기로 확대 (+)"), () => _ = Safe(_timeline.ZoomInAsync)));
+        if (_detailStage) zoom.Children.Insert(0, SymbolButton("\uE9A6", T("곡 전체 보기 (F)"), _timeline.ResetZoom));
+        tools.Children.Add(zoom);
+
+        var undo = SymbolButton("\uE7A7", T("되돌리기"), () => _ = Safe(() => ChangeSong(() => _core.Undo())), "Ctrl+Z");
+        undo.IsEnabled = _state?["undo"]?["can_undo"]?.GetValue<bool>() == true;
+        _saveButton = SaveButton();
+        var ai = AiButton();
+        var actions = Row(8, undo, ai, _saveButton, OverflowButton(song: true));
+
+        var bar = Across(10, (back, 0), (title, -1), (tools, 0), (actions, 0));
+        // In this order: first what says something twice or has a key of its own.
+        Action<bool>[] steps =
+        [
+            away => range.Visibility = Seen(!away),
+            away => meters.Visibility = Seen(!away),
+            away => loopWord.Visibility = Seen(!away),
+            away => title.Visibility = Seen(!away),
+            away => { _aiCompact = away; ShowAiWord(); },
+            away => zoom.Visibility = Seen(!away),
+            away => backWord.Visibility = Seen(!away),
+            away => _saveButton.Content = T(away ? "topbar.save.short" : "고친 곡 저장…"),
+            away => speed.Visibility = Seen(!away),
+        ];
+        double Needed()
         {
-            if (!_detailStage) await ToggleDetailStageAsync();
-            _timeline.ZoomIn();
-        })));
-        _saveButton = PrimaryButton(T("고친 곡 저장…"), () => _ = Safe(() => MasterAsync(true)));
-        var actions = Row(8, AiButton(), _saveButton, OverflowButton(song: true));
-        var transport = Horizontal(tools);
-        var bar = Across(10, (back, 0), (title, -1), (transport, 0), (actions, 0));
+            double width = title.Visibility == Visibility.Visible ? 3 * bar.ColumnSpacing + 90 : 3 * bar.ColumnSpacing;
+            foreach (FrameworkElement part in new FrameworkElement[] { back, tools, actions })
+            {
+                part.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                width += part.DesiredSize.Width;
+            }
+            return width;
+        }
         bar.SizeChanged += (_, e) =>
         {
-            double width = e.NewSize.Width;
-            meters.Visibility = width < 1140 ? Visibility.Collapsed : Visibility.Visible;
-            title.Visibility = width < 980 ? Visibility.Collapsed : Visibility.Visible;
-            transport.MaxWidth = Math.Max(120, width - actions.ActualWidth - back.ActualWidth - (width < 980 ? 32 : 140));
+            if (e.NewSize.Width == e.PreviousSize.Width) return;
+            foreach (var give in steps) give(false);
+            foreach (var give in steps)
+            {
+                if (Needed() <= e.NewSize.Width) break;
+                give(true);
+            }
         };
         return StudioBar(bar, 56);
     }
 
+    private static Visibility Seen(bool shown) => shown ? Visibility.Visible : Visibility.Collapsed;
+
+    private static Button PlayButton(Action toggle)
+    {
+        var play = PrimaryButton("", toggle);
+        play.Width = 38;
+        play.Padding = new Thickness(0);
+        play.CornerRadius = new CornerRadius(20);
+        AutomationProperties.SetAutomationId(play, "Play");
+        return play;
+    }
+
+    /// <summary>A way of listening that is on, with its own way out.</summary>
+    private Button EndButton(string text, Action end)
+    {
+        var button = OutlineButton("", () => _ = Safe(() => ChangeSong(end)));
+        button.Content = Row(6, Label(text, 13), new FontIcon { Glyph = "\uE711", FontSize = 10 });
+        AutomationProperties.SetName(button, text);
+        button.Background = Ui.Brush("AfterTakeMarkSoftBrush");
+        return button;
+    }
+
+    /// <summary>What the transport plays now, in the words of the last state read.</summary>
+    private string HeardLabel(int slot) => (slot == (_state?["audio"]?["active_slot"]?.GetValue<int>() ?? -1)
+        ? Strings.Render(_state?["audio"]?["active_label"]) : null) ?? (slot == 0 ? T("원본") : T("수정본"));
+
+    /// <summary>The stretch the transport is about: the open marker's or the selection.</summary>
+    private FrameworkElement RangeReadout()
+    {
+        var readout = _state?["readout_range"];
+        string name = readout?["marker"]?.GetValue<int>() is int number ? T("마커 %lld", number) : T("구간");
+        string span = "—";
+        if (readout?["range"] is JsonArray { Count: 2 } ends)
+        {
+            double start = ends[0]!.GetValue<double>(), end = ends[1]!.GetValue<double>();
+            span = end - start < 0.005 ? Hundredths(start) : $"{Hundredths(start)}–{Hundredths(end)}";
+        }
+        var value = Label(span, 12, true);
+        value.FontFamily = new FontFamily("Consolas");
+        value.TextWrapping = TextWrapping.NoWrap;
+        var column = Column(1, Label(name, 11, color: "AfterTakeSubBrush"), value);
+        column.Width = 130;
+        column.VerticalAlignment = VerticalAlignment.Center;
+        return column;
+
+        static string Hundredths(double seconds) =>
+            string.Create(CultureInfo.InvariantCulture, $"{(int)(seconds / 60)}:{seconds % 60:00.00}");
+    }
+
+    /// <summary>The switch the ` key turns: the finished song and its codec version when one of them plays, else the
+    /// original and a fix. None with nothing to compare.</summary>
+    private Border? AbSwitch(JsonNode? audio)
+    {
+        int slot = audio?["active_slot"]?.GetValue<int>() ?? 0;
+        if (audio?["codec_pair"]?.GetValue<int>() is int pair)
+        {
+            var version = (_state?["codec"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault(c => c["slot"]?.GetValue<int>() == pair);
+            string name = Strings.Render(version?["name"]) ?? version?["preset"]?.GetValue<string>() ?? T("코덱 미리듣기");
+            return Switch(T("완성본"), name, slot == pair ? 1 : 0, s => s == pair ? 1 : 0, "완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요");
+        }
+        bool target = slot != 0 || _state?["master"] is JsonObject || _state?["loose_candidates"] is JsonArray { Count: > 0 }
+            || (_state?["marks"] as JsonArray)?.OfType<JsonObject>().Any(m => m["fixes"]?.GetValue<int>() > 0) == true;
+        return target ? Switch(T("원본"), Strings.Render(audio?["fixed_label"]) ?? T("수정본"), slot == 0 ? 0 : 1, s => s == 0 ? 0 : 1,
+            "원본과 수정본 전환 (` 키). 숫자 키로 바로 골라 들어요: 0 원본, 1–9 이 마커의 수정본") : null;
+
+        Border Switch(string first, string second, int side, Func<int, int> sideOf, string help)
+        {
+            // Asked of the transport at the click, not of the state drawn: the ` key may have turned it since.
+            var control = SegmentedControl([first, second], side, i => _ = Safe(() => ChangeSong(() =>
+            {
+                if (_core.TrySnapshot(out var s) && sideOf(s.ActiveSlot) != i) _core.ToggleAB();
+            })));
+            AutomationProperties.SetAutomationId(control, "AbSwitch");
+            ToolTipService.SetToolTip(control, T(help));
+            return control;
+        }
+    }
+
+    /// <summary>Saving is the next step only when something is chosen and nothing waits for a choice; until then it
+    /// is there without calling for it.</summary>
+    private Button SaveButton()
+    {
+        bool chosen = (_state?["marks"] as JsonArray)?.OfType<JsonObject>()
+            .Any(m => m["chosen"]?.GetValue<string>() is { Length: > 0 } fix && fix != "original") == true;
+        bool ready = chosen && _state?["counts"]?["to_choose"]?.GetValue<int>() is not > 0;
+        void Save() => _ = Safe(() => MasterAsync(true));
+        var save = ready ? PrimaryButton(T("고친 곡 저장…"), Save) : OutlineButton(T("고친 곡 저장…"), Save);
+        save.MinHeight = 34;
+        save.IsEnabled = !_jobs.Busy;
+        AutomationProperties.SetName(save, T("고친 곡 저장…"));
+        AutomationProperties.SetAutomationId(save, "Save");
+        ToolTipService.SetToolTip(save, Ui.Keys(T("지금까지 고른 수정본과 곡 다듬기를 합쳐 파일로 저장해요 (⌘S)")));
+        return save;
+    }
+
+    // MARK: the bar over the timeline
+
     private FrameworkElement BuildStageControls()
     {
         var detail = OutlineButton(T(_detailStage ? "정밀 닫기" : "정밀 보기"), () => _ = Safe(ToggleDetailStageAsync));
-        var stems = Named(OutlineButton(T("스템 분리") + " ⌄"), T("스템 분리"));
+        ToolTipService.SetToolTip(detail, "Ctrl+0");
         var menu = new MenuFlyout();
         menu.Items.Add(MenuItem(T("스템 분리"), SeparateStemsAsync));
         menu.Items.Add(MenuItem(T("외부 스템 가져오기"), ImportExternalStemsAsync));
         menu.Items.Add(MenuItem(T("커스텀 스템 러너…"), ShowCustomStemRunnersAsync));
         if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
-            menu.Items.Add(MenuItem(T("이전 스템으로 되돌리기"), () => ChangeSong(() => _core.RestoreStemsBackup())));
-        stems.Flyout = menu;
-        var row = Row(6, detail, stems);
-        if (StemSummaryBadge() is string provenance) row.Children.Add(PillBadge(provenance));
+            menu.Items.Add(MenuItem(T("이전 스템 되돌리기 (%@)", BackupLabel(_state["stems"]!["backup"])), RestoreStemsAsync));
+        _stemsButton = MenuButton(T("스템 분리"), menu);
+        var row = Row(6, detail, _stemsButton);
+        if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) row.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
         if (_detailStage)
         {
-            var folds = _state?["folds"];
-            void Toggle(string key, string flag, Action<bool> change)
-            {
-                bool on = folds?[flag]?.GetValue<bool>() == true;
-                var button = QuietButton(T(key), () => _ = Safe(() => ChangeSong(() => change(!on))));
-                if (on) button.Background = Ui.Brush("AfterTakeSelectedBrush");
-                row.Children.Add(button);
-            }
-            Toggle("스펙트로그램", "show_spectrum", on => _core.SetShowSpectrum(on));
-            Toggle("수정본 줄 접기/펼치기", "takes_folded", _ => _core.ToggleTakesFold());
-            Toggle("스템 줄 보기", "show_stems", on => _core.SetShowStems(on));
-            if (folds?["has_notes"]?.GetValue<bool>() == true) Toggle("음표 보기", "notes_shown", on => _core.SetNotesShown(on));
+            // Only the lane this timeline draws. The lanes of fixes, stems and notes get their switches with them.
+            bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
+            var spectrum = QuietButton(T("스펙트로그램"), () => _ = Safe(() => ChangeSong(() => _core.SetShowSpectrum(!on))));
+            if (on) spectrum.Background = Ui.Brush("AfterTakeSelectedBrush");
+            ToolTipService.SetToolTip(spectrum, "Ctrl+2");
+            row.Children.Add(spectrum);
             row.Children.Add(_timeline.BuildScroll());
         }
         return StudioBar(Horizontal(row), 46);
+    }
+
+    private Button? _stemsButton;
+
+    /// <summary>The kept set comes back over the one in use, so both are shown before it does.</summary>
+    private async Task RestoreStemsAsync()
+    {
+        if (_state?["stems"] is not JsonObject stems || stems["backup"] is not JsonObject backup) return;
+        int version = _projectVersion;
+        string now = StemProvenance(stems), kept = BackupLabel(backup);
+        var body = Column(14, new TextBlock
+        {
+            Text = T("지금 스템(%@)을 지우고 보관해 둔 %@으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요.", now, kept),
+            TextWrapping = TextWrapping.Wrap,
+        }, Card(T("지금 스템"), now, stems), Card(T("되돌릴 스템"), kept, backup));
+        if (!await ConfirmAsync(T("이전 스템으로 되돌리기"), body, T("이전 스템으로 되돌리기"))) return;
+        if (_disposed || version != _projectVersion) return;
+        await ChangeSong(() => _core.RestoreStemsBackup());
+
+        static Border Card(string head, string source, JsonNode set)
+        {
+            var facts = new List<string>();
+            if (set["part_count"]?.GetValue<int>() is int parts) facts.Add(T("스템 %lld개", parts));
+            if (DateTimeOffset.TryParse(set["at"]?.GetValue<string>(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
+                facts.Add(at.LocalDateTime.ToString("g", CultureInfo.CurrentCulture));
+            return StudioCard(Column(3, Label(head, 12, color: "AfterTakeSubBrush"), Label(source, 14, true),
+                Label(string.Join(" · ", facts), 12, color: "AfterTakeSubBrush")), 12);
+        }
+    }
+
+    // The words of the Mac's StemsSection.swift: stemsProvenance, externalStemsTierLabel and backupLabel.
+
+    private static string StemProvenance(JsonNode stems)
+    {
+        string? tier = stems["license_tier"]?.GetValue<string>();
+        string? tool = stems["tool"]?.GetValue<string>();
+        bool locked = stems["sample_locked"]?.GetValue<bool>() == true;
+        if (stems["provider"]?.GetValue<string>() == "aftertake-beat")
+            return T(tier is "author_restricted" or "dataset_notice" ? "비트에서 만든 스템 (연구용 가중치)" : "비트에서 만든 스템");
+        if (stems["is_external_split"]?.GetValue<bool>() == true)
+            return (string.IsNullOrWhiteSpace(tool) ? T(locked ? "외부 스템 (샘플 동기화)" : "외부 스템") : tool.Trim()) + " · " + T(tier switch
+            {
+                "author_restricted" => "비상업·연구용",
+                "dataset_notice" => "데이터셋 안내",
+                "cleared" => "상업 사용 확인됨",
+                _ => "상업 사용 미확인",
+            });
+        if (stems["is_local_split"]?.GetValue<bool>() != true && !locked) return T("Suno 스템");
+        return T(tier switch
+        {
+            "author_restricted" => "로컬 분리 (연구용 가중치)",
+            "dataset_notice" => "로컬 분리 (데이터셋 안내 · MIT)",
+            "cleared" => "로컬 분리 (MIT)",
+            _ => "로컬 분리",
+        });
+    }
+
+    private static string BackupLabel(JsonNode? backup)
+    {
+        int count = backup?["part_count"]?.GetValue<int>() ?? 0;
+        return backup?["provider"]?.GetValue<string>() switch
+        {
+            "local-mlx" or "local-onnx" => backup["license_tier"]?.GetValue<string>() switch
+            {
+                "author_restricted" => T("로컬 분리 %lld개 (연구용 가중치)", count),
+                "dataset_notice" => T("로컬 분리 %lld개 (데이터셋 안내)", count),
+                _ => T("로컬 분리 %lld개", count),
+            },
+            "aftertake-beat" => T("비트에서 만든 스템 %lld개", count),
+            "suno" => T("Suno 스템 %lld개", count),
+            _ => T("가져온 스템 %lld개", count),
+        };
     }
 }

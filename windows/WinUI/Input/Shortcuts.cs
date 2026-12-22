@@ -1,4 +1,5 @@
-// Shortcuts.cs: the window's keys (Space, Ctrl+Z, `, R, M, L, Esc, Alt+←/→, 0-9, + and -).
+// Shortcuts.cs: the window's keys (Space, Ctrl+Z, Ctrl+S, Ctrl+/, `, R, B, M, L, F, [ ], Esc, Alt+←/→, 0-9, + and -).
+// Views/Dialogs/ShortcutsDialog.cs lists them; the two are kept in step.
 
 using System;
 using AfterTake.Core;
@@ -8,6 +9,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Windows.UI.Core;
 
 namespace AfterTake;
 
@@ -32,80 +35,117 @@ internal sealed class Shortcuts
     public static void Attach(IWorkbench host, TimelineCanvas timeline)
     {
         var shortcuts = new Shortcuts(host, timeline);
+        shortcuts._root.PreviewKeyDown += shortcuts.OnPreviewKeyDown;
         shortcuts._root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(shortcuts.OnKeyDown), true);
     }
 
     private static bool InEditor(DependencyObject? node, bool space)
     {
         for (; node is not null; node = VisualTreeHelper.GetParent(node))
-            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox || (space && node is ButtonBase or ToggleSwitch or Slider)) return true;
+            if (node is TextBox or NumberBox or ComboBox or ComboBoxItem or PasswordBox or RichEditBox || (space && node is ButtonBase or ToggleSwitch)) return true;
         return false;
+    }
+
+    private static bool Down(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+    private bool Listening => !_host.OverlayOpen && !_host.IsClosed && !_host.IsBusy && _host.HasProject && _root.XamlRoot is not null;
+
+    /// <summary>Space plays after a click too: a button that was clicked keeps the focus, and would be pressed again.
+    /// One reached by keyboard (with its focus ring) is still pressed by it.</summary>
+    private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Space || e.Handled || !Listening || Down(VirtualKey.Control) || Down(VirtualKey.Menu)) return;
+        if (FocusManager.GetFocusedElement(_root.XamlRoot) is not Control focused || focused is not (ButtonBase or ToggleSwitch)
+            || focused.FocusState == FocusState.Keyboard) return;
+        e.Handled = true;
+        if (!e.KeyStatus.WasKeyDown) Run(() => { if (_host.IsBeatProject) _core.BeatTogglePlay(); else _core.SongTogglePlay(); });
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        bool space = e.Key == Windows.System.VirtualKey.Space;
-        if (_host.OverlayOpen || e.Handled || _host.IsClosed || _host.IsBusy || !_host.HasProject || _root.XamlRoot is null || InEditor(e.OriginalSource as DependencyObject, space)
+        bool space = e.Key == VirtualKey.Space;
+        if (e.Handled || !Listening || InEditor(e.OriginalSource as DependencyObject, space)
             || InEditor(FocusManager.GetFocusedElement(_root.XamlRoot) as DependencyObject, space)) return;
-        bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        try
+        bool ctrl = Down(VirtualKey.Control), alt = Down(VirtualKey.Menu), shift = Down(VirtualKey.Shift);
+        Action? act = _host.IsBeatProject ? BeatKey(e.Key, ctrl, alt, shift)
+            : ctrl ? alt ? null : ControlKey(e.Key, shift)
+            : alt ? AltKey(e.Key) : PlainKey(e.Key);
+        if (act is null) return;
+        e.Handled = true;
+        // A key held down goes on moving and zooming, but does not play and stop, or mark, over and over.
+        if (e.KeyStatus.WasKeyDown && e.Key is VirtualKey.Space or VirtualKey.M or VirtualKey.S or VirtualKey.L or VirtualKey.R or VirtualKey.B or VirtualKey.Escape or OemSlash or OemBacktick) return;
+        Run(act);
+    }
+
+    private const VirtualKey OemPlus = (VirtualKey)0xBB, OemMinus = (VirtualKey)0xBD, OemSlash = (VirtualKey)0xBF,
+        OemBacktick = (VirtualKey)0xC0, OemOpen = (VirtualKey)0xDB, OemClose = (VirtualKey)0xDD;
+
+    private Action? BeatKey(VirtualKey key, bool ctrl, bool alt, bool shift) => (key, ctrl, alt) switch
+    {
+        (VirtualKey.Space, false, false) => () => _core.BeatTogglePlay(),
+        (VirtualKey.Z, true, false) => Then(() => { if (shift) _core.BeatRedo(); else _core.BeatUndo(); }),
+        _ => null,
+    };
+
+    private Action? ControlKey(VirtualKey key, bool shift) => key switch
+    {
+        VirtualKey.Z => Then(() => { if (shift) _core.Redo(); else _core.Undo(); }),
+        VirtualKey.S when !shift => () => _ = _host.Safe(_host.SaveSongAsync),
+        OemSlash => () => _ = _host.Safe(() => ShortcutsDialog.ShowAsync(_host)),
+        VirtualKey.Number0 => () => _ = _host.Safe(_host.ToggleDetailStageAsync),
+        // Ctrl+1, 3 and 4 are the lanes of fixes, notes and stems on the Mac: they come with those lanes.
+        VirtualKey.Number2 => Then(() =>
         {
-            if (_host.IsBeatProject)
-            {
-                if (e.Key == Windows.System.VirtualKey.Space) _core.BeatTogglePlay();
-                else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.BeatRedo(); else _core.BeatUndo(); _ = _host.RefreshStateAsync(); }
-                else return;
-                e.Handled = true;
-                return;
-            }
-            if (ctrl && e.Key == Windows.System.VirtualKey.Number0) { _ = _host.ToggleDetailStageAsync(); }
-            else if (ctrl && e.Key == Windows.System.VirtualKey.Number1) { _core.ToggleTakesFold(); _ = _host.RefreshStateAsync(); }
-            else if (ctrl && e.Key == Windows.System.VirtualKey.Number2)
-            {
-                bool on = _host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
-                _core.SetShowSpectrum(on);
-                if (!on) _timeline.ClearSpectrum();
-                _ = _host.RefreshStateAsync();
-            }
-            else if (ctrl && e.Key == Windows.System.VirtualKey.Number3)
-            {
-                if (_host.State?["folds"]?["has_notes"]?.GetValue<bool>() == true)
-                {
-                    bool notesShown = _host.State?["folds"]?["notes_shown"]?.GetValue<bool>() == true;
-                    _core.SetNotesShown(!notesShown);
-                    _ = _host.RefreshStateAsync();
-                }
-            }
-            else if (ctrl && e.Key == Windows.System.VirtualKey.Number4)
-            {
-                if (_host.State?["folds"]?["has_stems"]?.GetValue<bool>() == true)
-                {
-                    bool stemsShown = _host.State?["folds"]?["show_stems"]?.GetValue<bool>() == true;
-                    _core.SetShowStems(!stemsShown);
-                    _ = _host.RefreshStateAsync();
-                }
-            }
-            else if (e.Key == Windows.System.VirtualKey.Space) _core.SongTogglePlay();
-            else if (ctrl && e.Key == Windows.System.VirtualKey.Z) { if (shift) _core.Redo(); else _core.Undo(); _ = _host.RefreshStateAsync(); }
-            else if ((int)e.Key == 0xC0) { _core.ToggleAB(); _ = _host.RefreshStateAsync(); } // VK_OEM_3: the backtick key
-            else if ((int)e.Key == 0xDB) _host.StepSpeed(-1); // VK_OEM_4: [
-            else if ((int)e.Key == 0xDD) _host.StepSpeed(1); // VK_OEM_6: ]
-            else if (e.Key == Windows.System.VirtualKey.R) { _core.ToggleRemoved(); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.B) { _core.ToggleBandSolo(); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.F) _timeline.ResetZoom();
-            else if (e.Key == Windows.System.VirtualKey.Home) _core.SongSeek(0);
-            else if (e.Key == Windows.System.VirtualKey.M) { _host.SelectMark(_core.AddMark()); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.L && _core.TrySnapshot(out var s)) { _core.SongSetLooping(!s.IsLooping); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.Escape) { _core.CloseMark(); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.Left && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _host.SelectMark(_core.OpenAdjacentMark(-1)); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.Right && InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) { _host.SelectMark(_core.OpenAdjacentMark(1)); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.Number0 || e.Key == Windows.System.VirtualKey.Number1 || e.Key == Windows.System.VirtualKey.Number2 || e.Key == Windows.System.VirtualKey.Number3 || e.Key == Windows.System.VirtualKey.Number4 || e.Key == Windows.System.VirtualKey.Number5 || e.Key == Windows.System.VirtualKey.Number6 || e.Key == Windows.System.VirtualKey.Number7 || e.Key == Windows.System.VirtualKey.Number8 || e.Key == Windows.System.VirtualKey.Number9) { _core.PressDigit((int)e.Key - (int)Windows.System.VirtualKey.Number0); _ = _host.RefreshStateAsync(); }
-            else if (e.Key == Windows.System.VirtualKey.Add) _timeline.ZoomIn();
-            else if (e.Key == Windows.System.VirtualKey.Subtract) _timeline.ZoomOut();
-            else return;
-            e.Handled = true;
-        }
-        catch (CoreException ex) { e.Handled = true; _ = _host.Alert("AfterTake", EngineJobs.ErrorMessage(ex)); }
+            bool on = _host.State?["folds"]?["show_spectrum"]?.GetValue<bool>() != true;
+            _core.SetShowSpectrum(on);
+            if (!on) _timeline.ClearSpectrum();
+        }),
+        _ => null,
+    };
+
+    private Action? AltKey(VirtualKey key) => key switch
+    {
+        VirtualKey.Left => Then(() => _host.SelectMark(_core.OpenAdjacentMark(-1))),
+        VirtualKey.Right => Then(() => _host.SelectMark(_core.OpenAdjacentMark(1))),
+        _ => null,
+    };
+
+    private Action? PlainKey(VirtualKey key) => key switch
+    {
+        VirtualKey.Space => () => _core.SongTogglePlay(),
+        VirtualKey.Home => () => _core.SongSeek(0),
+        VirtualKey.Escape => StepBack,
+        VirtualKey.R => Then(() => _core.ToggleRemoved()),
+        VirtualKey.B => Then(_core.ToggleBandSolo),
+        VirtualKey.F => _timeline.ResetZoom,
+        VirtualKey.M => Then(() => _host.SelectMark(_core.AddMark())),
+        VirtualKey.L => Then(() => { if (_core.TrySnapshot(out var s)) _core.SongSetLooping(!s.IsLooping); }),
+        VirtualKey.Add or OemPlus => () => _ = _host.Safe(_timeline.ZoomInAsync),
+        VirtualKey.Subtract or OemMinus => _timeline.ZoomOut,
+        OemBacktick => Then(() => _core.ToggleAB()),
+        OemOpen => () => _host.StepSpeed(-1),
+        OemClose => () => _host.StepSpeed(1),
+        >= VirtualKey.Number0 and <= VirtualKey.Number9 => Then(() => _core.PressDigit(key - VirtualKey.Number0)),
+        _ => null,
+    };
+
+    /// <summary>Esc undoes the nearest thing: a drag under way, then the tool open in the marker's page, then the marker.</summary>
+    private void StepBack()
+    {
+        if (!_timeline.CancelDrag()) _ = _host.Safe(_host.StepBackAsync);
+    }
+
+    /// <summary>A command, and the song read again after it.</summary>
+    private Action Then(Action command) => () =>
+    {
+        command();
+        _ = _host.RefreshStateAsync();
+    };
+
+    /// <summary>A key the core refuses says so in a bar: a dialog would take the keyboard away in the middle of listening.</summary>
+    private void Run(Action act)
+    {
+        try { act(); }
+        catch (CoreException e) { _host.Notify(EngineJobs.ErrorMessage(e)); }
     }
 }

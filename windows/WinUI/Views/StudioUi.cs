@@ -1,7 +1,9 @@
+using AfterTake.Core;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -14,6 +16,9 @@ internal static class StudioUi
         Source = new BitmapImage(new Uri($"ms-appx:///Assets/Square{(size <= 40 ? "44x44" : "150x150")}Logo.scale-200.png")),
         Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center
     };
+
+    /// <summary>What a box of several lines holds, with the line ends marks.json and the engine use.</summary>
+    public static string Typed(TextBox box) => UiText.Lines(box.Text);
 
     public static TextBlock Label(string text, double size = 13, bool bold = false, string color = "AfterTakeInkBrush") => new()
     {
@@ -77,6 +82,8 @@ internal static class StudioUi
             Foreground = Ui.Brush("AfterTakeInkBrush"), CornerRadius = Ui.Radius("AfterTakeRadiusControl"),
             VerticalAlignment = VerticalAlignment.Center, MinHeight = 30
         };
+        b.Resources["ButtonBackgroundPointerOver"] = b.Resources["ButtonBackgroundPressed"] = Ui.Brush("AfterTakeSelectedBrush");
+        b.Resources["ButtonForegroundPointerOver"] = b.Resources["ButtonForegroundPressed"] = Ui.Brush("AfterTakeInkBrush");
         if (action != null) b.Click += (_, _) => action();
         return b;
     }
@@ -108,14 +115,38 @@ internal static class StudioUi
     {
         AutomationProperties.SetName(button, name);
         if (automationId != null) AutomationProperties.SetAutomationId(button, automationId);
-        ToolTipService.SetToolTip(button, name);
+        ToolTipService.SetToolTip(button, Ui.Keys(name));
         return button;
     }
 
-    public static Button SymbolButton(string glyph, string name, Action? action = null)
+    /// <summary>A button that is a picture: <paramref name="name"/> is read out and shown on hover, with the key that does the same.</summary>
+    public static Button SymbolButton(string glyph, string name, Action? action = null, string? key = null)
     {
-        var button = Named(QuietButton("", action), name);
+        var button = QuietButton("", action);
+        button.MinWidth = 32;
+        button.MinHeight = 32;
+        SetSymbol(button, glyph, name, key);
+        return button;
+    }
+
+    public static void SetSymbol(Button button, string glyph, string name, string? key = null)
+    {
         button.Content = new FontIcon { Glyph = glyph, FontSize = 15 };
+        AutomationProperties.SetName(button, name);
+        ToolTipService.SetToolTip(button, key is null ? Ui.Keys(name) : $"{name} ({key})");
+    }
+
+    /// <summary>A picture beside words, for a button.</summary>
+    public static StackPanel IconText(string glyph, string text, double size = 13) => Row(6,
+        new FontIcon { Glyph = glyph, FontSize = size }, new TextBlock { Text = text, FontSize = size, VerticalAlignment = VerticalAlignment.Center });
+
+    /// <summary>A button that opens a menu: the words and a small arrow.</summary>
+    public static Button MenuButton(string text, FlyoutBase menu, bool quiet = false)
+    {
+        var button = quiet ? QuietButton("") : OutlineButton("");
+        button.Content = Row(6, new TextBlock { Text = text, FontSize = 13, VerticalAlignment = VerticalAlignment.Center }, new FontIcon { Glyph = "\uE70D", FontSize = 9 });
+        AutomationProperties.SetName(button, text);
+        button.Flyout = menu;
         return button;
     }
 

@@ -6,6 +6,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -81,6 +82,15 @@ public sealed partial class AfterTakeCoreClient
     public JsonNode? RequestText(string id) => Command(new { type = "RequestText", id })["text"]?.DeepClone();
 
     public void RequestCopied() => Command(new { type = "RequestCopied" });
+
+    /// <summary>marks.json as it would be written now, as text for a copy kept elsewhere. Nothing is written here.</summary>
+    public string MarksRecovery() => Command(new { type = "MarksRecovery" })["file"]!.ToJsonString(RecoveryJson) + "\n";
+
+    private static readonly JsonSerializerOptions RecoveryJson = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     public void RemoveAiMarks(IEnumerable<string> ids) => Command(new { type = "RemoveAiMarks", ids = new List<string>(ids) });
 

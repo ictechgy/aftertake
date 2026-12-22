@@ -32,7 +32,7 @@ internal static class SetupGuideDialog
         return SetupGuideLogic.Status(path, DateTimeOffset.UtcNow);
     }
 
-    internal static async Task ShowAsync(FrameworkElement root)
+    internal static async Task ShowAsync(IWorkbench host)
     {
         var tools = new ComboBox { ItemsSource = new[] { "Claude Code", "Codex", "Antigravity", "Grok", "OpenCode" }, SelectedIndex = 0 };
         var command = Label("");
@@ -77,11 +77,11 @@ internal static class SetupGuideDialog
             Label(T("1. PowerShell에 위 명령을 한 번 붙여넣어 등록하세요.")),
             Label(T("2. 이미 열어 둔 AI 창이 있다면 닫았다가 다시 여세요 (새로 열어야 연결돼요).")),
             Label(T("3. AI에게 \"AfterTake 프로젝트 목록 보여 줘\"라고 말하면 연결 상태가 초록색으로 바뀌어요.")));
-        await new ContentDialog
+        await host.ShowDialogAsync(new ContentDialog
         {
-            RequestedTheme = Ui.Theme, XamlRoot = root.XamlRoot, Title = T("엔진 및 AI 연결 안내"),
-            Content = new ScrollViewer { Content = content, MaxHeight = Math.Clamp(root.ActualHeight - 220, 160, 560) },
+            Title = T("엔진 및 AI 연결 안내"),
+            Content = new ScrollViewer { Content = content, MaxHeight = Math.Clamp(host.Root.ActualHeight - 220, 160, 560) },
             CloseButtonText = T("닫기")
-        }.ShowAsync();
+        });
     }
 }

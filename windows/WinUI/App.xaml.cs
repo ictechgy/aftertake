@@ -86,10 +86,8 @@ public partial class App : Application
 
     internal static string LanguageTag()
     {
-        if (Preferences.Language != "system") return Preferences.Language;
-        string name = System.Globalization.CultureInfo.CurrentUICulture.Name;
-        return name.StartsWith("ja", StringComparison.OrdinalIgnoreCase) ? "ja" :
-            name.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-Hans" :
-            name.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en" : "ko";
+        return AppLanguages.Resolve(Preferences.Language, SystemLanguage);
     }
+
+    internal static string SystemLanguage => System.Globalization.CultureInfo.CurrentUICulture.Name;
 }

@@ -383,7 +383,8 @@ impl BeatApp {
         Ok(id)
     }
 
-    pub fn set_midi_note(&mut self, clip_id: Option<String>, track_id: String, note: MidiNote) -> Result<String> {
+    /// `start_bar`: where a clip that is not there yet begins (song bars, 0-based); an existing clip stays put.
+    pub fn set_midi_note(&mut self, clip_id: Option<String>, track_id: String, note: MidiNote, start_bar: Option<i64>) -> Result<String> {
         let id = clip_id.unwrap_or_else(|| "clip-1".into());
         if !row_exists(&self.doc, &track_id) { return Err(invalid("unknown MIDI track")); }
         if !note.step.is_finite() || !note.len.is_finite() || !note.vel.is_finite() { return Err(invalid("MIDI note has a non-finite value")); }
@@ -392,12 +393,16 @@ impl BeatApp {
         if existing.is_none() && self.doc.clips.as_deref().is_some_and(|clips| clips.len() >= 128) {
             return Err(invalid("a Beat supports at most 128 MIDI clips"));
         }
+        let start_bar = start_bar.unwrap_or(0);
+        if existing.is_none() && !(0..self.doc.total_bars().max(1)).contains(&start_bar) {
+            return Err(invalid("a new MIDI clip starts outside the song"));
+        }
         let result_id = id.clone();
         self.apply_edit(None, true, |d| {
             let clips = d.clips.get_or_insert_with(Vec::new);
             let existing = clips.iter().position(|c| c.id == id);
             let clip_idx = if let Some(idx) = existing { Some(idx) } else if clips.len() < 128 {
-                clips.push(MidiClip { id: id.clone(), track_id: track_id.clone(), name: String::new(), start_bar: 0, bars: 4,
+                clips.push(MidiClip { id: id.clone(), track_id: track_id.clone(), name: String::new(), start_bar, bars: 4,
                     loop_bars: None, notes: vec![], muted: None, extra: BTreeMap::new() });
                 Some(clips.len() - 1)
             } else { None };
@@ -614,6 +619,14 @@ mod tests {
         assert_eq!(app.doc.sections.iter().filter(|section| section.id == fourth).count(), 1);
         assert!(app.toggle_hit("missing-section", "kick", 0).is_err());
         app.toggle_hit(&section, "kick", 3).unwrap();
+        let track = app.add_instrument("Lead".into(), None).unwrap();
+        let note = |id: &str| MidiNote { id: id.into(), pitch: 60, step: 0.0, len: 1.0, vel: 0.8, extra: BTreeMap::new() };
+        let last = app.doc.total_bars() - 1;
+        assert!(app.set_midi_note(Some("late".into()), track.clone(), note("n1"), Some(last + 1)).is_err());
+        app.set_midi_note(Some("late".into()), track.clone(), note("n1"), Some(last)).unwrap();
+        app.set_midi_note(Some("late".into()), track, note("n2"), Some(0)).unwrap();
+        let clip = app.doc.clips.as_ref().unwrap().iter().find(|c| c.id == "late").unwrap();
+        assert_eq!((clip.start_bar, clip.notes.len()), (last, 2));
         assert!(app.undo_once().unwrap());
         assert!(app.redo_once().unwrap());
         app.proposals.proposals.push(serde_json::from_value(json!({

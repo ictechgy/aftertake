@@ -83,6 +83,8 @@ pub enum SongCommand {
     RequestText { id: String },
     /// The request text went to the clipboard.
     RequestCopied,
+    /// marks.json as it would be written now, for a copy kept elsewhere when it cannot be saved. Writes nothing.
+    MarksRecovery,
     /// 숨기기 on AI markers.
     RemoveAiMarks { ids: Vec<String> },
 
@@ -438,6 +440,7 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.request_copied();
             json!({})
         }
+        C::MarksRecovery => json!({"file": app.marks_file()}),
         C::RemoveAiMarks { ids } => {
             let ids: BTreeSet<String> = ids.into_iter().collect();
             app.remove_ai_marks(&ids, deck);

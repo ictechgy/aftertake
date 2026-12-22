@@ -49,6 +49,9 @@ public sealed class CoreException : Exception
         "invalid_argument" or "invalid_state" or "invalid_audio" or "invalid_name" or
         "no_project" or "missing_fixes" or "stale_fixes" or "engine_cancelled";
 
+    /// <summary>A project was not left because its marks.json could not be written: the edits are still in memory.</summary>
+    public bool IsUnsavedMarks => Code == "io" && Message.Contains("marks.json", StringComparison.OrdinalIgnoreCase);
+
     public CoreException(string code, string message) : base(message)
     {
         Code = code;

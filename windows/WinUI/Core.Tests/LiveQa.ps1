@@ -22,7 +22,7 @@ function Invoke-Button($btn) {
 
 $script:visible = ''
 $script:controlId = ''
-foreach ($id in @('Overflow', 'Phone', 'Notices', 'Pane.Marks', 'Pane.Master')) {
+foreach ($id in @('Overflow', 'Phone', 'Notices', 'Pane.Marks', 'Pane.Master', 'BackToLibrary', 'Retake.Record', 'Retake.Discard')) {
     $script:controlId = $id
     $item = Require-ShellControl 1 $id -Menu:($id -in @('Phone', 'Notices'))
     if ($item.Current.AutomationId -ne $id) { throw "Missing $id" }
@@ -37,6 +37,12 @@ foreach ($labels in @($ko, $en)) {
     Require-Button 1 $NewBeatNames -TimeoutMs 500 | Out-Null
     $script:visible = $labels[$keys[$S_RETAKE_BTN]]
     Require-Button 1 $RetakeNames -TimeoutMs 500 | Out-Null
+    $script:visible = $labels[$keys[$S_SONGS]]
+    Require-Button 1 $BackNames -TimeoutMs 500 | Out-Null
+    $script:visible = $labels[$keys[$S_HUMANIZE]]
+    Require-Button 1 $HumanizeNames -TimeoutMs 500 | Out-Null
+    $script:visible = $labels[$keys[$S_EXPORT_SONG]]
+    Require-Button 1 $ExportNames -TimeoutMs 500 | Out-Null
 
     $script:visible = $labels[$keys[$S_DETAIL]]
     $script:expanded = $labels[$keys[$S_SPECTRUM]]

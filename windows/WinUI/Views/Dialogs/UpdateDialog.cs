@@ -22,7 +22,7 @@ internal static class UpdateDialog
     }
 
     public static async Task<UpdateInfo?> ShowAsync(
-        FrameworkElement root,
+        IWorkbench host,
         UpdateChecker checker,
         UpdateCheckResult? initialResult,
         Action<UpdateInfo?> onAvailable)
@@ -61,13 +61,11 @@ internal static class UpdateDialog
 
         var dialog = new ContentDialog
         {
-            RequestedTheme = Ui.Theme,
             Title = Strings.T("업데이트"),
             Content = body,
             PrimaryButtonText = Strings.T("다운로드 페이지 열기"),
             CloseButtonText = Strings.T("닫기"),
             DefaultButton = ContentDialogButton.Close,
-            XamlRoot = root.XamlRoot,
         };
 
         UpdateCheckResult? current = initialResult;
@@ -133,7 +131,7 @@ internal static class UpdateDialog
             else ApplyResult(current);
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await host.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
             OpenAllowedUrl(targetUrl);
 
         return current?.Status == UpdateCheckStatus.Available ? current.Update : null;

@@ -307,6 +307,8 @@ impl SongApp {
         json!({
             "has_stems": self.stems.is_some(),
             "generation": self.stems.as_ref().and_then(|s| s.generation.clone()),
+            "part_count": self.stems.as_ref().map(|s| s.present().len()),
+            "at": self.stems.as_ref().and_then(|s| s.at.clone()),
             "running": self.stem_job.map(StemJob::raw),
             "provider": source.and_then(|s| s.provider.clone()),
             "tool": source.and_then(|s| s.tool.clone()),

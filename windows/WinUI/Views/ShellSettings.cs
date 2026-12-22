@@ -18,6 +18,7 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer? _aiTimer;
     private Button? _aiPill;
     private Connection? _aiStatus;
+    private bool _aiCompact;
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -73,7 +74,7 @@ public sealed partial class MainWindow
         await Safe(async () =>
         {
             if (_tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0))
-                SwitchLanguage(await FirstLaunchLanguageDialog.ShowAsync(_root));
+                SwitchLanguage(AppLanguages.FirstChoice(await FirstLaunchLanguageDialog.ShowAsync(this), App.SystemLanguage));
             if (!_disposed) StartTour(true);
         });
     }
@@ -83,17 +84,21 @@ public sealed partial class MainWindow
         try { _prefs.Save(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            _ = Alert("AfterTake", EngineJobs.ErrorMessage(e));
+            Notify(EngineJobs.ErrorMessage(e));
         }
     }
 
     private void SwitchLanguage(string code)
     {
+        string before = App.LanguageTag();
         _prefs.Language = code;
         _prefs.LanguagePromptSeen = true;
         App.ApplyLanguage();
         SavePreferences();
+        if (_viewKind == WorkbenchView.Song) SendNoteWords();
         RedrawShell();
+        if (_projectDir is not null && App.LanguageTag() != before)
+            Notify(T("언어를 바꿨어요. 엔진이 쓰는 일부 문구는 곡 목록으로 돌아가면 새 언어로 바뀌어요."), severity: InfoBarSeverity.Informational);
     }
 
     // The v1 core accepts lang only at creation. Never tear down playback, an edit stack or an import.
@@ -167,8 +172,10 @@ public sealed partial class MainWindow
                 return Task.CompletedTask;
             }));
             menu.Items.Add(MenuItem(T("발매 전 점검표…"), ShowChecklistAsync));
-            menu.Items.Add(MenuItem(T("되돌리기"), async () => { _core.Undo(); await RefreshStateAsync(); }));
+            menu.Items.Add(MenuItem(T("되돌리기"), () => ChangeSong(() => _core.Undo())));
+            menu.Items.Add(MenuItem(T("다시 실행"), () => ChangeSong(() => _core.Redo())));
             menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(MenuItem(T("단축키 보기…"), () => ShortcutsDialog.ShowAsync(this), "Shortcuts"));
         }
         if (!library)
         {
@@ -190,7 +197,7 @@ public sealed partial class MainWindow
 
     private async Task ShowSetupAsync()
     {
-        await SetupGuideDialog.ShowAsync(_root);
+        await SetupGuideDialog.ShowAsync(this);
         UpdateAiStatus();
     }
 
@@ -199,6 +206,7 @@ public sealed partial class MainWindow
         _aiPill = Named(OutlineButton("", () => _ = Safe(ShowSetupAsync)), T("AI 연결"), "AiSetup");
         _aiPill.CornerRadius = new CornerRadius(20);
         _aiStatus = null;
+        _aiCompact = false;
         UpdateAiStatus();
         return _aiPill;
     }
@@ -209,8 +217,17 @@ public sealed partial class MainWindow
         var status = SetupGuideDialog.Status();
         if (_aiStatus == status) return;
         _aiStatus = status;
-        bool connected = status == Connection.Connected;
-        _aiPill.Content = Row(6, Label("●", 10, color: connected ? "AfterTakeWaveNowBrush" : "AfterTakeDimBrush"),
-            Label(T(connected ? "AI 연결됨" : "AI 연결"), 12, true));
+        ShowAiWord();
+    }
+
+    /// <summary>A light and a word; the light alone where the bar has no room (the name and the tip still say it).</summary>
+    private void ShowAiWord()
+    {
+        if (_aiPill == null) return;
+        bool connected = _aiStatus == Connection.Connected;
+        string word = T(connected ? "AI 연결됨" : "AI 연결");
+        var light = Label("●", 10, color: connected ? "AfterTakeWaveNowBrush" : "AfterTakeDimBrush");
+        _aiPill.Content = _aiCompact ? light : Row(6, light, Label(word, 12, true));
+        ToolTipService.SetToolTip(_aiPill, word);
     }
 }

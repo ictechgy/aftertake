@@ -68,6 +68,18 @@ internal interface IWorkbench
 
     Task Alert(string title, string message);
 
+    /// <summary>A bar in the window: nothing waits for it.</summary>
+    void Notify(string message, string? title = null, InfoBarSeverity severity = InfoBarSeverity.Error);
+
+    /// <summary>Shows a dialog when those before it are closed (never one from inside another that is still open).</summary>
+    Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog);
+
+    /// <summary>Saving the finished song, as the bar's button does.</summary>
+    Task SaveSongAsync();
+
+    /// <summary>Esc: closes the tool that is open in the marker's page, else the marker.</summary>
+    Task StepBackAsync();
+
     /// <summary>A button whose click runs through <see cref="Safe"/>.</summary>
     Button Button(string label, Func<Task> action);
 
