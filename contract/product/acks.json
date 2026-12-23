@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "about": "What the owner looked at or listened to (ack), and what the owner put off and until when (waiver). Only the owner's word goes in here: scripts/harness.py ack and waive add to the end, and nothing is taken out. An ack is of a git tree and lasts until a file that asks for its gate changes. A waiver lasts until its day, and a release takes none. No song names and nothing private: this file is public.",
+  "acks": []
+}

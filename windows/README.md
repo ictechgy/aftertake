@@ -76,7 +76,7 @@ To type-check the Windows-only code on a Mac: `rustup target add x86_64-pc-windo
 part is not compiled for that target on a Mac (no MSVC headers): the build script says so and goes on, which
 is enough for `cargo check` and not for a build. The DLL itself is built on Windows.
 
-CI: `.github/workflows/windows-core.yml` (macOS and Windows): tier 0, test, clippy, the release library, its
+CI: `.github/workflows/windows-core.yml` (macOS and Windows; `ci.yml` calls it when a change needs it): tier 0, test, clippy, the release library, its
 export table against the header, the icon generator. The Windows run uploads `aftertake_core.dll` and
 `aftertake_core.h` as the artifact `aftertake-core-win-x64`. A second job (`winui-binding`, windows-latest,
 .NET 8) builds the library, writes the strings, and runs `WinUI/Core.Tests` against them (see "Checking
@@ -342,7 +342,13 @@ WAV project in the system temporary folder, then removes it.
 
 `harness.py ui-smoke` itself exits 0 for a run that could not be tested and says so in a warning; `--require-pass`
 makes that 3, and only a pass is 0. `windows-release.yml` gives it to every smoke, so a window nobody saw is not
-released.
+released. On a push the build stays green after `win.gui=BLOCKED_ENV`, and `completion` does not: it wants the word
+PASS, or the owner's answer to `win-live-qa`. With `--commit` the bundle's manifest has to name that commit and
+`git_dirty: false`, and `AfterTake.dll` and `aftertake_core.dll` have to be the files the result is of.
+
+`scripts/qa-win-live.ps1` is the same on the owner's PC, with a mouse, a microphone and the GPU. `-RequireFullPass`
+ends with 3 when something was skipped (PARTIAL or SKIPPED). `harness.py ack win-live-qa --note "..." --file
+qa-result.json` takes only a result that passed, of a bundle made from a commit with nothing changed beside it.
 
 In a smoke run (`AFTERTAKE_STRICT_XAML=1`) an exception nobody caught ends the app; for a user it is logged and
 the app goes on. `AFTERTAKE_AUDIO_OUTPUT=headless_clocked` plays into nothing on a machine without a sound device.

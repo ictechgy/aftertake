@@ -9,15 +9,27 @@
                                                          Windows: the app's own --ui-smoke, run apart and read strictly
                                                          (--require-pass, a release: a window nobody could test is no pass)
     scripts/harness.py parity-table                      contract/product/features.json as a table
-    scripts/harness.py report --evidence FILE [FILE ...] what those runs say about this commit, on one screen
+    scripts/harness.py report --evidence FILE [FILE ...] what those runs say about this commit, on one screen (no verdict)
 
-What is checked is written down in contract/product/*.json: features, AutomationIds, invariants, gates. This script holds
-those files to the source, so they cannot drift from it.
+    scripts/harness.py plan [--base origin/main] [--paths GLOB ...] [--all] [--github-output]
+                                                         what a change has to show, and where that is run
+    scripts/harness.py verify-done [--base origin/main] [--run] [--stage done|release] [--open TEXT] [--expect GLOB ...]
+                                                         the receipt: whether it may be called done (scripts/completion.py)
+    scripts/harness.py review --verdict approve|changes --by ID --author ID
+                                                         somebody else's word on the tree here, as a line for a commit message
+    scripts/harness.py ack GATE --note TEXT [--file qa-result.json]
+    scripts/harness.py waive GATE --reason TEXT --days N the owner's word on a soft gate: looked at, or put off until a day
+    scripts/harness.py completion-status --commit SHA --repository OWNER/NAME [--branch main]
+    scripts/harness.py previous-release [--tag TAG]      for a release: what CI said of a commit, and where the last one was
+
+What is checked is written down in contract/product/*.json: features, AutomationIds, invariants, gates, and what a change
+has to show (completion-policy.json). This script holds those files to the source, so they cannot drift from it.
 
 A step ends in one of four ways: pass, fail, blocked_env (this machine cannot run it) and skip (not run here). Only
 pass is a pass. Exit code: 0 all passed, 1 something failed, 3 nothing failed but something was not tested.
 
-Python 3.9+, standard library only. Nothing here goes online or changes the checkout.
+Python 3.9+, standard library only. Nothing here changes the checkout (ack and waive add to acks.json), and only
+completion-status goes online, through gh.
 """
 from __future__ import annotations
 
@@ -25,6 +37,7 @@ import argparse
 import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import platform
@@ -38,10 +51,14 @@ from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import completion  # noqa: E402  (what a change has to show)
+import render  # noqa: E402  (the receipt on one screen)
+
 PRODUCT = "contract/product"
 PASS, FAIL, BLOCKED, SKIP = "pass", "fail", "blocked_env", "skip"
 OK, FAILED, NOT_TESTED = 0, 1, 3
-EVIDENCE_VERSION = 1
+EVIDENCE_VERSION = completion.EVIDENCE_VERSION
 
 
 class Outcome(NamedTuple):
@@ -514,6 +531,14 @@ def environment_step(root: Path = ROOT) -> Outcome:
 RELEASE = "windows-release.yml"
 
 
+def check_uploads(name: str, text: str) -> Problems:
+    """A result that is not there is a failure, and not an upload of nothing."""
+    found = Problems()
+    uploads, strict = text.count("actions/upload-artifact@"), len(re.findall(r"if-no-files-found:\s*error\b", text))
+    found.need(uploads == strict, f"{name}: {uploads} uploads, {strict} with if-no-files-found: error")
+    return found
+
+
 def check_release(name: str, text: str) -> Problems:
     """What is released has shown its window: each start of the app has its smoke, and only a pass goes on. PowerShell goes on
     after a program that failed, so the exit code and the result are each looked at right after the run."""
@@ -530,9 +555,103 @@ def check_release(name: str, text: str) -> Problems:
         out = re.search(r"--out\s+(\S+)", line)
         said = out and re.search(rf"{re.escape(out.group(1))} \| ConvertFrom-Json\)\.status -ne [\x27\"]pass[\x27\"]\) \{{ throw", after)
         found.need(said, f"{where}: nothing checks that its result says pass")
-    uploads, strict = text.count("actions/upload-artifact@"), len(re.findall(r"if-no-files-found:\s*error\b", text))
-    found.need(uploads == strict, f"{name}: {uploads} uploads, {strict} with if-no-files-found: error")
+    found += check_uploads(name, text)
     found.need("continue-on-error" not in text, f"{name}: continue-on-error, so a release could go on after a failure")
+    return found
+
+
+def workflow_jobs(text: str) -> dict[str, str]:
+    """Each job with its lines. Enough YAML for files written like these: two spaces before a job, four before what it says."""
+    after = re.split(r"(?m)^jobs:[ \t]*$", text, maxsplit=1)
+    pieces = re.split(r"(?m)^  ([\w-]+):[ \t]*$", re.split(r"(?m)^(?=[^\s#])", after[1])[0]) if len(after) == 2 else [""]
+    return dict(zip(pieces[1::2], pieces[2::2]))
+
+
+def job_key(job: str, key: str) -> str:
+    """What a job says for a key: its line, with a list or a folded text on the lines after it joined to it."""
+    said = re.search(rf"(?m)^    {key}:[ \t]*([^\n]*)((?:\n(?:      [^\n]*|[ \t]*))*)", job)
+    return " ".join(f"{said[1]} {said[2]}".split()) if said else ""
+
+
+def words_of(text: str) -> set[str]:
+    return set(re.findall(r"[\w-]+", text))
+
+
+CI = "ci.yml"
+# What has to be in a job's workflow for its gate to mean something.
+PROOFS = {
+    "engine-tests.mac": "pytest", "engine-tests.win": "pytest", "core-tests": "cargo test", "app-tests": "swift test", "ios-tests": "xcodebuild test",
+    "mac-ui-smoke": "scripts/mac-ui-smoke.py", "strings-synced": "scripts/sync-strings.sh", "win-build": "scripts/build-win.ps1", "win-ui-smoke": "harness.py ui-smoke",
+}
+
+
+def check_ci(texts: dict[str, str], gates: dict) -> Problems:
+    """`completion` is the one check a change needs, so nothing may pass around it. GitHub counts a skipped job as passed: it
+    runs always, waits for every job, and no job behind it may be skipped or fail without a word."""
+    found = Problems()
+    text = texts.get(CI, "")
+    jobs = workflow_jobs(text)
+    if not found.need("plan" in jobs and "completion" in jobs, f"{CI}: has no jobs plan and completion: nothing says that a change is done"):
+        return found
+    plan, last, children = jobs["plan"], jobs["completion"], {name: job for name, job in jobs.items() if name not in ("plan", "completion")}
+    found.need("paths:" not in text and "paths-ignore:" not in text, f"{CI}: a path filter. The policy says what a change needs, and a push it leaves out would have no completion")
+    for event in ("push", "pull_request", "workflow_dispatch"):
+        found.need(re.search(rf"(?m)^  {event}:", text), f"{CI}: does not run on {event}")
+    found.need(job_key(last, "if") in ("always()", "${{ always() }}"), f"{CI}: completion runs only if: {job_key(last, 'if') or 'all before it passed'}. Skipped, it would count as passed")
+    found.need(words_of(job_key(last, "needs")) == {"plan", *children}, f"{CI}: completion waits for {sorted(words_of(job_key(last, 'needs')))}, not for {sorted({'plan', *children})}")
+    found.need(job_key(last, "name") in ("", "completion"), f"{CI}: the check is called completion")
+    for word in ("harness.py verify-done", "--needs", "--receipt-out", "toJSON(needs)", "actions/upload-artifact@", "fetch-depth: 0"):
+        found.need(word in last, f"{CI}: completion has no {word}")
+    for word in ("harness.py tier0", "harness.py plan", "--github-output", "fetch-depth: 0"):
+        found.need(word in plan, f"{CI}: plan has no {word}")
+    called = {}
+    for name, job in children.items():
+        file = re.fullmatch(r"\./\.github/workflows/([\w-]+\.yml)", job_key(job, "uses"))
+        if not found.need(file and file[1] in texts, f"{CI}: {name} calls no workflow of this repository"):
+            continue
+        called[name] = texts[file[1]]
+        found.need(words_of(job_key(job, "needs")) == {"plan"} and job_key(job, "if") == f"needs.plan.outputs.{name} == 'true'", f"{CI}: {name} runs when plan's {name} is 'true', and for no other reason")
+        found.need(re.search(rf"(?m)^      {name}: \$\{{\{{ steps\.\w+\.outputs\.{name} \}}\}}", plan), f"{CI}: plan does not hand on {name}")
+        head = called[name].split("\njobs:", 1)[0]
+        found.need(re.search(r"(?m)^  workflow_call:", head), f"{file[1]}: {CI} cannot call it (workflow_call)")
+        found.need(not re.search(r"(?m)^  (push|pull_request|schedule):", head), f"{file[1]}: also starts by itself. {CI} starts it when a change needs it")
+        for inner, lines in workflow_jobs(called[name]).items():
+            found.need(not job_key(lines, "if"), f"{file[1]}: {inner} may be skipped (if:), and that counts as passed")
+    for name, one in texts.items():
+        found.need(name == CI or "completion" not in workflow_jobs(one), f"{name}: another job called completion")
+        found.need(name not in (CI, *(re.sub(r".*/", "", job_key(j, "uses")) for j in children.values())) or "continue-on-error" not in one, f"{name}: continue-on-error, so a failure would not be one")
+    for gate, about in gates.items():
+        ci = about.get("ci") or {}
+        if ci.get("job") in called:
+            one = called[ci["job"]]
+            found.need(gate in PROOFS and PROOFS[gate] in one, f"{gate}: {PROOFS.get(gate, 'what proves it')} is not in the workflow of {ci['job']}")
+            out = ci.get("output")
+            found.need(not out or re.search(rf"value: \$\{{\{{ jobs\.[\w-]+\.outputs\.{out} \}}\}}", one) and re.search(rf"{out}: \$\{{\{{ steps\.", one), f"{gate}: the workflow of {ci.get('job')} does not hand on {out}")
+    return found
+
+
+def check_preflight(name: str, text: str) -> Problems:
+    """Nothing is built to be released, signed or published before the commit is done and the owner's checks are there."""
+    found = Problems()
+    jobs = workflow_jobs(text)
+    if not found.need("preflight" in jobs, f"{name}: no job preflight: a commit nobody finished could be released"):
+        return found
+    first = jobs["preflight"]
+    for word in ("harness.py completion-status", "harness.py verify-done", "--stage release", "harness.py previous-release", "fetch-depth: 0"):
+        found.need(word in first, f"{name}: preflight has no {word}")
+    needs = {job: words_of(job_key(lines, "needs")) for job, lines in jobs.items()}
+
+    def waits(job: str, seen: tuple = ()) -> bool:
+        return "preflight" in needs.get(job, ()) or any(waits(n, (*seen, job)) for n in needs.get(job, ()) if n not in seen)
+    for job, lines in jobs.items():
+        found.need(job == "preflight" or waits(job), f"{name}: {job} does not wait for preflight")
+        if job != "preflight" and re.search(r"\b(always|failure|cancelled)\(\)", job_key(lines, "if")):
+            # always() also runs after a job that failed: it has to look for itself
+            found.need("preflight" in needs[job] and "needs.preflight.result == 'success'" in job_key(lines, "if"), f"{name}: {job} runs always() and does not look at preflight's result")
+    publish = [job for job, lines in jobs.items() if "gh release upload" in lines or "gh release create" in lines]
+    found.need(publish, f"{name}: no job publishes")
+    for job in publish:
+        found.need(job_key(jobs[job], "environment").replace("name: ", "") == "release", f"{name}: {job} has no `environment: release`, where the owner approves it")
     return found
 
 
@@ -540,22 +659,46 @@ def check_workflows(root: Path) -> Problems:
     found = Problems()
     files = sorted((root / ".github" / "workflows").glob("*.yml"))
     found.need(files, "there are no workflows")
+    texts = {file.name: re.sub(r"(^|\s)#[^\n]*", r"\1", file.read_text(encoding="utf-8")) for file in files}
     for file in files:
-        text = re.sub(r"(^|\s)#[^\n]*", "", file.read_text(encoding="utf-8"))
+        text = texts[file.name]
         found.need("self-hosted" not in text, f"{file.name}: a self-hosted runner. This repository is public: a pull request could run code on that machine")
         found.need("pull_request_target" not in text, f"{file.name}: pull_request_target runs a stranger's code with this repository's rights")
         if file.name in ("mac-app.yml", "windows-core.yml"):
             found.need("harness.py tier0" in text, f"{file.name}: does not run tier0")
         checks, smokes = text.count("--self-check"), text.count("harness.py ui-smoke")
         found.need(not checks or smokes, f"{file.name}: starts AfterTake.exe --self-check and never shows its window (harness.py ui-smoke)")
+        if file.name != RELEASE:
+            found += check_uploads(file.name, text)
         if file.name == RELEASE:
             found += check_release(file.name, text)
+            found += check_preflight(file.name, text)
     found.need(any(file.name == RELEASE for file in files), f"{RELEASE} is not there: nothing says a release showed its window")
+    policy = root / completion.POLICY
+    found += check_ci(texts, json.loads(policy.read_text(encoding="utf-8"))["gates"] if policy.is_file() else {})
     return found
 
 
 def workflows_step(root: Path = ROOT) -> Outcome:
-    return check_workflows(root).outcome("no self-hosted runner; tier0 and the window smoke are wired in, and a release needs its pass")
+    return check_workflows(root).outcome("no self-hosted runner; completion waits for every job, and a release for completion, its window and the owner")
+
+
+def completion_step(root: Path = ROOT) -> Outcome:
+    """completion-policy.json and acks.json against everything they name."""
+    found = Problems()
+    try:
+        policy, acks, gates = (load(root, name) for name in ("completion-policy", "acks", "gates"))
+        for name, one in (("completion-policy", policy), ("acks", acks)):
+            found.need(one.get("schema_version") == 1 and one.get("about"), f"{name}.json: schema_version is not 1, or it does not say what it is")
+        files = [f for f in git_files("ls-files", "--cached", "--others", "--exclude-standard", root=root) if (root / f).is_file()]
+        jobs = workflow_jobs(read(root, f".github/workflows/{CI}"))
+        tier2 = next((t["steps"] for t in gates["tiers"] if t["tier"] == 2), [])
+        found += completion.check_policy(policy, files, {step: needs for step, (needs, _) in TIER1.items()}, tier2, jobs)
+        found += completion.check_acks(acks["acks"], completion.Rules(policy))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        found.append(f"not in the expected shape ({type(e).__name__}: {e})")
+        return found.outcome("")
+    return found.outcome(f"{len(files)} files in {len(policy['classes'])} classes, {len(policy['gates'])} gates, {len(acks['acks'])} answers of the owner's")
 
 
 def find_bash() -> Optional[str]:
@@ -574,7 +717,8 @@ def shell_step(root: Path = ROOT) -> Outcome:
     bash, found = find_bash(), Problems()
     if bash is None:
         return Outcome(FAIL, "bash was not found")
-    scripts = [p for p in git_files("ls-files", "--cached", "--others", "--exclude-standard", root=root) if p.endswith(".sh") and (root / p).is_file()]
+    scripts = [p for p in git_files("ls-files", "--cached", "--others", "--exclude-standard", root=root) if p.endswith(".sh") or p.startswith(".githooks/")]
+    scripts = [p for p in scripts if (root / p).is_file()]
     for path in scripts:
         code, said = run([bash, "-n"], stdin=(root / path).read_bytes().replace(b"\r\n", b"\n") if os.name == "nt" else (root / path).read_bytes(), timeout=60)
         found.need(code == 0, f"{path}: {said}")
@@ -595,8 +739,9 @@ def powershell_step(root: Path = ROOT) -> Outcome:
 
 
 # A child's words come through a pipe: without this a Windows Python writes them in the code page, and fails on Korean.
+# A hook's GIT_DIR and GIT_INDEX_FILE would have the tests' made-up repositories write into this one.
 def speaking_utf8() -> dict:
-    return {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    return {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "PYTHONIOENCODING": "utf-8"}
 
 
 # Text read or written without saying in which encoding works on a Mac and breaks on Windows: this makes it break here.
@@ -629,6 +774,7 @@ TIER0: dict[str, Callable[[], Outcome]] = {
     "winui-safety": script_step("lint-winui-xaml-safety.py"),
     "script-tests": script_tests,
     "product-spec": product_step,
+    "completion-policy": completion_step,
     "environment": environment_step,
     "workflows": workflows_step,
     "privacy": privacy_step,
@@ -688,6 +834,27 @@ def start_and_wait(command: list, said: Path, cwd: Path, env: dict, timeout: flo
     return code, said.read_text(encoding="utf-8", errors="replace").strip()
 
 
+def other_bundle(exe: Path, result: dict, commit: Optional[str]) -> Problems:
+    """Whether the result is of the files that are here (AfterTake.exe is only the start of the app: the app is AfterTake.dll,
+    the core aftertake_core.dll), and whether those were made from `commit` and nothing else."""
+    found = Problems()
+    found.need(result.get("exe_sha256") == sha256(exe), "the result is of another AfterTake.exe")
+    for name, key in (("AfterTake.dll", "app_sha256"), ("aftertake_core.dll", "core_sha256")):
+        file = exe.parent / name
+        if file.is_file():
+            found.need(result.get(key) == sha256(file), f"the result is of another {name}")
+    if commit:
+        try:
+            manifest = json.loads((exe.parent / "bundle-manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            manifest = {}
+            found.append(f"bundle-manifest.json cannot be read ({type(e).__name__}): nothing says what the bundle was made from")
+        for where, made in (("result", result.get("git_commit")), ("manifest", manifest.get("git_commit"))):
+            found.need(made == commit, f"the bundle was made from {made}, not {commit} ({where})")
+        found.need(manifest.get("git_dirty") is False, f"the bundle was made with changes that are in no commit (git_dirty: {manifest.get('git_dirty')})")
+    return found
+
+
 def run_ui_smoke(exe: Path, out: Path, folder: Path, commit: Optional[str] = None, audio: str = "headless_clocked", timeout: float = 420) -> Outcome:
     env = sandbox_env(folder)
     env.update({"AFTERTAKE_TEST_UI_SMOKE": "1", "AFTERTAKE_STRICT_XAML": "1", "AFTERTAKE_AUDIO_OUTPUT": audio})
@@ -706,9 +873,7 @@ def run_ui_smoke(exe: Path, out: Path, folder: Path, commit: Optional[str] = Non
     outcome = judge_smoke(code, result, smoke_checks(ROOT))
     problems = Problems()
     if result is not None:
-        problems.need(result.get("exe_sha256") == sha256(exe), "the result is of another AfterTake.exe")
-        if commit:
-            problems.need(result.get("git_commit") == commit, f"the bundle was made from {result.get('git_commit')}, not {commit}")
+        problems += other_bundle(exe, result, commit)
     if problems:
         outcome = Outcome(FAIL, "\n".join([*problems, outcome.detail]), result)
     final = dict(result or {"schema_version": 1, "kind": "ui-smoke", "exit_code": code, "checks": []})
@@ -744,21 +909,41 @@ class Tier1(NamedTuple):
     out: Path                 # where a step puts files that are kept
 
 
-def suite(command: list, passed: str, timeout: float = 3600, total: Callable[[list], int] = sum) -> Callable[[Tier1], Outcome]:
-    """`passed`: what the tool says when tests ran; `total`: how its numbers add up (XCTest repeats them for every suite above). A suite that ran none is not a pass."""
+def pytest_count(said: str) -> tuple[int, int]:
+    return sum(map(int, re.findall(r"(\d+) passed", said))), sum(map(int, re.findall(r"(\d+) (?:skipped|xfailed|deselected)", said)))
+
+
+def cargo_count(said: str) -> tuple[int, int]:
+    rows = re.findall(r"test result: \w+\. (\d+) passed; \d+ failed; (\d+) ignored", said)
+    return sum(int(p) for p, _ in rows), sum(int(i) for _, i in rows)
+
+
+def xctest_count(said: str) -> tuple[int, int]:
+    """XCTest says it again for every suite above, and counts a skipped test as executed."""
+    ran = max([0, *map(int, re.findall(r"Executed (\d+) tests?", said))])
+    skipped = max([0, *map(int, re.findall(r"with (\d+) tests? skipped", said))])
+    return ran - skipped, skipped
+
+
+def suite(command: list, count: Callable[[str], tuple[int, int]], timeout: float = 3600, more: Optional[dict] = None) -> Callable[[Tier1], Outcome]:
+    """`count`: how many passed and how many were skipped, from the tool's own words. A suite in which none passed is not a pass,
+    and what it skipped is said beside what it passed. `more`: what the suite needs in its environment."""
     def step(t: Tier1) -> Outcome:
-        code, said = run(command, env=sandbox_env(t.folder), timeout=timeout)
-        count = total([0, *(int(n) for n in re.findall(passed, said))])
-        if code == 0 and not count:
-            return Outcome(FAIL, f"no tests ran\n{tail(said)}")
-        return Outcome(PASS, f"{count} tests") if code == 0 else Outcome(FAIL, f"exit {code}\n{tail(said, 60)}")
+        code, said = run(command, env={**sandbox_env(t.folder), **(more or {})}, timeout=timeout)
+        passed, skipped = count(said)
+        if code == 0 and passed <= 0:
+            return Outcome(FAIL, f"no tests ran ({skipped} skipped)\n{tail(said)}")
+        words = f"{passed} passed, {skipped} skipped"
+        return Outcome(PASS, words, {"tests": {"passed": passed, "skipped": skipped}}) if code == 0 else Outcome(FAIL, f"exit {code}: {words}\n{tail(said, 60)}")
     return step
 
 
 def win_smoke_step(t: Tier1) -> Outcome:
     if t.exe is None:
         return Outcome(SKIP, "no app to start: --exe <AfterTake.exe of a bundle>")
-    return run_ui_smoke(t.exe, t.out / "ui-smoke.json", t.folder / "win", None)
+    outcome = run_ui_smoke(t.exe, t.out / "ui-smoke.json", t.folder / "win", git("rev-parse", "HEAD"))
+    # The bundle is of a commit, which is not always what is in the folder now: whether it still counts is said by its tree.
+    return outcome._replace(data={**outcome.data, "git_tree": git("rev-parse", "HEAD^{tree}")}) if outcome.data else outcome
 
 
 def mac_smoke_step(t: Tier1) -> Outcome:
@@ -775,9 +960,11 @@ def mac_smoke_step(t: Tier1) -> Outcome:
 
 # step: (the system it needs, what it does)
 TIER1: dict[str, tuple[Optional[str], Callable[[Tier1], Outcome]]] = {
-    "engine-tests": (None, suite(["uv", "run", "--project", "engine", "pytest", "-q", "engine/tests"], r"(\d+) passed")),
-    "core-tests": (None, suite(["cargo", "test", "--config", "windows/.cargo/config.toml", "--manifest-path", "windows/Cargo.toml", "--locked"], r"(\d+) passed")),
-    "app-tests": ("Darwin", suite(["swift", "test", "--package-path", "app"], r"Executed (\d+) tests?", total=max)),
+    "engine-tests": (None, suite(["uv", "run", "--project", "engine", "pytest", "-q", "engine/tests"], pytest_count)),
+    # AFTERTAKE_REQUIRE_ENGINE: tests/real_engine.rs fails, and does not skip, when it finds no engine to start.
+    "core-tests": (None, suite(["cargo", "test", "--config", "windows/.cargo/config.toml", "--manifest-path", "windows/Cargo.toml", "--locked"], cargo_count,
+                               more={"AFTERTAKE_REQUIRE_ENGINE": "1"})),
+    "app-tests": ("Darwin", suite(["swift", "test", "--package-path", "app"], xctest_count)),
     "mac-ui-smoke": ("Darwin", mac_smoke_step),
     "win-ui-smoke": ("Windows", win_smoke_step),
 }
@@ -785,20 +972,25 @@ TIER1: dict[str, tuple[Optional[str], Callable[[Tier1], Outcome]]] = {
 
 # -- evidence -----------------------------------------------------------------------------------------------------
 
-def perform(steps: dict[str, Callable[[], Outcome]]) -> list[dict]:
+def perform(steps: dict[str, Callable[[], Outcome]], quiet: bool = False) -> list[dict]:
+    """`quiet`: only what did not pass is printed, and nothing a step says on the way."""
     done = []
     for name, step in steps.items():
         began = time.monotonic()
         try:
-            outcome = step()
+            with contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext():
+                outcome = step()
         except (Exception, SystemExit) as e:                       # a check that breaks has not passed
             outcome = Outcome(FAIL, f"{type(e).__name__}: {e}")
         ms = int((time.monotonic() - began) * 1000)
         row = {"id": name, "status": outcome.status, "detail": without_home(outcome.detail), "elapsed_ms": ms}
         if outcome.data:
-            keep = ("status", "exit_code", "unhandled_exceptions", "crash_log_lines", "git_commit", "exe_sha256", "app_sha256", "core_sha256", "app_source")
-            row["result"] = {k: outcome.data[k] for k in keep if k in outcome.data}
+            keep = ("status", "exit_code", "unhandled_exceptions", "crash_log_lines", "git_commit", "git_tree", "exe_sha256", "app_sha256", "core_sha256", "app_source")
+            result = {k: outcome.data[k] for k in keep if k in outcome.data}
+            row.update({k: v for k, v in (("result", result), ("tests", outcome.data.get("tests"))) if v})
         done.append(row)
+        if quiet and outcome.status == PASS:
+            continue
         lines = row["detail"].splitlines() or [""]
         print(f"{outcome.status.upper():<11} {name:<18} {ms / 1000:6.1f} s  {lines[0]}")
         for line in lines[1:]:
@@ -807,12 +999,15 @@ def perform(steps: dict[str, Callable[[], Outcome]]) -> list[dict]:
     return done
 
 
-def make_evidence(tier: int, steps: list[dict], artifacts: Iterable[Path] = ()) -> dict:
+def make_evidence(tier: int, steps: list[dict], tree_before: str, artifacts: Iterable[Path] = ()) -> dict:
+    """What a run was of: the files before it and after it, as git trees. A file that changed while it ran makes it of nothing."""
     changed = [line for line in git("status", "--porcelain").splitlines() if line.strip()]
     return {
         "schema_version": EVIDENCE_VERSION,
         "kind": "evidence",
         "tier": tier,
+        "tree_before": tree_before,
+        "tree_after": completion.tree_now(ROOT),
         "git_head": git("rev-parse", "HEAD"),
         "git_changed_files": len(changed),                         # tested with changes that are in no commit
         "made": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -839,8 +1034,10 @@ def judge_evidence(evidences: list[dict], head: str, gates: dict) -> tuple[str, 
     for n, e in enumerate(evidences, 1):
         where = f"evidence {n} ({e.get('system', '?')})"
         if e.get("kind") != "evidence" or e.get("schema_version") != EVIDENCE_VERSION or not isinstance(e.get("steps"), list) or not e["steps"]:
-            bad.append(f"{where}: not a result of this script")
+            bad.append(f"{where}: not a result of this script (version {EVIDENCE_VERSION})")
             continue
+        if completion.refused(e):
+            bad.append(f"{where}: a file changed while it ran, or it does not say which files it was of")
         if e.get("git_head") != head:
             bad.append(f"{where}: of commit {str(e.get('git_head'))[:12]}, not {head[:12]}")
         if e.get("git_changed_files") != 0:
@@ -852,7 +1049,7 @@ def judge_evidence(evidences: list[dict], head: str, gates: dict) -> tuple[str, 
             if state not in (PASS, FAIL, BLOCKED, SKIP) or name not in tiers.get(e.get("tier"), []):
                 bad.append(f"{where}: {name}: {state!r}")
                 continue
-            if state == PASS and (result.get("status", PASS) != PASS or result.get("exit_code", 0) != 0 or result.get("unhandled_exceptions", 0) != 0 or result.get("crash_log_lines", 0) != 0):
+            if completion.hollow(step):
                 bad.append(f"{where}: {name}: says pass over a result that is not one")
             if state == PASS and result.get("app_source") == "given":
                 state, step = SKIP, {"detail": f"an app given with --app: nothing says it was made from {head[:12]}"}
@@ -875,15 +1072,29 @@ def judge_evidence(evidences: list[dict], head: str, gates: dict) -> tuple[str, 
 
 # -- commands -----------------------------------------------------------------------------------------------------
 
-def finish(tier: int, steps: list[dict], args: argparse.Namespace, artifacts: Iterable[Path] = (), here: Optional[Callable[[str], bool]] = None) -> int:
+NOT_THE_VERDICT = "(완료 판정은 verify-done)"
+
+
+def finish(tier: int, steps: list[dict], args: argparse.Namespace, before: str, artifacts: Iterable[Path] = (), here: Optional[Callable[[str], bool]] = None) -> int:
     if args.evidence_out:
-        write_json(args.evidence_out, make_evidence(tier, steps, artifacts))
+        write_json(args.evidence_out, make_evidence(tier, steps, before, artifacts))
         print(f"evidence: {args.evidence_out}")
-    count = {s: sum(1 for x in steps if x["status"] == s) for s in (PASS, FAIL, BLOCKED, SKIP)}
     code = code_of(steps, here)
-    print(f"tier{tier}: {({OK: 'PASS', FAILED: 'FAIL', NOT_TESTED: 'INCOMPLETE'})[code]} - {count[PASS]} passed, {count[FAIL]} failed"
-          + "".join(f", {count[s]} {word}" for s, word in ((BLOCKED, "blocked"), (SKIP, "not run here")) if count[s]))
+    print(summary(tier, steps, code, here))
     return code
+
+
+def summary(tier: int, steps: list[dict], code: int, here: Optional[Callable[[str], bool]] = None) -> str:
+    """One line. What did not run is there by name: a pass on a Mac says nothing about Windows."""
+    names = {s: [x["id"] for x in steps if x["status"] == s] for s in (PASS, FAIL, BLOCKED, SKIP)}
+    other = [n for n in names[SKIP] if here and not here(n)]
+    parts = ((names[BLOCKED], "this computer cannot run"), (other, f"not run on {platform.system()}"), ([n for n in names[SKIP] if n not in other], "left out"))
+    return (f"tier{tier}: {({OK: 'PASS', FAILED: 'FAIL', NOT_TESTED: 'INCOMPLETE'})[code]} {NOT_THE_VERDICT} - {len(names[PASS])} passed, {len(names[FAIL])} failed"
+            + "".join(f"; {words}: {', '.join(some)}" for some, words in parts if some))
+
+
+def tree_before(args: argparse.Namespace) -> str:
+    return completion.tree_now(ROOT) if args.evidence_out else ""
 
 
 def cmd_privacy(args: argparse.Namespace) -> int:
@@ -897,7 +1108,8 @@ def cmd_privacy(args: argparse.Namespace) -> int:
 
 
 def cmd_tier0(args: argparse.Namespace) -> int:
-    return finish(0, perform(TIER0), args)
+    before = tree_before(args)
+    return finish(0, perform(TIER0), args, before)
 
 
 def cmd_tier1(args: argparse.Namespace) -> int:
@@ -923,8 +1135,9 @@ def cmd_tier1(args: argparse.Namespace) -> int:
             if args.only and name not in args.only:
                 return lambda: Outcome(SKIP, "left out (--only)")
             return lambda: step(t)
+        before = tree_before(args)
         steps = perform({name: bind(name) for name in TIER1})
-        return finish(1, steps, args, [t.exe] if t.exe else [], chosen)
+        return finish(1, steps, args, before, [t.exe] if t.exe else [], chosen)
 
 
 def smoke_exit(status: str, require_pass: bool) -> int:
@@ -970,7 +1183,8 @@ def cmd_report(args: argparse.Namespace) -> int:
             evidences.append({})
     head = args.head or git("rev-parse", "HEAD")
     verdict, why = judge_evidence(evidences, head, load(ROOT, "gates"))
-    print(f"{verdict}  {head[:12]}")
+    tiers = sorted({str(e.get("tier", "?")) for e in evidences})
+    print(f"tier {', '.join(tiers)}: {verdict} {NOT_THE_VERDICT}  {head[:12]}")
     for e in evidences:
         steps = [s for s in e.get("steps") or [] if isinstance(s, dict)]
         passed = sum(s.get("status") == PASS for s in steps)
@@ -982,6 +1196,164 @@ def cmd_report(args: argparse.Namespace) -> int:
     if len(why) > 20:
         print(f"  - and {len(why) - 20} more")
     return {"PASS": OK, "FAIL": FAILED}.get(verdict, NOT_TESTED)
+
+
+# -- whether a change is done ---------------------------------------------------------------------------------------
+
+EVIDENCE_FOLDER = ROOT / "build" / "evidence"
+
+
+def how(gate: str, about: dict) -> str:
+    """Where a gate is run."""
+    here = about.get("system") in (None, platform.system())
+    if gate == "tier0":
+        return "verify-done이 직접 돌림"
+    if gate == "review":
+        return "쓴 쪽이 아닌 검토자: harness.py review"
+    if about.get("level"):
+        return {"OWNER_ACK": "주인: harness.py ack / waive"}.get(about["level"], "알림")
+    return f"여기: harness.py tier1 --only {about['step']}" if about.get("step") and here else f"CI: {about['ci']['job']}"
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    if args.paths:                                       # before the work: these files, or files with these names
+        tracked = git_files("ls-files", root=ROOT)
+        paths = [f for p in args.paths for f in ([t for t in tracked if completion.glob(p).match(t)] or [p])]
+        needs, count = change.rules.plan(paths), len(paths)
+    else:
+        needs, count = change.needs(args.all), len(change.changed)
+        paths = list(change.changed)
+    jobs = completion.jobs((g for g in needs if change.rules.hard(g)), change.rules)
+    print(f"plan  {change.began[:7]}부터 {count}개 파일: {', '.join(change.rules.classes(paths))}")
+    for gate, files in needs.items():
+        about = change.rules.forms(gate)[0]
+        print(f"  {'HARD' if change.rules.hard(gate) else 'SOFT'}  {gate:<18} {how(gate, about):<44} {completion.some(files)}")
+    print(f"  CI 작업: {', '.join(sorted(jobs))}")
+    if args.github_output and os.environ.get("GITHUB_OUTPUT"):
+        every = completion.jobs(change.rules.gates(), change.rules) - {"plan"}
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8", newline="\n") as f:
+            f.write("".join(f"{job}={'true' if job in jobs else 'false'}\n" for job in sorted(every)))
+    return OK
+
+
+def tier0_now(tree: str) -> completion.Look:
+    steps = perform(TIER0, quiet=True)
+    bad = [s["id"] for s in steps if s["status"] != PASS]
+    if completion.tree_now(ROOT) != tree:
+        return completion.Look(FAIL, "도는 동안 파일이 바뀜")
+    return completion.Look(FAIL, ", ".join(bad)) if bad else completion.Look(PASS, f"방금 돌림, {len(steps)}개")
+
+
+def run_missing(change: completion.Change, args: argparse.Namespace) -> None:
+    """The steps of tier 1 this change needs, this computer can run and nothing here has passed yet."""
+    records, todo = completion.read_records(args.evidence_dir), []
+    for gate in change.needs(args.all):
+        for about in change.rules.forms(gate):
+            if about.get("step") and about.get("system") in (None, platform.system()) and completion.of_steps(gate, about, records, change).status != PASS:
+                todo.append(about["step"])
+    todo = [step for step in dict.fromkeys(todo) if step != "win-ui-smoke" or args.exe]
+    if todo:
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = args.evidence_dir / f"tier1-{platform.system()}-{stamp}.json"
+        cmd_tier1(argparse.Namespace(only=todo, exe=args.exe, app=None, keep=False, evidence_out=out))
+
+
+def receipt_of(args: argparse.Namespace) -> dict:
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    needs = tier0 = None
+    if args.needs:
+        needs = json.loads(args.needs if args.needs.lstrip().startswith("{") else Path(args.needs).read_text(encoding="utf-8"))
+    elif args.stage == "done":
+        tier0 = tier0_now(change.tree)
+        if args.run_first:
+            run_missing(change, args)
+            if completion.tree_now(ROOT) != change.tree:
+                raise RuntimeError("도는 동안 파일이 바뀜: 다시 돌릴 것")
+    return completion.verify(change, records=completion.read_records(args.evidence_dir), author=args.author, tier0=tier0, needs=needs,
+                             trusted=os.environ.get("GITHUB_ACTIONS") == "true", system=platform.system(), everything=args.all, stage=args.stage,
+                             expect=args.expect or (), opened=args.open or ())
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    try:
+        receipt = receipt_of(args)
+    except (Exception, SystemExit) as e:                               # a check that breaks has not passed, and leaves its receipt too
+        receipt = completion.crashed(f"{type(e).__name__}: {e}", args.stage)
+    receipt["judge_sha256"] = {name: sha256(Path(__file__).with_name(name)) for name in ("harness.py", "completion.py", "render.py")}
+    receipt["ci_run"] = os.environ.get("GITHUB_RUN_ID")
+    receipt = json.loads(without_home(json.dumps(receipt, ensure_ascii=False)))
+    write_json(args.receipt_out or ROOT / "build" / "receipt" / f"{receipt['tree'][:12] or 'broken'}.json", receipt)
+    print(render.text(receipt))
+    if args.markdown:
+        with open(args.markdown, "a", encoding="utf-8", newline="\n") as f:
+            f.write(render.markdown(receipt) + "\n")
+    return receipt["exit_code"]
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    for who in (args.by, args.author):
+        if not re.fullmatch(r"[^\s=]+", who):
+            raise SystemExit(f"{who!r}: an ID is one word")
+    if completion.same_name(args.by, args.author):
+        raise SystemExit(f"{args.by} wrote it: somebody else reviews it")
+    tree = completion.tree_now(ROOT)
+    made = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record = {"schema_version": 1, "kind": "review", "tree": tree, "verdict": args.verdict, "reviewer": args.by, "author": args.author, "made": made, "note": without_home(args.note)}
+    file = args.evidence_dir / f"review-{tree[:12]}-{re.sub(r'[^0-9A-Za-z.-]', '_', args.by)}.json"
+    write_json(file, record)
+    print(f"review: {file.name}. CI reads only the message of a commit in the change (git commit --allow-empty will do), with this line:")
+    print(f"Reviewed-Tree: {tree} {args.verdict} by={args.by} author={args.author}")
+    return OK
+
+
+def add_answer(change: completion.Change, record: dict) -> int:
+    file = load(ROOT, "acks")
+    file["acks"] = completion.with_record(file["acks"], record, change.rules)
+    write_json(ROOT / completion.ACKS, file)
+    print(f"{completion.ACKS}: {json.dumps(record, ensure_ascii=False)}")
+    print("This is the owner's word. Commit it as its own commit.")
+    times = completion.waived_since_look(record["gate"], file["acks"])
+    if times > 1:
+        print(f"warning: {record['gate']} has now been put off {times} times without a look at it")
+    return OK
+
+
+def cmd_ack(args: argparse.Namespace) -> int:
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    tree, proof = completion.tree_of("HEAD", ROOT), None
+    loose = [f for f in completion.changed_files(tree, change.tree, ROOT) if f != completion.ACKS]
+    if loose:
+        raise SystemExit(f"commit first: {completion.some(loose)} is in no commit, and an ack is of one")
+    if change.rules.said(args.gate, "record") == "qa-win-live":
+        if not args.file:
+            raise SystemExit(f"{args.gate} is answered with the qa-result.json of scripts/qa-win-live.ps1 (--file)")
+        result = json.loads(args.file.read_text(encoding="utf-8-sig"))
+        problems = completion.live_qa_problems(args.gate, result)
+        if not problems:
+            tree = completion.tree_of(result["git_commit"], ROOT)
+            if not change.counts(tree, args.gate):
+                problems = [f"it is of {result['git_commit'][:12]}, and files that ask for {args.gate} have changed since"]
+        if problems:
+            raise SystemExit(f"{args.file.name} is no pass: " + "; ".join(problems))
+        proof = {"file": args.file.name, "sha256": sha256(args.file), "commit": result["git_commit"]}
+    return add_answer(change, completion.ack(args.gate, args.note, tree, completion.today_utc(), proof))
+
+
+def cmd_waive(args: argparse.Namespace) -> int:
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    return add_answer(change, completion.waiver(args.gate, args.reason, args.days, completion.today_utc()))
+
+
+def cmd_completion_status(args: argparse.Namespace) -> int:
+    said = completion.completion_said(completion.commit_of(args.commit, ROOT), args.repository, args.branch)
+    print(f"completion={({PASS: 'PASS', FAIL: 'FAIL'}).get(said.status, 'NOT_THERE')}: {said.why}")
+    return {PASS: OK, FAIL: FAILED}.get(said.status, NOT_TESTED)
+
+
+def cmd_previous_release(args: argparse.Namespace) -> int:
+    print(completion.previous_release(ROOT, args.tag))
+    return OK
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1014,6 +1386,55 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--evidence", type=Path, nargs="+", required=True)
     p.add_argument("--head", help="the commit it has to be of (default: the one checked out)")
     p.set_defaults(run=cmd_report)
+
+    base = "where the change began: a branch or a commit, or auto (what GitHub says of the event)"
+    p = sub.add_parser("plan", help="what a change has to show, and where that is run")
+    p.add_argument("--base", default="origin/main", help=base)
+    p.add_argument("--paths", nargs="+", metavar="GLOB", help="ask about these files instead, before changing them")
+    p.add_argument("--all", action="store_true", help="every gate CI can run")
+    p.add_argument("--github-output", action="store_true", help="say which jobs run, in $GITHUB_OUTPUT")
+    p.set_defaults(run=cmd_plan)
+    p = sub.add_parser("verify-done", help="the receipt: whether this change may be called done")
+    p.add_argument("--base", default="origin/main", help=base)
+    p.add_argument("--evidence-dir", type=Path, default=EVIDENCE_FOLDER)
+    p.add_argument("--run", dest="run_first", action="store_true", help="first run what is missing and this computer can run")
+    p.add_argument("--exe", type=Path, help="Windows, with --run: the AfterTake.exe of a bundle made from HEAD")
+    p.add_argument("--stage", choices=["done", "release"], default="done", help="release: the owner's answers since the last release, none of them put off")
+    p.add_argument("--all", action="store_true", help="every gate CI can run, not only what the change asks for")
+    p.add_argument("--needs", metavar="JSON", help="CI: toJSON(needs), or a file with it, instead of the runs on this computer")
+    p.add_argument("--author", default="", help="who wrote the change: that one's own review does not count")
+    p.add_argument("--expect", nargs="+", metavar="GLOB", help="the files the work was said to touch: others are shown")
+    p.add_argument("--open", action="append", metavar="TEXT", help="something not proven, for the receipt (may be given again)")
+    p.add_argument("--receipt-out", type=Path)
+    p.add_argument("--markdown", type=Path, help="add the receipt to this file, as Markdown")
+    p.set_defaults(run=cmd_verify)
+    p = sub.add_parser("review", help="somebody else's word on what is in the folder now")
+    p.add_argument("--verdict", choices=["approve", "changes"], required=True)
+    p.add_argument("--by", required=True, metavar="ID")
+    p.add_argument("--author", required=True, metavar="ID")
+    p.add_argument("--note", default="")
+    p.add_argument("--evidence-dir", type=Path, default=EVIDENCE_FOLDER)
+    p.set_defaults(run=cmd_review)
+    p = sub.add_parser("ack", help="the owner looked at it or listened to it, and it is fine")
+    p.add_argument("gate")
+    p.add_argument("--note", required=True)
+    p.add_argument("--file", type=Path, help="the qa-result.json, for a gate scripts/qa-win-live.ps1 answers")
+    p.add_argument("--base", default="origin/main", help=base)
+    p.set_defaults(run=cmd_ack)
+    p = sub.add_parser("waive", help="the owner puts a soft gate off until a day (a hard one cannot be)")
+    p.add_argument("gate")
+    p.add_argument("--reason", required=True)
+    p.add_argument("--days", type=int, required=True)
+    p.add_argument("--base", default="origin/main", help=base)
+    p.set_defaults(run=cmd_waive)
+    p = sub.add_parser("completion-status", help="what ci.yml's completion said of a commit (through gh)")
+    p.add_argument("--commit", required=True)
+    p.add_argument("--repository", required=True, metavar="OWNER/NAME")
+    p.add_argument("--branch", default="", help="only the runs of this branch")
+    p.set_defaults(run=cmd_completion_status)
+    p = sub.add_parser("previous-release", help="the newest v* tag before this commit, or the empty tree")
+    p.add_argument("--tag", default="", help="the tag being made, which is not the one before it")
+    p.set_defaults(run=cmd_previous_release)
     args = ap.parse_args(argv)
     return args.run(args)
 

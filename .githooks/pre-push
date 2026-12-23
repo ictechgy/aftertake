@@ -1,0 +1,13 @@
+#!/bin/sh
+# Before a push: the receipt of what is about to go. A FAIL stops the push. INCOMPLETE does not, because CI and the reviewer
+# come after it.
+#
+# Turn it on once per clone: git config core.hooksPath .githooks
+# It catches a slip and proves nothing: `git push --no-verify` goes around it. The `completion` check does not let go.
+unset $(git rev-parse --local-env-vars)
+cd "$(git rev-parse --show-toplevel)" || exit 1
+python3 scripts/harness.py verify-done --base origin/main </dev/null
+case $? in
+    0 | 3) exit 0 ;;
+    *) echo "pre-push: FAIL (above), so nothing was pushed" >&2; exit 1 ;;
+esac

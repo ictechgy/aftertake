@@ -70,6 +70,20 @@
       ]
     },
     {
+      "id": "H2",
+      "platform": "all",
+      "rule": "A change is called done only by a receipt: every hard gate its files ask for has a run or a review that still counts for them, a hard gate is never waived, nobody reviews their own work, and a change is held to the policy it started from as well as to its own.",
+      "fixed_in": "the commit that added this file's H2",
+      "tests": [
+        "scripts/tests/test_completion.py#test_a_change_cannot_take_out_its_own_gate",
+        "scripts/tests/test_completion.py#test_a_run_during_which_a_file_changed_counts_for_nothing",
+        "scripts/tests/test_completion.py#test_nobody_reviews_their_own_work",
+        "scripts/tests/test_completion.py#test_a_hard_gate_has_no_waiver",
+        "scripts/tests/test_completion.py#test_a_window_nobody_saw_is_incomplete",
+        "scripts/tests/test_harness.py#test_completion_waits_for_everything"
+      ]
+    },
+    {
       "id": "PRIVACY-01",
       "platform": "all",
       "rule": "No song, project, research note, home folder name, e-mail address or secret of a real person is in git, and a test run never opens a user's own projects or settings.",

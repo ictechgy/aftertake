@@ -19,6 +19,9 @@ click-through passed, the app logged no crash, and every stem benchmark passed (
 microphone skips the recording: gui_status then reads PARTIAL, not PASS. Anything
 else, a step that never reported included, is 1, and the run's folder is kept.
 
+-RequireFullPass is for a release: a run that skipped something (PARTIAL or SKIPPED)
+then ends with 3 instead of 0. A failure is 1 either way.
+
 The benchmark has two kinds of rows. A GPU row (DIRECTML_BENCH) passes only when
 stems.json says every session stayed on DirectML (execution_provider, cpu_fallback)
 and nvidia-smi answers. A CPU row (CPU_BENCH) is a model DirectML cannot run, SCNet: it
@@ -37,6 +40,7 @@ param(
     [string]$ModelSeedDir = '',
     [switch]$SkipStemsBench,
     [switch]$KeepRun,
+    [switch]$RequireFullPass,
     [switch]$LoadOnly
 )
 
@@ -380,7 +384,7 @@ function Get-StepId([string]$Name) { return ($Name -split '\.', 2)[0].Trim() }
 # The one place a run becomes PASS or FAIL. The names of what passed, failed and was skipped are held to the steps and
 # the benchmarks a run has to have ($RequiredGuiSteps, $BenchCases): nothing that did not run counts as passed.
 function Get-QaVerdict([string[]]$GuiPassed, [string[]]$GuiFailed, [string[]]$GuiSkipped, [int]$CrashLogLines,
-                       [string[]]$BenchPassed, [string[]]$BenchFailed, [bool]$SkipBench, [string]$ErrorText = '') {
+                       [string[]]$BenchPassed, [string[]]$BenchFailed, [bool]$SkipBench, [string]$ErrorText = '', [bool]$RequireFull = $false) {
     $passed = @($GuiPassed | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
     $failed = @($GuiFailed | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
     $skipped = @($GuiSkipped | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
@@ -405,6 +409,7 @@ function Get-QaVerdict([string[]]$GuiPassed, [string[]]$GuiFailed, [string[]]$Gu
 
     $code = 0
     if (($gui -eq 'FAIL') -or ($bench -eq 'FAIL') -or (-not [string]::IsNullOrEmpty($ErrorText))) { $code = 1 }
+    elseif ($RequireFull -and (($gui -ne 'PASS') -or ($bench -ne 'PASS'))) { $code = 3 }
     return [pscustomobject]@{
         gui_status = $gui; gui_missing = $missing; bench_status = $bench
         gpu_bench_status = $rows['gpu']; cpu_bench_status = $rows['cpu']; exit_code = $code
@@ -465,17 +470,19 @@ function Get-MicVerdict([int]$Devices, [bool]$Started, [bool]$Stopped) {
     return 'FAIL'
 }
 
-# The commit the bundle was built from, as its own manifest says it. Never guessed from the folder's git.
-function Get-BundleCommit([string]$BundleDir) {
+# What the bundle was built from, as its own manifest says it (git_commit, and git_dirty: with changes that are in no
+# commit). Never guessed from the folder's git.
+function Get-BundleFact([string]$BundleDir, [string]$Name) {
     $manifest = Join-Path $BundleDir 'bundle-manifest.json'
     if (-not (Test-Path -LiteralPath $manifest)) { return $null }
     try {
         $doc = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -eq $doc.PSObject.Properties['git_commit']) { return $null }
-        return $doc.git_commit
+        return Get-Field $doc $Name
     }
     catch { return $null }
 }
+
+function Get-BundleCommit([string]$BundleDir) { return Get-BundleFact $BundleDir 'git_commit' }
 
 function Get-Sha256([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
@@ -1297,7 +1304,7 @@ catch {
 if ($runRoot) { $crashLines = Get-CrashLogLines (Join-Path $runRoot 'crash.log') }
 $verdict = Get-QaVerdict -GuiPassed $script:GuiPassed.ToArray() -GuiFailed $script:GuiFailed.ToArray() -GuiSkipped $script:GuiSkipped.ToArray() `
     -CrashLogLines $crashLines -BenchPassed $script:BenchPassed.ToArray() -BenchFailed $script:BenchFailed.ToArray() `
-    -SkipBench ([bool]$SkipStemsBench) -ErrorText $runError
+    -SkipBench ([bool]$SkipStemsBench) -ErrorText $runError -RequireFull ([bool]$RequireFullPass)
 
 Write-Host '=== Summary ==='
 Write-Host ("LIVE_GUI_PASSED={0}" -f $script:GuiPassed.Count)
@@ -1330,7 +1337,9 @@ try {
         cpu_bench_status = $verdict.cpu_bench_status
         exit_code       = $exitCode
         crash_log_lines = $crashLines
+        full_pass_required = [bool]$RequireFullPass
         git_commit      = Get-BundleCommit $BundleDir
+        git_dirty       = Get-BundleFact $BundleDir 'git_dirty'
         exe_sha256      = Get-Sha256 $exe
         # AfterTake.exe only starts the program: this is the program.
         app_sha256      = Get-Sha256 (Join-Path (Split-Path -Parent $exe) 'AfterTake.dll')

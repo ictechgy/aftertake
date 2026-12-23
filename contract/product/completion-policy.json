@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "about": "What a change has to show before anyone may call it done. scripts/harness.py plan and verify-done read it; tier0 holds it to the source: every file in git is in a class, every pattern still names a file, every gate has something that proves it. A class lists files and the gates they ask for (`*` stays in one folder, `**` does not). A hard gate cannot be waived. A soft gate says why it is not hard. A change is judged by this file and by the one it started from together, so taking a gate out here does not get that same change past it.",
+  "limits": {
+    "waiver_days": 14,
+    "waiver_renewals": 1,
+    "open_waivers": 5
+  },
+  "classes": {
+    "docs": {
+      "paths": ["*.md", "contract/README.md", "windows/README.md", "app/Sources/CFFTConvolver/README.md"],
+      "not": ["CLAUDE.md", "AGENTS.md", "DESIGN.md", "THIRD_PARTY_NOTICES.md"],
+      "hard": [],
+      "soft": []
+    },
+    "rules": {
+      "paths": ["CLAUDE.md", "AGENTS.md", "DESIGN.md"],
+      "hard": [],
+      "soft": ["rules-read"]
+    },
+    "engine": {
+      "paths": ["engine/**"],
+      "hard": ["engine-tests.mac", "engine-tests.win"],
+      "soft": []
+    },
+    "engine-in-apps": {
+      "paths": ["engine/src/**", "engine/tests/fixtures/**", "engine/pyproject.toml", "engine/uv.lock"],
+      "hard": ["core-tests", "app-tests", "win-build"],
+      "soft": []
+    },
+    "mac": {
+      "paths": ["app/**"],
+      "not": ["app/Sources/CFFTConvolver/README.md"],
+      "hard": ["app-tests"],
+      "soft": []
+    },
+    "mac-app": {
+      "paths": ["app/Sources/**", "app/Resources/**", "app/Package.swift", "app/Package.resolved", "app/Localizable.xcstrings"],
+      "not": ["app/Sources/CFFTConvolver/README.md"],
+      "hard": ["mac-ui-smoke"],
+      "soft": []
+    },
+    "mac-look": {
+      "paths": ["app/Sources/AfterTake/UI/**", "app/Sources/AfterTake/AfterTakeApp.swift", "app/Sources/AfterTake/Beat/BeatAUWindow.swift", "app/Resources/Lottie/**"],
+      "hard": [],
+      "soft": ["eyes"]
+    },
+    "swift-text": {
+      "paths": ["app/Sources/**/*.swift", "app/Localizable.xcstrings", "app/translations.py", "scripts/sync-strings.sh", "scripts/apply-translations.py"],
+      "hard": ["strings-synced"],
+      "soft": []
+    },
+    "ios": {
+      "paths": ["ios/**", "app/Sources/AfterTakeCore/**", "app/Package.swift", "app/Package.resolved"],
+      "hard": ["ios-tests"],
+      "soft": []
+    },
+    "win-core": {
+      "paths": ["windows/core/**", "windows/Cargo.toml", "windows/Cargo.lock", "windows/.cargo/**"],
+      "hard": ["core-tests", "win-build", "win-ui-smoke"],
+      "soft": []
+    },
+    "win-core-reads": {
+      "paths": ["app/Sources/AfterTakeCore/Audio/Analysis.swift", "windows/WinUI/Core/**"],
+      "hard": ["core-tests"],
+      "soft": []
+    },
+    "win-ui": {
+      "paths": ["windows/WinUI/**", "windows/i18n/**", "global.json"],
+      "hard": ["win-build", "win-ui-smoke"],
+      "soft": []
+    },
+    "win-look": {
+      "paths": ["windows/WinUI/*.cs", "windows/WinUI/App.xaml", "windows/WinUI/Views/**", "windows/WinUI/Input/**", "windows/WinUI/State/**"],
+      "not": ["windows/WinUI/UiSmoke.cs", "windows/WinUI/SelfCheck.cs"],
+      "hard": [],
+      "soft": ["eyes", "win-live-qa"]
+    },
+    "contract": {
+      "paths": [
+        "contract/fixtures/**", "contract/cases/**", "contract/golden/**", "contract/schemas/**", "app/Sources/AfterTakeCore/Model/**",
+        "app/Sources/AfterTakeCore/Sync/LinkProtocol.swift", "windows/core/src/model/**", "windows/core/include/**"
+      ],
+      "hard": ["engine-tests.mac", "engine-tests.win", "core-tests", "app-tests", "ios-tests", "win-build", "review"],
+      "soft": []
+    },
+    "i18n-theme": {
+      "paths": ["app/Localizable.xcstrings", "app/translations.py", "windows/i18n/**", "app/Sources/AfterTake/UI/Theme.swift", "app/Sources/AfterTake/Model/AppLanguage.swift"],
+      "hard": ["app-tests", "core-tests", "win-build", "win-ui-smoke"],
+      "soft": []
+    },
+    "audio": {
+      "paths": [
+        "engine/src/aftertake_engine/_native/**", "engine/src/aftertake_engine/_stretch_native.py", "engine/src/aftertake_engine/bands.py",
+        "engine/src/aftertake_engine/beat/mix.py", "engine/src/aftertake_engine/chain.py", "engine/src/aftertake_engine/codec.py",
+        "engine/src/aftertake_engine/donors.py", "engine/src/aftertake_engine/limiter.py", "engine/src/aftertake_engine/master.py",
+        "engine/src/aftertake_engine/spectral.py", "engine/src/aftertake_engine/stems*.py", "engine/src/aftertake_engine/subroformer.py",
+        "app/Sources/AfterTakeCore/Audio/**", "app/Sources/AfterTake/Beat/BeatChannelDSP.swift", "app/Sources/AfterTake/Beat/BeatMixer.swift",
+        "app/Sources/AfterTake/Beat/BeatRoomIR.swift", "app/Sources/AfterTake/Beat/BeatVoices.swift", "app/Sources/CFFTConvolver/**",
+        "app/Sources/CTinySoundFont/**", "windows/core/src/audio/**", "windows/core/src/beat/**", "windows/core/native/**"
+      ],
+      "not": ["app/Sources/CFFTConvolver/README.md"],
+      "hard": ["review"],
+      "soft": ["listening"]
+    },
+    "gpu-stems": {
+      "paths": ["engine/src/aftertake_engine/stems*.py", "engine/src/aftertake_engine/subroformer.py", "engine/src/aftertake_engine/models.py"],
+      "hard": [],
+      "soft": ["win-gpu-stems"]
+    },
+    "spec": {
+      "paths": ["contract/product/**"],
+      "hard": [],
+      "soft": []
+    },
+    "judge": {
+      "paths": ["scripts/harness.py", "scripts/completion.py", "scripts/render.py", "contract/product/completion-policy.json", ".github/**", ".githooks/**"],
+      "hard": ["review", "engine-tests.mac", "engine-tests.win"],
+      "soft": []
+    },
+    "ci": {
+      "paths": [".github/workflows/ci.yml", ".github/workflows/engine.yml", ".github/workflows/mac-app.yml", ".github/workflows/windows-core.yml"],
+      "hard": ["engine-tests.mac", "engine-tests.win", "core-tests", "app-tests", "mac-ui-smoke", "strings-synced", "ios-tests", "win-build", "win-ui-smoke"],
+      "soft": []
+    },
+    "window-smoke": {
+      "paths": ["scripts/harness.py", "scripts/mac-ui-smoke.py", "scripts/build-app.sh"],
+      "hard": ["mac-ui-smoke"],
+      "soft": []
+    },
+    "packaging": {
+      "paths": [
+        "scripts/build-*", "scripts/bundle-*", "scripts/package-dmg.sh", "scripts/make-*", "scripts/sign-win.ps1", "windows/installer/**", "windows/SIGNING.md",
+        "LICENSE", "THIRD_PARTY_NOTICES.md", "engine/pyproject.toml", "engine/uv.lock", "windows/WinUI/AfterTake.csproj", "app/Resources/*.entitlements"
+      ],
+      "hard": ["engine-tests.mac", "engine-tests.win", "app-tests", "win-build", "review"],
+      "soft": []
+    },
+    "signing": {
+      "paths": [
+        "scripts/sign-win.ps1", "scripts/package-dmg.sh", "scripts/make-appcast.sh", "scripts/make-win-update-manifest.py", "windows/installer/**",
+        "windows/SIGNING.md", "app/Resources/*.entitlements", ".github/workflows/windows-release.yml"
+      ],
+      "hard": ["engine-tests.mac", "engine-tests.win", "review"],
+      "soft": []
+    },
+    "icon": {
+      "paths": ["app/Resources/AppIcon.icns", "scripts/export-winui-icons.py"],
+      "hard": ["engine-tests.mac", "engine-tests.win", "win-build"],
+      "soft": []
+    },
+    "win-tools": {
+      "paths": ["scripts/export-winui-*.py", "scripts/apply-translations.py", "scripts/generate-*.py", "scripts/check-core-exports.py", "scripts/*.ps1", "scripts/harness.py"],
+      "hard": ["win-build"],
+      "soft": []
+    },
+    "checks": {
+      "paths": [
+        "scripts/tests/**", "scripts/lint-winui-xaml-safety.py", "scripts/mac-ui-smoke.py", "scripts/qa-win-live.ps1", "windows/WinUI/UiSmoke.cs",
+        "windows/WinUI/SelfCheck.cs", "windows/WinUI/Core/SmokeReport.cs", "windows/WinUI/Core.Tests/LiveQa.ps1", ".gitignore"
+      ],
+      "hard": [],
+      "soft": ["checks-changed"]
+    },
+    "line-endings": {
+      "paths": [".gitattributes"],
+      "hard": ["engine-tests.win", "core-tests", "win-build"],
+      "soft": ["checks-changed"]
+    }
+  },
+  "gates": {
+    "tier0": {
+      "kind": "hard",
+      "always": true,
+      "ci": { "job": "plan" },
+      "leaves_open": "컴파일, 테스트, 창, 소리"
+    },
+    "engine-tests.mac": {
+      "kind": "hard",
+      "step": "engine-tests",
+      "system": "Darwin",
+      "ci": { "job": "engine" },
+      "leaves_open": "실제 곡, 실제 모델 가중치"
+    },
+    "engine-tests.win": {
+      "kind": "hard",
+      "step": "engine-tests",
+      "system": "Windows",
+      "ci": { "job": "engine" },
+      "leaves_open": "실제 곡, 실제 모델 가중치"
+    },
+    "core-tests": {
+      "kind": "hard",
+      "step": "core-tests",
+      "ci": { "job": "windows" },
+      "leaves_open": "실제 출력 장치 (시험은 헤드리스 출력)"
+    },
+    "app-tests": {
+      "kind": "hard",
+      "step": "app-tests",
+      "system": "Darwin",
+      "ci": { "job": "mac" },
+      "leaves_open": "실제 창, 실제 출력 장치"
+    },
+    "mac-ui-smoke": {
+      "kind": "hard",
+      "step": "mac-ui-smoke",
+      "system": "Darwin",
+      "ci": { "job": "mac" },
+      "leaves_open": "실행, 마커, 곡 열기, 설정 밖의 화면"
+    },
+    "strings-synced": {
+      "kind": "hard",
+      "ci": { "job": "mac" },
+      "leaves_open": "번역의 질"
+    },
+    "ios-tests": {
+      "kind": "hard",
+      "ci": { "job": "mac" },
+      "leaves_open": "실제 아이폰"
+    },
+    "win-build": {
+      "kind": "hard",
+      "ci": { "job": "windows" },
+      "leaves_open": "실제 PC, GPU"
+    },
+    "win-ui-smoke": {
+      "kind": "hard",
+      "step": "win-ui-smoke",
+      "system": "Windows",
+      "ci": { "job": "windows", "output": "win_gui", "value": "PASS" },
+      "or_record": "win-live-qa",
+      "leaves_open": "소리 나는 재생, 마이크, GPU"
+    },
+    "review": {
+      "kind": "hard",
+      "leaves_open": "검토자가 읽지 않은 곳, 검토자가 정말 다른 쪽인지"
+    },
+    "listening": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "why_not_hard": "들어 보는 일은 주인만 할 수 있다. 커밋마다 막으면 밤새 도는 에이전트가 전부 선다.",
+      "leaves_open": "주인이 듣지 않은 곡"
+    },
+    "eyes": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "why_not_hard": "보기 좋은지는 취향이고 기계가 못 정한다. 화면이 뜨고 도는지는 스모크가 이미 막는다.",
+      "leaves_open": "찍지 않은 화면과 상태"
+    },
+    "win-live-qa": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "record": "qa-win-live",
+      "why_not_hard": "주인의 PC 한 대에서만 돌고, 공개 저장소라 셀프호스티드 러너를 둘 수 없다.",
+      "leaves_open": "다른 PC"
+    },
+    "win-gpu-stems": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "record": "qa-win-live",
+      "why_not_hard": "RTX PC에서만 돈다. PC가 꺼져 있으면 모든 커밋이 막힌다.",
+      "leaves_open": "다른 GPU"
+    },
+    "mac-release-dmg": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "proven_by": "scripts/package-dmg.sh",
+      "why_not_hard": "서명과 공증은 출시할 때 주인의 맥에서만 한다. 커밋에는 서명할 앱이 없다.",
+      "leaves_open": "다른 맥"
+    },
+    "rules-read": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "음질 메모가 자주 는다. 막으면 메모를 안 쓰게 된다."
+    },
+    "no-test-changed": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "글자, 색, 이름 바꾸기는 새 시험이 필요 없다. 막으면 뜻 없는 시험이 생긴다."
+    },
+    "flaky": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "실제 창 시험은 가끔 흔들린다. 막으면 증거 파일을 지우고 다시 돌리게 된다."
+    },
+    "checks-changed": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "점검을 고치는 일은 흔하고 대개 더 엄해진다. 약해진 것은 따로 잡아 검토를 부른다."
+    },
+    "scope": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "맡길 때 말한 범위는 틀릴 수 있다. 넘었다는 사실만 보이면 된다."
+    },
+    "waived-again": {
+      "kind": "soft",
+      "level": "WARN",
+      "why_not_hard": "미루는 것은 주인의 권한이다. 거듭 미룬 것이 눈에 띄면 된다."
+    }
+  }
+}

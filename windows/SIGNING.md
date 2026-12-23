@@ -107,6 +107,16 @@ scripts\build-win.ps1 -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist `
 2. Optional **Variables:** `WINDOWS_SIGN_TIMESTAMP_URL`, `WINDOWS_SIGN_EXPECTED_SUBJECT`
 3. Run **Actions -> windows-release -> Run workflow** with `signing_provider=signtool`. The workflow decodes the PFX into `$RUNNER_TEMP` and deletes it unconditionally (`if: always()`).
 
+## What a release waits for
+
+`windows-release.yml` starts with `preflight`. For every provider but `unsigned-dryrun` it wants the `completion` check of
+`.github/workflows/ci.yml` to have passed for the commit. With `upload_to_release` it wants that on `main`, and the owner's answers to
+the soft gates since the last release (`scripts/harness.py verify-done --stage release`; nothing put off counts). Building and signing
+wait for it.
+
+`publish-release` runs in the GitHub environment `release`. Set it up once: **Settings -> Environments -> release -> Required
+reviewers**, and add yourself. Without a required reviewer GitHub makes the environment by itself and asks nobody.
+
 ## Verification & SmartScreen Checklist
 
 1. Verify any signed binary or installer locally:

@@ -104,6 +104,9 @@ try {
     [System.IO.File]::WriteAllText((Join-Path $run 'bundle-manifest.json'), '{"git_commit":"0123456789abcdef0123456789abcdef01234567"}')
     Assert ((Get-BundleCommit $run) -eq '0123456789abcdef0123456789abcdef01234567') 'the commit is the one the bundle was built from'
     Assert ($null -eq (Get-BundleCommit $mine)) 'a bundle without a manifest has no commit'
+    Assert ($null -eq (Get-BundleFact $run 'git_dirty')) 'a manifest that does not say whether the tree was clean says nothing'
+    [System.IO.File]::WriteAllText((Join-Path $run 'bundle-manifest.json'), '{"git_commit":"0123456789abcdef0123456789abcdef01234567","git_dirty":true}')
+    Assert ((Get-BundleFact $run 'git_dirty') -eq $true) 'a bundle made with changes in no commit says so'
     Assert ((Get-Sha256 (Join-Path $mine 'link.json')) -eq '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a') 'the SHA-256 is lower-case hex'
 }
 finally { Remove-Item -LiteralPath $parent -Recurse -Force }
@@ -150,6 +153,29 @@ foreach ($v in $verdicts) {
     $said = Get-Said $v.given
     Assert ($said -eq $v.want) ("{0}: wanted {1}, got {2}" -f $v.why, $v.want, $said)
 }
+# -RequireFullPass, for a release: what was skipped is no pass and has an exit code of its own. A failure stays a failure.
+$noMic = @((Without $steps '7b'), @(), @('7b. Microphone Capture'))
+$fullPass = @(
+    @{ why = 'everything passed';           want = 0; given = @($steps, @(), @(), 0, $rows, @(), $false, '') },
+    @{ why = 'there is no microphone';      want = 3; given = @($noMic[0], $noMic[1], $noMic[2], 0, $rows, @(), $false, '') },
+    @{ why = 'the benchmark was skipped';   want = 3; given = @($steps, @(), @(), 0, @(), @(), $true, '') },
+    @{ why = 'both were skipped';           want = 3; given = @($noMic[0], $noMic[1], $noMic[2], 0, @(), @(), $true, '') },
+    @{ why = 'a GUI step failed';           want = 1; given = @((Without $steps '5'), @('5. A made-up step (why)'), @(), 0, @(), @(), $true, '') },
+    @{ why = 'a benchmark failed';          want = 1; given = @($noMic[0], $noMic[1], $noMic[2], 0, $cpuRows, @(), $false, '') },
+    @{ why = 'the script itself failed';    want = 1; given = @($steps, @(), @(), 0, @(), @(), $true, 'line 1: made up') }
+)
+foreach ($f in $fullPass) {
+    $g = $f.given
+    $full = Get-QaVerdict $g[0] $g[1] $g[2] $g[3] $g[4] $g[5] $g[6] $g[7] $true
+    $usual = Get-QaVerdict $g[0] $g[1] $g[2] $g[3] $g[4] $g[5] $g[6] $g[7]
+    Assert ($full.exit_code -eq $f.want) ("-RequireFullPass, {0}: wanted {1}, got {2}" -f $f.why, $f.want, $full.exit_code)
+    Assert ($usual.exit_code -eq $(if ($f.want -eq 3) { 0 } else { $f.want })) ("without it, {0}: got {1}" -f $f.why, $usual.exit_code)
+    Assert (($full.gui_status -eq $usual.gui_status) -and ($full.bench_status -eq $usual.bench_status)) "the switch changes the exit code and no status ($($f.why))"
+}
+$switches = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+Assert ($switches -ccontains 'RequireFullPass') 'the script has -RequireFullPass'
+$verdictCall = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-QaVerdict' }, $true))
+Assert (($verdictCall.Count -eq 1) -and $verdictCall[0].Extent.Text.Contains('-RequireFull ([bool]$RequireFullPass)')) 'the run hands -RequireFullPass to its verdict'
 foreach ($id in $RequiredGuiSteps) {
     $dropped = Get-QaVerdict (Without $steps $id) @() @() 0 @() @() $true ''
     Assert (($dropped.gui_status -eq 'FAIL') -and ($dropped.exit_code -eq 1)) "a run whose step $id never reported fails"
@@ -248,7 +274,7 @@ try {
     & $hostExe -NoProfile -ExecutionPolicy Bypass -File $qaScript -BundleDir (Join-Path $work 'no-bundle') -WorkDir $work -SkipStemsBench | Out-Null
     Assert ($LASTEXITCODE -eq 1) "a missing bundle exits 1, got $LASTEXITCODE"
     $result = Get-Content -LiteralPath (Join-Path $work 'qa-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    foreach ($name in @('schema_version', 'gui_status', 'bench_status', 'gpu_bench_status', 'cpu_bench_status', 'exit_code', 'crash_log_lines', 'git_commit',
+    foreach ($name in @('schema_version', 'gui_status', 'bench_status', 'gpu_bench_status', 'cpu_bench_status', 'exit_code', 'crash_log_lines', 'full_pass_required', 'git_commit', 'git_dirty',
             'exe_sha256', 'app_sha256', 'isolation_root', 'gui_skipped', 'gui_missing')) {
         Assert ($null -ne $result.PSObject.Properties[$name]) "qa-result.json has $name"
     }

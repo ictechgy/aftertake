@@ -15,7 +15,7 @@
       "command": "python3 scripts/harness.py tier0",
       "steps": [
         "translations", "winui-theme", "winui-strings", "onboarding-lottie", "spotlight-lottie",
-        "winui-safety", "script-tests", "product-spec", "environment", "workflows", "privacy", "shell-syntax", "powershell-ascii"
+        "winui-safety", "script-tests", "product-spec", "completion-policy", "environment", "workflows", "privacy", "shell-syntax", "powershell-ascii"
       ]
     },
     {
@@ -30,7 +30,7 @@
       "when": "a release or a milestone, by the owner",
       "where": "the owner's own Windows PC (NVIDIA GPU) and Mac. Never a self-hosted runner: this repository is public, and a pull request could then run code on that machine",
       "command": "scripts/qa-win-live.ps1, and listening",
-      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening"]
+      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening", "eyes"]
     }
   ],
   "environment": {

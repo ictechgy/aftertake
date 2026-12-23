@@ -547,3 +547,56 @@ def test_the_smoke_test_needs_apple_silicon(tmp_path, python_dir):
     out = tmp_path / "out"
     assert _build(out, python_dir) == 0
     assert bundler.run_smoke(out) == ["--run-smoke runs the bundle's arm64 Python: only on a Mac with Apple silicon"]
+
+
+# -- scripts/package-dmg.sh --notarize: only a commit that is done, with the owner's checks ------------------------------
+
+RELEASE_WORDS = ("completion-status", "previous-release", "verify-done")
+
+
+def _notarize(tmp_path: Path, says: dict, gh: bool = True) -> tuple:
+    """package-dmg.sh --notarize up to its next check, with a made-up `gh` and a `python3` that answers for harness.py as told
+    (word: (exit code, what it prints)). The feed URL is a bad one, so a run that gets past the release checks stops right there:
+    nothing is ever built, signed or sent."""
+    bins = tmp_path / "bin"
+    bins.mkdir()
+    asked = tmp_path / "asked.txt"
+    cases = "".join(f'  {word}) echo "{said}"; exit {code} ;;\n' for word, (code, said) in says.items())
+    (bins / "python3").write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\ncase "$2" in\n{cases}esac\nexit 9\n', encoding="utf-8")
+    (bins / "gh").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
+    for tool in ("python3", "gh"):
+        (bins / tool).chmod(0o755)
+    if not gh:
+        (bins / "gh").unlink()
+    done = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "package-dmg.sh"), "--version", "9.8.7", "--notarize", "--keychain-profile", "none",
+                           "--sparkle-public-key", "none", "--sparkle-feed-url", "not-a-url"],
+                          env={"PATH": f"{bins}:/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path)}, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=60)
+    assert done.returncode == 1
+    lines = asked.read_text(encoding="utf-8").splitlines() if asked.is_file() else []
+    return done.stderr.decode("utf-8").strip().splitlines()[-1], [line.split("harness.py ", 1)[1] for line in lines]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
+def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
+    fine = {"completion-status": (0, "completion=PASS"), "previous-release": (0, "v9.8.6"), "verify-done": (0, "READY")}
+    cases = {
+        "passed": (fine, "must be an https URL", RELEASE_WORDS),
+        "no-completion": ({**fine, "completion-status": (3, "completion=NOT_THERE")}, "completion has not passed on main", RELEASE_WORDS[:1]),
+        "completion-failed": ({**fine, "completion-status": (1, "completion=FAIL")}, "completion has not passed on main", RELEASE_WORDS[:1]),
+        "nobody-listened": ({**fine, "verify-done": (3, "INCOMPLETE")}, "the owner's checks since v9.8.6 are not all there", RELEASE_WORDS),
+        "no-last-release": ({**fine, "previous-release": (1, "")}, "cannot tell what the last release was", RELEASE_WORDS[:2]),
+    }
+    for name, (says, last, asked) in cases.items():
+        folder = tmp_path / name
+        folder.mkdir()
+        said, commands = _notarize(folder, says)
+        assert last in said, (name, said)
+        assert tuple(c.split(" ", 1)[0] for c in commands) == asked, (name, commands)
+        if name == "passed":
+            assert commands[0] == "completion-status --commit HEAD --repository ictechgy/aftertake --branch main"
+            assert commands[1:] == ["previous-release --tag v9.8.7", "verify-done --stage release --base v9.8.6"]
+    folder = tmp_path / "no-gh"
+    folder.mkdir()
+    said, commands = _notarize(folder, fine, gh=False)
+    assert "install gh" in said and not commands

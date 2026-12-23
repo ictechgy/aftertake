@@ -4,6 +4,10 @@
 #   - azure           : Microsoft Azure Artifact Signing (OIDC inline signing; KR corporations/entities only)
 #   - signtool        : PFX / CA certificate via signtool.exe (inline signing)
 #   - unsigned-dryrun : Build and verify installer/ZIP without signing or release upload
+#
+# `preflight` comes first: a commit is signed only when ci.yml's `completion` passed for it, and uploaded only when the
+# owner's checks since the last release are in contract/product/acks.json. `publish-release` then waits for the owner's
+# approval, once the environment `release` has a required reviewer (Settings -> Environments).
 name: windows-release
 
 on:
@@ -50,8 +54,48 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
 
 jobs:
+  preflight:
+    name: Preflight (completion, and the owner's checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A dry run signs and publishes nothing, so it goes on without them
+        if: inputs.signing_provider == 'unsigned-dryrun'
+        run: echo "::notice title=preflight::unsigned-dryrun - the completion check and the owner's checks were not looked at"
+      # for an upload, on main: what is published is what main has
+      - name: The completion check of this commit
+        if: inputs.signing_provider != 'unsigned-dryrun'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.upload_to_release && 'main' || '' }}
+        run: python3 scripts/harness.py completion-status --commit "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" --branch "$BRANCH"
+      - name: The owner's checks since the last release
+        id: owner
+        if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' windows/WinUI/AfterTake.csproj)"
+          tag="${INPUT_RELEASE_TAG:-v$version}"
+          previous="$(python3 scripts/harness.py previous-release --tag "$tag")"
+          echo "Release $tag, after $previous"
+          python3 scripts/harness.py verify-done --stage release --base "$previous" --receipt-out build/receipt/release.json --markdown "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.owner.outcome != 'skipped'
+        with:
+          name: release-receipt
+          path: build/receipt/release.json
+          if-no-files-found: error
+
   build-inline:
     name: Build & sign (${{ inputs.signing_provider }})
+    needs: preflight
     if: inputs.signing_provider != 'signpath'
     runs-on: windows-latest
     timeout-minutes: 90
@@ -308,6 +352,7 @@ jobs:
 
   signpath-build:
     name: SignPath 1/5 Build unsigned payload
+    needs: preflight
     if: inputs.signing_provider == 'signpath'
     runs-on: windows-latest
     timeout-minutes: 80
@@ -712,9 +757,12 @@ jobs:
 
   publish-release:
     name: Upload signed assets to GitHub Release
-    needs: [build-inline, signpath-build, signpath-verify]
+    needs: [preflight, build-inline, signpath-build, signpath-verify]
+    # the owner approves it: Settings -> Environments -> release -> Required reviewers
+    environment: release
     if: >-
       always() &&
+      needs.preflight.result == 'success' &&
       inputs.upload_to_release &&
       inputs.signing_provider != 'unsigned-dryrun' &&
       !(inputs.signing_provider == 'signpath' && inputs.signpath_policy == 'test-signing') &&

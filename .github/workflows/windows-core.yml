@@ -5,72 +5,21 @@
 #
 # The Mac app (`app/`) and the engine (`engine/`) are only read and run here: the core's tests compare against
 # their sources and against `contract/`, which all three sides test, and start the engine as the app would.
+#
+# ci.yml calls this workflow when a change needs it (contract/product/completion-policy.json), and it can be started by
+# hand. `win_gui` is what the window said: PASS, or BLOCKED_ENV when the runner could not show one, which is no pass.
 name: windows-core
 
 on:
-  push:
-    paths:
-      - "windows/**"
-      - "contract/**"
-      - "scripts/export-winui-strings.py"
-      - "scripts/export-winui-theme.py"
-      - "scripts/check-core-exports.py"
-      - "scripts/export-winui-icons.py"
-      - "scripts/bundle-win-engine.py"
-      - "scripts/build-win.ps1"
-      - "scripts/sign-win.ps1"
-      - "scripts/make-win-update-manifest.py"
-      - "scripts/qa-win-live.ps1"
-      - "scripts/build-lgpl-ffmpeg-win.sh"
-      - "scripts/harness.py"
-      - "scripts/lint-winui-xaml-safety.py"
-      - "scripts/tests/**"
-      # what the generators, the core's tests and tier0's Mac/Windows comparison read
-      - "app/Localizable.xcstrings"
-      - "app/Resources/AppIcon.icns"
-      - "app/Sources/AfterTake/Model/AppLanguage.swift"
-      - "app/Sources/AfterTake/UI/**"
-      - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
-      - "engine/**"
-      - "global.json"
-      - "LICENSE"
-      - "THIRD_PARTY_NOTICES.md"
-      - ".github/workflows/windows-core.yml"
-  pull_request:
-    paths:
-      - "windows/**"
-      - "contract/**"
-      - "scripts/export-winui-strings.py"
-      - "scripts/export-winui-theme.py"
-      - "scripts/check-core-exports.py"
-      - "scripts/export-winui-icons.py"
-      - "scripts/bundle-win-engine.py"
-      - "scripts/build-win.ps1"
-      - "scripts/sign-win.ps1"
-      - "scripts/make-win-update-manifest.py"
-      - "scripts/qa-win-live.ps1"
-      - "scripts/build-lgpl-ffmpeg-win.sh"
-      - "scripts/harness.py"
-      - "scripts/lint-winui-xaml-safety.py"
-      - "scripts/tests/**"
-      - "app/Localizable.xcstrings"
-      - "app/Resources/AppIcon.icns"
-      - "app/Sources/AfterTake/Model/AppLanguage.swift"
-      - "app/Sources/AfterTake/UI/**"
-      - "app/Sources/AfterTakeCore/Audio/Analysis.swift"
-      - "engine/**"
-      - "global.json"
-      - "LICENSE"
-      - "THIRD_PARTY_NOTICES.md"
-      - ".github/workflows/windows-core.yml"
+  workflow_call:
+    outputs:
+      win_gui:
+        description: PASS, FAIL or BLOCKED_ENV
+        value: ${{ jobs.windows-bundle.outputs.win_gui }}
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: windows-core-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   core:
@@ -98,7 +47,13 @@ jobs:
       # everything that needs no build, first: the generated WinUI files, the WinUI linter, contract/product/*.json
       # against the source, what must not be in git, and the scripts' syntax
       - name: Tier 0
-        run: python scripts/harness.py tier0 --evidence-out build/tier0-evidence.json
+        run: python scripts/harness.py tier0 --evidence-out build/evidence/tier0-core.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier0-core-${{ matrix.os }}
+          path: build/evidence/tier0-core.json
+          if-no-files-found: error
 
       # the real engine, so the bridge is tested against it and not only against a stand-in
       - uses: astral-sh/setup-uv@v6
@@ -195,6 +150,8 @@ jobs:
     name: Windows bundle (win-x64, ml-onnx)
     runs-on: windows-latest
     timeout-minutes: 80
+    outputs:
+      win_gui: ${{ steps.window.outputs.verdict }}
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"

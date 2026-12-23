@@ -253,19 +253,172 @@ class Files(Folder):
         self.assertGreaterEqual(text.count("harness.py ui-smoke"), 4)              # the ZIP and the installed app, in both signing lanes
         self.assertEqual(h.check_workflows(h.ROOT), [])
 
+    # Around it: what comes before a release is built, and the owner's approval before it is out.
+    AROUND = """
+jobs:
+  preflight:
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/harness.py completion-status --commit "$GITHUB_SHA"
+      - run: |
+          previous="$(python3 scripts/harness.py previous-release)"
+          python3 scripts/harness.py verify-done --stage release --base "$previous"
+  build:
+    needs: preflight
+    steps:
+%s
+  verify:
+    needs: [build]
+    if: inputs.sign
+    steps:
+      - run: ls
+  publish:
+    needs: [preflight, verify]
+    environment: release
+    if: >-
+      always() &&
+      needs.preflight.result == 'success' &&
+      needs.verify.result == 'success'
+    steps:
+      - run: gh release upload "$tag"
+"""
+
+    def test_nothing_is_released_before_preflight(self):
+        good = self.AROUND % self.RELEASE
+
+        def found(text: str) -> list:
+            return h.check_preflight("windows-release.yml", text)
+        self.assertEqual(found(good), [])
+        for was, now, words in (
+            ("  preflight:\n", "  first:\n", "no job preflight"),
+            ("harness.py completion-status", "harness.py", "preflight has no harness.py completion-status"),
+            (" --stage release", "", "preflight has no --stage release"),
+            ("    needs: preflight\n", "", "build does not wait for preflight"),
+            ("needs: [preflight, verify]", "needs: [verify]", "publish runs always() and does not look"),
+            ("      needs.preflight.result == 'success' &&\n", "", "publish runs always() and does not look"),
+            ("    environment: release\n", "", "publish has no `environment: release`"),
+            ("gh release upload", "echo", "no job publishes"),
+        ):
+            self.assertEqual(good.count(was), 1, was)
+            self.assertFinds(found(good.replace(was, now)), words)
+
+    CI = """
+on:
+  push:
+    branches: [main, "agent/**"]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  plan:
+    outputs:
+      mac: ${{ steps.plan.outputs.mac }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 scripts/harness.py tier0
+      - id: plan
+        run: python3 scripts/harness.py plan --base auto --github-output
+  mac:
+    needs: plan
+    if: needs.plan.outputs.mac == 'true'
+    uses: ./.github/workflows/mac-app.yml
+  windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
+    uses: ./.github/workflows/windows-core.yml
+  completion:
+    if: always()
+    needs: [plan, mac, windows]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/harness.py verify-done --base auto --needs "$NEEDS" --receipt-out receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+"""
+    MAC = """
+on:
+  workflow_call:
+  workflow_dispatch:
+jobs:
+  test:
+    steps:
+      - run: python3 scripts/harness.py tier0
+      - run: swift test
+"""
+    WINDOWS = """
+on:
+  workflow_call:
+    outputs:
+      win_gui:
+        value: ${{ jobs.bundle.outputs.win_gui }}
+  workflow_dispatch:
+jobs:
+  bundle:
+    outputs:
+      win_gui: ${{ steps.window.outputs.verdict }}
+    steps:
+      - run: python3 scripts/harness.py tier0
+      - run: AfterTake.exe --self-check
+      - id: window
+        run: python3 scripts/harness.py ui-smoke
+"""
+    CI_GATES = {"app-tests": {"ci": {"job": "mac"}}, "win-ui-smoke": {"ci": {"job": "windows", "output": "win_gui", "value": "PASS"}}, "tier0": {"ci": {"job": "plan"}}, "eyes": {}}
+
+    def test_completion_waits_for_everything(self):
+        good = {"ci.yml": self.CI, "mac-app.yml": self.MAC, "windows-core.yml": self.WINDOWS}
+        self.assertEqual(h.check_ci(good, self.CI_GATES), [])
+        self.assertEqual(sorted(h.workflow_jobs(self.CI)), ["completion", "mac", "plan", "windows"])
+        for file, was, now, words in (
+            ("ci.yml", "    if: always()\n", "", "completion runs only if: all before it passed"),
+            ("ci.yml", "    if: always()\n", "    if: success()\n", "completion runs only if: success()"),
+            ("ci.yml", "needs: [plan, mac, windows]", "needs: [plan, mac]", "completion waits for ['mac', 'plan'], not for ['mac', 'plan', 'windows']"),
+            ("ci.yml", " --needs \"$NEEDS\"", "", "completion has no --needs"),
+            ("ci.yml", "      - run: python3 scripts/harness.py tier0\n", "", "plan has no harness.py tier0"),
+            ("ci.yml", "      mac: ${{ steps.plan.outputs.mac }}\n", "", "plan does not hand on mac"),
+            ("ci.yml", "    if: needs.plan.outputs.mac == 'true'\n", "    if: false\n", "mac runs when plan's mac is 'true', and for no other reason"),
+            ("ci.yml", "    uses: ./.github/workflows/mac-app.yml\n", "    uses: somebody/else/.github/workflows/mac-app.yml@main\n", "mac calls no workflow of this repository"),
+            ("ci.yml", "  pull_request:\n", "", "does not run on pull_request"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [main]\n    paths: [app/**]\n", "a path filter"),
+            ("ci.yml", "        with:\n          if-no-files-found: error\n", "        continue-on-error: true\n", "ci.yml: continue-on-error"),
+            ("mac-app.yml", "      - run: swift test\n", "", "app-tests: swift test is not in the workflow of mac"),
+            ("mac-app.yml", "    steps:\n", "    if: github.ref == 'refs/heads/main'\n    steps:\n", "test may be skipped (if:)"),
+            ("mac-app.yml", "  workflow_call:\n", "  push:\n", "mac-app.yml: also starts by itself"),
+            ("mac-app.yml", "  workflow_call:\n", "", "ci.yml cannot call it"),
+            ("mac-app.yml", "      - run: swift test\n", "      - run: swift test\n        continue-on-error: true\n", "mac-app.yml: continue-on-error"),
+            ("mac-app.yml", "  test:\n", "  completion:\n", "another job called completion"),
+            ("windows-core.yml", "        value: ${{ jobs.bundle.outputs.win_gui }}\n", "        value: PASS\n", "does not hand on win_gui"),
+            ("windows-core.yml", "      win_gui: ${{ steps.window.outputs.verdict }}\n", "      win_gui: PASS\n", "does not hand on win_gui"),
+        ):
+            self.assertEqual(good[file].count(was), 1, (file, was))
+            self.assertFinds(h.check_ci({**good, file: good[file].replace(was, now)}, self.CI_GATES), words)
+        self.assertFinds(h.check_ci({}, {}), "has no jobs plan and completion")
+
     def test_workflows(self):
-        self.put(".github/workflows/windows-release.yml", self.RELEASE)
-        self.put(".github/workflows/mac-app.yml", "runs-on: macos-15\nrun: python3 scripts/harness.py tier0")
-        self.put(".github/workflows/windows-core.yml", "run: python3 scripts/harness.py tier0\nrun: AfterTake.exe --self-check\nrun: harness.py ui-smoke")
+        self.put(".github/workflows/windows-release.yml", self.AROUND % self.RELEASE)
+        for name, text in (("ci.yml", self.CI), ("mac-app.yml", self.MAC), ("windows-core.yml", self.WINDOWS)):
+            self.put(f".github/workflows/{name}", text)
         self.assertEqual(h.check_workflows(self.root), [])
+        self.put(".github/workflows/mac-app.yml", self.MAC + "      - uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: warn\n")
+        self.assertFinds(h.check_workflows(self.root), "mac-app.yml: 1 uploads, 0 with if-no-files-found: error")
         self.put(".github/workflows/windows-core.yml", "run: AfterTake.exe --self-check\n# harness.py tier0, harness.py ui-smoke")
         self.assertFinds(h.check_workflows(self.root), "does not run tier0", "never shows its window")
         self.put(".github/workflows/gpu.yml", "runs-on: [self-hosted, gpu]")
         self.assertFinds(h.check_workflows(self.root), "gpu.yml: a self-hosted runner")
-        self.put(".github/workflows/windows-release.yml", self.RELEASE.replace(" --require-pass", "  # --require-pass"))
+        self.put(".github/workflows/windows-release.yml", self.AROUND % self.RELEASE.replace(" --require-pass", "  # --require-pass"))
         self.assertFinds(h.check_workflows(self.root), "windows-release.yml: ui-smoke 1 has no --require-pass")
         (self.root / ".github/workflows/windows-release.yml").unlink()
         self.assertFinds(h.check_workflows(self.root), "windows-release.yml is not there")
+        (self.root / ".github/workflows/ci.yml").unlink()
+        self.assertFinds(h.check_workflows(self.root), "nothing says that a change is done")
 
     def test_scripts_that_do_not_parse(self):
         self.repository(**{"a.sh": "if true; then echo; fi\n", "b.ps1": "Write-Host 'x'\n"})
@@ -275,6 +428,13 @@ class Files(Folder):
         self.put("b.ps1", "# fine\nWrite-Host '가'\n")
         self.assertEqual(h.shell_step(self.root).status, h.FAIL)
         self.assertIn("b.ps1:2", h.powershell_step(self.root).detail)
+        self.put("a.sh", "true\n")
+        self.put(".githooks/pre-push", "case x in\n")                                # a hook has no .sh
+        self.assertIn(".githooks/pre-push", h.shell_step(self.root).detail)
+
+    def test_a_hooks_git_does_not_reach_the_tests(self):
+        with mock.patch.dict("os.environ", {"GIT_DIR": "elsewhere", "GIT_INDEX_FILE": "elsewhere"}):
+            self.assertFalse([name for name in h.speaking_utf8() if name.startswith("GIT_")])
 
 
 def smoke(**more) -> dict:
@@ -314,6 +474,55 @@ class SmokeCommand(Folder):
     def test_only_a_pass_is_a_pass(self):
         self.assertEqual([h.smoke_exit(status, True) for status in (h.PASS, h.FAIL, h.BLOCKED, h.SKIP)], [0, 1, 3, 3])
         self.assertEqual([h.smoke_exit(status, False) for status in (h.PASS, h.FAIL, h.BLOCKED, h.SKIP)], [0, 1, 0, 0])
+
+
+class OfOneCommit(Folder):
+    """A result is of the files that are here, made from one commit and nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.exe = self.root / "AfterTake.exe"
+        for name in ("AfterTake.exe", "AfterTake.dll", "aftertake_core.dll"):
+            self.put(name, name)
+        self.result = {"git_commit": HEAD, "exe_sha256": h.sha256(self.exe), "app_sha256": h.sha256(self.root / "AfterTake.dll"), "core_sha256": h.sha256(self.root / "aftertake_core.dll")}
+        self.manifest()
+
+    def manifest(self, **more) -> None:
+        self.put("bundle-manifest.json", json.dumps({"git_commit": HEAD, "git_dirty": False, **more}))
+
+    def found(self, commit=HEAD, **more) -> list:
+        return h.other_bundle(self.exe, {**self.result, **more}, commit)
+
+    def test_a_stale_or_dirty_bundle_is_found(self):
+        self.assertEqual(self.found(), [])
+        self.assertFinds(self.found(exe_sha256="0"), "another AfterTake.exe")
+        self.assertFinds(self.found(git_commit="b" * 40), f"made from {'b' * 40}, not {HEAD} (result)")
+        self.manifest(git_commit="b" * 40)
+        self.assertFinds(self.found(), f"made from {'b' * 40}, not {HEAD} (manifest)")
+        for dirty in (True, None, "false"):
+            self.manifest(git_dirty=dirty)
+            self.assertFinds(self.found(), "changes that are in no commit")
+        (self.root / "bundle-manifest.json").unlink()
+        self.assertFinds(self.found(), "bundle-manifest.json cannot be read")
+        self.assertEqual(self.found(None), [])                                       # nobody asked which commit
+
+    def test_the_libraries_beside_it_are_the_app(self):
+        self.put("AfterTake.dll", "built again since")
+        self.assertFinds(self.found(None), "another AfterTake.dll")
+        self.assertFinds(self.found(None, core_sha256=None), "another aftertake_core.dll")
+        (self.root / "AfterTake.dll").unlink()                                       # one that is not there is not compared
+        self.assertEqual(self.found(None), [])
+
+    def test_tier1_names_the_commit_and_its_tree(self):
+        asked = {}
+
+        def run(exe, out, folder, commit):
+            asked["commit"] = commit
+            return h.Outcome(h.PASS, "fine", {"status": "pass", "git_commit": commit})
+        with mock.patch.object(h, "run_ui_smoke", run), contextlib.redirect_stdout(io.StringIO()):
+            row = h.perform({"win-ui-smoke": lambda: h.win_smoke_step(h.Tier1(self.root, self.exe, None, self.root))})[0]
+        self.assertEqual(asked["commit"], h.git("rev-parse", "HEAD"))
+        self.assertEqual((row["result"]["git_commit"], row["result"]["git_tree"]), (asked["commit"], h.git("rev-parse", "HEAD^{tree}")))
 
 
 BLOCKED = {"status": "blocked_env", "exit_code": 2, "checks": [{"id": "W1.window", "status": "not_run"}], "unhandled_exceptions": 0, "crash_log_lines": 0,
@@ -366,7 +575,8 @@ class Verdicts(unittest.TestCase):
         good = evidence({"engine-tests": "pass", "win-ui-smoke": "pass"}, tier=1)
         self.assertEqual(h.judge_evidence([good], HEAD, GATES)[0], "PASS")
         for more in ({"git_head": "b" * 40}, {"git_changed_files": 2}, {"git_changed_files": None}, {"unhandled": 1}, {"unhandled": None}, {"kind": "note"}, {"steps": []},
-                     {"steps": [{"id": "engine-tests", "status": "ok"}]}, {"steps": [{"id": "other", "status": "pass"}]}):
+                     {"steps": [{"id": "engine-tests", "status": "ok"}]}, {"steps": [{"id": "other", "status": "pass"}]},
+                     {"schema_version": 1}, {"tree_after": "d" * 40}, {"tree_before": None, "tree_after": None}):
             self.assertEqual(h.judge_evidence([{**copy.deepcopy(good), **more}], HEAD, GATES)[0], "FAIL", more)
         self.assertEqual(h.judge_evidence([], HEAD, GATES)[0], "FAIL")
         self.assertEqual(h.judge_evidence([{}], HEAD, GATES)[0], "FAIL")
@@ -378,12 +588,56 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(h.perform({"a": breaks})[0]["status"], h.FAIL)
         with h.run_folder("test") as folder:
             t = h.Tier1(folder, None, None, folder)
-            say = lambda text, code=0: h.suite([sys.executable, "-c", f"import sys; print({text!r}); sys.exit({code})"], r"(\d+) passed")(t).status
+            say = lambda text, code=0: h.suite([sys.executable, "-c", f"import sys; print({text!r}); sys.exit({code})"], h.pytest_count)(t).status
             self.assertEqual(say("3 passed"), h.PASS)
             self.assertEqual(say("0 passed"), h.FAIL)
             self.assertEqual(say("nothing"), h.FAIL)
             self.assertEqual(say("3 passed, 1 failed", 1), h.FAIL)
-            self.assertEqual(h.suite(["aftertake-there-is-no-such-tool"], r"(\d+)")(t).status, h.FAIL)
+            self.assertEqual(say("9 skipped"), h.FAIL)                               # every one of them skipped
+            self.assertEqual(h.suite(["aftertake-there-is-no-such-tool"], h.pytest_count)(t).status, h.FAIL)
+
+    def test_what_was_skipped_is_counted_beside_what_passed(self):
+        self.assertEqual(h.pytest_count("812 passed, 23 skipped, 2 xfailed, 1 warning in 31.20s"), (812, 25))
+        self.assertEqual(h.cargo_count("test result: ok. 40 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured"), (43, 2))
+        self.assertEqual(h.xctest_count("Executed 3 tests, with 0 failures\n\t Executed 500 tests, with 4 tests skipped and 0 failures (0 unexpected) in 9 s"), (496, 4))
+        self.assertEqual(h.xctest_count("Executed 1 test, with 1 test skipped and 0 failures"), (0, 1))
+        with h.run_folder("test") as folder, contextlib.redirect_stdout(io.StringIO()):
+            step = h.suite([sys.executable, "-c", "print('5 passed, 2 skipped')"], h.pytest_count)
+            row = h.perform({"engine-tests": lambda: step(h.Tier1(folder, None, None, folder))})[0]
+        self.assertEqual((row["detail"], row["tests"], "result" in row), ("5 passed, 2 skipped", {"passed": 5, "skipped": 2}, False))
+
+    def test_the_core_does_not_skip_its_engine(self):
+        """sandbox_env takes every AFTERTAKE_ name out, and without this one tests/real_engine.rs skips when it finds no engine."""
+        given = []
+
+        def run(command, env=None, timeout=0):
+            given.append((command[0], env))
+            return 0, "test result: ok. 1 passed; 0 failed; 0 ignored"
+        with h.run_folder("test") as folder, mock.patch.object(h, "run", run):
+            self.assertEqual(h.TIER1["core-tests"][1](h.Tier1(folder, None, None, folder)).status, h.PASS)
+        self.assertEqual((given[0][0], given[0][1]["AFTERTAKE_REQUIRE_ENGINE"], given[0][1]["AFTERTAKE_PROJECTS"]), ("cargo", "1", str(folder / "projects")))
+
+    def test_what_did_not_run_is_named(self):
+        steps = [{"id": "engine-tests", "status": "pass"}, {"id": "win-ui-smoke", "status": "skip"}, {"id": "app-tests", "status": "skip"}, {"id": "mac-ui-smoke", "status": "blocked_env"}]
+        said = h.summary(1, steps, h.NOT_TESTED, lambda step: step != "win-ui-smoke")
+        self.assertIn("tier1: INCOMPLETE (완료 판정은 verify-done) - 1 passed, 0 failed; this computer cannot run: mac-ui-smoke; not run on ", said)
+        self.assertTrue(said.endswith(": win-ui-smoke; left out: app-tests"), said)
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
+            file = Path(folder) / "e.json"
+            file.write_text(json.dumps(evidence({"privacy": "pass"}, tier=0)), encoding="utf-8")
+            with mock.patch.object(h, "load", lambda root, name: GATES):
+                self.assertEqual(h.main(["report", "--evidence", str(file), "--head", HEAD]), 0)
+        self.assertTrue(out.getvalue().startswith("tier 0: PASS (완료 판정은 verify-done)"), out.getvalue())
+
+    def test_evidence_is_of_the_files_before_and_after(self):
+        trees = iter(["a" * 40, "b" * 40])
+        with mock.patch.object(h.completion, "tree_now", lambda root: next(trees)), tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            out = Path(folder) / "e.json"
+            with mock.patch.object(h, "TIER0", {"privacy": lambda: h.Outcome(h.PASS, "fine")}):
+                self.assertEqual(h.main(["tier0", "--evidence-out", str(out)]), 0)
+            made = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual((made["schema_version"], made["tree_before"], made["tree_after"]), (2, "a" * 40, "b" * 40))
+        self.assertIn("a file changed while it ran", " ".join(h.judge_evidence([made], made["git_head"], GATES)[1]))
 
     @unittest.skipIf(sys.version_info < (3, 10), "Python 3.9 cannot tell")
     def test_a_script_that_reads_text_in_the_computers_own_encoding(self):
@@ -403,7 +657,7 @@ GATES = {"tiers": [{"tier": 0, "steps": ["privacy"]}, {"tier": 1, "steps": ["eng
 
 
 def evidence(steps: dict, tier: int) -> dict:
-    return {"schema_version": 1, "kind": "evidence", "tier": tier, "git_head": HEAD, "git_changed_files": 0, "unhandled": 0, "system": "Test",
+    return {"schema_version": 2, "kind": "evidence", "tier": tier, "tree_before": "c" * 40, "tree_after": "c" * 40, "git_head": HEAD, "git_changed_files": 0, "unhandled": 0, "system": "Test",
             "steps": [{"id": name, "status": status, "detail": ""} for name, status in steps.items()]}
 
 

@@ -762,6 +762,35 @@ def test_signed_ffmpeg_and_stretch_survive_refresh_and_reject_tampering(tmp_path
     assert bundler.main(verify) == 1
 
 
+def _asked_for(path: str) -> set:
+    """The gates contract/product/completion-policy.json asks for when `path` changes."""
+    completion = _script("completion")
+    policy = json.loads((ROOT / "contract" / "product" / "completion-policy.json").read_text(encoding="utf-8"))
+    assert (ROOT / path).is_file(), path
+    return set(completion.plan([path], policy))
+
+
+def test_windows_release_waits_for_completion_and_for_the_owner():
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8"))["jobs"]
+
+    def needs(job: str) -> list:
+        said = jobs[job].get("needs", [])
+        return [said] if isinstance(said, str) else said
+
+    def waits(job: str) -> bool:
+        return "preflight" in needs(job) or any(waits(n) for n in needs(job))
+    assert all(waits(job) for job in jobs if job != "preflight")
+    publish = jobs["publish-release"]
+    assert publish["environment"] == "release" and "preflight" in needs("publish-release")
+    assert "needs.preflight.result == 'success'" in publish["if"]
+    steps = jobs["preflight"]["steps"]
+    by_command = {word: step for step in steps for word in ("completion-status", "verify-done --stage release") if word in step.get("run", "")}
+    assert by_command["completion-status"]["if"] == "inputs.signing_provider != 'unsigned-dryrun'"      # a dry run signs nothing and goes on
+    assert by_command["verify-done --stage release"]["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
+    assert jobs["preflight"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
 def test_windows_signing_scripts_and_release_workflow_sanity():
     import yaml
     sign_ps1 = (ROOT / "scripts" / "sign-win.ps1").read_text(encoding="ascii")
@@ -784,9 +813,14 @@ def test_windows_signing_scripts_and_release_workflow_sanity():
     for token in ("signpath/github-action-submit-signing-request@v3", "azure/login@v2", "scripts/sign-win.ps1"):
         assert token in rel_text, token
 
+    # A change to what is signed, or to how, runs the Windows build and these tests, and somebody else reads it.
+    for path in ("scripts/sign-win.ps1", "scripts/build-win.ps1", "scripts/bundle-win-engine.py", "scripts/make-win-update-manifest.py",
+                 "windows/installer/AfterTake.iss", "windows/SIGNING.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+        needs = _asked_for(path)
+        assert {"win-build", "engine-tests.mac", "engine-tests.win", "review"} <= needs, (path, needs)
+    assert {"engine-tests.mac", "engine-tests.win", "review"} <= _asked_for(".github/workflows/windows-release.yml")
     core_wf = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-core.yml").read_text(encoding="utf-8"))
-    assert "scripts/sign-win.ps1" in core_wf[True]["push"]["paths"]
-    assert "scripts/sign-win.ps1" in core_wf[True]["pull_request"]["paths"]
+    assert set(core_wf[True]) == {"workflow_call", "workflow_dispatch"}          # ci.yml starts it, by the policy
     core_text = (ROOT / ".github" / "workflows" / "windows-core.yml").read_text(encoding="utf-8")
     assert "'sign-win.ps1'" in core_text
 

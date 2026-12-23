@@ -35,7 +35,9 @@
 #   --require-custom-ffmpeg  the default (kept so older commands still read the same)
 #   --identity           the signing identity (default: the first "Developer ID Application" in the keychain)
 #   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
-#                        (a profile saved with `xcrun notarytool store-credentials`)
+#                        (a profile saved with `xcrun notarytool store-credentials`). Asks first, through gh, whether
+#                        ci.yml's `completion` passed for this commit on main, and whether the owner's checks since the
+#                        last release are there (scripts/harness.py verify-done --stage release)
 #   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
 #   --sparkle-feed-url   the appcast the app checks (default
 #                        https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml)
@@ -98,6 +100,18 @@ done
 
 say() { printf '\n== %s\n' "$*"; }
 die() { echo "package-dmg: $*" >&2; exit 1; }
+# A release is of a commit that is done: ci.yml's `completion` passed for it on main, and the owner looked at and listened to
+# what changed since the last release (scripts/harness.py ack; nothing put off counts). Asked before anything is built.
+REPOSITORY="ictechgy/aftertake"
+require_done() {
+    local harness="$ROOT/scripts/harness.py" previous
+    command -v gh >/dev/null || die "--notarize asks GitHub whether this commit is done: install gh and sign in (gh auth login)"
+    python3 "$harness" completion-status --commit HEAD --repository "$REPOSITORY" --branch main >&2 || \
+        die "--notarize: completion has not passed on main for this commit (above): push it, and wait for ci.yml"
+    previous="$(python3 "$harness" previous-release --tag "v$VERSION")" || die "--notarize: cannot tell what the last release was"
+    python3 "$harness" verify-done --stage release --base "$previous" >&2 || \
+        die "--notarize: the owner's checks since $previous are not all there (above): scripts/harness.py ack GATE --note ..."
+}
 # macOS now and then refuses a change inside a *.app folder for a moment (EPERM) while it looks at the bundle
 retry() { local i; for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 1; done; "$@"; }
 
@@ -115,6 +129,7 @@ if [ "$NOTARIZE" -eq 1 ]; then
     [ "$SKIP_SMOKE" -eq 0 ] || die "--notarize refuses --skip-smoke: the copy must pass the smoke test"
     [ -n "$SPARKLE_PUBLIC_KEY" ] || [ "$ALLOW_NO_SPARKLE_KEY" -eq 1 ] || \
         die "--notarize needs --sparkle-public-key (or AFTERTAKE_SPARKLE_PUBLIC_KEY; scripts/make-appcast.sh --init-key), or --allow-no-sparkle-key for a release without update checks"
+    require_done
 fi
 case "$SPARKLE_FEED_URL" in https://?*) ;; *) die "--sparkle-feed-url must be an https URL: $SPARKLE_FEED_URL" ;; esac
 [ -n "$PROFILE" ] && [ "$NOTARIZE" -eq 0 ] && echo "note: --keychain-profile is used only with --notarize" >&2

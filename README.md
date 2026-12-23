@@ -224,13 +224,25 @@ Example flow: add markers in the app and press 요청 목록에 추가 on each, 
 ```bash
 (cd engine && uv run pytest -q)
 (cd app && swift test)
-python3 scripts/harness.py tier0     # everything that needs no build, in seconds; both CIs run it
+python3 scripts/harness.py tier0     # everything that needs no build, in seconds; CI runs it for every push
 python3 scripts/mac-ui-smoke.py      # builds the app with its test hooks and walks through it on made-up songs
 ```
 
 `scripts/harness.py tier1` runs all the suites in a folder of their own and writes what passed for which commit (`--evidence-out`); `scripts/harness.py report --evidence FILE` reads it back. What is checked, and which features each platform has, is in `contract/product/`.
 
-`LocalizationTests` fails if any text is missing a language.
+Whether a change is done is one command, and one screen of answer:
+
+```bash
+python3 scripts/harness.py plan                            # what this change has to show, and where that is run
+python3 scripts/harness.py verify-done --run               # runs what is missing here, and writes the receipt
+git config core.hooksPath .githooks                        # optional: a receipt that says FAIL stops a push
+```
+
+`contract/product/completion-policy.json` says which files ask for which gates. A hard gate (tests, a build, the real window, a review of anything that touches the file contract, the sound, signing, packaging or the checks themselves) holds a change back and cannot be waived. A soft one is shown and is the owner's to answer: `harness.py ack GATE --note "..."` after listening or looking, or `harness.py waive GATE --reason "..." --days N` (14 days at most). A change that takes away a test, an expected result or a rule says so under 약해진 것 and needs a review. The first line is `READY` at best on a computer (the rest is left to CI by name), and `DONE` only from the `completion` job of `.github/workflows/ci.yml`, which runs for every push to `main` and `agent/**` and for every pull request.
+
+A reviewer (never the one who wrote the change) runs `harness.py review --verdict approve --by ID --author ID` and puts the line it prints, `Reviewed-Tree: <tree> approve by=ID author=ID`, into a commit message on the branch.
+
+`LocalizationTests` fails if a text in the catalogue is missing a language. A text in the sources that the catalogue does not have fails CI's `strings-synced` job (`scripts/sync-strings.sh`).
 
 The app tests check playback offline: nothing starts or stops dead (play, pause, a jump, a loop change, new audio, the end of a source), fades that overlap keep the level, switching between sources has no step larger than the crossfade allows, the loop seam doesn't click, and a source shorter than the others is silent past its end.
 

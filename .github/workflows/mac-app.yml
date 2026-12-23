@@ -3,34 +3,16 @@
 # on macOS. `contract/` holds the fixtures the contract tests read. `scripts/harness.py tier0` is everything that
 # needs no build: the generated files (translations, WinUI strings/theme, Lottie) against the Swift sources, the WinUI
 # linter, `contract/product/*.json` against the source, what must not be in git, and the scripts' syntax. The window
-# job starts the built app on made-up songs (`scripts/mac-ui-smoke.py`).
+# job starts the built app on made-up songs (`scripts/mac-ui-smoke.py`). ci.yml calls this workflow when a change needs it
+# (contract/product/completion-policy.json), and it can be started by hand.
 name: mac-app
 
 on:
-  push:
-    paths:
-      - "app/**"
-      - "contract/**"
-      - "engine/src/**"
-      - "ios/**"
-      - "scripts/**"
-      - ".github/workflows/*.yml"      # tier0 reads them all (no self-hosted runner)
-  pull_request:
-    paths:
-      - "app/**"
-      - "contract/**"
-      - "engine/src/**"
-      - "ios/**"
-      - "scripts/**"
-      - ".github/workflows/*.yml"      # tier0 reads them all (no self-hosted runner)
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: mac-app-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:
@@ -48,9 +30,32 @@ jobs:
           xcodebuild -version
           swift --version
       - name: Tier 0 (everything that needs no build)
-        run: python3 scripts/harness.py tier0 --evidence-out build/tier0-evidence.json
+        run: python3 scripts/harness.py tier0 --evidence-out build/evidence/tier0-mac.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier0-mac
+          path: build/evidence/tier0-mac.json
+          if-no-files-found: error
       - name: Test (BundledEngineTests included)
         run: swift test --package-path app
+
+  # every text in the Swift sources is in Localizable.xcstrings, and every text there has its translations: the compiler
+  # says which texts there are, so this needs a build (tier 0 only compares the catalogue with app/translations.py)
+  strings-synced:
+    name: strings-synced (the catalogue has what the sources say)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the texts from the sources again
+        run: scripts/sync-strings.sh
+      - name: Translations
+        run: python3 scripts/apply-translations.py --check
+      - name: Nothing is left to commit
+        run: |
+          git status --short -- app
+          git diff --exit-code -- app
 
   # the app as built for a user, plus its test hooks: a song, its markers, a beat and 설정 in a real window, on
   # made-up songs in a folder of their own
@@ -67,7 +72,7 @@ jobs:
         with:
           name: mac-ui-smoke
           path: build/mac-ui-smoke
-          if-no-files-found: warn
+          if-no-files-found: error
 
   ios:
     name: xcodebuild (ios/)

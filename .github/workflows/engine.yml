@@ -1,41 +1,14 @@
 # The Python engine on macOS and Windows. Only `engine/` is built here: the Mac app (`app/`) and the iPhone
-# app (`ios/`) are not touched by this workflow.
+# app (`ios/`) are not touched by this workflow. ci.yml calls it when a change needs it
+# (contract/product/completion-policy.json), and it can be started by hand.
 name: engine
 
 on:
-  push:
-    paths:
-      - "engine/**"
-      - "contract/**"
-      - ".github/workflows/engine.yml"
-      # tests/test_win_packaging.py runs these two scripts on the Mac app's icon
-      - "scripts/export-winui-icons.py"
-      - "scripts/bundle-win-engine.py"
-      - "scripts/build-lgpl-ffmpeg-win.sh"
-      - "scripts/build-lgpl-ffmpeg-mac.sh"
-      - "app/Resources/AppIcon.icns"
-      # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
-      - "scripts/bundle-mac-engine.py"
-  pull_request:
-    paths:
-      - "engine/**"
-      - "contract/**"
-      - ".github/workflows/engine.yml"
-      - "scripts/export-winui-icons.py"
-      - "scripts/bundle-win-engine.py"
-      - "scripts/build-lgpl-ffmpeg-win.sh"
-      - "scripts/build-lgpl-ffmpeg-mac.sh"
-      - "app/Resources/AppIcon.icns"
-      # tests/test_mac_packaging.py runs the Mac bundler's checks (licences, ffmpeg gate, manifest)
-      - "scripts/bundle-mac-engine.py"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: engine-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   test:
