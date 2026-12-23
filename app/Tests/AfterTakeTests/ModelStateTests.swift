@@ -113,8 +113,10 @@ final class ModelStateTests: XCTestCase {
         let model = AppModel()
         model.open(d)
         model.selectMark("m1")                   // its fixes take the number keys
-        wait { model.loadedSlots.contains(1) }
-        XCTAssertTrue(model.loadedSlots.contains(1))
+        // the original too (slot 0): the mute below goes to it, and its WAV can come in after the fix (it did on the
+        // macos-15 runner, run 51215408467: the fix stayed on)
+        wait { [0, 1].allSatisfy { model.loadedSlots.contains($0) } }
+        XCTAssertTrue(model.loadedSlots.isSuperset(of: [0, 1]))
         model.toggleSolo("vocals")
         model.setActive(1)                       // under a solo only stems play: a fixed version means hearing all
         XCTAssertEqual(model.activeSlot, 1)
@@ -168,7 +170,7 @@ final class ModelStateTests: XCTestCase {
         let model = AppModel()
         model.open(d)
         model.selectMark("m1")                   // its fix takes number key 1
-        wait { model.loadedSlots.contains(Player.masterSlot) && model.loadedSlots.contains(1) }
+        wait { [0, 1, Player.masterSlot].allSatisfy { model.loadedSlots.contains($0) } }
         XCTAssertNotNil(model.master)
         XCTAssertFalse(model.masterOutOfDate)
         XCTAssertEqual(model.changedRanges(slot: Player.masterSlot), [[0.2, 0.4]])
@@ -977,10 +979,10 @@ final class ModelStateTests: XCTestCase {
         let model = AppModel()
         model.open(d)
         let heard = { model.candidate(slot: model.activeSlot)?.id }
-        /// Open a marker and wait until its fix 1 is in key 1.
+        /// Open a marker and wait until its fix 1 is in key 1, and the original it goes back to is in.
         func open(_ id: String, fix: String) {
             model.selectMark(id)
-            wait { model.candidate(slot: 1)?.id == fix && model.loadedSlots.contains(1) }
+            wait { model.candidate(slot: 1)?.id == fix && [0, 1].allSatisfy { model.loadedSlots.contains($0) } }
         }
         open("mA", fix: "a1")
         model.pressDigit(1)
@@ -1102,7 +1104,7 @@ final class ModelStateTests: XCTestCase {
         let model = AppModel()
         model.open(d)
         model.selectMark("mA")
-        wait { model.loadedSlots.contains(1) && model.loadedSlots.contains(Player.masterSlot) }
+        wait { [0, 1, Player.masterSlot].allSatisfy { model.loadedSlots.contains($0) } }
         model.pressDigit(1)
         model.selectMark("mB")                     // B's only fix has no number key
         XCTAssertEqual(model.activeSlot, 0)
