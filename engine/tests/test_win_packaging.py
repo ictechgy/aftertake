@@ -981,7 +981,7 @@ def test_approved_publish_signs_only_for_the_matching_tag_and_keys(tmp_path):
         key, pub = tmp_path / f"{name}.pem", tmp_path / f"{name}.b64"
         subprocess.run([sys.executable, script, "--init-key", "--private-key-out", key, "--public-key-out", pub],
                        capture_output=True, check=True)
-        return key.read_text(), pub.read_text().strip()
+        return key.read_text(encoding="ascii"), pub.read_text(encoding="ascii").strip()
 
     pem, pub = keys("test")
     _, wrong = keys("other")
