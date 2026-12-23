@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -807,6 +808,53 @@ class Review(Repository):
             self.commit()
             self.review("astra")
             self.assertEqual(self.ends(), yes("astra"), path)
+
+    def script(self, path: str, mode: str, text: str) -> str:
+        """A commit with the script and whether it may run (+x, -x), and its tree. The index says who may: Windows has no such bit."""
+        self.git("config", "core.fileMode", "false")
+        self.put(path, text)
+        self.git("add", path)
+        self.git("update-index", f"--chmod={mode}", path)
+        self.commit()
+        self.assertEqual(self.git("ls-tree", "HEAD", path).split()[0], {"+x": "100755", "-x": "100644"}[mode])
+        return self.git("rev-parse", "HEAD^{tree}")
+
+    def test_a_script_that_is_back_and_may_run_now(self):
+        """devin turns a script down, approves another one that may run, and then the first one is back, which may run too."""
+        path, out = "scripts/package-dmg.sh", self.evidence / "receipt.json"
+
+        def released() -> int:
+            with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+                return h.main(["verify-done", "--stage", "release", "--platform", "mac", "--base", self.base, "--receipt-out", str(out)])
+        for good, last, came, code in (
+            ("VERSION=0.1.1\n", "VERSION=0.0.9\n", ("fail", "devin: 고치라고 함", "FAIL", 1), 1),
+            ("VERSION=0.0.9\n", "VERSION=0.0.9\n", ("pass", "astra", "DONE", 0), 0),       # only the mode was wrong, and it is right since
+        ):
+            self.git("reset", "-q", "--hard", self.base)
+            self.script(path, "-x", "VERSION=0.0.9\n")
+            self.review("devin", verdict="changes")
+            self.assertEqual((self.ends()[2:], released()), (("FAIL", 1), 1))
+            self.script(path, "+x", good)
+            self.review("devin")
+            self.assertEqual((self.ends(), released()), (("pass", "devin", "DONE", 0), 0))
+            self.script(path, "+x", last)
+            self.review("astra")
+            self.assertEqual((self.ends(), released()), (came, code), good)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["verdict"], {0: "READY", 1: "FAIL"}[code])
+
+    def test_the_content_of_a_file_and_its_mode_are_two_things(self):
+        path = "scripts/package-dmg.sh"
+        trees = {"none": self.tree(), **{f"{mode} {text}": self.script(path, mode, f"{text}\n") for text in ("bad", "good", "other") for mode in ("-x", "+x")}}
+        for no, fine, here, back in (
+            ("-x bad", "+x good", "+x bad", True), ("+x bad", "-x good", "-x bad", True),      # the content is back, with the mode of the approved one
+            ("-x bad", "+x good", "-x bad", True), ("-x bad", "-x good", "-x bad", True), ("-x bad", "-x good", "+x bad", True),
+            ("-x bad", "+x bad", "+x bad", False), ("-x bad", "+x bad", "+x other", False),    # only the mode was put right, and it stays
+            ("-x bad", "+x bad", "-x bad", True), ("-x bad", "+x bad", "-x other", True), ("-x bad", "+x good", "-x other", True),       # and here it does not
+            ("-x bad", "-x good", "-x other", False), ("-x bad", "+x good", "+x other", False), ("-x bad", "+x good", "+x good", False),
+            ("-x bad", "none", "+x bad", True), ("-x bad", "none", "-x other", False), ("none", "-x good", "none", True), ("none", "-x good", "+x other", False),
+            ("-x bad", "-x bad", "-x bad", False),                                             # they thought better of it
+        ):
+            self.assertIs(c.is_back(trees[no], trees[fine], types.SimpleNamespace(tree=trees[here], root=self.root)), back, (no, fine, here))
 
     def test_everything_they_ever_turned_down_counts(self):
         self.put("engine/src/master.py", "a = 3\n")

@@ -108,6 +108,13 @@ def changed_files(old: str, new: str, root: Path) -> tuple[str, ...]:
     return tuple(f for f in said.decode("utf-8", "replace").split("\0") if f)
 
 
+@functools.lru_cache(maxsize=None)
+def entries(tree: str, root: Path) -> dict[str, tuple[str, str]]:
+    """Every file of a tree: its mode (whether it may run), and git's name for its content."""
+    rows = [re.split(r"[ \t]", row, maxsplit=3) for row in git("ls-tree", "-r", "-z", tree, root=root).decode("utf-8", "replace").split("\0") if row]
+    return {path: (mode, blob) for mode, _, blob, path in rows}
+
+
 def texts(tree: str, paths: Iterable[str], root: Path) -> dict[str, Optional[str]]:
     """The files as they are in `tree` (None: not there), in one call to git."""
     return dict((texts_once if FIXED.match(tree) else texts_of)(tree, tuple(paths), root))
@@ -541,10 +548,16 @@ def is_one_of(name: object, names: Iterable[object]) -> bool:
 
 
 def is_back(no: str, fine: str, change: Change) -> bool:
-    """Something of the tree they turned down is here again that was not in the one they approved after it: a file as it was
-    there, or the same test, check or rule taken away."""
+    """Something of the tree they turned down is here again that was not in the one they approved after it: the content of a file
+    or its mode, each by itself (a script that is as it was is back, also when it may run now), or the same test, check or rule
+    taken away."""
     here, root = change.tree, change.root
-    return bool({*changed_files(no, fine, root)} - {*changed_files(no, here, root)} or {*weaker(fine, no, root)} & {*weaker(fine, here, root)})
+    turned_down, approved, now = (entries(tree, root) for tree in (no, fine, here))
+    for path in changed_files(no, fine, root):
+        (mode, blob), (fine_mode, fine_blob), (mode_now, blob_now) = (files.get(path, ("", "")) for files in (turned_down, approved, now))
+        if fine_blob != blob == blob_now or (fine_mode and fine_mode != mode == mode_now):
+            return True
+    return bool({*weaker(fine, no, root)} & {*weaker(fine, here, root)})
 
 
 def of_review(said: list[dict], author: str, change: Change, release: bool = False) -> Look:
