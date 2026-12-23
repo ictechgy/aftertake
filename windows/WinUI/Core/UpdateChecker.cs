@@ -2,12 +2,12 @@
 //
 // No external NuGet packages and no WinUI types, so Core.Tests compiles and verifies it directly.
 // Checks windows-update.json on GitHub Releases (or a custom allowlisted HTTPS feed) at most once a day
-// without sending any system profile or telemetry. Users open the validated download/release page in
-// their browser to install until signed auto-install is added.
+// without sending any system profile or telemetry. UpdateInstaller handles user-approved downloads.
 
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -40,7 +40,10 @@ public sealed record UpdateInfo(
     string? ZipUrl,
     string? ZipSha256,
     long? ZipSize,
-    string ReleaseNotesUrl);
+    string ReleaseNotesUrl,
+    string? ReleaseNotes = null,
+    string? InstallerSigAlg = null,
+    string? InstallerSignature = null);
 
 public sealed record UpdateCheckResult(UpdateCheckStatus Status, UpdateInfo? Update, string? ErrorDetail = null);
 
@@ -66,8 +69,8 @@ public sealed class UpdateChecker
     public const int SchemaVersion = 1;
     public const int MaxManifestBytes = 64 * 1024;
     public static readonly TimeSpan ScheduledInterval = TimeSpan.FromHours(24);
-    private static readonly Regex SemverRegex = new(@"^(\d+)\.(\d+)\.(\d+)$", RegexOptions.Compiled);
-    private static readonly Regex Sha256Regex = new(@"^[0-9a-f]{64}$", RegexOptions.Compiled);
+    private static readonly Regex SemverRegex = new(@"^([0-9]+)\.([0-9]+)\.([0-9]+)\z", RegexOptions.Compiled);
+    private static readonly Regex Sha256Regex = new(@"^[0-9a-f]{64}\z", RegexOptions.Compiled);
     private static readonly HashSet<string> AllowedHosts = new(StringComparer.OrdinalIgnoreCase)
     {
         "github.com",
@@ -189,7 +192,7 @@ public sealed class UpdateChecker
     private bool IsAllowedFeedUri(Uri? uri)
     {
         if (uri is null) return false;
-        if (_allowLoopbackHttp && string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback)
+        if (_allowLoopbackHttp && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback && uri.UserInfo == "")
             return true;
         return IsAllowedUpdateUrl(uri.AbsoluteUri);
     }
@@ -253,10 +256,19 @@ public sealed class UpdateChecker
                 return new(UpdateCheckStatus.Failed, null, "invalid version or build");
             if (string.IsNullOrWhiteSpace(publishedAt) || minOs is null or < 19041)
                 return new(UpdateCheckStatus.Failed, null, "invalid published_at or min_windows_build");
-            if (!IsAllowedUpdateUrl(installerUrl) || installerSha is null || !Sha256Regex.IsMatch(installerSha) || installerSize is null or <= 0)
+            if (!IsAllowedUpdateUrl(installerUrl) || installerSha is null || !Sha256Regex.IsMatch(installerSha)
+                || installerSize is null or <= 0 or > UpdateInstaller.MaxInstallerBytes)
                 return new(UpdateCheckStatus.Failed, null, "invalid installer fields");
             if (!IsAllowedUpdateUrl(notesUrl))
                 return new(UpdateCheckStatus.Failed, null, "invalid release_notes_url");
+            string? notes = ReadString(root, "release_notes");
+            if (root.TryGetProperty("release_notes", out _) && (notes is null || notes.EnumerateRunes().Count() > 8192))
+                return new(UpdateCheckStatus.Failed, null, "invalid release_notes");
+            string? alg = ReadString(root, "installer_sig_alg");
+            string? signature = ReadString(root, "installer_signature");
+            if ((root.TryGetProperty("installer_sig_alg", out _) || root.TryGetProperty("installer_signature", out _))
+                && (alg != UpdateInstaller.SignatureAlgorithm || !UpdateInstaller.IsSignatureEncoding(signature)))
+                return new(UpdateCheckStatus.Failed, null, "invalid installer signature fields");
 
             string? zipUrl = ReadString(root, "zip_url");
             string? zipSha = ReadString(root, "zip_sha256");
@@ -276,9 +288,9 @@ public sealed class UpdateChecker
             return new(UpdateCheckStatus.Available, new UpdateInfo(
                 version, build.Value, publishedAt, minOs.Value,
                 installerUrl!, installerSha, installerSize.Value,
-                zipUrl, zipSha, zipSize, notesUrl!));
+                zipUrl, zipSha, zipSize, notesUrl!, notes, alg, signature));
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return new(UpdateCheckStatus.Failed, null, ex.Message);
         }
@@ -291,11 +303,9 @@ public sealed class UpdateChecker
 
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, feedUri);
-            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using HttpResponseMessage res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!IsAllowedFeedUri(res.RequestMessage?.RequestUri))
-                return new(UpdateCheckStatus.Failed, null, "redirect URL rejected");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var res = await GetWithRedirectsAsync(_http, feedUri, IsAllowedFeedUri, "application/json", timeout.Token).ConfigureAwait(false);
 
             if (res.StatusCode == HttpStatusCode.NotFound)
             {
@@ -308,7 +318,7 @@ public sealed class UpdateChecker
             if (res.Content.Headers.ContentLength is > MaxManifestBytes)
                 return new(UpdateCheckStatus.Failed, null, "manifest too large");
 
-            string body = await ReadBoundedUtf8Async(res.Content, MaxManifestBytes, ct).ConfigureAwait(false);
+            string body = await ReadBoundedUtf8Async(res.Content, MaxManifestBytes, timeout.Token).ConfigureAwait(false);
             RecordCheckTime();
             return ParseManifest(body, CurrentVersion, CurrentBuild, _osBuild);
         }
@@ -331,12 +341,39 @@ public sealed class UpdateChecker
         }
     }
 
-    private static HttpClient CreateDefaultClient(string version)
+    internal static HttpClient CreateDefaultClient(string version)
     {
-        var handler = new HttpClientHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5 };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        var handler = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"AfterTake/{version} (Windows x64)");
         return client;
+    }
+
+    // Validate before sending each GET, including relative Location values. Never delegate hops to the transport.
+    internal static async Task<HttpResponseMessage> GetWithRedirectsAsync(HttpClient client, Uri uri,
+        Func<Uri, bool> allowed, string accept, CancellationToken ct)
+    {
+        for (int hops = 0; hops <= 5; hops++)
+        {
+            if (!allowed(uri)) throw new InvalidDataException("Update URL rejected");
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
+            var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.RequestMessage?.RequestUri is Uri actual && actual != uri)
+            {
+                response.Dispose();
+                throw new InvalidDataException("Unexpected automatic redirect");
+            }
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) return response;
+            using (response)
+            {
+                if (response.Headers.Location is not Uri location || !Uri.TryCreate(uri, location, out Uri? next)
+                    || (uri.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps))
+                    throw new InvalidDataException("Invalid update redirect");
+                uri = next;
+            }
+        }
+        throw new InvalidDataException("Too many update redirects");
     }
 
     private static async Task<string> ReadBoundedUtf8Async(HttpContent content, int limit, CancellationToken ct)
@@ -353,7 +390,7 @@ public sealed class UpdateChecker
             if (total > limit) throw new InvalidDataException("manifest exceeds size limit");
             ms.Write(buf, 0, n);
         }
-        return Encoding.UTF8.GetString(ms.ToArray());
+        return new UTF8Encoding(false, true).GetString(ms.ToArray());
     }
 
     private static UpdatePreferences LoadPreferences(string path)

@@ -51,6 +51,7 @@ param(
     [switch]$RequireVcRedist,
     [string]$InnoSetupPath = '',
     [int]$BuildNumber = 1,
+    [string]$UpdatePublicKey = $env:AFTERTAKE_UPDATE_PUBLIC_KEY,
     [string]$SignToolCommand = '',
     [switch]$PackageOnly,
     [switch]$RequireSigned,
@@ -384,8 +385,14 @@ try {
         if ($SkipWinUI) {
             Write-Host '  WinUI app: skipped (-SkipWinUI); the core and engine bundle are staged without AfterTake.exe'
         } elseif (Test-Path -LiteralPath $Csproj) {
-            Invoke-Native @('dotnet', 'publish', $Csproj, '-c', $Configuration, '-r', 'win-x64', '-p:Platform=x64',
+            $publish = @('dotnet', 'publish', $Csproj, '-c', $Configuration, '-r', 'win-x64', '-p:Platform=x64',
                 "-p:AfterTakeBuild=$BuildNumber", '-o', $OutDir)
+            if ($UpdatePublicKey) {
+                $UpdatePublicKey = $UpdatePublicKey.Trim()
+                if ($UpdatePublicKey -cnotmatch '^[A-Za-z0-9+/]+={0,2}$') { throw 'Expected a Base64 update public key.' }
+                $publish += "-p:AfterTakeUpdatePublicKey=$UpdatePublicKey"
+            }
+            Invoke-Native $publish
             if (-not [string]::IsNullOrEmpty($script:ResolvedSignCmd)) {
                 foreach ($signTarget in (Get-OwnedSignTargets $OutDir)) {
                     Invoke-SignHook $signTarget

@@ -219,7 +219,7 @@
       "title": "Tell the user about a newer version",
       "claims": [],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/Model/AppUpdater.swift#AppUpdater"], "note": "Sparkle: downloads and installs after asking."},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UpdateChecker.cs#UpdateChecker"], "note": "Says there is one and opens its page; the user installs it."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Core/UpdateChecker.cs#UpdateChecker", "windows/WinUI/Core/UpdateInstaller.cs#UpdateInstaller", "windows/WinUI/Views/Dialogs/UpdateDialog.cs#UpdateDialog", "windows/WinUI/MainWindow.cs#InstallVerifiedUpdateAsync"], "note": "With consent, downloads and verifies an installer against the embedded P-256 key and/or trusted app publisher, then upgrades and restarts. Portable copies and builds without a trust anchor open the release page."}
     },
     {
       "id": "phone-link",

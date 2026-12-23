@@ -160,6 +160,41 @@ T: "dict[str, tuple[str, str, str]]" = {
         "アップデートを確認できませんでした。ネット接続を確認して再試行するか、リリースページを開いてください。",
         "无法检查更新。请检查网络连接后重试，或打开发布页面。",
     ),
+    "설치 후 다시 시작": ("Install and restart", "インストールして再起動", "安装并重启"),
+    "설치 파일을 확인한 뒤 AfterTake를 닫고 업데이트해요.": (
+        "AfterTake will verify the installer, then close to install the update.",
+        "インストーラーを検証してから AfterTake を閉じて更新します。",
+        "验证安装程序后，AfterTake 将关闭并安装更新。",
+    ),
+    "포터블 버전은 다운로드 페이지에서 직접 업데이트해 주세요.": (
+        "You’re using the portable version. Update it manually from the download page.",
+        "ポータブル版はダウンロードページから手動で更新してください。",
+        "你正在使用便携版，请前往下载页面手动更新。",
+    ),
+    "이 버전의 서명을 확인할 수 없어 다운로드 페이지에서만 업데이트할 수 있어요.": (
+        "AfterTake can’t verify the signature for this version. Update from the download page.",
+        "このバージョンの署名を確認できません。ダウンロードページから更新してください。",
+        "无法验证此版本的签名，请前往下载页面更新。",
+    ),
+    "업데이트 다운로드 중…": ("Downloading update…", "アップデートをダウンロード中…", "正在下载更新…"),
+    "설치 파일과 서명을 확인하는 중…": (
+        "Verifying installer and signature…", "インストーラーと署名を検証中…", "正在验证安装程序和签名…",
+    ),
+    "다운로드 또는 서명 확인에 실패해 설치를 중단했어요.": (
+        "The download or signature check failed. Nothing was installed.",
+        "ダウンロードまたは署名の検証に失敗したため、インストールを中止しました。",
+        "下载或签名验证失败，已停止安装。",
+    ),
+    "진행 중인 작업이 끝나면 다시 업데이트해 주세요.": (
+        "Try updating again when the current task finishes.",
+        "現在の処理が終わってからもう一度更新してください。",
+        "请等待当前任务完成后再更新。",
+    ),
+    "설치 프로그램이 시작되지 않았어요. 업데이트를 다시 시도해 주세요.": (
+        "The installer didn’t start. Try updating again.",
+        "インストーラーが起動しませんでした。もう一度更新してください。",
+        "安装程序未启动，请重新尝试更新。",
+    ),
     "다운로드 페이지 열기": (
         "Open download page",
         "ダウンロードページを開く",

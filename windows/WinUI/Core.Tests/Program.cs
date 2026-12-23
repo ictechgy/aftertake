@@ -38,6 +38,7 @@ internal static partial class Program
             StringsInEveryLanguage();
             HandledRefusals();
             UpdateCheckerChecks();
+            UpdateInstallerChecksAsync().GetAwaiter().GetResult();
             GuardedMasterAndWrites();
             ASongThroughTheCore();
             ABeatThroughTheCore();

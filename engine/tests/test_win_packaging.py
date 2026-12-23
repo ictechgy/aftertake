@@ -2,6 +2,7 @@
 (scripts/export-winui-icons.py) and the engine bundle (scripts/bundle-win-engine.py), assembled here from a
 made-up Python folder. What only Windows can show (the bundle's own python.exe running, the native stretch
 library loading) runs in CI: `.github/workflows/windows-core.yml`, job `windows-bundle`, `--verify --run-smoke`."""
+import base64
 import hashlib
 import importlib.util
 import json
@@ -662,6 +663,104 @@ def test_win_update_manifest_and_installer_sanity(tmp_path):
     ps1 = (ROOT / "scripts" / "build-win.ps1").read_text(encoding="ascii")
     for token in ("-Installer", "Assert-MicrosoftSignedVcRedist", "Find-InnoSetup", "AfterTake.iss"):
         assert token in ps1, token
+
+
+def test_signed_win_update_manifest(tmp_path):
+    script = ROOT / "scripts" / "make-win-update-manifest.py"
+
+    def run(*args, stdin=None, ok=True):
+        result = subprocess.run([sys.executable, script, *args], input=stdin, capture_output=True)
+        assert result.returncode == (0 if ok else 1), result.stderr
+        return result
+
+    key, pub = tmp_path / "signing key.pem", tmp_path / "public.b64"
+    init = ["--init-key", "--private-key-out", key, "--public-key-out", pub]
+    run(*init)
+    original = key.read_bytes()
+    run(*init, ok=False)
+    assert key.read_bytes() == original
+    if os.name != "nt":
+        assert key.stat().st_mode & 0o077 == 0
+    spki = pub.read_text(encoding="ascii").strip()
+    assert len(base64.b64decode(spki, validate=True)) == 91
+
+    installer, notes, out = tmp_path / "setup.exe", tmp_path / "notes.txt", tmp_path / "update.json"
+    installer.write_bytes(b"MZfixture")
+    text = "업데이트\n改善点 🎵".ljust(8192, "가")
+    notes.write_bytes(text.encode("utf-8"))
+    create = ["--version", "1.2.3", "--build", "42", "--installer", installer, "--release-notes-file", notes,
+              "--download-url-prefix", "https://github.com/ictechgy/aftertake/releases/download/v1.2.3", "--out", out]
+    verify = ["--verify", out, "--verify-public-key", spki]
+    run(*create)
+    run(*verify, ok=False)
+    for private, stdin in ((key, None), ("-", original)):
+        result = run(*create, "--sign-key-file", private, stdin=stdin)
+        assert b"PRIVATE KEY" not in result.stdout + result.stderr
+        run(*verify)
+    data = json.loads(out.read_bytes())
+    assert data["release_notes"] == text and data["installer_sig_alg"] == "ecdsa-p256-sha256"
+    assert data["schema_version"] == 1 and data["installer_size"] == 9
+    signature = base64.b64decode(data["installer_signature"], validate=True)
+    assert signature[:2] == bytes([0x30, len(signature) - 2])
+    # Independently assemble the exact bytes expected by WinUI, including the last LF.
+    expected = ("aftertake-win-update-v1\nversion=1.2.3\nbuild=42\nmin_windows_build=19041\n"
+                f"installer_size=9\ninstaller_sha256={_sha(installer)}\n").encode("ascii")
+    pub_pem, sig = tmp_path / "pub.pem", tmp_path / "sig.der"
+    pub_pem.write_bytes(b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(base64.b64decode(spki)) + b"-----END PUBLIC KEY-----\n")
+    sig.write_bytes(signature)
+    subprocess.run(["openssl", "dgst", "-sha256", "-verify", pub_pem, "-signature", sig], input=expected, check=True)
+    run("--init-key", "--private-key-out", tmp_path / "other.pem", "--public-key-out", tmp_path / "other.b64")
+    run("--verify", out, "--verify-public-key", (tmp_path / "other.b64").read_text(encoding="ascii").strip(), ok=False)
+    run("--verify", out, "--verify-public-key", "invalid!", ok=False)
+    for name, value in (
+        ("version", "1.2.4"), ("build", 43), ("min_windows_build", 19042), ("installer_size", 10),
+        ("installer_sha256", "f" * 64), ("installer_sig_alg", "other"), ("installer_signature", "!!!"),
+        ("installer_signature", base64.b64encode(signature[:-1] + bytes([signature[-1] ^ 1])).decode("ascii")),
+        ("release_notes", text + "x"), ("release_notes", None),
+    ):
+        out.write_text(json.dumps({**data, name: value}, ensure_ascii=False), encoding="utf-8")
+        run(*verify, ok=False)
+    for missing in ("installer_sig_alg", "installer_signature"):
+        out.write_text(json.dumps({k: v for k, v in data.items() if k != missing}), encoding="utf-8")
+        run("--verify", out, ok=False)
+    for bad_notes in (b"x" * 8193, b"\xff"):
+        notes.write_bytes(bad_notes)
+        run(*create, ok=False)
+    notes.write_bytes(b"")
+    other_curve = subprocess.check_output(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout"])
+    run(*create, "--sign-key-file", "-", stdin=other_curve, ok=False)
+
+
+def test_windows_upgrade_is_explicit_and_waits_for_the_parent():
+    iss = (ROOT / "windows/installer/AfterTake.iss").read_text(encoding="ascii")
+    runs, code = iss.split("[Run]\n")[1].split("[Code]\n")
+    assert runs.count('Filename: "{app}\\AfterTake.exe"') == 2
+    assert "postinstall skipifsilent" in runs and "runasoriginaluser; Check: ShouldRelaunchAfterUpdate" in runs
+    assert "WizardSilent() and (ExpandConstant('{param:AFTERTAKE_RELAUNCH|0}') = '1')" in code
+    assert "function InitializeSetup()" in code and "Result := WaitForParentProcessIfRequested();" in code
+    assert "{param:WAITPID|0}" in code and "if ParentPid <= 0 then Exit" in code
+    assert "OpenProcess(" in code and "WaitForSingleObject(ParentHandle, 15000) = 0" in code
+    assert "finally\n    CloseHandle(ParentHandle)" in code
+
+
+def test_release_binds_manifest_to_embedded_public_key():
+    import yaml
+    workflow = yaml.safe_load((ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8"))
+    assert "vars.WINDOWS_UPDATE_PUBLIC_KEY" in workflow["env"]["AFTERTAKE_UPDATE_PUBLIC_KEY"]
+    for job in ("build-inline", "signpath-verify"):
+        steps = workflow["jobs"][job]["steps"]
+        sign = next(s for s in steps if s.get("name") == "Build and verify windows-update.json")
+        assert "secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM" in sign["env"]["WINDOWS_UPDATE_SIGNING_KEY_PEM"]
+        assert "!= 'unsigned-dryrun'" in sign["env"]["WINDOWS_UPDATE_SIGNING_KEY_PEM"]
+        assert "inputs.upload_to_release" in sign["env"]["UPLOAD_TO_RELEASE"]
+        for token in ("--sign-key-file", "--verify-public-key", "$env:RUNNER_TEMP", "$env:UPLOAD_TO_RELEASE -eq 'true'",
+                      "throw 'WINDOWS_UPDATE_SIGNING_KEY_PEM", "@signArgs", "@verifyArgs"):
+            assert token in sign["run"]
+        cleanup = steps[steps.index(sign) + 1]
+        assert cleanup["if"] == "always()" and "Remove-Item" in cleanup["run"] and "aftertake-update.pem" in cleanup["run"]
+    build = (ROOT / "scripts/build-win.ps1").read_text(encoding="ascii")
+    assert "$env:AFTERTAKE_UPDATE_PUBLIC_KEY" in build and "-p:AfterTakeUpdatePublicKey=$UpdatePublicKey" in build
+    assert 'AssemblyMetadata Include="AfterTakeUpdatePublicKey"' in (ROOT / "windows/WinUI/AfterTake.csproj").read_text(encoding="utf-8")
 
 
 def _make_pe32_plus(payload: bytes) -> bytes:

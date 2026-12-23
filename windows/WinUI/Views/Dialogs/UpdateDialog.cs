@@ -1,7 +1,9 @@
-// UpdateDialog.cs: in-app update check, result display, automatic-check toggle, and safe browser download link.
+// UpdateDialog.cs: ask before downloading. Close the progress dialog before any unsaved-project prompt.
 
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using AfterTake.Core;
 using Microsoft.UI.Xaml;
@@ -21,13 +23,15 @@ internal static class UpdateDialog
         catch { }
     }
 
-    public static async Task<UpdateInfo?> ShowAsync(
+    public static async Task ShowAsync(
         IWorkbench host,
         UpdateChecker checker,
         UpdateCheckResult? initialResult,
-        Action<UpdateInfo?> onAvailable)
+        Action<UpdateInfo?> onAvailable,
+        Func<string, UpdateInstallPlan, Task> install)
     {
-        var body = new StackPanel { Spacing = 10, MinWidth = 400 };
+        var installer = new UpdateInstaller();
+        var body = new StackPanel { Spacing = 10, MinWidth = 360 };
         var versionText = new TextBlock
         {
             Text = Strings.T("현재 버전: %@", $"v{checker.CurrentVersion} (build {checker.CurrentBuild})"),
@@ -36,6 +40,14 @@ internal static class UpdateDialog
         var statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Ui.Brush("AfterTakeSubBrush"), FontSize = 12 };
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
+        var notes = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var scroll = new ScrollViewer
+        {
+            Content = notes,
+            MaxHeight = 160,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Visibility = Visibility.Collapsed,
+        };
         var autoToggle = new ToggleSwitch
         {
             Header = Strings.T("자동으로 업데이트 확인"),
@@ -54,6 +66,7 @@ internal static class UpdateDialog
         body.Children.Add(versionText);
         body.Children.Add(statusText);
         body.Children.Add(detailText);
+        body.Children.Add(scroll);
         body.Children.Add(progress);
         body.Children.Add(checkAgainBtn);
         body.Children.Add(autoToggle);
@@ -66,74 +79,143 @@ internal static class UpdateDialog
             PrimaryButtonText = Strings.T("다운로드 페이지 열기"),
             CloseButtonText = Strings.T("닫기"),
             DefaultButton = ContentDialogButton.Close,
+            IsPrimaryButtonEnabled = false,
         };
 
-        UpdateCheckResult? current = initialResult;
+        UpdateCheckResult? current = null;
         string targetUrl = UpdateChecker.DefaultReleasesUrl;
+        UpdateInstallPlan? plan = null;
+        using var lifetime = new CancellationTokenSource();
+        var token = lifetime.Token;
 
-        void ApplyResult(UpdateCheckResult? result)
+        async Task ShowResultAsync(UpdateCheckResult? result)
         {
+            plan = null;
+            targetUrl = UpdateChecker.DefaultReleasesUrl;
+            checkAgainBtn.IsEnabled = dialog.IsPrimaryButtonEnabled = false;
+            dialog.PrimaryButtonText = Strings.T("다운로드 페이지 열기");
+            statusText.Text = Strings.T("업데이트를 확인하는 중…");
+            detailText.Text = "";
+            scroll.Visibility = Visibility.Collapsed;
+            progress.Visibility = Visibility.Visible;
+            try { result ??= await checker.CheckAsync(manual: true, ct: token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
+            if (token.IsCancellationRequested || host.IsClosed) return;
             current = result;
-            progress.Visibility = Visibility.Collapsed;
-            checkAgainBtn.IsEnabled = true;
-            if (result is null)
-            {
-                statusText.Text = Strings.T("업데이트를 확인하는 중…");
-                detailText.Text = "";
-                dialog.PrimaryButtonText = Strings.T("다운로드 페이지 열기");
-                targetUrl = UpdateChecker.DefaultReleasesUrl;
-                return;
-            }
             switch (result.Status)
             {
                 case UpdateCheckStatus.Available when result.Update is UpdateInfo info:
-                    statusText.Text = Strings.T("새 버전 %1$@을(를) 사용할 수 있어요 (현재 %2$@)",
-                        $"v{info.Version} (build {info.Build})",
-                        $"v{checker.CurrentVersion} (build {checker.CurrentBuild})");
-                    detailText.Text = Strings.T("SHA-256: %@", info.InstallerSha256);
-                    dialog.PrimaryButtonText = Strings.T("업데이트하기");
-                    targetUrl = UpdateChecker.IsAllowedUpdateUrl(info.ReleaseNotesUrl)
-                        ? info.ReleaseNotesUrl
-                        : info.InstallerUrl;
+                    string directory = AppContext.BaseDirectory;
+                    var context = UpdateInstaller.DetectInstallContext(directory);
+                    bool portable = context == UpdateInstallContext.Portable;
+                    if (!portable && await Task.Run(() => installer.CanAutoInstall(info)))
+                    {
+                        try { plan = UpdateInstaller.BuildInstallPlan(context, directory, Environment.ProcessId); }
+                        catch (ArgumentException) { plan = null; }
+                    }
+                    if (token.IsCancellationRequested || host.IsClosed) return;
+                    statusText.Text = Strings.T("새 버전 %@", $"v{info.Version} (build {info.Build})") + $"   ·   {Mb(info.InstallerSize)}";
+                    notes.Text = info.ReleaseNotes ?? "";
+                    if (!string.IsNullOrWhiteSpace(notes.Text)) scroll.Visibility = Visibility.Visible;
+                    if (plan is not null)
+                    {
+                        detailText.Text = Strings.T("설치 파일을 확인한 뒤 AfterTake를 닫고 업데이트해요.");
+                        dialog.PrimaryButtonText = Strings.T("설치 후 다시 시작");
+                    }
+                    else detailText.Text = portable
+                        ? Strings.T("포터블 버전은 다운로드 페이지에서 직접 업데이트해 주세요.")
+                        : Strings.T("이 버전의 서명을 확인할 수 없어 다운로드 페이지에서만 업데이트할 수 있어요.");
+                    if (UpdateChecker.IsAllowedUpdateUrl(info.ReleaseNotesUrl)) targetUrl = info.ReleaseNotesUrl;
                     onAvailable(info);
                     break;
                 case UpdateCheckStatus.UpToDate:
                 case UpdateCheckStatus.NotPublished:
                     statusText.Text = Strings.T("최신 버전을 사용 중이에요");
-                    detailText.Text = "";
-                    dialog.PrimaryButtonText = Strings.T("다운로드 페이지 열기");
-                    targetUrl = UpdateChecker.DefaultReleasesUrl;
                     onAvailable(null);
                     break;
                 default:
                     statusText.Text = Strings.T("업데이트를 확인하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도하거나 릴리스 페이지를 열어 주세요.");
-                    detailText.Text = result.ErrorDetail ?? "";
-                    dialog.PrimaryButtonText = Strings.T("다운로드 페이지 열기");
-                    targetUrl = UpdateChecker.DefaultReleasesUrl;
                     break;
             }
+            progress.Visibility = Visibility.Collapsed;
+            checkAgainBtn.IsEnabled = dialog.IsPrimaryButtonEnabled = true;
         }
 
-        async Task RunCheckAsync()
+        checkAgainBtn.Click += async (_, _) => await ShowResultAsync(null);
+        dialog.Opened += async (_, _) => await ShowResultAsync(initialResult);
+        var answer = await host.ShowDialogAsync(dialog);
+        lifetime.Cancel();
+        if (!host.IsClosed && answer == ContentDialogResult.Primary)
         {
-            checkAgainBtn.IsEnabled = false;
-            progress.Visibility = Visibility.Visible;
-            statusText.Text = Strings.T("업데이트를 확인하는 중…");
-            detailText.Text = "";
-            UpdateCheckResult res = await checker.CheckAsync(manual: true);
-            ApplyResult(res);
+            if (plan is not null && current?.Update is UpdateInfo info)
+                await DownloadAsync(host, installer, info, plan, targetUrl, install);
+            else OpenAllowedUrl(targetUrl);
         }
+    }
 
-        checkAgainBtn.Click += async (_, _) => await RunCheckAsync();
-        dialog.Loaded += async (_, _) =>
+    private static string Mb(long bytes) => $"{bytes / 1048576.0:N1} MB";
+
+    private static async Task DownloadAsync(IWorkbench host, UpdateInstaller installer, UpdateInfo info,
+        UpdateInstallPlan plan, string releaseUrl, Func<string, UpdateInstallPlan, Task> install)
+    {
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
+        var label = new TextBlock { Text = Strings.T("업데이트 다운로드 중…"), TextWrapping = TextWrapping.Wrap };
+        var detail = new TextBlock { Foreground = Ui.Brush("AfterTakeSubBrush") };
+        var body = new StackPanel { Spacing = 12, MinWidth = 340 };
+        body.Children.Add(label);
+        body.Children.Add(bar);
+        body.Children.Add(detail);
+        var dialog = new ContentDialog
         {
-            if (current is null) await RunCheckAsync();
-            else ApplyResult(current);
+            Title = Strings.T("새 버전 %@", $"v{info.Version}"),
+            Content = body,
+            CloseButtonText = Strings.T("취소"),
+            DefaultButton = ContentDialogButton.Close,
         };
+        using var cancel = new CancellationTokenSource();
+        var token = cancel.Token;
+        FileStream? verified = null;
+        bool failed = false;
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (token.IsCancellationRequested || host.IsClosed || failed || verified is not null) return;
+            bar.Value = 100.0 * p.BytesReceived / p.TotalBytes;
+            detail.Text = $"{Mb(p.BytesReceived)} / {Mb(p.TotalBytes)}   ·   {bar.Value:N0}%";
+            if (p.Verifying) label.Text = Strings.T("설치 파일과 서명을 확인하는 중…");
+        });
 
-        if (await host.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
-            OpenAllowedUrl(targetUrl);
-
-        return current?.Status == UpdateCheckStatus.Available ? current.Update : null;
+        async Task Download()
+        {
+            try
+            {
+                string path = await installer.DownloadAndVerifyInstallerAsync(info, progress, token);
+                verified = await Task.Run(() => UpdateInstaller.LockVerifiedInstaller(path, info), token);
+                if (!token.IsCancellationRequested && !host.IsClosed) dialog.Hide();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception)
+            {
+                if (token.IsCancellationRequested || host.IsClosed) return;
+                failed = true;
+                bar.Visibility = detail.Visibility = Visibility.Collapsed;
+                label.Text = Strings.T("다운로드 또는 서명 확인에 실패해 설치를 중단했어요.");
+                dialog.PrimaryButtonText = Strings.T("다운로드 페이지 열기");
+                dialog.CloseButtonText = Strings.T("닫기");
+            }
+        }
+        Task pending = Task.CompletedTask;
+        dialog.Opened += (_, _) => pending = Download();
+        dialog.Closing += (_, _) => { if (verified is null) cancel.Cancel(); };
+        try
+        {
+            var result = await host.ShowDialogAsync(dialog);
+            if (verified is null) cancel.Cancel();
+            await pending;
+            if (host.IsClosed) return;
+            if (failed && result == ContentDialogResult.Primary) OpenAllowedUrl(releaseUrl);
+            else if (!failed && !token.IsCancellationRequested && verified is not null)
+                await install(verified.Name, plan);
+        }
+        finally { verified?.Dispose(); }
     }
 }

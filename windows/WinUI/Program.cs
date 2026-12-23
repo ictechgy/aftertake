@@ -6,6 +6,11 @@ namespace AfterTake;
 
 internal static class Program
 {
+    // Inno checks the existence of this object, so close the handle before starting Setup.
+    private static Mutex? runningMutex;
+    internal static void ReleaseRunningMutex() => Interlocked.Exchange(ref runningMutex, null)?.Dispose();
+    internal static void ReacquireRunningMutex() => runningMutex ??= new Mutex(false, @"Local\AfterTakeRunning");
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -25,8 +30,9 @@ internal static class Program
             }
         }
 
-        using var runningMutex = new Mutex(false, @"Local\AfterTakeRunning");
-        StartApp();
+        ReacquireRunningMutex();
+        try { StartApp(); }
+        finally { ReleaseRunningMutex(); }
         return 0;
     }
 

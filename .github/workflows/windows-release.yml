@@ -53,6 +53,7 @@ concurrency:
 env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  AFTERTAKE_UPDATE_PUBLIC_KEY: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
 
 jobs:
   preflight:
@@ -276,17 +277,39 @@ jobs:
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
-        run: |
+          WINDOWS_UPDATE_SIGNING_KEY_PEM: ${{ inputs.signing_provider != 'unsigned-dryrun' && secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM || '' }}
+          UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
+        run: &make-update-manifest |
+          $signArgs = @()
+          $verifyArgs = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_UPDATE_SIGNING_KEY_PEM)) {
+            $keyPath = Join-Path $env:RUNNER_TEMP 'aftertake-update.pem'
+            [IO.File]::WriteAllText($keyPath, $env:WINDOWS_UPDATE_SIGNING_KEY_PEM, [Text.UTF8Encoding]::new($false))
+            Remove-Item Env:WINDOWS_UPDATE_SIGNING_KEY_PEM
+            $signArgs = @('--sign-key-file', $keyPath)
+            if ($env:AFTERTAKE_UPDATE_PUBLIC_KEY) {
+              $verifyArgs = @('--verify-public-key', $env:AFTERTAKE_UPDATE_PUBLIC_KEY.Trim())
+            }
+          } elseif ($env:AFTERTAKE_UPDATE_PUBLIC_KEY -and $env:UPLOAD_TO_RELEASE -eq 'true') {
+            throw 'WINDOWS_UPDATE_SIGNING_KEY_PEM required for a release with WINDOWS_UPDATE_PUBLIC_KEY'
+          }
           python scripts/make-win-update-manifest.py `
             --version $env:APP_VERSION `
             --build $env:INPUT_BUILD_NUMBER `
             --installer "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe" `
             --zip "windows/dist/AfterTake-win-x64.zip" `
             --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$($env:RELEASE_TAG)/" `
-            --out windows/dist/windows-update.json
+            --out windows/dist/windows-update.json @signArgs
           if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
-          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
+          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json @verifyArgs
           if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
+      - &remove-update-key
+        name: Remove temporary update signing key
+        if: always()
+        shell: pwsh
+        run: |
+          $keyPath = Join-Path $env:RUNNER_TEMP 'aftertake-update.pem'
+          if (Test-Path -LiteralPath $keyPath) { Remove-Item -LiteralPath $keyPath -Force }
       - name: Verify extracted ZIP, signatures, and silent install/uninstall
         id: verify
         shell: pwsh
@@ -678,17 +701,10 @@ jobs:
           APP_VERSION: ${{ needs.signpath-build.outputs.version }}
           RELEASE_TAG: ${{ needs.signpath-build.outputs.release_tag }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
-        run: |
-          python scripts/make-win-update-manifest.py `
-            --version $env:APP_VERSION `
-            --build $env:INPUT_BUILD_NUMBER `
-            --installer "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe" `
-            --zip "windows/dist/AfterTake-win-x64.zip" `
-            --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$($env:RELEASE_TAG)/" `
-            --out windows/dist/windows-update.json
-          if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
-          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
-          if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
+          WINDOWS_UPDATE_SIGNING_KEY_PEM: ${{ inputs.signing_provider != 'unsigned-dryrun' && secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM || '' }}
+          UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
+        run: *make-update-manifest
+      - *remove-update-key
       - name: Verify extracted ZIP and silent install/uninstall
         id: verify
         shell: pwsh

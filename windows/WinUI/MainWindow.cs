@@ -107,6 +107,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _pump.Start();
         Shortcuts.Attach(this, _timeline);
         AppWindow.Closing += OnWindowClosing;
+        if (Environment.GetEnvironmentVariable("AFTERTAKE_TEST") != "1")
+            _ = Task.Run(() => UpdateInstaller.CleanupStaleDownloads());
         _ = RunScheduledUpdateCheckAsync();
     }
 
@@ -359,8 +361,46 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Task ShowUpdateDialogAsync(bool recheck) => Safe(async () =>
     {
         UpdateCheckResult? initial = recheck ? null : _lastUpdateResult;
-        await UpdateDialog.ShowAsync(this, _updater, initial, SetAvailableUpdate);
+        await UpdateDialog.ShowAsync(this, _updater, initial, info =>
+        {
+            _lastUpdateResult = info is null ? null : new(UpdateCheckStatus.Available, info);
+            SetAvailableUpdate(info);
+        }, InstallVerifiedUpdateAsync);
     });
+
+    private async Task InstallVerifiedUpdateAsync(string installerPath, UpdateInstallPlan plan)
+    {
+        bool Busy()
+        {
+            if (!_jobs.Busy && !_opening && !_blockingCommand) return false;
+            Notify(Strings.T("진행 중인 작업이 끝나면 다시 업데이트해 주세요."), severity: InfoBarSeverity.Warning);
+            return true;
+        }
+
+        if (_disposed || _forceClosing || Busy()) return;
+        if (_projectDir is not null) await CloseProjectAsync();
+        if (_disposed || _forceClosing || _projectDir is not null || Busy()) return;
+
+        Program.ReleaseRunningMutex();
+        try
+        {
+            using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(installerPath)
+            {
+                UseShellExecute = true,
+                Arguments = plan.Arguments,
+            }) ?? throw new InvalidOperationException("Setup did not start");
+        }
+        catch (Exception)
+        {
+            Program.ReacquireRunningMutex();
+            Notify(Strings.T("설치 프로그램이 시작되지 않았어요. 업데이트를 다시 시도해 주세요."));
+            return;
+        }
+        _forceClosing = true;
+        Dispose();
+        _core.Dispose();
+        Close();
+    }
 
     private void SetAvailableUpdate(UpdateInfo? info)
     {

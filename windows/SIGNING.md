@@ -107,6 +107,25 @@ scripts\build-win.ps1 -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist `
 2. Optional **Variables:** `WINDOWS_SIGN_TIMESTAMP_URL`, `WINDOWS_SIGN_EXPECTED_SUBJECT`
 3. Run **Actions -> windows-release -> Run workflow** with `signing_provider=signtool`. The workflow decodes the PFX into `$RUNNER_TEMP` and deletes it unconditionally (`if: always()`).
 
+## Windows in-app updates
+
+Generate a dedicated key **outside the checkout** with OpenSSL on PATH. Keep the PEM private and backed up.
+
+```sh
+python3 scripts/make-win-update-manifest.py --init-key --private-key-out /secure/update.pem --public-key-out /secure/update.b64
+```
+
+Set Actions variable `WINDOWS_UPDATE_PUBLIC_KEY` to the single Base64 SPKI line and secret `WINDOWS_UPDATE_SIGNING_KEY_PEM` to the entire PEM.
+For local builds use `scripts/build-win.ps1 -UpdatePublicKey <base64>` or `AFTERTAKE_UPDATE_PUBLIC_KEY`. Both release paths sign the final installer metadata
+after Authenticode signing and verify against the configured public key. An upload with a public key requires the matching secret.
+Unsigned dry runs receive no private update key. A non-publishing build can omit keys.
+
+For manual manifests append `--sign-key-file /secure/update.pem` (or `-` for stdin) and optionally `--release-notes-file notes.txt`
+(UTF-8, up to 8192 characters). Check with `--verify windows-update.json --verify-public-key <base64>`.
+Schema 1 signs the version, build, minimum Windows build, installer size and SHA-256. URLs and notes are outside the signature.
+Clients with an embedded key require a valid signature. A trusted Authenticode app also requires a trusted installer from the same publisher.
+Keep the signing key stable across versions. Without either trust anchor, and for portable ZIP installs, users update via the release page.
+
 ## What a release waits for
 
 `windows-release.yml` starts with `preflight`. For every provider but `unsigned-dryrun` it wants the `completion` check of

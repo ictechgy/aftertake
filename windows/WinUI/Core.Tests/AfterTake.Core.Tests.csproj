@@ -43,6 +43,7 @@
     <Compile Include="../Core/AfterTakeCoreClient.Retake.cs" Link="Core/AfterTakeCoreClient.Retake.cs" />
     <Compile Include="../Core/Strings.cs" Link="Core/Strings.cs" />
     <Compile Include="../Core/UpdateChecker.cs" Link="Core/UpdateChecker.cs" />
+    <Compile Include="../Core/UpdateInstaller.cs" Link="Core/UpdateInstaller.cs" />
     <Compile Include="../Core/UserFolders.cs" Link="Core/UserFolders.cs" />
     <Compile Include="../Core/SmokeReport.cs" Link="Core/SmokeReport.cs" />
   </ItemGroup>

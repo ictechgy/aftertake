@@ -93,8 +93,48 @@ Name: "{autodesktop}\AfterTake"; Filename: "{app}\AfterTake.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\AfterTake.exe"; Description: "{cm:LaunchProgram,AfterTake}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AfterTake.exe"; Flags: nowait runasoriginaluser; Check: ShouldRelaunchAfterUpdate
 
 [Code]
+function OpenProcess(Access: Cardinal; InheritHandle: Boolean; ProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function WaitForParentProcessIfRequested(): Boolean;
+var
+  ParentPid: Integer;
+  ParentHandle: THandle;
+begin
+  Result := True;
+  ParentPid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if ParentPid <= 0 then Exit;
+  ParentHandle := OpenProcess($00100000, False, ParentPid); { SYNCHRONIZE }
+  if ParentHandle = 0 then
+  begin
+    Result := DLLGetLastError = 87; { ERROR_INVALID_PARAMETER: already exited }
+    Exit;
+  end;
+  try
+    Result := WaitForSingleObject(ParentHandle, 15000) = 0;
+    if not Result then Log('AfterTake did not exit in time. Stopping the update.');
+  finally
+    CloseHandle(ParentHandle);
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := WaitForParentProcessIfRequested();
+end;
+
+function ShouldRelaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent() and (ExpandConstant('{param:AFTERTAKE_RELAUNCH|0}') = '1');
+end;
+
 function NeedsVcRedist(): Boolean;
 var
   Installed: Cardinal;
