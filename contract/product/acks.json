@@ -1,5 +1,47 @@
 {
   "schema_version": 1,
   "about": "What the owner looked at or listened to (ack), and what the owner put off and until when (waiver). Only the owner's word goes in here: scripts/harness.py ack and waive add to the end, and nothing is taken out. An ack is of a git tree and lasts until a file that asks for its gate changes. A waiver lasts until its day, and a release takes none. No song names and nothing private: this file is public.",
-  "acks": []
+  "acks": [
+    {
+      "gate": "win-live-qa",
+      "what": "ack",
+      "made": "2026-12-23",
+      "tree": "88cb3c8d6bf42dbfd288161dc5f02fa4e75d89a2",
+      "note": "God Desktop Win11 RTX 5090 150% DPI 11/11 live QA PASS incl. 7b retake",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "ba7ba6dca280c8c33fd51744306f9180999852815ceefb3e7ec5e384fb68f656",
+        "commit": "7c63cb8777c7e3fbd28d5e313ae3930cffc942c0",
+        "exe_sha256": "7e823609568fac616af700214fc95b7fab5f3a860c664827023a34b35580cd69",
+        "app_sha256": "8b0075d7f9336e6258b434d2a20fb1a55e14f4b0efddb83dd2a8a7302147c695",
+        "gui_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
+    },
+    {
+      "gate": "win-gpu-stems",
+      "what": "ack",
+      "made": "2026-12-23",
+      "tree": "88cb3c8d6bf42dbfd288161dc5f02fa4e75d89a2",
+      "note": "God Desktop RTX 5090 DmlExecutionProvider vocals+subroformer PASS, cpu_fallback=false",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "ba7ba6dca280c8c33fd51744306f9180999852815ceefb3e7ec5e384fb68f656",
+        "commit": "7c63cb8777c7e3fbd28d5e313ae3930cffc942c0",
+        "exe_sha256": "7e823609568fac616af700214fc95b7fab5f3a860c664827023a34b35580cd69",
+        "app_sha256": "8b0075d7f9336e6258b434d2a20fb1a55e14f4b0efddb83dd2a8a7302147c695",
+        "gui_status": "PASS",
+        "gpu_bench_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
+    }
+  ]
 }
