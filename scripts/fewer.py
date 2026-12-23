@@ -1,10 +1,10 @@
 """What a change takes away from the tests: each test is held to itself, by its file, its class and its name.
 
 A test that is gone and is in no other place either is gone, whatever else has its name; and one that went where its runner does
-not look (a helper's file, a class that is no test's, a comment) is gone too. A test that is skipped where it was not before is
-skipped more, whoever says so: its own mark, its class, its module, what runs before it, or a helper it calls. A new test takes
-nothing away, however it is marked. Two of the languages have no named tests here (C# in Core.Tests, and PowerShell): there the
-checks are counted.
+not look (a helper's file, a class that comes from no test case, a comment) is gone too. A test that is skipped where it was not
+before is skipped more, whoever says so: its own mark, its class, its module, what runs before it, or a helper it calls. A class
+that now comes from one nobody here knows counts as such a skip: maybe nobody runs it. A new test takes nothing away, however it
+is marked. Two of the languages have no named tests here (C# in Core.Tests, and PowerShell): there the checks are counted.
 
 Not found here, and a reviewer's to see: a test whose name stays and whose body asks less, a check swapped for a weaker one, and
 one that is still there and is never reached (`if ($false)`).
@@ -13,6 +13,7 @@ Python 3.9+, standard library only. Words in, words out: nothing here reads a fi
 """
 from __future__ import annotations
 
+import builtins
 import collections
 import re
 from pathlib import PurePosixPath
@@ -58,9 +59,9 @@ NO_CODE = {suffix: re.compile(pattern, re.S) for suffix, pattern in {
     ".cs": rf"(?P<c>//[^\n]*|{LINES})|(\"\"\"+).*?\2|(?:@\$?|\$@)\"(?:\"\"|[^\"])*\"|{QUOTED}|'(?:\\.|[^'\\\n])+'",
     ".ps1": r"(?P<c><#.*?(?:#>|\Z)|(?<![^\s;(){}|,&])#[^\n]*)|@\"[ \t\r]*\n.*?\n\"@|@'[ \t\r]*\n.*?\n'@|\"(?:`.|\"\"|[^\"`])*\"|'(?:''|[^'])*'",
 }.items()}
-# What a Python file takes from the two that skip, maybe under another name.
+# What a Python file takes from the two that skip and that tests come from, maybe under another name.
 TAKES = re.compile(r"(?m)^([ \t]*)(?:from[ \t]+(unittest|pytest)[ \t]+import[ \t]*(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))")
-LENDS = {"unittest": ("skip", "skipIf", "skipUnless", "expectedFailure", "SkipTest"), "pytest": ("skip", "xfail", "importorskip", "mark")}
+LENDS = {"unittest": ("skip", "skipIf", "skipUnless", "expectedFailure", "SkipTest", "TestCase", "IsolatedAsyncioTestCase"), "pytest": ("skip", "xfail", "importorskip", "mark")}
 
 
 def code_of(path: str, text: Optional[str]) -> str:
@@ -87,24 +88,61 @@ def code_of(path: str, text: Optional[str]) -> str:
     return re.sub(rf"(?<![\w.])(?:{'|'.join(whole)})\b(?![ \t]*=[^=])", lambda m: whole[m[0]], text) if whole else text
 
 
-# What the runners read, each by its own rule: the files, and the classes in them. A test that is anywhere else nobody runs.
-SOME_BASE = r"class\s+\w+\s*\(\s*(?!\))"
-RUN = [(re.compile(files), classes and re.compile(classes), alone) for files, classes, alone in (
-    (r"engine/tests/(?:.*/)?(?:test_[^/]*|[^/]*_test)\.py\Z", rf"class\s+Test|{SOME_BASE}", True),                  # pytest
-    (r"scripts/tests/test[^/]*\.py\Z", SOME_BASE, False),                                                           # unittest discover
-    (r"(?:app|ios)/Tests/.*\.swift\Z", r"\bclass\s+\w+[^{]*:|\bextension\s", False),                                # XCTest
-    (r"windows/core/(?!examples/|benches/).*\.rs\Z", "", True),                                                     # cargo test
+# What the runners read, each by its own rule: the files, whether a test may be in no class there (or in a class in a class), and
+# what a class may be called that comes from no test case. A test that is anywhere else nobody runs.
+RUN = [(re.compile(files), alone, called) for files, alone, called in (
+    (r"engine/tests/(?:.*/)?(?:test_[^/]*|[^/]*_test)\.py\Z", True, "Test"),                                        # pytest
+    (r"scripts/tests/test[^/]*\.py\Z", False, None),                                                               # unittest discover
+    (r"(?:app|ios)/Tests/.*\.swift\Z", False, None),                                                               # XCTest
+    (r"windows/core/(?!examples/|benches/).*\.rs\Z", True, ""),                                                     # cargo test: any module
 )]
+CASES = ("unittest.TestCase", "unittest.IsolatedAsyncioTestCase", "XCTestCase")
+MADE_OF = {".py": re.compile(r"\s*class\s+\w+\s*(?:\[[^\]]*\]\s*)?\((.*?)\)\s*:", re.S), ".swift": re.compile(r"[^{]*?\bclass\s+\w+\s*(?:<[^{]*?>\s*)?:([^{]*)")}
 
 
-def is_run(path: str, part: "Part", scopes: dict) -> bool:
-    """Whether a runner finds this test: by its file, and by the class it is in (`alone`: it may be in none)."""
-    for files, classes, alone in RUN:
+def classes_in(path: str, parts: list) -> dict[str, list[str]]:
+    """Each class of a file, and the names of what it comes from. Not a Swift extension: its class is somewhere else."""
+    found = {}
+    for part in parts:
+        text = "\n".join(part.lines[max(part.head - 1, 0):])
+        if part.kind == "scope" and part.name and not re.match(r"[^{]*\bextension\s", text):
+            said = MADE_OF[PurePosixPath(path).suffix].match(text) if path.endswith((".py", ".swift")) else None
+            names = said[1] if said else ""
+            for _ in range(3):                           # Base[T], make(a, b)
+                names = re.sub(r"\([^()]*\)|\[[^\[\]]*\]|<[^<>]*>", "", names)
+            found[part.name] = [n for n in (re.sub(r"@\w+\s+", "", n).strip() for n in names.split(",")) if n and "=" not in n]
+    return found
+
+
+def is_case(path: str, name: str, classes: dict, seen: tuple = ()) -> Optional[bool]:
+    """Whether a class comes from a test case, through the classes of its file and of the files beside it. None: something it
+    comes from is nowhere here, so nobody can tell."""
+    if name in CASES:
+        return True
+    own, (module, _, last) = PurePosixPath(path), name.rpartition(".")
+    if name in classes[path]:
+        where = path
+    else:
+        others = [p for p in map(PurePosixPath, classes) if p != own and (p.parent, p.suffix) == (own.parent, own.suffix) and module.rsplit(".", 1)[-1] in ("", p.stem)]
+        where, name = next((str(p) for p in others if last in classes[str(p)]), ""), last
+    if not where or (where, name) in seen:
+        return False if not module and hasattr(builtins, name) else None
+    said = [is_case(where, base, classes, (*seen, (where, name))) for base in classes[where][name]]
+    return True if True in said else None if None in said else False
+
+
+def doubt(path: str, part: "Part", classes: dict) -> Optional[int]:
+    """None: no runner finds this test, by its file or by a class it is in. 1: nobody can tell. 0: it is run."""
+    for files, alone, called in RUN:
         if files.match(path):
-            own = scopes.get(part.inside[-1])
-            head = own.lines[own.head - 1] if own and own.name else ""
-            return not classes or "@Test" in "\n".join(part.lines[:part.head]) or (bool(classes and re.search(classes, head)) if head else alone)
-    return False
+            if "@Test" in "\n".join(part.lines[:part.head]):
+                return 0
+            inside = part.inside[1:] if path.endswith(".py") else [name for name in part.inside[-1:] if name]    # Python's come to a class through the one it is in
+            if not alone and len(inside) != 1:
+                return None
+            said = [True if called is not None and name.rsplit(".", 1)[-1].startswith(called) else is_case(path, name, classes) for name in inside]
+            return None if False in said else int(None in said)
+    return None
 
 
 def parts_of(path: str, text: Optional[str]) -> list[Part]:
@@ -190,6 +228,7 @@ def tests_in(files: dict) -> dict[tuple, list[int]]:
         if not more:
             break
     found: dict[tuple, list[int]] = collections.defaultdict(list)
+    classes = {path: classes_in(path, mine) for path, mine in parts.items()}
     for path, mine in parts.items():
         around: dict[str, int] = collections.Counter()
         for part in mine:
@@ -197,10 +236,10 @@ def tests_in(files: dict) -> dict[tuple, list[int]]:
                 around[part.name] += count(path, part)
             elif part.kind == "before":
                 around[part.inside[-1]] += count(path, part)
-        scopes = {part.name: part for part in mine if part.kind == "scope"}
         for part in mine:
-            if part.kind == "test" and is_run(path, part, scopes):
-                found[path, part.name].append(count(path, part) + sum(around[scope] for scope in part.inside))
+            maybe = doubt(path, part, classes) if part.kind == "test" else None
+            if maybe is not None:
+                found[path, part.name].append(count(path, part) + sum(around[scope] for scope in part.inside) + maybe)
     return found
 
 

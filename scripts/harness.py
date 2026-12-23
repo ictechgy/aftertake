@@ -1458,7 +1458,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.set_defaults(run=cmd_completion_status)
     p = sub.add_parser("previous-release", help="the commit of the last release on GitHub that is a part of this one, or the empty tree")
     p.add_argument("--tag", default="", help="the tag being made, which is not the one before it")
-    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="only the releases that had this platform's app")
+    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="only the releases that had this platform's app (all: since the last one of each, so the older of the two)")
     p.add_argument("--repository", required=True, metavar="OWNER/NAME")
     p.set_defaults(run=cmd_previous_release)
     args = ap.parse_args(argv)

@@ -112,14 +112,57 @@ class Fewer(unittest.TestCase):
         def held(name: str) -> str:
             return f"class {name}:\n    def test_two(self):\n        assert 2\n"
         self.assertEqual(self.found({PY: held("TestA")}, {PY: held("Helper")}), [f"{PY}: 시험 TestA.test_two 없어짐"])
-        self.assertEqual(self.found({PY: held("TestA")}, {PY: held("Helper(TestCase)")}), [])
+        self.assertEqual(self.found({PY: held("TestA")}, {PY: held("Helper(unittest.TestCase)")}), [])
         unit = "scripts/tests/test_b.py"
         self.assertEqual(self.found({unit: held("A(unittest.TestCase)")}, {unit: held("TestA")}), [f"{unit}: 시험 A.test_two 없어짐"])
         swift = "final class ATests: XCTestCase {\n    func testOne() {\n    }\n}\n"
         for now in (swift.replace(": XCTestCase", ""), "func testOne() {\n}\n", swift.replace("func", "private func"), swift.replace("testOne()", "testOne(_ n: Int)")):
             self.assertEqual(self.found({SWIFT: swift}, {SWIFT: now}), [f"{SWIFT}: 시험 ATests.testOne 없어짐"], now)
-        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: swift.replace("final class ATests: XCTestCase", "extension ATests")}), [])
+        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: "final class ATests: XCTestCase {\n}\n", "app/Tests/ATests+One.swift": swift.replace("final class ATests: XCTestCase", "extension ATests")}), [])
         self.assertEqual(self.found({RS: "#[test]\nfn one() {}\n"}, {"windows/core/examples/a.rs": "#[test]\nfn one() {}\n"}), [f"{RS}: 시험 one 없어짐"])
+
+    def test_a_class_that_comes_from_no_test_case(self):
+        unit, folder = "scripts/tests/test_b.py", "import unittest\n\n\nclass Folder(unittest.TestCase):\n    pass\n\n\nclass Plain:\n    pass\n\n\nclass More(Folder):\n    pass\n\n\n"
+
+        def held(base: str, head: str = folder) -> dict:
+            return {unit: f"{head}class OfOneCommit{base}:\n    def test_two(self):\n        assert 2\n"}
+        gone, maybe = [f"{unit}: 시험 OfOneCommit.test_two 없어짐"], [f"{unit}: OfOneCommit.test_two: 건너뛰는 곳 1개 늘어남"]
+        for base in ("(object)", "", "()", "(dict)", "(Plain)", "(Plain, object)", "(metaclass=Folder)", "(\n    Plain,\n)"):
+            self.assertEqual(self.found(held("(Folder)"), held(base)), gone, base)
+            self.assertEqual(self.found(held(base), held("(Folder)")), [], base)
+        for base in ("(More)", "(Plain, More)", "(unittest.TestCase)", "(\n    Plain,\n    More,  # both\n)", "(Folder, metaclass=Meta)", "(Folder[int])", "(unittest.IsolatedAsyncioTestCase)"):
+            self.assertEqual(self.found(held("(Folder)"), held(base)), [], base)
+        for base in ("(Nobody)", "(make(Folder))", "(make(1, Folder, 2))", "(other.Folder)", "(OfOneCommit)", "(Folder if there else object)"):      # nobody here can tell: a reviewer has to
+            self.assertEqual(self.found(held("(Folder)"), held(base)), maybe, base)
+        self.assertEqual(self.found(held("(Nobody)"), {unit: folder}), gone)       # and one that nobody can tell of is not forgotten
+        self.assertEqual(self.found(held("(Folder)"), held("(Folder)", folder.replace("(unittest.TestCase)", "(object)"))), gone)      # further up
+        self.assertEqual(self.found(held("(Folder)"), {unit: folder + "class A(Folder):\n    class OfOneCommit(Folder):\n        def test_two(self):\n            assert 2\n"}), gone)     # no class in a class
+        for take, base in (("from unittest import TestCase", "TestCase"), ("from unittest import TestCase as T, mock", "T"), ("import unittest as u", "u.TestCase")):
+            self.assertEqual(self.found(held("(Folder)"), held(f"({base})", take + "\n\n\n")), [], take)
+        # one that is in the file beside it, and changes there
+        beside, other = "scripts/tests/helper.py", {"scripts/tests/folder.py": folder}
+        for take, base in (("from folder import Folder", "Folder"), ("import folder", "folder.More")):
+            old = held(f"({base})", take + "\n\n\n")
+            self.assertEqual(self.found(held("(Folder)"), old, other), [], take)
+            self.assertEqual(self.found(other, {"scripts/tests/folder.py": folder.replace("(unittest.TestCase)", "")}, old), gone, take)
+        self.assertEqual(self.found(held("(Folder)"), held("(other.Folder)"), {beside: folder}), maybe)
+        # pytest takes a class by its name too, and in Swift every class has the same word before it
+        self.assertEqual(self.found({PY: held("(Folder)")[unit]}, {PY: held("(object)")[unit]}), [f"{PY}: 시험 OfOneCommit.test_two 없어짐"])
+        self.assertEqual(self.found({PY: held("(Folder)")[unit]}, {PY: held("(object)")[unit].replace("OfOneCommit", "TestIt")}), [])
+        swift, base = "final class ATests: ProjectTestCase, Sendable {\n    func testOne() {\n    }\n}\n", {"app/Tests/ProjectTestCase.swift": "class ProjectTestCase: XCTestCase {\n}\n"}
+        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: swift.replace("ProjectTestCase", "XCTestCase")}, base), [])
+        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: swift.replace("ProjectTestCase", "NSObject")}, base), [f"{SWIFT}: ATests.testOne: 건너뛰는 곳 1개 늘어남"])
+        self.assertEqual(self.found(base, {"app/Tests/ProjectTestCase.swift": "class ProjectTestCase {\n}\n"}, {SWIFT: swift.replace(", Sendable", "")}), [f"{SWIFT}: 시험 ATests.testOne 없어짐"])
+
+    def test_a_class_of_this_checkout_that_comes_from_no_test_case(self):
+        path = "scripts/tests/test_harness.py"
+        text = (SCRIPTS.parent / path).read_text(encoding="utf-8")
+        now = text.replace("class OfOneCommit(Folder):", "class OfOneCommit(object):")
+        self.assertNotEqual(text, now)
+        found = self.found({path: text}, {path: now})
+        self.assertGreater(len(found), 2)
+        for row in found:
+            self.assertRegex(row, r"시험 OfOneCommit\.test_\w+ 없어짐")
 
     def test_what_is_in_a_comment_is_not_there(self):
         live = "Assert ($a -eq 1) 'one'\nAssert ($b -eq '#') \"two # `\" three\"   # why\nAssert ($c) 'it''s'\n"
@@ -168,6 +211,19 @@ class Fewer(unittest.TestCase):
             seen, there = sum(len(v) for (p, _), v in found.items() if p.endswith(suffix)), sum(len(re.findall(pattern, t)) for p, t in texts.items() if p.endswith(suffix))
             self.assertGreater(seen, 100, suffix)
             self.assertEqual(seen, there, suffix)
+        parts = {p: f.parts_of(p, t) for p, t in texts.items()}                    # and of none of them it is unsure who runs it
+        classes = {p: f.classes_in(p, mine) for p, mine in parts.items()}
+        self.assertEqual([(p, part.name) for p, mine in parts.items() for part in mine if part.kind == "test" and f.doubt(p, part, classes)], [])
+
+    def test_the_runner_itself_finds_the_same_tests(self):
+        """What unittest collects here, name by name, and not what the text looks like."""
+        folder = SCRIPTS / "tests"
+
+        def names(suite) -> list:
+            return [name for one in suite for name in names(one)] if isinstance(suite, unittest.TestSuite) else [suite.id()]
+        files = {f"scripts/tests/{p.name}": p.read_text(encoding="utf-8") for p in folder.glob("*.py")}
+        mine = [f"{Path(path).stem}.{name}" for (path, name), found in f.tests_in(files).items() for _ in found]
+        self.assertEqual(sorted(mine), sorted(names(unittest.TestLoader().discover(str(folder)))))
 
 
 if __name__ == "__main__":

@@ -289,7 +289,7 @@ class Runs(Repository):
             return {**bare, "proof": {k: v for k, v in {**good, **more}.items() if v is not None}}
         self.assertTrue(c.is_proven(said(), self.root))
         for key, values in {**dict.fromkeys(("qa_sha256", "exe_sha256", "app_sha256"), (None, "0" * 64, "b" * 63, "b" * 65, "B" * 64, "x" * 64)), "file": (None, ""), "commit": (None, ran[:12], "HEAD"),
-                            "gui_status": (None, "PARTIAL", "FAIL"), "gui_passed": (None, 0, -1, "2", True), "gui_failed": (None, 1, False, "0"), "gui_missing": (None, 1, []), "crash_log_lines": (None, 2)}.items():
+                            "gui_status": (None, "PARTIAL", "FAIL"), "gui_passed": (None, 0, -1, "2", True), "gui_failed": (None, 1, False, "0"), "gui_skipped": (None, 1, []), "gui_missing": (None, 1, []), "crash_log_lines": (None, 2)}.items():
             for value in values:
                 self.assertFalse(c.is_proven(said(**{key: value}), self.root), (key, value))
         for name, record in {
@@ -647,6 +647,12 @@ class Review(Repository):
         row = self.of(self.verify(needs=needs(), **more), "review")
         return row["status"], row["why"]
 
+    def ends(self) -> tuple:
+        """What the review came to, and the verdict, in one go."""
+        receipt = self.verify(needs=needs())
+        row = self.of(receipt, "review")
+        return row["status"], row["why"], receipt["verdict"], receipt["exit_code"]
+
     def test_the_sound_asks_for_a_review(self):
         self.assertEqual(self.look(), ("not_run", "검토 기록 없음"))
         self.review()
@@ -750,6 +756,78 @@ class Review(Repository):
         self.assertEqual(self.look(), ("fail", "devin: 고치라고 함"))
         self.review("devin")
         self.assertEqual(self.look()[0], "pass")
+
+    def test_an_approval_from_before_a_file_nobody_reviews_changed(self):
+        """devin turns the sound down, and then the window changes. No review is asked for that, but it is not what devin approves."""
+        before = self.tree()
+        self.review("devin", verdict="changes")
+        for path, text in (("windows/View.cs", "class W {}\n"), ("app/View.swift", "struct W {}\n"), ("engine/src/lyrics.py", "a = 2\n"), ("README.md", "ho\n")):
+            self.put(path, text)
+            self.commit()
+            self.review("devin", tree=before)
+            self.assertEqual(self.ends(), ("fail", "devin: 고치라고 함", "FAIL", 1), path)
+            self.review("astra")
+            self.assertEqual(self.ends(), ("fail", "devin: 고치라고 함", "FAIL", 1), path)
+            before = self.tree()
+        self.review("devin")
+        self.assertEqual(self.ends(), ("pass", "devin", "DONE", 0))
+
+    def test_what_was_turned_down_is_here_again(self):
+        """T1 is turned down by devin, T2 is approved by devin, and then T1 is back: astra's approval is not devin's."""
+        start, tests = self.git("rev-parse", "HEAD"), FILES["engine/tests/test_a.py"]
+        without = tests.replace("def test_two():\n    assert 2\n", "")
+        no, yes = ("fail", "devin: 고치라고 함", "FAIL", 1), lambda who: ("pass", who, "DONE", 0)
+        for path, bad, good, like_it in (
+            ("engine/tests/test_a.py", without, tests, without + "def test_three():\n    assert 3\n"),       # a test is taken away, and again in another way
+            ("engine/src/master.py", "a = 3\n", "a = 4\n", ""), ("windows/View.cs", "class Bad {}\n", "class Good {}\n", ""), ("README.md", "bad\n", "good\n", ""),
+        ):
+            self.git("reset", "-q", "--hard", start)
+            self.put(path, bad)
+            self.commit()
+            first = self.tree()
+            self.review("devin", verdict="changes")
+            self.put(path, good)
+            self.commit()
+            self.review("devin")
+            self.assertEqual(self.ends(), yes("devin"), path)
+            fine = self.git("rev-parse", "HEAD")
+            for again, beside in ((bad, ""), *([(bad, "a = 5\n"), (like_it, "")] if like_it else [])):
+                self.git("reset", "-q", "--hard", fine)
+                self.put(path, again)
+                self.put("engine/src/lyrics.py", beside or FILES["engine/src/lyrics.py"])                 # with something else beside it, or without
+                self.commit()
+                self.assertEqual(self.tree() == first, not beside and again == bad)
+                self.review("astra")
+                self.assertEqual(self.ends(), no, (path, again, beside))
+            self.review("devin")
+            self.assertEqual(self.ends(), yes("devin"), path)
+            # what is neither the one nor the other is astra's to approve
+            self.git("reset", "-q", "--hard", fine)
+            self.put(path, good + "\n")
+            self.commit()
+            self.review("astra")
+            self.assertEqual(self.ends(), yes("astra"), path)
+
+    def test_everything_they_ever_turned_down_counts(self):
+        self.put("engine/src/master.py", "a = 3\n")
+        self.commit()
+        self.review("devin", verdict="changes")
+        self.put("engine/src/master.py", "a = 4\n")
+        self.put("windows/View.cs", "class Bad {}\n")
+        self.commit()
+        self.review("devin", tree="e" * 40, verdict="changes")                   # of a tree from before a rebase: it is said of what is there then
+        self.put("windows/View.cs", "class Good {}\n")
+        self.commit()
+        self.review("devin")
+        fine = self.git("rev-parse", "HEAD")
+        self.assertEqual(self.look(), ("pass", "devin"))
+        no = ("fail", "devin: 고치라고 함")
+        for path, text, came in (("engine/src/master.py", "a = 3\n", no), ("windows/View.cs", "class Bad {}\n", no), ("windows/View.cs", "class Other {}\n", ("pass", "astra"))):
+            self.git("reset", "-q", "--hard", fine)
+            self.put(path, text)
+            self.commit()
+            self.review("astra")
+            self.assertEqual(self.look(), came, (path, text))
 
     def test_one_who_asked_for_changes_and_then_wrote_some(self):
         self.review("devin", verdict="changes")
@@ -958,7 +1036,8 @@ class Owner(Repository):
         for gate in ("win-live-qa", "win-gpu-stems"):
             self.assertEqual(c.live_qa_problems(gate, good), [])
             for key, values in {"gui_status": ("PARTIAL", None), "exit_code": (1, None, False), "crash_log_lines": (2, None), "git_dirty": (True, None), "git_commit": (None, "HEAD"), "kind": ("evidence", None),
-                                "gui_passed": ([], None, 12), "gui_failed": (["3. It saves"], None, 0), "gui_missing": (["4b"], None), "exe_sha256": (None, "0" * 64, ""), "app_sha256": (None, "0" * 64)}.items():
+                                "gui_passed": ([], None, 12, [None], [""], [" "], [7], ["1. It opens", None], ["1. It opens", ""]), "gui_failed": (["3. It saves"], None, 0), "gui_skipped": (["mic"], [None], None, 0),
+                                "gui_missing": (["4b"], None), "exe_sha256": (None, "0" * 64, ""), "app_sha256": (None, "0" * 64)}.items():
                 for value in values:
                     self.assertTrue(c.live_qa_problems(gate, {**good, key: value}), (gate, key, value))
                 self.assertTrue(c.live_qa_problems(gate, {k: v for k, v in good.items() if k != key}), (gate, key))
@@ -976,7 +1055,7 @@ class Owner(Repository):
         file.write_text(json.dumps({**good, "gui_status": "PARTIAL"}), encoding="utf-8")
         self.assertIn("gui_status is PARTIAL", ack("win-live-qa", "--file", str(file)))
         # it says PASS over a step that failed and one that never came, or is of a tree and not of a commit
-        for more, why in (({"gui_failed": ["3. It saves"], "gui_missing": ["4b"], "gui_passed": []}, "gui_failed is"), ({"git_commit": self.git("rev-parse", "HEAD^{tree}")}, "no commit of this repository"), ({"git_commit": "c" * 40}, "no commit of this repository")):
+        for more, why in (({"gui_failed": ["3. It saves"], "gui_missing": ["4b"], "gui_passed": []}, "gui_failed is"), ({"gui_passed": [None]}, "one without a name"), ({"gui_skipped": ["mic"]}, 'gui_skipped is ["mic"]'), ({"git_commit": self.git("rev-parse", "HEAD^{tree}")}, "no commit of this repository"), ({"git_commit": "c" * 40}, "no commit of this repository")):
             file.write_text(json.dumps({**good, **more}), encoding="utf-8")
             self.assertIn(why, ack("win-live-qa", "--file", str(file)))
         self.assertEqual(json.loads((self.root / c.ACKS).read_text(encoding="utf-8"))["acks"], [])
@@ -988,7 +1067,7 @@ class Owner(Repository):
         self.assertEqual((self.state("win-live-qa")[0], self.state()[0]), ("ACKED", "ACKED"))
         proof = json.loads((self.root / c.ACKS).read_text(encoding="utf-8"))["acks"][0]["proof"]
         self.assertEqual(proof, {"file": "qa-result.json", "qa_sha256": h.sha256(file), "commit": commit, "exe_sha256": "d" * 64, "app_sha256": "e" * 64, "gui_status": "PASS",
-                                 "gui_passed": 2, "gui_failed": 0, "gui_missing": 0, "crash_log_lines": 0})         # and nothing of the PC: the file is public
+                                 "gui_passed": 2, "gui_failed": 0, "gui_skipped": 0, "gui_missing": 0, "crash_log_lines": 0})         # and nothing of the PC: the file is public
         self.put("README.md", "ho\n")
         self.assertIn("commit first: README.md", ack("eyes"))
 
@@ -1087,10 +1166,11 @@ class Release(Repository):
             asked.append(path)
             return rows if "/releases?" in path else {"sha": at[path.rsplit("/", 1)[1]]}
         last = lambda platform, tag="", ask=ask: c.previous_release(self.root, "o/n", platform, tag, ask)
-        self.assertEqual({p: c.published(p, "o/n", ask) for p in ("mac", "windows", "all")}, {"mac": ["v0.2.0", "v0.1.0"], "windows": ["v0.1.0"], "all": ["v0.2.0", "v0.1.0"]})
+        self.assertEqual({p: c.published(p, "o/n", ask) for p in ("mac", "windows")}, {"mac": ["v0.2.0", "v0.1.0"], "windows": ["v0.1.0"]})
         asked.clear()
         self.assertEqual((last("mac"), asked), (at["v0.2.0"], ["repos/o/n/releases?per_page=100&page=1", "repos/o/n/commits/tags/v0.2.0"]))
-        self.assertEqual((last("windows"), last("all"), last("mac", "v0.2.0"), last("windows", "v0.1.0")), (at["v0.1.0"], at["v0.2.0"], at["v0.1.0"], c.EMPTY_TREE))
+        self.assertEqual((last("windows"), last("all"), last("mac", "v0.2.0"), last("windows", "v0.1.0")), (at["v0.1.0"], at["v0.1.0"], at["v0.1.0"], c.EMPTY_TREE))
+        self.assertEqual((last("all", "v0.2.0"), last("all", "v0.1.0")), (at["v0.1.0"], c.EMPTY_TREE))      # the one being made is not the last one of either
         # What this clone calls v0.1.0 is somewhere else, after the sound that nobody listened to: GitHub's is asked, and is said by its commit
         self.put("engine/src/master.py", "a = 2\n")
         self.git("tag", "v0.1.0", self.commit())
@@ -1116,6 +1196,36 @@ class Release(Repository):
                 self.assertEqual(h.main(["previous-release", "--platform", "windows", "--repository", "o/n", "--tag", "v0.5.0"]), 0)
         called.assert_called_once_with(self.root, "o/n", "windows", "v0.5.0")
         self.assertEqual(said.getvalue(), at["v0.1.0"] + "\n")
+
+    def test_both_platforms_are_released_since_the_last_one_of_each(self):
+        """Windows is released, its window changes, the Mac app alone is released, and then only words change."""
+        size = {"state": "uploaded", "size": 9}
+        names = {"mac": "AfterTake-arm64.dmg", "windows": "AfterTake-win-x64-setup.exe"}
+
+        def last(platform: str, at: dict) -> str:
+            """`at`: the platform a release is of, and its commit, the oldest first."""
+            rows = [{"tag_name": p, "published_at": f"2026-0{n}-01T00:00:00Z", "assets": [{"name": names[p], **size}]} for n, p in enumerate(at, 1)]
+            return c.previous_release(self.root, "o/n", platform, "", lambda path: rows if "/releases?" in path else {"sha": at[path.rsplit("/", 1)[1]]})
+        windows = self.git("rev-parse", "HEAD")
+        self.put("windows/View.cs", "class W {}\n")
+        mac = self.commit()
+        self.put("README.md", "ho\n")
+        self.commit()
+        at = {"windows": windows, "mac": mac}
+        self.assertEqual([last(p, at) for p in ("mac", "windows", "all")], [mac, windows, windows])
+        for platform, verdict, gates in (("mac", "READY", set()), ("windows", "INCOMPLETE", {"eyes", "win-live-qa"}), ("all", "INCOMPLETE", {"eyes", "win-live-qa"})):
+            receipt = c.verify(c.Change(self.root, c.start_of(last(platform, at), self.root), platform), stage="release", today=TODAY)
+            self.assertEqual((receipt["verdict"], {r["gate"] for r in receipt["hard"]}), (verdict, gates), platform)
+        self.assertEqual(last("all", {"mac": windows, "windows": mac}), windows)  # the other way round
+        self.assertEqual(last("all", {"mac": mac, "windows": mac}), mac)
+        self.assertEqual((last("all", {"mac": mac}), last("all", {"windows": mac}), last("all", {})), (c.EMPTY_TREE,) * 3)     # one of them never was
+        # each from a branch of its own: what both have is where they parted
+        self.git("checkout", "-q", "-b", "side", mac)
+        self.put("app/View.swift", "struct W {}\n")
+        side = self.commit()
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-edit", "side")
+        self.assertEqual(last("all", {"mac": side, "windows": self.git("rev-parse", "HEAD~1")}), mac)
 
     def test_one_changes_writer_is_anothers_reviewer(self):
         """Over a release: whoever approves wrote nothing since the approval before it."""
