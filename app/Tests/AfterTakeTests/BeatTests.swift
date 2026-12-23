@@ -317,6 +317,22 @@ final class BeatTests: XCTestCase {
         }
     }
 
+    func testATestRunHasASoundFontFolderOfItsOwn() throws {
+        let name = "AFTERTAKE_SOUNDFONTS"
+        let previous = ProcessInfo.processInfo.environment[name]
+        defer { if let previous { setenv(name, previous, 1) } else { unsetenv(name) } }
+        let directory = try temporarySoundFonts()
+        try sineSoundFont().write(to: directory.appendingPathComponent("own.sf2"))
+        setenv(name, directory.path, 1)
+        XCTAssertEqual(BeatSoundBank.soundfontsDirectory.standardizedFileURL.path, directory.standardizedFileURL.path)
+        XCTAssertEqual(BeatSoundBank.availableSoundFonts(), ["own.sf2"])
+        XCTAssertEqual(BeatSoundBank().directory.standardizedFileURL.path, directory.standardizedFileURL.path)
+        for unset in [nil, ""] as [String?] {
+            if let unset { setenv(name, unset, 1) } else { unsetenv(name) }
+            XCTAssertTrue(BeatSoundBank.soundfontsDirectory.path.hasSuffix("/Library/Application Support/AfterTake/soundfonts"))
+        }
+    }
+
     func testMissingAndCorruptSoundFontsWarnAndUseSynths() throws {
         let directory = try temporarySoundFonts()
         try sineSoundFont(instrument: 1).write(to: directory.appendingPathComponent("corrupt.sf2"))

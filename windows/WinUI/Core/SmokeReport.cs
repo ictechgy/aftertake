@@ -47,6 +47,22 @@ public static class SmokeIsolation
         return (root, null);
     }
 
+    /// <summary>Where a run keeps what the app, its core and its engine otherwise keep for a user, temporary files included.
+    /// A folder has to be there before the app looks for it; a file does not. TMP and TEMP are one folder, because
+    /// Windows reads the first and some programs the second.</summary>
+    public static (string Name, string Path, bool IsFolder)[] Places(string root) =>
+    [
+        ("APPDATA", Path.Combine(root, "smoke-appdata"), true),
+        ("LOCALAPPDATA", Path.Combine(root, "smoke-localappdata"), true),
+        ("TEMP", Path.Combine(root, "smoke-temp"), true),
+        ("TMP", Path.Combine(root, "smoke-temp"), true),
+        ("AFTERTAKE_MODEL_CACHE", Path.Combine(root, "smoke-aftertake_model_cache"), true),
+        ("AFTERTAKE_RUNNER_ROOT", Path.Combine(root, "smoke-aftertake_runner_root"), true),
+        ("AFTERTAKE_NATIVE_CACHE", Path.Combine(root, "smoke-aftertake_native_cache"), true),
+        ("AFTERTAKE_MCP_STATE", Path.Combine(root, "smoke-mcp_seen.json"), false),
+        ("AFTERTAKE_STEM_RUNNERS", Path.Combine(root, "smoke-stem_runners.json"), false),
+    ];
+
     private static string Folder(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + Path.DirectorySeparatorChar;
 }
 

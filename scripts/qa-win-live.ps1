@@ -7,14 +7,22 @@ using strictly isolated synthetic projects.
 .DESCRIPTION
 Each run gets a folder of its own, $WorkDir\aftertake-qa-<guid> ($WorkDir is
 C:\aftertake\build\win-verify\live-qa by default). The synthetic projects, the
-crash log and everything AfterTake keeps for a user (%APPDATA%\AfterTake and
-%LOCALAPPDATA%\AfterTake: preferences, link.json, update.json, models, MCP state,
-stem runners) are inside it, so the real ones are never read or written. A folder
-is only ever deleted when it carries the marker file this script put there.
+crash log, the temporary files and everything AfterTake keeps for a user
+(%APPDATA%\AfterTake and %LOCALAPPDATA%\AfterTake: preferences, link.json,
+update.json, models, MCP state, stem runners) are inside it, so the real ones are
+never read or written. A folder is only ever deleted when it carries the marker file
+this script put there.
 
-The run ends with $WorkDir\qa-result.json. Exit code 0: every GUI step passed, the
-app logged no crash, and every stem benchmark passed (or -SkipStemsBench was given,
-which reads SKIPPED, not PASS). Anything else is 1, and the run's folder is kept.
+The run ends with $WorkDir\qa-result.json. Exit code 0: every step of the
+click-through passed, the app logged no crash, and every stem benchmark passed (or
+-SkipStemsBench was given, which reads SKIPPED, not PASS). A computer without a
+microphone skips the recording: gui_status then reads PARTIAL, not PASS. Anything
+else, a step that never reported included, is 1, and the run's folder is kept.
+
+The benchmark has two kinds of rows. A GPU row (DIRECTML_BENCH) passes only when
+stems.json says every session stayed on DirectML (execution_provider, cpu_fallback)
+and nvidia-smi answers. A CPU row (CPU_BENCH) is a model DirectML cannot run, SCNet: it
+shows that the split works, and nothing about the GPU.
 
 -ModelSeedDir copies already downloaded stem models into the run, so the benchmark
 does not download them again. It is only read.
@@ -46,6 +54,9 @@ using System.Security.Cryptography;
 using System.Text;
 
 public static class QaUtil {
+    [DllImport("winmm.dll")]
+    public static extern uint waveInGetNumDevs();
+
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
 
@@ -231,15 +242,25 @@ $BeatBeta      = "$S_BETA|Beat Maker.*beta"
 
 $script:GuiPassed = New-Object 'System.Collections.Generic.List[string]'
 $script:GuiFailed = New-Object 'System.Collections.Generic.List[string]'
+$script:GuiSkipped = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchRows = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchPassed = New-Object 'System.Collections.Generic.List[string]'
 $script:BenchFailed = New-Object 'System.Collections.Generic.List[string]'
+
+# Every step the click-through reports, by what its name starts with. One that never reported is a failure.
+$RequiredGuiSteps = @('1', '2', '3', '4a', '4b', '5', '6', '7a', '7b', '8', '9')
+# What may be skipped: only for a device this computer does not have.
+$SkippableGuiSteps = @('7b')
+
+# gpu: DirectML runs the whole model. cpu: SCNet is kept off DirectML (`ort_exclude` in the engine's models.py), so
+# the row is no proof of the GPU. The hybrid is one of them: its first stage runs on DirectML, SCNet after it does not.
 $BenchCases = @(
-    @{ slug = 'bench-vocals';      args = @('--mode', 'vocals', '--accept-research-weights') },
-    @{ slug = 'bench-scnet';       args = @('--mode', '4stems', '--model', 'scnet', '--accept-research-weights') },
-    @{ slug = 'bench-hybrid';      args = @('--mode', '4stems', '--model', 'hybrid', '--accept-research-weights') },
-    @{ slug = 'bench-subroformer'; args = @('--mode', '4stems', '--model', 'subroformer', '--accept-research-weights') }
+    @{ kind = 'gpu'; slug = 'bench-vocals';      args = @('--mode', 'vocals', '--accept-research-weights') },
+    @{ kind = 'cpu'; slug = 'bench-scnet';       args = @('--mode', '4stems', '--model', 'scnet', '--accept-research-weights') },
+    @{ kind = 'cpu'; slug = 'bench-hybrid';      args = @('--mode', '4stems', '--model', 'hybrid', '--accept-research-weights') },
+    @{ kind = 'gpu'; slug = 'bench-subroformer'; args = @('--mode', '4stems', '--model', 'subroformer', '--accept-research-weights') }
 )
+$BenchLabels = @{ gpu = 'DIRECTML_BENCH'; cpu = 'CPU_BENCH' }
 
 function Record-Result([string]$name, [bool]$ok, [string]$detail) {
     $detail = $detail -replace '(?i)(pin[ =:]+)\d+', '$1[redacted]'
@@ -250,6 +271,12 @@ function Record-Result([string]$name, [bool]$ok, [string]$detail) {
         $script:GuiFailed.Add(("{0} ({1})" -f $name, $detail))
         Write-Host ("[FAIL] {0}: {1}" -f $name, $detail)
     }
+}
+
+# Not tested, for want of a device. It is counted apart, and never as passed.
+function Record-Skip([string]$name, [string]$detail) {
+    $script:GuiSkipped.Add($name)
+    Write-Host ("[SKIP] {0}: {1}" -f $name, $detail)
 }
 
 function Write-Utf8NoBom([string]$path, [string]$text) {
@@ -267,7 +294,7 @@ function New-QaRun([string]$Parent) {
     if (Test-Path -LiteralPath $root) { throw "The run folder is already there: $root" }
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     Write-Utf8NoBom (Join-Path $root $RunMarkerName) $name
-    foreach ($sub in @('projects', 'AppData\Roaming', 'AppData\Local', 'models', 'native', 'runners')) {
+    foreach ($sub in @('projects', 'AppData\Roaming', 'AppData\Local', 'temp', 'models', 'native', 'runners')) {
         New-Item -ItemType Directory -Path (Join-Path $root $sub) -Force | Out-Null
     }
     return $root
@@ -296,6 +323,8 @@ function Get-QaEnvironment([string]$Root) {
     return [ordered]@{
         APPDATA                    = Join-Path $Root 'AppData\Roaming'
         LOCALAPPDATA               = Join-Path $Root 'AppData\Local'
+        TEMP                       = Join-Path $Root 'temp'
+        TMP                        = Join-Path $Root 'temp'
         AFTERTAKE_PROJECTS         = Join-Path $Root 'projects'
         AFTERTAKE_PREFERENCES      = Join-Path $Root 'preferences.json'
         AFTERTAKE_CRASH_LOG        = Join-Path $Root 'crash.log'
@@ -345,17 +374,95 @@ function Get-CrashLogLines([string]$CrashLog) {
     return @($body -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
 }
 
-# The one place a run becomes PASS or FAIL. Nothing that did not run counts as passed.
-function Get-QaVerdict([int]$GuiPassed, [int]$GuiFailed, [int]$CrashLogLines, [int]$BenchPassed, [int]$BenchFailed,
-                       [int]$BenchExpected, [bool]$SkipBench, [string]$ErrorText = '') {
+# '4b' of '4b. TextBox Focus Guard (F-03)'.
+function Get-StepId([string]$Name) { return ($Name -split '\.', 2)[0].Trim() }
+
+# The one place a run becomes PASS or FAIL. The names of what passed, failed and was skipped are held to the steps and
+# the benchmarks a run has to have ($RequiredGuiSteps, $BenchCases): nothing that did not run counts as passed.
+function Get-QaVerdict([string[]]$GuiPassed, [string[]]$GuiFailed, [string[]]$GuiSkipped, [int]$CrashLogLines,
+                       [string[]]$BenchPassed, [string[]]$BenchFailed, [bool]$SkipBench, [string]$ErrorText = '') {
+    $passed = @($GuiPassed | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
+    $failed = @($GuiFailed | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
+    $skipped = @($GuiSkipped | Where-Object { $_ } | ForEach-Object { Get-StepId $_ })
+    $missing = @($RequiredGuiSteps | Where-Object { ($passed -cnotcontains $_) -and ($failed -cnotcontains $_) -and ($skipped -cnotcontains $_) })
+    $refused = @($skipped | Where-Object { $SkippableGuiSteps -cnotcontains $_ })
     $gui = 'PASS'
-    if (($GuiFailed -gt 0) -or ($GuiPassed -le 0) -or ($CrashLogLines -gt 0)) { $gui = 'FAIL' }
+    if ($skipped.Count -gt 0) { $gui = 'PARTIAL' }
+    if (($failed.Count -gt 0) -or ($missing.Count -gt 0) -or ($refused.Count -gt 0) -or ($CrashLogLines -gt 0)) { $gui = 'FAIL' }
+
+    $broken = @($BenchFailed | Where-Object { $_ })
+    $rows = @{}
+    foreach ($kind in @('gpu', 'cpu')) {
+        $expected = @($BenchCases | Where-Object { $_.kind -eq $kind } | ForEach-Object { $_.slug })
+        $done = @($expected | Where-Object { ($BenchPassed -ccontains $_) -and ($broken -cnotcontains $_) })
+        $rows[$kind] = 'FAIL'
+        if ($SkipBench) { $rows[$kind] = 'SKIPPED' }
+        elseif (($expected.Count -gt 0) -and ($done.Count -eq $expected.Count)) { $rows[$kind] = 'PASS' }
+    }
     $bench = 'PASS'
     if ($SkipBench) { $bench = 'SKIPPED' }
-    elseif (($BenchFailed -gt 0) -or ($BenchPassed -ne $BenchExpected) -or ($BenchExpected -le 0)) { $bench = 'FAIL' }
+    elseif (($rows['gpu'] -ne 'PASS') -or ($rows['cpu'] -ne 'PASS') -or ($broken.Count -gt 0)) { $bench = 'FAIL' }
+
     $code = 0
-    if (($gui -ne 'PASS') -or ($bench -eq 'FAIL') -or (-not [string]::IsNullOrEmpty($ErrorText))) { $code = 1 }
-    return [pscustomobject]@{ gui_status = $gui; bench_status = $bench; exit_code = $code }
+    if (($gui -eq 'FAIL') -or ($bench -eq 'FAIL') -or (-not [string]::IsNullOrEmpty($ErrorText))) { $code = 1 }
+    return [pscustomobject]@{
+        gui_status = $gui; gui_missing = $missing; bench_status = $bench
+        gpu_bench_status = $rows['gpu']; cpu_bench_status = $rows['cpu']; exit_code = $code
+    }
+}
+
+# --- What a benchmark row proves ---
+
+# What nvidia-smi says of the GPU, and whether it answered. A program that is not there throws; one that fails (no
+# driver, no GPU) only leaves an exit code.
+function Get-GpuReport {
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $said = @(& nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader 2>&1 | ForEach-Object { [string]$_ }) -join ' | '
+        $ok = ($LASTEXITCODE -eq 0) -and (-not [string]::IsNullOrWhiteSpace($said))
+        return [pscustomobject]@{ ok = $ok; text = $said }
+    }
+    catch { return [pscustomobject]@{ ok = $false; text = $_.Exception.Message } }
+    finally { $ErrorActionPreference = $oldEap }
+}
+
+function Get-Field($Object, [string]$Name) {
+    if (($null -eq $Object) -or ($null -eq $Object.PSObject.Properties[$Name])) { return $null }
+    return $Object.PSObject.Properties[$Name].Value
+}
+
+# Why a split that ended well still fails its row, or ''. onnxruntime goes over to the CPU without an error, so what ran
+# is read from stems.json's `source` and never taken from the exit code.
+function Get-BenchProblem([string]$Kind, $Source, [bool]$GpuAnswers) {
+    $provider = Get-Field $Source 'execution_provider'
+    $fallback = Get-Field $Source 'cpu_fallback'
+    $wanted = if ($Kind -eq 'cpu') { 'CPUExecutionProvider' } else { 'DmlExecutionProvider' }
+    if ($provider -cne $wanted) { return ("ran on '{0}', not on {1}" -f $provider, $wanted) }
+    if (-not ($fallback -is [bool])) { return 'stems.json does not say whether the CPU took over' }
+    if ($fallback) { return 'the CPU took over work that was asked of DirectML' }
+    if (($Kind -ne 'cpu') -and (-not $GpuAnswers)) { return 'nvidia-smi does not answer, so no GPU is proven' }
+    return ''
+}
+
+# --- What the screen has to show ---
+
+$TimeText = '^(\d{2,}):(\d{2}(?:\.\d+)?) / \d{2,}:\d{2}(?:\.\d+)?$'
+
+# The seconds played in a time text ('00:01.5 / 00:16.0'), or $null when it is none.
+function Get-PlaybackSeconds([string]$Text) {
+    $m = [regex]::Match($Text, $TimeText)
+    if (-not $m.Success) { return $null }
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    return (60.0 * [double]::Parse($m.Groups[1].Value, $invariant)) + [double]::Parse($m.Groups[2].Value, $invariant)
+}
+
+# The recording part of the retake step. A computer without a microphone has nothing to record with: that is a skip.
+# With one, a capture that does not start, or does not stop, is a failure.
+function Get-MicVerdict([int]$Devices, [bool]$Started, [bool]$Stopped) {
+    if ($Started -and $Stopped) { return 'PASS' }
+    if ((-not $Started) -and ($Devices -eq 0)) { return 'SKIPPED' }
+    return 'FAIL'
 }
 
 # The commit the bundle was built from, as its own manifest says it. Never guessed from the folder's git.
@@ -602,6 +709,24 @@ function Wait-TextMatching([int]$ProcessId, [string]$Regex, [int]$TimeoutMs = 10
     return $null
 }
 
+function Read-PlaybackSeconds([int]$ProcessId, [int]$TimeoutMs = 2500) {
+    return Get-PlaybackSeconds ([string](Wait-TextMatching -ProcessId $ProcessId -Regex $TimeText -TimeoutMs $TimeoutMs))
+}
+
+# The first time shown that is later than $Seconds, or $null. A text that stands still is no playback.
+function Wait-PlaybackPast([int]$ProcessId, $Seconds, [int]$TimeoutMs = 4000) {
+    if ($null -eq $Seconds) { return $null }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        foreach ($t in (Get-AllTexts $ProcessId)) {
+            $now = Get-PlaybackSeconds $t
+            if (($null -ne $now) -and ($now -gt $Seconds)) { return $now }
+        }
+        Start-Sleep -Milliseconds 120
+    }
+    return $null
+}
+
 function Get-UiSnapshot([int]$ProcessId) {
     $btnNames = New-Object 'System.Collections.Generic.List[string]'
     foreach ($b in (Find-ElementsByType $ProcessId ([System.Windows.Automation.ControlType]::Button))) {
@@ -661,6 +786,17 @@ function Require-ShellControl([int]$ProcessId, [string]$AutomationId, [switch]$M
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 5000)
     throw "Missing shell control $AutomationId"
+}
+
+# Whether the record button came to show its name at rest ($AtRest) or another one, in time. Opening a device takes a while.
+function Wait-RecordButton([int]$ProcessId, [string]$RestName, [bool]$AtRest, [int]$TimeoutMs = 5000) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
+        $resting = ((Get-SafeName (Require-ShellControl $ProcessId 'Retake.Record')) -eq $RestName)
+        if ($resting -eq $AtRest) { return $true }
+        Start-Sleep -Milliseconds 120
+    }
+    return $false
 }
 
 function Require-Edit([int]$ProcessId, [string]$AutomationId) {
@@ -823,6 +959,7 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $specBtn = Require-SpectrumButton $proc.Id
             Invoke-Button $specBtn 900
             $playBtn = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 5000
+            $timeBefore = Read-PlaybackSeconds $proc.Id
 
             Invoke-Button $playBtn 950
             if ($null -ne (Find-DialogCloseButton $proc.Id)) {
@@ -830,12 +967,11 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
                 Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $false ("audio alert dismissed: '{0}'" -f $audioAlert)
             } else {
                 $pauseBtn = Wait-Button -ProcessId $proc.Id -ExactNames $PauseNames -TimeoutMs 3000
-                $playingTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2000
-                $advanced = ($null -ne $playingTime) -and (-not ($playingTime -match '^00:00(?:\.0+)? /'))
+                $timePlaying = Wait-PlaybackPast $proc.Id $timeBefore
                 if ($null -ne $pauseBtn) { Invoke-Button $pauseBtn 250 }
                 $backPlay = Wait-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 3000
-                $playOk = ($null -ne $pauseBtn) -and $advanced -and ($null -ne $backPlay)
-                Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'" -f $playingTime)
+                $playOk = ($null -ne $pauseBtn) -and ($null -ne $timePlaying) -and ($null -ne $backPlay)
+                Record-Result '4a. Song Spectrogram & Live WASAPI Play/Pause' $playOk ("time='{0}'->'{1}' pause={2} playAgain={3}" -f $timeBefore, $timePlaying, ($null -ne $pauseBtn), ($null -ne $backPlay))
             }
 
             $markBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
@@ -912,7 +1048,8 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             Record-Result '6. Master Render via Bundled Engine (F-07)' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
-        # 7. Vocal Retake Dialog
+        # 7. Vocal Retake: the dialog (7a), and a recording where there is a microphone (7b)
+        $micReported = $false
         try {
             Assert-ProcessAlive $proc 'Step 7'
             $backBtn = Require-Button -ProcessId $proc.Id -ExactNames $BackNames -TimeoutMs 5000
@@ -930,28 +1067,38 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $recBtn = Require-ShellControl $proc.Id 'Retake.Record'
             $impBtn = Require-ShellControl $proc.Id 'Retake.Import'
             $putBtn = Require-ShellControl $proc.Id 'Retake.Commit'
-            $idleName = Get-SafeName $recBtn
-            Invoke-Button $recBtn 550
-            $recBtn = Require-ShellControl $proc.Id 'Retake.Record'
-            if ((Get-SafeName $recBtn) -ne $idleName) {
-                Invoke-Button $recBtn 600
-                $micNote = 'wasapi-capture-started-and-stopped'
-            } else {
-                $micNote = 'no-mic-handled-cleanly'
+            $restName = Get-SafeName $recBtn
+            $micDevices = [int][QaUtil]::waveInGetNumDevs()
+            Invoke-Button $recBtn 300
+            $micStarted = Wait-RecordButton $proc.Id $restName $false
+            $micStopped = $false
+            $micSaid = ''
+            if ($micStarted) {
+                Start-Sleep -Milliseconds 500
+                $recBtn = Require-ShellControl $proc.Id 'Retake.Record'
+                # At the end of the marker it stops by itself; a press then would start another take.
+                if ((Get-SafeName $recBtn) -ne $restName) { Invoke-Button $recBtn 300 }
+                $micStopped = Wait-RecordButton $proc.Id $restName $true
             }
+            else { $micSaid = (Get-AllTexts $proc.Id | Select-Object -Last 6) -join ' | ' }
+            $micVerdict = Get-MicVerdict $micDevices $micStarted $micStopped
+            $micNote = "devices={0} started={1} stopped={2}" -f $micDevices, $micStarted, $micStopped
+            $micReported = $true
+            if ($micVerdict -eq 'SKIPPED') { Record-Skip '7b. Microphone Capture' "no capture device, nothing recorded ($micNote)" }
+            else { Record-Result '7b. Microphone Capture' ($micVerdict -eq 'PASS') ("{0} ui='{1}'" -f $micNote, $micSaid) }
             $closed = Close-DialogIfPresent $proc.Id
             if (-not $closed) {
                 # A recorded take is not thrown away by closing: the dialog asks first.
                 Invoke-Button (Require-ShellControl $proc.Id 'Retake.Discard') 500
                 $closed = ($null -eq (Find-DialogCloseButton $proc.Id))
-                $micNote = "$micNote, take-discard-asked"
             }
             $retakeOk = ($null -ne $impBtn) -and ($null -ne $putBtn) -and $closed -and (-not $proc.HasExited)
-            Record-Result '7. Vocal Retake Dialog & Capture Guard' $retakeOk ("mic={0} closed={1}" -f $micNote, $closed)
+            Record-Result '7a. Vocal Retake Dialog' $retakeOk ("mic={0} closed={1}" -f $micVerdict, $closed)
         }
         catch {
             $errCtx = Dismiss-AnyAlert $proc.Id
-            Record-Result '7. Vocal Retake Dialog & Capture Guard' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
+            if (-not $micReported) { Record-Result '7b. Microphone Capture' $false 'the retake dialog failed before a recording' }
+            Record-Result '7a. Vocal Retake Dialog' $false ("{0} | ui='{1}'" -f $_.Exception.Message, $errCtx)
         }
 
         # 8. Beat Workbench, Playback Edit (F-04), Export to Song (P0-3)
@@ -971,13 +1118,18 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             Start-Sleep -Milliseconds 200
             Invoke-Button (Require-ShellControl $proc.Id 'PrimaryButton') 500
 
+            # It plays when the pause button is there and the time goes on, and an edit does not stop it (F-04).
             $beatPlay = Require-Button -ProcessId $proc.Id -ExactNames $PlayNames -TimeoutMs 8000
+            $beatBefore = Read-PlaybackSeconds $proc.Id
             Invoke-Button $beatPlay 400
+            $beatPause = Wait-Button -ProcessId $proc.Id -ExactNames $PauseNames -TimeoutMs 4000
+            $beatTime = Wait-PlaybackPast $proc.Id $beatBefore
             $humanizeBtn = Require-Button -ProcessId $proc.Id -ExactNames $HumanizeNames -TimeoutMs 4000
             Invoke-Button $humanizeBtn 750
-            $beatTime = Wait-TextMatching -ProcessId $proc.Id -Regex '^\d{2}:\d{2}(?:\.\d+)? / \d{2}:\d{2}(?:\.\d+)?$' -TimeoutMs 2500
-            $beatPause = Find-Button -ProcessId $proc.Id -ExactNames $PauseNames
-            if ($null -ne $beatPause) { Invoke-Button $beatPause 250 }
+            $beatEdited = Wait-PlaybackPast $proc.Id $beatTime
+            $beatStillPlays = Wait-Button -ProcessId $proc.Id -ExactNames $PauseNames -TimeoutMs 2000
+            if ($null -ne $beatStillPlays) { Invoke-Button $beatStillPlays 250 }
+            $beatPlayed = ($null -ne $beatPause) -and ($null -ne $beatTime) -and ($null -ne $beatEdited) -and ($null -ne $beatStillPlays)
 
             $exportBtn = Require-Button -ProcessId $proc.Id -ExactNames $ExportNames -TimeoutMs 4000
             Invoke-Button $exportBtn 500
@@ -1004,8 +1156,8 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
                 }
                 $stemsOk = ($partCount -gt 0) -and ($goodParts -eq $partCount)
             }
-            $beatOk = ($null -ne $exportedBack) -and ($null -ne $exportedSpec) -and $stemsOk -and ($null -ne $beatTime)
-            Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $beatOk ("beatTime='{0}' exportedParts={1} stemsSchemaOk={2}" -f $beatTime, $partCount, $stemsOk)
+            $beatOk = ($null -ne $exportedBack) -and ($null -ne $exportedSpec) -and $stemsOk -and $beatPlayed
+            Record-Result '8. Beat Workbench Play/Edit & Export to Song (P0-3)' $beatOk ("beatTime='{0}'->'{1}' edited='{2}' pause={3} pauseAfterEdit={4} exportedParts={5} stemsSchemaOk={6}" -f $beatBefore, $beatTime, $beatEdited, ($null -ne $beatPause), ($null -ne $beatStillPlays), $partCount, $stemsOk)
         }
         catch {
             $errCtx = Dismiss-AnyAlert $proc.Id
@@ -1045,17 +1197,13 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
 function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string]$BenchRoot, $Environment) {
     New-Item -ItemType Directory -Path $BenchRoot -Force | Out-Null
 
-    try {
-        $gpu = (& nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv,noheader 2>&1) -join ' | '
-        Write-Host ("GPU: {0}" -f $gpu)
-    }
-    catch {
-        Write-Host ("GPU query note: {0}" -f $_.Exception.Message)
-    }
+    $gpu = Get-GpuReport
+    $gpuWord = if ($gpu.ok) { 'GPU' } else { 'NO GPU (nvidia-smi did not answer, so every GPU row fails)' }
+    Write-Host ("{0}: {1}" -f $gpuWord, $gpu.text)
 
     $engineCmd = Join-Path $BundleDir 'aftertake-engine.cmd'
     if (-not (Test-Path -LiteralPath $engineCmd)) {
-        Write-Host ("DIRECTML_BENCH: missing {0}" -f $engineCmd)
+        Write-Host ("[BENCH] missing {0}" -f $engineCmd)
         $script:BenchFailed.Add('missing aftertake-engine.cmd')
         return
     }
@@ -1079,18 +1227,24 @@ function Run-DirectMLStemBench([string]$BundleDir, [string]$SeedSongDir, [string
             $ErrorActionPreference = $oldEap
             $sw.Stop()
 
+            $label = $BenchLabels[$c.kind]
             $outText = ($out | ForEach-Object { [string]$_ }) -join "`n"
             $stemsPath = Join-Path $dst 'stems.json'
             if (($exit -eq 0) -and (Test-Path -LiteralPath $stemsPath)) {
                 $stems = Get-Content -LiteralPath $stemsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                $line = "{0}: exit=0 time={1:N2}s provider={2} model={3} locked={4} residual_db={5}" -f $c.slug, $sw.Elapsed.TotalSeconds, $stems.source.provider, $stems.source.model, $stems.source.sample_locked, $stems.source.residual_rms_db
+                $problem = Get-BenchProblem $c.kind $stems.source $gpu.ok
+                $word = if ($problem) { 'FAIL' } else { 'PASS' }
+                $line = "{0} {1} {2}: exit=0 time={3:N2}s execution_provider={4} cpu_fallback={5} model={6} locked={7} residual_db={8}" -f $label, $word, $c.slug, $sw.Elapsed.TotalSeconds,
+                    (Get-Field $stems.source 'execution_provider'), (Get-Field $stems.source 'cpu_fallback'), (Get-Field $stems.source 'model'),
+                    (Get-Field $stems.source 'sample_locked'), (Get-Field $stems.source 'residual_rms_db')
+                if ($problem) { $line = "$line error=$problem" }
                 $script:BenchRows.Add($line)
-                $script:BenchPassed.Add($c.slug)
+                if ($problem) { $script:BenchFailed.Add($c.slug) } else { $script:BenchPassed.Add($c.slug) }
                 Write-Host ("[BENCH] {0}" -f $line)
             } else {
                 $firstErr = (($outText -split "`r?`n") | Where-Object { $_ -match 'Error|Exception|10013|failed' } | Select-Object -Last 3) -join ' | '
                 if (-not $firstErr) { $firstErr = ($outText -split "`r?`n" | Select-Object -Last 2) -join ' | ' }
-                $line = "{0}: exit={1} time={2:N2}s error={3}" -f $c.slug, $exit, $sw.Elapsed.TotalSeconds, $firstErr
+                $line = "{0} FAIL {1}: exit={2} time={3:N2}s error={4}" -f $label, $c.slug, $exit, $sw.Elapsed.TotalSeconds, $firstErr
                 $script:BenchRows.Add($line)
                 $script:BenchFailed.Add($c.slug)
                 Write-Host ("[BENCH] {0}" -f $line)
@@ -1128,7 +1282,7 @@ try {
     Run-LiveGuiQA -ExePath $exe -Environment $runEnv
 
     if (-not $SkipStemsBench) {
-        Write-Host ("=== Part B: RTX 5090 DirectML Stem Separation ({0}) ===" -f $BundleDir)
+        Write-Host ("=== Part B: Stem Separation, DirectML and CPU-only rows ({0}) ===" -f $BundleDir)
         if ($ModelSeedDir) {
             Copy-Item -Path (Join-Path $ModelSeedDir '*') -Destination $runEnv['AFTERTAKE_MODEL_CACHE'] -Recurse -Force
         }
@@ -1141,8 +1295,8 @@ catch {
 }
 
 if ($runRoot) { $crashLines = Get-CrashLogLines (Join-Path $runRoot 'crash.log') }
-$verdict = Get-QaVerdict -GuiPassed $script:GuiPassed.Count -GuiFailed $script:GuiFailed.Count -CrashLogLines $crashLines `
-    -BenchPassed $script:BenchPassed.Count -BenchFailed $script:BenchFailed.Count -BenchExpected $BenchCases.Count `
+$verdict = Get-QaVerdict -GuiPassed $script:GuiPassed.ToArray() -GuiFailed $script:GuiFailed.ToArray() -GuiSkipped $script:GuiSkipped.ToArray() `
+    -CrashLogLines $crashLines -BenchPassed $script:BenchPassed.ToArray() -BenchFailed $script:BenchFailed.ToArray() `
     -SkipBench ([bool]$SkipStemsBench) -ErrorText $runError
 
 Write-Host '=== Summary ==='
@@ -1151,11 +1305,18 @@ Write-Host ("LIVE_GUI_FAILED={0}" -f $script:GuiFailed.Count)
 if ($script:GuiFailed.Count -gt 0) {
     Write-Host ("FAILED_ITEMS={0}" -f ($script:GuiFailed -join '; '))
 }
-Write-Host ("CRASH_LOG_LINES={0}" -f $crashLines)
-if ($script:BenchRows.Count -gt 0) {
-    Write-Host ("DIRECTML_BENCH={0}" -f ($script:BenchRows -join ' || '))
+if ($script:GuiSkipped.Count -gt 0) {
+    Write-Host ("SKIPPED_ITEMS={0}" -f ($script:GuiSkipped -join '; '))
 }
-Write-Host ("GUI_STATUS={0} BENCH_STATUS={1}" -f $verdict.gui_status, $verdict.bench_status)
+if (@($verdict.gui_missing).Count -gt 0) {
+    Write-Host ("NEVER_REPORTED={0}" -f (@($verdict.gui_missing) -join '; '))
+}
+Write-Host ("CRASH_LOG_LINES={0}" -f $crashLines)
+foreach ($kind in @('gpu', 'cpu')) {
+    $rows = @($script:BenchRows | Where-Object { $_.StartsWith($BenchLabels[$kind] + ' ') })
+    if ($rows.Count -gt 0) { Write-Host ("{0}={1}" -f $BenchLabels[$kind], ($rows -join ' || ')) }
+}
+Write-Host ("GUI_STATUS={0} BENCH_STATUS={1} DIRECTML_BENCH_STATUS={2} CPU_BENCH_STATUS={3}" -f $verdict.gui_status, $verdict.bench_status, $verdict.gpu_bench_status, $verdict.cpu_bench_status)
 
 $exitCode = $verdict.exit_code
 try {
@@ -1164,6 +1325,9 @@ try {
         kind            = 'qa-win-live'
         gui_status      = $verdict.gui_status
         bench_status    = $verdict.bench_status
+        # DirectML's rows and the CPU-only ones, apart: only the first say anything of the GPU.
+        gpu_bench_status = $verdict.gpu_bench_status
+        cpu_bench_status = $verdict.cpu_bench_status
         exit_code       = $exitCode
         crash_log_lines = $crashLines
         git_commit      = Get-BundleCommit $BundleDir
@@ -1174,6 +1338,8 @@ try {
         started_at      = $started.ToString('yyyy-MM-ddTHH:mm:ssZ')
         gui_passed      = $script:GuiPassed.ToArray()
         gui_failed      = $script:GuiFailed.ToArray()
+        gui_skipped     = $script:GuiSkipped.ToArray()
+        gui_missing     = @($verdict.gui_missing)
         bench_rows      = $script:BenchRows.ToArray()
         bench_failed    = $script:BenchFailed.ToArray()
         error           = $runError

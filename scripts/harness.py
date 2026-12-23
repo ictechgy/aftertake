@@ -5,8 +5,9 @@
     scripts/harness.py tier0 [--evidence-out FILE]       everything that needs no build (seconds; both CIs run it)
     scripts/harness.py tier1 [--exe AfterTake.exe] [--only STEP] [--evidence-out FILE]
                                                          the test suites and the real window, in a folder of their own
-    scripts/harness.py ui-smoke --exe AfterTake.exe [--out ui-smoke.json]
+    scripts/harness.py ui-smoke --exe AfterTake.exe [--out ui-smoke.json] [--require-pass]
                                                          Windows: the app's own --ui-smoke, run apart and read strictly
+                                                         (--require-pass, a release: a window nobody could test is no pass)
     scripts/harness.py parity-table                      contract/product/features.json as a table
     scripts/harness.py report --evidence FILE [FILE ...] what those runs say about this commit, on one screen
 
@@ -145,6 +146,7 @@ def sandbox_env(folder: Path, base: Optional[dict] = None) -> dict:
         "AFTERTAKE_STEM_RUNNERS": str(folder / "stem_runners.json"),
         "AFTERTAKE_RUNNER_ROOT": str(folder / "runners"),
         "AFTERTAKE_NATIVE_CACHE": str(folder / "native"),
+        "AFTERTAKE_SOUNDFONTS": str(folder / "soundfonts"),                    # the Mac app, a debug or test-hook build
         "AFTERTAKE_TEST": "1",
         "AFTERTAKE_DISABLE_UPDATES": "1",
     })
@@ -498,14 +500,40 @@ def check_environment(root: Path, spec: dict) -> tuple[Problems, int]:
     found.need(apart <= set(sandbox_env(root, {})), f"scripts/harness.py does not isolate {sorted(apart - set(sandbox_env(root, {})))}")
     for path in ("scripts/qa-win-live.ps1", UI_SMOKE):
         text = read(root, path) + (read(root, "windows/WinUI/Core/SmokeReport.cs") if path == UI_SMOKE else "")
-        for variable in sorted(apart | {"APPDATA", "LOCALAPPDATA"}):
-            found.need(has_word(text, variable), f"{path} does not isolate {variable}")
+        for variable in sorted(apart | {"APPDATA", "LOCALAPPDATA", "TEMP", "TMP"}):
+            # as a name that is given a place; %TEMP% in a comment is none
+            found.need(re.search(rf"(?m)^\s*{variable}\s*=\s*\S|\"{variable}\"", text), f"{path} does not isolate {variable}")
     return found, len(used)
 
 
 def environment_step(root: Path = ROOT) -> Outcome:
     found, count = check_environment(root, load(root, "gates"))
     return found.outcome(f"{count} AFTERTAKE_ names, each in one group")
+
+
+RELEASE = "windows-release.yml"
+
+
+def check_release(name: str, text: str) -> Problems:
+    """What is released has shown its window: each start of the app has its smoke, and only a pass goes on. PowerShell goes on
+    after a program that failed, so the exit code and the result are each looked at right after the run."""
+    found = Problems()
+    text = re.sub(r"[`\\]\r?\n\s*", " ", text)                                # a command over several lines is one
+    calls = list(re.finditer(r"[^\n]*harness\.py ui-smoke[^\n]*", text))
+    starts = len(re.findall(r"-ArgumentList\s+[\x27\"]--self-check", text))
+    found.need(calls and len(calls) >= starts, f"{name}: starts the app {starts} times and shows its window {len(calls)} times")
+    for number, call in enumerate(calls, 1):
+        line, where = call.group(0), f"{name}: ui-smoke {number}"
+        after = text[call.end():calls[number].start() if number < len(calls) else len(text)]
+        found.need("--require-pass" in line.split(), f"{where} has no --require-pass: a window nobody tested would be released")
+        found.need(re.match(r"\s*if \(\$LASTEXITCODE -ne 0\) \{ (throw|exit 1)", after), f"{where}: its exit code is not looked at on the next line")
+        out = re.search(r"--out\s+(\S+)", line)
+        said = out and re.search(rf"{re.escape(out.group(1))} \| ConvertFrom-Json\)\.status -ne [\x27\"]pass[\x27\"]\) \{{ throw", after)
+        found.need(said, f"{where}: nothing checks that its result says pass")
+    uploads, strict = text.count("actions/upload-artifact@"), len(re.findall(r"if-no-files-found:\s*error\b", text))
+    found.need(uploads == strict, f"{name}: {uploads} uploads, {strict} with if-no-files-found: error")
+    found.need("continue-on-error" not in text, f"{name}: continue-on-error, so a release could go on after a failure")
+    return found
 
 
 def check_workflows(root: Path) -> Problems:
@@ -520,11 +548,14 @@ def check_workflows(root: Path) -> Problems:
             found.need("harness.py tier0" in text, f"{file.name}: does not run tier0")
         checks, smokes = text.count("--self-check"), text.count("harness.py ui-smoke")
         found.need(not checks or smokes, f"{file.name}: starts AfterTake.exe --self-check and never shows its window (harness.py ui-smoke)")
+        if file.name == RELEASE:
+            found += check_release(file.name, text)
+    found.need(any(file.name == RELEASE for file in files), f"{RELEASE} is not there: nothing says a release showed its window")
     return found
 
 
 def workflows_step(root: Path = ROOT) -> Outcome:
-    return check_workflows(root).outcome("no self-hosted runner; tier0 and the window smoke are wired in")
+    return check_workflows(root).outcome("no self-hosted runner; tier0 and the window smoke are wired in, and a release needs its pass")
 
 
 def find_bash() -> Optional[str]:
@@ -687,14 +718,14 @@ def run_ui_smoke(exe: Path, out: Path, folder: Path, commit: Optional[str] = Non
     return outcome
 
 
-def announce(name: str, outcome: Outcome) -> None:
+def announce(name: str, outcome: Outcome, require_pass: bool = False) -> None:
     """The one line a person looks for, in the log and on the run's page. Blocked never reads as a pass."""
     word = {PASS: "PASS", BLOCKED: "BLOCKED_ENV"}.get(outcome.status, "FAIL")
     print(f"{name}={word}: {outcome.detail}")
     if os.environ.get("GITHUB_ACTIONS") == "true":
         first = outcome.detail.splitlines()[0] if outcome.detail else ""
         if word == "BLOCKED_ENV":
-            print(f"::warning title={name}=BLOCKED_ENV::The window was NOT tested on this runner: {first}")
+            print(f"::{'error' if require_pass else 'warning'} title={name}=BLOCKED_ENV::The window was NOT tested on this runner: {first}")
         elif word == "FAIL":
             print(f"::error title={name}=FAIL::{first}")
     for variable, text in (("GITHUB_STEP_SUMMARY", f"- `{name}={word}` {outcome.detail.splitlines()[0] if outcome.detail else ''}\n"),
@@ -765,7 +796,7 @@ def perform(steps: dict[str, Callable[[], Outcome]]) -> list[dict]:
         ms = int((time.monotonic() - began) * 1000)
         row = {"id": name, "status": outcome.status, "detail": without_home(outcome.detail), "elapsed_ms": ms}
         if outcome.data:
-            keep = ("status", "exit_code", "unhandled_exceptions", "crash_log_lines", "git_commit", "exe_sha256", "app_sha256", "core_sha256")
+            keep = ("status", "exit_code", "unhandled_exceptions", "crash_log_lines", "git_commit", "exe_sha256", "app_sha256", "core_sha256", "app_source")
             row["result"] = {k: outcome.data[k] for k in keep if k in outcome.data}
         done.append(row)
         lines = row["detail"].splitlines() or [""]
@@ -823,6 +854,8 @@ def judge_evidence(evidences: list[dict], head: str, gates: dict) -> tuple[str, 
                 continue
             if state == PASS and (result.get("status", PASS) != PASS or result.get("exit_code", 0) != 0 or result.get("unhandled_exceptions", 0) != 0 or result.get("crash_log_lines", 0) != 0):
                 bad.append(f"{where}: {name}: says pass over a result that is not one")
+            if state == PASS and result.get("app_source") == "given":
+                state, step = SKIP, {"detail": f"an app given with --app: nothing says it was made from {head[:12]}"}
             if state == FAIL:
                 bad.append(f"{name}: {(step.get('detail') or 'failed').splitlines()[0]}")
             # a pass on one computer counts for another that could not run it, never over a failure
@@ -894,15 +927,22 @@ def cmd_tier1(args: argparse.Namespace) -> int:
         return finish(1, steps, args, [t.exe] if t.exe else [], chosen)
 
 
+def smoke_exit(status: str, require_pass: bool) -> int:
+    """A machine without a desktop does not fail a build (the line and the file say it was not tested). It does stop a
+    release (--require-pass), where only a pass is one."""
+    if status in (PASS, FAIL):
+        return OK if status == PASS else FAILED
+    return NOT_TESTED if require_pass else OK
+
+
 def cmd_ui_smoke(args: argparse.Namespace) -> int:
     exe = args.exe.resolve()
     if not exe.is_file():
         raise SystemExit(f"{exe} is not there")
     with run_folder("ui-smoke", args.keep) as folder:
         outcome = run_ui_smoke(exe, args.out.resolve(), folder, args.commit, args.audio)
-    announce("win.gui", outcome)
-    # A machine without a desktop does not fail the build: the line above and the file say it was not tested.
-    return FAILED if outcome.status == FAIL else OK
+    announce("win.gui", outcome, args.require_pass)
+    return smoke_exit(outcome.status, args.require_pass)
 
 
 def parity_table(spec: dict) -> str:
@@ -966,6 +1006,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--out", type=Path, default=Path("ui-smoke.json"))
     p.add_argument("--commit", help="the commit the bundle has to be made from")
     p.add_argument("--audio", choices=["headless_clocked", "device"], default="headless_clocked")
+    p.add_argument("--require-pass", action="store_true", help="exit 3 when the window could not be tested (a release)")
     p.add_argument("--keep", action="store_true")
     p.set_defaults(run=cmd_ui_smoke)
     sub.add_parser("parity-table", help="features.json as a table").set_defaults(run=cmd_parity)

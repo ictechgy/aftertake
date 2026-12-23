@@ -16,6 +16,7 @@ internal static partial class Program
         Console.WriteLine("the window smoke run");
         SoundOutput();
         OnlyInItsOwnFolder();
+        EveryPlaceIsInTheRun();
         WhatAResultMeans();
         FoldersOfTheUser();
     }
@@ -55,6 +56,40 @@ internal static partial class Program
                      ("a folder that only starts like the temporary one", Ask(temp.TrimEnd(Path.DirectorySeparatorChar) + "-mine" + Path.DirectorySeparatorChar + "a" + Path.DirectorySeparatorChar + "b", preferences, log)),
                  })
             Check(answer.Root is null && answer.Problem is { Length: > 0 }, $"refused: {what}");
+    }
+
+    private static void EveryPlaceIsInTheRun()
+    {
+        string run = Path.Combine(Path.GetFullPath(Path.GetTempPath()), "aftertake-smoke-places-" + Guid.NewGuid().ToString("N"));
+        var places = SmokeIsolation.Places(run);
+        foreach (string name in new[]
+                 {
+                     "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "AFTERTAKE_MODEL_CACHE", "AFTERTAKE_MCP_STATE", "AFTERTAKE_STEM_RUNNERS",
+                     "AFTERTAKE_RUNNER_ROOT", "AFTERTAKE_NATIVE_CACHE",
+                 })
+            Check(places.Count(p => p.Name == name && p.Path.StartsWith(run + Path.DirectorySeparatorChar, StringComparison.Ordinal)) == 1, $"{name} is in the run's folder");
+        string Of(string name) => places.Single(p => p.Name == name).Path;
+        Check(Of("TEMP") == Of("TMP") && places.Where(p => p.Name is "TEMP" or "TMP").All(p => p.IsFolder), "TEMP and TMP are one folder, made before the walk");
+        Check(places.Where(p => p.Name != "TMP").Select(p => p.Path).Distinct().Count() == places.Length - 1, "and every other place is one of its own");
+
+        // What the app, its core and its engine ask Windows for from then on.
+        if (!OperatingSystem.IsWindows()) return;
+        string? temp = Environment.GetEnvironmentVariable("TEMP"), tmp = Environment.GetEnvironmentVariable("TMP");
+        try
+        {
+            Directory.CreateDirectory(Of("TEMP"));
+            Environment.SetEnvironmentVariable("TEMP", Of("TEMP"));
+            Environment.SetEnvironmentVariable("TMP", Of("TMP"));
+            string file = Path.GetTempFileName();
+            Check(Path.TrimEndingDirectorySeparator(Path.GetTempPath()).Equals(Of("TEMP"), StringComparison.OrdinalIgnoreCase)
+                  && Directory.GetFiles(Of("TEMP")).Contains(file, StringComparer.OrdinalIgnoreCase), "a temporary file of the run lands in it");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TEMP", temp);
+            Environment.SetEnvironmentVariable("TMP", tmp);
+            if (Directory.Exists(run)) Directory.Delete(run, recursive: true);
+        }
     }
 
     private static void WhatAResultMeans()

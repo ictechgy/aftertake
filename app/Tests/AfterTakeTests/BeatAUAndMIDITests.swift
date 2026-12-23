@@ -427,6 +427,70 @@ final class BeatAUAndMIDITests: XCTestCase {
         XCTAssertEqual(level(in: model.auDescriptor(at: slot)), 0.2)
     }
 
+    /// A parameter turned less than 0.18 s before an undo is not in the document yet. It is still the last thing done, so it
+    /// is what the first undo takes back, whether that is the button (`undo()`) or ⌘Z (the key, then the window's own undo
+    /// manager), and the edit before it stays.
+    @MainActor
+    func testUndoTakesBackAParameterChangeThatStillWaits() throws {
+        for key in [false, true] {
+            let descriptor = TestEditableAudioUnit.register(key ? 0x776b6579 : 0x77756e64)
+            let slot = BeatAUSlot.insert("kick", 0)
+            var doc = beatFixture()
+            doc.mixer = ["kick": ChannelStrip(au_inserts: [descriptor])]
+            let model = try modelFixture(doc)
+            defer { model.close() }
+            _ = try waitForPlanSync(model)
+            let undo = UndoManager()          // groups by event, as the app's does
+            model.attachUndo(undo)
+            let window = model.auWindow
+            window.open(slot, of: model)
+            let au = try XCTUnwrap(model.liveAU(at: slot, matching: descriptor)?.unit.auAudioUnit as? TestEditableAudioUnit)
+            let tempo = model.doc.tempo
+            model.change("synthetic") { $0.tempo = tempo + 7 }
+            drainMain()                       // an event of its own
+            let revision = window.revision
+
+            au.level.value = 0.2
+            window.scheduleCapture()
+            XCTAssertNil(model.auDescriptor(at: slot)?.state_b64, "the change is to wait here")
+            if key {
+                for (flags, code) in [(NSEvent.ModifierFlags([.command, .shift]), UInt16(6)), (.command, 7), ([], 6)] {
+                    model.settleBeforeUndoKey(try press(code, flags))
+                    XCTAssertNil(model.auDescriptor(at: slot)?.state_b64, "that is not ⌘Z")
+                }
+                model.settleBeforeUndoKey(try press(6, .command))
+                undo.undo()
+            } else {
+                model.undo()
+            }
+            XCTAssertEqual(au.level.value, 0.5)
+            XCTAssertNil(model.auDescriptor(at: slot)?.state_b64)
+            XCTAssertEqual(model.doc.tempo, tempo + 7, "the edit before it was undone instead")
+            XCTAssertTrue(undo.canRedo)
+
+            // What the parameter reported, and what the undo then set, is read after this: no edit may come of it.
+            eventuallySync { window.revision > revision + 1 }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+            XCTAssertTrue(undo.canRedo, "a late capture threw the redo away")
+            XCTAssertEqual(au.level.value, 0.5)
+
+            undo.redo()
+            XCTAssertEqual(au.level.value, 0.2)
+            XCTAssertEqual(level(in: model.auDescriptor(at: slot)), 0.2)
+            XCTAssertEqual(model.doc.tempo, tempo + 7)
+            model.undo()
+            model.undo()
+            XCTAssertEqual(model.doc.tempo, tempo)
+            XCTAssertFalse(undo.canUndo)
+        }
+    }
+
+    private func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                       characters: code == 6 ? "ㅋ" : "x", charactersIgnoringModifiers: code == 6 ? "ㅋ" : "x",
+                                       isARepeat: false, keyCode: code))
+    }
+
     /// A change that still waits when its gesture ends belongs to that gesture, and the next one is a step of its own.
     @MainActor
     func testSettlingTakesTheWaitingChangeIntoItsOwnGesture() throws {

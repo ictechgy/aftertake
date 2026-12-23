@@ -2,7 +2,9 @@
   "schema_version": 1,
   "generation": "d8a58a",
   "source": {
-    "provider": "local-mlx",
+    "provider": "local-onnx",
+    "execution_provider": "DmlExecutionProvider",
+    "cpu_fallback": false,
     "mode": "vocals",
     "model": "mel-band-roformer-vocals",
     "model_sha": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a",
@@ -15,11 +17,31 @@
     "residual_rms_db": -180.2,
     "quality": "fast",
     "num_overlap": 2,
-    "resampler": "ffmpeg-swr"
+    "resampler": "ffmpeg-swr",
+    "pipeline": [
+      {
+        "stage": 1,
+        "model": "mel-band-roformer-vocals",
+        "model_id": "mel-band-roformer-vocals-onnx",
+        "model_sha": "3b1f0c9a7d5e4f2a8c6b0d1e2f3a4b5c6d7e8f9a",
+        "weights_license": "MIT",
+        "license_tier": "cleared",
+        "commercial_safe": true,
+        "runtime": "onnx",
+        "parts": [
+          "vocals"
+        ],
+        "input": "mix",
+        "execution_provider": "DmlExecutionProvider",
+        "cpu_fallback": false
+      }
+    ]
   },
   "parts": [
     {
       "part": "vocals",
+      "alignment": "aligned",
+      "silent": false,
       "take": 1,
       "source_file": "vocals-1.wav",
       "lag": -12,

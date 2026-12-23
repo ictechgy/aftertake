@@ -4,9 +4,10 @@
     scripts/mac-ui-smoke.py [--app AfterTake.app] [--out mac-ui-smoke.json] [--keep]
 
 Without --app the app is built first with `build-app.sh --test-hooks`, under a bundle ID of its own, so it shares no
-settings with AfterTake or AfterTake Dev. The songs, the settings and everything the app writes are in a new temporary
-folder. The clicks and keys go into the app's own event queue: the run needs no permission to control the screen,
-stays in the background and makes no sound.
+settings with AfterTake or AfterTake Dev. The songs, the settings, the SoundFont folder and everything the app writes are
+in a new temporary folder. An app given with --app is known by its hash alone: the result names no commit for it. The
+clicks and keys go into the app's own event queue: the run needs no permission to control the screen, stays in the
+background and makes no sound.
 
 What it does: a song opens with its marker; M adds a marker, Delete removes it, undo brings it back; the marker's panel
 opens and closes; a second song, a beat and the first song again open in turn, with what was in each; 설정 opens; quit
@@ -198,12 +199,42 @@ def judge(folder: Path, log: str, said: str, code: Optional[int], names: tuple, 
     return found
 
 
-def crash_reports(since: float) -> list:
-    where = Path.home() / "Library" / "Logs" / "DiagnosticReports"
-    try:
-        return [p for p in where.glob("AfterTake*.ips") if p.stat().st_mtime >= since and BUNDLE_ID in p.read_text(encoding="utf-8", errors="replace")[:4000]]
-    except OSError:
-        return []
+REPORT_DELAY = 5                    # seconds macOS may need to write the report of a crash
+
+
+def crash_reports(began: float, ended: float, where: Optional[Path] = None) -> list:
+    """The crash reports of this run's app. The folder is the user's, with the reports of their own AfterTake in it: a name and
+    a time decide what is opened at all, only the first line of that is read (it says whose report it is), and the result
+    has no more of a report than its name."""
+    where = where or Path.home() / "Library" / "Logs" / "DiagnosticReports"
+    found = []
+    for report in sorted(where.glob("AfterTake*.ips")):
+        try:
+            if not began <= report.stat().st_mtime <= ended + REPORT_DELAY:
+                continue
+            with open(report, "rb") as f:
+                header = json.loads(f.readline(4096).decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(header, dict) and header.get("bundleID") == BUNDLE_ID:
+            found.append(report)
+    return found
+
+
+def crash_reports_of(began: float, ended: float) -> list:
+    """The same after a run that failed, with the time macOS takes to write one."""
+    while not (found := crash_reports(began, ended)) and time.time() < ended + REPORT_DELAY:
+        time.sleep(0.5)
+    return found
+
+
+def provenance(given: bool) -> dict:
+    """What the app was made from. Built here: this checkout, and whether it had changes no commit has. Given with --app:
+    unknown, so no commit is named for it; the one of this script is no answer."""
+    head = harness.git("rev-parse", "HEAD")
+    if given:
+        return {"app_source": "given", "git_commit": None, "script_commit": head}
+    return {"app_source": "built", "git_commit": head, "git_dirty": bool(harness.git("status", "--porcelain").strip())}
 
 
 def build(folder: Path) -> Path:
@@ -232,6 +263,7 @@ def main() -> int:
     if sys.platform != "darwin":
         raise SystemExit("this is for macOS")
     with harness.run_folder("mac-ui-smoke", args.keep) as folder:
+        source = provenance(args.app is not None)             # before the build, which is of what is here now
         app = args.app.resolve() if args.app else build(folder)
         with open(app / "Contents" / "Info.plist", "rb") as f:
             bundle = plistlib.load(f)["CFBundleIdentifier"]
@@ -258,17 +290,17 @@ def main() -> int:
         # The language is for this start only: an argument is not saved.
         code, words = harness.start_and_wait([program, "-AppleLanguages", "(en)", "-ApplePersistenceIgnoreState", "YES"],
                                              run_dir / "said.txt", run_dir, env, args.patience * 8)
-        elapsed = int((time.monotonic() - clock) * 1000)
+        elapsed, ended = int((time.monotonic() - clock) * 1000), time.time()
         forget_settings()
         text = log.read_text(encoding="utf-8") if log.is_file() else ""
-        found = judge(run_dir, text, words, code, (one.name, two.name, beat.name), crash_reports(began) if code != 0 else [])
+        found = judge(run_dir, text, words, code, (one.name, two.name, beat.name), crash_reports_of(began, ended) if code != 0 else [])
         failed = {check: problems for check, problems in found.items() if problems}
         crashes = sum(bool(CRASHES.search(line)) for line in words.splitlines()) + (code is not None and code != 0)
         result = {
             "schema_version": 1, "kind": "mac-ui-smoke", "status": harness.FAIL if failed else harness.PASS, "exit_code": 1 if failed else 0,
             "checks": [{"id": c, "status": harness.FAIL if c in failed else harness.PASS, "detail": harness.without_home("; ".join(found[c]))} for c in CHECKS],
             "unhandled_exceptions": int(crashes), "elapsed_ms": elapsed,
-            "git_commit": harness.git("rev-parse", "HEAD"), "app_sha256": harness.sha256(program),
+            **source, "app_sha256": harness.sha256(program),
         }
         harness.write_json(args.out.resolve(), result)
         if args.shots:

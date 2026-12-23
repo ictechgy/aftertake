@@ -147,6 +147,8 @@ fn ai_marks() {
 fn stems_melody_and_tempo() {
     let stems: StemsFile = round_trip("stems");
     assert!(!stems.present().is_empty() && stems.present().len() < stems.parts.len(), "the fixture has parts that cannot be played");
+    let source = stems.source.as_ref().unwrap();
+    assert_eq!((source.execution_provider.as_deref(), source.cpu_fallback), (Some("DmlExecutionProvider"), Some(false)));
     let melody: MelodyFile = round_trip("melody");
     assert!(melody.tracks.iter().any(|t| t.contour.as_ref().is_some_and(|c| c.iter().any(Option::is_none))));
     assert!(melody.track("vocals").is_some());

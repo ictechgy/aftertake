@@ -340,11 +340,18 @@ WAV project in the system temporary folder, then removes it.
 | 1 | `win.gui=FAIL`: the app failed, or the run was refused or timed out |
 | 2 | `win.gui=BLOCKED_ENV`: this machine cannot show even an empty window. Not a pass |
 
+`harness.py ui-smoke` itself exits 0 for a run that could not be tested and says so in a warning; `--require-pass`
+makes that 3, and only a pass is 0. `windows-release.yml` gives it to every smoke, so a window nobody saw is not
+released.
+
 In a smoke run (`AFTERTAKE_STRICT_XAML=1`) an exception nobody caught ends the app; for a user it is logged and
 the app goes on. `AFTERTAKE_AUDIO_OUTPUT=headless_clocked` plays into nothing on a machine without a sound device.
 `scripts/lint-winui-xaml-safety.py` finds the four mistakes behind these checks in the source, before a build
 (W01 to W04, explained at its top). `scripts/qa-win-live.ps1` is the longer pass on a real PC with a GPU: its own
-folder for everything the app keeps, a non-zero exit for a crash log line or a failed row, and `qa-result.json`.
+folder for everything the app keeps, temporary files included, a non-zero exit for a crash log line, a failed row
+or a step that never reported, and `qa-result.json`. A `DIRECTML_BENCH` row passes only when `stems.json` says
+every session stayed on DirectML (`execution_provider`, `cpu_fallback`) and `nvidia-smi` answers; a `CPU_BENCH` row
+(SCNet) proves nothing about the GPU. A computer without a microphone skips the recording: `PARTIAL`, not `PASS`.
 
 The Song Workbench checks `missing_chosen_marks` and `stale_chosen_marks` before saving. Missing files
 stop mastering and export. Stale renders require consent for that job (`allow_stale` defaults to false).

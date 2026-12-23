@@ -399,9 +399,29 @@ def ort_session(model_id: str, *, allow_download: bool = False, what: str = "이
     return open_ort_session(models.resolve_model(model_id, allow_download=allow_download))
 
 
+CPU_PROVIDER = "CPUExecutionProvider"
 # The accelerators onnxruntime may offer, best first. One build carries at most one of them: the
 # onnxruntime-directml wheel (Windows, `[ml-win]`) has DirectML and the plain wheel on a Mac has Core ML.
-ORT_PROVIDERS = ("DmlExecutionProvider", "CoreMLExecutionProvider", "CPUExecutionProvider")
+ORT_PROVIDERS = ("DmlExecutionProvider", "CoreMLExecutionProvider", CPU_PROVIDER)
+
+
+def ort_providers(exclude=()) -> list[str]:
+    """The providers a session here is asked for, best first: what the installed onnxruntime offers, less
+    `exclude`, and the CPU when nothing is left (or no runtime can say)."""
+    try:
+        import onnxruntime as ort
+        avail = set(ort.get_available_providers())
+    except Exception:  # noqa: BLE001 - no runtime, or an old or stub one
+        avail = {CPU_PROVIDER}
+    return [p for p in ORT_PROVIDERS if p in avail and p not in exclude] or [CPU_PROVIDER]
+
+
+def session_provider(session) -> str:
+    """The provider a session runs on now, which is not always the one it was asked for: onnxruntime goes over to
+    the CPU by itself, saying so only on the console, when an accelerator does not start (as the session opens)
+    or fails (inside a run). So ask after each run, too."""
+    providers = getattr(session, "get_providers", None)
+    return str((list(providers()) or [CPU_PROVIDER])[0]) if callable(providers) else CPU_PROVIDER
 
 
 def open_ort_session(path, *, exclude=(), lean=False):
@@ -414,11 +434,7 @@ def open_ort_session(path, *, exclude=(), lean=False):
     it reached 6.2 and 7.2 GB by the second chunk and kept growing, at the same speed (2026-12-14)."""
     import onnxruntime as ort
 
-    try:
-        avail = set(ort.get_available_providers())
-    except Exception:  # noqa: BLE001 - an old or stub runtime
-        avail = {"CPUExecutionProvider"}
-    providers = [p for p in ORT_PROVIDERS if p in avail and p not in exclude] or ["CPUExecutionProvider"]
+    providers = ort_providers(exclude)
 
     def options(dml: bool) -> dict:
         if not (dml or lean):
@@ -437,9 +453,9 @@ def open_ort_session(path, *, exclude=(), lean=False):
     try:
         return ort.InferenceSession(str(path), providers=providers, **options("DmlExecutionProvider" in providers))
     except Exception:  # noqa: BLE001 - the accelerator refused the graph: the CPU runs every ONNX op
-        if providers == ["CPUExecutionProvider"]:
+        if providers == [CPU_PROVIDER]:
             raise
-        return ort.InferenceSession(str(path), providers=["CPUExecutionProvider"], **options(False))
+        return ort.InferenceSession(str(path), providers=[CPU_PROVIDER], **options(False))
 
 
 def _mel_filters(sr: int, n_fft: int, n_mels: int, fmin: float, fmax: float) -> np.ndarray:

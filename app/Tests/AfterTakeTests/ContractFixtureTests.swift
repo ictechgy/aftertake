@@ -179,6 +179,8 @@ final class ContractFixtureTests: XCTestCase {
         let stems = try roundTrip(StemsFile.self, "stems")
         XCTAssertLessThan(stems.present.count, stems.parts.count, "the fixture has parts that cannot be played")
         XCTAssertFalse(stems.present.isEmpty)
+        XCTAssertEqual(stems.source?.execution_provider, "DmlExecutionProvider")
+        XCTAssertEqual(stems.source?.cpu_fallback, false)
         let melody = try roundTrip(MelodyFile.self, "melody")
         XCTAssertTrue(melody.tracks.contains { $0.contour?.contains { $0 == nil } == true })
         let tempo = try roundTrip(TempoFile.self, "tempo")

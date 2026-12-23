@@ -1722,6 +1722,7 @@ final class ModelStateTests: XCTestCase {
         let json = #"""
         {"schema_version":1,"parts":[{"part":"vocals","name":"보컬","file":"stems/vocals-abc123.wav","fix":true}],
          "source":{"provider":"local-onnx","mode":"vocals","weights_license":"MIT","sample_locked":true,
+                   "execution_provider":"CPUExecutionProvider","cpu_fallback":true,
                    "quality":"precise","num_overlap":4,"resampler":"ffmpeg-swr"},
          "backup":{"provider":"suno","mode":"twelve","part_count":12,"at":"2026-12-14T10:00:00.000+09:00"}}
         """#
@@ -1730,6 +1731,16 @@ final class ModelStateTests: XCTestCase {
         XCTAssertEqual(file.source?.num_overlap, 4)
         XCTAssertNil(file.source?.shifts)
         XCTAssertEqual(file.source?.resampler, "ffmpeg-swr")
+        XCTAssertEqual(file.source?.execution_provider, "CPUExecutionProvider")
+        XCTAssertEqual(file.source?.cpu_fallback, true)
+        // MLX: no ONNX graph ran; and a split made before the fields were written
+        let mlx = try JSONDecoder().decode(Source.self, from: Data(
+            #"{"provider":"local-mlx","execution_provider":null,"cpu_fallback":false}"#.utf8))
+        XCTAssertNil(mlx.execution_provider)
+        XCTAssertEqual(mlx.cpu_fallback, false)
+        let old = try JSONDecoder().decode(Source.self, from: Data(#"{"provider":"local-onnx"}"#.utf8))
+        XCTAssertNil(old.execution_provider)
+        XCTAssertNil(old.cpu_fallback)
         XCTAssertEqual(file.backup, StemsFile.Backup(provider: "suno", mode: "twelve", part_count: 12,
                                                      at: "2026-12-14T10:00:00.000+09:00"))
         let back = try JSONDecoder().decode(StemsFile.self, from: JSONEncoder().encode(file))

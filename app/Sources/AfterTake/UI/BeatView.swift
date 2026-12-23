@@ -110,6 +110,7 @@ struct BeatView: View {
         guard midiKeyMonitor == nil else { return }
         midiKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak beat] event in
             guard let beat, beat.detailedMode else { return event }
+            beat.settleBeforeUndoKey(event)
             let window = NSApp.keyWindow
             let allowsTyping = window != nil && event.window === window && !(window is NSPanel) && window?.isSheet == false
                 && window?.attachedSheet == nil && NSApp.modalWindow == nil && !(window?.firstResponder is NSText)

@@ -312,8 +312,52 @@ def _open_session(path: Path, cfg: dict, *, cpu: bool = False):
 
 
 def _on_cpu(session) -> bool:
-    providers = getattr(session, "get_providers", None)
-    return not callable(providers) or providers()[:1] in ([], ["CPUExecutionProvider"])
+    from .melody import CPU_PROVIDER, session_provider
+
+    return session_provider(session) == CPU_PROVIDER
+
+
+class _Execution:
+    """What one ONNX graph really ran on, for stems.json: `provider` as of its last run, and `cpu_fallback` once
+    the CPU did work an accelerator was asked for (it did not start, refused the graph, failed or gave NaN on a
+    chunk). It keeps no session, so a stage's memory can go while its record stays."""
+
+    def __init__(self, cfg: dict) -> None:
+        from .melody import CPU_PROVIDER, ort_providers
+
+        self.accelerated = ort_providers(tuple(cfg.get("ort_exclude", ())))[0] != CPU_PROVIDER
+        self.provider: str | None = None
+        self.cpu_fallback = False
+
+    def saw(self, session) -> None:
+        from .melody import CPU_PROVIDER, session_provider
+
+        self.provider = session_provider(session)
+        if self.provider != CPU_PROVIDER:
+            self.accelerated = True
+        elif self.accelerated:
+            self.cpu_fallback = True
+
+    def watch(self, session, run):
+        """`run`, with the session looked at when it opens and after every chunk."""
+        self.saw(session)
+
+        def watched(part):
+            out = run(part)
+            self.saw(session)
+            return out
+
+        return watched
+
+
+def _executed(ran) -> dict:
+    """stems.json's `execution_provider` and `cpu_fallback` for these _Executions: the CPU as soon as one graph
+    ended there, so an accelerator is named only when it ran everything. None: no ONNX graph ran (MLX)."""
+    from .melody import CPU_PROVIDER
+
+    providers = [graph.provider for graph in ran]
+    return {"execution_provider": CPU_PROVIDER if CPU_PROVIDER in providers else next(iter(providers), None),
+            "cpu_fallback": any(graph.cpu_fallback for graph in ran)}
 
 
 def _stem_names(cfg: dict) -> list[str]:
@@ -411,14 +455,18 @@ def _pairs(channels: int, ch: int = 2) -> range:
 class _OnnxNet:
     """A registry ONNX export, run a chunk at a time: the shared session (an accelerator first, less what the
     config excludes), its graph checked against the config, and the CPU going on from the chunk where an
-    accelerator failed (an error, or NaN), the chunks already summed kept."""
+    accelerator failed (an error, or NaN), the chunks already summed kept. `ran` gets the graph's _Execution
+    under its model id."""
 
-    def __init__(self, path: Path, model_id: str, *, log=None) -> None:
+    def __init__(self, path: Path, model_id: str, *, log=None, ran: dict | None = None) -> None:
         self.path, self.model_id, self.log = path, model_id, log
         self.cfg = models.get_spec(model_id)["onnx"]
         session = _open_session(path, self.cfg)
         _check_graph(session, self.cfg)
-        self.run, self.cpu = _chunk_model(session, self.cfg), _on_cpu(session)
+        self.ran = _Execution(self.cfg)
+        if ran is not None:
+            ran[model_id] = self.ran
+        self.run, self.cpu = self.ran.watch(session, _chunk_model(session, self.cfg)), _on_cpu(session)
         self.stems = _stem_names(self.cfg)
         self.rate, self.channels = int(self.cfg["sample_rate"]), int(self.cfg["channels"])
 
@@ -433,7 +481,8 @@ class _OnnxNet:
                 why = exc
             if self.log is not None:
                 self.log(f"GPU 실행이 실패해 CPU로 이어서 분리합니다: {why}")
-            self.run, self.cpu = _chunk_model(_open_session(self.path, self.cfg, cpu=True), self.cfg), True
+            session = _open_session(self.path, self.cfg, cpu=True)
+            self.run, self.cpu = self.ran.watch(session, _chunk_model(session, self.cfg)), True
         return self.run(part)
 
     def chunks(self, n_rate: int, num_overlap: int | None) -> int:
@@ -464,10 +513,11 @@ def _back(track: np.ndarray, rate: int, sr: int, n: int, mono: bool) -> np.ndarr
 
 
 def _run_onnx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=None, num_overlap: int | None = None,
-              cancel_check: Callable[[], bool] | None = None) -> dict[str, np.ndarray]:
+              cancel_check: Callable[[], bool] | None = None, ran: dict | None = None) -> dict[str, np.ndarray]:
     """The registry's ONNX export over the whole mix, every stem it gives, back on the mix's sample clock. Each
-    channel pair runs as stereo (a lone channel is duplicated in and averaged out), at the model's rate."""
-    net = _OnnxNet(model_path, model_id, log=log)
+    channel pair runs as stereo (a lone channel is duplicated in and averaged out), at the model's rate. `ran`:
+    see _OnnxNet."""
+    net = _OnnxNet(model_path, model_id, log=log, ran=ran)
     overlap = int(num_overlap or net.cfg["num_overlap"])
     pairs = _pairs(mix.shape[1], net.channels)
     n_rate = int(round(len(mix) * net.rate / sr))
@@ -904,6 +954,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     if not len(mix) or not np.isfinite(mix).all():
         raise ProjectError(tr("분리할 수 있는 원곡 샘플이 없어요."))
     options = QUALITIES[quality]
+    ran: dict[str, _Execution] = {}           # by model id: what each ONNX graph ran on
     _check(cancel_check)
     if _runner is None:
         log("이 컴퓨터에서 오디오 분리 중…")
@@ -919,20 +970,20 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
                 def open_vocal():
                     if effective_backend == "mlx":
                         return _kim_mlx(vocal_path, overlap)
-                    kim = _OnnxNet(vocal_path, vocal_id, log=log)
+                    kim = _OnnxNet(vocal_path, vocal_id, log=log, ran=ran)
                     return {**kim.cfg, "num_overlap": overlap}, kim
                 # SCNet's graph is checked before Kim's minutes; its memory comes when it runs
-                raw = _run_hybrid(mix, sr, open_vocal, _OnnxNet(path, SCNET_ONNX, log=log), log=log,
+                raw = _run_hybrid(mix, sr, open_vocal, _OnnxNet(path, SCNET_ONNX, log=log, ran=ran), log=log,
                                   num_overlap=overlap, cancel_check=cancel_check)
             elif model_id == SUBROFORMER:
                 from .subroformer import run_subroformer
 
                 raw = run_subroformer(mix, sr, path, backend=effective_backend,
                                       num_overlap=int(options["num_overlap"]), log=log,
-                                      cancel_check=cancel_check, sha_hint=model_sha)
+                                      cancel_check=cancel_check, sha_hint=model_sha, ran=ran)
             elif effective_backend == "onnx":
                 raw = _run_onnx(mix, sr, path, weights_id, log=log, num_overlap=options["num_overlap"],
-                                cancel_check=cancel_check)
+                                cancel_check=cancel_check, ran=ran)
             else:
                 raw = _run_mlx(mix, sr, path, model_id, log=log, quality=quality, cancel_check=cancel_check)
         except failures as exc:
@@ -1069,7 +1120,8 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     license_tier = models.most_restrictive_tier(stage_tiers)
     commercial_safe = all(stage["commercial_safe"] for stage in pipeline) if pipeline else bool(spec["commercial_safe"])
     source = {
-        "provider": PROVIDERS[effective_backend], "mode": mode, "model": model_id, "model_sha": model_sha,
+        "provider": PROVIDERS[effective_backend], **_executed(ran.values()),
+        "mode": mode, "model": model_id, "model_sha": model_sha,
         "weights_license": HYBRID_LICENSE if hybrid else spec["weights_license"],
         "license_tier": license_tier, "commercial_safe": commercial_safe,
         "sample_locked": sample_locked, "remainder_folded": True,
@@ -1081,7 +1133,8 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
         source["shifts"] = int(options["shifts"])
     source["resampler"] = RESAMPLER
     if pipeline:
-        source["pipeline"] = pipeline
+        source["pipeline"] = [{**stage, **_executed([ran[stage["model_id"]]] if stage["model_id"] in ran else [])}
+                              for stage in pipeline]
     data = {"schema_version": 1, "parts": parts, "leftover_db": residual_db, "source": source}
     _check(cancel_check)
     log("스템 저장 및 음표 분석 중…")

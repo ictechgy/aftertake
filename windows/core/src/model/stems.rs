@@ -10,12 +10,19 @@ use super::Extra;
 /// writes `clip_id` and `mode`; a local split writes `provider` (`"local-mlx"` on a Mac with MLX,
 /// `"local-onnx"` elsewhere, Windows among them), `model` (`"kim-melband-roformer"`), the `model_sha` of the
 /// file that ran, its `weights_license`, `sample_locked`, the residuals and how it ran (`quality` "fast" or
-/// "precise", `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`); a song made from a beat
-/// writes `"aftertake-beat"`.
+/// "precise", `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`, and on ONNX Runtime
+/// `execution_provider` and `cpu_fallback`); a song made from a beat writes `"aftertake-beat"`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct StemsSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// the ONNX Runtime provider that ran the split (`"DmlExecutionProvider"` on Windows with DirectML), or
+    /// `"CPUExecutionProvider"` as soon as one of its graphs ended there; null when no ONNX graph ran (MLX)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_provider: Option<String>,
+    /// the CPU did work an accelerator was asked for
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_fallback: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,6 +541,7 @@ mod tests {
     #[test]
     fn a_local_split_says_how_it_ran_and_what_it_kept() {
         let raw = json!({"parts": [], "source": {"provider": "local-onnx", "weights_license": "MIT",
+            "execution_provider": "CPUExecutionProvider", "cpu_fallback": true,
             "quality": "precise", "num_overlap": 4.0, "resampler": "ffmpeg-swr", "future": 1},
             "backup": {"provider": "suno", "mode": "twelve", "part_count": 12, "at": "2026-12-14T10:00:00.000+09:00"}});
         let f: StemsFile = serde_json::from_value(raw.clone()).unwrap();
@@ -541,6 +549,8 @@ mod tests {
         assert_eq!(source.quality.as_deref(), Some("precise"));
         assert_eq!((source.num_overlap, source.shifts), (Some(4), None));
         assert_eq!(source.resampler.as_deref(), Some("ffmpeg-swr"));
+        assert_eq!((source.execution_provider.as_deref(), source.cpu_fallback), (Some("CPUExecutionProvider"), Some(true)));
+        assert!(!source.extra.contains_key("execution_provider") && !source.extra.contains_key("cpu_fallback"));
         assert!(source.is_local_split() && !source.is_research_weights());
         let backup = f.backup.as_ref().unwrap();
         assert_eq!((backup.provider.as_deref(), backup.part_count), (Some("suno"), Some(12)));
@@ -549,6 +559,11 @@ mod tests {
         assert_eq!(back, raw);                                             // nothing lost, unknown fields kept
         let none: StemsFile = serde_json::from_value(json!({"parts": []})).unwrap();
         assert!(none.backup.is_none());
+        // MLX: no ONNX graph ran; and a split made before the fields were written
+        let mlx: StemsSource = serde_json::from_value(json!({"provider": "local-mlx", "execution_provider": null, "cpu_fallback": false})).unwrap();
+        assert_eq!((mlx.execution_provider, mlx.cpu_fallback), (None, Some(false)));
+        let old: StemsSource = serde_json::from_value(json!({"provider": "local-onnx"})).unwrap();
+        assert_eq!((old.execution_provider, old.cpu_fallback), (None, None));
         assert_eq!(serde_json::to_value(&none).unwrap(), json!({"parts": []}));
     }
 

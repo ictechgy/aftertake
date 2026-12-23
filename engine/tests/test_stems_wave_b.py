@@ -195,6 +195,7 @@ def test_a_failing_accelerator_hands_scnet_to_the_cpu(monkeypatch, tmp_path):
     x = np.random.default_rng(3).normal(0, 0.1, (2, RATE)).astype(np.float64)
     split = net.separate(x, num_overlap=2)
     assert gpu.calls == 1 and on_cpu.calls == 1 and net.cpu
+    assert stems_local._executed([net.ran]) == {"execution_provider": "CPUExecutionProvider", "cpu_fallback": True}
     assert any("CPU로 이어서" in line for line in lines)
     np.testing.assert_allclose(split["drums"], x - x.mean(), atol=1e-4)
 
@@ -239,6 +240,26 @@ def test_onnx_four_stems_is_the_hybrid_and_nulls(tmp_path, hybrid):
     progress = [line for line in lines if "% (" in line]
     assert progress == ["보컬 분리 중… 50% (1/1)", "드럼·베이스 분리 중… 100% (1/1)"]
     assert any("Kim MelBand" in line for line in lines) and any("SCNet-large" in line for line in lines)
+
+
+def test_the_hybrid_says_where_each_stage_ran(tmp_path, hybrid, monkeypatch):
+    # DirectML ran Kim; SCNet is kept off it (`ort_exclude`), so the split as a whole is not GPU work
+    opened = stems_local._open_session
+
+    def open_session(path, cfg, *, cpu=False):
+        graph = opened(path, cfg, cpu=cpu)
+        if cfg == _kim_cfg():
+            graph.providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
+        return graph
+
+    monkeypatch.setattr(stems_local, "_open_session", open_session)
+    project, _ = _stem_project(tmp_path, sum(_music().values()), {})
+    data = stems_local.separate_local_stems(project, "4stems", accept_research_weights=True, allow_download=False,
+                                            log=_quiet)
+    source = data["source"]
+    assert [(stage["model_id"], stage["execution_provider"], stage["cpu_fallback"]) for stage in source["pipeline"]] == [
+        (ONNX_ID, "DmlExecutionProvider", False), (SCNET_ID, "CPUExecutionProvider", False)]
+    assert (source["execution_provider"], source["cpu_fallback"]) == ("CPUExecutionProvider", False)
 
 
 def test_the_hybrid_routes_the_top_band_above_441_by_the_band_below(tmp_path, hybrid):

@@ -247,9 +247,10 @@ jobs:
           $exe = Join-Path $app 'AfterTake.exe'
           $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
-          # the real window on made-up songs: PASS, FAIL (stops here) or BLOCKED_ENV (a warning, never a pass)
-          python scripts/harness.py ui-smoke --exe $exe --out build/ui-smoke/ui-smoke-zip.json --commit (git rev-parse HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'win.gui=FAIL (zip)' }
+          # the real window on made-up songs: only PASS goes on (BLOCKED_ENV, a window nobody could test, stops a release too)
+          python scripts/harness.py ui-smoke --exe $exe --out build/ui-smoke/ui-smoke-zip.json --commit (git rev-parse HEAD) --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (zip): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/ui-smoke/ui-smoke-zip.json | ConvertFrom-Json).status -ne 'pass') { throw 'ui-smoke-zip.json does not say pass' }
 
           $setup = (Resolve-Path "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe").Path
           $installRoot = Join-Path $env:RUNNER_TEMP ("설치 테스트 ! " + [guid]::NewGuid())
@@ -277,8 +278,9 @@ jobs:
           $env:AFTERTAKE_PROJECTS = $projectsDir
           $sc = Start-Process -FilePath $installedExe -WorkingDirectory $installDir -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($sc.ExitCode -ne 0) { throw "Installed AfterTake.exe --self-check exited $($sc.ExitCode)" }
-          python scripts/harness.py ui-smoke --exe $installedExe --out build/ui-smoke/ui-smoke-installed.json --commit (git rev-parse HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'win.gui=FAIL (installed)' }
+          python scripts/harness.py ui-smoke --exe $installedExe --out build/ui-smoke/ui-smoke-installed.json --commit (git rev-parse HEAD) --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (installed): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/ui-smoke/ui-smoke-installed.json | ConvertFrom-Json).status -ne 'pass') { throw 'ui-smoke-installed.json does not say pass' }
           $uninst = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
           if ($uninst.ExitCode -ne 0) { throw "Uninstaller exited $($uninst.ExitCode)" }
           $deadline = (Get-Date).AddSeconds(20)
@@ -290,7 +292,7 @@ jobs:
         with:
           name: ui-smoke
           path: build/ui-smoke
-          if-no-files-found: warn
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: aftertake-win-x64-release
@@ -651,9 +653,10 @@ jobs:
           $exe = Join-Path $app 'AfterTake.exe'
           $proc = Start-Process -FilePath $exe -WorkingDirectory $app -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
-          # the real window on made-up songs: PASS, FAIL (stops here) or BLOCKED_ENV (a warning, never a pass)
-          python scripts/harness.py ui-smoke --exe $exe --out build/ui-smoke/ui-smoke-zip.json --commit (git rev-parse HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'win.gui=FAIL (zip)' }
+          # the real window on made-up songs: only PASS goes on (BLOCKED_ENV, a window nobody could test, stops a release too)
+          python scripts/harness.py ui-smoke --exe $exe --out build/ui-smoke/ui-smoke-zip.json --commit (git rev-parse HEAD) --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (zip): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/ui-smoke/ui-smoke-zip.json | ConvertFrom-Json).status -ne 'pass') { throw 'ui-smoke-zip.json does not say pass' }
 
           $setup = (Resolve-Path "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe").Path
           $installRoot = Join-Path $env:RUNNER_TEMP ("설치 테스트 ! " + [guid]::NewGuid())
@@ -679,8 +682,9 @@ jobs:
           $env:AFTERTAKE_PROJECTS = $projectsDir
           $sc = Start-Process -FilePath $installedExe -WorkingDirectory $installDir -ArgumentList '--self-check' -Wait -NoNewWindow -PassThru
           if ($sc.ExitCode -ne 0) { throw "Installed AfterTake.exe --self-check exited $($sc.ExitCode)" }
-          python scripts/harness.py ui-smoke --exe $installedExe --out build/ui-smoke/ui-smoke-installed.json --commit (git rev-parse HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'win.gui=FAIL (installed)' }
+          python scripts/harness.py ui-smoke --exe $installedExe --out build/ui-smoke/ui-smoke-installed.json --commit (git rev-parse HEAD) --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (installed): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/ui-smoke/ui-smoke-installed.json | ConvertFrom-Json).status -ne 'pass') { throw 'ui-smoke-installed.json does not say pass' }
           $uninst = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
           if ($uninst.ExitCode -ne 0) { throw "Uninstaller exited $($uninst.ExitCode)" }
           $deadline = (Get-Date).AddSeconds(20)
@@ -692,7 +696,7 @@ jobs:
         with:
           name: ui-smoke
           path: build/ui-smoke
-          if-no-files-found: warn
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: aftertake-win-x64-release

@@ -181,8 +181,11 @@ def test_separate_local_stems_subroformer_48khz_and_consent(tmp_path, monkeypatc
 
     seen_calls = []
 
-    def fake_run_subroformer(mix, sr, path, *, backend, num_overlap, log=None, cancel_check=None, sha_hint=None):
+    def fake_run_subroformer(mix, sr, path, *, backend, num_overlap, log=None, cancel_check=None, sha_hint=None, ran=None):
         seen_calls.append((sr, path, backend, num_overlap, sha_hint))
+        graph = stems_local._Execution({})
+        graph.provider = "DmlExecutionProvider"
+        ran[stems_local.SUBROFORMER] = graph
         assert sr == 48000
         return {
             "vocals": mix * np.float32(0.4),
@@ -211,8 +214,43 @@ def test_separate_local_stems_subroformer_48khz_and_consent(tmp_path, monkeypatc
     assert share_air_called == []
     src = data["source"]
     assert src["model"] == "subroformer" and src["provider"] == "local-onnx"
+    assert src["execution_provider"] == "DmlExecutionProvider" and src["cpu_fallback"] is False
     assert src["license_tier"] == "dataset_notice" and src["commercial_safe"] is False
     assert src["sample_locked"] is True and src["residual_rms_db"] < -100
+
+
+@pytest.mark.parametrize("breaks, provider, fallback", [
+    (None, "DmlExecutionProvider", False), ("raise", "CPUExecutionProvider", True), ("nan", "CPUExecutionProvider", True),
+    ("start", "CPUExecutionProvider", True),     # onnxruntime opened it on the CPU by itself
+    ("slip", "CPUExecutionProvider", True),      # and here went over to it inside a run
+])
+def test_the_subroformer_runner_records_what_really_ran(tmp_path, monkeypatch, breaks, provider, fallback):
+    from aftertake_engine import melody
+
+    class Session:
+        def __init__(self, cpu):
+            self.on_gpu = not cpu and breaks != "start"
+
+        def get_providers(self):
+            return ["DmlExecutionProvider", "CPUExecutionProvider"] if self.on_gpu else ["CPUExecutionProvider"]
+
+        def run(self, names, feed):
+            if self.on_gpu and breaks == "raise":
+                raise RuntimeError("synthetic accelerator failure")
+            value = np.nan if self.on_gpu and breaks == "nan" else 1.0
+            if breaks == "slip":
+                self.on_gpu = False
+            return [np.full((1, 2), value, np.float32)]
+
+    monkeypatch.setattr(melody, "ort_providers", lambda exclude=(): ["DmlExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(subroformer, "ensure_subroformer_onnx", lambda *a, **k: tmp_path / "graph.onnx")
+    monkeypatch.setattr(stems_local, "_open_session", lambda path, cfg, *, cpu=False: Session(cpu))
+    ran = {}
+    net = subroformer.SubRoformerOnnxNet(tmp_path / "w.safetensors", ran=ran)
+    for _ in range(2):
+        assert net.predict_mask(np.zeros((1, 2), np.float32)).tolist() == [[1.0, 1.0]]
+    assert list(ran) == [stems_local.SUBROFORMER]
+    assert stems_local._executed(ran.values()) == {"execution_provider": provider, "cpu_fallback": fallback}
 
 
 def test_separate_local_stems_scnet_base_single_stage(tmp_path, monkeypatch):

@@ -37,12 +37,13 @@ try {
     Assert ((Split-Path -Parent $run) -eq [System.IO.Path]::GetFullPath($parent)) 'the folder is inside the work folder'
 
     $values = Get-QaEnvironment $run
-    $needed = @('APPDATA', 'LOCALAPPDATA', 'AFTERTAKE_PROJECTS', 'AFTERTAKE_PREFERENCES', 'AFTERTAKE_CRASH_LOG',
+    $needed = @('APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'AFTERTAKE_PROJECTS', 'AFTERTAKE_PREFERENCES', 'AFTERTAKE_CRASH_LOG',
         'AFTERTAKE_MODEL_CACHE', 'AFTERTAKE_MCP_STATE', 'AFTERTAKE_STEM_RUNNERS', 'AFTERTAKE_RUNNER_ROOT', 'AFTERTAKE_NATIVE_CACHE')
     foreach ($name in $needed) {
         Assert ($values.Contains($name)) "$name is set for the run"
         Assert ($values[$name].StartsWith($run + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) "$name is inside the run"
     }
+    foreach ($name in @('APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')) { Assert (Test-Path -LiteralPath $values[$name] -PathType Container) "$name is a folder that is there" }
     Assert (($values['AFTERTAKE_TEST'] -eq '1') -and ($values['AFTERTAKE_DISABLE_UPDATES'] -eq '1')) 'no tour and no update check in a run'
 
     # What a child really gets: the run's folders, and nothing of this machine's own AFTERTAKE_*.
@@ -61,13 +62,17 @@ try {
         Assert (@($told | Where-Object { $_ -like 'AFTERTAKE_ENGINE_DIR=*' }).Count -eq 0) 'a child does not inherit AFTERTAKE_ENGINE_DIR'
 
         $roaming = $env:APPDATA
+        $temporary = @($env:TEMP, $env:TMP, [System.IO.Path]::GetTempPath())
         $before = Push-ShellEnvironment $values
         try {
             Assert ($env:APPDATA -eq $values['APPDATA']) 'the benchmark runs with the run''s APPDATA'
+            Assert (($env:TEMP -eq $values['TEMP']) -and ($env:TMP -eq $values['TMP'])) 'the benchmark runs with the run''s TEMP and TMP'
+            Assert ([System.IO.Path]::GetTempPath().TrimEnd('\') -eq $values['TEMP']) 'a temporary file of the benchmark lands in the run'
             Assert ($null -eq $env:AFTERTAKE_ENGINE_DIR) 'the benchmark does not inherit AFTERTAKE_ENGINE_DIR'
         }
         finally { Restore-ShellEnvironment $before }
         Assert ($env:APPDATA -eq $roaming) 'APPDATA is put back after the benchmark'
+        Assert ((@($env:TEMP, $env:TMP, [System.IO.Path]::GetTempPath()) -join '|') -eq ($temporary -join '|')) 'TEMP and TMP are put back after the benchmark'
         Assert ($env:AFTERTAKE_ENGINE_DIR -eq 'C:\someone-elses-engine') 'AFTERTAKE_ENGINE_DIR is put back after the benchmark'
         Assert ([string]::IsNullOrEmpty($env:AFTERTAKE_CRASH_LOG)) 'the run''s variables do not stay in the shell'
     }
@@ -103,26 +108,138 @@ try {
 }
 finally { Remove-Item -LiteralPath $parent -Recurse -Force }
 
-# --- what is a pass (H1): gui passed, gui failed, crash lines, bench passed, bench failed, expected, skipped, error ---
-$four = $BenchCases.Count
+# --- what is a pass (H1) ---
+# Each required step is reported by the script under a name that starts with it, and nothing else is.
+$reported = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('Record-Result', 'Record-Skip') }, $true) |
+    ForEach-Object { Get-StepId $_.CommandElements[1].Value } | Sort-Object -Unique)
+foreach ($id in $RequiredGuiSteps) { Assert ($reported -ccontains $id) "step $id is reported by the click-through" }
+foreach ($id in $reported) { Assert (($RequiredGuiSteps -ccontains $id) -or ($id -eq '4')) "step $id is in the list of required steps" }   # '4': the whole song step threw
+Assert ((Get-StepId '4b. TextBox Focus Guard (F-03)') -ceq '4b') 'a step is known by what its name starts with'
+
+$steps = @($RequiredGuiSteps | ForEach-Object { "$_. A made-up step (1.5)" })
+$gpuRows = @($BenchCases | Where-Object { $_.kind -eq 'gpu' } | ForEach-Object { $_.slug })
+$cpuRows = @($BenchCases | Where-Object { $_.kind -eq 'cpu' } | ForEach-Object { $_.slug })
+$rows = $gpuRows + $cpuRows
+Assert (($gpuRows -join ' ') -eq 'bench-vocals bench-subroformer') 'the GPU rows are the models DirectML runs whole'
+Assert (($cpuRows -join ' ') -eq 'bench-scnet bench-hybrid') 'the SCNet rows are CPU rows'
+function Without([string[]]$All, [string]$Id) { return @($All | Where-Object { (Get-StepId $_) -cne $Id }) }
+
+# passed, failed, skipped, crash lines, bench passed, bench failed, bench skipped, error -> GUI, bench, DirectML, CPU, exit code
 $verdicts = @(
-    @{ why = 'everything passed';                want = 'PASS PASS 0';    given = @(11, 0, 0, $four, 0, $four, $false, '') },
-    @{ why = 'the benchmark was skipped';        want = 'PASS SKIPPED 0'; given = @(11, 0, 0, 0, 0, $four, $true, '') },
-    @{ why = 'a GUI step failed';                want = 'FAIL SKIPPED 1'; given = @(10, 1, 0, 0, 0, $four, $true, '') },
-    @{ why = 'the app logged a crash';           want = 'FAIL SKIPPED 1'; given = @(11, 0, 3, 0, 0, $four, $true, '') },
-    @{ why = 'no GUI step ran';                  want = 'FAIL SKIPPED 1'; given = @(0, 0, 0, 0, 0, $four, $true, '') },
-    @{ why = 'a benchmark failed';               want = 'PASS FAIL 1';    given = @(11, 0, 0, ($four - 1), 1, $four, $false, '') },
-    @{ why = 'the benchmark stopped early';      want = 'PASS FAIL 1';    given = @(11, 0, 0, 1, 0, $four, $false, '') },
-    @{ why = 'the benchmark never ran';          want = 'PASS FAIL 1';    given = @(11, 0, 0, 0, 0, $four, $false, '') },
-    @{ why = 'the script itself failed';         want = 'PASS SKIPPED 1'; given = @(11, 0, 0, 0, 0, $four, $true, 'line 1: made up') }
+    @{ why = 'everything passed';              want = 'PASS PASS PASS PASS 0';             given = @($steps, @(), @(), 0, $rows, @(), $false, '') },
+    @{ why = 'the benchmark was skipped';      want = 'PASS SKIPPED SKIPPED SKIPPED 0';    given = @($steps, @(), @(), 0, @(), @(), $true, '') },
+    @{ why = 'a GUI step failed';              want = 'FAIL SKIPPED SKIPPED SKIPPED 1';    given = @((Without $steps '5'), @('5. A made-up step (why)'), @(), 0, @(), @(), $true, '') },
+    @{ why = 'the app logged a crash';         want = 'FAIL SKIPPED SKIPPED SKIPPED 1';    given = @($steps, @(), @(), 3, @(), @(), $true, '') },
+    @{ why = 'no GUI step ran';                want = 'FAIL SKIPPED SKIPPED SKIPPED 1';    given = @(@(), @(), @(), 0, @(), @(), $true, '') },
+    @{ why = 'one passed twice for another';   want = 'FAIL SKIPPED SKIPPED SKIPPED 1';    given = @(((Without $steps '8') + '9. Again'), @(), @(), 0, @(), @(), $true, '') },
+    @{ why = 'there is no microphone';         want = 'PARTIAL SKIPPED SKIPPED SKIPPED 0'; given = @((Without $steps '7b'), @(), @('7b. Microphone Capture'), 0, @(), @(), $true, '') },
+    @{ why = 'no microphone, rows passed';     want = 'PARTIAL PASS PASS PASS 0';          given = @((Without $steps '7b'), @(), @('7b. Microphone Capture'), 0, $rows, @(), $false, '') },
+    @{ why = 'a step that may not be skipped'; want = 'FAIL SKIPPED SKIPPED SKIPPED 1';    given = @((Without $steps '8'), @(), @('8. Beat Workbench'), 0, @(), @(), $true, '') },
+    @{ why = 'a benchmark failed';             want = 'PASS FAIL FAIL PASS 1';             given = @($steps, @(), @(), 0, @($cpuRows + 'bench-vocals'), @('bench-subroformer'), $false, '') },
+    @{ why = 'a CPU row failed';               want = 'PASS FAIL PASS FAIL 1';             given = @($steps, @(), @(), 0, @($gpuRows + 'bench-scnet'), @('bench-hybrid'), $false, '') },
+    @{ why = 'only the CPU rows passed';       want = 'PASS FAIL FAIL PASS 1';             given = @($steps, @(), @(), 0, $cpuRows, @(), $false, '') },
+    @{ why = 'the engine was missing';         want = 'PASS FAIL FAIL FAIL 1';             given = @($steps, @(), @(), 0, @(), @('missing aftertake-engine.cmd'), $false, '') },
+    @{ why = 'the benchmark never ran';        want = 'PASS FAIL FAIL FAIL 1';             given = @($steps, @(), @(), 0, @(), @(), $false, '') },
+    @{ why = 'the script itself failed';       want = 'PASS SKIPPED SKIPPED SKIPPED 1';    given = @($steps, @(), @(), 0, @(), @(), $true, 'line 1: made up') }
 )
+function Get-Said($List) {
+    $got = Get-QaVerdict $List[0] $List[1] $List[2] $List[3] $List[4] $List[5] $List[6] $List[7]
+    return ("{0} {1} {2} {3} {4}" -f $got.gui_status, $got.bench_status, $got.gpu_bench_status, $got.cpu_bench_status, $got.exit_code)
+}
 foreach ($v in $verdicts) {
-    $list = $v.given
-    $got = Get-QaVerdict $list[0] $list[1] $list[2] $list[3] $list[4] $list[5] $list[6] $list[7]
-    $said = "{0} {1} {2}" -f $got.gui_status, $got.bench_status, $got.exit_code
+    $said = Get-Said $v.given
     Assert ($said -eq $v.want) ("{0}: wanted {1}, got {2}" -f $v.why, $v.want, $said)
 }
+foreach ($id in $RequiredGuiSteps) {
+    $dropped = Get-QaVerdict (Without $steps $id) @() @() 0 @() @() $true ''
+    Assert (($dropped.gui_status -eq 'FAIL') -and ($dropped.exit_code -eq 1)) "a run whose step $id never reported fails"
+    Assert ((@($dropped.gui_missing) -join ' ') -ceq $id) "the run says that step $id is missing"
+}
 Write-Host 'Live QA isolation and exit code rules passed.'
+
+# --- what a benchmark row proves ---
+function Get-Source($Provider, $Fallback) { return [pscustomobject]@{ provider = 'local-onnx'; execution_provider = $Provider; cpu_fallback = $Fallback } }
+$dml = 'DmlExecutionProvider'
+$cpu = 'CPUExecutionProvider'
+$sources = @(
+    @{ why = 'DirectML ran it';                          kind = 'gpu'; gpu = $true;  source = (Get-Source $dml $false);   ok = $true },
+    @{ why = 'nvidia-smi does not answer';               kind = 'gpu'; gpu = $false; source = (Get-Source $dml $false);   ok = $false },
+    @{ why = 'it went over to the CPU';                  kind = 'gpu'; gpu = $true;  source = (Get-Source $cpu $true);    ok = $false },
+    @{ why = 'there was no DirectML at all';             kind = 'gpu'; gpu = $true;  source = (Get-Source $cpu $false);   ok = $false },
+    @{ why = 'DirectML is named over a fallback';        kind = 'gpu'; gpu = $true;  source = (Get-Source $dml $true);    ok = $false },
+    @{ why = 'the fallback is a word and no truth';      kind = 'gpu'; gpu = $true;  source = (Get-Source $dml 'false');  ok = $false },
+    @{ why = 'nothing is said of a fallback';            kind = 'gpu'; gpu = $true;  source = ([pscustomobject]@{ execution_provider = $dml }); ok = $false },
+    @{ why = 'nothing is said of what ran (an old engine)'; kind = 'gpu'; gpu = $true; source = ([pscustomobject]@{ provider = 'local-onnx' }); ok = $false },
+    @{ why = 'there is no source';                       kind = 'gpu'; gpu = $true;  source = $null;                      ok = $false },
+    @{ why = 'a CPU model on the CPU';                   kind = 'cpu'; gpu = $false; source = (Get-Source $cpu $false);   ok = $true },
+    @{ why = 'a hybrid whose first stage lost DirectML'; kind = 'cpu'; gpu = $true;  source = (Get-Source $cpu $true);    ok = $false },
+    @{ why = 'a CPU model on DirectML';                  kind = 'cpu'; gpu = $true;  source = (Get-Source $dml $false);   ok = $false }
+)
+foreach ($s in $sources) {
+    $problem = Get-BenchProblem $s.kind $s.source $s.gpu
+    Assert ([string]::IsNullOrEmpty($problem) -eq $s.ok) ("{0} row, {1}: '{2}'" -f $s.kind, $s.why, $problem)
+}
+
+# The whole benchmark, with an engine and an nvidia-smi that answer as told.
+function nvidia-smi { $global:LASTEXITCODE = $script:smiExit; if ($script:smiThrows) { throw 'no such program' }; $script:smiSaid }
+$script:smiThrows = $false
+$bench = Join-Path ([System.IO.Path]::GetTempPath()) ('live-qa-bench-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path (Join-Path $bench 'bundle'), (Join-Path $bench 'seed'), (Join-Path $bench 'said') | Out-Null
+try {
+    [System.IO.File]::WriteAllText((Join-Path $bench 'seed\project.json'), '{"title":"seed","slug":"seed"}')
+    # aftertake-engine.cmd stems-local <slug> ...: what a split leaves behind, taken from said\<slug>.json
+    [System.IO.File]::WriteAllText((Join-Path $bench 'bundle\aftertake-engine.cmd'),
+        "@echo off`r`nif not exist `"%~dp0..\said\%2.json`" exit /b 1`r`ncopy /y `"%~dp0..\said\%2.json`" `"%AFTERTAKE_PROJECTS%\%2\stems.json`" >nul`r`nexit /b 0`r`n")
+    $benchRun = New-QaRun $bench
+    function Get-BenchSaid([string]$GpuProvider, [bool]$GpuFallback, [int]$SmiExit, [string]$SmiSaid) {
+        foreach ($c in $BenchCases) {
+            $source = if ($c.kind -eq 'gpu') { Get-Source $GpuProvider $GpuFallback } else { Get-Source $cpu $false }
+            [System.IO.File]::WriteAllText((Join-Path $bench ('said\' + $c.slug + '.json')), (@{ source = $source } | ConvertTo-Json -Depth 4))
+        }
+        $script:smiExit = $SmiExit
+        $script:smiSaid = $SmiSaid
+        $script:BenchRows.Clear(); $script:BenchPassed.Clear(); $script:BenchFailed.Clear()
+        Run-DirectMLStemBench (Join-Path $bench 'bundle') (Join-Path $bench 'seed') (Join-Path $bench ('songs-' + [guid]::NewGuid().ToString('N'))) (Get-QaEnvironment $benchRun)
+        return Get-Said @($steps, @(), @(), 0, $script:BenchPassed.ToArray(), $script:BenchFailed.ToArray(), $false, '')
+    }
+    $said = Get-BenchSaid $dml $false 0 'Synthetic GPU, 1.0, 1 MiB, 2 MiB'
+    Assert ($said -eq 'PASS PASS PASS PASS 0') "DirectML and a GPU that answers pass, got $said ($($script:BenchRows -join ' || '))"
+    Assert (@($script:BenchRows | Where-Object { $_.StartsWith('DIRECTML_BENCH PASS ') }).Count -eq $gpuRows.Count) 'the GPU rows are labelled DIRECTML_BENCH'
+    Assert (@($script:BenchRows | Where-Object { $_.StartsWith('CPU_BENCH PASS ') }).Count -eq $cpuRows.Count) 'the SCNet rows are labelled CPU_BENCH, never as DirectML'
+    $said = Get-BenchSaid $cpu $true 0 'Synthetic GPU, 1.0, 1 MiB, 2 MiB'
+    Assert ($said -eq 'PASS FAIL FAIL PASS 1') "a CPU fallback fails the GPU rows and the run, got $said"
+    Assert (($script:BenchFailed -join ' ') -eq ($gpuRows -join ' ')) 'the rows that fell back are the failed ones'
+    $said = Get-BenchSaid $dml $false 9 'NVIDIA-SMI has failed because it could not communicate with the NVIDIA driver.'
+    Assert ($said -eq 'PASS FAIL FAIL PASS 1') "an nvidia-smi that fails fails the GPU rows, got $said"
+    $said = Get-BenchSaid $dml $false 0 ''
+    Assert ($said -eq 'PASS FAIL FAIL PASS 1') "an nvidia-smi that says nothing fails the GPU rows, got $said"
+    $script:smiThrows = $true
+    $said = Get-BenchSaid $dml $false 0 'Synthetic GPU'
+    Assert ($said -eq 'PASS FAIL FAIL PASS 1') "a computer without nvidia-smi fails the GPU rows, got $said"
+}
+finally {
+    Remove-Item -LiteralPath $bench -Recurse -Force
+    Remove-Item -LiteralPath Function:nvidia-smi
+    $script:BenchRows.Clear(); $script:BenchPassed.Clear(); $script:BenchFailed.Clear()
+}
+Write-Host 'Live QA benchmark rules passed.'
+
+# --- playback and the microphone ---
+Assert ((Get-PlaybackSeconds '00:00.0 / 00:16.0') -eq 0) 'a time at the start is zero seconds'
+Assert ((Get-PlaybackSeconds '02:03.5 / 10:00.0') -eq 123.5) 'minutes and tenths are read'
+foreach ($text in @('', '1 / 7', '00:02', '00:01.5 - 00:16.0', 'at 00:01.5 / 00:16.0')) { Assert ($null -eq (Get-PlaybackSeconds $text)) "'$text' is no time of playback" }
+$mics = @(
+    @{ devices = 1; started = $true;  stopped = $true;  want = 'PASS' },
+    @{ devices = 0; started = $false; stopped = $false; want = 'SKIPPED' },
+    @{ devices = 1; started = $false; stopped = $false; want = 'FAIL' },
+    @{ devices = 2; started = $true;  stopped = $false; want = 'FAIL' },
+    @{ devices = 0; started = $true;  stopped = $false; want = 'FAIL' }
+)
+foreach ($m in $mics) {
+    $got = Get-MicVerdict $m.devices $m.started $m.stopped
+    Assert ($got -eq $m.want) ("{0} microphones, started={1}, stopped={2}: wanted {3}, got {4}" -f $m.devices, $m.started, $m.stopped, $m.want, $got)
+}
+Assert ([QaUtil]::waveInGetNumDevs() -ge 0) 'the microphones of this computer can be counted'
 
 # A whole run against a bundle that is not there: it must say so, in its result and in its exit code.
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('live-qa-missing-' + [guid]::NewGuid().ToString('N'))
@@ -131,10 +248,12 @@ try {
     & $hostExe -NoProfile -ExecutionPolicy Bypass -File $qaScript -BundleDir (Join-Path $work 'no-bundle') -WorkDir $work -SkipStemsBench | Out-Null
     Assert ($LASTEXITCODE -eq 1) "a missing bundle exits 1, got $LASTEXITCODE"
     $result = Get-Content -LiteralPath (Join-Path $work 'qa-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    foreach ($name in @('schema_version', 'gui_status', 'bench_status', 'exit_code', 'crash_log_lines', 'git_commit', 'exe_sha256', 'app_sha256', 'isolation_root')) {
+    foreach ($name in @('schema_version', 'gui_status', 'bench_status', 'gpu_bench_status', 'cpu_bench_status', 'exit_code', 'crash_log_lines', 'git_commit',
+            'exe_sha256', 'app_sha256', 'isolation_root', 'gui_skipped', 'gui_missing')) {
         Assert ($null -ne $result.PSObject.Properties[$name]) "qa-result.json has $name"
     }
     Assert (($result.gui_status -eq 'FAIL') -and ($result.bench_status -eq 'SKIPPED') -and ($result.exit_code -eq 1)) 'qa-result.json says the run failed'
+    Assert ((@($result.gui_missing) -join ' ') -ceq ($RequiredGuiSteps -join ' ')) 'qa-result.json names every step that never ran'
 }
 finally { if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force } }
 Write-Host 'Live QA result file passed.'
@@ -166,6 +285,24 @@ foreach ($id in @('Overflow', 'Phone', 'Notices', 'Pane.Marks', 'Pane.Master', '
     $item = Require-ShellControl 1 $id -Menu:($id -in @('Phone', 'Notices'))
     if ($item.Current.AutomationId -ne $id) { throw "Missing $id" }
 }
+
+# A time that stands still is no playback, and one that goes on is.
+$script:controlId = ''
+$script:visible = '00:00.0 / 00:20.0'
+Assert ((Read-PlaybackSeconds 1 500) -eq 0) 'the time is read from the screen'
+Assert ($null -eq (Wait-PlaybackPast 1 0 400)) 'a time that stands still is no playback'
+$script:visible = '00:01.4 / 00:20.0'
+Assert ((Wait-PlaybackPast 1 0 400) -eq 1.4) 'a time that went on is'
+Assert ($null -eq (Wait-PlaybackPast 1 1.4 400)) 'and it has to go on again after an edit'
+Assert ($null -eq (Wait-PlaybackPast 1 $null 400)) 'without a time before there is nothing to compare'
+
+# The record button says whether a recording runs by its name.
+$script:controlId = 'Retake.Record'
+$script:visible = 'Record'
+Assert (Wait-RecordButton 1 'Record' $true 400) 'the button rests'
+Assert (-not (Wait-RecordButton 1 'Record' $false 400)) 'a capture that did not start leaves the button as it was'
+$script:visible = 'Stop'
+Assert (Wait-RecordButton 1 'Record' $false 400) 'a capture that started changes it'
 $script:controlId = ''
 $ko = Read-Labels 'ko-KR'
 $en = Read-Labels 'en-US'

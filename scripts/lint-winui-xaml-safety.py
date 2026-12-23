@@ -7,7 +7,11 @@ Each rule is a bug that reached the Windows app once (fixed in 37d031a and f27be
        at load, so the brush keeps the other theme's colour after a switch. Write the colour itself.
        Checked in every .xaml here and in the ThemeResources.xaml scripts/export-winui-theme.py makes.
   W02  a key of one element's Resources written twice (also through the factory that made the element), or one
-       brush given to two keys at once. WinUI throws 0x800F1000 on the second write.
+       brush given to two keys at once. WinUI throws 0x800F1000 on the second write. `TryAdd` does not throw: it
+       leaves the first value and drops the second, so what the line asks for never shows.
+       A write is `x.Resources["K"] = …`, `x.Resources.Add("K", …)` or `.TryAdd`, also with named arguments
+       (`Add(key: "K", value: …)`, in either order), and the same through a name given to the dictionary in one step
+       (`var r = x.Resources;`).
   W03  a `readonly` field that holds a UI element. The views here are rebuilt, and an element that still has its old
        parent cannot be put in the new one (0x800F1000). Make it anew in the build method. Fields that live as long
        as the window and are placed once are listed in PLACED_ONCE, with the reason.
@@ -334,8 +338,12 @@ def w01(path: str, xaml: str) -> list[Finding]:
     return out
 
 
-ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*\.\s*Resources\s*\[\s*"')
-ADD = re.compile(r'\b([A-Za-z_]\w*)\s*\.\s*Resources\s*\.\s*(?:Add|TryAdd)\s*\(\s*"')
+# x.Resources[ … or r[ …, and x.Resources.Add( … or r.TryAdd( …: whose dictionary, and which kind of write
+WRITE = re.compile(r"(?<![\w.])(?:this\s*\.\s*)?([A-Za-z_]\w*)\s*(\[|\.\s*(Add|TryAdd)\s*\()"
+                   r"|\b([A-Za-z_]\w*)\s*\.\s*Resources\s*(\[|\.\s*(Add|TryAdd)\s*\()")
+STRING, KEY = re.compile(r'\s*"'), re.compile(r'\s*key\s*:\s*"')
+# var r = x.Resources;  (or any other value: then r is that no longer)
+NAMED = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*=(?![=>])\s*(?:(?:this\s*\.\s*)?([A-Za-z_]\w*)\s*\.\s*Resources\s*;)?")
 MADE_BY = re.compile(r"\b(?:var|[A-Z]\w*)\s+([A-Za-z_]\w*)\s*=\s*(?:\w+\s*\.\s*)?([A-Z]\w*)\s*\(")
 
 
@@ -344,20 +352,47 @@ def w02(source: Source) -> list[Finding]:
     found = methods(code)
     inside = {m: [o for o in found if m.start < o.signature and o.end <= m.end] for m in found}
 
+    def literal(opens: re.Pattern, at: int, end: int) -> Optional[str]:
+        m = opens.match(code, at, end)
+        return text[m.end():text.index(chr(34), m.end())] if m else None
+
     def writes(m: Method) -> list[tuple]:
-        """(variable, key, place, shared) of every write in the method itself, not in the functions it contains."""
+        """(variable, key, place, shared, call) of every write in the method itself, not in the functions it contains.
+        `call` is "", "Add" or "TryAdd"."""
+        def here(at: int) -> bool:
+            return not any(o.start <= at <= o.end for o in inside[m])
+        named = [(n.start(), n.group(1), n.group(2)) for n in NAMED.finditer(code, m.start, m.end + 1) if here(n.start())]
+
+        def element(w: re.Match) -> Optional[str]:
+            """Whose Resources: the name before `.Resources`, or the one a dictionary's own name was last taken from."""
+            if w.group(4):
+                return w.group(4)
+            return next((of for at, name, of in reversed(named) if at < w.start() and name == w.group(1)), None)
+
         out = []
-        for pattern in (ASSIGN, ADD):
-            for w in pattern.finditer(code, m.start, m.end + 1):
-                if any(o.start <= w.start() <= o.end for o in inside[m]):
-                    continue
-                stop = text.index('"', w.end())
-                rest = code[stop + 1:]
-                if pattern is ASSIGN and not re.match(r"\s*\]\s*=(?!=)", rest):
+        for w in WRITE.finditer(code, m.start, m.end + 1):
+            variable, call = element(w), w.group(3) or w.group(6) or ""
+            if variable is None or not here(w.start()):
+                continue
+            opens = w.end() - 1
+            closes = closing(code, opens)
+            if call:
+                at, key = w.end(), None
+                for number, argument in enumerate(split_top(code[w.end():closes], ",")):
+                    if key is None:
+                        key = literal(KEY, at, closes) or (literal(STRING, at, closes) if number == 0 else None)
+                    at += len(argument) + 1
+                shared = False
+            else:
+                key = literal(STRING, w.end(), closes)
+                rest = re.compile(r"\]\s*=(?![=>])\s*").match(code, closes)
+                if not rest:
                     continue                                          # read, not written
-                shared = pattern is ASSIGN and re.match(r"\s*\]\s*=\s*\w+\s*\.\s*Resources\s*\[", rest) is not None
-                out.append((w.group(1), text[w.end():stop], w.start(), shared))
-        return sorted(out, key=lambda w: w[2])
+                after = WRITE.match(code, rest.end())
+                shared = after is not None and after.group(0).endswith("[") and element(after) is not None
+            if key is not None:
+                out.append((variable, key, w.start(), shared, call))
+        return out
 
     own = {m: writes(m) for m in found}
     made = {m: {v.group(1): v.group(2) for v in MADE_BY.finditer(code, m.start, m.end + 1)} for m in found}
@@ -368,7 +403,7 @@ def w02(source: Source) -> list[Finding]:
             keys = by_name.setdefault(m.name, set())
             body = code[m.start:m.end + 1]
             for returned in re.findall(r"\breturn\s+([A-Za-z_]\w*)\s*;", body):
-                keys |= {key for variable, key, _, _ in own[m] if variable == returned}
+                keys |= {key for variable, key, *_ in own[m] if variable == returned}
                 keys |= by_name.get(made[m].get(returned, ""), set())
             call = re.match(r"\s*(?:\w+\s*\.\s*)?([A-Z]\w*)\s*\(", body)          # => OtherFactory(…)
             if call and not body.startswith("{"):
@@ -379,17 +414,22 @@ def w02(source: Source) -> list[Finding]:
     out = []
     for m in found:
         seen: dict[tuple, int] = {}
-        for variable, key, at, shared in own[m]:
+        for variable, key, at, shared, call in own[m]:
             # A new element of the same name starts over.
             made_at = max((v.start() for v in re.finditer(r"\b(?:var|[A-Z]\w*)\s+" + variable + r"\s*=", code[m.start:at])), default=-1)
             before = seen.get((variable, key))
             if source.waived("W02", at):
                 continue
+            where = f'{variable}.Resources["{key}"]'
             if before is not None and before > m.start + made_at:
-                out.append(Finding("W02", source.path, source.line(at), f'{variable}.Resources["{key}"] is written again (first on line {source.line(before)}).'))
+                first = f"first on line {source.line(before)}"
+                out.append(Finding("W02", source.path, source.line(at), f"{where} is written again ({first})." if call != "TryAdd" else
+                                   f"TryAdd leaves {where} as it is ({first}): this value is dropped and never shows."))
             elif key in by_name.get(made[m].get(variable, ""), set()):
-                out.append(Finding("W02", source.path, source.line(at), f'{variable}.Resources["{key}"] was already written by {made[m][variable]}(). '
-                                                                       "Give the factory the brush instead."))
+                maker = f"{made[m][variable]}()"
+                out.append(Finding("W02", source.path, source.line(at), (f"{where} was already written by {maker}. " if call != "TryAdd" else
+                                                                        f"TryAdd leaves {where} as {maker} wrote it: this value is dropped and never shows. ")
+                                   + "Give the factory the brush instead."))
             if shared:
                 out.append(Finding("W02", source.path, source.line(at), f'one value is given to {variable}.Resources["{key}"] and the key after it. '
                                                                        "Give each key its own."))

@@ -55,8 +55,14 @@ final class BeatSoundBank: @unchecked Sendable {
     typealias Renderer = (_ midi: Int, _ held: Int, _ velocity: Double) -> Note
 
     static let shared = BeatSoundBank()
+    /// AFTERTAKE_SOUNDFONTS (debug and test-hook builds): a test run lists its own folder and not the user's SoundFonts.
     static var soundfontsDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        #if DEBUG || AFTERTAKE_TESTHOOKS
+        if let folder = ProcessInfo.processInfo.environment["AFTERTAKE_SOUNDFONTS"], !folder.isEmpty {
+            return URL(fileURLWithPath: folder, isDirectory: true)
+        }
+        #endif
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AfterTake/soundfonts", isDirectory: true)
     }
     static let dlsURL = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")

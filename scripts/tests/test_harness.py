@@ -93,7 +93,7 @@ class Privacy(Folder):
         env = h.sandbox_env(self.root, {"PATH": "x", "AFTERTAKE_PROJECTS": "/somewhere/real", "AFTERTAKE_FFMPEG": "mine"})
         self.assertNotIn("AFTERTAKE_FFMPEG", env)
         self.assertEqual(env["PATH"], "x")
-        for name in h.load(h.ROOT, "gates")["environment"]["isolated"]["names"]:
+        for name in [*h.load(h.ROOT, "gates")["environment"]["isolated"]["names"], "AFTERTAKE_SOUNDFONTS"]:
             self.assertTrue(Path(env[name]).is_relative_to(self.root) if hasattr(Path, "is_relative_to") else env[name].startswith(str(self.root)), name)
         with h.run_folder("test") as folder:
             (folder / "x").write_bytes(b"x")
@@ -198,16 +198,63 @@ class Product(Folder):
 class Files(Folder):
     def test_a_name_nobody_wrote_down_is_found(self):
         apart = h.load(h.ROOT, "gates")["environment"]["isolated"]
-        every = " ".join([*apart["names"], "APPDATA", "LOCALAPPDATA"])
-        self.repository(**{"scripts/qa-win-live.ps1": every, "windows/WinUI/UiSmoke.cs": every, "windows/WinUI/Core/SmokeReport.cs": "", "a.py": "AFTERTAKE_NEW"})
+        names = [*apart["names"], "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"]
+        live, smoke = "\n".join(f"    {n} = Join-Path $Root 'x'" for n in names), "\n".join(f'("{n}", root),' for n in names)
+        self.repository(**{"scripts/qa-win-live.ps1": live, "windows/WinUI/UiSmoke.cs": "// %TEMP%", "windows/WinUI/Core/SmokeReport.cs": smoke, "a.py": "AFTERTAKE_NEW"})
         gates = {"environment": {"isolated": apart, "user": {"names": ["AFTERTAKE_NEW"]}}}
         self.assertEqual(h.check_environment(self.root, gates)[0], [])
         self.assertFinds(h.check_environment(self.root, {"environment": {"isolated": apart}})[0], "AFTERTAKE_NEW (a.py): not in gates.json")
         self.assertFinds(h.check_environment(self.root, {"environment": {**gates["environment"], "old": {"names": ["AFTERTAKE_OLD"]}}})[0], "nowhere in the source")
         more = {"names": [*apart["names"], "AFTERTAKE_NEW"]}
         self.assertFinds(h.check_environment(self.root, {"environment": {"isolated": more}})[0], "harness.py does not isolate", "qa-win-live.ps1 does not isolate AFTERTAKE_NEW")
+        self.put("windows/WinUI/Core/SmokeReport.cs", smoke.replace('("TEMP", root),', ""))
+        self.put("scripts/qa-win-live.ps1", live.replace("    TMP = ", "    # TMP "))
+        self.assertFinds(h.check_environment(self.root, gates)[0], "UiSmoke.cs does not isolate TEMP", "qa-win-live.ps1 does not isolate TMP")
+
+    RELEASE = """
+          $proc = Start-Process -FilePath $exe -ArgumentList '--self-check' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "AfterTake.exe --self-check exited $($proc.ExitCode)" }
+          python scripts/harness.py ui-smoke --exe $exe --out build/zip.json --commit (git rev-parse HEAD) --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (zip): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/zip.json | ConvertFrom-Json).status -ne 'pass') { throw 'no pass' }
+          $sc = Start-Process -FilePath $installedExe -ArgumentList '--self-check' -Wait -PassThru
+          python scripts/harness.py ui-smoke --exe $installedExe --out build/installed.json --require-pass
+          if ($LASTEXITCODE -ne 0) { throw "win.gui is not PASS (installed): exit $LASTEXITCODE" }
+          if ((Get-Content -Raw build/installed.json | ConvertFrom-Json).status -ne 'pass') { throw 'no pass' }
+      - uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+"""
+
+    def test_a_release_goes_on_only_after_a_pass(self):
+        def found(text: str) -> list:
+            return h.check_release("windows-release.yml", text)
+        self.assertEqual(found(self.RELEASE), [])
+        self.assertEqual(found(self.RELEASE.replace(" --commit (git rev-parse HEAD) --require-pass", " `\n            --require-pass")), [])
+        for was, now, words in (
+            (" --commit (git rev-parse HEAD) --require-pass", "", "ui-smoke 1 has no --require-pass"),
+            ("--out build/installed.json --require-pass", "--out build/installed.json", "ui-smoke 2 has no --require-pass"),
+            ("if ($LASTEXITCODE -ne 0) { throw \"win.gui is not PASS (zip): exit $LASTEXITCODE\" }", "Write-Host fine", "ui-smoke 1: its exit code"),
+            ("(Get-Content -Raw build/installed.json | ConvertFrom-Json)", "(Get-Content -Raw build/zip.json | ConvertFrom-Json)", "ui-smoke 2: nothing checks"),
+            (".status -ne 'pass') { throw 'no pass' }\n          $sc", ".status -eq 'fail') { throw 'no pass' }\n          $sc", "ui-smoke 1: nothing checks"),
+            ("if-no-files-found: error", "if-no-files-found: warn", "1 uploads, 0 with if-no-files-found: error"),
+            ("      - uses:", "        continue-on-error: true\n      - uses:", "continue-on-error"),
+        ):
+            self.assertEqual(self.RELEASE.count(was), 1, was)
+            self.assertFinds(found(self.RELEASE.replace(was, now)), words)
+        # a start of the app whose smoke was taken out with all of its checks
+        gone = self.RELEASE.split("          python scripts/harness.py ui-smoke --exe $installedExe")[0]
+        self.assertFinds(found(gone), "starts the app 2 times and shows its window 1 times")
+        self.assertFinds(found("run: nothing"), "shows its window 0 times")
+
+    def test_this_checkouts_release_goes_on_only_after_a_pass(self):
+        text = (h.ROOT / ".github" / "workflows" / h.RELEASE).read_text(encoding="utf-8")
+        self.assertEqual(text.count("harness.py ui-smoke"), text.count("--require-pass"))
+        self.assertGreaterEqual(text.count("harness.py ui-smoke"), 4)              # the ZIP and the installed app, in both signing lanes
+        self.assertEqual(h.check_workflows(h.ROOT), [])
 
     def test_workflows(self):
+        self.put(".github/workflows/windows-release.yml", self.RELEASE)
         self.put(".github/workflows/mac-app.yml", "runs-on: macos-15\nrun: python3 scripts/harness.py tier0")
         self.put(".github/workflows/windows-core.yml", "run: python3 scripts/harness.py tier0\nrun: AfterTake.exe --self-check\nrun: harness.py ui-smoke")
         self.assertEqual(h.check_workflows(self.root), [])
@@ -215,6 +262,10 @@ class Files(Folder):
         self.assertFinds(h.check_workflows(self.root), "does not run tier0", "never shows its window")
         self.put(".github/workflows/gpu.yml", "runs-on: [self-hosted, gpu]")
         self.assertFinds(h.check_workflows(self.root), "gpu.yml: a self-hosted runner")
+        self.put(".github/workflows/windows-release.yml", self.RELEASE.replace(" --require-pass", "  # --require-pass"))
+        self.assertFinds(h.check_workflows(self.root), "windows-release.yml: ui-smoke 1 has no --require-pass")
+        (self.root / ".github/workflows/windows-release.yml").unlink()
+        self.assertFinds(h.check_workflows(self.root), "windows-release.yml is not there")
 
     def test_scripts_that_do_not_parse(self):
         self.repository(**{"a.sh": "if true; then echo; fi\n", "b.ps1": "Write-Host 'x'\n"})
@@ -228,6 +279,41 @@ class Files(Folder):
 
 def smoke(**more) -> dict:
     return {"status": "pass", "exit_code": 0, "checks": [{"id": "W1.window", "status": "pass"}], "unhandled_exceptions": 0, "crash_log_lines": 0, **more}
+
+
+class SmokeCommand(Folder):
+    """`harness.py ui-smoke` as a workflow calls it: an app that ends as told and writes that result."""
+
+    def exit_code(self, code: int, result: dict, *more: str) -> tuple:
+        exe, out = self.root / "AfterTake.exe", self.root / "out.json"
+        exe.write_bytes(b"an app")
+
+        def app(command, said, cwd, env, timeout):
+            Path(command[-1]).write_text(json.dumps({**result, "exe_sha256": h.sha256(exe)}), encoding="utf-8")
+            return code, ""
+        ids = [c["id"] for c in result["checks"]]
+        with mock.patch.object(h, "start_and_wait", app), mock.patch.object(h, "smoke_checks", lambda root: ids), \
+                mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}), contextlib.redirect_stdout(io.StringIO()) as said:
+            for name in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
+                h.os.environ.pop(name, None)
+            ended = h.main(["ui-smoke", "--exe", str(exe), "--out", str(out), *more])
+        return ended, json.loads(out.read_text(encoding="utf-8"))["status"], said.getvalue()
+
+    def test_a_release_needs_a_pass_and_a_build_only_no_failure(self):
+        ended, status, said = self.exit_code(2, BLOCKED)
+        self.assertEqual((ended, status), (0, "blocked_env"))                      # every push: a warning, and the file says it
+        self.assertIn("::warning title=win.gui=BLOCKED_ENV", said)
+        ended, status, said = self.exit_code(2, BLOCKED, "--require-pass")
+        self.assertEqual((ended, status), (3, "blocked_env"))                      # a release: nobody saw the window
+        self.assertIn("::error title=win.gui=BLOCKED_ENV", said)
+        self.assertNotIn("win.gui=PASS", said)
+        for more in ((), ("--require-pass",)):
+            self.assertEqual(self.exit_code(0, smoke(), *more)[:2], (0, "pass"))
+            self.assertEqual(self.exit_code(1, smoke(status="fail", exit_code=1), *more)[:2], (1, "fail"))
+
+    def test_only_a_pass_is_a_pass(self):
+        self.assertEqual([h.smoke_exit(status, True) for status in (h.PASS, h.FAIL, h.BLOCKED, h.SKIP)], [0, 1, 3, 3])
+        self.assertEqual([h.smoke_exit(status, False) for status in (h.PASS, h.FAIL, h.BLOCKED, h.SKIP)], [0, 1, 0, 0])
 
 
 BLOCKED = {"status": "blocked_env", "exit_code": 2, "checks": [{"id": "W1.window", "status": "not_run"}], "unhandled_exceptions": 0, "crash_log_lines": 0,
@@ -366,6 +452,45 @@ class MacSmoke(Folder):
         text = mac.walk(self.root, Path("one"), Path("two"), Path("beat"), 5)
         self.assertEqual(tuple(line[len("log == "):] for line in text.splitlines() if line.startswith("log == ")), mac.CHECKS)
         self.assertTrue(text.endswith("quit\n"))
+
+    def test_only_this_runs_crash_reports_are_opened(self):
+        def report(name: str, at: float, first: str, rest: str = "") -> Path:
+            self.put(name, first + "\n" + rest)
+            os.utime(self.root / name, (at, at))
+            return self.root / name
+        own = json.dumps({"app_name": "AfterTake", "bundleID": mac.BUNDLE_ID})
+        users = json.dumps({"app_name": "AfterTake", "bundleID": "com.coden.AfterTake"})
+        during = report("AfterTake-1.ips", 1005, own)
+        late = report("AfterTake-2.ips", 1012, own)                                # written a moment after the app was gone
+        report("AfterTake-3.ips", 1005, users, f"their own app, which names {mac.BUNDLE_ID}")
+        report("AfterTake-4.ips", 1005, "no JSON")
+        report("AfterTake-5.ips", 1005, "[1]")
+        outside = [report("AfterTake-6.ips", 999, own), report("AfterTake-7.ips", 1010 + mac.REPORT_DELAY + 1, own), report("Other-1.ips", 1005, own)]
+        opened = []
+
+        def opening(file, *more, **how):
+            opened.append(Path(file))
+            return open(file, *more, **how)
+        with mock.patch.object(mac, "open", opening, create=True):
+            self.assertEqual(mac.crash_reports(1000, 1010, self.root), [during, late])
+        self.assertFalse(set(opened) & set(outside), "a report of another time or program was opened")
+        self.assertEqual(mac.crash_reports(1000, 1010, self.root / "none"), [])
+
+    def test_an_app_that_was_given_is_of_no_known_commit(self):
+        said = {("rev-parse", "HEAD"): HEAD, ("status", "--porcelain"): " M a.swift"}
+        with mock.patch.object(mac.harness, "git", lambda *args: said[args]):
+            self.assertEqual(mac.provenance(False), {"app_source": "built", "git_commit": HEAD, "git_dirty": True})
+            self.assertEqual(mac.provenance(True), {"app_source": "given", "git_commit": None, "script_commit": HEAD})
+            said["status", "--porcelain"] = ""
+            self.assertFalse(mac.provenance(False)["git_dirty"])
+
+    def test_a_pass_of_an_app_that_was_given_proves_no_commit(self):
+        gates = {"tiers": [{"tier": 1, "steps": ["mac-ui-smoke"]}]}
+        e = evidence({"mac-ui-smoke": "pass"}, tier=1)
+        for source, verdict in (("built", "PASS"), ("given", "INCOMPLETE")):
+            e["steps"][0]["result"] = {"status": "pass", "exit_code": 0, "unhandled_exceptions": 0, "app_source": source}
+            self.assertEqual(h.judge_evidence([e], HEAD, gates)[0], verdict, source)
+        self.assertFinds(h.judge_evidence([e], HEAD, gates)[1], "given with --app")
 
     def test_the_songs_are_songs(self):
         song = mac.write_song(self.root, "one", "One", 220.0, (1.0, 2.0))

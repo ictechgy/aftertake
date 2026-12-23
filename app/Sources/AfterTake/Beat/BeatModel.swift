@@ -262,6 +262,10 @@ final class BeatModel: ObservableObject {
 
     func undo() {
         guard !recordingBusy else { return }
+        // A parameter turned in an Audio Unit's window becomes an edit 0.18 s later. Undone before that, the edit before it
+        // would go, and the late capture would then throw the redo away: so it is an edit first, and the one to undo.
+        // (Before the preview below ends: until then the unit may hold the proposal's settings, which are not captured.)
+        auWindow.settle()
         if previewingProposalID != nil {
             let saved = savedSectionIDBeforePreview
             previewingProposalID = nil
@@ -281,6 +285,15 @@ final class BeatModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             self?.canUndo = self?.undoManager?.canUndo ?? false
         }
+    }
+
+    /// ⌘Z does not come through `undo()`: the Edit menu asks the window's undo manager. The key is seen before the menu
+    /// is, which is in time for an Audio Unit change that still waits. The event goes on to the menu.
+    func settleBeforeUndoKey(_ event: NSEvent) {
+        guard event.type == .keyDown, !recordingBusy,
+              event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+              event.keyCode == 6 || event.charactersIgnoringModifiers?.lowercased() == "z" else { return }   // 6: Z, in a Hangul layout too
+        auWindow.settle()
     }
 
     /// One edit: undoable (a gesture's changes are one step), saved, heard at once. Always applies to `doc`.

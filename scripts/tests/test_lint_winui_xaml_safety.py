@@ -126,6 +126,49 @@ class W02(unittest.TestCase):
         listed = 'class A { Button Make() => new() { Resources = { ["K"] = one, ["L"] = one, ["K"] = two } }; }'
         self.assertEqual(rules(lint.w02(source(listed))), ["W02"])
 
+    def twice(self, first: str, second: str) -> list:
+        return lint.w02(source("class A { void Make() { var a = new Button(); var b = new Button(); var r = a.Resources;\n" + first + "\n" + second + "\n} }"))
+
+    def test_every_way_to_write_a_key(self):
+        ways = ('a.Resources["K"] = one;', 'a.Resources.Add("K", one);', 'a.Resources.Add(key: "K", value: one);',
+                'a.Resources.Add(value: Ui.Brush("X", 1), key: "K");', 'a.Resources.TryAdd("K", one);', 'a.Resources.TryAdd(\n key: "K",\n value: one);',
+                'r["K"] = one;', 'r.Add("K", one);', 'r.Add(value: one, key: "K");', 'r.TryAdd(key: "K", value: one);', 'this.a.Resources["K"] = one;')
+        for first in ways:
+            for second in ways:
+                found = self.twice(first, second)
+                self.assertEqual([(f.rule, f.line) for f in found], [("W02", 3 + first.count("\n"))], (first, second))
+                self.assertIn('a.Resources["K"]', found[0].message)
+            for other in ('b.Resources.Add(key: "K", value: one);', 'r["L"] = one;', 'r.Add(key: "L", value: "K");', 'r.Add(value: "K", key: "L");', 'var x = r["K"];',
+                          'if (r["K"] == x) return;', 'other.r["K"] = one;', 'names["K"] = one;', 'names.Add("K", one);'):
+                self.assertEqual(self.twice(first, other), [], (first, other))
+
+    def test_a_dropped_value_is_not_called_a_second_write(self):
+        again = self.twice('a.Resources["K"] = one;', 'r.Add("K", two);')[0].message
+        self.assertIn("is written again (first on line 2)", again)
+        dropped = self.twice('a.Resources["K"] = one;', 'r.TryAdd("K", two);')[0].message
+        self.assertIn("TryAdd leaves", dropped)
+        self.assertIn("first on line 2", dropped)
+        self.assertNotIn("written again", dropped)
+        after = self.twice('a.Resources.TryAdd("K", one);', 'a.Resources["K"] = two;')[0].message
+        self.assertIn("is written again", after)                        # the later one is the write that throws
+        factory = NEW_BUTTONS.replace('b.Background = Ui.Brush("AfterTakeInkBrush");', 'b.Resources.TryAdd("ButtonBackgroundPressed", x);') \
+            .replace('MakeButton(text, action, "AfterTakeSoftBrush")', "OutlineButton(text, action)")
+        found = lint.w02(source(factory))
+        self.assertEqual(rules(found), ["W02"])
+        self.assertIn("as OutlineButton() wrote it", found[0].message)
+
+    def test_a_dictionarys_own_name_goes_with_its_element(self):
+        moved = 'class A { void Make() { var a = new Button(); var b = new Button(); ResourceDictionary r = a.Resources; r["K"] = x; r = b.Resources; r["K"] = y; } }'
+        self.assertEqual(lint.w02(source(moved)), [])
+        self.assertEqual(rules(lint.w02(source(moved.replace("r = b.Resources", "r = a.Resources")))), ["W02"])
+        self.assertEqual(lint.w02(source(moved.replace("r = b.Resources", "r = Some()"))), [])      # whose, nobody can say
+        shared = 'class A { void Make() { var a = new Button(); var r = a.Resources; r["K"] = r["L"] = brush; } }'
+        found = lint.w02(source(shared))
+        self.assertEqual(rules(found), ["W02"])
+        self.assertIn("one value is given", found[0].message)
+        elsewhere = 'class A { void One() { var r = a.Resources; r["K"] = x; } void Two(Dictionary<string, int> r) { r["K"] = 1; r["K"] = 2; } }'
+        self.assertEqual(lint.w02(source(elsewhere)), [])
+
     def test_two_elements_two_methods_and_a_read_are_fine(self):
         fine = '''class A
         {

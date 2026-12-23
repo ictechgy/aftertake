@@ -874,9 +874,11 @@ def ensure_subroformer_onnx(weights_path: Path, cfg: SubRoformerConfig = DEFAULT
 
 
 class SubRoformerOnnxNet:
-    """ONNX Runtime SubRoformer mask runner (DirectML / CPU, with chunk-level CPU fallback on NaN/error)."""
+    """ONNX Runtime SubRoformer mask runner (DirectML / CPU, with chunk-level CPU fallback on NaN/error). `ran`
+    gets what the graph ran on (stems_local._Execution) under the model's id."""
 
-    def __init__(self, weights_path: Path, cfg: SubRoformerConfig = DEFAULT_CONFIG, *, log=None, sha_hint: str | None = None) -> None:
+    def __init__(self, weights_path: Path, cfg: SubRoformerConfig = DEFAULT_CONFIG, *, log=None,
+                 sha_hint: str | None = None, ran: dict | None = None) -> None:
         self.weights_path, self.cfg, self.log = weights_path, cfg, log
         self.onnx_path = ensure_subroformer_onnx(weights_path, cfg=cfg, sha_hint=sha_hint)
         self.ort_cfg = {"ort_exclude": ["CoreMLExecutionProvider"]}
@@ -884,6 +886,10 @@ class SubRoformerOnnxNet:
 
         self.session = stems_local._open_session(self.onnx_path, self.ort_cfg)
         self.cpu = stems_local._on_cpu(self.session)
+        self.ran = stems_local._Execution(self.ort_cfg)
+        self.ran.saw(self.session)
+        if ran is not None:
+            ran[stems_local.SUBROFORMER] = self.ran
 
     def predict_mask(self, features: np.ndarray) -> np.ndarray:
         from . import stems_local
@@ -892,6 +898,7 @@ class SubRoformerOnnxNet:
         if not self.cpu:
             try:
                 out = np.asarray(self.session.run(["mask"], feed)[0], dtype=np.float32)
+                self.ran.saw(self.session)
                 if np.isfinite(out).all():
                     return out
                 why = "NaN/Inf"
@@ -902,6 +909,7 @@ class SubRoformerOnnxNet:
             self.session = stems_local._open_session(self.onnx_path, self.ort_cfg, cpu=True)
             self.cpu = True
         out = np.asarray(self.session.run(["mask"], feed)[0], dtype=np.float32)
+        self.ran.saw(self.session)
         if not np.isfinite(out).all():
             raise ProjectError(tr("로컬 스템에 NaN 또는 Inf 샘플이 있어요."))
         return out
@@ -919,15 +927,17 @@ def run_subroformer(
     log=None,
     cancel_check: Callable[[], bool] | None = None,
     sha_hint: str | None = None,
+    ran: dict | None = None,
 ) -> dict[str, np.ndarray]:
-    """Separate `mix` `(n, channels)` with SubRoformer at 48 kHz and return `{stem: (n, channels)}` on `sr`."""
+    """Separate `mix` `(n, channels)` with SubRoformer at 48 kHz and return `{stem: (n, channels)}` on `sr`.
+    `ran`: see SubRoformerOnnxNet."""
     from . import stems_local
 
     dsp = SubbandDSP.from_safetensors(weights_path, cfg=cfg)
     if backend == "mlx":
         net: SubRoformerMlxNet | SubRoformerOnnxNet = SubRoformerMlxNet(weights_path, cfg=cfg)
     else:
-        net = SubRoformerOnnxNet(weights_path, cfg=cfg, log=log, sha_hint=sha_hint)
+        net = SubRoformerOnnxNet(weights_path, cfg=cfg, log=log, sha_hint=sha_hint, ran=ran)
 
     def chunk_model(part: np.ndarray) -> np.ndarray:
         spec, features = dsp.analysis(part)

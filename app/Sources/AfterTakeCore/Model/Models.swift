@@ -1478,10 +1478,16 @@ public struct StemsFile: Codable, Equatable, Sendable {
 
     /// Where the stems came from. Every field is optional: older files write `"source": {}`, Suno imports
     /// `clip_id` and `mode`, a local split `provider: "local-mlx"` or `"local-onnx"` with its model, weights
-    /// licence and how it ran (`quality`, `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`),
+    /// licence and how it ran (`quality`, `num_overlap` for RoFormer or `shifts` for Demucs, `resampler`, and on
+    /// ONNX Runtime what it really ran on: `execution_provider`, `cpu_fallback`),
     /// external lossless DAW/tool WAVs `provider: "external"` or `"import"`, a song made from a beat `"aftertake-beat"`.
     public struct Source: Codable, Equatable, Sendable {
         public var provider: String? = nil
+        /// the ONNX Runtime provider that ran the split: "DmlExecutionProvider", "CoreMLExecutionProvider", or
+        /// "CPUExecutionProvider" as soon as one of its graphs ended there; null when no ONNX graph ran (MLX)
+        public var execution_provider: String? = nil
+        /// the CPU did work an accelerator was asked for
+        public var cpu_fallback: Bool? = nil
         public var mode: String? = nil
         public var model: String? = nil
         public var model_sha: String? = nil
@@ -1510,7 +1516,9 @@ public struct StemsFile: Codable, Equatable, Sendable {
                     sample_locked: Bool? = nil, remainder_folded: Bool? = nil,
                     raw_residual_rms_db: Double? = nil,
                     residual_rms_db: Double? = nil, clip_id: String? = nil, quality: String? = nil,
-                    num_overlap: Int? = nil, shifts: Int? = nil, resampler: String? = nil) {
+                    num_overlap: Int? = nil, shifts: Int? = nil, resampler: String? = nil,
+                    execution_provider: String? = nil, cpu_fallback: Bool? = nil) {
+            self.execution_provider = execution_provider; self.cpu_fallback = cpu_fallback
             self.provider = provider; self.mode = mode; self.model = model; self.model_sha = model_sha
             self.weights_license = weights_license; self.license_tier = license_tier
             self.commercial_safe = commercial_safe; self.tool = tool; self.runner_id = runner_id; self.terms_url = terms_url

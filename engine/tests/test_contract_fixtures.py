@@ -300,6 +300,36 @@ def live(tmp_path_factory):
         mp.undo()
 
 
+@pytest.fixture(scope="module")
+def live_split(tmp_path_factory):
+    """stems.json as a local split writes it (`live` has an import of Suno stems): the two-stage hybrid, whose
+    `source` has the most fields, with made-up stems in the place of the models."""
+    np = pytest.importorskip("numpy")
+    from test_engine import SR, _stem_project
+
+    from aftertake_engine import models, stems_local
+
+    tmp = tmp_path_factory.mktemp("contract-split")
+    weights = tmp / "weights.onnx"
+    weights.write_bytes(b"synthetic")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("AFTERTAKE_MODEL_CACHE", str(tmp / "models"))
+        mp.setenv(stems_local.BACKEND_ENV, "onnx")
+        mp.setattr(models, "resolve_model", lambda *a, **k: weights)
+        p, _ = _stem_project(tmp, np.random.default_rng(1).normal(0, 0.1, (2 * SR, 2)).astype(np.float32), {})
+        stems_local.separate_local_stems(
+            p, "4stems", accept_research_weights=True, allow_download=False, log=lambda *a: None,
+            _runner=lambda mix, sr, path: {"vocals": 0.5 * mix, "drums": 0.2 * mix, "bass": 0.2 * mix})
+        return read_json(p.root / "stems.json")
+
+
+def test_every_field_a_local_split_writes_is_in_the_fixture(live_split):
+    source = live_split["source"]
+    assert {"execution_provider", "cpu_fallback"} <= source.keys() and len(source["pipeline"]) == 2
+    new = sorted(_key_paths(live_split) - _key_paths(_fixture("stems")))
+    assert not new, f"stems.json: a local split writes fields contract/fixtures/stems.json does not have: {new}"
+
+
 @pytest.mark.parametrize("written, fixture", [
     ("project.json", "project-song"), ("project-beat.json", "project-beat"), ("candidates.json", "candidates"),
     ("ai_marks.json", "ai_marks"), ("stems.json", "stems"), ("melody.json", "melody"), ("tempo.json", "tempo"),

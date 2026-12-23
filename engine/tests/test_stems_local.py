@@ -540,6 +540,96 @@ def test_the_shared_onnx_session_skips_what_this_graph_fails_on(tmp_path, monkey
     assert made[-1] == ["CPUExecutionProvider"]
 
 
+DML, CPU = "DmlExecutionProvider", "CPUExecutionProvider"
+
+
+@pytest.fixture
+def runtime(monkeypatch, model_file):
+    """A stand-in for onnxruntime itself, with the real sessions code over it: `offers` is what it has, and `gpu`
+    how its accelerator behaves ("ok"; "start": the session opens on the CPU instead, as onnxruntime does by
+    itself; "refuse": it raises on the graph; "raise" / "nan" on a chunk; "slip": onnxruntime goes over to the
+    CPU inside a run and gives good samples)."""
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "onnx")
+    monkeypatch.setattr(stems_local, "_require", lambda *a, **k: None)
+    state = SimpleNamespace(offers=[DML, CPU], gpu="ok", opened=[])
+
+    class Session(_FakeOrt):
+        def __init__(self, path, providers, sess_options=None):
+            on_gpu = providers[0] != CPU
+            if on_gpu and state.gpu == "refuse":
+                raise RuntimeError("synthetic: the accelerator refused the graph")
+            super().__init__(_cfg(), providers=[CPU] if on_gpu and state.gpu == "start" else list(providers),
+                             fail=state.gpu if on_gpu and state.gpu in ("raise", "nan") else None)
+            state.opened.append(self)
+
+        def run(self, names, feed):
+            if self.providers[0] != CPU and state.gpu == "slip":
+                self.providers = [CPU]
+            return super().run(names, feed)
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(
+        InferenceSession=Session, get_available_providers=lambda: list(state.offers)))
+    return state
+
+
+def _split_source(tmp_path):
+    t = np.arange(SR) / SR
+    mix = (0.2 * np.sin(2 * np.pi * 330 * t))[:, None].repeat(2, axis=1).astype(np.float32)
+    project, _ = _stem_project(tmp_path, mix, {})
+    data = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False,
+                                            log=lambda _: None)
+    assert data == read_json(project.root / "stems.json")
+    return data["source"]
+
+
+@pytest.mark.parametrize("gpu, provider, fallback", [
+    ("ok", DML, False),
+    ("start", CPU, True),       # onnxruntime opened it on the CPU and only printed so
+    ("refuse", CPU, True),
+    ("raise", CPU, True),
+    ("nan", CPU, True),
+    ("slip", CPU, True),        # onnxruntime went over to the CPU inside a run, with no error to catch
+])
+def test_a_split_names_the_provider_that_really_ran(tmp_path, runtime, gpu, provider, fallback):
+    runtime.gpu = gpu
+    source = _split_source(tmp_path)
+    assert source["provider"] == "local-onnx"
+    assert (source["execution_provider"], source["cpu_fallback"]) == (provider, fallback)
+
+
+def test_a_computer_with_no_accelerator_ran_on_the_cpu_and_fell_back_from_nothing(tmp_path, runtime):
+    runtime.offers = [CPU]
+    source = _split_source(tmp_path)
+    assert (source["execution_provider"], source["cpu_fallback"]) == (CPU, False)
+
+
+def test_an_excluded_accelerator_is_no_fallback(tmp_path, runtime):
+    runtime.offers = ["CoreMLExecutionProvider", CPU]        # Kim's config leaves Core ML out
+    source = _split_source(tmp_path)
+    assert (source["execution_provider"], source["cpu_fallback"]) == (CPU, False)
+
+
+def test_a_split_without_onnxruntime_names_no_provider(tmp_path, model_file, monkeypatch):
+    monkeypatch.setenv(stems_local.BACKEND_ENV, "mlx")
+    mix = np.random.default_rng(5).normal(0, 0.1, (SR, 2)).astype(np.float32)
+    project, _ = _stem_project(tmp_path, mix, {})
+    data = stems_local.separate_local_stems(project, accept_research_weights=True, allow_download=False,
+                                            _runner=lambda m, sr, path: {"vocals": 0.5 * m}, log=lambda _: None)
+    assert data["source"]["provider"] == "local-mlx"
+    assert (data["source"]["execution_provider"], data["source"]["cpu_fallback"]) == (None, False)
+
+
+def test_one_graph_on_the_cpu_makes_the_whole_split_the_cpus():
+    def ran(provider, fallback=False):
+        graph = stems_local._Execution({"ort_exclude": list(melody.ORT_PROVIDERS)})
+        graph.provider, graph.cpu_fallback = provider, fallback
+        return graph
+    assert stems_local._executed([ran(DML), ran(DML)]) == {"execution_provider": DML, "cpu_fallback": False}
+    assert stems_local._executed([ran(DML), ran(CPU)]) == {"execution_provider": CPU, "cpu_fallback": False}
+    assert stems_local._executed([ran(CPU, True), ran(DML)]) == {"execution_provider": CPU, "cpu_fallback": True}
+    assert stems_local._executed([]) == {"execution_provider": None, "cpu_fallback": False}
+
+
 def test_the_onnx_export_is_pinned_and_described(tmp_path, monkeypatch):
     monkeypatch.setenv("AFTERTAKE_MODEL_CACHE", str(tmp_path / "model-cache"))
     spec = models.get_spec(ONNX_ID)

@@ -219,10 +219,11 @@ internal static class UiSmoke
     private static void Isolate(string root)
     {
         void Set(string name, string value) => Environment.SetEnvironmentVariable(name, value);
-        foreach (string name in new[] { "APPDATA", "LOCALAPPDATA", "AFTERTAKE_MODEL_CACHE", "AFTERTAKE_RUNNER_ROOT", "AFTERTAKE_NATIVE_CACHE" })
-            Set(name, Directory.CreateDirectory(Path.Combine(root, "smoke-" + name.ToLowerInvariant())).FullName);
-        Set("AFTERTAKE_MCP_STATE", Path.Combine(root, "smoke-mcp_seen.json"));
-        Set("AFTERTAKE_STEM_RUNNERS", Path.Combine(root, "smoke-stem_runners.json"));
+        foreach (var (name, path, isFolder) in SmokeIsolation.Places(root))
+        {
+            if (isFolder) Directory.CreateDirectory(path);
+            Set(name, path);
+        }
         Set("AFTERTAKE_TEST", "1");
         Set("AFTERTAKE_SKIP_ONBOARDING", "1");
         Set("AFTERTAKE_DISABLE_UPDATES", "1");
