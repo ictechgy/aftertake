@@ -5,7 +5,8 @@ change back, and nothing waives it) or soft (it is shown, and the owner answers 
 git tree, which is what was in the folder, not to a commit: a run before the commit still counts after it, and a changed
 message changes nothing.
 
-Python 3.9+, standard library only. Only completion_said asks GitHub anything, through gh. Nothing here changes the checkout.
+Python 3.9+, standard library only. Only completion_said and released_on ask GitHub anything, through gh. Nothing here changes
+the checkout.
 """
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
+from fewer import TEST_FILE, beside, fewer_tests, is_test
+
 PASS, FAIL, NOT_RUN = "pass", "fail", "not_run"
 EVIDENCE_VERSION = 2                                     # 2: the tree before and after the run, and what was skipped
 POLICY, ACKS = "contract/product/completion-policy.json", "contract/product/acks.json"
@@ -31,6 +34,7 @@ FIXED = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")     # the full name of a tr
 REVIEWED_CLASSES = ("contract", "audio", "judge", "signing", "packaging")
 # Gates the rules below ask for by name.
 BUILT_IN = ("tier0", "review", "no-test-changed", "flaky", "scope", "waived-again")
+PLATFORMS = ("mac", "windows")                           # what is released, each on its own day
 
 
 # -- git ----------------------------------------------------------------------------------------------------------------
@@ -71,13 +75,18 @@ def tree_of(ref: str, root: Path) -> str:
 
 
 def tree_now(root: Path) -> str:
-    """What is in the folder now, as git would commit it. Nothing is staged and no commit is made: the index is a copy."""
+    """What is in the folder now, as git would commit it. Nothing is staged and no commit is made: the index is a copy. A file
+    git was told not to look at (assume-unchanged, skip-worktree) is looked at all the same."""
     with tempfile.TemporaryDirectory(prefix="aftertake-tree-") as temp:
         index = Path(temp) / "index"
         real = root / said_once("rev-parse", "--git-path", "index", root=root)
         if real.is_file():
             shutil.copy2(real, index)                    # with the times git goes by, so it reads only what changed
-        git("add", "-A", root=root, index=index)
+            rows = git("ls-files", "-v", "-z", root=root, index=index).split(b"\0")
+            unseen = b"".join(row[2:] + b"\0" for row in rows if row[:1].islower() or row[:1] == b"S")
+            for flag in ("--no-assume-unchanged", "--no-skip-worktree") if unseen else ():
+                git("update-index", flag, "-z", "--stdin", root=root, index=index, stdin=unseen)
+        git("-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "-c", "core.ignoreStat=false", "add", "-A", root=root, index=index)
         return git("write-tree", root=root, index=index).decode("ascii").strip()
 
 
@@ -187,7 +196,16 @@ class Rules:
         return [f for f in found if f["kind"] == "hard"] or found
 
     def said(self, gate: str, key: str) -> object:
+        """What the policies say for a key, as the strictest of them has it. What is the owner's in any of them is the owner's,
+        and so is what a release waits for: also when the gate is a machine's in another."""
+        every = [p["gates"][gate][key] for p in self.policies if p["gates"].get(gate, {}).get(key)]
+        if key in ("level", "at_release", "record"):
+            return next((v for v in ("OWNER_ACK", "hard") if v in every), every[0] if every else None)
         return next((f[key] for f in self.forms(gate) if f.get(key)), None)
+
+    def concerns(self, gate: str, platform: str) -> bool:
+        """Whether a release of `platform` waits for the gate: not when every policy says it is the other one's."""
+        return platform == "all" or any(p["gates"][gate].get("platform") in (None, platform) for p in self.policies if gate in p["gates"])
 
     def limits(self) -> dict[str, int]:
         return {k: min(p["limits"][k] for p in self.policies if k in p["limits"]) for k in self.policies[0]["limits"]}
@@ -214,18 +232,30 @@ def start_of(base: str, root: Path, env: Optional[dict] = None) -> Start:
     if name.startswith("pull_request"):
         return Start(commit_of(event["pull_request"]["base"]["sha"], root))
     if env.get("GITHUB_REF") != "refs/heads/main":
-        return Start(commit_of("origin/main", root))
-    before, odd = str(event.get("before") or "") if name == "push" else "", ()
-    if before.strip("0"):                                # all zeros: the branch is new
-        try:
-            git("merge-base", "--is-ancestor", commit_of(before, root), "HEAD", root=root)
-            return Start(commit_of(before, root), True)
-        except LookupError:
-            odd = (f"main이 고쳐 써짐: 앞에 있던 {before[:7]}이 이제 main에 없음",)
+        main = commit_of("origin/main", root)
+        # a branch that is a part of main already has no change of its own, and nothing is not what it would be done with
+        return all_of_it(root) if env.get("GITHUB_REF") and is_part_of("HEAD", main, root) else Start(main)
+    before = str(event.get("before") or "") if name == "push" else ""
+    if not before.strip("0"):                            # all zeros: the branch is new. A run by hand has none either
+        return all_of_it(root)
+    if is_part_of(before, "HEAD", root):
+        return Start(commit_of(before, root), True)
+    return all_of_it(root, (f"main이 고쳐 써짐: 앞에 있던 {before[:7]}이 이제 main에 없음",))
+
+
+def is_part_of(one: str, other: str, root: Path) -> bool:
     try:
-        return Start(commit_of("HEAD~1", root), True, odd)
+        git("merge-base", "--is-ancestor", commit_of(one, root), other, root=root)
+        return True
     except LookupError:
-        return Start(EMPTY_TREE, True, odd)
+        return False
+
+
+def all_of_it(root: Path, odd: tuple = ()) -> Start:
+    """Nobody says what this run is of: then it is of all since the last release. The commit before HEAD would leave out what
+    came before that one, and a change nobody reviewed would be done with the next change to a README."""
+    last = previous_release(root)
+    return Start(last if last == EMPTY_TREE else commit_of(f"refs/tags/{last}", root), True, odd)
 
 
 def began(base: str, head: str, root: Path) -> str:
@@ -233,62 +263,21 @@ def began(base: str, head: str, root: Path) -> str:
     return base if base == EMPTY_TREE else said_once("merge-base", base, head, root=root)
 
 
-def previous_release(root: Path, tag: str = "") -> str:
-    """The newest v* tag before the commit checked out (not `tag`, the one being made), or the empty tree for a first release."""
+def previous_release(root: Path, tag: str = "", released: Optional[set] = None) -> str:
+    """The newest v* tag before the commit checked out (not `tag`, the one being made), or the empty tree for a first release.
+    `released`: only these tags, the ones one platform was released at."""
     here = commit_of("HEAD", root)
     for name in say("tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname", root=root).splitlines():
-        if name != tag and commit_of(f"refs/tags/{name}", root) != here:
+        if name != tag and (released is None or name in released) and commit_of(f"refs/tags/{name}", root) != here:
             return name
     return EMPTY_TREE
 
 
 # -- what a change takes away -------------------------------------------------------------------------------------------
 
-TEST_FILE = re.compile(r"(^|/)(tests|[\w.]*Tests)/|_tests\.rs$|/UiSmoke\.cs$")
 SOURCE = re.compile(r"^(engine/src|app/Sources|ios/Sources|windows/core/src|windows/WinUI)/.*\.(py|swift|rs|cs|cpp|c|h)$")
-TESTS = {
-    ".py": re.compile(r"^[ \t]*(?:async )?def (test_\w+)", re.M),
-    ".swift": re.compile(r"\bfunc (test\w+)|@Test\b[^{]*?\bfunc (\w+)"),
-    ".rs": re.compile(r"#\[(?:tokio::)?test\][^{]*?\bfn (\w+)"),
-}
-SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|mark\.skip|mark\.xfail|importorskip|unittest\.skip|skipTest\(|#\[ignore|cfg_attr\([^\]]*\bignore\b")
-CHECKS = re.compile(r"\bCheck\(")                        # windows/WinUI/Core.Tests has no test names, only these
 RANK = {"n/a": 0, "off": 0, "gap": 0, "beta": 1, "shipped": 2}
 PRODUCT = "contract/product/"
-
-
-def is_test(path: str) -> bool:
-    return bool(TEST_FILE.search(path)) or path.endswith(".rs")          # Rust keeps its tests beside the code
-
-
-def test_names(path: str, text: Optional[str]) -> list[str]:
-    pattern = TESTS.get(Path(path).suffix) if is_test(path) else None
-    return [m.group(m.lastindex or 0) for m in pattern.finditer(text or "")] if pattern else []
-
-
-def fewer_tests(old: dict, new: dict) -> list[str]:
-    """Tests that are nowhere in the changed files any more (one that moved is not gone), and more that are skipped."""
-    names = {side: collections.Counter(n for path, text in files.items() for n in test_names(path, text)) for side, files in (("old", old), ("new", new))}
-    gone, found = names["old"] - names["new"], []
-    for path, text in old.items():
-        for name in test_names(path, text):
-            if gone[name] > 0 and name not in test_names(path, new[path]):
-                gone[name] -= 1
-                found.append(f"{path}: 시험 {name} 없어짐")
-
-    def skips(files: dict) -> dict:
-        # a new file's own skips take nothing away, unless its tests came from somewhere else
-        return {p: len(SKIPS.findall(t or "")) for p, t in files.items()
-                if is_test(p) and (old[p] is not None or any(names["old"][n] for n in test_names(p, new[p])))}
-    before, after = skips(old), skips(new)
-    if sum(after.values()) > sum(before.values()):
-        found += [f"{p}: 건너뛰는 곳 {after[p] - before[p]}개 늘어남" for p in after if after[p] > before[p]]
-    for path, text in old.items():
-        if path.endswith(".cs") and is_test(path) and text:
-            less = len(CHECKS.findall(text)) - len(CHECKS.findall(new[path] or ""))
-            if less > 0:
-                found.append(f"{path}: 점검 {less}개 줄어듦")
-    return found
 
 
 def looser(old: dict, new: dict) -> list[str]:
@@ -301,8 +290,9 @@ def looser(old: dict, new: dict) -> list[str]:
             continue
         for key in sorted(({*about, *now}) - {"leaves_open", "why_not_hard"}):
             was, value = about.get(key), now.get(key)
-            stricter = (key == "kind" and value == "hard") or (key == "level" and value == "OWNER_ACK") or (was is None and key != "or_record")
-            if was != value and not stricter and not (now.get("kind") == "hard" and key in ("level", "at_release", "record")):
+            eases = key in ("or_record", "platform")     # these two let something by: having one is less, not having it more
+            stricter = (key == "kind" and value == "hard") or (key == "level" and value == "OWNER_ACK") or (value is None if eases else was is None)
+            if was != value and not stricter and not (now.get("kind") == "hard" and key == "level"):
                 found.append(f"{gate}: {key} {show(was)} → {show(value)}")
     for name, c in old.get("classes", {}).items():
         now = new.get("classes", {}).get(name)
@@ -353,9 +343,10 @@ def weaker_product(name: str, old: dict, new: dict) -> list[str]:
     return [f"{name}.json: {x}" for x in found]
 
 
-def weaker(old_tree: str, new_tree: str, root: Path) -> list[str]:
+@functools.lru_cache(maxsize=None)
+def weaker(old_tree: str, new_tree: str, root: Path) -> tuple[str, ...]:
     """What a change takes away: tests, expected results, promises, rules. Adding is never on this list, so ordinary work
-    does not see it. A test whose name stays and whose body asks less is not found here: that is a reviewer's to see."""
+    does not see it. fewer.py says what it finds of the tests, and what is left to a reviewer."""
     changed = changed_files(old_tree, new_tree, root)
     specs = {f"{PRODUCT}{n}.json": n for n in ("completion-policy", "gates", "invariants", "features", "acks")}
     looked = [f for f in changed if f in specs or is_test(f) or f.startswith(("contract/golden/", "contract/cases/"))]
@@ -364,10 +355,13 @@ def weaker(old_tree: str, new_tree: str, root: Path) -> list[str]:
     for path, name in specs.items():
         if old.get(path) is not None:
             found += [f"{name}.json 없어짐"] if new[path] is None else weaker_product(name, spec(old[path]), spec(new[path]))
-    found += fewer_tests({p: old[p] for p in looked if p not in specs}, {p: new[p] for p in looked if p not in specs})
+    tests = [p for p in looked if p not in specs]
+    files = git("ls-tree", "-r", "--name-only", "-z", new_tree, root=root).decode("utf-8", "replace").split("\0") if any(map(is_test, tests)) else []
+    around = texts(new_tree, beside(filter(is_test, tests), files), root)
+    found += fewer_tests({p: old[p] for p in tests}, {p: new[p] for p in tests}, around)
     found += [f"{p}: 정답 파일이 {'없어짐' if new[p] is None else '바뀜'}" for p in looked
               if p.startswith(("contract/golden/", "contract/cases/")) and old[p] is not None]
-    return found
+    return tuple(found)
 
 
 def no_test_changed(changed: Iterable[str]) -> list[str]:
@@ -380,8 +374,8 @@ def no_test_changed(changed: Iterable[str]) -> list[str]:
 class Change:
     """From where it began to what is in the folder now, under the strictest of the policies on the way."""
 
-    def __init__(self, root: Path, start: Start):
-        self.root, self.start = root, start
+    def __init__(self, root: Path, start: Start, platform: str = "all"):
+        self.root, self.start, self.platform = root, start, platform
         self.tree, self.head = tree_now(root), commit_of("HEAD", root)
         self.began = began(start.base, self.head, root)
         policies = [spec(text_at(ref, POLICY, root)) for ref in (self.tree, self.began, start.base)]
@@ -410,7 +404,7 @@ class Change:
             found.setdefault("review", []).extend(self.less)
         if no_test_changed(self.changed):
             found.setdefault("no-test-changed", no_test_changed(self.changed))
-        return {g: found[g] for g in [*self.rules.gates(), *found] if g in found}
+        return {g: found[g] for g in [*self.rules.gates(), *found] if g in found and self.rules.concerns(g, self.platform)}
 
 
 def jobs(needs: Iterable[str], rules: Rules) -> set[str]:
@@ -458,20 +452,21 @@ def read_records(folder: Optional[Path]) -> list[dict]:
 
 def of_steps(gate: str, about: dict, records: list[dict], change: Change) -> Look:
     """A gate that is a step of tier 1: the newest run that still counts."""
-    seen, why = [], "안 돌림"
+    seen, why, blocked = [], "안 돌림", False
     for r in records:
         if r["kind"] != "evidence" or about.get("system") not in (None, r.get("system")):
             continue
         for step in [s for s in r.get("steps") or [] if s.get("id") == about["step"]]:
             status, result = step.get("status"), step.get("result") or {}
-            if status == "blocked_env":
-                why = f"이 컴퓨터에서 못 돌림: {first(step.get('detail'))}"
-            elif status not in (PASS, FAIL):
+            if status not in (PASS, FAIL, "blocked_env"):
                 continue
-            elif refused(r):
+            blocked = False
+            if refused(r):
                 why = str(refused(r))
             elif not change.counts(r["tree_after"], gate):
                 why = "마지막 변경보다 오래된 증거"
+            elif status == "blocked_env":
+                why, blocked = f"이 컴퓨터에서 못 돌림: {first(step.get('detail'))}", True
             elif status == PASS and result.get("app_source") == "given":
                 why = "어디서 만든 앱인지 모름"
             elif status == PASS and about["step"] == "win-ui-smoke" and not change.counts(result.get("git_tree"), gate):
@@ -479,7 +474,7 @@ def of_steps(gate: str, about: dict, records: list[dict], change: Change) -> Loo
             else:
                 seen.append((FAIL if hollow(step) else status, step, r))
     if not seen:
-        return Look(NOT_RUN, why)
+        return Look(NOT_RUN, why, {"blocked": blocked})
     status, step, record = seen[-1]
     row = {"file": record["file"], "sha256": record["sha256"], "tests": step.get("tests")}
     if status == PASS and any(s == FAIL and r["tree_after"] == record["tree_after"] for s, _, r in seen):
@@ -502,48 +497,99 @@ def same_name(one: str, other: str) -> bool:
     return bool(a and b) and (a == b or (min(len(a), len(b)) >= 4 and (a in b or b in a)))
 
 
-def said_in_commits(base: str, head: str, root: Path) -> tuple[list[dict], set[str]]:
-    """The reviews in the messages since `base`, oldest first, and who wrote the changes (a commit that only carries a review writes none)."""
-    reviews, writers, trees = [], set(), {}
+def who(name: str, mail: str) -> set[str]:
+    """The names one goes by: the name in git and the one in the address (`1+somebody@users.noreply.github.com` is somebody)."""
+    own = mail.split("@")[0].split("+")[-1]
+    return {name, own if not re.fullmatch(r"(?i)no-?reply", own) else ""} - {""}
+
+
+def said_in_commits(base: str, head: str, root: Path) -> list[dict]:
+    """What the commits since `base` say, oldest first. Each commit is a row of its own, with its tree and its writers (author,
+    committer, co-authors; none for one that changes no file, which is how a review comes), and the reviews in its message
+    are the rows after it."""
+    said, trees = [], {}
     span = head if base == EMPTY_TREE else f"{base}..{head}"
-    for entry in git("log", "--reverse", "--topo-order", "--format=%x1e%H%x1f%T%x1f%P%x1f%ct%x1f%B", span, root=root).decode("utf-8", "replace").split("\x1e")[1:]:
-        commit, tree, parents, when, body = entry.split("\x1f", 4)
-        trees[commit] = tree
+    rows = git("log", "-z", "--reverse", "--topo-order", "--no-show-signature", "--encoding=UTF-8", "--format=%H%n%T%n%P%n%ct%n%an%n%ae%n%cn%n%ce%n%B", span, root=root)
+    for entry in rows.decode("utf-8", "replace").split("\0"):
+        if not entry.strip():
+            continue
+        commit, tree, parents, when, author, author_mail, committer, committer_mail, body = entry.split("\n", 8)
+        made = datetime.datetime.fromtimestamp(int(when), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        trees[commit], mother, writers = tree, parents.split(" ")[0], set()
+        if tree != (trees.get(mother) or (tree_of(mother, root) if mother else EMPTY_TREE)):
+            writers = who(author, author_mail) | who(committer, committer_mail)
+            for name, mail in re.findall(r"(?mi)^[ \t]*co-authored-by:[ \t]*([^<\n]*?)[ \t]*(?:<([^>\n]*)>?.*)?$", body):
+                writers |= who(name, mail)
+        said.append({"kind": "commit", "tree": tree, "writers": writers, "made": made})
         for line in body.splitlines():
             found = REVIEWED.match(line)
             if found:
-                made = datetime.datetime.fromtimestamp(int(when), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                reviews.append({"kind": "review", "tree": found[1], "verdict": found[2], "reviewer": found[3], "author": found[4], "made": made, "file": f"commit {commit[:7]}"})
+                said.append({"kind": "review", "tree": found[1], "verdict": found[2], "reviewer": found[3], "author": found[4], "made": made, "file": f"commit {commit[:7]}"})
             elif line.startswith("Reviewed-Tree:"):
-                reviews.append({"kind": "review", "verdict": "unreadable", "file": f"commit {commit[:7]}"})
-        mother = parents.split(" ")[0]
-        if tree != (trees.get(mother) or (tree_of(mother, root) if mother else EMPTY_TREE)):
-            writers |= set(re.findall(r"(?mi)^co-authored-by: *([^<\n]+?) *<", body))
-    return reviews, writers
+                said.append({"kind": "review", "verdict": "unreadable", "made": made, "file": f"commit {commit[:7]}"})
+    return said
 
 
-def of_review(reviews: list[dict], writers: set[str], change: Change) -> Look:
-    """An approval by somebody else, of a tree nothing under review has changed since. A reviewer's newest word is the one
-    that counts, and one who asked for changes has to say so again."""
-    last: dict[str, dict] = {}
-    why = "검토 기록 없음"
-    for r in reviews:
-        if r.get("verdict") not in ("approve", "changes"):
+def with_records(said: list[dict], records: Iterable[dict]) -> list[dict]:
+    """The reviews left on this computer, each put before the first commit made after it."""
+    found = list(said)
+    for r in sorted((r for r in records if r["kind"] == "review"), key=lambda r: str(r.get("made"))):
+        found.insert(next((n for n, e in enumerate(found) if e["made"] > str(r.get("made"))), len(found)), {**r, "made": str(r.get("made")), "here": True})
+    return found
+
+
+def is_one_of(name: object, names: Iterable[object]) -> bool:
+    return any(same_name(str(name or ""), str(other or "")) for other in names)
+
+
+def of_review(said: list[dict], author: str, change: Change, release: bool = False) -> Look:
+    """An approval by somebody who wrote none of it, of a tree this change went through and nothing under review has changed
+    since. Whoever asked for changes has to say that it is fine now: an approval that counts for nothing (their own work, a
+    tree that is not in this change, one from before they asked) takes no such word back. One who has written here since they
+    asked cannot say so any more; then another reviewer's approval answers them.
+
+    Over a whole release one change's writer is another's reviewer. There an approval has to come from somebody who wrote
+    nothing since the approval before it."""
+    where: dict[object, list[int]] = collections.defaultdict(list)       # tree: the commits, by number, that have it
+    commits = [e for e in said if e["kind"] == "commit"]
+    for n, e in enumerate(commits, 1):
+        where[e["tree"]].append(n)
+    if not commits or commits[-1]["tree"] != change.tree:
+        where[change.tree].append(len(commits) + 1)                      # what is in no commit yet
+    everybody = {w for e in commits for w in e["writers"]}
+    asked: dict[str, tuple[int, dict]] = {}                              # who asked for changes and has no answer yet
+    good, why, now, reviewed = [], "검토 기록 없음", 0, 0
+    for r in said:
+        if r["kind"] == "commit":
+            now += 1
+            continue
+        reviewer, wrote = str(r.get("reviewer") or ""), {w for e in commits[:now] for w in e["writers"]}
+        key = re.sub(r"[\W_]", "", reviewer.casefold())
+        at = max((n for n in where.get(r.get("tree"), ()) if n <= now or r.get("here")), default=0)
+        if r.get("verdict") not in ("approve", "changes") or not key:
             why = f"못 읽는 검토 줄 ({r['file']})"
-        elif not r.get("reviewer") or any(same_name(str(r["reviewer"]), w) for w in {str(r.get("author") or ""), *writers}):
+        elif r["verdict"] == "changes":
+            asked[key] = (now, r)
+        elif is_one_of(reviewer, (r.get("author"), author, *({w for e in commits[reviewed:now] for w in e["writers"]} if release else everybody))):
             why = "쓴 쪽이 스스로 검토함"
+        elif not at:
+            why = f"이 변경에 없는 트리를 검토함 ({str(r.get('tree'))[:12]})"
         else:
-            last[re.sub(r"[\W_]", "", r["reviewer"].casefold())] = r
-    for r in last.values():
-        if r["verdict"] == "changes":
-            return Look(FAIL, f"{r['reviewer']}: 고치라고 함", r)
-    for r in reversed(list(last.values())):
-        if not change.counts(r.get("tree"), "review"):
-            why = "마지막 변경 전에 검토함"
+            reviewed = max(reviewed, at)
+            good.append(r)
+            for k, (since, veto) in list(asked.items()):
+                if at >= since and (k == key or is_one_of(veto["reviewer"], (veto.get("author"), author, *wrote))):
+                    del asked[k]
+    for _, veto in asked.values():
+        return Look(FAIL, f"{veto['reviewer']}: 고치라고 함", veto)
+    for r in reversed(good):
+        if not change.counts(r["tree"], "review"):
+            stale = "마지막 변경 전에 검토함"
         elif r["tree"] != change.tree and weaker(r["tree"], change.tree, change.root):
-            why = "검토한 뒤에 또 약해짐"
+            stale = "검토한 뒤에 또 약해짐"
         else:
             return Look(PASS, str(r["reviewer"]), r)
+        why = stale if r is good[-1] else why
     return Look(NOT_RUN, why)
 
 
@@ -565,9 +611,22 @@ def waived_since_look(gate: str, acks: list[dict]) -> int:
     return count
 
 
-def check_acks(acks: list, rules: Rules) -> list[str]:
-    """What is wrong with the owner's records, by the file alone. The day it is read on plays no part: a waiver that ran out
-    turns no unrelated work red."""
+def is_proof(proof: object) -> bool:
+    """What `ack --file` writes down of a result: its name, its hash and the commit it is of."""
+    return isinstance(proof, dict) and bool(proof.get("file")) and bool(re.fullmatch(r"[0-9a-f]{64}", str(proof.get("sha256")))) and bool(FIXED.match(str(proof.get("commit"))))
+
+
+def is_proven(record: dict, root: Path) -> bool:
+    """The result it names is of a commit that is here, with the very tree the record is of."""
+    try:
+        return is_proof(record.get("proof")) and tree_of(record["proof"]["commit"], root) == record["tree"]
+    except LookupError:
+        return False
+
+
+def check_acks(acks: list, rules: Rules, today: Optional[datetime.date] = None) -> list[str]:
+    """What is wrong with the owner's records. A waiver that ran out turns no unrelated work red; with `today`, a record of a
+    day that has not come is no record."""
     found: list[str] = []
     limits, good = rules.limits(), []
     for n, a in enumerate(acks, 1):
@@ -588,10 +647,14 @@ def check_acks(acks: list, rules: Rules) -> list[str]:
             found.append(f"{where}: {gate} is hard: nothing waives it and nobody answers for it")
         elif rules.said(gate, "level") != "OWNER_ACK":
             found.append(f"{where}: {gate} is a warning: there is nothing to answer")
+        elif today and made > today:
+            found.append(f"{where}: made on {made}, and today is {today}")
         elif good and made < day(good[-1]["made"]):
             found.append(f"{where}: made before the one above it. Records are added at the end")
         elif what == "ack" and not FIXED.match(str(a.get("tree"))):
             found.append(f"{where}: an ack is of a tree")
+        elif what == "ack" and rules.said(gate, "record") and not is_proof(a.get("proof")):
+            found.append(f"{where}: {gate} is answered with a result (harness.py ack {gate} --file), and this has none")
         elif what == "waiver" and not 1 <= (until - made).days <= limits["waiver_days"]:
             found.append(f"{where}: a waiver lasts 1 to {limits['waiver_days']} days")
         elif what == "waiver" and waived_since_look(gate, good) > limits["waiver_renewals"]:
@@ -604,34 +667,43 @@ def check_acks(acks: list, rules: Rules) -> list[str]:
 
 
 def open_waivers(acks: list[dict], today: datetime.date) -> list[dict]:
+    """Of each gate the newest record counts and no other: one that ran out does not bring back the one before it."""
     newest = {a["gate"]: a for a in acks}
-    return [a for a in newest.values() if a["what"] == "waiver" and day(a["until"]) >= today]
+    return [a for a in newest.values() if a["what"] == "waiver" and day(a["made"]) <= today <= day(a["until"])]
 
 
 def of_owner(gate: str, change: Change, today: datetime.date, release: bool = False) -> tuple[str, str]:
-    """ACKED, WAIVED or NEEDS_OWNER_ACK. An ack lasts until a file that asks for the gate changes, a waiver until its day,
-    and a release takes no waiver."""
-    if check_acks(change.acks, change.rules):
-        return "NEEDS_OWNER_ACK", "acks.json이 규칙에 안 맞음"
-    why = "아직 확인 전"
-    for a in reversed([a for a in change.acks if a["gate"] == gate]):
-        if a["what"] == "ack":
-            if change.counts(a["tree"], gate):
-                return "ACKED", a["note"]
-            why = "확인한 뒤에 바뀜"
-            break
+    """ACKED, WAIVED or NEEDS_OWNER_ACK, by the newest record. An ack lasts until a file that asks for the gate changes, a
+    waiver until its day, and a release takes no waiver."""
+    no = "NEEDS_OWNER_ACK"
+    if check_acks(change.acks, change.rules, today):
+        return no, "acks.json이 규칙에 안 맞음"
+    a = next((a for a in reversed(change.acks) if a["gate"] == gate), None)
+    if a is None:
+        return no, "아직 확인 전"
+    if a["what"] == "waiver":
         if release:
-            why = "미룬 것은 출시에서 안 받음"
-        elif day(a["until"]) >= today:
-            return "WAIVED", f"{a['until']}까지: {a['note']}"
-        elif why == "아직 확인 전":
-            why = f"{a['until']}에 미룬 기한이 끝남"
-    return "NEEDS_OWNER_ACK", why
+            return no, "미룬 것은 출시에서 안 받음"
+        return ("WAIVED", f"{a['until']}까지: {a['note']}") if open_waivers([a], today) else (no, f"{a['until']}에 미룬 기한이 끝남")
+    if not change.counts(a["tree"], gate):
+        return no, "확인한 뒤에 바뀜"
+    if change.rules.said(gate, "record") and not is_proven(a, change.root):
+        return no, "증명에 적힌 커밋의 트리가 아님"
+    return "ACKED", a["note"]
+
+
+def stands_in(record: str, gate: str, change: Change, today: datetime.date) -> Optional[dict]:
+    """The owner's own run (`record`) for a window this computer had no desktop to show: only one with its result, of files that
+    neither its own gate nor this one has seen change since."""
+    if of_owner(record, change, today, release=True)[0] != "ACKED":
+        return None
+    a = next(a for a in reversed(change.acks) if a["gate"] == record)
+    return a if is_proven(a, change.root) and change.counts(a["tree"], gate) else None
 
 
 def with_record(acks: list[dict], record: dict, rules: Rules) -> list[dict]:
     """The records with one more, or SystemExit with why not."""
-    problems = check_acks([*acks, record], rules)
+    problems = check_acks([*acks, record], rules, today_utc())
     if problems:
         raise SystemExit("\n".join(p.split(": ", 1)[1] if p.startswith(f"acks.json {len(acks) + 1}: ") else p for p in problems))
     return [*acks, record]
@@ -669,8 +741,8 @@ def of_job(about: dict, needs: dict) -> Look:
     result = said.get("result")
     if result == "success" and wanted:
         got = (said.get("outputs") or {}).get(wanted)
-        if got != about["ci"]["value"]:
-            return Look(NOT_RUN, f"job {job}: {wanted}={got or '없음'}")
+        if got != about["ci"]["value"]:                  # a job that says nothing is not one that says it could not
+            return Look(FAIL if got == "FAIL" else NOT_RUN, f"job {job}: {wanted}={got or '없음'}", {"blocked": got == "BLOCKED_ENV"})
     return Look({"success": PASS, "failure": FAIL}.get(str(result), NOT_RUN), f"job {job}: {result or '없음'}")
 
 
@@ -681,15 +753,15 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     computer cannot run is left to CI by name. Only a `trusted` run (GitHub's own) may say DONE."""
     today, release, rules, root = today or today_utc(), stage == "release", change.rules, change.root
     needed, expect = change.needs(everything), list(expect)
-    reviews, writers = said_in_commits(change.began, change.head, root)
-    if needs is None:
-        reviews = sorted([*reviews, *(r for r in records if r["kind"] == "review")], key=lambda r: str(r.get("made")))
+    said = said_in_commits(change.began, change.head, root)
+    review = of_review(said if needs is not None else with_records(said, records), author, change, release)
+    if review.status == FAIL:                            # somebody who was asked nothing, and says that it is wrong, is heard
+        needed.setdefault("review", [])
     hard, left, soft = [], [], []
 
     def look(gate: str, about: dict) -> Look:
         if gate == "review":
-            # Over a whole release, one's writer is another's reviewer: each was judged when it was made.
-            return of_review(reviews, set() if release else {author, *writers} - {""}, change)
+            return review
         if needs is not None:
             found = of_job(about, needs) if about.get("ci") else Look(NOT_RUN, "CI가 이 게이트를 모름")
         elif gate == "tier0":
@@ -698,16 +770,19 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
             found = of_steps(gate, about, list(records), change)
         else:
             found = Look(NOT_RUN, "CI만 돌림")
-        if found.status == NOT_RUN and about.get("or_record") and of_owner(about["or_record"], change, today, release=True)[0] == "ACKED":
-            return Look(PASS, f"주인 PC의 {about['or_record']}")
-        return found
+        # Only for a run that said it could not: one that failed, or said nothing, is not answered from elsewhere.
+        mine = stands_in(about["or_record"], gate, change, today) if found.record.get("blocked") and about.get("or_record") else None
+        return Look(PASS, f"주인 PC의 {about['or_record']} ({mine['proof']['file']} {mine['proof']['sha256'][:12]})") if mine else found
 
     def here(gate: str, about: dict) -> bool:
         return gate in ("tier0", "review") or bool(about.get("step") and about.get("system") in (None, system))
 
     for gate, files in needed.items():
         forms = rules.forms(gate)
-        if rules.hard(gate):
+        if release and rules.said(gate, "at_release") == "hard":
+            state, why = of_owner(gate, change, today, release)
+            hard.append({"gate": gate, "status": PASS if state == "ACKED" else NOT_RUN, "why": why})
+        elif rules.hard(gate):
             if release and gate != "review":
                 continue                                 # the machine's part is in the commit's `completion` check
             looks = [(look(gate, about), about) for about in forms]
@@ -722,9 +797,6 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
                 soft.append({"gate": "flaky", "status": "WARN", "why": f"{gate}: 같은 파일에서 앞서 실패함"})
         elif rules.said(gate, "level") == "OWNER_ACK":
             state, why = of_owner(gate, change, today, release)
-            if release and rules.said(gate, "at_release") == "hard":
-                hard.append({"gate": gate, "status": PASS if state == "ACKED" else NOT_RUN, "why": why})
-                continue
             soft.append({"gate": gate, "status": state, "why": why})
             if state == "WAIVED" and waived_since_look(gate, change.acks) > 1:
                 soft.append({"gate": "waived-again", "status": "WARN", "why": f"{gate}: 보지 않고 {waived_since_look(gate, change.acks)}번째 미룸"})
@@ -745,12 +817,13 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     limits = [f"{h['gate']}: {rules.said(h['gate'], 'leaves_open')}" for h in hard if h["status"] == PASS and rules.said(h["gate"], "leaves_open")]
     if release:
         limits += ["completion: 기계 시험은 이 커밋의 completion 체크가 말함"]
-        limits += [f"{g}: {rules.said(g, 'proven_by')}이 만들면서 확인함" for g in rules.gates() if rules.said(g, "proven_by")]
+        limits += [f"{g}: {rules.said(g, 'proven_by')}이 만들면서 확인함" for g in rules.gates() if rules.said(g, "proven_by") and rules.concerns(g, change.platform)]
+        limits += [f"platform: {change.platform} 출시만 봄. 다른 쪽 화면과 PC 확인은 그쪽을 출시할 때 봄"] if change.platform != "all" else []
     if not change.had_policy:
         limits.append(f"정책: 시작한 곳({change.began[:7]})에는 정책이 없어 이 변경의 정책으로만 봄")
     policy = change.rules.policies[0]
     return {
-        "schema_version": 1, "kind": "receipt", "verdict": verdict, "stage": stage, "issuer": "ci" if trusted and needs is not None else "local",
+        "schema_version": 1, "kind": "receipt", "verdict": verdict, "stage": stage, "platform": change.platform, "issuer": "ci" if trusted and needs is not None else "local",
         "git_head": change.head, "tree": change.tree, "committed": change.tree == head_tree, "base": change.began,
         "policy_sha256": hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest(), "policies": len(change.rules.policies),
         "changed_files": len(change.changed), "classes": rules.classes(change.changed),
@@ -772,8 +845,8 @@ def crashed(problem: str, stage: str) -> dict:
 
 # -- the policy itself ----------------------------------------------------------------------------------------------------
 
-CLASS_KEYS, GATE_KEYS = {"paths", "not", "hard", "soft"}, {"kind", "always", "step", "system", "ci", "record", "or_record", "level", "at_release", "proven_by", "why_not_hard", "leaves_open"}
-JUDGES = ("scripts/harness.py", "scripts/completion.py", "scripts/render.py", POLICY, ".github/workflows/ci.yml", ".github/workflows/windows-release.yml", ".githooks/pre-push")
+CLASS_KEYS, GATE_KEYS = {"paths", "not", "hard", "soft"}, {"kind", "always", "step", "system", "ci", "record", "or_record", "level", "at_release", "platform", "proven_by", "why_not_hard", "leaves_open"}
+JUDGES = ("scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", POLICY, ".github/workflows/ci.yml", ".github/workflows/windows-release.yml", ".githooks/pre-push")
 
 
 def check_policy(policy: dict, files: list[str], tier1: dict, tier2: list[str], ci_jobs: Iterable[str]) -> list[str]:
@@ -806,7 +879,12 @@ def check_policy(policy: dict, files: list[str], tier1: dict, tier2: list[str], 
             need(step in tier1, f"{gate}: tier 1 has no step {step}")
             need(tier1.get(step) in (None, about.get("system")), f"{gate}: {step} runs on {tier1.get(step)}, not {about.get('system')}")
         if about.get("or_record"):
-            need(gates.get(about["or_record"], {}).get("level") == "OWNER_ACK", f"{gate}: {about['or_record']} is no answer of the owner's")
+            other = gates.get(about["or_record"], {})
+            need(other.get("level") == "OWNER_ACK" and other.get("record"), f"{gate}: {about['or_record']} is no answer of the owner's with a result")
+        need(about.get("at_release") in (None, "hard"), f"{gate}: at_release is hard, or is not there")
+        need(not about.get("at_release") or (not hard and about.get("level") == "OWNER_ACK"), f"{gate}: hard at a release, and there is no answer of the owner's to wait for")
+        need(about.get("platform") in (None, *PLATFORMS), f"{gate}: no such platform: {about.get('platform')}")
+        need(not about.get("platform") or about.get("at_release") or about.get("proven_by"), f"{gate}: a platform is said of what a release waits for")
     for gate in BUILT_IN:
         need(gate in gates, f"the gate {gate} is not there")
     need(gates.get("tier0", {}).get("always") is True and gates.get("tier0", {}).get("kind") == "hard", "tier0 is hard and always asked for")
@@ -835,20 +913,37 @@ def check_policy(policy: dict, files: list[str], tier1: dict, tier2: list[str], 
 
 # -- a release --------------------------------------------------------------------------------------------------------------
 
-def ask_github(path: str) -> dict:
+def ask_github(path: str) -> object:
     done = subprocess.run(["gh", "api", path], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
     if done.returncode != 0:
         raise LookupError(f"gh api {path}: {done.stderr.decode('utf-8', 'replace').strip()}")
     return json.loads(done.stdout.decode("utf-8"))
 
 
-def completion_said(commit: str, repository: str, branch: str = "", ask: Callable[[str], dict] = ask_github) -> Look:
-    """What the `completion` job of ci.yml came to for a commit. The newest run counts. A pull request's run is of a merge
+# What each platform is released as.
+ASSETS = {"mac": re.compile(r"\.dmg\Z"), "windows": re.compile(r"win-x64(-setup\.exe|\.zip)\Z")}
+
+
+def released_on(platform: str, repository: str, ask: Callable = ask_github) -> set[str]:
+    """The tags a platform was released at. A release that has only the Mac app did not ask for the Windows checks: what changed
+    for Windows since is still to be looked at when Windows is released next."""
+    found, page = [], 1
+    while True:
+        rows = ask(f"repos/{repository}/releases?per_page=100&page={page}")
+        found += rows
+        if len(rows) < 100:
+            return {str(r["tag_name"]) for r in found if not r.get("draft") and any(ASSETS[platform].search(str(a.get("name"))) for a in r.get("assets") or [])}
+        page += 1
+
+
+def completion_said(commit: str, repository: str, branch: str = "", ask: Callable = ask_github) -> Look:
+    """What the `completion` job of ci.yml came to for a commit. The newest run counts, and only one that a push began: GitHub
+    says then what was pushed. A run by hand can be started again and again for one commit, a pull request's is of a merge
     that is not this commit, and `branch` leaves out the runs of any other branch."""
     runs = [r for r in ask(f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={commit}&per_page=100")["workflow_runs"]
-            if r.get("head_sha") == commit and r.get("event") in ("push", "workflow_dispatch") and branch in ("", r.get("head_branch"))]
+            if r.get("head_sha") == commit and r.get("event") == "push" and branch in ("", r.get("head_branch"))]
     if not runs:
-        return Look(NOT_RUN, f"ci.yml never ran for {commit[:12]}" + (f" on {branch}" if branch else ""))
+        return Look(NOT_RUN, f"ci.yml never ran for a push of {commit[:12]}" + (f" on {branch}" if branch else ""))
     run = max(runs, key=lambda r: r["id"])
     said = [j.get("conclusion") or j.get("status") for j in ask(f"repos/{repository}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"] if j.get("name") == "completion"]
     where = f"completion of run {run['id']} ({run.get('head_branch')}, {commit[:12]})"

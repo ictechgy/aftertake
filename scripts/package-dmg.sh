@@ -108,9 +108,10 @@ require_done() {
     command -v gh >/dev/null || die "--notarize asks GitHub whether this commit is done: install gh and sign in (gh auth login)"
     python3 "$harness" completion-status --commit HEAD --repository "$REPOSITORY" --branch main >&2 || \
         die "--notarize: completion has not passed on main for this commit (above): push it, and wait for ci.yml"
-    previous="$(python3 "$harness" previous-release --tag "v$VERSION")" || die "--notarize: cannot tell what the last release was"
-    python3 "$harness" verify-done --stage release --base "$previous" >&2 || \
-        die "--notarize: the owner's checks since $previous are not all there (above): scripts/harness.py ack GATE --note ..."
+    previous="$(python3 "$harness" previous-release --tag "v$VERSION" --platform mac --repository "$REPOSITORY")" || \
+        die "--notarize: cannot tell what the last release of the Mac app was"
+    python3 "$harness" verify-done --stage release --platform mac --base "$previous" >&2 || \
+        die "--notarize: the owner's checks for the Mac app since $previous are not all there (above): scripts/harness.py ack GATE --note ..."
 }
 # macOS now and then refuses a change inside a *.app folder for a moment (EPERM) while it looks at the bundle
 retry() { local i; for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 1; done; "$@"; }

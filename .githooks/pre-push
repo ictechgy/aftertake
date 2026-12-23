@@ -1,11 +1,27 @@
 #!/bin/sh
-# Before a push: the receipt of what is about to go. A FAIL stops the push. INCOMPLETE does not, because CI and the reviewer
-# come after it.
+# Before a push: the receipt of what is checked out here. A FAIL stops the push. INCOMPLETE does not, because CI and the
+# reviewer come after it.
+#
+# What it looks at is this folder, with what is in no commit yet. It says so when that is not what is being pushed: a
+# commit that is not checked out here is not looked at (CI looks at it), and a push that only takes a branch away is
+# nobody's to judge.
 #
 # Turn it on once per clone: git config core.hooksPath .githooks
 # It catches a slip and proves nothing: `git push --no-verify` goes around it. The `completion` check does not let go.
 unset $(git rev-parse --local-env-vars)
 cd "$(git rev-parse --show-toplevel)" || exit 1
+head="$(git rev-parse --verify --quiet HEAD)" here=no
+# git says each ref on a line of its own: its name here, its commit, its name there, the commit there
+while read -r name commit there before; do
+    case $commit in *[!0]*) ;; *) continue ;; esac       # all zeros: a branch or a tag is taken away
+    if [ "$(git rev-parse --verify --quiet "$commit^{commit}")" = "$head" ]; then
+        here=yes
+    else
+        echo "pre-push: $name ($commit) is not what is checked out here: not looked at. CI says whether it is done" >&2
+    fi
+done
+[ "$here" = yes ] || exit 0
+[ -z "$(git status --porcelain)" ] || echo "pre-push: there are changes in no commit. The receipt is of the folder with them, and they are not pushed" >&2
 python3 scripts/harness.py verify-done --base origin/main </dev/null
 case $? in
     0 | 3) exit 0 ;;

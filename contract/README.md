@@ -25,14 +25,16 @@ cargo test --manifest-path windows/Cargo.toml
   is a beat's `project.json`; `project-song-from-beat.json` a song made from a beat. `beat.json` has every field
   the beat screen writes, the Mac-only ones included (the Windows core keeps what it cannot play);
   `beat_proposals.json` is what an AI proposed for that beat.
-- `product/` — what the app does, in JSON that `scripts/harness.py tier0` holds to the source on every push:
+- `product/` — what the app does, in JSON that `scripts/harness.py tier0` holds to the source (CI: every push to `main` and
+  `agent/**`, and every pull request):
   `features.json` (each feature, on the Mac and on Windows: shipped, beta, or a gap; `harness.py parity-table`
   prints it), `ui-ids.json` (the Windows app's AutomationIds), `invariants.json` (what must stay true, the commit
   that fixed it, and the tests that prove it) and `gates.json` (what is checked when, and every `AFTERTAKE_*` name).
   Two more say when a change is done. `completion-policy.json` puts every file of the repository in a class, and
   says which gates each class asks for (`harness.py plan`, `harness.py verify-done`). A file in no class fails
   tier 0, and a change is held to the policy it started from as well as to its own. `acks.json` holds the owner's
-  answers to the soft gates: looked at (`harness.py ack`), or put off until a day (`harness.py waive`).
+  answers to the soft gates: looked at (`harness.py ack`), or put off until a day (`harness.py waive`). An answer that comes from the owner's Windows PC
+  names its `qa-result.json` by hash and commit (`harness.py ack GATE --file`).
 - `cases/paths.json` — where each side puts the user's folders (cache, projects), by platform. The engine and
   the Windows core must agree: the app reads files the engine writes there.
 - `golden/analysis.json` — what the Mac app's own waveform and spectrogram code gives for a fixed test

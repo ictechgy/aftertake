@@ -11,6 +11,11 @@ def word(r: dict) -> str:
     return "출시 확인이 다 있음" if r["stage"] == "release" and r["verdict"] == "READY" else WORD[r["verdict"]]
 
 
+def platform(r: dict) -> str:
+    """What a release's receipt is of. A receipt of one platform is not the other's."""
+    return "" if r["stage"] != "release" else " · 출시: " + {"mac": "Mac", "windows": "Windows"}.get(r.get("platform", "all"), "Mac, Windows")
+
+
 def one(text: str) -> str:
     """A row is one line, whatever somebody wrote in a note."""
     text = " ".join(str(text).split())
@@ -73,7 +78,7 @@ def where(r: dict) -> str:
 
 
 def text(r: dict) -> str:
-    lines = [f"{r['verdict']} ({word(r)})  {where(r)}  tree {r['tree'][:12]}  발급 {r['issuer']}",
+    lines = [f"{r['verdict']} ({word(r)})  {where(r)}  tree {r['tree'][:12]}  발급 {r['issuer']}{platform(r)}",
              one(f"  범위  {r['base'][:7]}부터 {r['changed_files']}개 파일: {', '.join(r['classes'])}")]
     for name, rows in fitted(r, LINES - len(lines)):
         lines += [f"  {name if n == 0 else '':<10}  {row}" for n, row in enumerate(rows)]
@@ -84,5 +89,5 @@ def markdown(r: dict) -> str:
     def cell(row: str) -> str:
         return row.replace("&", "&amp;").replace("<", "&lt;").replace("|", "&#124;").replace("`", "'")
     lines = [f"### {r['verdict']} · {word(r)} · `{where(r)}`", "",
-             cell(one(f"tree {r['tree'][:12]} · base {r['base'][:7]} · {r['changed_files']}개 파일 ({', '.join(r['classes'])}) · 발급 {r['issuer']}")), "", "| | |", "|---|---|"]
+             cell(one(f"tree {r['tree'][:12]} · base {r['base'][:7]} · {r['changed_files']}개 파일 ({', '.join(r['classes'])}) · 발급 {r['issuer']}{platform(r)}")), "", "| | |", "|---|---|"]
     return "\n".join([*lines, *(f"| {name} | {'<br>'.join(map(cell, rows))} |" for name, rows in fitted(r, LINES - len(lines)))])

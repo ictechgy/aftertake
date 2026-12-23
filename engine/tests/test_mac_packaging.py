@@ -584,8 +584,8 @@ def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
         "passed": (fine, "must be an https URL", RELEASE_WORDS),
         "no-completion": ({**fine, "completion-status": (3, "completion=NOT_THERE")}, "completion has not passed on main", RELEASE_WORDS[:1]),
         "completion-failed": ({**fine, "completion-status": (1, "completion=FAIL")}, "completion has not passed on main", RELEASE_WORDS[:1]),
-        "nobody-listened": ({**fine, "verify-done": (3, "INCOMPLETE")}, "the owner's checks since v9.8.6 are not all there", RELEASE_WORDS),
-        "no-last-release": ({**fine, "previous-release": (1, "")}, "cannot tell what the last release was", RELEASE_WORDS[:2]),
+        "nobody-listened": ({**fine, "verify-done": (3, "INCOMPLETE")}, "the owner's checks for the Mac app since v9.8.6 are not all there", RELEASE_WORDS),
+        "no-last-release": ({**fine, "previous-release": (1, "")}, "cannot tell what the last release of the Mac app was", RELEASE_WORDS[:2]),
     }
     for name, (says, last, asked) in cases.items():
         folder = tmp_path / name
@@ -595,7 +595,8 @@ def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
         assert tuple(c.split(" ", 1)[0] for c in commands) == asked, (name, commands)
         if name == "passed":
             assert commands[0] == "completion-status --commit HEAD --repository ictechgy/aftertake --branch main"
-            assert commands[1:] == ["previous-release --tag v9.8.7", "verify-done --stage release --base v9.8.6"]
+            # the Mac's own checks and the shared ones, since the last release that had a DMG: not what only Windows waits for
+            assert commands[1:] == ["previous-release --tag v9.8.7 --platform mac --repository ictechgy/aftertake", "verify-done --stage release --platform mac --base v9.8.6"]
     folder = tmp_path / "no-gh"
     folder.mkdir()
     said, commands = _notarize(folder, fine, gh=False)

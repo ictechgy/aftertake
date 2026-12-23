@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import zlib
 from pathlib import Path
@@ -764,7 +765,11 @@ def test_signed_ffmpeg_and_stretch_survive_refresh_and_reject_tampering(tmp_path
 
 def _asked_for(path: str) -> set:
     """The gates contract/product/completion-policy.json asks for when `path` changes."""
-    completion = _script("completion")
+    sys.path.insert(0, str(ROOT / "scripts"))            # completion.py takes fewer.py, which is beside it
+    try:
+        completion = _script("completion")
+    finally:
+        sys.path.remove(str(ROOT / "scripts"))
     policy = json.loads((ROOT / "contract" / "product" / "completion-policy.json").read_text(encoding="utf-8"))
     assert (ROOT / path).is_file(), path
     return set(completion.plan([path], policy))
@@ -789,6 +794,92 @@ def test_windows_release_waits_for_completion_and_for_the_owner():
     assert by_command["completion-status"]["if"] == "inputs.signing_provider != 'unsigned-dryrun'"      # a dry run signs nothing and goes on
     assert by_command["verify-done --stage release"]["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
     assert jobs["preflight"]["permissions"] == {"contents": "read", "actions": "read"}
+    # what is uploaded is what main has: a branch's own completion is enough to sign for a test, and for nothing else
+    assert by_command["completion-status"]["env"]["BRANCH"] == "${{ inputs.upload_to_release && 'main' || '' }}"
+    assert by_command["completion-status"]["run"].endswith('--repository "$GITHUB_REPOSITORY" --branch "$BRANCH"')
+    # the Windows checks since the last release that had the Windows app, and not the Mac's
+    owner = by_command["verify-done --stage release"]
+    assert 'previous-release --tag "$tag" --platform windows --repository "$GITHUB_REPOSITORY"' in owner["run"]
+    assert 'verify-done --stage release --platform windows --base "$previous"' in owner["run"]
+    assert owner["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+
+def test_ci_runs_for_main_and_for_every_agents_branch():
+    import yaml
+    said = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    on = said[True]                                      # YAML reads `on` as a yes
+    assert on["push"] == {"branches": ["main", "agent/**"]}
+    assert "pull_request" in on and on["pull_request"] is None
+
+
+def _bash(script: str, cwd: Path, env: dict, **stubs: str) -> subprocess.CompletedProcess:
+    """A step of a workflow, as GitHub runs one with `shell: bash`, with made-up programs before the real ones."""
+    bins = cwd / "bin"
+    bins.mkdir(exist_ok=True)
+    for name, text in stubs.items():
+        (bins / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        (bins / name).chmod(0o755)
+    return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                          env={"PATH": f"{bins}:{os.environ['PATH']}", "HOME": str(cwd), **env})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the job runs on Ubuntu")
+def test_what_is_published_is_of_the_commit_that_was_checked(tmp_path):
+    """publish-release has no checkout: gh has to be told the repository, and the tag has to be of this very commit."""
+    import yaml
+    publish = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8"))["jobs"]["publish-release"]
+    assert not any("actions/checkout" in step.get("uses", "") for step in publish["steps"])
+    step = next(step for step in publish["steps"] if "gh release upload" in step.get("run", ""))
+    values = {"${{ github.token }}": "none", "${{ github.repository }}": "o/n", "${{ needs.build-inline.outputs.release_tag }}": "v9.8.7", "${{ needs.signpath-build.outputs.release_tag }}": ""}
+    env = {name: values[value] for name, value in step["env"].items()}
+    assert env["GH_REPO"] == "o/n"
+    sha, asked = "a" * 40, tmp_path / "asked.txt"
+    (tmp_path / "release-assets").mkdir()
+    (tmp_path / "release-assets" / "AfterTake-win-x64.zip").write_bytes(b"made up")
+    gh = f'echo "$GH_REPO $@" >> "{asked}"\ncase "$1" in api) [ -n "$TAG_AT" ] || exit 1; echo "$TAG_AT" ;; esac'
+    look = "o/n api repos/o/n/commits/tags/v9.8.7 --jq .sha"
+    for tag_at, code, words, commands in (
+        (sha, 0, "", [look, "o/n release upload v9.8.7 release-assets/AfterTake-win-x64.zip"]),
+        ("b" * 40, 1, f"v9.8.7 is of {'b' * 40}, and these files are of {sha}: nothing was uploaded", [look]),
+        ("", 1, "There is no tag v9.8.7", [look]),
+    ):
+        asked.unlink(missing_ok=True)
+        done = _bash(step["run"], tmp_path, {**env, "GITHUB_SHA": sha, "TAG_AT": tag_at}, gh=gh)
+        assert (done.returncode, words in done.stderr.decode("utf-8")) == (code, True), (tag_at, done.stderr)
+        assert asked.read_text(encoding="utf-8").splitlines() == commands
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the job runs on Ubuntu")
+def test_a_tag_of_another_commit_stops_a_release_before_it_is_built(tmp_path):
+    import yaml
+    steps = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8"))["jobs"]["preflight"]["steps"]
+    step = next(step for step in steps if "refs/tags/$tag" in step.get("run", ""))
+    assert step["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
+
+    def git(*args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], cwd=tmp_path, env=env,
+                              check=True, capture_output=True, stdin=subprocess.DEVNULL).stdout.decode("utf-8").strip()
+    project = tmp_path / "windows" / "WinUI" / "AfterTake.csproj"
+    project.parent.mkdir(parents=True)
+    project.write_text("<Project>\n  <Version>9.8.7</Version>\n</Project>\n", encoding="utf-8")
+    git("init", "-q")
+    git("add", "windows")
+    git("commit", "-q", "-m", "one")
+    first = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    second = git("rev-parse", "HEAD")
+
+    def look(tag: str = "") -> tuple:
+        done = _bash(step["run"], tmp_path, {"GITHUB_SHA": second, "INPUT_RELEASE_TAG": tag})
+        return done.returncode, done.stderr.decode("utf-8")
+    assert look()[0] == 1 and "There is no tag v9.8.7" in look()[1]
+    git("tag", "-a", "v9.8.7", "-m", "an annotated one", first)
+    assert look()[0] == 1 and f"v9.8.7 is of {first}" in look()[1]
+    git("tag", "v9.8.8", second)
+    assert look("v9.8.8") == (0, "")
+    git("tag", "-f", "-a", "v9.8.7", "-m", "again", second)
+    assert look() == (0, "")
 
 
 def test_windows_signing_scripts_and_release_workflow_sanity():

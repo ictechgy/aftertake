@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -253,6 +254,13 @@ class Files(Folder):
         self.assertGreaterEqual(text.count("harness.py ui-smoke"), 4)              # the ZIP and the installed app, in both signing lanes
         self.assertEqual(h.check_workflows(h.ROOT), [])
 
+    def test_this_checkouts_branches(self):
+        """Each of these is one word in a workflow, and without it nobody is told that a check no longer runs."""
+        ci, release = ((h.ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8") for name in (h.CI, h.RELEASE))
+        self.assertEqual(re.findall(r'(?m)^on:\n  push:\n    branches: \[([^\]]*)\]$', ci), ['main, "agent/**"'])
+        self.assertEqual(re.findall(r"(?m)^ +BRANCH: (.*)$", release), ["${{ inputs.upload_to_release && 'main' || '' }}"])
+        self.assertEqual(release.count('--repository "$GITHUB_REPOSITORY" --branch "$BRANCH"'), 1)
+
     # Around it: what comes before a release is built, and the owner's approval before it is out.
     AROUND = """
 jobs:
@@ -261,10 +269,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: python3 scripts/harness.py completion-status --commit "$GITHUB_SHA"
+      - env:
+          BRANCH: ${{ inputs.upload_to_release && 'main' || '' }}
+        run: python3 scripts/harness.py completion-status --commit "$GITHUB_SHA" --branch "$BRANCH"
       - run: |
           previous="$(python3 scripts/harness.py previous-release)"
-          python3 scripts/harness.py verify-done --stage release --base "$previous"
+          python3 scripts/harness.py verify-done --stage release --platform windows --base "$previous"
   build:
     needs: preflight
     steps:
@@ -282,7 +292,12 @@ jobs:
       needs.preflight.result == 'success' &&
       needs.verify.result == 'success'
     steps:
-      - run: gh release upload "$tag"
+      - env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          at="$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)"
+          [ "$at" = "$GITHUB_SHA" ] || exit 1
+          gh release upload "$tag"
 """
 
     def test_nothing_is_released_before_preflight(self):
@@ -300,6 +315,12 @@ jobs:
             ("      needs.preflight.result == 'success' &&\n", "", "publish runs always() and does not look"),
             ("    environment: release\n", "", "publish has no `environment: release`"),
             ("gh release upload", "echo", "no job publishes"),
+            (" --platform windows", "", "preflight has no --platform windows"),
+            ("inputs.upload_to_release && 'main' || ''", "''", "preflight does not ask for the completion on main"),
+            (" --branch \"$BRANCH\"", "", "preflight does not ask for the completion on main"),
+            ("          GH_REPO: ${{ github.repository }}\n", "", "publish does not say which repository"),
+            ("          [ \"$at\" = \"$GITHUB_SHA\" ] || exit 1\n", "", "publish does not look whether the tag is of the commit"),
+            ("commits/tags/$tag", "commits/main", "publish does not look whether the tag is of the commit"),
         ):
             self.assertEqual(good.count(was), 1, was)
             self.assertFinds(found(good.replace(was, now)), words)
@@ -388,6 +409,11 @@ jobs:
             ("ci.yml", "    uses: ./.github/workflows/mac-app.yml\n", "    uses: somebody/else/.github/workflows/mac-app.yml@main\n", "mac calls no workflow of this repository"),
             ("ci.yml", "  pull_request:\n", "", "does not run on pull_request"),
             ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [main]\n    paths: [app/**]\n", "a path filter"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [main]\n", "a push to agent/** does not start it"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [\"agent/**\"]\n", "a push to main does not start it"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [main, \"agent/*\"]\n", "a push to agent/** does not start it"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    tags: [v1]\n", "a push to main does not start it"),
+            ("ci.yml", "    branches: [main, \"agent/**\"]\n", "    branches: [main, \"agent/**\", \"!agent/x\"]\n", "leaves out a branch"),
             ("ci.yml", "        with:\n          if-no-files-found: error\n", "        continue-on-error: true\n", "ci.yml: continue-on-error"),
             ("mac-app.yml", "      - run: swift test\n", "", "app-tests: swift test is not in the workflow of mac"),
             ("mac-app.yml", "    steps:\n", "    if: github.ref == 'refs/heads/main'\n    steps:\n", "test may be skipped (if:)"),
@@ -437,6 +463,50 @@ jobs:
             self.assertFalse([name for name in h.speaking_utf8() if name.startswith("GIT_")])
 
 
+@unittest.skipIf(os.name == "nt", "a hook is a shell script, and git runs it with its own shell")
+class Hook(Folder):
+    """.githooks/pre-push as git runs it: the refs on its stdin, and a made-up python3 in the place of the receipt."""
+
+    def setUp(self):
+        super().setUp()
+        self.repository(**{".githooks/pre-push": (h.ROOT / ".githooks/pre-push").read_text(encoding="utf-8"), ".gitignore": "bin/\n"})
+        self.put("bin/python3", '#!/bin/sh\necho "receipt: $@"\ncat\nexit "$SAYS"\n')
+        (self.root / "bin/python3").chmod(0o755)
+        self.commits = [self.commit(n) for n in ("one", "two")]
+
+    def commit(self, name: str) -> str:
+        self.put("a.txt", name)
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", name)
+        return h.git("rev-parse", "HEAD", root=self.root)
+
+    def push(self, *commits: str, says: int = 0) -> tuple:
+        rows = "".join(f"refs/heads/b{n} {commit} refs/heads/b{n} {'0' * 40}\n" for n, commit in enumerate(commits))
+        env = {**h.speaking_utf8(), "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "SAYS": str(says)}
+        done = subprocess.run(["/bin/sh", str(self.root / ".githooks/pre-push"), "origin", "somewhere"], cwd=self.root, env=env, input=rows.encode("utf-8"),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        return done.returncode, done.stdout.decode("utf-8")
+
+    def test_what_is_checked_out_is_looked_at(self):
+        receipt = "receipt: scripts/harness.py verify-done --base origin/main\n"
+        for says, ended in ((0, 0), (3, 0), (1, 1), (2, 1)):
+            code, said = self.push(self.commits[1], says=says)
+            self.assertEqual((code, said.startswith(receipt)), (ended, True), (says, said))
+        self.assertEqual(self.push(self.commits[1])[1], receipt)
+        self.put("a.txt", "in no commit")
+        self.assertIn("there are changes in no commit", self.push(self.commits[1])[1])
+
+    def test_what_is_not_is_said_and_not_judged(self):
+        code, said = self.push(self.commits[0], says=1)
+        self.assertEqual(code, 0)
+        self.assertIn(f"refs/heads/b0 ({self.commits[0]}) is not what is checked out here: not looked at", said)
+        self.assertNotIn("receipt:", said)
+        code, said = self.push(*self.commits, says=1)                                # one of the two is
+        self.assertEqual((code, "receipt:" in said, "refs/heads/b0" in said), (1, True, True))
+        for nothing in ((), ("0" * 40,)):                                            # and a branch that is taken away is nobody's to judge
+            self.assertEqual(self.push(*nothing, says=1), (0, ""))
+
+
 def smoke(**more) -> dict:
     return {"status": "pass", "exit_code": 0, "checks": [{"id": "W1.window", "status": "pass"}], "unhandled_exceptions": 0, "crash_log_lines": 0, **more}
 
@@ -470,6 +540,13 @@ class SmokeCommand(Folder):
         for more in ((), ("--require-pass",)):
             self.assertEqual(self.exit_code(0, smoke(), *more)[:2], (0, "pass"))
             self.assertEqual(self.exit_code(1, smoke(status="fail", exit_code=1), *more)[:2], (1, "fail"))
+
+    def test_a_pass_of_a_commit_without_its_libraries_is_none(self):
+        self.put("bundle-manifest.json", json.dumps({"git_commit": HEAD, "git_dirty": False}))
+        self.assertEqual(self.exit_code(0, smoke(git_commit=HEAD))[:2], (0, "pass"))
+        ended, status, said = self.exit_code(0, smoke(git_commit=HEAD), "--commit", HEAD)
+        self.assertEqual((ended, status), (1, "fail"))
+        self.assertIn("AfterTake.dll is not beside AfterTake.exe", said)
 
     def test_only_a_pass_is_a_pass(self):
         self.assertEqual([h.smoke_exit(status, True) for status in (h.PASS, h.FAIL, h.BLOCKED, h.SKIP)], [0, 1, 3, 3])
@@ -512,6 +589,16 @@ class OfOneCommit(Folder):
         self.assertFinds(self.found(None, core_sha256=None), "another aftertake_core.dll")
         (self.root / "AfterTake.dll").unlink()                                       # one that is not there is not compared
         self.assertEqual(self.found(None), [])
+
+    def test_a_bundle_of_a_commit_has_both_of_them(self):
+        for names in (("AfterTake.dll",), ("aftertake_core.dll",), ("AfterTake.dll", "aftertake_core.dll")):
+            for name in names:
+                (self.root / name).unlink()
+            self.assertFinds(self.found(), *(f"{name} is not beside AfterTake.exe" for name in names))
+            self.assertEqual(self.found(None), [])                                   # nobody asked which commit
+            for name in names:
+                self.put(name, name)
+        self.assertEqual(self.found(), [])
 
     def test_tier1_names_the_commit_and_its_tree(self):
         asked = {}

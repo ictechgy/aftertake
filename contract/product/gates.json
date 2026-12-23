@@ -10,8 +10,8 @@
   "tiers": [
     {
       "tier": 0,
-      "when": "every push, and before every commit: seconds, nothing to build",
-      "where": "macos-15 and windows-latest",
+      "when": "every push to main and to agent/**, every pull request (ci.yml), and by hand before every commit: seconds, nothing to build",
+      "where": "macos-15 for every one of them, and windows-latest when the change needs the Windows job",
       "command": "python3 scripts/harness.py tier0",
       "steps": [
         "translations", "winui-theme", "winui-strings", "onboarding-lottie", "spotlight-lottie",
@@ -20,17 +20,17 @@
     },
     {
       "tier": 1,
-      "when": "every push (split over the workflows), and by hand before a larger change",
-      "where": "macos-15 and windows-latest",
+      "when": "every push to main; on agent/** and in a pull request the steps the change needs (completion-policy.json); and by hand before a larger change",
+      "where": "macos-15 and windows-latest, split over the workflows ci.yml calls",
       "command": "python3 scripts/harness.py tier1",
       "steps": ["engine-tests", "core-tests", "app-tests", "mac-ui-smoke", "win-ui-smoke"]
     },
     {
       "tier": 2,
-      "when": "a release or a milestone, by the owner",
+      "when": "a release or a milestone, by the owner. A release waits for its own platform's steps and for the shared ones",
       "where": "the owner's own Windows PC (NVIDIA GPU) and Mac. Never a self-hosted runner: this repository is public, and a pull request could then run code on that machine",
       "command": "scripts/qa-win-live.ps1, and listening",
-      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening", "eyes"]
+      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening", "eyes.mac", "eyes.win"]
     }
   ],
   "environment": {

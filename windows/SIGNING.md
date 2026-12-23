@@ -110,9 +110,14 @@ scripts\build-win.ps1 -Zip -Installer -RequireCustomFfmpeg -RequireVcRedist `
 ## What a release waits for
 
 `windows-release.yml` starts with `preflight`. For every provider but `unsigned-dryrun` it wants the `completion` check of
-`.github/workflows/ci.yml` to have passed for the commit. With `upload_to_release` it wants that on `main`, and the owner's answers to
-the soft gates since the last release (`scripts/harness.py verify-done --stage release`; nothing put off counts). Building and signing
-wait for it.
+`.github/workflows/ci.yml` to have passed for the commit, in a run that a push began. With `upload_to_release` it wants three things more,
+and building and signing wait for them:
+
+- that `completion` on `main`;
+- the owner's answers to the soft gates since the last release that had the Windows app (`scripts/harness.py verify-done --stage release
+  --platform windows`): the Windows ones and the shared ones, none of them put off. What only the Mac app waits for is not asked;
+- the release's tag, of the very commit the workflow runs on. Make it first: `gh release create vX.Y.Z --target <commit>`, then run the
+  workflow on that commit. `publish-release` looks at the tag again before it uploads, and refuses one that is missing or has moved.
 
 `publish-release` runs in the GitHub environment `release`. Set it up once: **Settings -> Environments -> release -> Required
 reviewers**, and add yourself. Without a required reviewer GitHub makes the environment by itself and asks nobody.

@@ -6,8 +6,9 @@
 #   - unsigned-dryrun : Build and verify installer/ZIP without signing or release upload
 #
 # `preflight` comes first: a commit is signed only when ci.yml's `completion` passed for it, and uploaded only when the
-# owner's checks since the last release are in contract/product/acks.json. `publish-release` then waits for the owner's
-# approval, once the environment `release` has a required reviewer (Settings -> Environments).
+# owner's checks since the last Windows release are in contract/product/acks.json and the release's tag is of this very
+# commit. `publish-release` then waits for the owner's approval, once the environment `release` has a required reviewer
+# (Settings -> Environments), and looks at the tag again.
 name: windows-release
 
 on:
@@ -79,19 +80,30 @@ jobs:
         id: owner
         if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
         env:
+          GH_TOKEN: ${{ github.token }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' windows/WinUI/AfterTake.csproj)"
           tag="${INPUT_RELEASE_TAG:-v$version}"
-          previous="$(python3 scripts/harness.py previous-release --tag "$tag")"
+          previous="$(python3 scripts/harness.py previous-release --tag "$tag" --platform windows --repository "$GITHUB_REPOSITORY")"
           echo "Release $tag, after $previous"
-          python3 scripts/harness.py verify-done --stage release --base "$previous" --receipt-out build/receipt/release.json --markdown "$GITHUB_STEP_SUMMARY"
+          python3 scripts/harness.py verify-done --stage release --platform windows --base "$previous" --receipt-out build/receipt/release.json --markdown "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always() && steps.owner.outcome != 'skipped'
         with:
           name: release-receipt
           path: build/receipt/release.json
           if-no-files-found: error
+      # publish-release looks again. Here it saves an hour of building and a signature for a tag that is of another commit
+      - name: The release's tag is of this commit
+        if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' windows/WinUI/AfterTake.csproj)"
+          tag="${INPUT_RELEASE_TAG:-v$version}"
+          at="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || { echo "There is no tag $tag: make the release at $GITHUB_SHA first" >&2; exit 1; }
+          [ "$at" = "$GITHUB_SHA" ] || { echo "$tag is of $at, and this run is of $GITHUB_SHA" >&2; exit 1; }
 
   build-inline:
     name: Build & sign (${{ inputs.signing_provider }})
@@ -783,9 +795,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}      # there is no checkout here for gh to find it in
           INLINE_TAG: ${{ needs.build-inline.outputs.release_tag }}
           SIGNPATH_TAG: ${{ needs.signpath-build.outputs.release_tag }}
         run: |
           tag="${INLINE_TAG:-$SIGNPATH_TAG}"
           [ -n "$tag" ] || { echo "Missing release tag" >&2; exit 1; }
+          # These files were built from $GITHUB_SHA, and only that commit was looked at: the tag has to be of it too
+          at="$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)" || { echo "There is no tag $tag" >&2; exit 1; }
+          [ "$at" = "$GITHUB_SHA" ] || { echo "$tag is of $at, and these files are of $GITHUB_SHA: nothing was uploaded" >&2; exit 1; }
           find release-assets -maxdepth 3 -type f ! -name 'bundle-manifest.json' -print0 | sort -z | xargs -0 gh release upload "$tag"

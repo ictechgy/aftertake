@@ -13,14 +13,18 @@
 
     scripts/harness.py plan [--base origin/main] [--paths GLOB ...] [--all] [--github-output]
                                                          what a change has to show, and where that is run
-    scripts/harness.py verify-done [--base origin/main] [--run] [--stage done|release] [--open TEXT] [--expect GLOB ...]
+    scripts/harness.py verify-done [--base origin/main] [--run] [--open TEXT] [--expect GLOB ...]
                                                          the receipt: whether it may be called done (scripts/completion.py)
+    scripts/harness.py verify-done --stage release [--platform mac|windows|all] --base TAG
+                                                         the owner's answers since the last release: the shared ones, and
+                                                         those of the platform that is being released
     scripts/harness.py review --verdict approve|changes --by ID --author ID
                                                          somebody else's word on the tree here, as a line for a commit message
     scripts/harness.py ack GATE --note TEXT [--file qa-result.json]
     scripts/harness.py waive GATE --reason TEXT --days N the owner's word on a soft gate: looked at, or put off until a day
     scripts/harness.py completion-status --commit SHA --repository OWNER/NAME [--branch main]
-    scripts/harness.py previous-release [--tag TAG]      for a release: what CI said of a commit, and where the last one was
+    scripts/harness.py previous-release [--tag TAG] [--platform mac|windows --repository OWNER/NAME]
+                                                         for a release: what CI said of a commit, and where the last one was
 
 What is checked is written down in contract/product/*.json: features, AutomationIds, invariants, gates, and what a change
 has to show (completion-policy.json). This script holds those files to the source, so they cannot drift from it.
@@ -29,7 +33,7 @@ A step ends in one of four ways: pass, fail, blocked_env (this machine cannot ru
 pass is a pass. Exit code: 0 all passed, 1 something failed, 3 nothing failed but something was not tested.
 
 Python 3.9+, standard library only. Nothing here changes the checkout (ack and waive add to acks.json), and only
-completion-status goes online, through gh.
+completion-status and previous-release --platform go online, through gh.
 """
 from __future__ import annotations
 
@@ -597,6 +601,11 @@ def check_ci(texts: dict[str, str], gates: dict) -> Problems:
     found.need("paths:" not in text and "paths-ignore:" not in text, f"{CI}: a path filter. The policy says what a change needs, and a push it leaves out would have no completion")
     for event in ("push", "pull_request", "workflow_dispatch"):
         found.need(re.search(rf"(?m)^  {event}:", text), f"{CI}: does not run on {event}")
+    pushed = re.search(r"(?m)^  push:[ \t]*\n    branches:[ \t]*\[([^\]\n]*)\][ \t]*$", text)
+    branches = [b.strip(" \"'") for b in pushed[1].split(",")] if pushed else []
+    for branch in ("main", "agent/**"):
+        found.need(branch in branches, f"{CI}: a push to {branch} does not start it, so nothing would say whether that work is done")
+    found.need(not any(b.startswith("!") for b in branches) and "branches-ignore:" not in text, f"{CI}: leaves out a branch: {branches}")
     found.need(job_key(last, "if") in ("always()", "${{ always() }}"), f"{CI}: completion runs only if: {job_key(last, 'if') or 'all before it passed'}. Skipped, it would count as passed")
     found.need(words_of(job_key(last, "needs")) == {"plan", *children}, f"{CI}: completion waits for {sorted(words_of(job_key(last, 'needs')))}, not for {sorted({'plan', *children})}")
     found.need(job_key(last, "name") in ("", "completion"), f"{CI}: the check is called completion")
@@ -637,8 +646,10 @@ def check_preflight(name: str, text: str) -> Problems:
     if not found.need("preflight" in jobs, f"{name}: no job preflight: a commit nobody finished could be released"):
         return found
     first = jobs["preflight"]
-    for word in ("harness.py completion-status", "harness.py verify-done", "--stage release", "harness.py previous-release", "fetch-depth: 0"):
+    for word in ("harness.py completion-status", "harness.py verify-done", "--stage release", "--platform windows", "harness.py previous-release", "fetch-depth: 0"):
         found.need(word in first, f"{name}: preflight has no {word}")
+    found.need("BRANCH: ${{ inputs.upload_to_release && 'main' || '' }}" in first and '--branch "$BRANCH"' in first,
+               f"{name}: preflight does not ask for the completion on main before an upload (BRANCH): a branch's own would do")
     needs = {job: words_of(job_key(lines, "needs")) for job, lines in jobs.items()}
 
     def waits(job: str, seen: tuple = ()) -> bool:
@@ -652,6 +663,9 @@ def check_preflight(name: str, text: str) -> Problems:
     found.need(publish, f"{name}: no job publishes")
     for job in publish:
         found.need(job_key(jobs[job], "environment").replace("name: ", "") == "release", f"{name}: {job} has no `environment: release`, where the owner approves it")
+        found.need("GH_REPO: ${{ github.repository }}" in jobs[job], f"{name}: {job} does not say which repository gh is to write to (GH_REPO): it has no checkout to ask")
+        before = re.split(r"gh release (?:upload|create)", jobs[job])[0]
+        found.need("commits/tags/$tag" in before and '"$GITHUB_SHA"' in before, f"{name}: {job} does not look whether the tag is of the commit that was checked ($GITHUB_SHA)")
     return found
 
 
@@ -694,7 +708,7 @@ def completion_step(root: Path = ROOT) -> Outcome:
         jobs = workflow_jobs(read(root, f".github/workflows/{CI}"))
         tier2 = next((t["steps"] for t in gates["tiers"] if t["tier"] == 2), [])
         found += completion.check_policy(policy, files, {step: needs for step, (needs, _) in TIER1.items()}, tier2, jobs)
-        found += completion.check_acks(acks["acks"], completion.Rules(policy))
+        found += completion.check_acks(acks["acks"], completion.Rules(policy), completion.today_utc())
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         found.append(f"not in the expected shape ({type(e).__name__}: {e})")
         return found.outcome("")
@@ -836,13 +850,15 @@ def start_and_wait(command: list, said: Path, cwd: Path, env: dict, timeout: flo
 
 def other_bundle(exe: Path, result: dict, commit: Optional[str]) -> Problems:
     """Whether the result is of the files that are here (AfterTake.exe is only the start of the app: the app is AfterTake.dll,
-    the core aftertake_core.dll), and whether those were made from `commit` and nothing else."""
+    the core aftertake_core.dll), and whether those were made from `commit` and nothing else: then both have to be here."""
     found = Problems()
     found.need(result.get("exe_sha256") == sha256(exe), "the result is of another AfterTake.exe")
     for name, key in (("AfterTake.dll", "app_sha256"), ("aftertake_core.dll", "core_sha256")):
         file = exe.parent / name
         if file.is_file():
             found.need(result.get(key) == sha256(file), f"the result is of another {name}")
+        elif commit:
+            found.append(f"{name} is not beside AfterTake.exe: nothing says what the window was made of")
     if commit:
         try:
             manifest = json.loads((exe.parent / "bundle-manifest.json").read_text(encoding="utf-8"))
@@ -1260,7 +1276,9 @@ def run_missing(change: completion.Change, args: argparse.Namespace) -> None:
 
 
 def receipt_of(args: argparse.Namespace) -> dict:
-    change = completion.Change(ROOT, completion.start_of(args.base, ROOT))
+    if args.platform != "all" and args.stage != "release":
+        raise SystemExit("--platform goes with --stage release: a change is done on both or not at all")
+    change = completion.Change(ROOT, completion.start_of(args.base, ROOT), args.platform)
     needs = tier0 = None
     if args.needs:
         needs = json.loads(args.needs if args.needs.lstrip().startswith("{") else Path(args.needs).read_text(encoding="utf-8"))
@@ -1280,7 +1298,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         receipt = receipt_of(args)
     except (Exception, SystemExit) as e:                               # a check that breaks has not passed, and leaves its receipt too
         receipt = completion.crashed(f"{type(e).__name__}: {e}", args.stage)
-    receipt["judge_sha256"] = {name: sha256(Path(__file__).with_name(name)) for name in ("harness.py", "completion.py", "render.py")}
+    receipt["judge_sha256"] = {name: sha256(Path(__file__).with_name(name)) for name in ("harness.py", "completion.py", "fewer.py", "render.py")}
     receipt["ci_run"] = os.environ.get("GITHUB_RUN_ID")
     receipt = json.loads(without_home(json.dumps(receipt, ensure_ascii=False)))
     write_json(args.receipt_out or ROOT / "build" / "receipt" / f"{receipt['tree'][:12] or 'broken'}.json", receipt)
@@ -1352,7 +1370,9 @@ def cmd_completion_status(args: argparse.Namespace) -> int:
 
 
 def cmd_previous_release(args: argparse.Namespace) -> int:
-    print(completion.previous_release(ROOT, args.tag))
+    if args.platform != "all" and not args.repository:
+        raise SystemExit("--platform: which releases had that platform is on GitHub (--repository OWNER/NAME)")
+    print(completion.previous_release(ROOT, args.tag, completion.released_on(args.platform, args.repository) if args.platform != "all" else None))
     return OK
 
 
@@ -1400,6 +1420,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--run", dest="run_first", action="store_true", help="first run what is missing and this computer can run")
     p.add_argument("--exe", type=Path, help="Windows, with --run: the AfterTake.exe of a bundle made from HEAD")
     p.add_argument("--stage", choices=["done", "release"], default="done", help="release: the owner's answers since the last release, none of them put off")
+    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="with --stage release: what is being released. Its own checks and the shared ones")
     p.add_argument("--all", action="store_true", help="every gate CI can run, not only what the change asks for")
     p.add_argument("--needs", metavar="JSON", help="CI: toJSON(needs), or a file with it, instead of the runs on this computer")
     p.add_argument("--author", default="", help="who wrote the change: that one's own review does not count")
@@ -1434,6 +1455,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.set_defaults(run=cmd_completion_status)
     p = sub.add_parser("previous-release", help="the newest v* tag before this commit, or the empty tree")
     p.add_argument("--tag", default="", help="the tag being made, which is not the one before it")
+    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="only the releases that had this platform's app (asked of GitHub, through gh)")
+    p.add_argument("--repository", default="", metavar="OWNER/NAME", help="where they are, for --platform")
     p.set_defaults(run=cmd_previous_release)
     args = ap.parse_args(argv)
     return args.run(args)

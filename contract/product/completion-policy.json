@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "What a change has to show before anyone may call it done. scripts/harness.py plan and verify-done read it; tier0 holds it to the source: every file in git is in a class, every pattern still names a file, every gate has something that proves it. A class lists files and the gates they ask for (`*` stays in one folder, `**` does not). A hard gate cannot be waived. A soft gate says why it is not hard. A change is judged by this file and by the one it started from together, so taking a gate out here does not get that same change past it.",
+  "about": "What a change has to show before anyone may call it done. scripts/harness.py plan and verify-done read it; tier0 holds it to the source: every file in git is in a class, every pattern still names a file, every gate has something that proves it. A class lists files and the gates they ask for (`*` stays in one folder, `**` does not). A hard gate cannot be waived. A soft gate says why it is not hard. A change is judged by this file and by the one it started from together, so taking a gate out here does not get that same change past it. A gate with a `platform` is waited for only by that platform's release (verify-done --stage release --platform).",
   "limits": {
     "waiver_days": 14,
     "waiver_renewals": 1,
@@ -43,7 +43,12 @@
     "mac-look": {
       "paths": ["app/Sources/AfterTake/UI/**", "app/Sources/AfterTake/AfterTakeApp.swift", "app/Sources/AfterTake/Beat/BeatAUWindow.swift", "app/Resources/Lottie/**"],
       "hard": [],
-      "soft": ["eyes"]
+      "soft": ["eyes.mac"]
+    },
+    "shared-look": {
+      "paths": ["app/Sources/AfterTake/UI/Theme.swift"],
+      "hard": [],
+      "soft": ["eyes.win"]
     },
     "swift-text": {
       "paths": ["app/Sources/**/*.swift", "app/Localizable.xcstrings", "app/translations.py", "scripts/sync-strings.sh", "scripts/apply-translations.py"],
@@ -74,12 +79,20 @@
       "paths": ["windows/WinUI/*.cs", "windows/WinUI/App.xaml", "windows/WinUI/Views/**", "windows/WinUI/Input/**", "windows/WinUI/State/**"],
       "not": ["windows/WinUI/UiSmoke.cs", "windows/WinUI/SelfCheck.cs"],
       "hard": [],
-      "soft": ["eyes", "win-live-qa"]
+      "soft": ["eyes.win", "win-live-qa"]
     },
     "contract": {
       "paths": [
         "contract/fixtures/**", "contract/cases/**", "contract/golden/**", "contract/schemas/**", "app/Sources/AfterTakeCore/Model/**",
-        "app/Sources/AfterTakeCore/Sync/LinkProtocol.swift", "windows/core/src/model/**", "windows/core/include/**"
+        "app/Sources/AfterTakeCore/Sync/LinkProtocol.swift", "windows/core/src/model/**", "windows/core/include/**",
+        "engine/src/aftertake_engine/_os.py", "engine/src/aftertake_engine/ai_marks.py", "engine/src/aftertake_engine/beat/io.py",
+        "engine/src/aftertake_engine/beat/normalize.py", "engine/src/aftertake_engine/beat/proposals.py", "engine/src/aftertake_engine/beats_map.py",
+        "engine/src/aftertake_engine/candidates.py", "engine/src/aftertake_engine/checkup.py", "engine/src/aftertake_engine/importer.py",
+        "engine/src/aftertake_engine/lyrics.py", "engine/src/aftertake_engine/melody.py", "engine/src/aftertake_engine/midi.py",
+        "engine/src/aftertake_engine/models.py", "engine/src/aftertake_engine/project.py", "engine/src/aftertake_engine/similar.py",
+        "engine/src/aftertake_engine/stems_custom.py", "engine/src/aftertake_engine/stems_runner_install.py", "engine/src/aftertake_engine/transcribe.py",
+        "app/Sources/AfterTake/Beat/BeatAudioDocument.swift", "app/Sources/AfterTake/Beat/BeatDocument.swift",
+        "app/Sources/AfterTake/Model/AppModel+MarkPersistence.swift", "app/Sources/AfterTake/Model/AppModel+Session.swift", "windows/core/src/files/**"
       ],
       "hard": ["engine-tests.mac", "engine-tests.win", "core-tests", "app-tests", "ios-tests", "win-build", "review"],
       "soft": []
@@ -92,11 +105,13 @@
     "audio": {
       "paths": [
         "engine/src/aftertake_engine/_native/**", "engine/src/aftertake_engine/_stretch_native.py", "engine/src/aftertake_engine/bands.py",
-        "engine/src/aftertake_engine/beat/mix.py", "engine/src/aftertake_engine/chain.py", "engine/src/aftertake_engine/codec.py",
+        "engine/src/aftertake_engine/beat/mix.py", "engine/src/aftertake_engine/candidates.py", "engine/src/aftertake_engine/chain.py", "engine/src/aftertake_engine/codec.py",
         "engine/src/aftertake_engine/donors.py", "engine/src/aftertake_engine/limiter.py", "engine/src/aftertake_engine/master.py",
-        "engine/src/aftertake_engine/spectral.py", "engine/src/aftertake_engine/stems*.py", "engine/src/aftertake_engine/subroformer.py",
-        "app/Sources/AfterTakeCore/Audio/**", "app/Sources/AfterTake/Beat/BeatChannelDSP.swift", "app/Sources/AfterTake/Beat/BeatMixer.swift",
-        "app/Sources/AfterTake/Beat/BeatRoomIR.swift", "app/Sources/AfterTake/Beat/BeatVoices.swift", "app/Sources/CFFTConvolver/**",
+        "engine/src/aftertake_engine/project.py", "engine/src/aftertake_engine/spectral.py", "engine/src/aftertake_engine/stems*.py", "engine/src/aftertake_engine/subroformer.py",
+        "app/Sources/AfterTakeCore/Audio/**", "app/Sources/AfterTake/Beat/BeatAudioClipLoader.swift", "app/Sources/AfterTake/Beat/BeatChannelDSP.swift",
+        "app/Sources/AfterTake/Beat/BeatMixer.swift", "app/Sources/AfterTake/Beat/BeatRecorder.swift", "app/Sources/AfterTake/Beat/BeatRoomIR.swift",
+        "app/Sources/AfterTake/Beat/BeatSampleLoader.swift", "app/Sources/AfterTake/Beat/BeatSchedule.swift", "app/Sources/AfterTake/Beat/BeatSoundBank.swift",
+        "app/Sources/AfterTake/Beat/BeatVoices.swift", "app/Sources/CFFTConvolver/**",
         "app/Sources/CTinySoundFont/**", "windows/core/src/audio/**", "windows/core/src/beat/**", "windows/core/native/**"
       ],
       "not": ["app/Sources/CFFTConvolver/README.md"],
@@ -114,7 +129,7 @@
       "soft": []
     },
     "judge": {
-      "paths": ["scripts/harness.py", "scripts/completion.py", "scripts/render.py", "contract/product/completion-policy.json", ".github/**", ".githooks/**"],
+      "paths": ["scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", "contract/product/completion-policy.json", ".github/**", ".githooks/**"],
       "hard": ["review", "engine-tests.mac", "engine-tests.win"],
       "soft": []
     },
@@ -150,7 +165,10 @@
       "soft": []
     },
     "win-tools": {
-      "paths": ["scripts/export-winui-*.py", "scripts/apply-translations.py", "scripts/generate-*.py", "scripts/check-core-exports.py", "scripts/*.ps1", "scripts/harness.py"],
+      "paths": [
+        "scripts/export-winui-*.py", "scripts/apply-translations.py", "scripts/generate-*.py", "scripts/check-core-exports.py", "scripts/*.ps1", "scripts/lint-winui-xaml-safety.py",
+        "scripts/harness.py", "scripts/completion.py", "scripts/fewer.py", "scripts/render.py", "scripts/tests/**"
+      ],
       "hard": ["win-build"],
       "soft": []
     },
@@ -243,10 +261,19 @@
       "why_not_hard": "들어 보는 일은 주인만 할 수 있다. 커밋마다 막으면 밤새 도는 에이전트가 전부 선다.",
       "leaves_open": "주인이 듣지 않은 곡"
     },
-    "eyes": {
+    "eyes.mac": {
       "kind": "soft",
       "level": "OWNER_ACK",
       "at_release": "hard",
+      "platform": "mac",
+      "why_not_hard": "보기 좋은지는 취향이고 기계가 못 정한다. 화면이 뜨고 도는지는 스모크가 이미 막는다.",
+      "leaves_open": "찍지 않은 화면과 상태"
+    },
+    "eyes.win": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "platform": "windows",
       "why_not_hard": "보기 좋은지는 취향이고 기계가 못 정한다. 화면이 뜨고 도는지는 스모크가 이미 막는다.",
       "leaves_open": "찍지 않은 화면과 상태"
     },
@@ -254,6 +281,7 @@
       "kind": "soft",
       "level": "OWNER_ACK",
       "at_release": "hard",
+      "platform": "windows",
       "record": "qa-win-live",
       "why_not_hard": "주인의 PC 한 대에서만 돌고, 공개 저장소라 셀프호스티드 러너를 둘 수 없다.",
       "leaves_open": "다른 PC"
@@ -262,6 +290,7 @@
       "kind": "soft",
       "level": "OWNER_ACK",
       "at_release": "hard",
+      "platform": "windows",
       "record": "qa-win-live",
       "why_not_hard": "RTX PC에서만 돈다. PC가 꺼져 있으면 모든 커밋이 막힌다.",
       "leaves_open": "다른 GPU"
@@ -270,6 +299,7 @@
       "kind": "soft",
       "level": "OWNER_ACK",
       "at_release": "hard",
+      "platform": "mac",
       "proven_by": "scripts/package-dmg.sh",
       "why_not_hard": "서명과 공증은 출시할 때 주인의 맥에서만 한다. 커밋에는 서명할 앱이 없다.",
       "leaves_open": "다른 맥"

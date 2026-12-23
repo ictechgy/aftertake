@@ -1,12 +1,13 @@
-# One run for each push. What changed decides which suites run (contract/product/completion-policy.json), and `completion`
+# One run for each push to main and to agent/**, and for each pull request. What changed decides which suites run (contract/product/completion-policy.json), and `completion`
 # is the one check that says a change is done: it reads what every other job came to and writes the receipt. On main
 # everything runs, so a hole in the policy shows there.
 #
 # An agent works on an `agent/<work>` branch; when its `completion` is green the same commits go to main.
 #
 # `--base auto` (scripts/completion.py, start_of) is where the change began, for every event below: a pull request's
-# base, main for a branch, and on main the commit it was at before the push. A first push, a push with no commit before it
-# and a run by hand have none: then it is the commit before HEAD.
+# base, main for a branch, and on main the commit it was at before the push. When nobody says (a run by hand on main, a new
+# main, a main that was written over) it is the last release: the commit before HEAD would leave out what came before it.
+# A release takes only a push's word (completion-status), never that of a run by hand or of a pull request's merge.
 name: ci
 
 on:

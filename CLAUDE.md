@@ -5,7 +5,7 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 ## Build and test
 - Engine: `cd engine && uv run pytest -q` (base deps stay minimal: `+mido`, `+python-stretch`; optional AI extras `--extra ml-onnx`, `--extra ml-mlx`)
 - App: `cd app && swift test`; bundle with `scripts/build-app.sh [--open]`
-- Before a commit: `python3 scripts/harness.py tier0` (seconds, no build; CI runs it for every push). It holds `contract/product/*.json` to the source: a new lane, tab, guide, AutomationId or `AFTERTAKE_*` name fails until it is written down there. `scripts/mac-ui-smoke.py` (Mac) and `AfterTake.exe --ui-smoke` through `harness.py ui-smoke` (Windows) walk through the real window on made-up songs. Never add a self-hosted runner: the repository is public.
+- Before a commit: `python3 scripts/harness.py tier0` (seconds, no build; CI runs it for every push to `main` and `agent/**`, and every pull request). It holds `contract/product/*.json` to the source: a new lane, tab, guide, AutomationId or `AFTERTAKE_*` name fails until it is written down there. `scripts/mac-ui-smoke.py` (Mac) and `AfterTake.exe --ui-smoke` through `harness.py ui-smoke` (Windows) walk through the real window on made-up songs. Never add a self-hosted runner: the repository is public.
 - To check the UI without screen-recording permission, use the snapshot env vars in README "Debugging" (a debug build, or `scripts/build-app.sh --test-hooks`).
 - Self-contained DMG (own Python engine, no uv): `scripts/build-lgpl-ffmpeg-mac.sh` once, then `scripts/package-dmg.sh --version X.Y.Z --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg` (clean tree, Developer ID); notarize only with `--notarize --keychain-profile` (it also needs `--sparkle-public-key` unless `--allow-no-sparkle-key`, and refuses the `--allow-*` / `--skip-smoke` test switches). Source builds are `com.coden.AfterTake.dev`.
 - Updates: Sparkle 2 is a dependency of the macOS `AfterTake` target only (never `AfterTakeCore` or iOS); `app/Package.resolved` pins it. `build-app.sh` embeds and signs `Sparkle.framework`; the app starts Sparkle only with a feed and a real key in Info.plist (`AppUpdater.isConfigured`). `scripts/make-appcast.sh --init-key` makes the EdDSA key (the private key stays in the keychain: never print, export or commit it), `--dmg ... --out appcast.xml` writes the signed feed.
@@ -15,7 +15,8 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 - Work on `agent/<work>` and push that. When `.github/workflows/ci.yml` is green there (`completion`), the same commits go to `main`. `harness.py plan` says beforehand what a change has to show; the gates are in `contract/product/completion-policy.json`.
 - What is not proven goes into the receipt (`--open "..."`), never only into a commit message or a report.
 - Never write an ack, a waiver or a `Reviewed-Tree:` line for your own work. A hard gate has no waiver.
-- Taking away a test, a check or an expected result is allowed and is shown: it calls a reviewer.
+- Changing a check (`scripts/tests`, the UI smokes) is a warning, `checks-changed`. Taking away a test, a check or an expected result is allowed and is shown: it calls a reviewer. So does any change to what judges: `scripts/{harness,completion,fewer,render}.py`, the policy, `.github/`, `.githooks/`.
+- A release is checked for its own platform: `verify-done --stage release --platform mac|windows`. The Windows release's tag has to be of the very commit the workflow runs on.
 
 ## Rules
 - Song folders are read-only. Use song data only for songs the user names, and work on copies (`import` copies audio into `projects/`).
