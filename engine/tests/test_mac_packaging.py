@@ -579,24 +579,25 @@ def _notarize(tmp_path: Path, says: dict, gh: bool = True) -> tuple:
 
 @pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
 def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
-    fine = {"completion-status": (0, "completion=PASS"), "previous-release": (0, "v9.8.6"), "verify-done": (0, "READY")}
+    last = "9" * 40                                      # the commit the last release is of, and not its name
+    fine = {"completion-status": (0, "completion=PASS"), "previous-release": (0, last), "verify-done": (0, "READY")}
     cases = {
         "passed": (fine, "must be an https URL", RELEASE_WORDS),
         "no-completion": ({**fine, "completion-status": (3, "completion=NOT_THERE")}, "completion has not passed on main", RELEASE_WORDS[:1]),
         "completion-failed": ({**fine, "completion-status": (1, "completion=FAIL")}, "completion has not passed on main", RELEASE_WORDS[:1]),
-        "nobody-listened": ({**fine, "verify-done": (3, "INCOMPLETE")}, "the owner's checks for the Mac app since v9.8.6 are not all there", RELEASE_WORDS),
+        "nobody-listened": ({**fine, "verify-done": (3, "INCOMPLETE")}, "are not all there", RELEASE_WORDS),
         "no-last-release": ({**fine, "previous-release": (1, "")}, "cannot tell what the last release of the Mac app was", RELEASE_WORDS[:2]),
     }
-    for name, (says, last, asked) in cases.items():
+    for name, (says, words, asked) in cases.items():
         folder = tmp_path / name
         folder.mkdir()
         said, commands = _notarize(folder, says)
-        assert last in said, (name, said)
+        assert words in said, (name, said)
         assert tuple(c.split(" ", 1)[0] for c in commands) == asked, (name, commands)
         if name == "passed":
             assert commands[0] == "completion-status --commit HEAD --repository ictechgy/aftertake --branch main"
             # the Mac's own checks and the shared ones, since the last release that had a DMG: not what only Windows waits for
-            assert commands[1:] == ["previous-release --tag v9.8.7 --platform mac --repository ictechgy/aftertake", "verify-done --stage release --platform mac --base v9.8.6"]
+            assert commands[1:] == ["previous-release --tag v9.8.7 --platform mac --repository ictechgy/aftertake", f"verify-done --stage release --platform mac --base {last}"]
     folder = tmp_path / "no-gh"
     folder.mkdir()
     said, commands = _notarize(folder, fine, gh=False)

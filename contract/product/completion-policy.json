@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "What a change has to show before anyone may call it done. scripts/harness.py plan and verify-done read it; tier0 holds it to the source: every file in git is in a class, every pattern still names a file, every gate has something that proves it. A class lists files and the gates they ask for (`*` stays in one folder, `**` does not). A hard gate cannot be waived. A soft gate says why it is not hard. A change is judged by this file and by the one it started from together, so taking a gate out here does not get that same change past it. A gate with a `platform` is waited for only by that platform's release (verify-done --stage release --platform).",
+  "about": "What a change has to show before anyone may call it done. scripts/harness.py plan and verify-done read it; tier0 holds it to the source: every file in git is in a class, every pattern still names a file, every gate has something that proves it. A class lists files and the gates they ask for (`*` stays in one folder, `**` does not). A hard gate cannot be waived. A soft gate says why it is not hard. A change is judged by this file and by the one it started from together, so taking a gate out here does not get that same change past it. A gate with a `platform` is waited for only by that platform's release (verify-done --stage release --platform --base).",
   "limits": {
     "waiver_days": 14,
     "waiver_renewals": 1,
@@ -88,7 +88,7 @@
         "engine/src/aftertake_engine/_os.py", "engine/src/aftertake_engine/ai_marks.py", "engine/src/aftertake_engine/beat/io.py",
         "engine/src/aftertake_engine/beat/normalize.py", "engine/src/aftertake_engine/beat/proposals.py", "engine/src/aftertake_engine/beats_map.py",
         "engine/src/aftertake_engine/candidates.py", "engine/src/aftertake_engine/checkup.py", "engine/src/aftertake_engine/importer.py",
-        "engine/src/aftertake_engine/lyrics.py", "engine/src/aftertake_engine/melody.py", "engine/src/aftertake_engine/midi.py",
+        "engine/src/aftertake_engine/lyrics.py", "engine/src/aftertake_engine/mcp_server.py", "engine/src/aftertake_engine/melody.py", "engine/src/aftertake_engine/midi.py",
         "engine/src/aftertake_engine/models.py", "engine/src/aftertake_engine/project.py", "engine/src/aftertake_engine/similar.py",
         "engine/src/aftertake_engine/stems_custom.py", "engine/src/aftertake_engine/stems_runner_install.py", "engine/src/aftertake_engine/transcribe.py",
         "app/Sources/AfterTake/Beat/BeatAudioDocument.swift", "app/Sources/AfterTake/Beat/BeatDocument.swift",

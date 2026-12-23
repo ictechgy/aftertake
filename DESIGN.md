@@ -56,7 +56,7 @@ Suno로 만든 곡을 다듬는 macOS 앱이다. 나중에는 작곡과 편집�
   - imageio-ffmpeg의 ffmpeg는 `--enable-gpl`(libx264, libx265) 빌드라 개발용으로만 쓴다. 공개 배포는 `--ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg`이고, 번들러는 GPL·nonfree·판별 불가 ffmpeg를 묶기 전에 거절한다.
 
 - 점검은 세 층이다(2026-12-22): 빌드 없이 몇 초(`scripts/harness.py tier0`), 푸시마다 도는 테스트와 실제 창(맥 `scripts/mac-ui-smoke.py`, Windows `AfterTake.exe --ui-smoke`), 출시 때 실제 PC와 맥에서 하는 점검. 기능, 화면 ID, 지켜야 할 것, 층별 점검은 `contract/product/*.json`에 적고 tier0가 소스와 맞는지 본다. 통과는 pass뿐이고, 건너뜀과 이 컴퓨터에서 못 돌림(`blocked_env`)은 통과로 세지 않는다.
-- 다 됐다는 말은 영수증이 한다(2026-12-23): `scripts/harness.py verify-done`이 바뀐 파일에 필요한 Hard 게이트를 `contract/product/completion-policy.json`에서 찾아 증거가 있는지 본다. 내 컴퓨터에서는 `READY`까지만 나오고 `DONE`은 CI의 `completion` 작업만 낸다. Hard는 미룰 수 없다. 듣기와 보기 같은 Soft는 주인이 `ack`나 `waive`로 답하고, 출시할 때는 그 플랫폼의 것과 공통인 것에 모두 답이 있어야 한다(`--stage release --platform mac|windows`).
+- 다 됐다는 말은 영수증이 한다(2026-12-23): `scripts/harness.py verify-done`이 바뀐 파일에 필요한 Hard 게이트를 `contract/product/completion-policy.json`에서 찾아 증거가 있는지 본다. 내 컴퓨터에서는 `READY`까지만 나오고 `DONE`은 CI의 `completion` 작업만 낸다. Hard는 미룰 수 없다. 듣기와 보기 같은 Soft는 주인이 `ack`나 `waive`로 답하고, 출시할 때는 그 플랫폼의 것과 공통인 것에 모두 답이 있어야 한다(`--stage release --platform mac|windows --base <지난 출시 커밋>`).
 
 ## 프로젝트 폴더 (`aftertake/projects/<slug>/`, git 제외)
 

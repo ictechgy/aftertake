@@ -16,7 +16,7 @@ macOS app for refining Suno songs (SwiftUI + AppKit in `app/`, Python engine + s
 - What is not proven goes into the receipt (`--open "..."`), never only into a commit message or a report.
 - Never write an ack, a waiver or a `Reviewed-Tree:` line for your own work. A hard gate has no waiver.
 - Changing a check (`scripts/tests`, the UI smokes) is a warning, `checks-changed`. Taking away a test, a check or an expected result is allowed and is shown: it calls a reviewer. So does any change to what judges: `scripts/{harness,completion,fewer,render}.py`, the policy, `.github/`, `.githooks/`.
-- A release is checked for its own platform: `verify-done --stage release --platform mac|windows`. The Windows release's tag has to be of the very commit the workflow runs on.
+- A release is checked for its own platform: `verify-done --stage release --platform mac|windows --base <prev-release-sha>` (the commit `harness.py previous-release` prints; without `--base` it is refused). The Windows release's tag has to be of the very commit the workflow runs on.
 
 ## Rules
 - Song folders are read-only. Use song data only for songs the user names, and work on copies (`import` copies audio into `projects/`).

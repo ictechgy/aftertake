@@ -5,7 +5,7 @@ change back, and nothing waives it) or soft (it is shown, and the owner answers 
 git tree, which is what was in the folder, not to a commit: a run before the commit still counts after it, and a changed
 message changes nothing.
 
-Python 3.9+, standard library only. Only completion_said and released_on ask GitHub anything, through gh. Nothing here changes
+Python 3.9+, standard library only. Only completion_said and previous_release ask GitHub anything, through gh. Nothing here changes
 the checkout.
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
+from urllib.parse import quote
 
 from fewer import TEST_FILE, beside, fewer_tests, is_test
 
@@ -30,6 +31,7 @@ EVIDENCE_VERSION = 2                                     # 2: the tree before an
 POLICY, ACKS = "contract/product/completion-policy.json", "contract/product/acks.json"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # where a first commit began
 FIXED = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")     # the full name of a tree or a commit: it never means anything else later
+HASH = re.compile(r"(?!0+\Z)[0-9a-f]{64}\Z")             # of a file: nothing but zeros is what somebody types who has none
 # Whose changes a second pair of eyes always reads (the owner's decision). Not in the policy file, which could drop it.
 REVIEWED_CLASSES = ("contract", "audio", "judge", "signing", "packaging")
 # Gates the rules below ask for by name.
@@ -72,6 +74,14 @@ def commit_of(ref: str, root: Path) -> str:
 
 def tree_of(ref: str, root: Path) -> str:
     return named(ref, "tree", root)
+
+
+def is_commit(name: object, root: Path) -> bool:
+    """The full name of a commit that is here. Of a tree's name git would also say which tree it is."""
+    try:
+        return bool(FIXED.match(str(name))) and said_once("cat-file", "-t", str(name), root=root) == "commit"
+    except LookupError:
+        return False
 
 
 def tree_now(root: Path) -> str:
@@ -222,6 +232,11 @@ class Start(NamedTuple):
     odd: tuple = ()                                      # what a reviewer has to know about it
 
 
+# Nobody says what a run is of: then it is of everything there is. The commit before HEAD would leave out what came before that
+# one, and a tag is no better: anybody can put one on a commit nobody reviewed, and the next change to a README would be done.
+ALL_OF_IT = Start(EMPTY_TREE, True)
+
+
 def start_of(base: str, root: Path, env: Optional[dict] = None) -> Start:
     """`auto` is what GitHub says about the event, for every event ci.yml runs on, and origin/main on a computer."""
     if base != "auto":
@@ -234,13 +249,13 @@ def start_of(base: str, root: Path, env: Optional[dict] = None) -> Start:
     if env.get("GITHUB_REF") != "refs/heads/main":
         main = commit_of("origin/main", root)
         # a branch that is a part of main already has no change of its own, and nothing is not what it would be done with
-        return all_of_it(root) if env.get("GITHUB_REF") and is_part_of("HEAD", main, root) else Start(main)
+        return ALL_OF_IT if env.get("GITHUB_REF") and is_part_of("HEAD", main, root) else Start(main)
     before = str(event.get("before") or "") if name == "push" else ""
     if not before.strip("0"):                            # all zeros: the branch is new. A run by hand has none either
-        return all_of_it(root)
+        return ALL_OF_IT
     if is_part_of(before, "HEAD", root):
         return Start(commit_of(before, root), True)
-    return all_of_it(root, (f"main이 고쳐 써짐: 앞에 있던 {before[:7]}이 이제 main에 없음",))
+    return ALL_OF_IT._replace(odd=(f"main이 고쳐 써짐: 앞에 있던 {before[:7]}이 이제 main에 없음",))
 
 
 def is_part_of(one: str, other: str, root: Path) -> bool:
@@ -251,26 +266,9 @@ def is_part_of(one: str, other: str, root: Path) -> bool:
         return False
 
 
-def all_of_it(root: Path, odd: tuple = ()) -> Start:
-    """Nobody says what this run is of: then it is of all since the last release. The commit before HEAD would leave out what
-    came before that one, and a change nobody reviewed would be done with the next change to a README."""
-    last = previous_release(root)
-    return Start(last if last == EMPTY_TREE else commit_of(f"refs/tags/{last}", root), True, odd)
-
-
 def began(base: str, head: str, root: Path) -> str:
     """The last commit both sides have. What main did since is not this change's."""
     return base if base == EMPTY_TREE else said_once("merge-base", base, head, root=root)
-
-
-def previous_release(root: Path, tag: str = "", released: Optional[set] = None) -> str:
-    """The newest v* tag before the commit checked out (not `tag`, the one being made), or the empty tree for a first release.
-    `released`: only these tags, the ones one platform was released at."""
-    here = commit_of("HEAD", root)
-    for name in say("tag", "--merged", "HEAD", "--list", "v*", "--sort=-v:refname", root=root).splitlines():
-        if name != tag and (released is None or name in released) and commit_of(f"refs/tags/{name}", root) != here:
-            return name
-    return EMPTY_TREE
 
 
 # -- what a change takes away -------------------------------------------------------------------------------------------
@@ -385,12 +383,14 @@ class Change:
         self.less = [*start.odd, *weaker(tree_of(self.began, root), self.tree, root)]
         self.acks = spec(text_at(self.tree, ACKS, root)).get("acks", [])
 
-    def counts(self, tree: object, gate: str) -> bool:
-        """A record is stale for a gate once a file that asks for the gate has changed since: the same globs say both."""
-        if tree == self.tree:
+    def counts(self, tree: object, gate: str, then: str = "") -> bool:
+        """A record is stale for a gate once a file that asks for the gate has changed since: the same globs say both. `then`: as
+        of that tree, and not as of what is here now."""
+        then = then or self.tree
+        if tree == then:
             return True
         try:
-            return gate not in self.rules.plan(changed_files(str(tree), self.tree, self.root))
+            return gate not in self.rules.plan(changed_files(str(tree), then, self.root))
         except LookupError:                              # a tree this clone does not have
             return False
 
@@ -544,9 +544,13 @@ def is_one_of(name: object, names: Iterable[object]) -> bool:
 
 def of_review(said: list[dict], author: str, change: Change, release: bool = False) -> Look:
     """An approval by somebody who wrote none of it, of a tree this change went through and nothing under review has changed
-    since. Whoever asked for changes has to say that it is fine now: an approval that counts for nothing (their own work, a
-    tree that is not in this change, one from before they asked) takes no such word back. One who has written here since they
-    asked cannot say so any more; then another reviewer's approval answers them.
+    since.
+
+    Whoever asked for changes has to come back and approve what it was by then: nobody else's approval takes that back, and
+    none of theirs that was out of date when they gave it (a tree that is not in this change, one from before they asked, one
+    with other files under review). If they have written here themselves since, they take back what they said and approve
+    nothing: somebody else still has to. And if the files are the ones they turned down again, what they approved in between is no
+    answer.
 
     Over a whole release one change's writer is another's reviewer. There an approval has to come from somebody who wrote
     nothing since the approval before it."""
@@ -557,39 +561,46 @@ def of_review(said: list[dict], author: str, change: Change, release: bool = Fal
     if not commits or commits[-1]["tree"] != change.tree:
         where[change.tree].append(len(commits) + 1)                      # what is in no commit yet
     everybody = {w for e in commits for w in e["writers"]}
-    asked: dict[str, tuple[int, dict]] = {}                              # who asked for changes and has no answer yet
+
+    def aged(tree: str, then: str) -> str:
+        """Why an approval of `tree` says nothing of `then`."""
+        if not change.counts(tree, "review", then):
+            return "마지막 변경 전에 검토함"
+        return "검토한 뒤에 또 약해짐" if tree != then and weaker(tree, then, change.root) else ""
+    asked: dict[str, tuple[int, dict]] = {}                              # who asked for changes, and when
+    answered: dict[str, dict] = {}                                       # and what they have approved since
     good, why, now, reviewed = [], "검토 기록 없음", 0, 0
     for r in said:
         if r["kind"] == "commit":
             now += 1
             continue
-        reviewer, wrote = str(r.get("reviewer") or ""), {w for e in commits[:now] for w in e["writers"]}
+        reviewer = str(r.get("reviewer") or "")
         key = re.sub(r"[\W_]", "", reviewer.casefold())
         at = max((n for n in where.get(r.get("tree"), ()) if n <= now or r.get("here")), default=0)
         if r.get("verdict") not in ("approve", "changes") or not key:
             why = f"못 읽는 검토 줄 ({r['file']})"
         elif r["verdict"] == "changes":
             asked[key] = (now, r)
-        elif is_one_of(reviewer, (r.get("author"), author, *({w for e in commits[reviewed:now] for w in e["writers"]} if release else everybody))):
-            why = "쓴 쪽이 스스로 검토함"
+            answered.pop(key, None)
         elif not at:
             why = f"이 변경에 없는 트리를 검토함 ({str(r.get('tree'))[:12]})"
         else:
-            reviewed = max(reviewed, at)
-            good.append(r)
-            for k, (since, veto) in list(asked.items()):
-                if at >= since and (k == key or is_one_of(veto["reviewer"], (veto.get("author"), author, *wrote))):
-                    del asked[k]
-    for _, veto in asked.values():
-        return Look(FAIL, f"{veto['reviewer']}: 고치라고 함", veto)
+            if key in asked and at >= asked[key][0] and not aged(r["tree"], commits[now - 1]["tree"] if at <= now else change.tree):
+                answered[key] = r
+            if is_one_of(reviewer, (r.get("author"), author, *({w for e in commits[reviewed:now] for w in e["writers"]} if release else everybody))):
+                why = "쓴 쪽이 스스로 검토함"
+            else:
+                reviewed = max(reviewed, at)
+                good.append(r)
+    for key, (_, veto) in asked.items():
+        fine = answered.get(key)
+        if not fine or (change.counts(veto.get("tree"), "review") and not change.counts(fine["tree"], "review")):
+            return Look(FAIL, f"{veto['reviewer']}: 고치라고 함", veto)
     for r in reversed(good):
-        if not change.counts(r["tree"], "review"):
-            stale = "마지막 변경 전에 검토함"
-        elif r["tree"] != change.tree and weaker(r["tree"], change.tree, change.root):
-            stale = "검토한 뒤에 또 약해짐"
-        else:
+        old = aged(r["tree"], change.tree)
+        if not old:
             return Look(PASS, str(r["reviewer"]), r)
-        why = stale if r is good[-1] else why
+        why = old if r is good[-1] else why
     return Look(NOT_RUN, why)
 
 
@@ -611,17 +622,49 @@ def waived_since_look(gate: str, acks: list[dict]) -> int:
     return count
 
 
-def is_proof(proof: object) -> bool:
-    """What `ack --file` writes down of a result: its name, its hash and the commit it is of."""
-    return isinstance(proof, dict) and bool(proof.get("file")) and bool(re.fullmatch(r"[0-9a-f]{64}", str(proof.get("sha256")))) and bool(FIXED.match(str(proof.get("commit"))))
+# What a run of scripts/qa-win-live.ps1 has to say for each gate it answers, besides its whole walk through the window.
+LIVE_QA = {"win-live-qa": ("gui_status",), "win-gpu-stems": ("gui_status", "gpu_bench_status")}
+NONE_OF = ("gui_failed", "gui_missing", "crash_log_lines")
+
+
+def live_qa_problems(gate: str, result: object) -> list[str]:
+    """Why a qa-result.json is no pass for a gate. Its status alone is a word: what it counted has to say the same."""
+    if not isinstance(result, dict) or result.get("kind") != "qa-win-live":
+        return ["it is no result of scripts/qa-win-live.ps1"]
+    found = [f"{key} is {result.get(key)}" for key in LIVE_QA.get(gate, ("gui_status",)) if result.get(key) != "PASS"]
+    found += [f"{key} is {result.get(key)}" for key in ("exit_code", "crash_log_lines") if type(result.get(key)) is not int or result[key] != 0]
+    if not (isinstance(result.get("gui_passed"), list) and result["gui_passed"]):
+        found.append("gui_passed names no step that passed")
+    found += [f"{key} is {show(result.get(key))}, and not an empty list" for key in ("gui_failed", "gui_missing") if result.get(key) != []]
+    if result.get("git_dirty") is not False:
+        found.append("the bundle was made with changes that are in no commit, or does not say")
+    if not FIXED.match(str(result.get("git_commit"))):
+        found.append("it does not say which commit the bundle was made from")
+    found += [f"{key} is no hash of a file" for key in ("exe_sha256", "app_sha256") if not HASH.match(str(result.get(key)))]
+    return found
+
+
+def proof_of(gate: str, name: str, sha: str, result: dict) -> dict:
+    """What `ack --file` writes down of a result that passed. acks.json is public: hashes and counts, and none of the names, paths
+    and rows that are in the file."""
+    return {"file": name, "qa_sha256": sha, "commit": result["git_commit"], "exe_sha256": result["exe_sha256"], "app_sha256": result["app_sha256"],
+            **{key: result[key] for key in LIVE_QA.get(gate, ("gui_status",))}, "gui_passed": len(result["gui_passed"]), "gui_failed": len(result["gui_failed"]),
+            "gui_missing": len(result["gui_missing"]), "crash_log_lines": result["crash_log_lines"]}
+
+
+def is_proof(gate: str, proof: object) -> bool:
+    """Whether that is all there, and says what a pass says. What it cannot say is that the file was ever there: the owner does."""
+    if not isinstance(proof, dict):
+        return False
+    counts = {key: proof.get(key) for key in ("gui_passed", *NONE_OF)}
+    return bool(proof.get("file") and FIXED.match(str(proof.get("commit"))) and all(HASH.match(str(proof.get(key))) for key in ("qa_sha256", "exe_sha256", "app_sha256"))
+                and all(proof.get(key) == "PASS" for key in LIVE_QA.get(gate, ("gui_status",)))
+                and all(type(n) is int for n in counts.values()) and counts["gui_passed"] > 0 and not any(counts[key] for key in NONE_OF))
 
 
 def is_proven(record: dict, root: Path) -> bool:
     """The result it names is of a commit that is here, with the very tree the record is of."""
-    try:
-        return is_proof(record.get("proof")) and tree_of(record["proof"]["commit"], root) == record["tree"]
-    except LookupError:
-        return False
+    return is_proof(record["gate"], record.get("proof")) and is_commit(record["proof"]["commit"], root) and tree_of(record["proof"]["commit"], root) == record["tree"]
 
 
 def check_acks(acks: list, rules: Rules, today: Optional[datetime.date] = None) -> list[str]:
@@ -653,8 +696,8 @@ def check_acks(acks: list, rules: Rules, today: Optional[datetime.date] = None) 
             found.append(f"{where}: made before the one above it. Records are added at the end")
         elif what == "ack" and not FIXED.match(str(a.get("tree"))):
             found.append(f"{where}: an ack is of a tree")
-        elif what == "ack" and rules.said(gate, "record") and not is_proof(a.get("proof")):
-            found.append(f"{where}: {gate} is answered with a result (harness.py ack {gate} --file), and this has none")
+        elif what == "ack" and rules.said(gate, "record") and not is_proof(gate, a.get("proof")):
+            found.append(f"{where}: {gate} is answered with a result that passed (harness.py ack {gate} --file), and this has none")
         elif what == "waiver" and not 1 <= (until - made).days <= limits["waiver_days"]:
             found.append(f"{where}: a waiver lasts 1 to {limits['waiver_days']} days")
         elif what == "waiver" and waived_since_look(gate, good) > limits["waiver_renewals"]:
@@ -688,7 +731,7 @@ def of_owner(gate: str, change: Change, today: datetime.date, release: bool = Fa
     if not change.counts(a["tree"], gate):
         return no, "확인한 뒤에 바뀜"
     if change.rules.said(gate, "record") and not is_proven(a, change.root):
-        return no, "증명에 적힌 커밋의 트리가 아님"
+        return no, "증명에 적힌 것이 여기 있는 커밋이 아니거나 그 트리가 아님"
     return "ACKED", a["note"]
 
 
@@ -715,22 +758,6 @@ def waiver(gate: str, note: str, days: int, today: datetime.date) -> dict:
 
 def ack(gate: str, note: str, tree: str, today: datetime.date, proof: Optional[dict] = None) -> dict:
     return {"gate": gate, "what": "ack", "made": today.isoformat(), "tree": tree, "note": note.strip(), **({"proof": proof} if proof else {})}
-
-
-# What a run of scripts/qa-win-live.ps1 has to say for each gate it answers.
-LIVE_QA = {"win-live-qa": ("gui_status",), "win-gpu-stems": ("gpu_bench_status",)}
-
-
-def live_qa_problems(gate: str, result: dict) -> list[str]:
-    found = [f"{key} is {result.get(key)}" for key in LIVE_QA.get(gate, ()) if result.get(key) != "PASS"]
-    found += [f"{key} is {result.get(key)}" for key in ("exit_code", "crash_log_lines") if result.get(key) != 0]
-    if result.get("git_dirty") is not False:
-        found.append("the bundle was made with changes that are in no commit, or does not say")
-    if result.get("kind") != "qa-win-live":
-        found.append("it is no result of scripts/qa-win-live.ps1")
-    if not FIXED.match(str(result.get("git_commit"))):
-        found.append("it does not say which commit the bundle was made from")
-    return found
 
 
 # -- the verdict ---------------------------------------------------------------------------------------------------------
@@ -772,7 +799,7 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
             found = Look(NOT_RUN, "CI만 돌림")
         # Only for a run that said it could not: one that failed, or said nothing, is not answered from elsewhere.
         mine = stands_in(about["or_record"], gate, change, today) if found.record.get("blocked") and about.get("or_record") else None
-        return Look(PASS, f"주인 PC의 {about['or_record']} ({mine['proof']['file']} {mine['proof']['sha256'][:12]})") if mine else found
+        return Look(PASS, f"주인 PC의 {about['or_record']} ({mine['proof']['file']} {mine['proof']['qa_sha256'][:12]})") if mine else found
 
     def here(gate: str, about: dict) -> bool:
         return gate in ("tier0", "review") or bool(about.get("step") and about.get("system") in (None, system))
@@ -802,6 +829,8 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
                 soft.append({"gate": "waived-again", "status": "WARN", "why": f"{gate}: 보지 않고 {waived_since_look(gate, change.acks)}번째 미룸"})
         else:
             soft.append({"gate": gate, "status": "WARN", "why": some(files)})
+    if release and not change.changed:                   # nobody was asked anything, and that is no answer
+        hard.append({"gate": "base", "status": NOT_RUN, "why": f"{change.began[:12]}부터 바뀐 파일이 없음: --base는 지난 출시의 커밋"})
     outside = [f for f in change.changed if expect and not any(glob(p).match(f) for p in expect)]
     if outside:
         soft.append({"gate": "scope", "status": "WARN", "why": f"말한 범위 밖: {some(outside)}"})
@@ -924,16 +953,37 @@ def ask_github(path: str) -> object:
 ASSETS = {"mac": re.compile(r"\.dmg\Z"), "windows": re.compile(r"win-x64(-setup\.exe|\.zip)\Z")}
 
 
-def released_on(platform: str, repository: str, ask: Callable = ask_github) -> set[str]:
-    """The tags a platform was released at. A release that has only the Mac app did not ask for the Windows checks: what changed
-    for Windows since is still to be looked at when Windows is released next."""
+def published(platform: str, repository: str, ask: Callable = ask_github) -> list[str]:
+    """The tags a platform was released at, the newest first. Not a draft, and not a release whose file never arrived: GitHub
+    lists an upload that broke off too, with no bytes. One that has only the Mac app did not ask for the Windows checks: what
+    changed for Windows since is still to be looked at when Windows is released next."""
+    names = [ASSETS[p] for p in PLATFORMS if platform in (p, "all")]
+
+    def arrived(asset: dict) -> bool:
+        return asset.get("state", "uploaded") == "uploaded" and (asset.get("size") or 0) > 0 and any(name.search(str(asset.get("name"))) for name in names)
     found, page = [], 1
     while True:
         rows = ask(f"repos/{repository}/releases?per_page=100&page={page}")
-        found += rows
+        found += [r for r in rows if not r.get("draft") and any(map(arrived, r.get("assets") or []))]
         if len(rows) < 100:
-            return {str(r["tag_name"]) for r in found if not r.get("draft") and any(ASSETS[platform].search(str(a.get("name"))) for a in r.get("assets") or [])}
+            return [str(r["tag_name"]) for r in sorted(found, key=lambda r: str(r.get("published_at") or ""), reverse=True)]
         page += 1
+
+
+def previous_release(root: Path, repository: str, platform: str = "all", tag: str = "", ask: Callable = ask_github) -> str:
+    """The commit of the last release of a platform that is a part of HEAD, or the empty tree when there was none. `tag` is the
+    one being made. What GitHub has at the tag counts, and never a tag of this clone: that one can be anywhere, and so can its
+    name be later. So the answer is a commit's own name."""
+    here = commit_of("HEAD", root)
+    for name in published(platform, repository, ask):
+        if name == tag:
+            continue
+        at = str(ask(f"repos/{repository}/commits/tags/{quote(name, safe='')}").get("sha"))
+        if not re.fullmatch(r"[0-9a-f]{40}", at):
+            raise LookupError(f"GitHub does not say which commit {name} is of: {at}")
+        if at != here and is_commit(at, root) and is_part_of(at, here, root):
+            return at
+    return EMPTY_TREE
 
 
 def completion_said(commit: str, repository: str, branch: str = "", ask: Callable = ask_github) -> Look:

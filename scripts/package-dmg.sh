@@ -37,7 +37,7 @@
 #   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
 #                        (a profile saved with `xcrun notarytool store-credentials`). Asks first, through gh, whether
 #                        ci.yml's `completion` passed for this commit on main, and whether the owner's checks since the
-#                        last release are there (scripts/harness.py verify-done --stage release)
+#                        last release are there (scripts/harness.py verify-done --stage release --base <that commit>)
 #   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
 #   --sparkle-feed-url   the appcast the app checks (default
 #                        https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml)

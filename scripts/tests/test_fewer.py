@@ -99,6 +99,61 @@ class Fewer(unittest.TestCase):
         self.assertEqual(self.found({PY: py("test_one", "test_two")}, {PY: py("test_one"), other: py(f"{SKIP}\ntest_two")}), [f"{other}: test_two: 건너뛰는 곳 1개 늘어남"])
         self.assertEqual(self.found({PY: "def test_one():\n    assert 1\n"}, {PY: "class TestA:\n    def test_one(self):\n        assert 1\n"}), [])
 
+    def test_a_test_where_its_runner_does_not_look_is_gone(self):
+        two, rest = "def test_two():\n    assert 2\n", py("test_one")
+        gone = [f"{PY}: 시험 test_two 없어짐"]
+        for path in ("engine/tests/helper.py", "engine/tests/a_test_of.py", "scripts/tests/test_b.py", "app/Tests/test_b.py", "engine/src/test_b.py"):
+            self.assertEqual(self.found({PY: rest + two}, {PY: rest, path: two}), gone, path)       # a file nobody runs, or whose runner wants a class
+        for path in ("engine/tests/test_b.py", "engine/tests/b_test.py", "engine/tests/more/test_b.py"):
+            self.assertEqual(self.found({PY: rest + two}, {PY: rest, path: two}), [], path)
+        self.assertEqual(self.found({PY: rest + two}, {"engine/tests/a.py": rest + two}), [f"{PY}: 시험 test_one 없어짐", *gone])       # the whole file, under another name
+        self.assertEqual(self.found({"engine/tests/helper.py": two}, {}), [])                        # and it was none there before
+        # a class that is no test's
+        def held(name: str) -> str:
+            return f"class {name}:\n    def test_two(self):\n        assert 2\n"
+        self.assertEqual(self.found({PY: held("TestA")}, {PY: held("Helper")}), [f"{PY}: 시험 TestA.test_two 없어짐"])
+        self.assertEqual(self.found({PY: held("TestA")}, {PY: held("Helper(TestCase)")}), [])
+        unit = "scripts/tests/test_b.py"
+        self.assertEqual(self.found({unit: held("A(unittest.TestCase)")}, {unit: held("TestA")}), [f"{unit}: 시험 A.test_two 없어짐"])
+        swift = "final class ATests: XCTestCase {\n    func testOne() {\n    }\n}\n"
+        for now in (swift.replace(": XCTestCase", ""), "func testOne() {\n}\n", swift.replace("func", "private func"), swift.replace("testOne()", "testOne(_ n: Int)")):
+            self.assertEqual(self.found({SWIFT: swift}, {SWIFT: now}), [f"{SWIFT}: 시험 ATests.testOne 없어짐"], now)
+        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: swift.replace("final class ATests: XCTestCase", "extension ATests")}), [])
+        self.assertEqual(self.found({RS: "#[test]\nfn one() {}\n"}, {"windows/core/examples/a.rs": "#[test]\nfn one() {}\n"}), [f"{RS}: 시험 one 없어짐"])
+
+    def test_what_is_in_a_comment_is_not_there(self):
+        live = "Assert ($a -eq 1) 'one'\nAssert ($b -eq '#') \"two # `\" three\"   # why\nAssert ($c) 'it''s'\n"
+        for now in (live.replace("Assert ($c)", "# Assert ($c)"), live.replace("Assert ($c)", "#Assert ($c)"), live.replace("Assert ($c) 'it''s'\n", "<#\nAssert ($c) 'it''s'\n#>\n"),
+                    live.replace("Assert ($c)", "Write-Host 1 # Assert ($c)"), live.replace("Assert ($c) 'it''s'\n", "$x = 'Assert ($c)'\n"), live.replace("Assert ($c) 'it''s'\n", "$x = @'\nAssert ($c) 1\n'@\n")):
+            self.assertEqual(self.found({PS1: live}, {PS1: now}), [f"{PS1}: 점검 1개 줄어듦"], now)
+        self.assertEqual(self.found({PS1: live}, {PS1: "# Assert ($z) 'new'\n" + live.replace("# why", "# why not")}), [])
+        checks = "Check(a);\nCheck(b, \"// no\"); // Check(c)\nCheck(c, @\"C:\\\");\n"
+        for now in (checks.replace("Check(a)", "// Check(a)"), checks.replace("Check(a);", "/* Check(a);\n*/"), checks.replace("Check(a)", "Say(\"Check(a)\")")):
+            self.assertEqual(self.found({CS: checks}, {CS: now}), [f"{CS}: 점검 1개 줄어듦"], now)
+        self.assertEqual(self.found({PY: py("test_one", "test_two")}, {PY: py("test_one", "test_two").replace("def test_two", "# def test_two")}), [f"{PY}: 시험 test_two 없어짐"])
+        self.assertEqual(self.found({PY: py("test_one", "test_two")}, {PY: py("test_one") + "OLD = '''\n" + py("test_two") + "'''\n"}), [f"{PY}: 시험 test_two 없어짐"])
+        swift = "final class ATests: XCTestCase {\n    func testOne() {\n    }\n\n    func testTwo() {\n        run(\"/* \")\n    }\n}\n"
+        self.assertEqual(self.found({SWIFT: swift}, {SWIFT: swift.replace("    func testOne() {\n    }\n", "    /*\n    func testOne() {\n    }\n    */\n")}), [f"{SWIFT}: 시험 ATests.testOne 없어짐"])
+        rust = "#[test]\nfn one() { let q = '\"'; }\n\n#[test]\nfn two() {}\n"
+        self.assertEqual(self.found({RS: rust}, {RS: rust.replace("#[test]\nfn two() {}\n", "/*\n#[test]\nfn two() {}\n*/\n")}), [f"{RS}: 시험 two 없어짐"])
+        # a skip that was only a comment, and is one now
+        self.assertEqual(self.found({PY: py(f"# {SKIP}\ntest_one")}, {PY: py(f"{SKIP}\ntest_one")}), [f"{PY}: test_one: 건너뛰는 곳 1개 늘어남"])
+        self.assertEqual(self.found({PY: py("test_one")}, {PY: py(f"# {SKIP}\ntest_one")}), [])
+
+    def test_a_skip_under_another_name(self):
+        old = {PY: py("test_one", "test_two")}
+        skip = "sk" + "ip"
+        for take, mark in ((f"from unittest import {skip}", f"@{skip}('x')"), (f"from unittest import mock, {skip}If", f"@{skip}If(True, 'x')"), (f"from unittest import {skip}Unless as only", "@only(False, 'x')"),
+                           (f"from unittest import (\n    TestCase,  # both\n    {skip} as no,\n)", "@no('x')"), (f"from unittest import mock, \\\n    {skip}", f"@{skip}('x')"),
+                           ("import unittest as u", f"@u.{skip}('x')"), ("from pytest import mark", f"@mark.{skip}(reason='x')"), ("from pytest import mark as m", f"@m.{skip}if(True, reason='x')"),
+                           ("import json, pytest as pt", f"@pt.mark.{skip}"), ("from unittest import *", f"@{skip}('x')"), ("from unittest import expected" + "Failure as later", "@later")):
+            self.assertEqual(self.found(old, {PY: py("test_one", f"{mark}\ntest_two", head=f"import pytest\n{take}\n")}), [f"{PY}: test_two: 건너뛰는 곳 1개 늘어남"], take)
+            self.assertEqual(self.found(old, {PY: py("test_one", "test_two", head=f"import pytest\n{take}\n")}), [], take)              # taken, and used by nobody
+        inside = py("test_one") + "def test_two():\n    no()\n    assert 1\n"
+        self.assertEqual(self.found(old, {PY: f"from pytest import {skip} as no\n{inside}"}), [f"{PY}: test_two: 건너뛰는 곳 1개 늘어남"])
+        self.assertEqual(self.found(old, {PY: f"from unittest import {skip}\n" + py("test_one", "test_two").replace("    assert 1", f"    run({skip}=1, a.{skip}, '{skip}')")}), [])
+        self.assertEqual(self.found(old, {PY: py("test_one", "test_two") + "__test" + "__ = False\n"}), [f"{PY}: test_one: 건너뛰는 곳 1개 늘어남", f"{PY}: test_two: 건너뛰는 곳 1개 늘어남"])
+
     def test_words_in_a_text_are_no_tests(self):
         text = 'def test_one():\n    assert run("""\ndef test_not():\n    pass\nclass Nothing:\n    pass\n""")\n    assert 2\n'
         self.assertEqual(list(f.tests_in({PY: text})), [(PY, "test_one")])
@@ -109,7 +164,7 @@ class Fewer(unittest.TestCase):
         files = subprocess.run(["git", "ls-files", "-z"], cwd=SCRIPTS.parent, stdout=subprocess.PIPE, check=True).stdout.decode("utf-8").split("\0")
         texts = {p: (SCRIPTS.parent / p).read_text(encoding="utf-8") for p in files if f.is_test(p) and p.endswith((".py", ".swift", ".rs")) and (SCRIPTS.parent / p).is_file()}
         found = f.tests_in(texts)
-        for suffix, pattern in ((".py", r"(?m)^(?:    )?(?:async )?def test_\w+"), (".swift", r"(?m)^[ \t]*(?:@\w+ )*(?:\w+ )*func test\w+"), (".rs", r"(?m)^[ \t]*#\[(?:\w+::)*test\]")):
+        for suffix, pattern in ((".py", r"(?m)^(?:    )?(?:async )?def test_\w+"), (".swift", r"(?m)^[ \t]*(?:@\w+ )*(?:\w+ )*func test\w+\(\)"), (".rs", r"(?m)^[ \t]*#\[(?:\w+::)*test\]")):
             seen, there = sum(len(v) for (p, _), v in found.items() if p.endswith(suffix)), sum(len(re.findall(pattern, t)) for p, t in texts.items() if p.endswith(suffix))
             self.assertGreater(seen, 100, suffix)
             self.assertEqual(seen, there, suffix)

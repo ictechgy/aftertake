@@ -6,7 +6,8 @@
 #
 # `--base auto` (scripts/completion.py, start_of) is where the change began, for every event below: a pull request's
 # base, main for a branch, and on main the commit it was at before the push. When nobody says (a run by hand on main, a new
-# main, a main that was written over) it is the last release: the commit before HEAD would leave out what came before it.
+# main, a main that was written over) it is the beginning: the commit before HEAD would leave out what came before it, and so
+# would a tag, which anybody can put on a commit nobody reviewed.
 # A release takes only a push's word (completion-status), never that of a run by hand or of a pull request's merge.
 name: ci
 

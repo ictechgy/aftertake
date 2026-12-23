@@ -1,11 +1,13 @@
 """What a change takes away from the tests: each test is held to itself, by its file, its class and its name.
 
-A test that is gone and is in no other place either is gone, whatever else has its name. A test that is skipped where it was
-not before is skipped more, whoever says so: its own mark, its class, its module, what runs before it, or a helper it calls. A
-new test takes nothing away, however it is marked. Two of the languages have no named tests here (C# in Core.Tests, and
-PowerShell): there the checks are counted.
+A test that is gone and is in no other place either is gone, whatever else has its name; and one that went where its runner does
+not look (a helper's file, a class that is no test's, a comment) is gone too. A test that is skipped where it was not before is
+skipped more, whoever says so: its own mark, its class, its module, what runs before it, or a helper it calls. A new test takes
+nothing away, however it is marked. Two of the languages have no named tests here (C# in Core.Tests, and PowerShell): there the
+checks are counted.
 
-Not found here, and a reviewer's to see: a test whose name stays and whose body asks less, and a check swapped for a weaker one.
+Not found here, and a reviewer's to see: a test whose name stays and whose body asks less, a check swapped for a weaker one, and
+one that is still there and is never reached (`if ($false)`).
 
 Python 3.9+, standard library only. Words in, words out: nothing here reads a file or asks git.
 """
@@ -17,7 +19,7 @@ from pathlib import PurePosixPath
 from typing import Iterable, NamedTuple, Optional
 
 TEST_FILE = re.compile(r"(^|/)(tests|[\w.]*Tests)/|_tests\.rs$|/UiSmoke\.cs$")
-SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|unittest\.skip|expectedFailure|SkipTest\b|skipTest\("
+SKIPS = re.compile(r"XCTSkip|XCTExpectFailure|pytest\.skip|pytest\.xfail|mark\.skip|mark\.xfail|importorskip|collect_ignore|unittest\.skip|expectedFailure|SkipTest\b|skipTest\(|__test__\s*=\s*False"
                    r"|\.disabled\(|\.enabled\(|#\[ignore|cfg_attr\([^\]]*\bignore\b|#!?\[cfg\((?!test\)\])")
 CHECKS = {".cs": re.compile(r"\bCheck\("), ".ps1": re.compile(r"(?<![-\w])Assert(?:-\w+)?[ \t]+[(\[${'\"]")}
 # What begins a part of a file, and what is written above it and belongs to it.
@@ -29,8 +31,9 @@ DECLARES = {
 }
 ABOVE = {".py": "@", ".swift": "@", ".rs": "#["}
 FUNCTIONS = ("def", "func", "fn")
+XCTEST = re.compile(r"(?!.*\b(?:private|fileprivate|static|class)\s.*\bfunc\b).*\bfunc\s+test\w*\s*\(\s*\)")       # XCTest calls no other
 BEFORE_EACH = re.compile(r"setUp(WithError|Class|Module)?$|setup_(method|function|class|module)$|asyncSetUp$")      # what these skip, all of theirs skip
-GOES_ON = (")", "]", "}", "#", "//", "*")                 # at the margin, and still inside what is open
+GOES_ON = (")", "]", "}", "#")                            # at the margin, and still inside what is open
 NAMED = re.compile(r"[ \t]*(?:(?:private|static|let|var)\s+)*(\w+)[ \t]*(?::[^=\n]+)?=(?!=)")
 
 
@@ -46,45 +49,82 @@ class Part(NamedTuple):
     head: int = 0                                        # how many of them stand above it, with its own
 
 
-# What begins a text of several lines, and ends it. In Swift nothing comes after it on its line, or it is a part of a raw text.
-OPENS = {".py": re.compile(r"\"\"\"|'''"), ".swift": re.compile(r"\"\"\"(?=[ \t]*$)"), ".rs": re.compile(r"\br(#+)\"")}
+# What is no code: comments (c), and what stands in quotes. The first to begin counts, as in the languages themselves.
+QUOTED, LINES = r'"(?:\\.|[^"\\\n])*"', r"/\*.*?(?:\*/|\Z)"
+NO_CODE = {suffix: re.compile(pattern, re.S) for suffix, pattern in {
+    ".py": rf"(?P<c>#[^\n]*)|\"\"\"(?:\\.|[^\\])*?\"\"\"|'''(?:\\.|[^\\])*?'''|{QUOTED}|'(?:\\.|[^'\\\n])*'",
+    ".swift": rf"(?P<c>//[^\n]*|{LINES})|\"\"\"[ \t\r]*\n(?:\\.|[^\\])*?\"\"\"|(#+)(?:\"\"\"[ \t\r]*\n.*?\"\"\"|\"[^\n]*?\")\2|{QUOTED}",
+    ".rs": rf"(?P<c>//[^\n]*|{LINES})|\bb?r(#*)\".*?\"\2|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\\n])'",
+    ".cs": rf"(?P<c>//[^\n]*|{LINES})|(\"\"\"+).*?\2|(?:@\$?|\$@)\"(?:\"\"|[^\"])*\"|{QUOTED}|'(?:\\.|[^'\\\n])+'",
+    ".ps1": r"(?P<c><#.*?(?:#>|\Z)|(?<![^\s;(){}|,&])#[^\n]*)|@\"[ \t\r]*\n.*?\n\"@|@'[ \t\r]*\n.*?\n'@|\"(?:`.|\"\"|[^\"`])*\"|'(?:''|[^'])*'",
+}.items()}
+# What a Python file takes from the two that skip, maybe under another name.
+TAKES = re.compile(r"(?m)^([ \t]*)(?:from[ \t]+(unittest|pytest)[ \t]+import[ \t]*(\([^)]*\)|[^\n;]+)|import[ \t]+([^\n;]+))")
+LENDS = {"unittest": ("skip", "skipIf", "skipUnless", "expectedFailure", "SkipTest"), "pytest": ("skip", "xfail", "importorskip", "mark")}
 
 
-def closes(line: str, quote: str, suffix: str) -> str:
-    """The end this line still waits for: it is in a text of several lines. "" when it is in none."""
-    at = 0
-    while True:
-        if quote:
-            end = line.find(quote, at)
-            if end < 0:
-                return quote
-            at, quote = end + len(quote), ""
-        else:
-            begins = OPENS[suffix].search(line, at)
-            if not begins:
-                return ""
-            at, quote = begins.end(), '"' + begins[1] if suffix == ".rs" else begins[0]
+def code_of(path: str, text: Optional[str]) -> str:
+    """The file as the one who runs it reads it: no comments, nothing in the quotes, and in Python what skips by its whole name
+    (`from unittest import skip as no` makes `@no` a `@unittest.skip`)."""
+    suffix = PurePosixPath(path).suffix
+    if suffix not in NO_CODE or not text:
+        return ""
+    text = NO_CODE[suffix].sub(lambda m: " " if m["c"] else '""', text)
+    if suffix != ".py":
+        return text
+    whole: dict[str, str] = {}
+
+    def take(m: "re.Match[str]") -> str:
+        for name, other in re.findall(r"([\w.]+|\*)(?:\s+as\s+(\w+))?", m[3] or m[4]):
+            if not m[2]:
+                whole.update({other: name} if other and name in LENDS else {})
+            elif name == "*":
+                whole.update({n: f"{m[2]}.{n}" for n in LENDS[m[2]]})
+            elif name in LENDS[m[2]]:
+                whole[other or name] = f"{m[2]}.{name}"
+        return f"{m[1]}pass"                             # taking it skips nobody yet
+    text = TAKES.sub(take, text.replace("\\\n", " "))
+    return re.sub(rf"(?<![\w.])(?:{'|'.join(whole)})\b(?![ \t]*=[^=])", lambda m: whole[m[0]], text) if whole else text
+
+
+# What the runners read, each by its own rule: the files, and the classes in them. A test that is anywhere else nobody runs.
+SOME_BASE = r"class\s+\w+\s*\(\s*(?!\))"
+RUN = [(re.compile(files), classes and re.compile(classes), alone) for files, classes, alone in (
+    (r"engine/tests/(?:.*/)?(?:test_[^/]*|[^/]*_test)\.py\Z", rf"class\s+Test|{SOME_BASE}", True),                  # pytest
+    (r"scripts/tests/test[^/]*\.py\Z", SOME_BASE, False),                                                           # unittest discover
+    (r"(?:app|ios)/Tests/.*\.swift\Z", r"\bclass\s+\w+[^{]*:|\bextension\s", False),                                # XCTest
+    (r"windows/core/(?!examples/|benches/).*\.rs\Z", "", True),                                                     # cargo test
+)]
+
+
+def is_run(path: str, part: "Part", scopes: dict) -> bool:
+    """Whether a runner finds this test: by its file, and by the class it is in (`alone`: it may be in none)."""
+    for files, classes, alone in RUN:
+        if files.match(path):
+            own = scopes.get(part.inside[-1])
+            head = own.lines[own.head - 1] if own and own.name else ""
+            return not classes or "@Test" in "\n".join(part.lines[:part.head]) or (bool(classes and re.search(classes, head)) if head else alone)
+    return False
 
 
 def parts_of(path: str, text: Optional[str]) -> list[Part]:
     """The classes and functions of a file, each with its own lines and what stands above it. By the margin, which every file
     here keeps: a whole parser for three languages would not be the standard library's."""
     suffix = PurePosixPath(path).suffix
-    if suffix not in DECLARES or not text:
+    text = code_of(path, text) if suffix in DECLARES else ""
+    if not text:
         return []
     found = [Part("", "scope", (), [])]
     open_: list[tuple[int, Part]] = [(-1, found[0])]
     above: Optional[tuple[int, list]] = None             # the marks read so far, until what they are of
-    quote = ""
 
     def close(margin: int) -> None:
         while open_[-1][0] >= margin:
             open_.pop()
     for line in text.split("\n"):
         word, margin = line.strip(), len(line) - len(line.lstrip())
-        inside, quote = bool(quote), closes(line, quote, suffix)
         begins = DECLARES[suffix].match(word) or (suffix == ".swift" and word.startswith("@") and re.search(r"\b(func)\s+(\w+)", word))
-        if begins and not inside:
+        if begins:
             close(margin)
             mine = [*(above[1] if above else []), line]
             above, outer = None, open_[-1][1]
@@ -94,7 +134,7 @@ def parts_of(path: str, text: Optional[str]) -> list[Part]:
             bare, marks = begins[2], "\n".join(mine)
             if begins[1] not in FUNCTIONS:
                 kind = "scope"
-            elif (suffix == ".rs" and re.search(r"#\[(?:\w+::)*test\b", marks)) or (suffix == ".swift" and (bare.startswith("test") or "@Test" in marks)) \
+            elif (suffix == ".rs" and re.search(r"#\[(?:\w+::)*test\b", marks)) or (suffix == ".swift" and (XCTEST.match(word) or "@Test" in marks)) \
                     or (suffix == ".py" and bare.startswith("test_")):
                 kind = "test"
             else:
@@ -103,16 +143,16 @@ def parts_of(path: str, text: Optional[str]) -> list[Part]:
             found.append(part)
             open_.append((margin, part))
             continue
-        if above and not inside and word and margin <= above[0] and not word.startswith((ABOVE[suffix], *GOES_ON)):
+        if above and word and margin <= above[0] and not word.startswith((ABOVE[suffix], *GOES_ON)):
             open_[-1][1].lines.extend(above[1])          # they were of something else than a class or a function
             above = None
         if above:
             above[1].append(line)
-        elif word.startswith(ABOVE[suffix]) and not inside:
+        elif word.startswith(ABOVE[suffix]):
             close(margin)
             above = (margin, [line])
         else:
-            if word and not inside and not word.startswith(GOES_ON):
+            if word and not word.startswith(GOES_ON):
                 close(margin)
             open_[-1][1].lines.append(line)
     if above:
@@ -131,7 +171,7 @@ def tests_in(files: dict) -> dict[tuple, list[int]]:
     def names(line: str) -> Optional[str]:
         """`needs_uv = pytest.mark.skipif(...)` skips nobody yet."""
         said = NAMED.match(line)
-        return said[1] if said and said[1] not in ("pytestmark", "collect_ignore") and SKIPS.search(line) else None
+        return said[1] if said and said[1] not in ("pytestmark", "collect_ignore", "__test__") and SKIPS.search(line) else None
 
     def count(path: str, part: Part) -> int:
         lines = [line for line in part.lines if part.kind != "scope" or not names(line)]
@@ -157,8 +197,9 @@ def tests_in(files: dict) -> dict[tuple, list[int]]:
                 around[part.name] += count(path, part)
             elif part.kind == "before":
                 around[part.inside[-1]] += count(path, part)
+        scopes = {part.name: part for part in mine if part.kind == "scope"}
         for part in mine:
-            if part.kind == "test":
+            if part.kind == "test" and is_run(path, part, scopes):
                 found[path, part.name].append(count(path, part) + sum(around[scope] for scope in part.inside))
     return found
 
@@ -189,12 +230,12 @@ def fewer_tests(old: dict, new: dict, around: Optional[dict] = None) -> list[str
         found += [f"{path}: {name}: 건너뛰는 곳 {n}개 늘어남" for name, n in skipped] if len(skipped) <= 3 else [
             f"{path}: 시험 {len(skipped)}개가 더 건너뜀 ({', '.join(name for name, _ in skipped[:2])} 외)"]
     for path, text in new.items():
-        if PurePosixPath(path).name == "conftest.py" and len(SKIPS.findall(text or "")) > len(SKIPS.findall(old.get(path) or "")):
+        if PurePosixPath(path).name == "conftest.py" and len(SKIPS.findall(code_of(path, text))) > len(SKIPS.findall(code_of(path, old.get(path)))):
             found.append(f"{path}: 옆의 시험을 모두 건너뛸 수 있는 곳이 늘어남")
     for path, text in old.items():
         checks = CHECKS.get(PurePosixPath(path).suffix)
         if checks and is_test(path) and text:
-            less = len(checks.findall(text)) - len(checks.findall(new.get(path) or ""))
+            less = len(checks.findall(code_of(path, text))) - len(checks.findall(code_of(path, new.get(path))))
             if less > 0:
                 found.append(f"{path}: 점검 {less}개 줄어듦")
     return found

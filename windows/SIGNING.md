@@ -115,7 +115,8 @@ and building and signing wait for them:
 
 - that `completion` on `main`;
 - the owner's answers to the soft gates since the last release that had the Windows app (`scripts/harness.py verify-done --stage release
-  --platform windows`): the Windows ones and the shared ones, none of them put off. What only the Mac app waits for is not asked;
+  --platform windows --base <prev-release-sha>`; `scripts/harness.py previous-release --platform windows --repository ictechgy/aftertake`
+  prints that commit): the Windows ones and the shared ones, none of them put off. What only the Mac app waits for is not asked;
 - the release's tag, of the very commit the workflow runs on. Make it first: `gh release create vX.Y.Z --target <commit>`, then run the
   workflow on that commit. `publish-release` looks at the tag again before it uploads, and refuses one that is missing or has moved.
 

@@ -273,7 +273,7 @@ jobs:
           BRANCH: ${{ inputs.upload_to_release && 'main' || '' }}
         run: python3 scripts/harness.py completion-status --commit "$GITHUB_SHA" --branch "$BRANCH"
       - run: |
-          previous="$(python3 scripts/harness.py previous-release)"
+          previous="$(python3 scripts/harness.py previous-release --repository "$GITHUB_REPOSITORY")"
           python3 scripts/harness.py verify-done --stage release --platform windows --base "$previous"
   build:
     needs: preflight
@@ -300,6 +300,15 @@ jobs:
           gh release upload "$tag"
 """
 
+    def test_the_documents_say_since_when(self):
+        """Without --base the command is refused, so nobody is told to give it that way."""
+        for name in ("README.md", "CLAUDE.md", "windows/SIGNING.md", "DESIGN.md"):
+            text = " ".join((h.ROOT / name).read_text(encoding="utf-8").split())
+            told = [part.split("`")[0] for part in text.split("--stage release")[1:]]
+            self.assertTrue(told, name)
+            for one in told:
+                self.assertRegex(one, r"--platform mac\|windows --base <|--platform windows --base <", name)
+
     def test_nothing_is_released_before_preflight(self):
         good = self.AROUND % self.RELEASE
 
@@ -310,6 +319,8 @@ jobs:
             ("  preflight:\n", "  first:\n", "no job preflight"),
             ("harness.py completion-status", "harness.py", "preflight has no harness.py completion-status"),
             (" --stage release", "", "preflight has no --stage release"),
+            (' --base "$previous"', "", "preflight does not say since when"),
+            (' --base "$previous"', " --base origin/main", "preflight does not say since when"),
             ("    needs: preflight\n", "", "build does not wait for preflight"),
             ("needs: [preflight, verify]", "needs: [verify]", "publish runs always() and does not look"),
             ("      needs.preflight.result == 'success' &&\n", "", "publish runs always() and does not look"),

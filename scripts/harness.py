@@ -15,16 +15,18 @@
                                                          what a change has to show, and where that is run
     scripts/harness.py verify-done [--base origin/main] [--run] [--open TEXT] [--expect GLOB ...]
                                                          the receipt: whether it may be called done (scripts/completion.py)
-    scripts/harness.py verify-done --stage release [--platform mac|windows|all] --base TAG
+    scripts/harness.py verify-done --stage release [--platform mac|windows|all] --base SHA
                                                          the owner's answers since the last release: the shared ones, and
-                                                         those of the platform that is being released
+                                                         those of the platform that is being released. SHA is what
+                                                         previous-release says: without --base it is refused (2)
     scripts/harness.py review --verdict approve|changes --by ID --author ID
                                                          somebody else's word on the tree here, as a line for a commit message
     scripts/harness.py ack GATE --note TEXT [--file qa-result.json]
     scripts/harness.py waive GATE --reason TEXT --days N the owner's word on a soft gate: looked at, or put off until a day
     scripts/harness.py completion-status --commit SHA --repository OWNER/NAME [--branch main]
-    scripts/harness.py previous-release [--tag TAG] [--platform mac|windows --repository OWNER/NAME]
-                                                         for a release: what CI said of a commit, and where the last one was
+    scripts/harness.py previous-release --repository OWNER/NAME [--platform mac|windows|all] [--tag TAG]
+                                                         for a release: what CI said of a commit, and which commit the last
+                                                         release is of
 
 What is checked is written down in contract/product/*.json: features, AutomationIds, invariants, gates, and what a change
 has to show (completion-policy.json). This script holds those files to the source, so they cannot drift from it.
@@ -33,7 +35,7 @@ A step ends in one of four ways: pass, fail, blocked_env (this machine cannot ru
 pass is a pass. Exit code: 0 all passed, 1 something failed, 3 nothing failed but something was not tested.
 
 Python 3.9+, standard library only. Nothing here changes the checkout (ack and waive add to acks.json), and only
-completion-status and previous-release --platform go online, through gh.
+completion-status and previous-release go online, through gh.
 """
 from __future__ import annotations
 
@@ -650,6 +652,7 @@ def check_preflight(name: str, text: str) -> Problems:
         found.need(word in first, f"{name}: preflight has no {word}")
     found.need("BRANCH: ${{ inputs.upload_to_release && 'main' || '' }}" in first and '--branch "$BRANCH"' in first,
                f"{name}: preflight does not ask for the completion on main before an upload (BRANCH): a branch's own would do")
+    found.need(re.search(r'--stage release\b[^\n]* --base "\$previous"', first), f"{name}: preflight does not say since when (--base \"$previous\"): a release of no change asks for nothing")
     needs = {job: words_of(job_key(lines, "needs")) for job, lines in jobs.items()}
 
     def waits(job: str, seen: tuple = ()) -> bool:
@@ -1348,13 +1351,15 @@ def cmd_ack(args: argparse.Namespace) -> int:
             raise SystemExit(f"{args.gate} is answered with the qa-result.json of scripts/qa-win-live.ps1 (--file)")
         result = json.loads(args.file.read_text(encoding="utf-8-sig"))
         problems = completion.live_qa_problems(args.gate, result)
+        if not problems and not completion.is_commit(result["git_commit"], ROOT):
+            problems = [f"it is of {result['git_commit'][:12]}, and that is no commit of this repository"]
         if not problems:
             tree = completion.tree_of(result["git_commit"], ROOT)
             if not change.counts(tree, args.gate):
                 problems = [f"it is of {result['git_commit'][:12]}, and files that ask for {args.gate} have changed since"]
         if problems:
             raise SystemExit(f"{args.file.name} is no pass: " + "; ".join(problems))
-        proof = {"file": args.file.name, "sha256": sha256(args.file), "commit": result["git_commit"]}
+        proof = completion.proof_of(args.gate, args.file.name, sha256(args.file), result)
     return add_answer(change, completion.ack(args.gate, args.note, tree, completion.today_utc(), proof))
 
 
@@ -1370,9 +1375,7 @@ def cmd_completion_status(args: argparse.Namespace) -> int:
 
 
 def cmd_previous_release(args: argparse.Namespace) -> int:
-    if args.platform != "all" and not args.repository:
-        raise SystemExit("--platform: which releases had that platform is on GitHub (--repository OWNER/NAME)")
-    print(completion.previous_release(ROOT, args.tag, completion.released_on(args.platform, args.repository) if args.platform != "all" else None))
+    print(completion.previous_release(ROOT, args.repository, args.platform, args.tag))
     return OK
 
 
@@ -1414,8 +1417,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--all", action="store_true", help="every gate CI can run")
     p.add_argument("--github-output", action="store_true", help="say which jobs run, in $GITHUB_OUTPUT")
     p.set_defaults(run=cmd_plan)
-    p = sub.add_parser("verify-done", help="the receipt: whether this change may be called done")
-    p.add_argument("--base", default="origin/main", help=base)
+    p = verify = sub.add_parser("verify-done", help="the receipt: whether this change may be called done")
+    p.add_argument("--base", help=f"{base} (default: origin/main; --stage release has none, and has to be told)")
     p.add_argument("--evidence-dir", type=Path, default=EVIDENCE_FOLDER)
     p.add_argument("--run", dest="run_first", action="store_true", help="first run what is missing and this computer can run")
     p.add_argument("--exe", type=Path, help="Windows, with --run: the AfterTake.exe of a bundle made from HEAD")
@@ -1453,12 +1456,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--repository", required=True, metavar="OWNER/NAME")
     p.add_argument("--branch", default="", help="only the runs of this branch")
     p.set_defaults(run=cmd_completion_status)
-    p = sub.add_parser("previous-release", help="the newest v* tag before this commit, or the empty tree")
+    p = sub.add_parser("previous-release", help="the commit of the last release on GitHub that is a part of this one, or the empty tree")
     p.add_argument("--tag", default="", help="the tag being made, which is not the one before it")
-    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="only the releases that had this platform's app (asked of GitHub, through gh)")
-    p.add_argument("--repository", default="", metavar="OWNER/NAME", help="where they are, for --platform")
+    p.add_argument("--platform", choices=[*completion.PLATFORMS, "all"], default="all", help="only the releases that had this platform's app")
+    p.add_argument("--repository", required=True, metavar="OWNER/NAME")
     p.set_defaults(run=cmd_previous_release)
     args = ap.parse_args(argv)
+    if args.run is cmd_verify:
+        if args.stage == "release" and (args.base or "").strip() in ("", "auto"):
+            # origin/main is often the very commit that is released: nothing would have changed, and nothing would be asked
+            verify.error("--stage release needs --base, the commit of the last release of that platform: "
+                         "scripts/harness.py previous-release --repository OWNER/NAME --platform mac|windows")
+        args.base = "origin/main" if args.base is None else args.base
     return args.run(args)
 
 
