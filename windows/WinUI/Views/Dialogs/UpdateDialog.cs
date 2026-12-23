@@ -20,7 +20,7 @@ internal static class UpdateDialog
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
-        catch { }
+        catch (Exception e) { UpdateInstaller.LogFailure("open release page", e); }
     }
 
     public static async Task ShowAsync(
@@ -28,7 +28,7 @@ internal static class UpdateDialog
         UpdateChecker checker,
         UpdateCheckResult? initialResult,
         Action<UpdateInfo?> onAvailable,
-        Func<string, UpdateInstallPlan, Task> install)
+        Func<FileStream, UpdateInstallPlan, Task> install)
     {
         var installer = new UpdateInstaller();
         var body = new StackPanel { Spacing = 10, MinWidth = 360 };
@@ -111,11 +111,13 @@ internal static class UpdateDialog
                     if (!portable && await Task.Run(() => installer.CanAutoInstall(info)))
                     {
                         try { plan = UpdateInstaller.BuildInstallPlan(context, directory, Environment.ProcessId); }
-                        catch (ArgumentException) { plan = null; }
+                        catch (ArgumentException e) { UpdateInstaller.LogFailure("install plan", e); }
                     }
                     if (token.IsCancellationRequested || host.IsClosed) return;
                     statusText.Text = Strings.T("새 버전 %@", $"v{info.Version} (build {info.Build})") + $"   ·   {Mb(info.InstallerSize)}";
-                    notes.Text = info.ReleaseNotes ?? "";
+                    var release = installer.ReleaseDetails(info);
+                    notes.Text = release.Notes ?? "";
+                    targetUrl = release.Url;
                     if (!string.IsNullOrWhiteSpace(notes.Text)) scroll.Visibility = Visibility.Visible;
                     if (plan is not null)
                     {
@@ -125,7 +127,6 @@ internal static class UpdateDialog
                     else detailText.Text = portable
                         ? Strings.T("포터블 버전은 다운로드 페이지에서 직접 업데이트해 주세요.")
                         : Strings.T("이 버전의 서명을 확인할 수 없어 다운로드 페이지에서만 업데이트할 수 있어요.");
-                    if (UpdateChecker.IsAllowedUpdateUrl(info.ReleaseNotesUrl)) targetUrl = info.ReleaseNotesUrl;
                     onAvailable(info);
                     break;
                 case UpdateCheckStatus.UpToDate:
@@ -156,7 +157,7 @@ internal static class UpdateDialog
     private static string Mb(long bytes) => $"{bytes / 1048576.0:N1} MB";
 
     private static async Task DownloadAsync(IWorkbench host, UpdateInstaller installer, UpdateInfo info,
-        UpdateInstallPlan plan, string releaseUrl, Func<string, UpdateInstallPlan, Task> install)
+        UpdateInstallPlan plan, string releaseUrl, Func<FileStream, UpdateInstallPlan, Task> install)
     {
         var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
         var label = new TextBlock { Text = Strings.T("업데이트 다운로드 중…"), TextWrapping = TextWrapping.Wrap };
@@ -193,9 +194,10 @@ internal static class UpdateDialog
                 if (!token.IsCancellationRequested && !host.IsClosed) dialog.Hide();
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-            catch (Exception)
+            catch (Exception e)
             {
                 if (token.IsCancellationRequested || host.IsClosed) return;
+                UpdateInstaller.LogFailure("download or verify", e);
                 failed = true;
                 bar.Visibility = detail.Visibility = Visibility.Collapsed;
                 label.Text = Strings.T("다운로드 또는 서명 확인에 실패해 설치를 중단했어요.");
@@ -214,7 +216,7 @@ internal static class UpdateDialog
             if (host.IsClosed) return;
             if (failed && result == ContentDialogResult.Primary) OpenAllowedUrl(releaseUrl);
             else if (!failed && !token.IsCancellationRequested && verified is not null)
-                await install(verified.Name, plan);
+                await install(verified, plan);
         }
         finally { verified?.Dispose(); }
     }

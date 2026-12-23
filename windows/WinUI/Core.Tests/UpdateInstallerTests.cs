@@ -32,6 +32,13 @@ internal static partial class Program
         public void Report(UpdateDownloadProgress value) => report(value);
     }
 
+    private sealed class TransientPublisher : IAuthenticodeVerifier
+    {
+        public int Calls;
+        public string? TrustedSignerSubject(string path) =>
+            ++Calls == 1 ? throw new CryptographicException("revocation unavailable") : "CN=OK";
+    }
+
     private static async Task UpdateInstallerChecksAsync()
     {
         Console.WriteLine("update installer");
@@ -44,7 +51,7 @@ internal static partial class Program
             var manifest = new JsonObject
             {
                 ["schema_version"] = 1, ["version"] = "1.2.3", ["build"] = 42, ["min_windows_build"] = 19041,
-                ["published_at"] = "2026-12-23T00:00:00Z", ["installer_url"] = "https://github.com/download/setup.exe",
+                ["published_at"] = "2026-12-23T00:00:00Z", ["installer_url"] = UpdateChecker.DefaultReleasesUrl + "/download/v1.2.3/setup.exe",
                 ["installer_size"] = contents.Length, ["installer_sha256"] = sha, ["release_notes_url"] = UpdateChecker.DefaultReleasesUrl,
             };
             UpdateCheckResult Parse() => UpdateChecker.ParseManifest(manifest.ToJsonString(), "1.0.0", 1, 22631);
@@ -96,6 +103,13 @@ internal static partial class Program
                 InstallerSignature = "MEQCIEC0hUWeGexdR9HQwCdvIxw873uAm7XosxzT0oY8rjnEAiBudXZh38Sh0OKAUYOnyjiaXfTtK2eiZipy8keDG5WEbQ==",
             };
             Check(UpdateInstaller.VerifyEcdsaSignature(fixture, cliKey), "OpenSSL CLI to .NET interoperability");
+            // OpenSSL secp256k1 signature over the same fixture. Its 256-bit DER signature
+            // fits the encoding limit, even on platforms unable to import secp256k1.
+            const string k1 = "MFYwEAYHKoZIzj0CAQYFK4EEAAoDQgAETuTVl3wB0ba2uwUrmsihggYKM+5tOjWyhQUpxpMb60HZzz6aJUii0vRESzYP669sbVzNrg1BhsFqnsM2K8bUnA==";
+            const string k1Sig = "MEQCIAnJYe/scowXANvbIVX35RAAqk7vf0hWAkwvlGfiwKtIAiBgsJbx9Yle5lm6KwXd897KSyEBSV5ZNNYC+pYSvnYb2A==";
+            Check(UpdateInstaller.IsSignatureEncoding(k1Sig) && !UpdateInstaller.IsP256Spki(Convert.FromBase64String(k1))
+                && !UpdateInstaller.VerifyEcdsaSignature(fixture with { InstallerSignature = k1Sig }, k1),
+                "reject secp256k1 by named curve despite valid DER size");
             using var other = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384);
             Check(!UpdateInstaller.VerifyEcdsaSignature(signed, Convert.ToBase64String(other.ExportSubjectPublicKeyInfo())), "wrong P-256 key");
@@ -113,18 +127,20 @@ internal static partial class Program
             string path = Path.Combine(root.FullName, "fixture.exe");
             File.WriteAllBytes(path, contents);
             const string subject = "CN=Example, O=AfterTake";
+            UpdateInfo Resign(UpdateInfo i) => i with { InstallerSignature = Convert.ToBase64String(
+                key.SignData(UpdateInstaller.CanonicalSigningPayload(i), HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence)) };
             foreach (var (publicKey, app, setup, info, can, valid) in new (string?, string?, string?, UpdateInfo, bool, bool)[] {
                 (null, null, null, unsigned, false, false), (null, null, subject, signed, false, false),
                 (pub, null, null, signed, true, true), (pub, null, null, unsigned, false, false),
                 ("invalid", subject, subject, signed, false, false), (pub, "invalid", subject, signed, false, false),
-                (null, subject, subject, unsigned, true, true), (null, subject, null, unsigned, true, false),
-                (null, subject, "CN=Other", unsigned, true, false), (null, subject, "invalid", unsigned, true, false),
+                (null, subject, subject, unsigned, false, false), (null, subject, subject, signed, false, false),
+                ("", subject, subject, signed, false, false), (pub, subject, "invalid", signed, true, false),
                 (pub, subject, subject, signed, true, true), (pub, subject, subject, unsigned, false, false),
                 (pub, subject, null, signed, true, false), (pub, subject, "CN=Other", signed, true, false),
                 (pub, subject, subject, signed with { Build = 43 }, false, false),
-                (null, subject, subject, unsigned with { InstallerSize = UpdateInstaller.MaxInstallerBytes + 1 }, false, false),
-                (null, subject, subject, unsigned with { InstallerSize = 1 }, true, false),
-                (null, subject, subject, unsigned with { InstallerSha256 = new string('0', 64) }, true, false),
+                (pub, subject, subject, Resign(signed with { InstallerSize = UpdateInstaller.MaxInstallerBytes + 1 }), false, false),
+                (pub, subject, subject, Resign(signed with { InstallerSize = 1 }), true, false),
+                (pub, subject, subject, Resign(signed with { InstallerSha256 = new string('0', 64) }), true, false),
             })
             {
                 var verifier = new UpdateInstaller(publicKey, new Publisher(app, setup), "AfterTake.exe", root.FullName);
@@ -134,16 +150,75 @@ internal static partial class Program
                 Check(verifier.CanAutoInstall(info) == can && accepted == valid,
                     $"policy key={publicKey != null} app={app} installer={setup} offered={can} verified={valid}");
             }
-            if (OperatingSystem.IsWindows())
-            {
-                var verifier = new WindowsAuthenticodeVerifier();
-                Check(verifier.TrustedSignerSubject(typeof(Program).Assembly.Location) is null, "WinVerifyTrust rejects unsigned test assembly");
-            }
+            CheckPublisherAndReleaseDetails(root.FullName, signed, pub);
+            CheckSetupHandshake(root.FullName);
             CheckInstallPlan();
-            await CheckUpdateRedirectsAsync(root.FullName, manifest.ToJsonString(), signed, contents);
+            await CheckUpdateRedirectsAsync(root.FullName, manifest.ToJsonString(), signed, contents, pub);
             await CheckDownloadsAsync(Path.Combine(root.FullName, "Updates"), signed, contents, pub);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private static void CheckPublisherAndReleaseDetails(string root, UpdateInfo info, string pub)
+    {
+        var transient = new TransientPublisher();
+        var installer = new UpdateInstaller(pub, transient, "AfterTake.exe", root,
+            diagnostic: (stage, error) => UpdateInstaller.LogFailure(stage, error, root));
+        Check(!installer.CanAutoInstall(info) && installer.CanAutoInstall(info) && installer.CanAutoInstall(info)
+            && transient.Calls == 2, "transient publisher failure retries, then caches success");
+        string url = UpdateChecker.DefaultReleasesUrl + "/tag/v1.2.3";
+        var linked = info with { ReleaseNotesUrl = url };
+        Check(installer.ReleaseDetails(linked) == (info.ReleaseNotes, url), "verified release details");
+        foreach (var bad in new[] { linked with { InstallerSignature = null }, linked with { Build = 43 } })
+        {
+            var details = installer.ReleaseDetails(bad);
+            Check(details.Notes is null && details.Url == UpdateChecker.DefaultReleasesUrl, "unverified notes and link suppressed");
+        }
+        UpdateInstaller.LogFailure("download", new HttpRequestException("sensitive-url"), root);
+        string log = File.ReadAllText(Path.Combine(root, "AfterTake", "update.log"));
+        Check(log.Contains("app publisher") && log.Contains("manifest") && log.Contains("download")
+            && !log.Contains("sensitive-url") && !File.Exists(Path.Combine(root, "AfterTake", "crash.log")),
+            "dedicated diagnostics without raw HTTP messages or crash records");
+
+        const int absent = unchecked((int)0x800B0100);
+        foreach (int error in new[] { absent, unchecked((int)0x800B0003), unchecked((int)0x800B0001) })
+            Check(WindowsAuthenticodeVerifier.IsUnsigned(absent, error), "documented unsigned status");
+        foreach (var (result, error) in new[] { (absent, 0), (absent, 5), (absent, unchecked((int)0x80096010)), (5, absent) })
+        {
+            try { WindowsAuthenticodeVerifier.IsUnsigned(result, error); Check(false, "ambiguous signature trusted"); }
+            catch (CryptographicException) { Check(true, "inconclusive or corrupted signature rejected"); }
+        }
+        if (!OperatingSystem.IsWindows()) return;
+        var verifier = new WindowsAuthenticodeVerifier();
+        Check(verifier.TrustedSignerSubject(typeof(Program).Assembly.Location) is null, "WinVerifyTrust recognizes unsigned test assembly");
+        string dotnet = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..", "dotnet.exe"));
+        string? subject = verifier.TrustedSignerSubject(dotnet);
+        Check(subject?.Contains("Microsoft", StringComparison.OrdinalIgnoreCase) == true, "WinVerifyTrust and WTHelper return Microsoft signer for dotnet.exe");
+    }
+
+    private static void CheckSetupHandshake(string root)
+    {
+        string tool = Path.Combine(root, "engine", "python.exe");
+        Check(UpdateLaunch.UsesInstallFolder(root, -1, tool) && !UpdateLaunch.UsesInstallFolder(root, Environment.ProcessId, tool)
+            && !UpdateLaunch.UsesInstallFolder(root, -1, Path.Combine(root + "-other", "python.exe")),
+            "tool in install tree blocks launch, current PID and sibling directory do not");
+        using var ready = new ManualResetEvent(false);
+        using var exited = new ManualResetEvent(false);
+        Check(UpdateLaunch.WaitForReady(ready, exited, TimeSpan.Zero) == UpdateLaunchResult.TimedOut, "no signal leaves app open");
+        exited.Set();
+        Check(UpdateLaunch.WaitForReady(ready, exited, TimeSpan.Zero) == UpdateLaunchResult.Cancelled, "declined UAC leaves app open");
+        ready.Set();
+        Check(UpdateLaunch.WaitForReady(ready, exited, TimeSpan.Zero) == UpdateLaunchResult.Ready, "only setup ready authorizes shutdown");
+        if (!OperatingSystem.IsWindows()) return;
+        string mutex = @"Local\AfterTakeTest-" + Guid.NewGuid().ToString("N");
+        using (var another = new Mutex(false, mutex))
+            Check(UpdateLaunch.AnotherWindow(mutex), "another window holds the mutex");
+        Check(!UpdateLaunch.AnotherWindow(mutex), "test mutex released");
+        using var named = UpdateLaunch.CreateReadyEvent(out string name);
+        using var fromSetup = EventWaitHandle.OpenExisting(name);
+        exited.Reset();
+        Check(name.StartsWith(UpdateLaunch.EventPrefix, StringComparison.Ordinal) && fromSetup.Set()
+            && UpdateLaunch.WaitForReady(named, exited, TimeSpan.Zero) == UpdateLaunchResult.Ready, "named ACL event accepts Setup signal");
     }
 
     private static void CheckInstallPlan()
@@ -180,20 +255,27 @@ internal static partial class Program
             if (++Count <= redirects)
             {
                 response.StatusCode = HttpStatusCode.TemporaryRedirect;
-                response.Headers.Location = new Uri(Count == 1 ? "/relative" : location, UriKind.RelativeOrAbsolute);
+                response.Headers.Location = new Uri(Count == 1 ? "relative" : location, UriKind.RelativeOrAbsolute);
             }
             else response.Content = new ByteArrayContent(body);
             return Task.FromResult(response);
         }
     }
 
-    private static async Task CheckUpdateRedirectsAsync(string folder, string manifest, UpdateInfo info, byte[] contents)
+    private static async Task CheckUpdateRedirectsAsync(string folder, string manifest, UpdateInfo info, byte[] contents, string pub)
     {
         const string allowed = "https://release-assets.githubusercontent.com/file";
+        Check(UpdateChecker.IsAllowedUpdateUrl("https://github.com/IcTechGy/AfterTake/releases"), "case-insensitive project path");
+        foreach (string url in new[] { allowed, "https://objects.githubusercontent.com/file", "https://github.com/other/aftertake/file",
+            "https://github.com/ictechgy/aftertake-old/file", "https://github.com/ictechgy/aftertake/../other/file",
+            "https://github.com/ictechgy/aftertake/a/%2e%2E/file", "https://github.com/ictechgy/aftertake/%252e%252e/file",
+            "https://github.com/ictechgy/aftertake/a%2F..%2Ffile" })
+            Check(!UpdateChecker.IsAllowedUpdateUrl(url), $"unsafe direct update URL {url}");
         foreach (var (location, hops, expected, requests) in new[] {
             ("http://github.com/file", 2, false, 2), ("https://evil.example/file", 2, false, 2),
             ("https://github.com:8443/file", 2, false, 2), ("https://user@github.com/file", 2, false, 2),
-            (allowed, 5, true, 6), (allowed, 6, false, 6),
+            ("/other/aftertake/file", 2, false, 2), ("../file", 2, false, 2), ("%2e%2e/file", 2, false, 2),
+            ("https://objects.githubusercontent.com/file", 2, true, 3), (allowed, 5, true, 6), (allowed, 6, false, 6),
         })
         {
             var feed = new Hops(location, hops, Encoding.UTF8.GetBytes(manifest));
@@ -205,7 +287,7 @@ internal static partial class Program
 
             var download = new Hops(location, hops, contents);
             using var client = new HttpClient(download);
-            var installer = new UpdateInstaller(null, new Publisher("CN=OK", "CN=OK"), "AfterTake.exe", folder, client);
+            var installer = new UpdateInstaller(pub, new Publisher("CN=OK", "CN=OK"), "AfterTake.exe", folder, client);
             bool accepted;
             try { File.Delete(await installer.DownloadAndVerifyInstallerAsync(info)); accepted = true; }
             catch (InvalidDataException) { accepted = false; }
@@ -252,7 +334,14 @@ internal static partial class Program
             && events[^1].BytesReceived == contents.Length && events.All(p => p.TotalBytes == contents.Length),
             "determinate download and verification progress");
         using (var file = UpdateInstaller.LockVerifiedInstaller(path, info))
+        {
             Check(file.Length == contents.Length, "lock verified bytes across launch");
+            if (OperatingSystem.IsWindows())
+            {
+                try { using var writer = File.OpenWrite(path); Check(false, "verified setup remained writable"); }
+                catch (IOException) { Check(true, "verified setup cannot be replaced during handoff"); }
+            }
+        }
         File.WriteAllText(path, "changed");
         try { using var file = UpdateInstaller.LockVerifiedInstaller(path, info); Check(false, "replaced file allowed"); }
         catch (InvalidDataException) { Check(true, "replaced installer rejected before launch"); }

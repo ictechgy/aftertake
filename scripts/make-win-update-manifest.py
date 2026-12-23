@@ -16,11 +16,11 @@ import re
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlsplit
 
 SCHEMA_VERSION = 1
 DEFAULT_RELEASES_URL = "https://github.com/ictechgy/aftertake/releases"
-ALLOWED_HOSTS = frozenset({"github.com", "justd2veloper.com", "www.justd2veloper.com"})
+ALLOWED_HOSTS = frozenset({"github.com", "justd2veloper.com"})
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+\Z")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 SIGNATURE_ALGORITHM = "ecdsa-p256-sha256"
@@ -91,16 +91,24 @@ def sign_manifest(data: dict, key: str) -> None:
 
 
 def validate_url(url: str, label: str) -> str:
-    parsed = urlparse(url)
+    if any(ord(c) <= 32 for c in url):
+        raise ValueError(f"{label}: invalid URL characters")
+    parsed = urlsplit(url)
     if parsed.scheme != "https":
         raise ValueError(f"{label}: expected https URL, got {url!r}")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None:
         raise ValueError(f"{label}: credentials in URL are not allowed")
     host = (parsed.hostname or "").lower()
     if host not in ALLOWED_HOSTS:
         raise ValueError(f"{label}: host {host!r} is not in allowlist {sorted(ALLOWED_HOSTS)}")
     if parsed.port not in (None, 443):
         raise ValueError(f"{label}: unexpected port {parsed.port}")
+    if host == "github.com":
+        path = unquote(parsed.path, errors="strict")
+        if (not parsed.path.lower().startswith("/ictechgy/aftertake/")
+                or re.search(r"%(?:25|2f|5c)", parsed.path, re.I) or "\\" in path
+                or any(part in (".", "..") for part in path.split("/"))):
+            raise ValueError(f"{label}: expected an AfterTake repository path")
     return url
 
 

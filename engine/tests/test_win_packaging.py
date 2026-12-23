@@ -647,6 +647,15 @@ def test_win_update_manifest_and_installer_sanity(tmp_path):
     for bad_patch in (
         {"installer_url": "http://github.com/ictechgy/aftertake/releases/download/v0.2.0/a.exe"},
         {"installer_url": "https://evil.example/a.exe"},
+        {"installer_url": "https://github.com/ictechgy/other/a.exe"},
+        {"installer_url": "https://github.com/ictechgy/aftertake-other/a.exe"},
+        {"installer_url": "https://github.com/ictechgy/aftertake/../other/a.exe"},
+        {"release_notes_url": "https://github.com/ictechgy/aftertake/a/%2e%2E/notes"},
+        {"release_notes_url": "https://github.com/ictechgy/aftertake/%252e%252e/notes"},
+        {"zip_url": "https://github.com/ictechgy/aftertake/a%2f..%2ffile"},
+        {"release_notes_url": "https://github.com/other/aftertake/releases"},
+        {"installer_url": "https://release-assets.githubusercontent.com/file"},
+        {"release_notes_url": "https://objects.githubusercontent.com/file"},
         {"installer_sha256": "not-a-hash"},
         {"version": "0.2"},
         {"min_windows_build": 10000},
@@ -741,23 +750,40 @@ def test_windows_upgrade_is_explicit_and_waits_for_the_parent():
     assert "{param:WAITPID|0}" in code and "if ParentPid <= 0 then Exit" in code
     assert "OpenProcess(" in code and "WaitForSingleObject(ParentHandle, 15000) = 0" in code
     assert "finally\n    CloseHandle(ParentHandle)" in code
+    init = code.split("function InitializeSetup(): Boolean;")[1].split("end;")[0]
+    assert init.index("SignalReadyIfRequested()") < init.index("if not Result then Exit") < init.index("WaitForParentProcessIfRequested()")
+    assert "{param:AFTERTAKE_READY_EVENT|}" in code and "Local\\AfterTakeUpdateReady-" in code
+    assert "OpenEventW($0002, False, EventName)" in code and "if Ready = 0 then Exit" in code
+    assert "SetEvent(Ready)" in code and "finally\n    CloseHandle(Ready)" in code
+    assert "if CurStep = ssDone then InstallCompleted := True" in code
+    fallback = code.split("procedure DeinitializeSetup();")[1]
+    assert "not ParentExited or InstallCompleted or not ShouldRelaunchAfterUpdate()" in fallback
+    assert "FileExists(ExpandConstant('{app}\\AfterTake.exe'))" in fallback
+    assert "ExecAsOriginalUser(" in fallback and "--update-failed" in fallback and "ewNoWait" in fallback
+    launch = (ROOT / "windows/WinUI/Core/UpdateLaunch.cs").read_text(encoding="utf-8")
+    assert launch.index("if (AnotherWindow()") < launch.index("if (ToolRunning(") < launch.index("Process.Start(")
+    assert "/AFTERTAKE_READY_EVENT={name}" in launch and "Local\\AfterTakeUpdateReady-" in launch
+    window = (ROOT / "windows/WinUI/MainWindow.cs").read_text(encoding="utf-8").split("private async Task InstallVerifiedUpdateAsync")[1]
+    assert window.index("ReleaseRunningMutex()") < window.index("await Task.Run(() => UpdateLaunch.Start(") < window.index("verified.Dispose()")
+    assert window.index("if (outcome != UpdateLaunchResult.Ready) Program.ReacquireRunningMutex()") < window.index("_forceClosing = true")
 
 
 def test_release_binds_manifest_to_embedded_public_key():
     import yaml
     workflow = yaml.safe_load((ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8"))
     assert "vars.WINDOWS_UPDATE_PUBLIC_KEY" in workflow["env"]["AFTERTAKE_UPDATE_PUBLIC_KEY"]
+    jobs = workflow["jobs"]
+    assert [job for job, data in jobs.items() if "WINDOWS_UPDATE_SIGNING_KEY_PEM" in str(data)] == ["publish-release"]
+    assert jobs["preflight"]["steps"][0]["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
     for job in ("build-inline", "signpath-verify"):
-        steps = workflow["jobs"][job]["steps"]
-        sign = next(s for s in steps if s.get("name") == "Build and verify windows-update.json")
-        assert "secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM" in sign["env"]["WINDOWS_UPDATE_SIGNING_KEY_PEM"]
-        assert "!= 'unsigned-dryrun'" in sign["env"]["WINDOWS_UPDATE_SIGNING_KEY_PEM"]
-        assert "inputs.upload_to_release" in sign["env"]["UPLOAD_TO_RELEASE"]
-        for token in ("--sign-key-file", "--verify-public-key", "$env:RUNNER_TEMP", "$env:UPLOAD_TO_RELEASE -eq 'true'",
-                      "throw 'WINDOWS_UPDATE_SIGNING_KEY_PEM", "@signArgs", "@verifyArgs"):
-            assert token in sign["run"]
-        cleanup = steps[steps.index(sign) + 1]
-        assert cleanup["if"] == "always()" and "Remove-Item" in cleanup["run"] and "aftertake-update.pem" in cleanup["run"]
+        step = next(s for s in jobs[job]["steps"] if s.get("name") == "Build and verify windows-update.json")
+        assert "--verify windows/dist/windows-update.json" in step["run"] and "--sign-key-file" not in step["run"]
+    steps = jobs["publish-release"]["steps"]
+    sign, = [s for s in steps if "secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM" in str(s)]
+    assert "env.AFTERTAKE_UPDATE_PUBLIC_KEY" in sign["env"]["WINDOWS_UPDATE_PUBLIC_KEY"]
+    assert "--sign-key-file" in sign["run"] and '--verify-public-key "$WINDOWS_UPDATE_PUBLIC_KEY"' in sign["run"]
+    cleanup = steps[steps.index(sign) + 1]
+    assert cleanup["if"] == "always()" and "aftertake-update.pem" in cleanup["run"]
     build = (ROOT / "scripts/build-win.ps1").read_text(encoding="ascii")
     assert "$env:AFTERTAKE_UPDATE_PUBLIC_KEY" in build and "-p:AfterTakeUpdatePublicKey=$UpdatePublicKey" in build
     assert 'AssemblyMetadata Include="AfterTakeUpdatePublicKey"' in (ROOT / "windows/WinUI/AfterTake.csproj").read_text(encoding="utf-8")
@@ -923,11 +949,68 @@ def _bash(script: str, cwd: Path, env: dict, **stubs: str) -> subprocess.Complet
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the job runs on Ubuntu")
+def test_approved_publish_signs_only_for_the_matching_tag_and_keys(tmp_path):
+    import yaml
+    jobs = yaml.safe_load((ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8"))["jobs"]
+    preflight = jobs["preflight"]["steps"][0]["run"]
+    assert _bash(preflight, tmp_path, {"AFTERTAKE_UPDATE_PUBLIC_KEY": "  "}).returncode != 0
+    assert _bash(preflight, tmp_path, {"AFTERTAKE_UPDATE_PUBLIC_KEY": "configured"}).returncode == 0
+    steps = jobs["publish-release"]["steps"]
+    sign = next(s for s in steps if "--sign-key-file" in s.get("run", ""))
+    before, cleanup = (steps[steps.index(sign) + offset]["run"] for offset in (-1, 1))
+    assets = tmp_path / "release-assets"
+    assets.mkdir()
+    setup = assets / "AfterTake-1.2.3-win-x64-setup.exe"
+    setup.write_bytes(b"MZapproved")
+    portable = assets / "AfterTake-win-x64.zip"
+    portable.write_bytes(b"PKapproved")
+    out = assets / "windows-update.json"
+    out.write_bytes(b"unsigned placeholder")
+    script = tmp_path / "scripts/make-win-update-manifest.py"
+    script.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts" / script.name, script)
+    env = {"RUNNER_TEMP": str(tmp_path), "APP_VERSION": "1.2.3", "BUILD_NUMBER": "42", "RELEASE_TAG": "v1.2.3-rc",
+           "GH_REPO": "o/n", "GITHUB_SHA": "a" * 40, "TAG_AT": "a" * 40, "BODY": "새 버전 🎵"}
+    stubs = {"git": 'echo "$GITHUB_SHA"', "gh": 'case "$1 $2" in "api repos/o/n/commits/tags/v1.2.3-rc") echo "$TAG_AT" ;; '
+             '"release view") [ "$*" = "release view v1.2.3-rc --json body --jq .body" ] || exit 1; echo "$BODY" ;; *) exit 1 ;; esac'}
+    assert _bash(before, tmp_path, {**env, "TAG_AT": "b" * 40}, **stubs).returncode != 0
+    assert not (tmp_path / "release-notes.txt").exists()
+    assert _bash(before, tmp_path, env, **stubs).returncode == 0
+
+    def keys(name):
+        key, pub = tmp_path / f"{name}.pem", tmp_path / f"{name}.b64"
+        subprocess.run([sys.executable, script, "--init-key", "--private-key-out", key, "--public-key-out", pub],
+                       capture_output=True, check=True)
+        return key.read_text(), pub.read_text().strip()
+
+    pem, pub = keys("test")
+    _, wrong = keys("other")
+    temporary = tmp_path / "aftertake-update.pem"
+    for private, public, ok in (("", pub, False), (pem, "", False), (pem, wrong, False), (pem, pub, True)):
+        result = _bash(sign["run"], tmp_path, {**env, "WINDOWS_UPDATE_SIGNING_KEY_PEM": private, "WINDOWS_UPDATE_PUBLIC_KEY": public})
+        assert (result.returncode == 0) == ok, result.stderr
+        assert b"PRIVATE KEY" not in result.stderr + result.stdout
+        if private and public:
+            assert temporary.stat().st_mode & 0o077 == 0
+        assert _bash(cleanup, tmp_path, env).returncode == 0 and not temporary.exists()
+    signed = json.loads(out.read_bytes())
+    assert signed["installer_sha256"] == _sha(setup) and signed["zip_sha256"] == _sha(portable)
+    assert signed["release_notes"].strip() == env["BODY"] and signed["release_notes_url"].endswith("/tag/v1.2.3-rc")
+    assert signed["installer_signature"] and signed["build"] == 42
+    assert _bash(before, tmp_path, {**env, "BODY": ""}, **stubs).returncode == 0
+    assert _bash(sign["run"], tmp_path, {**env, "WINDOWS_UPDATE_SIGNING_KEY_PEM": pem, "WINDOWS_UPDATE_PUBLIC_KEY": pub}).returncode == 0
+    assert _bash(cleanup, tmp_path, env).returncode == 0 and not temporary.exists()
+    assert "release_notes" not in json.loads(out.read_bytes())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the job runs on Ubuntu")
 def test_what_is_published_is_of_the_commit_that_was_checked(tmp_path):
-    """publish-release has no checkout: gh has to be told the repository, and the tag has to be of this very commit."""
+    """The isolated signer and the release tag must both match the approved commit."""
     import yaml
     publish = yaml.safe_load((ROOT / ".github" / "workflows" / "windows-release.yml").read_text(encoding="utf-8"))["jobs"]["publish-release"]
-    assert not any("actions/checkout" in step.get("uses", "") for step in publish["steps"])
+    checkout, = [s["with"] for s in publish["steps"] if "actions/checkout" in s.get("uses", "")]
+    assert checkout == {"ref": "${{ github.sha }}", "sparse-checkout": "scripts/make-win-update-manifest.py",
+                        "sparse-checkout-cone-mode": False, "persist-credentials": False}
     step = next(step for step in publish["steps"] if "gh release upload" in step.get("run", ""))
     values = {"${{ github.token }}": "none", "${{ github.repository }}": "o/n", "${{ needs.build-inline.outputs.release_tag }}": "v9.8.7", "${{ needs.signpath-build.outputs.release_tag }}": ""}
     env = {name: values[value] for name, value in step["env"].items()}

@@ -64,6 +64,10 @@ jobs:
       contents: read
       actions: read
     steps:
+      - name: Require update public key before a release build
+        if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
+        run: |
+          [[ "$AFTERTAKE_UPDATE_PUBLIC_KEY" =~ [^[:space:]] ]] || { echo "Missing WINDOWS_UPDATE_PUBLIC_KEY" >&2; exit 1; }
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -117,6 +121,7 @@ jobs:
       id-token: write
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate dispatch inputs
@@ -277,39 +282,17 @@ jobs:
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
-          WINDOWS_UPDATE_SIGNING_KEY_PEM: ${{ inputs.signing_provider != 'unsigned-dryrun' && secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM || '' }}
-          UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
         run: &make-update-manifest |
-          $signArgs = @()
-          $verifyArgs = @()
-          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_UPDATE_SIGNING_KEY_PEM)) {
-            $keyPath = Join-Path $env:RUNNER_TEMP 'aftertake-update.pem'
-            [IO.File]::WriteAllText($keyPath, $env:WINDOWS_UPDATE_SIGNING_KEY_PEM, [Text.UTF8Encoding]::new($false))
-            Remove-Item Env:WINDOWS_UPDATE_SIGNING_KEY_PEM
-            $signArgs = @('--sign-key-file', $keyPath)
-            if ($env:AFTERTAKE_UPDATE_PUBLIC_KEY) {
-              $verifyArgs = @('--verify-public-key', $env:AFTERTAKE_UPDATE_PUBLIC_KEY.Trim())
-            }
-          } elseif ($env:AFTERTAKE_UPDATE_PUBLIC_KEY -and $env:UPLOAD_TO_RELEASE -eq 'true') {
-            throw 'WINDOWS_UPDATE_SIGNING_KEY_PEM required for a release with WINDOWS_UPDATE_PUBLIC_KEY'
-          }
           python scripts/make-win-update-manifest.py `
             --version $env:APP_VERSION `
             --build $env:INPUT_BUILD_NUMBER `
             --installer "windows/dist/AfterTake-$($env:APP_VERSION)-win-x64-setup.exe" `
             --zip "windows/dist/AfterTake-win-x64.zip" `
             --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$($env:RELEASE_TAG)/" `
-            --out windows/dist/windows-update.json @signArgs
+            --out windows/dist/windows-update.json
           if ($LASTEXITCODE -ne 0) { throw 'make-win-update-manifest.py failed' }
-          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json @verifyArgs
+          python scripts/make-win-update-manifest.py --verify windows/dist/windows-update.json
           if ($LASTEXITCODE -ne 0) { throw 'windows-update.json verification failed' }
-      - &remove-update-key
-        name: Remove temporary update signing key
-        if: always()
-        shell: pwsh
-        run: |
-          $keyPath = Join-Path $env:RUNNER_TEMP 'aftertake-update.pem'
-          if (Test-Path -LiteralPath $keyPath) { Remove-Item -LiteralPath $keyPath -Force }
       - name: Verify extracted ZIP, signatures, and silent install/uninstall
         id: verify
         shell: pwsh
@@ -701,10 +684,7 @@ jobs:
           APP_VERSION: ${{ needs.signpath-build.outputs.version }}
           RELEASE_TAG: ${{ needs.signpath-build.outputs.release_tag }}
           INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
-          WINDOWS_UPDATE_SIGNING_KEY_PEM: ${{ inputs.signing_provider != 'unsigned-dryrun' && secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM || '' }}
-          UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release }}
         run: *make-update-manifest
-      - *remove-update-key
       - name: Verify extracted ZIP and silent install/uninstall
         id: verify
         shell: pwsh
@@ -803,15 +783,67 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/make-win-update-manifest.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: aftertake-win-x64-release
           path: release-assets
+      - name: Check tag and read release notes before signing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build-inline.outputs.release_tag || needs.signpath-build.outputs.release_tag }}
+        run: |
+          tag="$RELEASE_TAG"
+          [ -n "$tag" ] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || exit 1
+          at="$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)"
+          [ "$at" = "$GITHUB_SHA" ] || { echo "Tag does not match this commit" >&2; exit 1; }
+          gh release view "$tag" --json body --jq .body > "$RUNNER_TEMP/release-notes.txt"
+      - name: Sign and verify the approved Windows update
+        shell: bash
+        env:
+          WINDOWS_UPDATE_PUBLIC_KEY: ${{ env.AFTERTAKE_UPDATE_PUBLIC_KEY }}
+          WINDOWS_UPDATE_SIGNING_KEY_PEM: ${{ secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM }}
+          APP_VERSION: ${{ needs.build-inline.outputs.version || needs.signpath-build.outputs.version }}
+          RELEASE_TAG: ${{ needs.build-inline.outputs.release_tag || needs.signpath-build.outputs.release_tag }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          umask 077
+          [[ "$WINDOWS_UPDATE_PUBLIC_KEY" =~ [^[:space:]] && "$WINDOWS_UPDATE_SIGNING_KEY_PEM" =~ [^[:space:]] ]] ||
+            { echo "A release requires both Windows update keys" >&2; exit 1; }
+          key="$RUNNER_TEMP/aftertake-update.pem"
+          printf '%s' "$WINDOWS_UPDATE_SIGNING_KEY_PEM" > "$key"
+          unset WINDOWS_UPDATE_SIGNING_KEY_PEM
+          notes=()
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.txt"; then
+            notes=(--release-notes-file "$RUNNER_TEMP/release-notes.txt")
+          fi
+          python3 -I scripts/make-win-update-manifest.py \
+            --version "$APP_VERSION" --build "$BUILD_NUMBER" \
+            --installer "release-assets/AfterTake-$APP_VERSION-win-x64-setup.exe" \
+            --zip release-assets/AfterTake-win-x64.zip \
+            --download-url-prefix "https://github.com/ictechgy/aftertake/releases/download/$RELEASE_TAG/" \
+            --release-notes-url "https://github.com/ictechgy/aftertake/releases/tag/$RELEASE_TAG" \
+            --sign-key-file "$key" "${notes[@]}" --out release-assets/windows-update.json
+          python3 -I scripts/make-win-update-manifest.py --verify release-assets/windows-update.json \
+            --verify-public-key "$WINDOWS_UPDATE_PUBLIC_KEY"
+      - name: Remove temporary update signing key
+        if: always()
+        shell: bash
+        run: |
+          key="$RUNNER_TEMP/aftertake-update.pem"
+          if [ -f "$key" ]; then unlink "$key"; fi
       - name: Upload assets to existing GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}      # there is no checkout here for gh to find it in
+          GH_REPO: ${{ github.repository }}
           INLINE_TAG: ${{ needs.build-inline.outputs.release_tag }}
           SIGNPATH_TAG: ${{ needs.signpath-build.outputs.release_tag }}
         run: |

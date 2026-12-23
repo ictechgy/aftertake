@@ -190,10 +190,30 @@ T: "dict[str, tuple[str, str, str]]" = {
         "現在の処理が終わってからもう一度更新してください。",
         "请等待当前任务完成后再更新。",
     ),
-    "설치 프로그램이 시작되지 않았어요. 업데이트를 다시 시도해 주세요.": (
-        "The installer didn’t start. Try updating again.",
-        "インストーラーが起動しませんでした。もう一度更新してください。",
-        "安装程序未启动，请重新尝试更新。",
+    "다른 AfterTake 창을 닫고 다시 업데이트해 주세요.": (
+        "Close the other AfterTake window and try updating again.",
+        "ほかの AfterTake ウィンドウを閉じて、もう一度更新してください。",
+        "请关闭其他 AfterTake 窗口后重试更新。",
+    ),
+    "AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요.": (
+        "Quit the AI tool connected to AfterTake and try updating again.",
+        "AfterTake に接続している AI ツールを終了して、もう一度更新してください。",
+        "请退出连接到 AfterTake 的 AI 工具后重试更新。",
+    ),
+    "설치 승인을 기다리는 시간이 지났어요. 업데이트를 다시 시도해 주세요.": (
+        "The installation approval timed out. Try updating again.",
+        "インストールの承認がタイムアウトしました。もう一度更新してください。",
+        "等待安装授权超时，请重试更新。",
+    ),
+    "설치가 취소되었거나 시작되지 않았어요. 업데이트를 다시 시도해 주세요.": (
+        "Installation was cancelled or couldn’t start. Try updating again.",
+        "インストールがキャンセルされたか、開始できませんでした。もう一度更新してください。",
+        "安装已取消或无法启动，请重试更新。",
+    ),
+    "업데이트를 완료하지 못해 AfterTake를 다시 열었어요. 다시 시도해 주세요.": (
+        "AfterTake reopened because the update didn’t finish. Try updating again.",
+        "更新を完了できなかったため、AfterTake を再起動しました。もう一度更新してください。",
+        "更新未完成，已重新打开 AfterTake。请重试更新。",
     ),
     "다운로드 페이지 열기": (
         "Open download page",

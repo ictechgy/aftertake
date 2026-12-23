@@ -96,6 +96,13 @@ Filename: "{app}\AfterTake.exe"; Description: "{cm:LaunchProgram,AfterTake}"; Fl
 Filename: "{app}\AfterTake.exe"; Flags: nowait runasoriginaluser; Check: ShouldRelaunchAfterUpdate
 
 [Code]
+var
+  ParentExited, InstallCompleted: Boolean;
+
+function OpenEventW(Access: Cardinal; InheritHandle: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Handle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
 function OpenProcess(Access: Cardinal; InheritHandle: Boolean; ProcessId: Cardinal): THandle;
   external 'OpenProcess@kernel32.dll stdcall';
 function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
@@ -125,9 +132,36 @@ begin
   end;
 end;
 
+{ Only elevated Setup (or per-user Setup), never SetupLdr, authorizes the handoff. }
+function SignalReadyIfRequested(): Boolean;
+var
+  EventName, Prefix: String;
+  I: Integer;
+  Ready: THandle;
+begin
+  EventName := ExpandConstant('{param:AFTERTAKE_READY_EVENT|}');
+  Result := EventName = '';
+  if Result then Exit;
+  Prefix := 'Local\AfterTakeUpdateReady-';
+  if (Length(EventName) <> Length(Prefix) + 32) or
+     (Copy(EventName, 1, Length(Prefix)) <> Prefix) then Exit;
+  for I := Length(Prefix) + 1 to Length(EventName) do
+    if Pos(Copy(EventName, I, 1), '0123456789abcdef') = 0 then Exit;
+  Ready := OpenEventW($0002, False, EventName); { EVENT_MODIFY_STATE }
+  if Ready = 0 then Exit; { e.g. AfterTake timed out waiting for UAC }
+  try
+    Result := SetEvent(Ready);
+  finally
+    CloseHandle(Ready);
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 begin
+  Result := SignalReadyIfRequested();
+  if not Result then Exit;
   Result := WaitForParentProcessIfRequested();
+  ParentExited := Result;
 end;
 
 function ShouldRelaunchAfterUpdate(): Boolean;
@@ -190,8 +224,20 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssDone then InstallCompleted := True;
 #ifdef MyVcRedistPath
   if CurStep = ssPostInstall then
     InstallVcRedistIfNeeded();
 #endif
+end;
+
+procedure DeinitializeSetup();
+var
+  ResultCode: Integer;
+begin
+  if not ParentExited or InstallCompleted or not ShouldRelaunchAfterUpdate() then Exit;
+  if FileExists(ExpandConstant('{app}\AfterTake.exe')) then
+    if not ExecAsOriginalUser(ExpandConstant('{app}\AfterTake.exe'), '--update-failed',
+      ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+      Log('Could not reopen AfterTake after an incomplete update: ' + IntToStr(ResultCode));
 end;

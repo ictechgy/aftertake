@@ -1,7 +1,7 @@
-// The manifest is untrusted. Only the key baked into this build and the app's own trusted signer
-// can authorize execution. A digest supplied by the feed alone never does.
+// Execution always requires the embedded update key. A signed app additionally pins its trusted publisher.
 using System;
 using System.Diagnostics;
+using System.Formats.Asn1;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -39,22 +39,47 @@ public sealed class UpdateInstaller
     private readonly string? _updatePublicKey;
     private readonly IAuthenticodeVerifier _authenticode;
     private readonly Lazy<string?> _publisher;
+    private readonly Action<string, Exception>? _diagnostic;
     private readonly HttpClient _http;
     private readonly string _folder;
     private readonly bool _allowLoopbackHttp;
 
     public UpdateInstaller() : this(ReadEmbeddedUpdatePublicKey(), new WindowsAuthenticodeVerifier(),
-        Environment.ProcessPath ?? throw new InvalidOperationException("Unknown app path"), DownloadFolder) { }
+        Environment.ProcessPath ?? throw new InvalidOperationException("Unknown app path"), DownloadFolder,
+        diagnostic: (stage, error) => LogFailure(stage, error)) { }
 
     internal UpdateInstaller(string? updatePublicKey, IAuthenticodeVerifier authenticode, string appPath,
-        string folder, HttpClient? http = null, bool allowLoopbackHttp = false)
+        string folder, HttpClient? http = null, bool allowLoopbackHttp = false, Action<string, Exception>? diagnostic = null)
     {
         _updatePublicKey = updatePublicKey;
         _authenticode = authenticode;
-        _publisher = new(() => authenticode.TrustedSignerSubject(appPath));
+        // Cache a successful lookup only. A revocation service outage must be retryable.
+        _publisher = new(() => authenticode.TrustedSignerSubject(appPath), LazyThreadSafetyMode.PublicationOnly);
+        _diagnostic = diagnostic;
         _http = http ?? Client;
         _folder = folder;
         _allowLoopbackHttp = allowLoopbackHttp;
+    }
+
+    internal static void LogFailure(string stage, Exception error, string? local = null)
+    {
+        try
+        {
+            string folder = Path.Combine(local ?? UserFolders.Local, "AfterTake");
+            Directory.CreateDirectory(folder);
+            // Never copy signed URLs, request headers or a user's file paths from arbitrary exceptions.
+            string detail = error switch
+            {
+                InvalidDataException or TimeoutException => error.Message,
+                HttpRequestException http => $"HTTP {(int?)http.StatusCode} {http.HttpRequestError}",
+                System.ComponentModel.Win32Exception native => $"Win32 {native.NativeErrorCode}",
+                _ => "",
+            };
+            File.AppendAllText(Path.Combine(folder, "update.log"),
+                $"{DateTimeOffset.UtcNow:O} {stage} {error.GetType().Name} 0x{error.HResult:X8} {detail}\n");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException
+            or System.Security.SecurityException or NotSupportedException) { }
     }
 
     public static byte[] CanonicalSigningPayload(UpdateInfo info) =>
@@ -73,6 +98,19 @@ public sealed class UpdateInstaller
             && Convert.ToBase64String(der[..n]) == signature;
     }
 
+    // Same SPKI form emitted and accepted by the signing CLI. Check the encoded curve before
+    // handing it to a platform provider, which may not support other 256-bit curves at all.
+    internal static bool IsP256Spki(ReadOnlyMemory<byte> spki)
+    {
+        try
+        {
+            var algorithm = new AsnReader(spki, AsnEncodingRules.DER).ReadSequence().ReadSequence();
+            return algorithm.ReadObjectIdentifier() == "1.2.840.10045.2.1" // id-ecPublicKey
+                && algorithm.ReadObjectIdentifier() == ECCurve.NamedCurves.nistP256.Oid.Value && !algorithm.HasData;
+        }
+        catch (AsnContentException) { return false; }
+    }
+
     public static bool VerifyEcdsaSignature(UpdateInfo info, string spkiPublicKeyBase64)
     {
         if (info.InstallerSigAlg != SignatureAlgorithm || !IsSignatureEncoding(info.InstallerSignature)
@@ -80,6 +118,7 @@ public sealed class UpdateInstaller
         try
         {
             byte[] spki = Convert.FromBase64String(spkiPublicKeyBase64);
+            if (!IsP256Spki(spki)) return false;
             using ECDsa key = ECDsa.Create();
             key.ImportSubjectPublicKeyInfo(spki, out int consumed);
             return consumed == spki.Length && key.ExportParameters(false).Curve.Oid.Value == ECCurve.NamedCurves.nistP256.Oid.Value
@@ -92,18 +131,33 @@ public sealed class UpdateInstaller
         }
     }
 
+    private bool HasValidSignature(UpdateInfo info) =>
+        _updatePublicKey is not null && VerifyEcdsaSignature(info, _updatePublicKey);
+
+    internal (string? Notes, string Url) ReleaseDetails(UpdateInfo info)
+    {
+        if (!HasValidSignature(info))
+        {
+            if (_updatePublicKey is not null)
+                _diagnostic?.Invoke("manifest", new InvalidDataException("Missing or invalid ECDSA signature"));
+            return (null, UpdateChecker.DefaultReleasesUrl);
+        }
+        return (info.ReleaseNotes, UpdateChecker.IsAllowedUpdateUrl(info.ReleaseNotesUrl)
+            ? info.ReleaseNotesUrl : UpdateChecker.DefaultReleasesUrl);
+    }
+
     public bool CanAutoInstall(UpdateInfo info)
     {
-        if (info.InstallerSize is <= 0 or > MaxInstallerBytes
-            || (_updatePublicKey is not null && !VerifyEcdsaSignature(info, _updatePublicKey))) return false;
+        if (info.InstallerSize is <= 0 or > MaxInstallerBytes || !HasValidSignature(info)) return false;
         try
         {
             string? subject = _publisher.Value;
-            return subject is null ? _updatePublicKey is not null : !string.IsNullOrWhiteSpace(subject);
+            return subject is null || !string.IsNullOrWhiteSpace(subject);
         }
         catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException
             or ExternalException or DllNotFoundException or EntryPointNotFoundException)
         {
+            _diagnostic?.Invoke("app publisher", e);
             return false;
         }
     }
@@ -167,7 +221,7 @@ public sealed class UpdateInstaller
     private async Task DownloadInstallerAsync(UpdateInfo info, string temp, IProgress<UpdateDownloadProgress>? progress,
         CancellationToken ct)
     {
-        bool Allowed(Uri uri) => UpdateChecker.IsAllowedUpdateUrl(uri.AbsoluteUri)
+        bool Allowed(Uri uri) => UpdateChecker.IsAllowedUpdateUrl(uri.OriginalString)
             || (_allowLoopbackHttp && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback && uri.UserInfo == "");
         using var response = await UpdateChecker.GetWithRedirectsAsync(_http, new Uri(info.InstallerUrl, UriKind.Absolute),
             Allowed, "application/octet-stream", ct).ConfigureAwait(false);
@@ -292,7 +346,7 @@ internal sealed class WindowsAuthenticodeVerifier : IAuthenticodeVerifier
         public nint Certificate;
     }
 
-    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int WinVerifyTrust(nint window, ref Guid action, ref TrustData data);
     [DllImport("wintrust.dll", ExactSpelling = true)]
@@ -304,6 +358,15 @@ internal sealed class WindowsAuthenticodeVerifier : IAuthenticodeVerifier
     [DllImport("wintrust.dll", ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern nint WTHelperGetProvCertFromChain(nint signer, uint index);
+
+    internal static bool IsUnsigned(int result, int lastError)
+    {
+        const int noSignature = unchecked((int)0x800B0100);
+        if (result == 0) return false;
+        if (result == noSignature && (uint)lastError is 0x800B0100 or 0x800B0003 or 0x800B0001)
+            return true;
+        throw new CryptographicException(result == noSignature && lastError != 0 ? lastError : result);
+    }
 
     public unsafe string? TrustedSignerSubject(string path)
     {
@@ -324,8 +387,7 @@ internal sealed class WindowsAuthenticodeVerifier : IAuthenticodeVerifier
             try
             {
                 int result = WinVerifyTrust(-1, ref verifyV2, ref data);
-                if (result == unchecked((int)0x800B0100)) return null; // TRUST_E_NOSIGNATURE
-                if (result != 0) throw new CryptographicException(result);
+                if (IsUnsigned(result, Marshal.GetLastWin32Error())) return null;
                 nint provider = data.StateData == 0 ? 0 : WTHelperProvDataFromStateData(data.StateData);
                 nint signer = provider == 0 ? 0 : WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
                 nint leaf = signer == 0 ? 0 : WTHelperGetProvCertFromChain(signer, 0);

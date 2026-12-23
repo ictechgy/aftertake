@@ -56,6 +56,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private int _projectVersion;
     private bool _blockingCommand;
     private bool _forceClosing;
+    private bool _waitingForSetup;
     private string? _selectedMark;
     private bool _detailStage = true;
     private string? _soundPickerMarkId;
@@ -108,12 +109,20 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         Shortcuts.Attach(this, _timeline);
         AppWindow.Closing += OnWindowClosing;
         if (Environment.GetEnvironmentVariable("AFTERTAKE_TEST") != "1")
+        {
             _ = Task.Run(() => UpdateInstaller.CleanupStaleDownloads());
+            if (Environment.GetCommandLineArgs().Contains("--update-failed", StringComparer.Ordinal))
+            {
+                UpdateInstaller.LogFailure("setup", new InvalidDataException("Installation did not complete"));
+                Notify(Strings.T("업데이트를 완료하지 못해 AfterTake를 다시 열었어요. 다시 시도해 주세요."));
+            }
+        }
         _ = RunScheduledUpdateCheckAsync();
     }
 
     private async void OnWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        if (_waitingForSetup) { args.Cancel = true; return; }
         if (_disposed || _forceClosing || _projectDir is null) return;
         args.Cancel = true;
         await CloseProjectAsync();
@@ -368,7 +377,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }, InstallVerifiedUpdateAsync);
     });
 
-    private async Task InstallVerifiedUpdateAsync(string installerPath, UpdateInstallPlan plan)
+    private async Task InstallVerifiedUpdateAsync(FileStream verified, UpdateInstallPlan plan)
     {
         bool Busy()
         {
@@ -381,19 +390,35 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (_projectDir is not null) await CloseProjectAsync();
         if (_disposed || _forceClosing || _projectDir is not null || Busy()) return;
 
-        Program.ReleaseRunningMutex();
+        _waitingForSetup = _blockingCommand = true;
+        _root.IsHitTestVisible = false;
+        var outcome = UpdateLaunchResult.Cancelled;
         try
         {
-            using var setup = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(installerPath)
-            {
-                UseShellExecute = true,
-                Arguments = plan.Arguments,
-            }) ?? throw new InvalidOperationException("Setup did not start");
+            Program.ReleaseRunningMutex();
+            outcome = await Task.Run(() => UpdateLaunch.Start(verified, plan));
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            Program.ReacquireRunningMutex();
-            Notify(Strings.T("설치 프로그램이 시작되지 않았어요. 업데이트를 다시 시도해 주세요."));
+            UpdateInstaller.LogFailure("launch", e);
+        }
+        finally
+        {
+            verified.Dispose();
+            if (outcome != UpdateLaunchResult.Ready) Program.ReacquireRunningMutex();
+            _root.IsHitTestVisible = true;
+            _waitingForSetup = _blockingCommand = false;
+        }
+        if (outcome != UpdateLaunchResult.Ready)
+        {
+            UpdateInstaller.LogFailure("setup", new InvalidDataException(outcome.ToString()));
+            Notify(outcome switch
+            {
+                UpdateLaunchResult.OtherWindow => Strings.T("다른 AfterTake 창을 닫고 다시 업데이트해 주세요."),
+                UpdateLaunchResult.ToolRunning => Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."),
+                UpdateLaunchResult.TimedOut => Strings.T("설치 승인을 기다리는 시간이 지났어요. 업데이트를 다시 시도해 주세요."),
+                _ => Strings.T("설치가 취소되었거나 시작되지 않았어요. 업데이트를 다시 시도해 주세요."),
+            });
             return;
         }
         _forceClosing = true;

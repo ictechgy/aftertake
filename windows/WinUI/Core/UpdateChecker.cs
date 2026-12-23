@@ -71,11 +71,8 @@ public sealed class UpdateChecker
     public static readonly TimeSpan ScheduledInterval = TimeSpan.FromHours(24);
     private static readonly Regex SemverRegex = new(@"^([0-9]+)\.([0-9]+)\.([0-9]+)\z", RegexOptions.Compiled);
     private static readonly Regex Sha256Regex = new(@"^[0-9a-f]{64}\z", RegexOptions.Compiled);
-    private static readonly HashSet<string> AllowedHosts = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> AssetHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "github.com",
-        "justd2veloper.com",
-        "www.justd2veloper.com",
         "release-assets.githubusercontent.com",
         "objects.githubusercontent.com",
     };
@@ -181,12 +178,22 @@ public sealed class UpdateChecker
 
     public static bool IsAllowedUpdateUrl(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (string.IsNullOrWhiteSpace(url) || url.Any(c => c <= ' ')) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri)) return false;
         if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
         if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
         if (!uri.IsDefaultPort) return false;
-        return AllowedHosts.Contains(uri.Host);
+        if (uri.Host == "justd2veloper.com") return true;
+        return uri.Host == "github.com" && SafeGitHubPath(url)
+            && uri.AbsolutePath.StartsWith("/ictechgy/aftertake/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Check the spelling before System.Uri collapses dot segments, including relative redirects.
+    private static bool SafeGitHubPath(string raw)
+    {
+        string path = raw.Split('?', '#')[0];
+        return !path.Contains('\\') && !Regex.IsMatch(path, @"%(25|2[fF]|5[cC])")
+            && !Uri.UnescapeDataString(path).Split('/').Any(part => part is "." or "..");
     }
 
     private bool IsAllowedFeedUri(Uri? uri)
@@ -194,7 +201,7 @@ public sealed class UpdateChecker
         if (uri is null) return false;
         if (_allowLoopbackHttp && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback && uri.UserInfo == "")
             return true;
-        return IsAllowedUpdateUrl(uri.AbsoluteUri);
+        return IsAllowedUpdateUrl(uri.OriginalString);
     }
 
     public static bool TryCompareVersions(string aVersion, int aBuild, string bVersion, int bBuild, out int comparison)
@@ -353,9 +360,9 @@ public sealed class UpdateChecker
     internal static async Task<HttpResponseMessage> GetWithRedirectsAsync(HttpClient client, Uri uri,
         Func<Uri, bool> allowed, string accept, CancellationToken ct)
     {
+        if (!allowed(uri)) throw new InvalidDataException("Update URL rejected");
         for (int hops = 0; hops <= 5; hops++)
         {
-            if (!allowed(uri)) throw new InvalidDataException("Update URL rejected");
             using var req = new HttpRequestMessage(HttpMethod.Get, uri);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
             var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -370,6 +377,11 @@ public sealed class UpdateChecker
                 if (response.Headers.Location is not Uri location || !Uri.TryCreate(uri, location, out Uri? next)
                     || (uri.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps))
                     throw new InvalidDataException("Invalid update redirect");
+                bool asset = (uri.Host == "github.com" || AssetHosts.Contains(uri.Host))
+                    && AssetHosts.Contains(next.Host) && next.Scheme == Uri.UriSchemeHttps
+                    && next.IsDefaultPort && next.UserInfo == "";
+                if ((!asset && !allowed(next)) || (next.Host == "github.com" && !SafeGitHubPath(location.OriginalString)))
+                    throw new InvalidDataException("Update redirect rejected");
                 uri = next;
             }
         }

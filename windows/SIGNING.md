@@ -115,23 +115,36 @@ Generate a dedicated key **outside the checkout** with OpenSSL on PATH. Keep the
 python3 scripts/make-win-update-manifest.py --init-key --private-key-out /secure/update.pem --public-key-out /secure/update.b64
 ```
 
-Set Actions variable `WINDOWS_UPDATE_PUBLIC_KEY` to the single Base64 SPKI line and secret `WINDOWS_UPDATE_SIGNING_KEY_PEM` to the entire PEM.
-For local builds use `scripts/build-win.ps1 -UpdatePublicKey <base64>` or `AFTERTAKE_UPDATE_PUBLIC_KEY`. Both release paths sign the final installer metadata
-after Authenticode signing and verify against the configured public key. An upload with a public key requires the matching secret.
-Unsigned dry runs receive no private update key. A non-publishing build can omit keys.
+Set the repository Actions variable `WINDOWS_UPDATE_PUBLIC_KEY` to the single Base64 SPKI line. Configure required reviewers
+on the `release` environment and store the entire PEM there as environment secret `WINDOWS_UPDATE_SIGNING_KEY_PEM`.
+Both are required for publication. Preflight checks the public key before building. The Windows jobs embed it and produce an
+unsigned test manifest. Only the approved `publish-release` job uses the PEM, on a separate Ubuntu runner. It checks the tag
+against the workflow commit, downloads the verified artifacts, reads the existing release body, regenerates and signs the
+manifest with the script from that commit, verifies the signature against the build key, and removes the PEM before upload.
+Keep the release body within 8192 characters, including the final newline. A missing or mismatched key stops publication.
+Dry runs and other non-publishing builds can omit both keys. For local builds use
+`scripts/build-win.ps1 -UpdatePublicKey <base64>` or `AFTERTAKE_UPDATE_PUBLIC_KEY`.
 
 For manual manifests append `--sign-key-file /secure/update.pem` (or `-` for stdin) and optionally `--release-notes-file notes.txt`
 (UTF-8, up to 8192 characters). Check with `--verify windows-update.json --verify-public-key <base64>`.
 Schema 1 signs the version, build, minimum Windows build, installer size and SHA-256. URLs and notes are outside the signature.
-Clients with an embedded key require a valid signature. A trusted Authenticode app also requires a trusted installer from the same publisher.
-Keep the signing key stable across versions. Without either trust anchor, and for portable ZIP installs, users update via the release page.
+Keep the key stable across releases. Auto-install always requires a valid signature under the embedded P-256 key.
+A trusted Authenticode app additionally requires a trusted installer with the same publisher Subject. A shared publisher
+cannot establish the product or version. A failed trust lookup stops installation and can be retried.
+Portable installs use the release page. Without a valid update signature the app hides the supplied notes and uses its built-in
+releases URL. Direct links must use HTTPS on `github.com/ictechgy/aftertake/` or `justd2veloper.com`.
+
+Close other AfterTake windows and connected tools first. AfterTake holds the verified installer read-only until Setup signals
+readiness after elevation. A declined prompt or timeout leaves the app open. A failed silent upgrade attempts to reopen
+the existing app if it is still present. For diagnostics see `%LOCALAPPDATA%\AfterTake\update.log`.
 
 ## What a release waits for
 
 `windows-release.yml` starts with `preflight`. For every provider but `unsigned-dryrun` it wants the `completion` check of
-`.github/workflows/ci.yml` to have passed for the commit, in a run that a push began. With `upload_to_release` it wants three things more,
+`.github/workflows/ci.yml` to have passed for the commit, in a run that a push began. With `upload_to_release` it also requires the following,
 and building and signing wait for them:
 
+- the update public key described above;
 - that `completion` on `main`;
 - the owner's answers to the soft gates since the last release that had the Windows app (`scripts/harness.py verify-done --stage release
   --platform windows --base <prev-release-sha>`; `scripts/harness.py previous-release --platform windows --repository ictechgy/aftertake`

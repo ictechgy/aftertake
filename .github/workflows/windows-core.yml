@@ -339,7 +339,29 @@ jobs:
           [IO.File]::WriteAllText($marker, 'user-data')
           $instLog = Join-Path $env:RUNNER_TEMP 'aftertake-install.log'
           $instArgs = '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /DIR="' + $installDir + '" /LOG="' + $instLog + '"'
-          $inst = Start-Process -FilePath $setup -ArgumentList $instArgs -Wait -PassThru
+          # Exercise the updater handoff with the real installer. A child waiting for EOF
+          # stands in for the running app. Keep the verified file locked until Setup is ready.
+          $eventName = 'Local\AfterTakeUpdateReady-' + [guid]::NewGuid().ToString('N')
+          $ready = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $eventName)
+          $start = [Diagnostics.ProcessStartInfo]::new('python.exe', '-')
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $parent = [Diagnostics.Process]::Start($start)
+          $pin = [IO.File]::OpenRead($setup)
+          try {
+            $instArgs += " /WAITPID=$($parent.Id) /AFTERTAKE_READY_EVENT=$eventName"
+            $inst = Start-Process -FilePath $setup -ArgumentList $instArgs -PassThru
+            if (-not $ready.WaitOne(60000)) { throw 'Setup never signaled readiness' }
+            if ($parent.HasExited -or $inst.HasExited) { throw 'Unexpected exit before update handoff' }
+            Write-Host 'Setup signaled readiness with installer locked and parent running'
+          } finally {
+            $pin.Dispose()
+            $ready.Dispose()
+            $parent.StandardInput.Close()
+            $parent.WaitForExit()
+            $parent.Dispose()
+          }
+          $inst.WaitForExit()
           if (Test-Path -LiteralPath $instLog) { Get-Content -LiteralPath $instLog | Select-Object -Last 30 }
           if ($inst.ExitCode -ne 0) { throw "Installer exited $($inst.ExitCode)" }
           $installedExe = Join-Path $installDir 'AfterTake.exe'
