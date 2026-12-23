@@ -831,7 +831,9 @@ public sealed partial class MainWindow
         // the words one by one, closer up
         for (int i = 0; i < 4; i++) await _timeline.ZoomInAsync();
         await SmokeDrawn(look, "Sections", "Bars", "Words");
+        _timeline.ScrollLanes(double.MaxValue);    // the notes are last
         drawn["picture_closer"] = "data:image/png;base64," + await _timeline.PictureAsync(1100, 860);
+        _timeline.ScrollLanes(0);
         _timeline.ResetZoom();
 
         // the fixes: pressed, folded with the button, unfolded at their header
