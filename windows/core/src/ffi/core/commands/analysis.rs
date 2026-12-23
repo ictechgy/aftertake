@@ -26,7 +26,9 @@ impl Core {
     pub(super) fn compute_peaks(&self, slot: usize, block_size: usize) -> Result<Value> {
         let (generation, pcm) = self.begin_load(|s| s.slot(slot))?;
         let peaks = Arc::new(Peaks::compute(pcm.samples(), pcm.channels(), block_size)?);
-        let reply = json!({"slot": slot, "blocks": peaks.mins.len(), "block_size": peaks.block_size, "frames": peaks.frames, "top": peaks.top});
+        let reply = json!({"slot": slot, "blocks": peaks.mins.len(), "block_size": peaks.block_size, "frames": peaks.frames, "top": peaks.top,
+            // how much of the song the blocks cover: a fix can be shorter or longer than the original
+            "seconds": peaks.frames as f64 / pcm.sample_rate()});
         self.with_current(generation, |s| {
             if !s.slot(slot)?.same(&pcm) { return Err(invalid("slot changed during analysis")); }
             s.peaks.insert(slot, (pcm, peaks));

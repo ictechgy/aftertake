@@ -245,15 +245,50 @@ public sealed partial class MainWindow
         if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) row.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
         if (_detailStage)
         {
-            // Only the lane this timeline draws. The lanes of fixes, stems and notes get their switches with them.
-            bool on = _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
-            var spectrum = QuietButton(T("스펙트로그램"), () => _ = Safe(() => ChangeSong(() => _core.SetShowSpectrum(!on))));
-            if (on) spectrum.Background = Ui.Brush("AfterTakeSelectedBrush");
-            ToolTipService.SetToolTip(spectrum, "Ctrl+2");
-            row.Children.Add(spectrum);
+            // A switch for each group of lanes that folds. The Mac's stem lanes are not drawn here, so they have none.
+            Button Lane(string label, string key, bool on, Action change)
+            {
+                var lane = QuietButton(T(label), () => _ = Safe(() => ChangeSong(change)));
+                if (on) lane.Background = Ui.Brush("AfterTakeSelectedBrush");
+                ToolTipService.SetToolTip(lane, key);
+                row.Children.Add(lane);
+                return lane;
+            }
+            JsonNode? folds = _state?["folds"];
+            bool Folds(string key) => folds?[key]?.GetValue<bool>() == true;
+            if (Folds("can_fold_takes"))
+                AutomationProperties.SetAutomationId(Lane(Folds("takes_folded") ? "수정본 펼치기" : "수정본 접기", "Ctrl+1", false, _core.ToggleTakesFold), "FoldTakes");
+            bool spectrum = Folds("show_spectrum"), notes = Folds("notes_shown");
+            Lane("스펙트로그램", "Ctrl+2", spectrum, () => _core.SetShowSpectrum(!spectrum));
+            if (Folds("has_notes"))
+            {
+                AutomationProperties.SetAutomationId(Lane("음표", "Ctrl+3", notes, () => _core.SetNotesShown(!notes)), "Notes");
+                if (notes && NoteParts() is { } parts) row.Children.Add(parts);
+            }
             row.Children.Add(_timeline.BuildScroll());
         }
         return StudioBar(Horizontal(row), 46);
+    }
+
+    /// <summary>Whose notes are shown, and the others that have some; null with one part only.</summary>
+    private Button? NoteParts()
+    {
+        if (_state?["melody"]?["tracks"] is not JsonArray { Count: > 1 } tracks) return null;
+        string? shown = _state["folds"]?["note_part"]?.GetValue<string>();
+        string name = "";
+        var menu = new MenuFlyout();
+        foreach (JsonNode? track in tracks)
+        {
+            string? part = track?["part"]?.GetValue<string>();
+            var item = new ToggleMenuFlyoutItem { Text = Render(track?["label"]) ?? part ?? "", IsChecked = part == shown };
+            if (part == shown) name = item.Text;
+            item.Click += (_, _) => _ = Safe(() => ChangeSong(() => _core.SetNotePart(part)));
+            menu.Items.Add(item);
+        }
+        var button = MenuButton(name, menu, true);
+        AutomationProperties.SetName(button, $"{T("음표")}: {name}");
+        AutomationProperties.SetAutomationId(button, "NotePart");
+        return button;
     }
 
     private Button? _stemsButton;

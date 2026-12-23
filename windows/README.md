@@ -31,7 +31,8 @@ windows/
     Input/            Shortcuts.cs (the window's keys; a key typed into a text field is never one)
     Views/            TimelineCanvas.cs (Win2D), SidePanel.cs, Ui.cs, IWorkbench.cs, and Dialogs/
                       (RetakeDialog, LinkDialog, StemsDialog, ChecklistDialog, NoticesDialog)
-    Core/             NativeCore.cs, AfterTakeCoreClient.cs (+ .Song, .Beat, .Link, .Retake), Strings.cs
+    Core/             NativeCore.cs, AfterTakeCoreClient.cs (+ .Song, .Beat, .Link, .Retake), Strings.cs,
+                      TimelineLayout.cs (where the lanes are), TimelineData.cs (what they show)
                       (in git; no WinUI type in them)
     Core.Tests/       a .NET 8 console program that runs Core/*.cs against the built library (no NuGet)
     Strings/, Themes/ThemeResources.xaml, Assets/     generated, not in git

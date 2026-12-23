@@ -55,7 +55,7 @@ internal static partial class Program
     // languages only those with a single one apply here.
     private static void LanguageContract()
     {
-        var contract = ContractCase("language-resolution.json");
+        var contract = ContractFile("cases", "language-resolution.json");
         var supported = contract["supported"]!.AsArray().Select(n => (string)n!).ToArray();
         string unsupported = (string)contract["fallback"]!["unsupported"]!, none = (string)contract["fallback"]!["none"]!;
         var wrong = contract["identifiers"]!.AsArray()
@@ -71,14 +71,14 @@ internal static partial class Program
     }
 
     /// <summary>A file of the contract folder, found from the checkout this program was built in.</summary>
-    private static JsonNode ContractCase(string name)
+    private static JsonNode ContractFile(string kind, string name)
     {
         for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
         {
-            string file = Path.Combine(folder.FullName, "contract", "cases", name);
+            string file = Path.Combine(folder.FullName, "contract", kind, name);
             if (File.Exists(file)) return JsonNode.Parse(File.ReadAllText(file))!;
         }
-        throw new FileNotFoundException("contract/cases/" + name);
+        throw new FileNotFoundException($"contract/{kind}/{name}");
     }
 
     private static void TourBeforeGuides()

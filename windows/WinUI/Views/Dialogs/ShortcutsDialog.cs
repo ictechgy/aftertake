@@ -1,5 +1,5 @@
 // ShortcutsDialog.cs: 단축키 안내, the keys of the song workbench (the Mac's ShortcutsSheet.swift, with the keys
-// this keyboard has). A key for a lane this timeline does not draw yet is not promised here.
+// this keyboard has). ⌘4, the stem lanes this timeline does not draw, is not promised here.
 
 using System.Threading.Tasks;
 using AfterTake.Core;
@@ -33,7 +33,9 @@ internal static class ShortcutsDialog
                 ("R", "바뀐 소리만 듣기", "수정본에서 빠지거나 바뀐 부분의 차이만 들어요"),
                 ("B", "선택한 주파수 대역만 듣기", "스펙트로그램에서 고른 주파수 대역만 남기고 들어요"),
                 ("Ctrl+0", "정밀 보기 열기/닫기", "곡 전체 파형 아래에 확대 파형·비교 줄·스펙트로그램을 열거나 닫아요"),
+                ("Ctrl+1", "수정본 줄 접기/펼치기", "열린 마커의 수정본을 모두 보거나, 비교하는 것 하나만 남겨요"),
                 ("Ctrl+2", "스펙트로그램 켜기/끄기", "정밀 보기에서 주파수 그림을 함께 보여줘요. (⌘2)"),
+                ("Ctrl+3", "음표 줄 접기/펼치기", "악기의 음표를 피아노 롤로 보거나 한 줄로 접어요"),
             ]),
             ("정리와 저장",
             [

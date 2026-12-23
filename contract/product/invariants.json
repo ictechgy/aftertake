@@ -17,7 +17,7 @@
       "rule": "Going between the library, songs and beats any number of times builds each view anew: no element is put in a second place while it is in the first (0x800F1000).",
       "fixed_in": "37d031a",
       "lint": ["W03"],
-      "ui_smoke": ["W2.cycle", "W2.panes"],
+      "ui_smoke": ["W2.cycle", "W2.panes", "W2.lanes"],
       "tests": ["scripts/tests/test_lint_winui_xaml_safety.py#test_the_old_side_panel_is_found"]
     },
     {

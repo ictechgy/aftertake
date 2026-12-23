@@ -32,6 +32,7 @@ internal static partial class Program
         {
             ShellTests();
             UiLogicTests();
+            TimelineTests();
             SmokeTests();
             Layout();
             StringsInEveryLanguage();
@@ -349,6 +350,11 @@ internal static partial class Program
     private static void ASongThroughTheCore()
     {
         Console.WriteLine("a song through the core");
+        static bool Refused(Action command)
+        {
+            try { command(); return false; }
+            catch (CoreException) { return true; }
+        }
         string root = MakeProject();
         try
         {
@@ -379,6 +385,16 @@ internal static partial class Program
                 int copied = core.CopyPeaks(0, 0, min, max);
                 Check(blocks > 0 && copied == blocks, $"CopyPeaks: {copied} of {blocks} blocks");
                 Check(max.Max() is > 0.45f and < 0.55f && min.Min() is < -0.45f and > -0.55f, $"the peaks are the tone's: {min.Min():F3} to {max.Max():F3}");
+                Waveform whole = core.ReadWaveform(0);
+                Check(whole.Seconds == 2 && whole.Between(0, 2) == (min.Min(), max.Max()) && whole.Between(2.5, 3) == (0, 0), $"ReadWaveform: the same peaks, by the second ({whole.Seconds} s)");
+                Check(Refused(() => core.ReadWaveform(3)), "ReadWaveform of an empty slot is refused");
+
+                // the files the timeline's lanes are read from
+                Check(core.ReadJson("lyrics.json") is null && TimelineLyrics.Parse(core.ReadJson("lyrics.json")) == TimelineLyrics.None, "ReadJson: a song with no lyrics.json");
+                File.WriteAllText(Path.Combine(root, "tempo.json"), "{\"schema_version\":1,\"bpm\":120.0,\"bars\":[{\"bar\":1,\"start\":0.0,\"end\":2.0}]}");
+                Check(TimelineTempo.Parse(core.ReadJson("tempo.json")).Bars.Length == 1, "ReadJson: tempo.json's bars");
+                Check(Refused(() => core.ReadJson("../project.json")), "ReadJson stays in the project");
+                File.Delete(Path.Combine(root, "tempo.json"));
 
                 // the spectrogram, as BGRA for a Win2D bitmap
                 JsonObject sp = core.Command(new { type = "ComputeSpectrogram", slot = 0 });

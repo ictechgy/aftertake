@@ -318,7 +318,27 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Whether an AI read the requests lately: <c>mcp</c> is not_connected, connected or seen_before.</summary>
     public JsonObject RefreshMcp() => Command(new { type = "RefreshMcp" });
 
-    // MARK: peaks and spectrogram tiles
+    // MARK: what the timeline draws
+
+    /// <summary>A JSON file of the open project as it is on disk (lyrics.json, tempo.json, melody.json); null for one that
+    /// is not there. One that cannot be read is a <see cref="CoreException"/>.</summary>
+    public JsonNode? ReadJson(string name)
+    {
+        JsonObject reply = Command(new { type = "ReadJson", name });
+        JsonNode? value = reply["value"];
+        reply.Remove("value");    // the caller's own, without a copy: the notes of a song are a large file
+        return value;
+    }
+
+    /// <summary>A slot's whole waveform (<c>ComputePeaks</c> and <see cref="CopyPeaks"/>), with the length it covers.</summary>
+    public Waveform ReadWaveform(int slot)
+    {
+        JsonObject peaks = Command(new { type = "ComputePeaks", slot });
+        int blocks = peaks["blocks"].Number() is { } count ? (int)count : 0;
+        var min = new float[blocks];
+        var max = new float[blocks];
+        return blocks > 0 && CopyPeaks(slot, 0, min, max) == blocks ? new Waveform(min, max, peaks["seconds"].Number() ?? 0) : Waveform.None;
+    }
 
     /// <summary>Waveform peaks of a slot (after a <c>ComputePeaks</c> command), from block
     /// <paramref name="first"/>. Returns how many blocks were written to both spans.</summary>

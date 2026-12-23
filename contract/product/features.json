@@ -51,7 +51,7 @@
       "title": "Timeline: what a fix changed, and hearing only that",
       "claims": ["mac.lane.diff", "win.lane.Diff"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawDiff"]},
-      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawDetail"]}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawDiff"]}
     },
     {
       "id": "timeline.spectrogram",
@@ -63,30 +63,30 @@
     {
       "id": "timeline.fixes",
       "title": "Timeline: one lane for each fixed version of the open marker",
-      "claims": ["mac.lane.takes"],
+      "claims": ["mac.lane.takes", "win.lane.Takes"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawTake"]},
-      "windows": {"status": "gap", "note": "Fixed versions are listed and played from the side panel; the timeline shows only the one being heard."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawTakes"]}
     },
     {
       "id": "timeline.lyrics",
       "title": "Timeline: the sung words under the waveform",
-      "claims": ["mac.lane.lyrics"],
+      "claims": ["mac.lane.lyrics", "win.lane.Lyrics"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawLyrics"]},
-      "windows": {"status": "gap", "note": "The core reads lyrics.json; no lane draws it."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawLyrics"]}
     },
     {
       "id": "timeline.sections",
       "title": "Timeline: song sections, bars and tempo",
-      "claims": ["mac.lane.sections", "mac.lane.tempo"],
+      "claims": ["mac.lane.sections", "mac.lane.tempo", "win.lane.Sections"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawSections", "app/Sources/AfterTake/UI/TimelineView.swift#drawBars"]},
-      "windows": {"status": "gap", "note": "The core reads tempo.json; no lane draws it."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawSections", "windows/WinUI/Views/TimelineCanvas.cs#DrawBars"]}
     },
     {
       "id": "timeline.notes",
       "title": "Timeline: transcribed or imported notes as a piano roll",
-      "claims": ["mac.lane.notes"],
+      "claims": ["mac.lane.notes", "win.lane.Notes"],
       "mac": {"status": "shipped", "anchors": ["app/Sources/AfterTake/UI/TimelineView.swift#drawNotes"]},
-      "windows": {"status": "gap", "note": "Notes show only in the beat workbench."}
+      "windows": {"status": "shipped", "anchors": ["windows/WinUI/Views/TimelineCanvas.cs#DrawNotes"]}
     },
     {
       "id": "stems",

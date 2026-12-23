@@ -37,6 +37,9 @@ T: "dict[str, tuple[str, str, str]]" = {
     ),
     # WinUI compares peak envelopes until sample-level diff data exists (dB stays hidden).
     "피크 비교": ("Peak compare", "ピーク比較", "峰值比较"),
+    # The Mac folds the lanes of fixes at their header alone; here the bar over the timeline has a button for it too.
+    "수정본 펼치기": ("Unfold the fixes", "修正版を開く", "展开修复版"),
+    "수정본 접기": ("Fold the fixes", "修正版をたたむ", "收起修复版"),
     "완성본 저장…": (
         "Save finished song…",
         "完成版を保存…",

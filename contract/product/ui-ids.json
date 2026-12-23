@@ -25,7 +25,10 @@
       "BackToLibrary": "leave the song",
       "Play": "play or pause",
       "AbSwitch": "original or fix",
-      "Save": "save the fixed song"
+      "Save": "save the fixed song",
+      "FoldTakes": "show every fix of the open marker on the timeline, or only the one being compared",
+      "Notes": "show the notes on the timeline",
+      "NotePart": "choose whose notes are shown"
     },
     "windows/WinUI/Views/SidePanel.cs": {
       "Pane.": ["Marks", "Checkup", "Master"],

@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use super::checklist::codec_encoder_note;
 use super::easy::{easy_fixable, easy_short, easy_text, note_keys, EasySound};
+use super::folds::TakeLabel;
 use super::marks::{cards_for, listen_items, ListenItem, MarkState};
 use super::search::SIMILAR_MAX_LENGTH;
 use super::{Deck, SongApp};
@@ -120,6 +121,59 @@ impl SongApp {
         })
     }
 
+    /// One fixed version's lane on the timeline: its name, where it plays, and where it changed the song.
+    fn lane_json(&self, m: &Mark, c: &Candidate, label: TakeLabel) -> Value {
+        let slot = self.play_slot_of(c);
+        json!({
+            "id": c.id,
+            "name": text_json(&label.name),
+            "sub": opt_text(label.sub),
+            "number": self.number_of(c),
+            "key": self.key_of(c),
+            "slot": slot,
+            "loaded": slot.is_some_and(|s| self.loaded.contains(&s)),
+            "reading": slot.is_some_and(|s| self.is_reading(s)),
+            "chosen": m.chosen_candidate_id.as_deref() == Some(c.id.as_str()),
+            "file": c.file,
+            // what the slot plays now: while a new render is read in, still the one before it
+            "audio_file": slot.and_then(|s| self.loaded_files.get(&s)),
+            "region": c.region,
+            "changed": c.changed,
+            "differs": c.melody.as_ref().and_then(|x| x.differs.as_ref()),
+            "sound_removed": c.sound_removed(),
+        })
+    }
+
+    /// The song's tempo in a line: tempo.json holds every beat of it, which the shell reads by itself.
+    fn tempo_json(&self) -> Value {
+        self.tempo.as_ref().map_or(Value::Null, |t| {
+            json!({
+                "bpm": t.bpm,
+                "time_signature": t.time_signature,
+                "key": t.key.as_ref().map(|k| json!({"root": k.root, "mode": k.mode, "name": k.name, "confidence": k.confidence})),
+                "bar_count": t.bars.as_ref().map_or(0, Vec::len),
+            })
+        })
+    }
+
+    /// Which parts have notes, without the notes: a sung contour alone has a value for every 10 ms of the song.
+    fn melody_json(&self) -> Value {
+        self.melody.as_ref().map_or(Value::Null, |m| {
+            let tracks: Vec<Value> = m
+                .tracks
+                .iter()
+                .map(|t| {
+                    let (lo, hi) = t.range();
+                    json!({
+                        "part": t.part, "name": t.name, "label": text_json(&text::part_name(&t.part, &t.name)), "shown": self.note_part.as_deref() == Some(t.part.as_str()),
+                        "source": t.source, "note_count": t.notes.len(), "range": [lo, hi],
+                    })
+                })
+                .collect();
+            json!({"tracks": tracks})
+        })
+    }
+
     /// The open marker's page: its listen rows, cards and lanes.
     fn open_mark_json(&self, m: &Mark) -> Value {
         let shown: Vec<Candidate> = self.shown_candidates(Some(&m.id)).into_iter().cloned().collect();
@@ -135,7 +189,7 @@ impl SongApp {
             })
             .collect();
         let archived: Vec<Value> = self.archived_candidates(Some(&m.id)).iter().map(|c| self.candidate_json(c)).collect();
-        let lanes: Vec<Value> = self.take_lanes().iter().zip(self.take_labels()).map(|(c, l)| json!({"id": c.id, "name": text_json(&l.name), "sub": opt_text(l.sub)})).collect();
+        let lanes: Vec<Value> = self.take_lanes().iter().zip(self.take_labels()).map(|(c, l)| self.lane_json(m, c, l)).collect();
         let cards: Vec<Value> = cards_for(m)
             .iter()
             .map(|c| {
@@ -370,6 +424,9 @@ impl SongApp {
         state["master_settings"] = json!(self.master_settings());
         state["missing_chosen_marks"] = json!(missing);
         state["stale_chosen_marks"] = json!(stale);
+        state["lyrics_offset"] = json!(self.lyrics_offset);
+        state["tempo"] = self.tempo_json();
+        state["melody"] = self.melody_json();
         state
     }
 

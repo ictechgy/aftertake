@@ -49,6 +49,8 @@ mod search_tests;
 mod split_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod timeline_state_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -60,7 +62,7 @@ use crate::model::text::{self, Arg, Text};
 use crate::model::{
     AppSettingsFile, Candidate, CandidatesFile, ChainCard, CheckupFile, CodecFile, DonorSearch, LyricLine,
     LyricsFile, MarkAmount, MarkKind, MarksFile, MasterFile, MelodyFile, ProjectMeta, SessionFile, SessionRange,
-    SimilarSearch, StemsFile,
+    SimilarSearch, StemsFile, TempoFile,
 };
 use crate::model::{iso, Mark};
 
@@ -198,6 +200,8 @@ pub struct SongApp {
     pub(crate) settings: AppSettingsFile,
     pub(crate) stems: Option<StemsFile>,
     pub(crate) melody: Option<MelodyFile>,
+    /// tempo.json: the BPM beside the ruler and the bar lines behind the waveform.
+    pub(crate) tempo: Option<TempoFile>,
     pub(crate) master: Option<MasterFile>,
     pub(crate) codec: Option<CodecFile>,
     /// Markers whose chosen card fix no longer matches their spot or cards.
@@ -312,6 +316,7 @@ impl SongApp {
             settings: AppSettingsFile::default(),
             stems: None,
             melody: None,
+            tempo: None,
             master: None,
             codec: None,
             stale_chosen_marks: BTreeSet::new(),
@@ -449,6 +454,11 @@ impl SongApp {
         self.checkup.as_ref()
     }
 
+    /// tempo.json as read: none without one, or when it does not read.
+    pub fn tempo(&self) -> Option<&TempoFile> {
+        self.tempo.as_ref()
+    }
+
     pub fn files(&self) -> Option<&ProjectFiles> {
         self.files.as_ref()
     }
@@ -534,6 +544,7 @@ impl SongApp {
         self.reload_donors();
         self.reload_stems();
         self.reload_melody();
+        self.reload_tempo();
         self.reload_master(deck);
         let title = self.meta.as_ref().map(|m| m.title.clone()).unwrap_or_default();
         if self.marks_unreadable {
@@ -585,6 +596,7 @@ impl SongApp {
         self.settings = AppSettingsFile::default();
         self.stems = None;
         self.melody = None;
+        self.tempo = None;
         self.note_part = None;
         self.picked_note = None;
         self.master = None;
@@ -716,6 +728,7 @@ impl SongApp {
             "donors.json" => self.reload_donors(),
             "stems.json" => self.reload_stems(),
             "melody.json" => self.reload_melody(),
+            "tempo.json" => self.reload_tempo(),
             "master.json" => self.reload_master(deck),
             "codec.json" => self.reload_codec(deck),
             "ai_marks.json" => self.reload_ai_marks(),
@@ -747,6 +760,10 @@ impl SongApp {
         let had = self.melody.is_some();
         self.melody = self.read("melody.json");
         self.melody_changed(had);
+    }
+
+    fn reload_tempo(&mut self) {
+        self.tempo = self.read("tempo.json");
     }
 
     fn reload_lyrics(&mut self) {
@@ -1267,7 +1284,7 @@ impl SongApp {
 
 /// The files the song screen reads, in the order a look takes them in (ai_marks.json last: the marks, stems
 /// and fixes of the same look are in first).
-pub const WATCHED: [&str; 13] = [
+pub const WATCHED: [&str; 14] = [
     "project.json",
     "lyrics.json",
     "candidates.json",
@@ -1278,6 +1295,7 @@ pub const WATCHED: [&str; 13] = [
     "donors.json",
     "stems.json",
     "melody.json",
+    "tempo.json",
     "master.json",
     "codec.json",
     "ai_marks.json",

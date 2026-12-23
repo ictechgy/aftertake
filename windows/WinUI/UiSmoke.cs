@@ -37,7 +37,7 @@ internal static class UiSmoke
     internal const int AlreadyAChild = unchecked((int)0x800F1000);
 
     private static readonly SmokeReport Report = new(
-        ["W1.window", "W1.controls", "W2.cycle", "W2.panes", "P1.playback", "W3.close_once", "W3.guard", "W4.theme", "I18N.locales", "END.quiet"]);
+        ["W1.window", "W1.controls", "W2.cycle", "W2.panes", "W2.lanes", "P1.playback", "W3.close_once", "W3.guard", "W4.theme", "I18N.locales", "END.quiet"]);
     private static readonly JsonObject Facts = new();
     private static readonly Stopwatch Clock = new();
     private static string? _out, _root;
@@ -233,12 +233,15 @@ internal static class UiSmoke
 
     internal const string FirstSong = "Smoke Song One", SecondSong = "Smoke Song Two", Beat = "Smoke Beat";
 
-    /// <summary>Two made-up songs: one with a marker, one whose stems add up to it, so a retake can be made.</summary>
+    /// <summary>Two made-up songs: one with something in every lane of the timeline, one whose stems add up to it, so a
+    /// retake can be made.</summary>
     private static void WriteSongs(string projects)
     {
         string one = Directory.CreateDirectory(Path.Combine(projects, "smoke-song-one")).FullName;
-        string sha = WriteTones(Path.Combine(one, "audio.wav"), 6, 220, 330);
-        WriteSong(one, FirstSong, 6, sha, 1.0, 2.5);
+        // long enough that the whole of it shows its lyrics line by line, and a closer look word by word
+        string sha = WriteTones(Path.Combine(one, "audio.wav"), FirstSeconds, 220, 330);
+        WriteSong(one, FirstSong, FirstSeconds, sha, 1.0, 2.5);
+        WriteLanes(one);
 
         string two = Directory.CreateDirectory(Path.Combine(projects, "smoke-song-two")).FullName;
         Directory.CreateDirectory(Path.Combine(two, "stems"));
@@ -258,6 +261,67 @@ internal static class UiSmoke
                 ["provider"] = "aftertake-beat", ["license_tier"] = "cleared", ["commercial_safe"] = true, ["sample_locked"] = true, ["residual_rms_db"] = -140.0,
             },
             ["parts"] = new JsonArray(Part("vocals", "Vocals"), Part("instrumental", "Instrumental")),
+        });
+    }
+
+    internal const double FirstSeconds = 30;
+
+    /// <summary>What the timeline draws under the ruler: lyrics in named sections, bars, two parts' notes, and two fixes of
+    /// the marker.</summary>
+    private static void WriteLanes(string folder)
+    {
+        JsonObject Line(int index, string section, double start, params string[] words) => new()
+        {
+            ["index"] = index, ["text"] = string.Join(" ", words), ["section"] = section, ["start"] = start, ["end"] = start + words.Length * 0.6,
+            ["words"] = new JsonArray(words.Select((word, i) => (JsonNode)new JsonObject
+            {
+                ["w"] = word, ["s"] = start + i * 0.6, ["e"] = start + i * 0.6 + 0.5, ["est"] = i == 2,
+            }).ToArray()),
+        };
+        WriteJson(Path.Combine(folder, "lyrics.json"), new JsonObject
+        {
+            ["schema_version"] = 1, ["source"] = "manual",
+            ["lines"] = new JsonArray(Line(0, "1절", 0.8, "하나", "둘", "셋"), Line(1, "1절", 5, "넷", "다섯"), Line(2, "후렴", 12, "la", "la", "la", "la"), Line(3, "smoke part", 21, "one", "two", "three")),
+        });
+        WriteJson(Path.Combine(folder, "tempo.json"), new JsonObject
+        {
+            ["schema_version"] = 1, ["algorithm"] = "ui-smoke", ["bpm"] = 120.0, ["time_signature"] = "4/4",
+            ["beats"] = new JsonArray(), ["downbeats"] = new JsonArray(),
+            ["bars"] = new JsonArray(Enumerable.Range(0, (int)FirstSeconds / 2).Select(i => (JsonNode)new JsonObject
+            {
+                ["bar"] = i + 1, ["start"] = i * 2.0, ["end"] = i * 2.0 + 2, ["bpm"] = 120.0,
+            }).ToArray()),
+        });
+        static JsonArray Notes(int low, params int[] steps) => new(steps.Select((step, i) => (JsonNode)new JsonObject
+        {
+            ["s"] = 0.8 + i * 1.5, ["e"] = 1.6 + i * 1.5, ["pitch"] = low + step,
+        }).ToArray());
+        WriteJson(Path.Combine(folder, "melody.json"), new JsonObject
+        {
+            ["schema_version"] = 1, ["hop"] = 0.01,
+            ["tracks"] = new JsonArray(
+                new JsonObject
+                {
+                    ["part"] = "vocals", ["name"] = "Vocals", ["source"] = "pitch", ["algorithm"] = "ui-smoke", ["notes"] = Notes(60, 0, 2, 4, 7, 9, 12),
+                    // a voice that slides, rests and comes back an octave higher
+                    ["contour"] = new JsonArray(Enumerable.Range(0, 1000).Select(i => i is < 80 or (> 400 and < 450) ? null : (JsonNode)(60 + i % 300 / 75.0 + (i > 700 ? 12 : 0))).ToArray()),
+                },
+                new JsonObject { ["part"] = "bass", ["name"] = "Bass", ["source"] = "suno", ["notes"] = Notes(36, 0, 5, 7, 0) }),
+        });
+        Directory.CreateDirectory(Path.Combine(folder, "candidates"));
+        WriteTones(Path.Combine(folder, "candidates", "smoke-a.wav"), FirstSeconds, 220);
+        WriteTones(Path.Combine(folder, "candidates", "smoke-b.wav"), FirstSeconds, 220, 330, 440);
+        WriteJson(Path.Combine(folder, "candidates.json"), new JsonObject
+        {
+            ["schema_version"] = 1,
+            ["candidates"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "smoke-a", ["number"] = 1, ["label"] = "smoke a", ["file"] = "candidates/smoke-a.wav", ["mark_id"] = "m1",
+                    ["region"] = new JsonArray(0.9, 2.6), ["changed"] = new JsonArray(new JsonArray(1.0, 2.5)),
+                    ["melody"] = new JsonObject { ["kept"] = false, ["similarity"] = 0.8, ["differs"] = new JsonArray(new JsonArray(1.2, 1.6)), ["removed"] = new JsonArray(new JsonArray(1.8, 2.2)) },
+                },
+                new JsonObject { ["id"] = "smoke-b", ["number"] = 2, ["label"] = "smoke b", ["file"] = "candidates/smoke-b.wav", ["mark_id"] = "m1" }),
         });
     }
 
@@ -537,6 +601,19 @@ public sealed partial class MainWindow
             return "marks, check-up and master, a marker's page, the spectrogram";
         }, SmokeTrouble);
 
+        await UiSmoke.CheckAsync("W2.lanes", async () =>
+        {
+            var seen = new JsonObject();
+            foreach (string theme in new[] { "dark", "light" })
+            {
+                SwitchTheme(theme);
+                await SmokeSettle();
+                seen[theme] = await SmokeLanes(theme);
+            }
+            UiSmoke.Fact("timeline", seen);
+            return "sections, bars, lyrics, two fixes, their difference, the spectrogram and the notes, drawn and pressed in dark and light";
+        }, SmokeTrouble);
+
         await UiSmoke.CheckAsync("P1.playback", async () =>
         {
             Must(_core.TrySnapshot(out var before), "no transport");
@@ -730,6 +807,122 @@ public sealed partial class MainWindow
     {
         Press(Find<Button>("BackToLibrary"));
         await SmokeUntil(() => _viewKind == WorkbenchView.Library && _projectDir is null, "the library did not come back");
+        await SmokeSettle();
+    }
+
+    // MARK: the timeline's lanes
+
+    /// <summary>The first song's marker with every lane of the timeline there is: each drawn, folded, and pressed where a
+    /// pointer would press it. It ends as it began, with the marker open and the original heard.</summary>
+    private async Task<JsonObject> SmokeLanes(string look)
+    {
+        bool Folds(string key) => _state?["folds"]?[key]?.GetValue<bool>() == true;
+        int Heard() => _state!["audio"]!["active_slot"]!.GetValue<int>();
+        JsonArray Fixes() => _state?["open_mark"]?["lanes"] as JsonArray ?? [];
+
+        await Safe(() => ChangeSong(() => _selectedMark = _core.SelectMark("m1")));
+        await SmokeUntil(() => Fixes().Count == 2 && Fixes().All(l => l!["loaded"]!.GetValue<bool>()), $"{look}: the marker's two fixes are not in their slots");
+        await SmokeUntil(() => _timeline.MissingTakes().Length == 0, $"{look}: the fixes' waveforms were not read");
+        Must(_detailStage && Folds("has_sections") && Folds("has_lyrics") && Folds("notes_shown") && Folds("show_spectrum") && Folds("can_fold_takes"), $"{look}: a lane is missing from {_state!["folds"]!.ToJsonString()}");
+        JsonObject drawn = await SmokeDrawn(look, "Sections", "Bars", "Lyrics", "Sung", "Wave", "Takes", "Diff", "Spectrum", "Notes", "Contour");
+        // all of them at once, on a window taller than this machine's may be: only the result is kept of a run, so it goes in there
+        drawn["picture"] = "data:image/png;base64," + await _timeline.PictureAsync(1100, 860);
+
+        // the words one by one, closer up
+        for (int i = 0; i < 4; i++) await _timeline.ZoomInAsync();
+        await SmokeDrawn(look, "Sections", "Bars", "Words");
+        drawn["picture_closer"] = "data:image/png;base64," + await _timeline.PictureAsync(1100, 860);
+        _timeline.ResetZoom();
+
+        // the fixes: pressed, folded with the button, unfolded at their header
+        await SmokePress(l => l.TakeRect(1), false);
+        Must(Heard() == Fixes()[1]!["slot"]!.GetValue<int>(), $"{look}: a press on the second fix's lane plays slot {Heard()}");
+        await SmokePress(l => l.DiffRect, true);
+        Must(_state!["audio"]!["hearing_removed"]!.GetValue<bool>(), $"{look}: a press on 차이 does not play the difference");
+        await SmokePress(l => l.TakeRect(0), true);
+        Must(Heard() == Fixes()[0]!["slot"]!.GetValue<int>() && !_state!["audio"]!["hearing_removed"]!.GetValue<bool>(), $"{look}: a press on the first fix's name plays slot {Heard()}");
+        await SmokePress(l => l.Wave, true);
+        Must(Heard() == 0, $"{look}: a press on 원본 plays slot {Heard()}");
+        Press(Find<Button>("FoldTakes"));
+        await SmokeUntil(() => Folds("takes_folded") && _timeline.Layout?.TakeCount == 1, $"{look}: the fixes did not fold to the one compared");
+        await SmokeSettle();
+        await SmokePress(l => l.TakeHeaderRect, true);
+        await SmokeUntil(() => !Folds("takes_folded") && _timeline.Layout?.TakeCount == 2, $"{look}: the fixes did not unfold at their header");
+
+        // the lyrics: a press goes to where the line begins
+        await SmokePress(l => l.LyricsLane, false, 5.4);
+        await SmokeUntil(() => _core.TrySnapshot(out var now) && Math.Abs(now.Time - 5) < 0.02, $"{look}: a press on a lyric line does not go to its start");
+
+        // the notes: folded with the button, unfolded at their header, another part, a note picked and marked
+        Press(Find<Button>("Notes"));
+        await SmokeUntil(() => !Folds("notes_shown") && _timeline.Layout is { ShowNotes: false, NotesFoldLane.Shown: true }, $"{look}: the notes did not fold");
+        await SmokeSettle();
+        await SmokePress(l => l.NotesHeader, true);
+        await SmokeUntil(() => Folds("notes_shown") && _timeline.Layout is { ShowNotes: true }, $"{look}: the notes did not unfold at their header");
+        await SmokeSettle();
+        Must(Found<Button>("NotePart"), $"{look}: two parts have notes, and none can be chosen");
+        await Safe(() => ChangeSong(() => _core.SetNotePart("bass")));
+        await SmokeDrawn(look, "Notes");
+        Must(_state!["folds"]!["note_part"]!.GetValue<string>() == "bass", $"{look}: the bass's notes are not shown");
+        await Safe(() => ChangeSong(() => _core.SetNotePart("vocals")));
+        await SmokeSettle();
+        await SmokePress(l => l.NotesLane, false, null, () => _timeline.FirstNote);
+        Must(_state!["folds"]!["picked_note"]?["pitch"]?.GetValue<int>() == 60, $"{look}: a press on a note does not pick it");
+        await SmokePress(l => l.NotesLane, false, null, () => _timeline.FirstNote, twice: true);
+        JsonObject? made = Marks().FirstOrDefault(m => m["pitch_part"] is JsonValue);
+        Must(made?["pitch"]?.GetValue<int>() == 60 && _selectedMark == made["id"]!.GetValue<string>(), $"{look}: two presses on a note do not mark it");
+        await SmokeDrawn(look, "Notes", "Contour");
+
+        await Safe(() => ChangeSong(() =>
+        {
+            _core.DeleteMark(made!["id"]!.GetValue<string>());
+            _selectedMark = _core.SelectMark("m1");
+            _core.PressDigit(0);
+        }));
+        await SmokeSettle();
+        Must(_selectedMark == "m1" && Heard() == 0 && Marks().Count() == 1, $"{look}: the song is not as it was");
+        return drawn;
+    }
+
+    /// <summary>Scrolls through the lanes until each of <paramref name="lanes"/> was drawn with something in it.</summary>
+    private async Task<JsonObject> SmokeDrawn(string look, params string[] lanes)
+    {
+        var drawn = new HashSet<string>();
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            for (double y = 0; ; y += 120)
+            {
+                _timeline.ScrollLanes(y);
+                await SmokeSettle();
+                drawn.UnionWith(_timeline.Drawn);
+                if (y >= _timeline.Layout!.MaxScrollY) break;
+            }
+            if (lanes.All(drawn.Contains)) break;
+            Must(clock.ElapsedMilliseconds < 15000, $"{look}: nothing was drawn in {string.Join(", ", lanes.Except(drawn))} (drawn: {string.Join(", ", drawn)})");
+        }
+        _timeline.ScrollLanes(0);
+        TimelineLayout at = _timeline.Layout!;
+        return new JsonObject
+        {
+            ["size"] = $"{at.Width:0}x{at.Height:0}", ["content_bottom"] = Math.Round(at.ContentBottom), ["max_scroll"] = Math.Round(at.MaxScrollY),
+            ["drawn"] = new JsonArray(drawn.Order(StringComparer.Ordinal).Select(d => (JsonNode)d).ToArray()),
+        };
+    }
+
+    /// <summary>Scrolls a lane into view and presses it: at its name, at a time, or where <paramref name="spot"/> is.</summary>
+    private async Task SmokePress(Func<TimelineLayout, LaneRect> lane, bool name, double? time = null, Func<Windows.Foundation.Point?>? spot = null, bool twice = false)
+    {
+        TimelineLayout layout = _timeline.Layout!;
+        _timeline.ScrollLanes(layout.ClampedScrollY + lane(layout).Middle - (layout.PinnedHeight + layout.Height) / 2);
+        await SmokeSettle();
+        layout = _timeline.Layout!;
+        LaneRect at = lane(layout);
+        double x = name ? 12 : time is { } t ? _timeline.XOf(t) : (layout.Gutter + layout.Width) / 2;
+        Windows.Foundation.Point point = spot?.Invoke() ?? new(x, at.Middle);
+        Must(at.Contains(point.X, point.Y) && point.Y > layout.PinnedHeight && point.Y < layout.Height, $"a lane at {at.Y:0} to {at.Bottom:0} is not in view ({layout.PinnedHeight:0} to {layout.Height:0})");
+        await _timeline.ClickAsync(point);
+        if (twice) await _timeline.ClickAsync(point, again: true);
         await SmokeSettle();
     }
 

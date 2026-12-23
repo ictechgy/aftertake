@@ -30,6 +30,8 @@
     <Compile Include="../Core/OnboardingLogic.cs" Link="Core/OnboardingLogic.cs" />
     <Compile Include="../Core/LibraryCatalog.cs" Link="Core/LibraryCatalog.cs" />
     <Compile Include="../Core/UiLogic.cs" Link="Core/UiLogic.cs" />
+    <Compile Include="../Core/TimelineLayout.cs" Link="Core/TimelineLayout.cs" />
+    <Compile Include="../Core/TimelineData.cs" Link="Core/TimelineData.cs" />
     <Compile Include="../Core/BeatProposal.cs" Link="Core/BeatProposal.cs" />
     <Compile Include="../Core/DialogQueue.cs" Link="Core/DialogQueue.cs" />
     <Compile Include="../Core/SetupGuideLogic.cs" Link="Core/SetupGuideLogic.cs" />

@@ -5,7 +5,7 @@
 //   State/EventPump.cs        the 16 ms tick (snapshot, events) and the one refresh at a time
 //   State/EngineJobs.cs       the engine job the footer follows; who waits for a retake commit
 //   Input/Shortcuts.cs        the keys
-//   Views/TimelineCanvas.cs   the timeline (Win2D): waveform, markers, the spectrogram's tiles, the pointer
+//   Views/TimelineCanvas.cs   the timeline (Win2D): its lanes, the spectrogram's tiles, the pointer
 //   Views/SongTopBar.cs       the song's transport bar and the bar over the timeline (a part of this class)
 //   Views/SidePanel.cs        the markers, the check-up and the finished song (a part of this class)
 //   Views/MarkerDetail.cs     the open marker's fixes and tools (a part of this class)
@@ -258,6 +258,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (active && _projectDir is null) RefreshLibrary();
             return Task.FromResult(true);
         }
+        if (type == "files_changed") FilesChanged(ev["files"].Items().Select(f => f.Word() ?? "").ToArray());
         return Task.FromResult(type is "files_changed" or "link_changed" or "mobile_ops_applied");
     }
 
@@ -269,6 +270,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         try
         {
             bool beat = IsBeatProject;
+            if (!beat) await ReadSongFilesAsync(version);
+            if (_disposed || version != _projectVersion) return;
             JsonObject state = beat ? await _core.CommandAsync(new { type = "GetBeatState" }) : await _core.GetAppStateAsync();
             if (_disposed || version != _projectVersion) return;
             _state = state;
@@ -276,8 +279,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _detailStage = state["detail_stage"]?.GetValue<bool>() ?? !(state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _selectedMark = state["selected_mark"]?.GetValue<string>();
             if (_selectedMark != null && _selectedMark != _previousMark) _pane = Pane.Marks;
-            await LoadComparisonPeaksAsync(version);
-            if (!_disposed && version == _projectVersion && !_pump.RefreshPending) ShowWorkbench();
+            if (!_pump.RefreshPending) ShowWorkbench();
+            _ = LoadTakeWaveformsAsync();
         }
         catch (CoreException e) when (e.IsExpectedRefusal) { _status = EngineJobs.ErrorMessage(e); }
         catch (Exception e) { App.LogCrash("MainWindow.RefreshOnceAsync", e, e.Message); _status = EngineJobs.ErrorMessage(e); }
@@ -572,7 +575,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _soundPickerMarkId = null;
             _showManualTools = false;
             _timeline.ClearSpectrum();
-            _timeline.ResetView();
+            _timeline.ClearSong();
             string projectFile = Path.Combine(folder, "project.json");
             if (File.Exists(projectFile))
             {
@@ -580,7 +583,6 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 string? kind = doc.RootElement.TryGetProperty("kind", out JsonElement projectKind) ? projectKind.GetString() : null;
                 if (kind == "beat")
                 {
-                    _timeline.ClearPeaks(); _timeline.ClearComparison();
                     _state = _core.GetBeatState();
                     _projectDir = folder;
                     StartBeatView();
@@ -590,19 +592,18 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 if (doc.RootElement.TryGetProperty("audio", out JsonElement audio) && audio.ValueKind == JsonValueKind.String)
                     await _core.CommandAsync(new { type = "LoadAudioSlot", slot = 0, path = audio.GetString() });
             }
-            JsonObject peaks = await _core.CommandAsync(new { type = "ComputePeaks", slot = 0 });
-            int blocks = peaks["blocks"]?.GetValue<int>() ?? 0;
-            var peakMin = new float[blocks]; var peakMax = new float[blocks];
-            _timeline.SetPeaks(peakMin, peakMax);
-            if (blocks > 0) _core.CopyPeaks(0, 0, peakMin, peakMax);
-            _timeline.ClearComparison();
+            _timeline.SetPeaks(await Task.Run(() => _core.ReadWaveform(0)));
+            _songFilesDue.UnionWith(SongFiles);
+            await ReadSongFilesAsync(_projectVersion);
             _state = await _core.GetAppStateAsync();
+            _timeline.ResetView();
             _detailStage = _state["detail_stage"]?.GetValue<bool>() ?? !(_state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _projectDir = folder;
             SendNoteWords();
             _pane = Pane.Marks;
             _selectedMark = _state["selected_mark"]?.GetValue<string>();
             ShowWorkbench();
+            _ = LoadTakeWaveformsAsync();
             StartTour(false);
         }
     }
@@ -638,31 +639,64 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
                 catch (CoreException) { break; } // nothing is open there any more
             }
-            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _timeline.ClearPeaks();
+            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _timeline.ClearSong();
             _projectVersion++;
             ShowLibrary();
         });
     }
 
-    private async Task LoadComparisonPeaksAsync(int version)
+    // MARK: what the timeline draws of the song's files
+
+    private static readonly string[] SongFiles = ["lyrics.json", "tempo.json", "melody.json"];
+    /// <summary>The ones that changed since they were read: a click never reads them again.</summary>
+    private readonly HashSet<string> _songFilesDue = [];
+    private bool _readingTakes;
+
+    private void FilesChanged(string[] files)
     {
-        string? candidateId = _state?["open_mark"]?["compare_fix"]?.GetValue<string>();
-        if (candidateId is null) { _timeline.ClearComparison(); return; }
-        JsonArray? rows = _state?["open_mark"]?["rows"] as JsonArray;
-        JsonObject? candidate = rows?.SelectMany(r => (r?["members"] as JsonArray)?.OfType<JsonObject>() ?? [])
-            .FirstOrDefault(c => c["id"]?.GetValue<string>() == candidateId);
-        int? slot = candidate?["slot"]?.GetValue<int>();
-        if (slot is null || slot == 0 || slot == _timeline.CompareSlot) return;
+        _songFilesDue.UnionWith(files.Intersect(SongFiles));
+        if (files.Contains("candidates.json")) _timeline.ReadTakesAgain();
+    }
+
+    /// <summary>Gives the timeline the lyrics, the bars and the notes that are due.</summary>
+    private async Task ReadSongFilesAsync(int version)
+    {
+        if (_songFilesDue.Count == 0) return;
+        string[] due = [.. _songFilesDue];
+        _songFilesDue.Clear();
+        AfterTakeCoreClient core = _core;
+        T? Read<T>(string name, Func<JsonNode?, T> parse) where T : class
+        {
+            if (!due.Contains(name)) return null;
+            try { return parse(core.ReadJson(name)); }
+            catch (CoreException) { return parse(null); }    // not one of ours, or broken: the lane is not there
+        }
+        var (lyrics, tempo, melody) = await Task.Run(() =>
+            (Read("lyrics.json", file => TimelineLyrics.Parse(file)), Read("tempo.json", TimelineTempo.Parse), Read("melody.json", TimelineMelody.Parse)));
+        if (!_disposed && version == _projectVersion) _timeline.SetSongData(lyrics, tempo, melody);
+    }
+
+    /// <summary>Reads the waveforms the open marker's lanes do not have yet, one after another, while the lanes are on the
+    /// screen. Each is kept until its slot takes another file, so going between fixes reads nothing.</summary>
+    private async Task LoadTakeWaveformsAsync()
+    {
+        if (_readingTakes) return;
+        _readingTakes = true;
         try
         {
-            JsonObject info = await _core.CommandAsync(new { type = "ComputePeaks", slot });
-            if (_disposed || version != _projectVersion) return;
-            int blocks = info["blocks"]?.GetValue<int>() ?? 0;
-            var min = new float[blocks]; var max = new float[blocks];
-            if (blocks > 0 && _core.CopyPeaks(slot.Value, 0, min, max) == blocks)
-            { _timeline.SetComparison(slot, min, max); }
+            while (!_disposed && _projectDir is not null && _timeline.MissingTakes() is { Length: > 0 } missing)
+            {
+                int version = _projectVersion;
+                Waveform wave = await Task.Run(() =>
+                {
+                    try { return _core.ReadWaveform(missing[0].Slot); }
+                    catch (CoreException) { return Waveform.None; }    // the slot was emptied meanwhile
+                });
+                if (!_disposed && version == _projectVersion) _timeline.SetTake(missing[0], wave);
+            }
         }
-        catch (CoreException) { if (version == _projectVersion) { _timeline.ClearComparison(); } }
+        catch (InvalidOperationException) { }    // the core was closed with the window
+        finally { _readingTakes = false; }
     }
 
     // MARK: the song workbench
@@ -712,6 +746,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         else
         {
             UpdateFooter();
+            ShowTimeline();    // it is drawn, not rebuilt: a press on it is answered before the button is let go
             if (Held())
             {
                 _drawOwed = true;
@@ -724,12 +759,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _songBannerHost.Child = SavingStoppedBar();
         KeepFocus(_stageHost, () => _stageHost.Child = BuildStageControls());
         RefreshSidePanel();
+        ShowTimeline();
+        ObserveGuides();
+    }
 
+    private void ShowTimeline()
+    {
         // Marker and overview folds have independent preferences. A marker change can
         // reveal the lane without a click on the spectrum toggle.
         _timeline.ShowSpectrum(_detailStage && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true);
         _timeline.Invalidate();
-        ObserveGuides();
     }
 
     private void PopulateFooter(Grid layout, int footerRow = 2)
