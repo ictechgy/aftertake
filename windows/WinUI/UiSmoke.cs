@@ -603,14 +603,12 @@ public sealed partial class MainWindow
 
         await UiSmoke.CheckAsync("W2.lanes", async () =>
         {
-            var seen = new JsonObject();
             foreach (string theme in new[] { "dark", "light" })
             {
                 SwitchTheme(theme);
                 await SmokeSettle();
-                seen[theme] = await SmokeLanes(theme);
+                await SmokeLanes(theme);
             }
-            UiSmoke.Fact("timeline", seen);
             return "sections, bars, lyrics, two fixes, their difference, the spectrogram and the notes, drawn and pressed in dark and light";
         }, SmokeTrouble);
 
@@ -814,8 +812,9 @@ public sealed partial class MainWindow
 
     /// <summary>The first song's marker with every lane of the timeline there is: each drawn, folded, and pressed where a
     /// pointer would press it. It ends as it began, with the marker open and the original heard.</summary>
-    private async Task<JsonObject> SmokeLanes(string look)
+    private async Task SmokeLanes(string look)
     {
+        void Pause() { if (_core.TrySnapshot(out var now) && now.IsPlaying) _core.SongTogglePlay(); }
         bool Folds(string key) => _state?["folds"]?[key]?.GetValue<bool>() == true;
         int Heard() => _state!["audio"]!["active_slot"]!.GetValue<int>();
         JsonArray Fixes() => _state?["open_mark"]?["lanes"] as JsonArray ?? [];
@@ -827,6 +826,7 @@ public sealed partial class MainWindow
         JsonObject drawn = await SmokeDrawn(look, "Sections", "Bars", "Lyrics", "Sung", "Wave", "Takes", "Diff", "Spectrum", "Notes", "Contour");
         // all of them at once, on a window taller than this machine's may be: only the result is kept of a run, so it goes in there
         drawn["picture"] = "data:image/png;base64," + await _timeline.PictureAsync(1100, 860);
+        UiSmoke.Fact("timeline_" + look, drawn);
 
         // the words one by one, closer up
         for (int i = 0; i < 4; i++) await _timeline.ZoomInAsync();
@@ -849,7 +849,8 @@ public sealed partial class MainWindow
         await SmokePress(l => l.TakeHeaderRect, true);
         await SmokeUntil(() => !Folds("takes_folded") && _timeline.Layout?.TakeCount == 2, $"{look}: the fixes did not unfold at their header");
 
-        // the lyrics: a press goes to where the line begins
+        // the lyrics: a press goes to where the line begins (and a fix that is pressed plays)
+        Pause();
         await SmokePress(l => l.LyricsLane, false, 5.4);
         await SmokeUntil(() => _core.TrySnapshot(out var now) && Math.Abs(now.Time - 5) < 0.02, $"{look}: a press on a lyric line does not go to its start");
 
@@ -879,9 +880,9 @@ public sealed partial class MainWindow
             _selectedMark = _core.SelectMark("m1");
             _core.PressDigit(0);
         }));
+        Pause();
         await SmokeSettle();
         Must(_selectedMark == "m1" && Heard() == 0 && Marks().Count() == 1, $"{look}: the song is not as it was");
-        return drawn;
     }
 
     /// <summary>Scrolls through the lanes until each of <paramref name="lanes"/> was drawn with something in it.</summary>
