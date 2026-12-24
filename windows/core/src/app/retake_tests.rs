@@ -2,7 +2,10 @@
 
 use super::retake::{render_splice, RetakeSession, RetakeSplice, RetakeSplit, RetakeWindow, RETAKE_SAMPLE_RATE};
 use super::test_support::*;
+use crate::audio::input::scripted::{jitter, lose, packets, Packet};
+use crate::audio::input::AudioInput;
 use crate::audio::pcm::wav;
+use crate::error::CoreError;
 use crate::model::stems::LicenseTier;
 use crate::model::{ProjectMeta, StemsFile};
 
@@ -79,16 +82,16 @@ fn window_and_splice_preserve_outside_and_blend_smoothly() {
     assert_ne!(wet_mix[2000 * ch], dry_mix[2000 * ch]);
 }
 
-#[test]
-fn retake_session_import_render_and_commit_export() {
-    let d = make_project("retake-sess");
+/// A song of 3 s with a marker over 1-2 s, its stems at these levels.
+fn open_session(name: &str, backing: f32, vocal: f32) -> (Project, RetakeSession) {
+    let d = make_project(name);
     d.write(
         "project.json",
-        r#"{"schema_version":1,"title":"retake-sess","slug":"retake-sess","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":3.0}"#,
+        &format!(r#"{{"schema_version":1,"title":"{name}","slug":"{name}","audio":"audio.wav","sample_rate":48000,"channels":2,"duration":3.0}}"#),
     );
     let silence = vec![0.0f32; 3 * 48_000 * 2];
-    let drums = vec![0.1f32; 3 * 48_000 * 2];
-    let vox = vec![0.2f32; 3 * 48_000 * 2];
+    let drums = vec![backing; 3 * 48_000 * 2];
+    let vox = vec![vocal; 3 * 48_000 * 2];
     wav::write_f32(&d.join("audio.wav"), 2, 48_000, &silence).unwrap();
     std::fs::create_dir_all(d.join("stems")).unwrap();
     wav::write_f32(&d.join("stems/vocals-aa11bb.wav"), 2, 48_000, &vox).unwrap();
@@ -103,8 +106,13 @@ fn retake_session_import_render_and_commit_export() {
     let split = RetakeSplit::from_stems(Some(&stems), None).unwrap();
     let meta: ProjectMeta = serde_json::from_str(&d.read("project.json")).unwrap();
     let mark: crate::model::Mark = serde_json::from_str(&mark_row("m1", 1.0, 2.0)).unwrap();
+    let session = RetakeSession::open(d.path(), &meta, &mark, split).unwrap();
+    (d, session)
+}
 
-    let mut session = RetakeSession::open(d.path(), &meta, &mark, split).unwrap();
+#[test]
+fn retake_session_import_render_and_commit_export() {
+    let (d, mut session) = open_session("retake-sess", 0.1, 0.2);
     let take_wav = d.join("my-take.wav");
     wav::write_f32(&take_wav, 1, 48_000, &[0.1; 480]).unwrap();
     assert!(session.import_take_wav(&take_wav).is_err());
@@ -129,6 +137,55 @@ fn retake_session_import_render_and_commit_export() {
     assert!(!temp_dir.exists());
     assert!(commit.is_file());
     std::fs::remove_file(commit).unwrap();
+}
+
+/// Three seconds sung over silence: one click, at 1.8 s.
+fn click_at_1_8_s() -> Vec<Packet> {
+    let mut sung = vec![0.0f32; 3 * 48_000];
+    sung[86_400] = 0.9;
+    packets(&sung)
+}
+
+#[test]
+fn a_take_with_benign_xruns_keeps_its_place_in_the_song() {
+    let (_d, mut session) = open_session("retake-xruns", 0.0, 0.0);
+    let mut device = click_at_1_8_s();
+    for (i, packet) in device.iter_mut().enumerate() {
+        packet.xrun = i < 200;
+        packet.at = packet.at + i as u64 * 1_000 + jitter(i, 5_000_000); // 0.01 % slow, and up to 5 ms late
+    }
+    session.record_from(AudioInput::scripted(device));
+    assert_eq!(session.record_stop().unwrap().duration_s, 3.0);
+    assert!(session.state_json()["capture_error"].is_null());
+    let out = session.render_active(false).unwrap();
+    let heard: Vec<usize> = out.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(i, _)| i).collect();
+    assert_eq!(heard, [86_400], "the click is at 1.8 s, and only there");
+}
+
+#[test]
+fn a_take_that_lost_samples_is_refused_and_not_saved_early() {
+    let long: fn(usize) -> bool = |i| (50..60).contains(&i); // 100 ms at 0.5 s: saved, the click would be heard at 1.7 s
+    let short: fn(usize) -> bool = |i| i % 30 == 20; // ten times 10 ms
+    for (what, lost, xrun) in [("long, reported", long, true), ("long", long, false), ("short, reported", short, true), ("short", short, false)] {
+        let (_d, mut session) = open_session("retake-gap", 0.0, 0.0);
+        let mut device = click_at_1_8_s();
+        for (i, packet) in device.iter_mut().enumerate() { packet.xrun = xrun && i > 0 && lost(i - 1); }
+        let device = lose(device, lost);
+        assert_eq!((device.len(), device.iter().any(|p| p.xrun)), (290, xrun), "{what}");
+        session.record_from(AudioInput::scripted(device));
+        match session.record_stop() {
+            Err(CoreError::InvalidAudio { message }) => assert_eq!(message, "input samples were lost", "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+        let state = session.state_json();
+        assert_eq!(state["capture_error"], "input samples were lost", "{what}");
+        assert_eq!(state["recording"], false, "{what}");
+        assert!(session.takes.is_empty() && session.render_active(false).is_err(), "{what}");
+
+        // the next take is not held against the last
+        session.record_from(AudioInput::scripted(click_at_1_8_s()));
+        assert!(session.record_stop().is_ok(), "{what}");
+    }
 }
 
 #[test]

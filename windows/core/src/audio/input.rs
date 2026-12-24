@@ -20,6 +20,7 @@ const RING_SIZE: usize = 1 << 16;
 const STREAM_ERROR: u8 = 1;
 const OVERFLOW: u8 = 2;
 const LIMIT: u8 = 4;
+const GAP: u8 = 8;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaptureStatus(u8);
@@ -29,14 +30,56 @@ impl CaptureStatus {
     pub fn error(self) -> Option<&'static str> {
         if self.0 & STREAM_ERROR != 0 { Some("input stream failed") }
         else if self.0 & OVERFLOW != 0 { Some("input buffer overflow") }
+        else if self.0 & GAP != 0 { Some("input samples were lost") }
         else { None }
     }
 }
 
 /// Whether the stream is over. A discontinuity or a refused thread priority is only a report: cpal still delivers
 /// that packet and the ones after it. Some USB headsets report 25 or more discontinuities a second in WASAPI shared mode.
+/// Whether samples were lost is for [`CaptureClock`] to say, with or without a report.
 fn is_fatal_capture_error(kind: cpal::ErrorKind) -> bool {
     !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
+}
+
+/// Lost samples move the rest of a take ahead of the backing. Up to this much is let pass, for timestamps that wander: a few
+/// of WASAPI's 10 ms packets, and still short of a voice that is plainly early.
+const GAP_NS: i128 = 35_000_000;
+/// A device's crystal may run slower than the clock by one part in this many (0.2 %).
+const SKEW: i128 = 500;
+
+/// Holds the device's capture times against the frames that came. It belongs to cpal's audio thread alone: a few
+/// numbers, no lock, no allocation.
+///
+/// Lost time is measured from the least there has been, so one long gap and many short ones count alike, and neither a
+/// late first packet nor a fast crystal hides any. cpal does not pass on WASAPI's "this timestamp is uncertain", so one
+/// odd timestamp proves nothing, early or late: two in a row have to agree. Lost samples stay lost, so they do.
+struct CaptureClock {
+    rate: i128,
+    /// Frames delivered so far, those of packets without a timestamp too.
+    frames: i128,
+    /// How late the last timestamp was for the frames before it, in ns from an arbitrary zero.
+    previous: Option<i128>,
+    /// The least any two timestamps in a row agreed on.
+    least: i128,
+}
+
+impl CaptureClock {
+    fn new(rate: cpal::SampleRate) -> Self {
+        Self { rate: i128::from(rate.max(1)), frames: 0, previous: None, least: i128::MAX }
+    }
+
+    /// Takes the next packet's capture time and size: whether samples before it were lost.
+    fn lost_samples(&mut self, capture: cpal::StreamInstant, frames: usize) -> bool {
+        if frames == 0 { return false; }
+        let expected = self.frames * 1_000_000_000 * (SKEW + 1) / (self.rate * SKEW);
+        self.frames += frames as i128;
+        if capture == cpal::StreamInstant::ZERO { return false; } // the host had no time for this packet
+        let late = capture.as_nanos() as i128 - expected;
+        let Some(previous) = self.previous.replace(late) else { return false };
+        self.least = self.least.min(previous.max(late));
+        previous.min(late) - self.least > GAP_NS
+    }
 }
 
 /// One cpal producer and one thread-owned consumer. Monotonic indices cannot wrap
@@ -68,6 +111,18 @@ impl CaptureRing {
         } else if kind == cpal::ErrorKind::Xrun {
             self.xruns.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// One packet of the device, on cpal's audio thread.
+    fn receive<T: cpal::SizedSample>(&self, clock: &mut CaptureClock, data: &[T], channels: usize, info: &cpal::InputCallbackInfo)
+    where f32: cpal::FromSample<T> {
+        if self.flags.load(Ordering::Relaxed) != 0 { return; }
+        if clock.lost_samples(info.timestamp().capture, data.len() / channels) {
+            // The same as an overflow: the rest of this take would be out of sync. Stop accepting frames.
+            self.flags.fetch_or(GAP, Ordering::Release);
+            return;
+        }
+        self.push(data, channels);
     }
 
     fn push<T: cpal::SizedSample>(&self, data: &[T], channels: usize)
@@ -240,10 +295,11 @@ where
     f32: cpal::FromSample<T>,
 {
     let errors = ring.clone();
+    let mut clock = CaptureClock::new(config.sample_rate);
     device
         .build_input_stream(
             config,
-            move |data: &[T], _: &cpal::InputCallbackInfo| ring.push(data, channels),
+            move |data: &[T], info: &cpal::InputCallbackInfo| ring.receive(&mut clock, data, channels, info),
             move |err: cpal::Error| errors.record_error(err.kind()),
             None,
         )
@@ -295,8 +351,68 @@ pub fn resample_mono(samples: &[f32], from_rate: f64, to_rate: f64) -> Vec<f32> 
     out
 }
 
+/// A microphone for tests: packets go through the callbacks a real stream uses.
+#[cfg(test)]
+pub(crate) mod scripted {
+    use super::*;
+
+    /// 10 ms of mono at 48 kHz, what WASAPI's shared mode delivers.
+    pub(crate) const PACKET: usize = 480;
+
+    #[derive(Clone)]
+    pub(crate) struct Packet {
+        /// cpal reports an xrun right before it delivers this packet.
+        pub(crate) xrun: bool,
+        /// When its first sample was captured, in ns. 0: the host does not know.
+        pub(crate) at: u64,
+        pub(crate) data: Vec<f32>,
+    }
+
+    /// `signal` as a flawless device captures it, an hour after its clock began.
+    pub(crate) fn packets(signal: &[f32]) -> Vec<Packet> {
+        signal.chunks(PACKET).enumerate()
+            .map(|(i, data)| Packet { xrun: false, at: 3_600_000_000_000 + i as u64 * 10_000_000, data: data.to_vec() })
+            .collect()
+    }
+
+    /// The device loses the packets `lost` picks by number: its clock goes on without them.
+    pub(crate) fn lose(mut device: Vec<Packet>, lost: impl Fn(usize) -> bool) -> Vec<Packet> {
+        let mut number = 0;
+        device.retain(|p| {
+            if p.data.is_empty() { return true; }
+            number += 1;
+            !lost(number - 1)
+        });
+        device
+    }
+
+    /// Up to `most` ns, repeatable and without a pattern.
+    pub(crate) fn jitter(i: usize, most: u64) -> u64 { (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) % (most + 1) }
+
+    impl AudioInput {
+        pub(crate) fn scripted(packets: Vec<Packet>) -> AudioInput {
+            let ring = Arc::new(CaptureRing::new(RING_SIZE));
+            let device = ring.clone();
+            let thread = thread::spawn(move || {
+                let mut clock = CaptureClock::new(48_000);
+                let mut samples = Vec::new();
+                for Packet { xrun, at, data } in packets {
+                    if xrun { device.record_error(cpal::ErrorKind::Xrun); }
+                    let capture = cpal::StreamInstant::from_nanos(at);
+                    let info = cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture });
+                    device.receive(&mut clock, &data, 1, &info);
+                    device.drain(&mut samples);
+                }
+                samples
+            });
+            AudioInput { sample_rate: 48_000.0, ring, stop_tx: None, thread: Some(thread) }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::scripted::{jitter, lose, packets, Packet, PACKET};
     use super::*;
 
     #[test]
@@ -378,6 +494,126 @@ mod tests {
             assert_eq!(ring.xruns.load(Ordering::Relaxed), 2);
         }
         assert!(!is_fatal_capture_error(E::Xrun) && !is_fatal_capture_error(E::RealtimeDenied));
+    }
+
+    const LOST: Option<&str> = Some("input samples were lost");
+
+    fn ramp(packets: usize) -> Vec<f32> { (0..packets * PACKET).map(|i| i as f32).collect() }
+
+    /// What a take of these packets holds, and why it is refused if it is.
+    fn capture(packets: Vec<Packet>) -> (Vec<f32>, Option<&'static str>) {
+        let (samples, _, status) = AudioInput::scripted(packets).stop();
+        (samples, status.error())
+    }
+
+    #[test]
+    fn repeated_xruns_with_jitter_and_skew_lose_nothing() {
+        let mut device = packets(&ramp(300));
+        for (i, packet) in device.iter_mut().enumerate() {
+            packet.xrun = true;
+            packet.at += jitter(i, 9_000_000);
+        }
+        assert_eq!(capture(device), (ramp(300), None));
+
+        // ten minutes, the longest take there is, on crystals up to 0.2 % off
+        for skew_ppm in [-2_000i64, -100, 0, 100, 2_000] {
+            let mut clock = CaptureClock::new(48_000);
+            for i in 0..60_000usize {
+                let at = i as i64 * (10_000_000 + 10 * skew_ppm) + 1_000_000_000;
+                let capture = cpal::StreamInstant::from_nanos(at as u64 + jitter(i, 9_000_000));
+                assert!(!clock.lost_samples(capture, PACKET), "{skew_ppm} ppm, packet {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_gap_ends_a_capture_with_or_without_an_xrun() {
+        for (xrun, wander) in [(true, 0), (false, 0), (true, 9_000_000), (false, 9_000_000)] {
+            let mut device = packets(&ramp(300));
+            for (i, packet) in device.iter_mut().enumerate() { packet.at += jitter(i, wander); }
+            let mut device = lose(device, |i| (50..60).contains(&i)); // 100 ms at 0.5 s
+            device[50].xrun = xrun;
+            let (samples, error) = capture(device);
+            assert_eq!(error, LOST, "xrun {xrun}, jitter {wander}");
+            // one packet past the gap waits for the next to agree, and nothing after that is taken
+            assert_eq!(samples, [&ramp(50)[..], &ramp(61)[60 * PACKET..]].concat());
+        }
+        // where the tolerance is
+        assert_eq!(capture(lose(packets(&ramp(300)), |i| (100..103).contains(&i))).1, None, "30 ms");
+        assert_eq!(capture(lose(packets(&ramp(300)), |i| (100..104).contains(&i))).1, LOST, "40 ms");
+    }
+
+    #[test]
+    fn short_gaps_add_up_and_a_fast_crystal_does_not_hide_them() {
+        // ten packets of 10 ms over three seconds, none of them reported
+        let (samples, error) = capture(lose(packets(&ramp(300)), |i| i % 30 == 20));
+        assert_eq!(error, LOST);
+        assert!(samples.len() < 150 * PACKET, "found at the fourth, not at the end: {}", samples.len() / PACKET);
+
+        // 0.2 % fast: after four minutes the frames are half a second ahead of the clock
+        let mut device = packets(&ramp(24_300));
+        let start = device[0].at;
+        for (i, packet) in device.iter_mut().enumerate() { packet.at = packet.at - (packet.at - start) / 500 + jitter(i, 5_000_000); }
+        assert_eq!(capture(device.clone()).1, None);
+        assert_eq!(capture(lose(device, |i| i >= 24_000 && i % 30 == 20)).1, LOST);
+    }
+
+    #[test]
+    fn odd_timestamps_are_no_gap_and_do_not_hide_one() {
+        let with = |change: &dyn Fn(usize, &mut Packet)| {
+            let mut device = packets(&ramp(300));
+            for (i, packet) in device.iter_mut().enumerate() { change(i, packet); }
+            device
+        };
+        let empty = |at| Packet { xrun: true, at, data: Vec::new() };
+        for (what, device, found) in [
+            ("none at all", with(&|_, p| p.at = 0), None),
+            ("none at first", with(&|i, p| if i < 40 { p.at = 0 }), LOST),
+            ("none now and then", with(&|i, p| if i % 7 < 3 { p.at = 0 }), LOST),
+            ("a first one far off", with(&|i, p| if i == 0 { p.at -= 500_000_000 }), LOST),
+            ("one a little back", with(&|i, p| if i == 100 { p.at -= 80_000_000 }), LOST),
+            ("one from before the start", with(&|i, p| if i == 100 { p.at = 1 }), LOST),
+            ("one far ahead", with(&|i, p| if i == 100 { p.at = u64::MAX }), LOST),
+            ("every one twice", with(&|i, p| p.at -= (i % 2) as u64 * 10_000_000), LOST),
+            ("a clock that starts over", with(&|i, p| if i >= 100 { p.at = i as u64 * 10_000_000 }), LOST),
+            ("empty packets", with(&|_, _| ()).into_iter().flat_map(|p| [empty(0), empty(u64::MAX), p]).collect(), LOST),
+        ] {
+            assert_eq!(capture(device.clone()), (ramp(300), None), "{what}");
+            assert_eq!(capture(lose(device, |i| (200..210).contains(&i))).1, found, "{what}, and 100 ms lost at 2 s");
+        }
+    }
+
+    #[test]
+    fn a_gap_is_measured_in_frames_of_every_format_and_rate() {
+        // three channels of i16, about 10 ms a packet, and one in ten lost: samples taken for frames would hide that
+        for (rate, size) in [(44_100u32, 448usize), (16_000, 160), (96_000, 1024), (192_000, 1920)] {
+            let packets = rate as usize * 2 / size;
+            for lossy in [false, true] {
+                let ring = CaptureRing::new(RING_SIZE);
+                let mut clock = CaptureClock::new(rate);
+                let mut out = Vec::new();
+                for i in (0..packets).filter(|i| !(lossy && i % 10 == 9)) {
+                    let capture = cpal::StreamInstant::from_nanos(5_000_000_000 + (i * size) as u64 * 1_000_000_000 / u64::from(rate));
+                    let info = cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture });
+                    ring.receive(&mut clock, &vec![0i16; size * 3], 3, &info);
+                    ring.drain(&mut out);
+                }
+                assert_eq!(ring.status().error(), LOST.filter(|_| lossy), "{rate} Hz, lossy {lossy}");
+                assert_eq!(out.len() == packets * size, !lossy);
+            }
+        }
+    }
+
+    #[test]
+    fn a_capture_that_already_ended_is_not_ended_again() {
+        let ring = CaptureRing::new(PACKET);
+        let mut clock = CaptureClock::new(48_000);
+        ring.flags.fetch_or(LIMIT, Ordering::Release);
+        for (i, packet) in packets(&ramp(300)).into_iter().enumerate().filter(|(i, _)| !(50..60).contains(i)) {
+            let capture = cpal::StreamInstant::from_nanos(packet.at);
+            ring.receive(&mut clock, &packet.data, 1, &cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture }));
+            assert!(ring.status().limit_reached() && ring.status().error().is_none(), "a full take is kept, whatever comes after it: {i}");
+        }
     }
 
     #[test]

@@ -500,6 +500,13 @@ impl RetakeSession {
         Ok(())
     }
 
+    /// `record_start` with the microphone given, and nothing played.
+    #[cfg(test)]
+    pub(super) fn record_from(&mut self, input: AudioInput) {
+        self.capture_status = CaptureStatus::default();
+        self.input = Some(input);
+    }
+
     /// Stops live microphone capture and saves the recorded take when it reaches the end of the mark.
     pub fn record_stop(&mut self) -> Result<&RetakeTake> {
         self.stop_player();
