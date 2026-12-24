@@ -66,16 +66,21 @@ struct CaptureClock {
     first: Option<First>,
 }
 
-/// The first timestamp, for as long as every one after it is later than it by more than the tolerance. Samples were lost
+/// The first timestamp, for as long as those after it are later than it by more than the tolerance. Samples were lost
 /// right behind it, or it alone was early: capture times cannot say which. The times of the callbacks can, as WASAPI reads
-/// them apart from the capture times.
+/// them apart from the capture times. It is settled once both are on time for one packet, or either is twice in a row:
+/// a single one may be the odd one.
 struct First {
     capture: i128,
     callback: i128,
     /// Frames delivered up to the end of its packet.
     end: i128,
-    /// Callbacks that were later by more than the tolerance as well.
+    /// Packets for which both were later by more than the tolerance.
     agreed: u32,
+    /// The last capture time was on time.
+    capture_ok_once: bool,
+    /// The last callback that had a time was on time.
+    callback_ok_once: bool,
 }
 
 impl CaptureClock {
@@ -93,7 +98,9 @@ impl CaptureClock {
         let Some(capture) = late(time.capture) else { return false };
         let callback = late(time.callback);
         let Some(previous) = self.previous.replace(capture) else {
-            self.first = callback.map(|callback| First { capture, callback, end: self.frames, agreed: 0 });
+            self.first = callback.map(|callback| First {
+                capture, callback, end: self.frames, agreed: 0, capture_ok_once: false, callback_ok_once: false,
+            });
             return false;
         };
         self.least = self.least.min(previous.max(capture));
@@ -102,16 +109,19 @@ impl CaptureClock {
 
     fn lost_behind_the_first(&mut self, capture: i128, callback: Option<i128>) -> bool {
         let Some(first) = &mut self.first else { return false };
-        if capture - first.capture > GAP_NS {
-            let Some(callback) = callback else { return false };
-            if callback - first.callback > GAP_NS {
-                first.agreed += 1;
-                // A callback that was only held up has caught up within 200 ms. Lost samples never do.
-                return first.agreed >= 2 && self.frames - first.end >= self.rate / 5;
-            }
+        let capture_ok = capture - first.capture <= GAP_NS;
+        let callback_ok = callback.map(|callback| callback - first.callback <= GAP_NS);
+        let settled = if callback_ok == Some(true) { capture_ok || first.callback_ok_once } else { capture_ok && first.capture_ok_once };
+        if settled {
+            self.first = None;
+            return false;
         }
-        self.first = None;
-        false
+        first.capture_ok_once = capture_ok;
+        first.callback_ok_once = callback_ok.unwrap_or(first.callback_ok_once);
+        if capture_ok || callback_ok != Some(false) { return false; }
+        first.agreed += 1;
+        // A callback that was only held up has caught up within 200 ms. Lost samples never do.
+        first.agreed >= 2 && self.frames - first.end >= self.rate / 5
     }
 }
 
@@ -633,6 +643,63 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_timestamp_does_not_hide_a_gap_right_behind_the_first_packet() {
+        type Stray = fn(&mut Packet);
+        type FoundAt = fn(usize) -> usize;
+        // The 20th packet makes it sure, or the next one if the 20th is the odd one. An odd capture time right behind the gap
+        // agrees with the first one instead, and the gap is then found like any other, once two behind it agree.
+        let (found, found_early) = (|nth| if nth == 20 { 21 } else { 20 }, |nth| match nth { 1 => 3, 20 => 21, _ => 20 });
+        let cases: [(&str, usize, Stray, FoundAt); 5] = [
+            ("100 ms, a capture time 80 ms early", 10, |p| p.at -= 80_000_000, found_early),
+            ("100 ms, a callback 80 ms early", 10, |p| p.called -= 80_000_000, found),
+            ("60 ms, a capture time 26 ms early", 6, |p| p.at -= 26_000_000, found),
+            ("700 ms, a capture time from before the start", 70, |p| p.at = 1, found_early),
+            ("700 ms, a callback from before the start", 70, |p| p.called = 1, found),
+        ];
+        for (what, packets_lost, stray, found) in cases {
+            for (nth, xrun) in (1..=25).flat_map(|nth| [(nth, true), (nth, false)]) {
+                let device = with(|i, p| {
+                    p.xrun = xrun && i == packets_lost + 1;
+                    if i == packets_lost + nth { stray(p); }
+                });
+                let (samples, error) = capture(lose(device.clone(), |i| (1..=packets_lost).contains(&i)));
+                assert_eq!((error, samples.len() / PACKET), (LOST, found(nth)), "{what}, at packet {nth} behind the gap, xrun {xrun}");
+                assert_eq!(capture(device), (ramp(300), None), "{what}, at packet {nth}, and nothing lost, xrun {xrun}");
+            }
+        }
+        // nor do more of them, as long as no two in a row agree
+        for (what, device) in [
+            ("every other capture time", with(|i, p| if i % 2 == 1 { p.at -= 80_000_000 })),
+            ("every other callback", with(|i, p| if i % 2 == 1 { p.called -= 80_000_000 })),
+            ("a capture time, and the callback of the next packet", with(|i, p| match i { 17 => p.at -= 80_000_000, 18 => p.called -= 80_000_000, _ => () })),
+        ] {
+            assert_eq!(capture(lose(device, |i| (1..11).contains(&i))).1, LOST, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_first_timestamp_is_settled_by_the_first_packets_that_can() {
+        const EARLY: u64 = 100_000_000;
+        let first_early = |i: usize, p: &mut Packet| if i == 0 { p.at -= EARLY };
+        for (what, device, by) in [
+            ("nothing odd", with(|_, _| ()), 1),
+            ("the first one early", with(first_early), 2),
+            ("four callbacks late", with(|i, p| if (1..5).contains(&i) { p.called += EARLY }), 2),
+            ("every callback but the first late", with(|i, p| if i > 0 { p.called += EARLY }), 2),
+            ("no callback times but the first", with(|i, p| if i > 0 { p.called = 0 }), 2),
+            ("the first one early, 190 ms of callbacks late", with(|i, p| { first_early(i, p); if (1..20).contains(&i) { p.called += EARLY } }), 21),
+            ("the first one early, every other callback without a time", with(|i, p| { first_early(i, p); if i % 2 == 1 { p.called = 0 } }), 4),
+        ] {
+            let mut clock = CaptureClock::new(48_000);
+            let settled = device.iter().position(|p| {
+                assert!(!clock.lost_samples(info(p.at, p.called).timestamp(), p.data.len()), "{what}");
+                clock.first.is_none()
+            });
+            assert_eq!(settled, Some(by), "{what}");
+        }
+    }
+
+    #[test]
     fn an_early_first_timestamp_or_late_callbacks_are_no_gap() {
         const EARLY: u64 = 100_000_000;
         let first_early = |i: usize, p: &mut Packet| if i == 0 { p.at -= EARLY };
@@ -648,6 +715,8 @@ mod tests {
             ("callbacks late once and again at 1 s, the first one early",
                 with(|i, p| { first_early(i, p); if (1..5).contains(&i) || (100..105).contains(&i) { p.called += EARLY } })),
             ("190 ms of callbacks late, the first one early", with(|i, p| { first_early(i, p); if (1..20).contains(&i) { p.called += EARLY } })),
+            ("190 ms of callbacks late but for one, the first one early",
+                with(|i, p| { first_early(i, p); if (1..20).contains(&i) && i != 10 { p.called += EARLY } })),
             ("a stall of 180 ms, the first one early", with(|i, p| { first_early(i, p); stalled(i, p, 20) })),
             ("no callback times, the first one early", with(|i, p| { first_early(i, p); p.called = 0 })),
             ("no callback time at first, the first one early", with(|i, p| { first_early(i, p); if i == 0 { p.called = 0 } })),

@@ -152,6 +152,8 @@ fn click_at_1_8_s() -> Vec<Packet> {
     packets(&sung)
 }
 
+type Change = fn(usize, &mut Packet);
+
 /// Records what this microphone delivers once the recording is under way. How long the take is, in seconds.
 fn record(session: &mut RetakeSession, device: Vec<Packet>) -> Result<f64> {
     let (microphone, delivered) = mpsc::channel();
@@ -179,8 +181,7 @@ fn soon(what: &str, is: impl Fn() -> bool) {
 #[test]
 fn a_take_that_lost_nothing_keeps_its_place_in_the_song() {
     const OFF: u64 = 100_000_000;
-    type Change = fn(usize, &mut Packet);
-    let cases: [(&str, Change); 5] = [
+    let cases: [(&str, Change); 6] = [
         ("200 xruns, 0.01 % slow, and up to 5 ms late", |i, p| {
             p.xrun = i < 200;
             p.at += i as u64 * 1_000 + jitter(i, 5_000_000);
@@ -188,6 +189,7 @@ fn a_take_that_lost_nothing_keeps_its_place_in_the_song() {
         }),
         ("the first capture time 100 ms early", |i, p| if i == 0 { p.at -= OFF }),
         ("the last capture time 100 ms late", |i, p| if i == 299 { p.at += OFF }),
+        ("the capture time of packet 17 80 ms early", |i, p| if i == 17 { p.at -= 80_000_000 }),
         ("four callbacks 100 ms late", |i, p| if (1..5).contains(&i) { p.called += OFF }),
         ("four callbacks 100 ms late, and the first capture time as early", |i, p| {
             if i == 0 { p.at -= OFF }
@@ -210,27 +212,34 @@ fn a_take_that_lost_nothing_keeps_its_place_in_the_song() {
 fn a_take_that_lost_samples_is_refused_and_not_saved_early() {
     // Saved, all that was sung behind the loss would be heard that much early.
     type Lost = fn(usize) -> bool;
-    let cases: [(&str, Lost, std::ops::Range<usize>); 8] = [
-        ("100 ms right behind the first packet", |i| (1..11).contains(&i), 0..0),
-        ("700 ms right behind the first packet", |i| (1..71).contains(&i), 0..0),
-        ("100 ms right behind the second", |i| (2..12).contains(&i), 0..0),
-        ("100 ms at 0.5 s", |i| (50..60).contains(&i), 0..0),
-        ("100 ms at 0.5 s, in the midst of packets without a time", |i| (50..60).contains(&i), 40..80),
-        ("100 ms at 0.5 s, only the first packet before it with a time", |i| (50..60).contains(&i), 1..80),
-        ("100 ms near the end", |i| (288..298).contains(&i), 0..0),
-        ("ten times 10 ms", |i| i % 30 == 20, 0..0),
+    let first_100_ms: Lost = |i| (1..11).contains(&i);
+    // which packets are lost, what else is odd (by their number before that), and how many are left
+    let cases: [(&str, Lost, Change, usize); 13] = [
+        ("100 ms right behind the first packet", first_100_ms, |_, _| (), 290),
+        ("the same, the capture time of packet 17 80 ms early", first_100_ms, |i, p| if i == 17 { p.at -= 80_000_000 }, 290),
+        ("the same, the capture time of packet 30 80 ms early", first_100_ms, |i, p| if i == 30 { p.at -= 80_000_000 }, 290),
+        ("the same, the callback of packet 17 80 ms early", first_100_ms, |i, p| if i == 17 { p.called -= 80_000_000 }, 290),
+        ("60 ms right behind the first packet, the next capture time 26 ms early", |i| (1..7).contains(&i), |i, p| if i == 7 { p.at -= 26_000_000 }, 294),
+        ("700 ms right behind the first packet", |i| (1..71).contains(&i), |_, _| (), 230),
+        ("the same, the capture time of packet 77 from before the start", |i| (1..71).contains(&i), |i, p| if i == 77 { p.at = 1 }, 230),
+        ("100 ms right behind the second", |i| (2..12).contains(&i), |_, _| (), 290),
+        ("100 ms at 0.5 s", |i| (50..60).contains(&i), |_, _| (), 290),
+        ("100 ms at 0.5 s, in the midst of packets without a time", |i| (50..60).contains(&i), |i, p| if (40..80).contains(&i) { p.at = 0 }, 290),
+        ("100 ms at 0.5 s, only the first packet before it with a time", |i| (50..60).contains(&i), |i, p| if (1..80).contains(&i) { p.at = 0 }, 290),
+        ("100 ms near the end", |i| (288..298).contains(&i), |_, _| (), 290),
+        ("ten times 10 ms", |i| i % 30 == 20, |_, _| (), 290),
     ];
-    for (what, lost, untimed) in cases {
+    for (what, lost, change, left) in cases {
         for xrun in [true, false] {
             let what = format!("{what}, xrun {xrun}");
             let (_d, mut session) = open_session("retake-gap", 0.0, 0.0);
             let mut device = click_at_1_8_s();
             for (i, packet) in device.iter_mut().enumerate() {
                 packet.xrun = xrun && i > 0 && lost(i - 1);
-                if untimed.contains(&i) { packet.at = 0; }
+                change(i, packet);
             }
             let device = lose(device, lost);
-            assert_eq!((device.len() <= 290, device.iter().any(|p| p.xrun)), (true, xrun), "{what}");
+            assert_eq!((device.len(), device.iter().any(|p| p.xrun)), (left, xrun), "{what}");
             assert_lost(record(&mut session, device), &what);
             let state = session.state_json();
             assert_eq!(state["capture_error"], "input samples were lost", "{what}");
