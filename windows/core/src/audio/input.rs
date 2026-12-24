@@ -54,6 +54,7 @@ const SKEW: i128 = 500;
 /// Lost time is measured from the least there has been, so one long gap and many short ones count alike, and neither a
 /// late first packet nor a fast crystal hides any. cpal does not pass on WASAPI's "this timestamp is uncertain", so one
 /// odd timestamp proves nothing, early or late: two in a row have to agree. Lost samples stay lost, so they do.
+/// The first timestamp has none before it to agree with, so it is settled apart, in [`First`].
 struct CaptureClock {
     rate: i128,
     /// Frames delivered so far, those of packets without a timestamp too.
@@ -62,23 +63,55 @@ struct CaptureClock {
     previous: Option<i128>,
     /// The least any two timestamps in a row agreed on.
     least: i128,
+    first: Option<First>,
+}
+
+/// The first timestamp, for as long as every one after it is later than it by more than the tolerance. Samples were lost
+/// right behind it, or it alone was early: capture times cannot say which. The times of the callbacks can, as WASAPI reads
+/// them apart from the capture times.
+struct First {
+    capture: i128,
+    callback: i128,
+    /// Frames delivered up to the end of its packet.
+    end: i128,
+    /// Callbacks that were later by more than the tolerance as well.
+    agreed: u32,
 }
 
 impl CaptureClock {
     fn new(rate: cpal::SampleRate) -> Self {
-        Self { rate: i128::from(rate.max(1)), frames: 0, previous: None, least: i128::MAX }
+        Self { rate: i128::from(rate.max(1)), frames: 0, previous: None, least: i128::MAX, first: None }
     }
 
-    /// Takes the next packet's capture time and size: whether samples before it were lost.
-    fn lost_samples(&mut self, capture: cpal::StreamInstant, frames: usize) -> bool {
+    /// Takes the next packet's times and size: whether samples before it were lost.
+    fn lost_samples(&mut self, time: cpal::InputStreamTimestamp, frames: usize) -> bool {
         if frames == 0 { return false; }
         let expected = self.frames * 1_000_000_000 * (SKEW + 1) / (self.rate * SKEW);
         self.frames += frames as i128;
-        if capture == cpal::StreamInstant::ZERO { return false; } // the host had no time for this packet
-        let late = capture.as_nanos() as i128 - expected;
-        let Some(previous) = self.previous.replace(late) else { return false };
-        self.least = self.least.min(previous.max(late));
-        previous.min(late) - self.least > GAP_NS
+        // ZERO: the host had no time for this packet
+        let late = |at: cpal::StreamInstant| (at != cpal::StreamInstant::ZERO).then(|| at.as_nanos() as i128 - expected);
+        let Some(capture) = late(time.capture) else { return false };
+        let callback = late(time.callback);
+        let Some(previous) = self.previous.replace(capture) else {
+            self.first = callback.map(|callback| First { capture, callback, end: self.frames, agreed: 0 });
+            return false;
+        };
+        self.least = self.least.min(previous.max(capture));
+        previous.min(capture) - self.least > GAP_NS || self.lost_behind_the_first(capture, callback)
+    }
+
+    fn lost_behind_the_first(&mut self, capture: i128, callback: Option<i128>) -> bool {
+        let Some(first) = &mut self.first else { return false };
+        if capture - first.capture > GAP_NS {
+            let Some(callback) = callback else { return false };
+            if callback - first.callback > GAP_NS {
+                first.agreed += 1;
+                // A callback that was only held up has caught up within 200 ms. Lost samples never do.
+                return first.agreed >= 2 && self.frames - first.end >= self.rate / 5;
+            }
+        }
+        self.first = None;
+        false
     }
 }
 
@@ -117,7 +150,7 @@ impl CaptureRing {
     fn receive<T: cpal::SizedSample>(&self, clock: &mut CaptureClock, data: &[T], channels: usize, info: &cpal::InputCallbackInfo)
     where f32: cpal::FromSample<T> {
         if self.flags.load(Ordering::Relaxed) != 0 { return; }
-        if clock.lost_samples(info.timestamp().capture, data.len() / channels) {
+        if clock.lost_samples(info.timestamp(), data.len() / channels) {
             // The same as an overflow: the rest of this take would be out of sync. Stop accepting frames.
             self.flags.fetch_or(GAP, Ordering::Release);
             return;
@@ -365,14 +398,22 @@ pub(crate) mod scripted {
         pub(crate) xrun: bool,
         /// When its first sample was captured, in ns. 0: the host does not know.
         pub(crate) at: u64,
+        /// When cpal calls back with it. 0: the host does not know.
+        pub(crate) called: u64,
         pub(crate) data: Vec<f32>,
     }
 
-    /// `signal` as a flawless device captures it, an hour after its clock began.
+    /// `signal` as a flawless device captures it, an hour after its clock began, each packet handed over when it is full.
     pub(crate) fn packets(signal: &[f32]) -> Vec<Packet> {
-        signal.chunks(PACKET).enumerate()
-            .map(|(i, data)| Packet { xrun: false, at: 3_600_000_000_000 + i as u64 * 10_000_000, data: data.to_vec() })
-            .collect()
+        signal.chunks(PACKET).enumerate().map(|(i, data)| {
+            let at = 3_600_000_000_000 + i as u64 * 10_000_000;
+            Packet { xrun: false, at, called: at + 10_000_000, data: data.to_vec() }
+        }).collect()
+    }
+
+    pub(crate) fn info(at: u64, called: u64) -> cpal::InputCallbackInfo {
+        let time = cpal::StreamInstant::from_nanos;
+        cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { capture: time(at), callback: time(called) })
     }
 
     /// The device loses the packets `lost` picks by number: its clock goes on without them.
@@ -390,17 +431,16 @@ pub(crate) mod scripted {
     pub(crate) fn jitter(i: usize, most: u64) -> u64 { (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) % (most + 1) }
 
     impl AudioInput {
-        pub(crate) fn scripted(packets: Vec<Packet>) -> AudioInput {
+        /// Delivers these packets as they come: all at once from a list, one by one from a channel. Stopping waits for the last.
+        pub(crate) fn scripted(packets: impl IntoIterator<Item = Packet> + Send + 'static) -> AudioInput {
             let ring = Arc::new(CaptureRing::new(RING_SIZE));
             let device = ring.clone();
             let thread = thread::spawn(move || {
                 let mut clock = CaptureClock::new(48_000);
                 let mut samples = Vec::new();
-                for Packet { xrun, at, data } in packets {
+                for Packet { xrun, at, called, data } in packets {
                     if xrun { device.record_error(cpal::ErrorKind::Xrun); }
-                    let capture = cpal::StreamInstant::from_nanos(at);
-                    let info = cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture });
-                    device.receive(&mut clock, &data, 1, &info);
+                    device.receive(&mut clock, &data, 1, &info(at, called));
                     device.drain(&mut samples);
                 }
                 samples
@@ -412,7 +452,7 @@ pub(crate) mod scripted {
 
 #[cfg(test)]
 mod tests {
-    use super::scripted::{jitter, lose, packets, Packet, PACKET};
+    use super::scripted::{info, jitter, lose, packets, Packet, PACKET};
     use super::*;
 
     #[test]
@@ -519,9 +559,9 @@ mod tests {
         for skew_ppm in [-2_000i64, -100, 0, 100, 2_000] {
             let mut clock = CaptureClock::new(48_000);
             for i in 0..60_000usize {
-                let at = i as i64 * (10_000_000 + 10 * skew_ppm) + 1_000_000_000;
-                let capture = cpal::StreamInstant::from_nanos(at as u64 + jitter(i, 9_000_000));
-                assert!(!clock.lost_samples(capture, PACKET), "{skew_ppm} ppm, packet {i}");
+                let at = (i as i64 * (10_000_000 + 10 * skew_ppm)) as u64 + 1_000_000_000;
+                let time = info(at + jitter(i, 9_000_000), at + 10_000_000 + jitter(i + 1, 9_000_000)).timestamp();
+                assert!(!clock.lost_samples(time, PACKET), "{skew_ppm} ppm, packet {i}");
             }
         }
     }
@@ -553,30 +593,103 @@ mod tests {
         // 0.2 % fast: after four minutes the frames are half a second ahead of the clock
         let mut device = packets(&ramp(24_300));
         let start = device[0].at;
-        for (i, packet) in device.iter_mut().enumerate() { packet.at = packet.at - (packet.at - start) / 500 + jitter(i, 5_000_000); }
+        for (i, packet) in device.iter_mut().enumerate() {
+            let at = packet.at - (packet.at - start) / 500;
+            (packet.at, packet.called) = (at + jitter(i, 5_000_000), at + 10_000_000);
+        }
         assert_eq!(capture(device.clone()).1, None);
         assert_eq!(capture(lose(device, |i| i >= 24_000 && i % 30 == 20)).1, LOST);
     }
 
+    /// Three seconds of a flawless device, its times changed like this.
+    fn with(change: impl Fn(usize, &mut Packet)) -> Vec<Packet> {
+        let mut device = packets(&ramp(300));
+        for (i, packet) in device.iter_mut().enumerate() { change(i, packet); }
+        device
+    }
+
+    #[test]
+    fn a_gap_right_behind_the_first_packet_ends_a_capture() {
+        for (packets_lost, wander) in [(10, 0), (10, 9_000_000), (70, 0), (70, 9_000_000)] {
+            for xrun in [true, false] {
+                let device = with(|i, p| {
+                    p.xrun = xrun && i == packets_lost + 1;
+                    p.at += jitter(i, wander);
+                    p.called += jitter(i + 7, wander);
+                });
+                let (samples, error) = capture(lose(device, |i| (1..=packets_lost).contains(&i)));
+                assert_eq!(error, LOST, "{packets_lost} packets, xrun {xrun}, jitter {wander}");
+                // it takes 200 ms to be sure, and the packet that makes it sure is not taken
+                assert_eq!(samples, [&ramp(1)[..], &ramp(packets_lost + 20)[(packets_lost + 1) * PACKET..]].concat());
+            }
+        }
+        // hidden by packets without a time, it is behind the first timestamp just the same
+        assert_eq!(capture(lose(with(|i, p| if (1..80).contains(&i) { p.at = 0 }), |i| (50..60).contains(&i))).1, LOST);
+        // and with only every third callback telling its time
+        assert_eq!(capture(lose(with(|i, p| if i % 3 > 0 { p.called = 0 }), |i| (1..11).contains(&i))).1, LOST);
+        // where the tolerance is
+        assert_eq!(capture(lose(packets(&ramp(300)), |i| (1..4).contains(&i))).1, None, "30 ms");
+        assert_eq!(capture(lose(packets(&ramp(300)), |i| (1..5).contains(&i))).1, LOST, "40 ms");
+    }
+
+    #[test]
+    fn an_early_first_timestamp_or_late_callbacks_are_no_gap() {
+        const EARLY: u64 = 100_000_000;
+        let first_early = |i: usize, p: &mut Packet| if i == 0 { p.at -= EARLY };
+        // the device's thread is held up, and then handed all there is at once
+        let stalled = |i: usize, p: &mut Packet, until: usize| if i > 0 { p.called = p.called.max(3_600_000_000_000 + until as u64 * 10_000_000) };
+        for (what, device) in [
+            ("the first one early", with(first_early)),
+            ("the first one early, by an hour", with(|i, p| if i == 0 { p.at = 1 })),
+            ("the first callback late", with(|i, p| if i == 0 { p.called += EARLY })),
+            ("four callbacks late", with(|i, p| if (1..5).contains(&i) { p.called += EARLY })),
+            ("every callback but the first late", with(|i, p| if i > 0 { p.called += EARLY })),
+            ("four callbacks late, the first one early", with(|i, p| { first_early(i, p); if (1..5).contains(&i) { p.called += EARLY } })),
+            ("callbacks late once and again at 1 s, the first one early",
+                with(|i, p| { first_early(i, p); if (1..5).contains(&i) || (100..105).contains(&i) { p.called += EARLY } })),
+            ("190 ms of callbacks late, the first one early", with(|i, p| { first_early(i, p); if (1..20).contains(&i) { p.called += EARLY } })),
+            ("a stall of 180 ms, the first one early", with(|i, p| { first_early(i, p); stalled(i, p, 20) })),
+            ("no callback times, the first one early", with(|i, p| { first_early(i, p); p.called = 0 })),
+            ("no callback time at first, the first one early", with(|i, p| { first_early(i, p); if i == 0 { p.called = 0 } })),
+            ("one late callback and no more, the first one early", with(|i, p| { first_early(i, p); if i == 1 { p.called += EARLY } else if i > 1 { p.called = 0 } })),
+            ("one late callback after a second without times, the first one early",
+                with(|i, p| { first_early(i, p); if (1..100).contains(&i) { p.at = 0 } else if i == 100 { p.called += EARLY } })),
+        ] {
+            assert_eq!(capture(device.clone()), (ramp(300), None), "{what}");
+            assert_eq!(capture(lose(device, |i| (200..210).contains(&i))).1, LOST, "{what}, and 100 ms lost at 2 s");
+        }
+    }
+
+    #[test]
+    fn the_longest_take_and_the_farthest_times_fit_the_clock() {
+        let (zero, last) = (cpal::StreamInstant::ZERO, cpal::StreamInstant::new(u64::MAX, 999_999_999));
+        let times = [zero, cpal::StreamInstant::from_nanos(1), last];
+        for frames in [0, MAX_CAPTURE_SAMPLES as i128] {
+            for order in 0..3usize.pow(6) {
+                let mut clock = CaptureClock { frames, ..CaptureClock::new(1) };
+                for packet in 0..3 {
+                    let pick = |n: u32| times[order / 3usize.pow(2 * packet + n) % 3];
+                    clock.lost_samples(cpal::InputStreamTimestamp { capture: pick(0), callback: pick(1) }, MAX_CAPTURE_SAMPLES);
+                }
+            }
+        }
+    }
+
     #[test]
     fn odd_timestamps_are_no_gap_and_do_not_hide_one() {
-        let with = |change: &dyn Fn(usize, &mut Packet)| {
-            let mut device = packets(&ramp(300));
-            for (i, packet) in device.iter_mut().enumerate() { change(i, packet); }
-            device
-        };
-        let empty = |at| Packet { xrun: true, at, data: Vec::new() };
+        let empty = |at| Packet { xrun: true, at, called: at, data: Vec::new() };
         for (what, device, found) in [
-            ("none at all", with(&|_, p| p.at = 0), None),
-            ("none at first", with(&|i, p| if i < 40 { p.at = 0 }), LOST),
-            ("none now and then", with(&|i, p| if i % 7 < 3 { p.at = 0 }), LOST),
-            ("a first one far off", with(&|i, p| if i == 0 { p.at -= 500_000_000 }), LOST),
-            ("one a little back", with(&|i, p| if i == 100 { p.at -= 80_000_000 }), LOST),
-            ("one from before the start", with(&|i, p| if i == 100 { p.at = 1 }), LOST),
-            ("one far ahead", with(&|i, p| if i == 100 { p.at = u64::MAX }), LOST),
-            ("every one twice", with(&|i, p| p.at -= (i % 2) as u64 * 10_000_000), LOST),
-            ("a clock that starts over", with(&|i, p| if i >= 100 { p.at = i as u64 * 10_000_000 }), LOST),
-            ("empty packets", with(&|_, _| ()).into_iter().flat_map(|p| [empty(0), empty(u64::MAX), p]).collect(), LOST),
+            ("none at all", with(|_, p| p.at = 0), None),
+            ("none at first", with(|i, p| if i < 40 { p.at = 0 }), LOST),
+            ("none now and then", with(|i, p| if i % 7 < 3 { p.at = 0 }), LOST),
+            ("a first one far off", with(|i, p| if i == 0 { p.at -= 500_000_000 }), LOST),
+            ("a first one far ahead", with(|i, p| if i == 0 { p.at = u64::MAX }), LOST),
+            ("one a little back", with(|i, p| if i == 100 { p.at -= 80_000_000 }), LOST),
+            ("one from before the start", with(|i, p| if i == 100 { p.at = 1 }), LOST),
+            ("one far ahead", with(|i, p| if i == 100 { p.at = u64::MAX }), LOST),
+            ("every one twice", with(|i, p| p.at -= (i % 2) as u64 * 10_000_000), LOST),
+            ("a clock that starts over", with(|i, p| if i >= 100 { p.at = i as u64 * 10_000_000 }), LOST),
+            ("empty packets", with(|_, _| ()).into_iter().flat_map(|p| [empty(0), empty(u64::MAX), p]).collect(), LOST),
         ] {
             assert_eq!(capture(device.clone()), (ramp(300), None), "{what}");
             assert_eq!(capture(lose(device, |i| (200..210).contains(&i))).1, found, "{what}, and 100 ms lost at 2 s");
@@ -585,21 +698,23 @@ mod tests {
 
     #[test]
     fn a_gap_is_measured_in_frames_of_every_format_and_rate() {
-        // three channels of i16, about 10 ms a packet, and one in ten lost: samples taken for frames would hide that
+        // three channels of i16, about 10 ms a packet, and one in ten lost: samples taken for frames would hide that.
+        // Or ten of them right behind the first.
+        let ways: [fn(usize) -> bool; 3] = [|_| false, |i| i % 10 == 9, |i| (1..11).contains(&i)];
         for (rate, size) in [(44_100u32, 448usize), (16_000, 160), (96_000, 1024), (192_000, 1920)] {
             let packets = rate as usize * 2 / size;
-            for lossy in [false, true] {
+            for (way, lost) in ways.into_iter().enumerate() {
                 let ring = CaptureRing::new(RING_SIZE);
                 let mut clock = CaptureClock::new(rate);
                 let mut out = Vec::new();
-                for i in (0..packets).filter(|i| !(lossy && i % 10 == 9)) {
-                    let capture = cpal::StreamInstant::from_nanos(5_000_000_000 + (i * size) as u64 * 1_000_000_000 / u64::from(rate));
-                    let info = cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture });
-                    ring.receive(&mut clock, &vec![0i16; size * 3], 3, &info);
+                for i in (0..packets).filter(|&i| !lost(i)) {
+                    let at = |i: usize| 5_000_000_000 + (i * size) as u64 * 1_000_000_000 / u64::from(rate);
+                    ring.receive(&mut clock, &vec![0i16; size * 3], 3, &info(at(i), at(i + 1)));
                     ring.drain(&mut out);
                 }
-                assert_eq!(ring.status().error(), LOST.filter(|_| lossy), "{rate} Hz, lossy {lossy}");
-                assert_eq!(out.len() == packets * size, !lossy);
+                assert_eq!(ring.status().error(), LOST.filter(|_| way > 0), "{rate} Hz, way {way}");
+                assert_eq!(out.len() == packets * size, way == 0);
+                if way == 2 { assert_eq!(out.len(), (rate as usize / 5).div_ceil(size) * size, "200 ms of it"); }
             }
         }
     }
@@ -610,8 +725,7 @@ mod tests {
         let mut clock = CaptureClock::new(48_000);
         ring.flags.fetch_or(LIMIT, Ordering::Release);
         for (i, packet) in packets(&ramp(300)).into_iter().enumerate().filter(|(i, _)| !(50..60).contains(i)) {
-            let capture = cpal::StreamInstant::from_nanos(packet.at);
-            ring.receive(&mut clock, &packet.data, 1, &cpal::InputCallbackInfo::new(cpal::InputStreamTimestamp { callback: capture, capture }));
+            ring.receive(&mut clock, &packet.data, 1, &info(packet.at, packet.called));
             assert!(ring.status().limit_reached() && ring.status().error().is_none(), "a full take is kept, whatever comes after it: {i}");
         }
     }

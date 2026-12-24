@@ -489,6 +489,11 @@ impl RetakeSession {
         self.stop_player();
         self.capture_status = CaptureStatus::default();
         let input = AudioInput::start().map_err(|_| retake_err("녹음을 시작하지 못했어요"))?;
+        self.record_from(input, kind, latency_ms)
+    }
+
+    /// `record_start` once the microphone is open.
+    pub(super) fn record_from(&mut self, input: AudioInput, kind: OutputKind, latency_ms: f64) -> Result<()> {
         let pcm = Pcm::from_samples(self.channels, RETAKE_SAMPLE_RATE, self.backing.clone())?;
         let player = Player::with_output(RETAKE_SAMPLE_RATE, self.channels, kind);
         player.set_source(0, Some(pcm));
@@ -496,15 +501,16 @@ impl RetakeSession {
         player.play();
         self.record_latency_ms = if latency_ms.is_finite() { latency_ms.max(0.0) } else { 0.0 };
         self.player = Some(player);
+        // The microphone can be over before the output is open. Kept, it would only stand in the way of the next recording.
+        let status = input.status();
+        if let Some(reason) = status.error() {
+            self.stop_player();
+            input.stop();
+            self.capture_status = status;
+            return Err(audio_err(reason));
+        }
         self.input = Some(input);
         Ok(())
-    }
-
-    /// `record_start` with the microphone given, and nothing played.
-    #[cfg(test)]
-    pub(super) fn record_from(&mut self, input: AudioInput) {
-        self.capture_status = CaptureStatus::default();
-        self.input = Some(input);
     }
 
     /// Stops live microphone capture and saves the recorded take when it reaches the end of the mark.

@@ -1,11 +1,15 @@
 //! Unit tests for Vocal Retake split eligibility, splice DSP, and take session handling.
 
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
 use super::retake::{render_splice, RetakeSession, RetakeSplice, RetakeSplit, RetakeWindow, RETAKE_SAMPLE_RATE};
 use super::test_support::*;
 use crate::audio::input::scripted::{jitter, lose, packets, Packet};
 use crate::audio::input::AudioInput;
 use crate::audio::pcm::wav;
-use crate::error::CoreError;
+use crate::audio::{OutputFormat, OutputKind};
+use crate::error::{CoreError, Result};
 use crate::model::stems::LicenseTier;
 use crate::model::{ProjectMeta, StemsFile};
 
@@ -139,6 +143,8 @@ fn retake_session_import_render_and_commit_export() {
     std::fs::remove_file(commit).unwrap();
 }
 
+const HEADLESS: OutputKind = OutputKind::Headless(OutputFormat { sample_rate: RETAKE_SAMPLE_RATE, channels: 2 });
+
 /// Three seconds sung over silence: one click, at 1.8 s.
 fn click_at_1_8_s() -> Vec<Packet> {
     let mut sung = vec![0.0f32; 3 * 48_000];
@@ -146,46 +152,134 @@ fn click_at_1_8_s() -> Vec<Packet> {
     packets(&sung)
 }
 
-#[test]
-fn a_take_with_benign_xruns_keeps_its_place_in_the_song() {
-    let (_d, mut session) = open_session("retake-xruns", 0.0, 0.0);
-    let mut device = click_at_1_8_s();
-    for (i, packet) in device.iter_mut().enumerate() {
-        packet.xrun = i < 200;
-        packet.at = packet.at + i as u64 * 1_000 + jitter(i, 5_000_000); // 0.01 % slow, and up to 5 ms late
+/// Records what this microphone delivers once the recording is under way. How long the take is, in seconds.
+fn record(session: &mut RetakeSession, device: Vec<Packet>) -> Result<f64> {
+    let (microphone, delivered) = mpsc::channel();
+    session.record_from(AudioInput::scripted(delivered), HEADLESS, 0.0).unwrap();
+    for packet in device { microphone.send(packet).unwrap(); }
+    drop(microphone);
+    session.record_stop().map(|take| take.duration_s)
+}
+
+fn assert_lost<T: std::fmt::Debug>(result: Result<T>, what: &str) {
+    match result {
+        Err(CoreError::InvalidAudio { message }) => assert_eq!(message, "input samples were lost", "{what}"),
+        other => panic!("{what}: {other:?}"),
     }
-    session.record_from(AudioInput::scripted(device));
-    assert_eq!(session.record_stop().unwrap().duration_s, 3.0);
-    assert!(session.state_json()["capture_error"].is_null());
-    let out = session.render_active(false).unwrap();
-    let heard: Vec<usize> = out.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(i, _)| i).collect();
-    assert_eq!(heard, [86_400], "the click is at 1.8 s, and only there");
+}
+
+fn soon(what: &str, is: impl Fn() -> bool) {
+    let late = Instant::now() + Duration::from_secs(20);
+    while !is() {
+        assert!(Instant::now() < late, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_take_that_lost_nothing_keeps_its_place_in_the_song() {
+    const OFF: u64 = 100_000_000;
+    type Change = fn(usize, &mut Packet);
+    let cases: [(&str, Change); 5] = [
+        ("200 xruns, 0.01 % slow, and up to 5 ms late", |i, p| {
+            p.xrun = i < 200;
+            p.at += i as u64 * 1_000 + jitter(i, 5_000_000);
+            p.called += i as u64 * 1_000;
+        }),
+        ("the first capture time 100 ms early", |i, p| if i == 0 { p.at -= OFF }),
+        ("the last capture time 100 ms late", |i, p| if i == 299 { p.at += OFF }),
+        ("four callbacks 100 ms late", |i, p| if (1..5).contains(&i) { p.called += OFF }),
+        ("four callbacks 100 ms late, and the first capture time as early", |i, p| {
+            if i == 0 { p.at -= OFF }
+            if (1..5).contains(&i) { p.called += OFF }
+        }),
+    ];
+    for (what, change) in cases {
+        let (_d, mut session) = open_session("retake-whole", 0.0, 0.0);
+        let mut device = click_at_1_8_s();
+        for (i, packet) in device.iter_mut().enumerate() { change(i, packet); }
+        assert_eq!(record(&mut session, device).unwrap(), 3.0, "{what}");
+        assert!(session.state_json()["capture_error"].is_null(), "{what}");
+        let out = session.render_active(false).unwrap();
+        let heard: Vec<usize> = out.chunks(2).enumerate().filter(|(_, frame)| frame[0] != 0.0).map(|(i, _)| i).collect();
+        assert_eq!((out.len(), heard), (3 * 48_000 * 2, vec![86_400]), "{what}: the click is at 1.8 s, and only there");
+    }
 }
 
 #[test]
 fn a_take_that_lost_samples_is_refused_and_not_saved_early() {
-    let long: fn(usize) -> bool = |i| (50..60).contains(&i); // 100 ms at 0.5 s: saved, the click would be heard at 1.7 s
-    let short: fn(usize) -> bool = |i| i % 30 == 20; // ten times 10 ms
-    for (what, lost, xrun) in [("long, reported", long, true), ("long", long, false), ("short, reported", short, true), ("short", short, false)] {
-        let (_d, mut session) = open_session("retake-gap", 0.0, 0.0);
-        let mut device = click_at_1_8_s();
-        for (i, packet) in device.iter_mut().enumerate() { packet.xrun = xrun && i > 0 && lost(i - 1); }
-        let device = lose(device, lost);
-        assert_eq!((device.len(), device.iter().any(|p| p.xrun)), (290, xrun), "{what}");
-        session.record_from(AudioInput::scripted(device));
-        match session.record_stop() {
-            Err(CoreError::InvalidAudio { message }) => assert_eq!(message, "input samples were lost", "{what}"),
-            other => panic!("{what}: {other:?}"),
-        }
-        let state = session.state_json();
-        assert_eq!(state["capture_error"], "input samples were lost", "{what}");
-        assert_eq!(state["recording"], false, "{what}");
-        assert!(session.takes.is_empty() && session.render_active(false).is_err(), "{what}");
+    // Saved, all that was sung behind the loss would be heard that much early.
+    type Lost = fn(usize) -> bool;
+    let cases: [(&str, Lost, std::ops::Range<usize>); 8] = [
+        ("100 ms right behind the first packet", |i| (1..11).contains(&i), 0..0),
+        ("700 ms right behind the first packet", |i| (1..71).contains(&i), 0..0),
+        ("100 ms right behind the second", |i| (2..12).contains(&i), 0..0),
+        ("100 ms at 0.5 s", |i| (50..60).contains(&i), 0..0),
+        ("100 ms at 0.5 s, in the midst of packets without a time", |i| (50..60).contains(&i), 40..80),
+        ("100 ms at 0.5 s, only the first packet before it with a time", |i| (50..60).contains(&i), 1..80),
+        ("100 ms near the end", |i| (288..298).contains(&i), 0..0),
+        ("ten times 10 ms", |i| i % 30 == 20, 0..0),
+    ];
+    for (what, lost, untimed) in cases {
+        for xrun in [true, false] {
+            let what = format!("{what}, xrun {xrun}");
+            let (_d, mut session) = open_session("retake-gap", 0.0, 0.0);
+            let mut device = click_at_1_8_s();
+            for (i, packet) in device.iter_mut().enumerate() {
+                packet.xrun = xrun && i > 0 && lost(i - 1);
+                if untimed.contains(&i) { packet.at = 0; }
+            }
+            let device = lose(device, lost);
+            assert_eq!((device.len() <= 290, device.iter().any(|p| p.xrun)), (true, xrun), "{what}");
+            assert_lost(record(&mut session, device), &what);
+            let state = session.state_json();
+            assert_eq!(state["capture_error"], "input samples were lost", "{what}");
+            assert_eq!(state["recording"], false, "{what}");
+            assert!(session.takes.is_empty() && session.render_active(false).is_err(), "{what}");
 
-        // the next take is not held against the last
-        session.record_from(AudioInput::scripted(click_at_1_8_s()));
-        assert!(session.record_stop().is_ok(), "{what}");
+            // the next take is not held against the last
+            assert_eq!(record(&mut session, click_at_1_8_s()).unwrap(), 3.0, "{what}");
+        }
     }
+}
+
+#[test]
+fn a_recording_that_is_over_as_it_starts_leaves_the_next_one_free() {
+    let (_d, mut session) = open_session("retake-over", 0.0, 0.0);
+    record(&mut session, click_at_1_8_s()).unwrap();
+    let kept = |session: &RetakeSession, takes: usize| {
+        assert_eq!((session.takes.len(), session.active_take_id.as_deref()), (takes, Some(format!("t{takes}").as_str())));
+        assert!(session.takes.iter().all(|t| t.file.is_file()) && session.render_active(false).is_ok());
+    };
+    let lossy = || lose(click_at_1_8_s(), |i| (2..12).contains(&i));
+
+    // The microphone is over before the output is open: the start itself fails, and nothing is left running.
+    let input = AudioInput::scripted(lossy());
+    soon("the gap is found", || input.status().error().is_some());
+    assert_lost(session.record_from(input, HEADLESS, 0.0), "over before the start");
+    let state = session.state_json();
+    assert!(!session.is_recording());
+    assert_eq!((&state["recording"], &state["playing"]), (&false.into(), &false.into()));
+    assert_eq!(state["capture_error"], "input samples were lost");
+    kept(&session, 1);
+    assert_eq!(record(&mut session, click_at_1_8_s()).unwrap(), 3.0);
+    assert!(session.state_json()["capture_error"].is_null());
+    kept(&session, 2);
+
+    // It is over between the start and the state that answers it: that one stop lets go of it.
+    let (microphone, delivered) = mpsc::channel();
+    session.record_from(AudioInput::scripted(delivered), HEADLESS, 0.0).unwrap();
+    assert_eq!(session.state_json()["recording"], true);
+    for packet in lossy() { microphone.send(packet).unwrap(); }
+    soon("the gap is found", || !session.state_json()["capture_error"].is_null());
+    assert_eq!(session.state_json()["recording"], false);
+    assert!(session.is_recording(), "the device is still held");
+    drop(microphone);
+    assert_lost(session.record_stop(), "over after the start");
+    assert!(!session.is_recording());
+    kept(&session, 2);
+    assert_eq!(record(&mut session, click_at_1_8_s()).unwrap(), 3.0);
+    kept(&session, 3);
 }
 
 #[test]
