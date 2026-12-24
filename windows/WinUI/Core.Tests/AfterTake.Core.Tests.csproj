@@ -34,6 +34,7 @@
     <Compile Include="../Core/TimelineData.cs" Link="Core/TimelineData.cs" />
     <Compile Include="../Core/BeatProposal.cs" Link="Core/BeatProposal.cs" />
     <Compile Include="../Core/DialogQueue.cs" Link="Core/DialogQueue.cs" />
+    <Compile Include="../Core/RetakeState.cs" Link="Core/RetakeState.cs" />
     <Compile Include="../Core/SetupGuideLogic.cs" Link="Core/SetupGuideLogic.cs" />
     <Compile Include="../Core/NativeCore.cs" Link="Core/NativeCore.cs" />
     <Compile Include="../Core/AfterTakeCoreClient.cs" Link="Core/AfterTakeCoreClient.cs" />

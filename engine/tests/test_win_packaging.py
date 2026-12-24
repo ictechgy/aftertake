@@ -837,6 +837,23 @@ def test_windows_upgrade_is_explicit_and_waits_for_the_parent():
     assert "Notify(UpdateLaunch.Message(outcome));" in window
 
 
+def test_the_retake_dialog_stops_a_recording_that_is_over_when_its_start_is_answered():
+    dialog = (ROOT / "windows/WinUI/Views/Dialogs/RetakeDialog.cs").read_text(encoding="utf-8")
+    click = dialog.split("record.Click += ")[1].split("            };\n")[0]
+    # within the same RunRetakeAsync: a second one inside it returns at once, and the stop would be skipped without a word
+    assert ("else await RunRetakeAsync(() => RetakeState.RecordAsync(\n"
+            "                    () => _host.BlockingCommandAsync(() => _core.RetakeRecordStart(0)),\n"
+            "                    started => RefreshUi(started, syncNumbers: false),\n"
+            "                    StopRecordingCoreAsync));\n") in click
+    assert "if (_host.IsClosed || editing || _host.IsBusy || pendingJob is not null) return;" in dialog
+    stop = dialog.split("async Task StopRecordingCoreAsync()")[1].split("\n            }\n")[0]
+    assert "RunRetakeAsync(" not in stop and stop.index("_core.RetakeRecordStop") < stop.index("RefreshUi(state, syncNumbers: true)") < stop.index("ShowError(")
+    assert "Task StopRecordingAsync() => RunRetakeAsync(StopRecordingCoreAsync);" in dialog
+    assert dialog.count("_core.RetakeRecordStart(") == 1 and dialog.count("_core.RetakeRecordStop") == 1
+    # the timer stops only what it saw recording: a failed take's state keeps its error until the next start
+    assert "if (recBefore && RetakeState.NeedsImmediateStop(cur))" in dialog
+
+
 def test_ci_runs_the_installer_against_a_running_aftertake():
     import yaml
     steps = yaml.safe_load((ROOT / ".github/workflows/windows-core.yml").read_text(encoding="utf-8"))["jobs"]["windows-bundle"]["steps"]

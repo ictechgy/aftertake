@@ -197,12 +197,15 @@ internal sealed class RetakeDialog
                 }
             }
 
-            Task StopRecordingAsync() => RunRetakeAsync(async () =>
+            // Inside a RunRetakeAsync: one within another does nothing.
+            async Task StopRecordingCoreAsync()
             {
                 JsonObject state = await _host.BlockingCommandAsync(_core.RetakeRecordStop);
                 RefreshUi(state, syncNumbers: true);
                 if (state["capture_limit_reached"]?.GetValue<bool>() == true) ShowError(T("녹음 시간이 한도에 닿아 멈췄어요. 여기까지는 테이크로 남겼어요."));
-            });
+            }
+
+            Task StopRecordingAsync() => RunRetakeAsync(StopRecordingCoreAsync);
 
             // A second ContentDialog cannot open over this one, so the question is asked in it. Staying is the
             // answer that has the focus, and the one Esc gives.
@@ -263,8 +266,10 @@ internal sealed class RetakeDialog
             record.Click += async (_, _) =>
             {
                 if (rs["recording"]?.GetValue<bool>() == true) await StopRecordingAsync();
-                else await RunRetakeAsync(async () =>
-                    RefreshUi(await _host.BlockingCommandAsync(() => _core.RetakeRecordStart(0)), syncNumbers: false));
+                else await RunRetakeAsync(() => RetakeState.RecordAsync(
+                    () => _host.BlockingCommandAsync(() => _core.RetakeRecordStart(0)),
+                    started => RefreshUi(started, syncNumbers: false),
+                    StopRecordingCoreAsync));
             };
             import.Click += async (_, _) => await RunRetakeAsync(async () =>
             {
@@ -342,7 +347,7 @@ internal sealed class RetakeDialog
                     JsonObject cur = _core.RetakeGetState();
                     if (cur["active"]?.GetValue<bool>() != true) return;
                     bool recNow = cur["recording"]?.GetValue<bool>() == true, recBefore = rs["recording"]?.GetValue<bool>() == true;
-                    if (recBefore && !recNow && (cur["capture_error"] is not null || cur["capture_limit_reached"]?.GetValue<bool>() == true))
+                    if (recBefore && RetakeState.NeedsImmediateStop(cur))
                     {
                         await StopRecordingAsync();
                         return;

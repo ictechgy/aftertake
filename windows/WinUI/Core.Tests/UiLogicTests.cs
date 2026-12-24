@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -7,7 +8,7 @@ using AfterTake.Core;
 
 namespace AfterTake.Core.Tests;
 
-// The window's decisions that need no window: Core/UiLogic.cs, BeatProposal.cs, DialogQueue.cs, and the rules of the
+// The window's decisions that need no window: Core/UiLogic.cs, BeatProposal.cs, DialogQueue.cs, RetakeState.cs, and the rules of the
 // library and the tour that a screen once got wrong.
 internal static partial class Program
 {
@@ -22,6 +23,7 @@ internal static partial class Program
         BeatBars();
         Proposals();
         Dialogs().GetAwaiter().GetResult();
+        RetakeStarts().GetAwaiter().GetResult();
     }
 
     private static void Languages()
@@ -215,5 +217,62 @@ internal static partial class Program
         catch (InvalidOperationException) { thrown = true; }
         Check(thrown && !queue.Busy, "a failure reaches the one who asked");
         Check(await queue.RunAsync(() => Show(7), () => false) == 0 && await queue.RunAsync(() => Show(8)) == 8, "one no longer wanted is not shown, and the next still is");
+    }
+
+    // The states are the core's (retake_tests.rs: a_recording_that_is_over_as_it_starts_leaves_the_next_one_free).
+    private static async Task RetakeStarts()
+    {
+        const string Lost = "input samples were lost";
+        static JsonObject State(bool recording, string? error = null, bool limit = false, int takes = 1) => new()
+        {
+            ["recording"] = recording, ["capture_error"] = error, ["capture_limit_reached"] = limit,
+            ["takes"] = new JsonArray([.. Enumerable.Range(1, takes).Select(n => new JsonObject { ["id"] = $"t{n}" })]),
+        };
+        Check(!RetakeState.NeedsImmediateStop(State(true)) && !RetakeState.NeedsImmediateStop(State(true, Lost, limit: true))
+            && !RetakeState.NeedsImmediateStop(State(false)) && !RetakeState.NeedsImmediateStop([]), "a recording under way, or none, needs no stop");
+        Check(RetakeState.NeedsImmediateStop(State(false, Lost)) && RetakeState.NeedsImmediateStop(State(false, limit: true)), "one that failed or came to its limit does");
+
+        // The dialog as far as this goes: what it shows, what it says is wrong, and a core that holds the device until it is stopped.
+        bool held = false;
+        int stops = 0;
+        var shown = new List<JsonObject>();
+        var errors = new List<string>();
+        async Task Record(JsonObject started, Func<JsonObject> stopped)
+        {
+            (stops, shown, errors) = (0, [], []);
+            try
+            {
+                await RetakeState.RecordAsync(
+                    async () =>
+                    {
+                        await Task.Yield();
+                        if (held) throw new CoreException("invalid_argument", "already recording");
+                        held = true;
+                        return started;
+                    },
+                    shown.Add,
+                    async () =>
+                    {
+                        await Task.Yield();
+                        stops++;
+                        held = false;
+                        shown.Add(stopped());
+                    });
+            }
+            catch (CoreException e) { errors.Add(e.Message); }
+        }
+        static int Takes(JsonObject state) => state["takes"]!.AsArray().Count;
+
+        await Record(State(false, Lost, takes: 2), () => throw new CoreException("invalid_audio", Lost));
+        Check(stops == 1 && errors.SequenceEqual([Lost]) && !held, "a recording that failed as it started is stopped once, and its error said once");
+        Check(shown.Count == 1 && Takes(shown[0]) == 2, "the takes there were stay");
+        await Record(State(true, takes: 2), () => throw new InvalidOperationException());
+        Check(stops == 0 && errors.Count == 0 && held && shown.Count == 1 && shown[0]["recording"]!.GetValue<bool>(), "the next one starts right away, and is left to go on");
+        held = false;
+        await Record(State(false, limit: true, takes: 2), () => State(false, limit: true, takes: 3));
+        Check(stops == 1 && errors.Count == 0 && !held && shown.Count == 2 && Takes(shown[1]) == 3, "one that came to its limit is stopped, and kept");
+        held = true;
+        await Record(State(true), () => throw new InvalidOperationException());
+        Check(stops == 0 && shown.Count == 0 && errors.SequenceEqual(["already recording"]), "a start that is refused stops nothing");
     }
 }
