@@ -117,8 +117,10 @@ python3 scripts/make-win-update-manifest.py --init-key --private-key-out /secure
 
 Set the repository Actions variable `WINDOWS_UPDATE_PUBLIC_KEY` to the single Base64 SPKI line. Configure required reviewers
 on the `release` environment and store the entire PEM there as environment secret `WINDOWS_UPDATE_SIGNING_KEY_PEM`.
-Both are required for publication. Preflight checks the public key before building. The Windows jobs embed it and produce an
-unsigned test manifest. Only the approved `publish-release` job uses the PEM, on a separate Ubuntu runner. It checks the tag
+Both are required for publication. Before anything is built, preflight checks that the variable is a 91-byte P-256 SPKI key.
+Whitespace around it is ignored in every job. Check a value yourself with
+`scripts/make-win-update-manifest.py --check-public-key <base64>`, which prints the key without that whitespace. The Windows jobs
+embed it and produce an unsigned test manifest. Only the approved `publish-release` job uses the PEM, on a separate Ubuntu runner. It checks the tag
 against the workflow commit, downloads the verified artifacts, reads the existing release body, regenerates and signs the
 manifest with the script from that commit, verifies the signature against the build key, and removes the PEM before upload.
 Keep the release body within 8192 characters, including the final newline. A missing or mismatched key stops publication.
@@ -134,9 +136,11 @@ cannot establish the product or version. A failed trust lookup stops installatio
 Portable installs use the release page. Without a valid update signature the app hides the supplied notes and uses its built-in
 releases URL. Direct links must use HTTPS on `github.com/ictechgy/aftertake/` or `justd2veloper.com`.
 
-Close other AfterTake windows and connected tools first. AfterTake holds the verified installer read-only until Setup signals
-readiness after elevation. A declined prompt or timeout leaves the app open. A failed silent upgrade attempts to reopen
-the existing app if it is still present. For diagnostics see `%LOCALAPPDATA%\AfterTake\update.log`.
+Close other AfterTake windows and connected tools first; a connected tool is reported before the download starts. AfterTake holds
+the verified installer read-only until Setup signals readiness after elevation, and Setup signals only once it can wait for
+AfterTake to exit (up to 60 seconds). A declined prompt or timeout leaves the app open. The verified installer stays in
+`%LOCALAPPDATA%\AfterTake\Updates` for about a day, and trying again reuses it after the same size, SHA-256, signature and
+publisher checks. A failed silent upgrade attempts to reopen the existing app if it is still present. For diagnostics see `%LOCALAPPDATA%\AfterTake\update.log`.
 
 ## What a release waits for
 

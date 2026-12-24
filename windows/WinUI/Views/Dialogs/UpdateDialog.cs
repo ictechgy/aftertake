@@ -159,6 +159,20 @@ internal static class UpdateDialog
     private static async Task DownloadAsync(IWorkbench host, UpdateInstaller installer, UpdateInfo info,
         UpdateInstallPlan plan, string releaseUrl, Func<FileStream, UpdateInstallPlan, Task> install)
     {
+        // What would stop Setup is said before the download, not after it. The window's own job runs from the install
+        // folder too, so it is asked about first: it is no AI tool. Both are asked again before Setup starts.
+        if (host.Jobs.Busy)
+        {
+            host.Notify(Strings.T("진행 중인 작업이 끝나면 다시 업데이트해 주세요."), severity: InfoBarSeverity.Warning);
+            return;
+        }
+        if (await Task.Run(() => UpdateLaunch.ToolRunning(AppContext.BaseDirectory)))
+        {
+            host.Notify(Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."));
+            return;
+        }
+        if (host.IsClosed) return;
+
         var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
         var label = new TextBlock { Text = Strings.T("업데이트 다운로드 중…"), TextWrapping = TextWrapping.Wrap };
         var detail = new TextBlock { Foreground = Ui.Brush("AfterTakeSubBrush") };
@@ -182,7 +196,8 @@ internal static class UpdateDialog
             if (token.IsCancellationRequested || host.IsClosed || failed || verified is not null) return;
             bar.Value = 100.0 * p.BytesReceived / p.TotalBytes;
             detail.Text = $"{Mb(p.BytesReceived)} / {Mb(p.TotalBytes)}   ·   {bar.Value:N0}%";
-            if (p.Verifying) label.Text = Strings.T("설치 파일과 서명을 확인하는 중…");
+            // A kept installer is verified first, and one that does not pass is downloaded again.
+            label.Text = p.Verifying ? Strings.T("설치 파일과 서명을 확인하는 중…") : Strings.T("업데이트 다운로드 중…");
         });
 
         async Task Download()

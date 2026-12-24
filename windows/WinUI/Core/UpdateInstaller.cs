@@ -198,10 +198,14 @@ public sealed class UpdateInstaller
         DirectoryInfo directory = Directory.CreateDirectory(_folder);
         if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new IOException("Unsafe updates directory");
-        string exe = Path.Combine(directory.FullName, $"AfterTake-{info.Version}-b{info.Build}-{Guid.NewGuid():N}.exe");
-        string temp = exe + ".tmp";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(30));
+        string? cached = await Task.Run(() => FindVerifiedDownload(directory, info, progress, timeout.Token), timeout.Token)
+            .ConfigureAwait(false);
+        timeout.Token.ThrowIfCancellationRequested();
+        if (cached is not null) return cached;
+        string exe = Path.Combine(directory.FullName, $"AfterTake-{info.Version}-b{info.Build}-{Guid.NewGuid():N}.exe");
+        string temp = exe + ".tmp";
         try
         {
             await DownloadInstallerAsync(info, temp, progress, timeout.Token).ConfigureAwait(false);
@@ -216,6 +220,36 @@ public sealed class UpdateInstaller
             TryDelete(temp);
             throw;
         }
+    }
+
+    // A declined prompt or a timeout leaves the verified installer behind, and trying again need not fetch it again.
+    // Its name only says where to look: the file passes every check a new download passes, or is not used.
+    private string? FindVerifiedDownload(DirectoryInfo directory, UpdateInfo info, IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken ct)
+    {
+        foreach (var file in directory.GetFiles($"AfterTake-{info.Version}-b{info.Build}-*.exe"))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!DownloadName.IsMatch(file.Name) || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+            progress?.Report(new(info.InstallerSize, info.InstallerSize, Verifying: true));
+            try
+            {
+                VerifyForAutoInstall(file.FullName, info);
+                return file.FullName;
+            }
+            // The wrong size, bytes or publisher. An inconclusive trust lookup is thrown on instead: these are the
+            // signed bytes, a download would bring the same ones, and the lookup can be tried again.
+            catch (InvalidDataException e)
+            {
+                _diagnostic?.Invoke("cached installer", e);
+                TryDelete(file.FullName);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _diagnostic?.Invoke("cached installer", e);
+            }
+        }
+        return null;
     }
 
     private async Task DownloadInstallerAsync(UpdateInfo info, string temp, IProgress<UpdateDownloadProgress>? progress,

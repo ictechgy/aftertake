@@ -326,6 +326,45 @@ jobs:
           name: ui-smoke
           path: build/ui-smoke/ui-smoke.json
           if-no-files-found: error
+      # An update that meets another AfterTake window: Setup stops at AppMutex, before it has an install folder. It must
+      # end by itself, install nothing, raise no exception, and reopen the AfterTake that is in /DIR. A stand-in for that
+      # program writes down how it was started.
+      - name: A silent update stops at a running AfterTake and reopens it (nothing is installed)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $version = ([xml](Get-Content -Raw -LiteralPath windows/WinUI/AfterTake.csproj)).Project.PropertyGroup.Version
+          $setup = (Resolve-Path "windows/dist/AfterTake-$version-win-x64-setup.exe").Path
+          $work = Join-Path $env:RUNNER_TEMP ('mutex-' + [guid]::NewGuid())
+          $dir = Join-Path $work '설치 테스트 !\AfterTake'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $source = Join-Path $work 'standin.cs'
+          [IO.File]::WriteAllText($source, 'using System; using System.IO; class StandIn { static void Main(string[] args) { string to = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "started.txt"); File.WriteAllText(to + ".tmp", string.Join(" ", args) + "|" + Environment.CurrentDirectory); File.Move(to + ".tmp", to); } }')
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$work\standin.exe" $source
+          if ($LASTEXITCODE -ne 0) { throw 'The stand-in did not compile' }
+          Copy-Item -LiteralPath "$work\standin.exe" -Destination (Join-Path $dir 'AfterTake.exe')
+          $log = Join-Path $work 'setup.log'
+          $running = [Threading.Mutex]::new($false, 'Local\AfterTakeRunning')
+          try {
+            $run = Start-Process -FilePath $setup -PassThru -ArgumentList ('/SILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /LANG=english /DIR="' + $dir + '" /AFTERTAKE_RELAUNCH=1 /LOG="' + $log + '"')
+            if (-not $run.WaitForExit(60000)) { $run.Kill($true); throw 'Setup is still waiting while AfterTake runs' }
+            $run.WaitForExit()
+          } finally { $running.Dispose() }
+          $said = Get-Content -Raw -LiteralPath $log
+          Write-Host $said
+          # 1: Setup failed to initialize, which is what stopping at AppMutex is
+          if ($run.ExitCode -ne 1) { throw "Expected Setup to stop with exit code 1, got $($run.ExitCode)" }
+          if ($said -notmatch 'AfterTake is currently running') { throw 'Setup did not stop at the running AfterTake' }
+          if ($said -match 'raised an exception|Exception message|Internal error') { throw 'Setup raised an exception on its way out' }
+          $started = Join-Path $dir 'started.txt'
+          $deadline = (Get-Date).AddSeconds(20)
+          while (-not (Test-Path -LiteralPath $started) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+          if (-not (Test-Path -LiteralPath $started)) { throw 'AfterTake was not reopened' }
+          $how = [IO.File]::ReadAllText($started)
+          if ($how -cne "--update-failed|$dir") { throw "AfterTake was reopened as: $how" }
+          $left = @(Get-ChildItem -LiteralPath $dir -Recurse -Force | ForEach-Object Name | Sort-Object)
+          if (($left -join ',') -cne 'AfterTake.exe,started.txt') { throw "Setup changed the folder: $($left -join ',')" }
+          Write-Host 'Setup stopped at the running AfterTake, raised no exception, installed nothing and reopened the app'
       - name: Silent install and uninstall check (Hangul path, preserves user projects)
         shell: pwsh
         run: |

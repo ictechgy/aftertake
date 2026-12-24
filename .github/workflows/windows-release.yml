@@ -64,13 +64,15 @@ jobs:
       contents: read
       actions: read
     steps:
-      - name: Require update public key before a release build
-        if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
-        run: |
-          [[ "$AFTERTAKE_UPDATE_PUBLIC_KEY" =~ [^[:space:]] ]] || { echo "Missing WINDOWS_UPDATE_PUBLIC_KEY" >&2; exit 1; }
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # the same check publish-release makes: a key it would refuse stops the release here, before the build and the signing
+      - name: Require a valid update public key before a release build
+        if: inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release
+        run: |
+          python3 -I scripts/make-win-update-manifest.py --check-public-key "$AFTERTAKE_UPDATE_PUBLIC_KEY" >/dev/null ||
+            { echo "WINDOWS_UPDATE_PUBLIC_KEY is missing or is not a Base64 P-256 SPKI public key" >&2; exit 1; }
       - name: A dry run signs and publishes nothing, so it goes on without them
         if: inputs.signing_provider == 'unsigned-dryrun'
         run: echo "::notice title=preflight::unsigned-dryrun - the completion check and the owner's checks were not looked at"
@@ -820,6 +822,8 @@ jobs:
           key="$RUNNER_TEMP/aftertake-update.pem"
           printf '%s' "$WINDOWS_UPDATE_SIGNING_KEY_PEM" > "$key"
           unset WINDOWS_UPDATE_SIGNING_KEY_PEM
+          # build-win.ps1 embedded the variable without the whitespace around it: verify against that same key
+          trimmed_key="$(python3 -I scripts/make-win-update-manifest.py --check-public-key "$WINDOWS_UPDATE_PUBLIC_KEY")"
           notes=()
           if grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.txt"; then
             notes=(--release-notes-file "$RUNNER_TEMP/release-notes.txt")
@@ -832,7 +836,7 @@ jobs:
             --release-notes-url "https://github.com/ictechgy/aftertake/releases/tag/$RELEASE_TAG" \
             --sign-key-file "$key" "${notes[@]}" --out release-assets/windows-update.json
           python3 -I scripts/make-win-update-manifest.py --verify release-assets/windows-update.json \
-            --verify-public-key "$WINDOWS_UPDATE_PUBLIC_KEY"
+            --verify-public-key "$trimmed_key"
       - name: Remove temporary update signing key
         if: always()
         shell: bash

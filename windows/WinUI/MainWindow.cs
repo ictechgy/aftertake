@@ -395,6 +395,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         var outcome = UpdateLaunchResult.Cancelled;
         try
         {
+            ShowLibrary(); // its footer says what the window waits for while the UAC prompt is up
             Program.ReleaseRunningMutex();
             outcome = await Task.Run(() => UpdateLaunch.Start(verified, plan));
         }
@@ -411,6 +412,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         if (outcome != UpdateLaunchResult.Ready)
         {
+            ShowLibrary();
             UpdateInstaller.LogFailure("setup", new InvalidDataException(outcome.ToString()));
             Notify(outcome switch
             {
@@ -866,12 +868,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             said = said.DeepClone();
             said["key"] = "로컬 분리 %lld개";
         }
-        if (_statusLabel is not null) _statusLabel.Text = Strings.Render(said) ?? _status;
-        if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
+        if (_statusLabel is not null) _statusLabel.Text = _waitingForSetup ? Strings.T("설치 승인을 기다리는 중…") : Strings.Render(said) ?? _status;
+        if (_progressLabel is not null) _progressLabel.Text = _waitingForSetup ? "" : _jobs.Progress;
         if (_progressBar is not null)
         {
-            _progressBar.Visibility = _jobs.Busy ? Visibility.Visible : Visibility.Collapsed;
-            _progressBar.IsIndeterminate = _jobs.Busy && _jobs.Percent is null;
+            _progressBar.Visibility = _jobs.Busy || _waitingForSetup ? Visibility.Visible : Visibility.Collapsed;
+            _progressBar.IsIndeterminate = _waitingForSetup || (_jobs.Busy && _jobs.Percent is null);
             if (_jobs.Busy && _jobs.Percent is double pct) _progressBar.Value = pct;
         }
         if (_cancelButton is not null)

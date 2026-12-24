@@ -300,8 +300,9 @@ the full Release ZIP and installer with `-MlExtra ml-onnx -FfmpegPath build/ffmp
 --require-custom-ffmpeg --run-smoke`. Smoke checks include ebur128 and launchers with a polluted Python
 environment. `dumpbin /dependents` checks the core, stretch and FFmpeg for dynamic compiler runtimes and
 reports ONNX Runtime dependencies. CI extracts the ZIP into a fresh path containing Hangul and spaces, runs
-`AfterTake.exe --self-check` and `--ui-smoke` there, silently installs and uninstalls the setup EXE into a Hangul path
-(verifying user projects stay intact), and uploads the installer, ZIP, checksums, `bundle-manifest.json`
+`AfterTake.exe --self-check` and `--ui-smoke` there, runs a silent update while `Local\AfterTakeRunning` is held (Setup has
+to stop, install nothing and reopen the app with `--update-failed`), silently installs and uninstalls the setup EXE into a
+Hangul path (verifying user projects stay intact), and uploads the installer, ZIP, checksums, `bundle-manifest.json`
 and `windows-update.json` as `aftertake-bundle-win-x64`.
 
 ## WinUI 3 desktop app

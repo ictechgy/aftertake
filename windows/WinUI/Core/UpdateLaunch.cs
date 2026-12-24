@@ -34,7 +34,9 @@ internal static class UpdateLaunch
         return Path.GetFullPath(executable).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool ToolRunning(string installDir)
+    // A program in the install folder other than this one, such as the MCP server of a connected AI tool. Setup
+    // could not replace its files. The dialog asks before it downloads, and Start asks again right before Setup.
+    internal static bool ToolRunning(string installDir)
     {
         var processes = Process.GetProcesses();
         try

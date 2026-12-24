@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -152,9 +153,11 @@ internal static partial class Program
             }
             CheckPublisherAndReleaseDetails(root.FullName, signed, pub);
             CheckSetupHandshake(root.FullName);
+            CheckToolRunning();
             CheckInstallPlan();
             await CheckUpdateRedirectsAsync(root.FullName, manifest.ToJsonString(), signed, contents, pub);
             await CheckDownloadsAsync(Path.Combine(root.FullName, "Updates"), signed, contents, pub);
+            await CheckKeptInstallersAsync(Path.Combine(root.FullName, "Kept"), signed, contents, pub);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -219,6 +222,43 @@ internal static partial class Program
         exited.Reset();
         Check(name.StartsWith(UpdateLaunch.EventPrefix, StringComparison.Ordinal) && fromSetup.Set()
             && UpdateLaunch.WaitForReady(named, exited, TimeSpan.Zero) == UpdateLaunchResult.Ready, "named ACL event accepts Setup signal");
+    }
+
+    // The dialog asks this before it downloads and Start asks it again: a real program, in a folder that stands in for {app}.
+    private static void CheckToolRunning()
+    {
+        // Not the temp folder: its path may be a short name or a link, and a process reports its own path in full.
+        string app = Path.Combine(AppContext.BaseDirectory, "installed-" + Guid.NewGuid().ToString("N"));
+        string tool = Path.Combine(app, "engine", "python", "python.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(tool)!);
+        try
+        {
+            Check(!UpdateLaunch.ToolRunning(app), "nothing runs from the install folder: the download may start");
+            if (!OperatingSystem.IsWindows()) return; // macOS does not run a copy of a system program
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), tool);
+            using var process = Process.Start(new ProcessStartInfo(tool, "/d /q /k")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            })!;
+            try
+            {
+                Check(UpdateLaunch.ToolRunning(app) && UpdateLaunch.ToolRunning(app + Path.DirectorySeparatorChar),
+                    "a running tool is found before the download");
+                Check(!UpdateLaunch.ToolRunning(Path.Combine(app, "engine", "py")), "a folder whose name only begins the same is not held");
+            }
+            finally
+            {
+                process.StandardInput.Close(); // it reads its input to the end
+                if (!process.WaitForExit(10_000)) process.Kill();
+                process.WaitForExit();
+            }
+            Check(!UpdateLaunch.ToolRunning(app), "the update may go on once the tool was quit");
+        }
+        finally
+        {
+            try { Directory.Delete(app, recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // a scanner may still hold the copy
+        }
     }
 
     private static void CheckInstallPlan()
@@ -293,6 +333,83 @@ internal static partial class Program
             catch (InvalidDataException) { accepted = false; }
             Check(accepted == expected && download.Count == requests, $"installer stops before rejected hop {location} ({hops})");
         }
+    }
+
+    // Trying again after a declined prompt or a timeout: the installer is not fetched again, and is not trusted for being there.
+    private static async Task CheckKeptInstallersAsync(string folder, UpdateInfo info, byte[] contents, string pub)
+    {
+        var feed = new Hops("", 0, contents); // counts what is asked of the server
+        using var http = new HttpClient(feed);
+        var events = new List<UpdateDownloadProgress>();
+        UpdateInstaller Installer(string? app = null, string? setup = null) => new(pub, new Publisher(app, setup), "AfterTake.exe", folder, http);
+        Task<string> Get(UpdateInstaller installer, UpdateInfo? update = null, CancellationToken ct = default)
+        {
+            events.Clear();
+            return installer.DownloadAndVerifyInstallerAsync(update ?? info, new InlineProgress(events.Add), ct);
+        }
+        string Named(string version = "1.2.3", int build = 42) => Path.Combine(folder, $"AfterTake-{version}-b{build}-{Guid.NewGuid():N}.exe");
+        async Task<bool> Refused<T>(Func<Task<string>> get) where T : Exception
+        {
+            try { await get(); return false; }
+            catch (T) { return true; }
+        }
+
+        string kept = await Get(Installer());
+        Check(feed.Count == 1 && events.Count > 1, "nothing kept: downloaded");
+        Check(await Get(Installer()) == kept && feed.Count == 1 && Directory.GetFiles(folder).Length == 1,
+            "the verified installer is used again without a request");
+        Check(events.Count == 1 && events[0].Verifying && events[0].BytesReceived == contents.Length,
+            "using it again shows the verification and no download");
+        using (UpdateInstaller.LockVerifiedInstaller(kept, info))
+            Check(await Get(Installer()) == kept && feed.Count == 1, "used again while a Setup that timed out still holds it open");
+
+        foreach (var (what, bytes) in new (string, byte[])[] {
+            ("changed", [(byte)~contents[0], .. contents[1..]]), ("changed at its end", [.. contents[..^1], (byte)~contents[^1]]),
+            ("shortened", contents[..^1]), ("lengthened", [.. contents, 0]), ("emptied", []) })
+        {
+            File.WriteAllBytes(kept, bytes);
+            int asked = feed.Count;
+            string fresh = await Get(Installer());
+            Check(feed.Count == asked + 1 && fresh != kept && !File.Exists(kept) && Directory.GetFiles(folder).SequenceEqual([fresh])
+                && File.ReadAllBytes(fresh).SequenceEqual(contents), $"a kept installer that was {what} is deleted and downloaded again");
+            Check(events[0].Verifying && !events[1].Verifying && events[^1].Verifying, "verified, downloaded, verified");
+            kept = fresh;
+        }
+
+        int count = feed.Count;
+        Check(await Refused<InvalidDataException>(() => Get(Installer(), info with { InstallerSignature = null }))
+            && await Refused<InvalidDataException>(() => Get(Installer(), info with { Build = 43 }))
+            && await Refused<OperationCanceledException>(() => Get(Installer(), ct: new CancellationToken(true)))
+            && feed.Count == count && File.Exists(kept), "an unsigned or altered manifest and a cancelled try never reach the kept file");
+
+        // The running app is signed: a kept installer needs the same publisher, as a downloaded one does.
+        Check(await Get(Installer("CN=OK", "CN=OK")) == kept && feed.Count == count, "a kept installer of the same publisher is used again");
+        Check(await Refused<CryptographicException>(() => Get(Installer("CN=OK", "invalid"))) && feed.Count == count && File.Exists(kept),
+            "an inconclusive trust lookup starts nothing, and keeps the signed bytes for another try");
+        foreach (string? publisher in new[] { null, "CN=Other" })
+        {
+            Check(await Refused<InvalidDataException>(() => Get(Installer("CN=OK", publisher))) && feed.Count == ++count
+                && !Directory.EnumerateFileSystemEntries(folder).Any(), "a kept installer of no or another publisher is deleted, and so is the same one downloaded");
+            File.WriteAllBytes(kept, contents);
+        }
+
+        // The same bytes under names that are not this update's, and behind a link.
+        string[] others = [Named("1.2.4"), Named(build: 43), Named(build: 4), kept + ".tmp", Path.Combine(folder, "AfterTake-1.2.3-b42-setup.exe")];
+        File.Move(kept, others[0]);
+        foreach (string name in others[1..]) File.Copy(others[0], name);
+        string found = await Get(Installer());
+        Check(feed.Count == ++count && !others.Contains(found) && others.All(File.Exists), "other updates, unfinished downloads and other names are left alone");
+        File.Delete(found);
+        string link = Named();
+        try { File.CreateSymbolicLink(link, others[0]); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine("  skip a link in the updates folder (no right to make one here)");
+            return;
+        }
+        found = await Get(Installer());
+        Check(feed.Count == ++count && found != link && new FileInfo(link).LinkTarget is not null && File.Exists(others[0]),
+            "a link is not followed, even to the right bytes");
     }
 
     private static async Task CheckDownloadsAsync(string folder, UpdateInfo signed, byte[] contents, string publicKey)

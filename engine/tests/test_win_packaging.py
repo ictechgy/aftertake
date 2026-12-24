@@ -740,32 +740,100 @@ def test_signed_win_update_manifest(tmp_path):
     run(*create, "--sign-key-file", "-", stdin=other_curve, ok=False)
 
 
+def _spki(curve: str = "", encoding: str = "named_curve") -> str:
+    """The Base64 SPKI of a new public key, as `--init-key` writes one: on this curve, or RSA."""
+    options = (["-algorithm", "ec", "-pkeyopt", f"ec_paramgen_curve:{curve}", "-pkeyopt", f"ec_param_enc:{encoding}"] if curve
+               else ["-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048"])
+    private = subprocess.run(["openssl", "genpkey", *options], capture_output=True, check=True).stdout
+    return base64.b64encode(subprocess.run(["openssl", "pkey", "-pubout", "-outform", "DER"], input=private, capture_output=True, check=True).stdout).decode("ascii")
+
+
+def test_the_update_public_key_is_checked_and_trimmed(tmp_path):
+    script = ROOT / "scripts" / "make-win-update-manifest.py"
+
+    def check(value: str, *more: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", script, "--check-public-key", value, *more], capture_output=True, text=True)
+
+    key = _spki("P-256")
+    der = base64.b64decode(key)
+    assert len(der) == 91
+    for value in (key, f"  {key}", f"{key}\n", f"\r\n\t {key} \r\n\n"):
+        done = check(value)
+        assert (done.returncode, done.stdout, done.stderr) == (0, key + "\n", ""), done
+    # Base64 leaves four bits of the last letter unused here: the same bytes, spelled in another way
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    respelled = key[:-3] + letters[letters.index(key[-3]) + 1] + "=="
+    assert base64.b64decode(respelled) == der
+    refused = {
+        "empty": "", "whitespace": " \r\n", "not Base64": "!!", "not ASCII": key[:-4] + "가", "broken into lines": key[:64] + "\n" + key[64:],
+        "without its padding": key.rstrip("="), "respelled": respelled, "with something after it": key + " x",
+        "P-384": _spki("P-384"), "secp256k1": _spki("secp256k1"), "RSA": _spki(), "P-256 spelled out": _spki("P-256", "explicit"),
+        "one byte short": base64.b64encode(der[:-1]).decode("ascii"), "one byte long": base64.b64encode(der + b"\0").decode("ascii"),
+        "a point that is not on the curve": base64.b64encode(der[:-1] + bytes([der[-1] ^ 1])).decode("ascii"),
+        "a PEM": "-----BEGIN PUBLIC KEY-----\n" + key + "\n-----END PUBLIC KEY-----",
+    }
+    for what, value in refused.items():
+        done = check(value)
+        assert done.returncode != 0 and done.stdout == "" and "Traceback" not in done.stderr, (what, done)
+    assert check(key, "--sign-key-file", "-").returncode == 1 and check(key, "--verify-public-key", key).returncode == 1
+    assert check(key, "--verify", str(tmp_path / "update.json")).returncode == 2
+
+
 def test_windows_upgrade_is_explicit_and_waits_for_the_parent():
     iss = (ROOT / "windows/installer/AfterTake.iss").read_text(encoding="ascii")
     runs, code = iss.split("[Run]\n")[1].split("[Code]\n")
     assert runs.count('Filename: "{app}\\AfterTake.exe"') == 2
     assert "postinstall skipifsilent" in runs and "runasoriginaluser; Check: ShouldRelaunchAfterUpdate" in runs
     assert "WizardSilent() and (ExpandConstant('{param:AFTERTAKE_RELAUNCH|0}') = '1')" in code
-    assert "function InitializeSetup()" in code and "Result := WaitForParentProcessIfRequested();" in code
-    assert "{param:WAITPID|0}" in code and "if ParentPid <= 0 then Exit" in code
-    assert "OpenProcess(" in code and "WaitForSingleObject(ParentHandle, 15000) = 0" in code
-    assert "finally\n    CloseHandle(ParentHandle)" in code
-    init = code.split("function InitializeSetup(): Boolean;")[1].split("end;")[0]
-    assert init.index("SignalReadyIfRequested()") < init.index("if not Result then Exit") < init.index("WaitForParentProcessIfRequested()")
+    # Setup can wait for AfterTake before it tells AfterTake to close, and tells nothing when it cannot
+    init = code.split("function InitializeSetup(): Boolean;")[1].split("\nend;")[0]
+    assert "{param:WAITPID|0}" in init and "if ParentPid > 0 then" in init
+    in_order = ["Result := False;", "ParentHandle := OpenProcess($00100000, False, ParentPid);", "if DLLGetLastError <> 87 then", "Exit;", "try",
+                "Result := SignalReadyIfRequested();", "if Result and (ParentHandle <> 0) then", "Result := WaitForSingleObject(ParentHandle, 60000) = 0;",
+                "finally\n    if ParentHandle <> 0 then CloseHandle(ParentHandle);", "ParentExited := Result;"]
+    at = [init.index(step) for step in in_order]
+    assert at == sorted(at) and all(init.count(step) == 1 for step in in_order), init
+    assert code.count("SignalReadyIfRequested()") == 2 and code.count("SetEvent(Ready)") == 1        # the function, and its one call
     assert "{param:AFTERTAKE_READY_EVENT|}" in code and "Local\\AfterTakeUpdateReady-" in code
     assert "OpenEventW($0002, False, EventName)" in code and "if Ready = 0 then Exit" in code
     assert "SetEvent(Ready)" in code and "finally\n    CloseHandle(Ready)" in code
     assert "if CurStep = ssDone then InstallCompleted := True" in code
     fallback = code.split("procedure DeinitializeSetup();")[1]
     assert "not ParentExited or InstallCompleted or not ShouldRelaunchAfterUpdate()" in fallback
-    assert "FileExists(ExpandConstant('{app}\\AfterTake.exe'))" in fallback
-    assert "ExecAsOriginalUser(" in fallback and "--update-failed" in fallback and "ewNoWait" in fallback
+    # {app} has no value yet when Setup stops at AppMutex, and expanding it raises: the folder comes from /DIR alone
+    assert "{app}" not in fallback and fallback.count("ExpandConstant(") == 1
+    assert "Dir := RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}'));\n  if Dir = '' then Exit;\n" in fallback
+    assert "Exe := AddBackslash(Dir) + 'AfterTake.exe';\n  if FileExists(Exe) then\n" in fallback
+    assert "ExecAsOriginalUser(Exe, '--update-failed', Dir, SW_SHOWNORMAL, ewNoWait, ResultCode)" in fallback
     launch = (ROOT / "windows/WinUI/Core/UpdateLaunch.cs").read_text(encoding="utf-8")
     assert launch.index("if (AnotherWindow()") < launch.index("if (ToolRunning(") < launch.index("Process.Start(")
     assert "/AFTERTAKE_READY_EVENT={name}" in launch and "Local\\AfterTakeUpdateReady-" in launch
     window = (ROOT / "windows/WinUI/MainWindow.cs").read_text(encoding="utf-8").split("private async Task InstallVerifiedUpdateAsync")[1]
     assert window.index("ReleaseRunningMutex()") < window.index("await Task.Run(() => UpdateLaunch.Start(") < window.index("verified.Dispose()")
     assert window.index("if (outcome != UpdateLaunchResult.Ready) Program.ReacquireRunningMutex()") < window.index("_forceClosing = true")
+    # the window says what it waits for before it waits
+    assert window.index("_waitingForSetup = _blockingCommand = true") < window.index("ShowLibrary();") < window.index("UpdateLaunch.Start(")
+    footer = (ROOT / "windows/WinUI/MainWindow.cs").read_text(encoding="utf-8").split("private void UpdateFooter()")[1].split("\n    }\n")[0]
+    assert '_waitingForSetup ? Strings.T("설치 승인을 기다리는 중…")' in footer
+    assert "if (_waitingForSetup || " in (ROOT / "windows/WinUI/Views/LibraryView.cs").read_text(encoding="utf-8")
+    # a connected tool is said before anything is downloaded, and before the download's own dialog opens
+    dialog = (ROOT / "windows/WinUI/Views/Dialogs/UpdateDialog.cs").read_text(encoding="utf-8").split("private static async Task DownloadAsync(")[1]
+    asked = dialog.index("UpdateLaunch.ToolRunning(AppContext.BaseDirectory)")
+    said = dialog.index('host.Notify(Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."));\n            return;')
+    assert dialog.index("host.Jobs.Busy") < asked < said < dialog.index("new ContentDialog") < dialog.index("DownloadAndVerifyInstallerAsync(")
+
+
+def test_ci_runs_the_installer_against_a_running_aftertake():
+    import yaml
+    steps = yaml.safe_load((ROOT / ".github/workflows/windows-core.yml").read_text(encoding="utf-8"))["jobs"]["windows-bundle"]["steps"]
+    named = {step.get("name"): step for step in steps}
+    held = named["A silent update stops at a running AfterTake and reopens it (nothing is installed)"]
+    for token in ("[Threading.Mutex]::new($false, 'Local\\AfterTakeRunning')", "/SILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART", "/AFTERTAKE_RELAUNCH=1",
+                  "raised an exception", '"--update-failed|$dir"', "$run.ExitCode -ne 1"):
+        assert token in held["run"], token
+    handoff = named["Silent install and uninstall check (Hangul path, preserves user projects)"]["run"]
+    assert handoff.index("OpenRead($setup)") < handoff.index("/WAITPID=$($parent.Id) /AFTERTAKE_READY_EVENT=$eventName") < handoff.index("$ready.WaitOne(60000)")
+    assert not any("continue-on-error" in step or "if" in step for step in (held, named["Silent install and uninstall check (Hangul path, preserves user projects)"]))
 
 
 def test_release_binds_manifest_to_embedded_public_key():
@@ -774,14 +842,21 @@ def test_release_binds_manifest_to_embedded_public_key():
     assert "vars.WINDOWS_UPDATE_PUBLIC_KEY" in workflow["env"]["AFTERTAKE_UPDATE_PUBLIC_KEY"]
     jobs = workflow["jobs"]
     assert [job for job, data in jobs.items() if "WINDOWS_UPDATE_SIGNING_KEY_PEM" in str(data)] == ["publish-release"]
-    assert jobs["preflight"]["steps"][0]["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
+    preflight = jobs["preflight"]["steps"]
+    checked, = [s for s in preflight if "AFTERTAKE_UPDATE_PUBLIC_KEY" in s.get("run", "")]
+    assert checked["if"] == "inputs.signing_provider != 'unsigned-dryrun' && inputs.upload_to_release"
+    assert 'python3 -I scripts/make-win-update-manifest.py --check-public-key "$AFTERTAKE_UPDATE_PUBLIC_KEY" >/dev/null' in checked["run"]
+    assert "actions/checkout" in preflight[preflight.index(checked) - 1]["uses"]                  # the script has to be there, and nothing slow comes before
     for job in ("build-inline", "signpath-verify"):
         step = next(s for s in jobs[job]["steps"] if s.get("name") == "Build and verify windows-update.json")
         assert "--verify windows/dist/windows-update.json" in step["run"] and "--sign-key-file" not in step["run"]
     steps = jobs["publish-release"]["steps"]
     sign, = [s for s in steps if "secrets.WINDOWS_UPDATE_SIGNING_KEY_PEM" in str(s)]
     assert "env.AFTERTAKE_UPDATE_PUBLIC_KEY" in sign["env"]["WINDOWS_UPDATE_PUBLIC_KEY"]
-    assert "--sign-key-file" in sign["run"] and '--verify-public-key "$WINDOWS_UPDATE_PUBLIC_KEY"' in sign["run"]
+    in_order = ("unset WINDOWS_UPDATE_SIGNING_KEY_PEM", 'trimmed_key="$(python3 -I scripts/make-win-update-manifest.py --check-public-key "$WINDOWS_UPDATE_PUBLIC_KEY")"',
+                "--sign-key-file", '--verify-public-key "$trimmed_key"')
+    at = [sign["run"].index(step) for step in in_order]
+    assert at == sorted(at) and '--verify-public-key "$WINDOWS_UPDATE_PUBLIC_KEY"' not in sign["run"]
     cleanup = steps[steps.index(sign) + 1]
     assert cleanup["if"] == "always()" and "aftertake-update.pem" in cleanup["run"]
     build = (ROOT / "scripts/build-win.ps1").read_text(encoding="ascii")
@@ -952,9 +1027,7 @@ def _bash(script: str, cwd: Path, env: dict, **stubs: str) -> subprocess.Complet
 def test_approved_publish_signs_only_for_the_matching_tag_and_keys(tmp_path):
     import yaml
     jobs = yaml.safe_load((ROOT / ".github/workflows/windows-release.yml").read_text(encoding="utf-8"))["jobs"]
-    preflight = jobs["preflight"]["steps"][0]["run"]
-    assert _bash(preflight, tmp_path, {"AFTERTAKE_UPDATE_PUBLIC_KEY": "  "}).returncode != 0
-    assert _bash(preflight, tmp_path, {"AFTERTAKE_UPDATE_PUBLIC_KEY": "configured"}).returncode == 0
+    preflight, = [s["run"] for s in jobs["preflight"]["steps"] if "AFTERTAKE_UPDATE_PUBLIC_KEY" in s.get("run", "")]
     steps = jobs["publish-release"]["steps"]
     sign = next(s for s in steps if "--sign-key-file" in s.get("run", ""))
     before, cleanup = (steps[steps.index(sign) + offset]["run"] for offset in (-1, 1))
@@ -985,8 +1058,15 @@ def test_approved_publish_signs_only_for_the_matching_tag_and_keys(tmp_path):
 
     pem, pub = keys("test")
     _, wrong = keys("other")
+    p384 = _spki("P-384")
+    # what the last job would refuse, the first one refuses, before anything is built
+    for public, ok in (("", False), ("  ", False), ("configured", False), (p384, False), (pub[:-4], False), (pub, True), (f" {pub}\r\n", True)):
+        early = _bash(preflight, tmp_path, {"AFTERTAKE_UPDATE_PUBLIC_KEY": public})
+        assert (early.returncode == 0) == ok and early.stdout == b"", (public, early.stderr)
+        assert ok or b"WINDOWS_UPDATE_PUBLIC_KEY is missing or is not" in early.stderr
     temporary = tmp_path / "aftertake-update.pem"
-    for private, public, ok in (("", pub, False), (pem, "", False), (pem, wrong, False), (pem, pub, True)):
+    for private, public, ok in (("", pub, False), (pem, "", False), (pem, wrong, False), (pem, p384, False), (pem, "configured", False),
+                                (pem, f"\n {pub} \n", True), (pem, pub, True)):
         result = _bash(sign["run"], tmp_path, {**env, "WINDOWS_UPDATE_SIGNING_KEY_PEM": private, "WINDOWS_UPDATE_PUBLIC_KEY": public})
         assert (result.returncode == 0) == ok, result.stderr
         assert b"PRIVATE KEY" not in result.stderr + result.stdout

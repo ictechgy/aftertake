@@ -61,16 +61,30 @@ def canonical_signing_payload(data: dict) -> bytes:
     return ("aftertake-win-update-v1\n" + "".join(f"{name}={data[name]}\n" for name in fields)).encode("ascii")
 
 
-def verify_signature(data: dict, public: str) -> None:
-    if "installer_signature" not in data:
-        raise ValueError("missing installer_signature")
+def public_key_pem(public: str) -> bytes:
     der = base64.b64decode(public, validate=True)
     if not der.startswith(P256_SPKI_PREFIX) or len(der) != len(P256_SPKI_PREFIX) + 64:
         raise ValueError("expected a Base64 P-256 SPKI public key")
+    return openssl("pkey", "-pubin", "-inform", "DER", "-pubout", data=der)    # refuses a point that is not on the curve
+
+
+def check_public_key(public: str) -> str:
+    """The key without the whitespace around it, as build-win.ps1 embeds it. Any other spelling of the same bytes is refused."""
+    key = public.strip()
+    public_key_pem(key)
+    if base64.b64encode(base64.b64decode(key)).decode("ascii") != key:
+        raise ValueError("expected canonical Base64")
+    return key
+
+
+def verify_signature(data: dict, public: str) -> None:
+    if "installer_signature" not in data:
+        raise ValueError("missing installer_signature")
+    pem = public_key_pem(public)
     with tempfile.TemporaryDirectory() as folder:
         pub = Path(folder) / "public.pem"
         sig = Path(folder) / "signature.der"
-        pub.write_bytes(openssl("pkey", "-pubin", "-inform", "DER", "-pubout", data=der))
+        pub.write_bytes(pem)
         sig.write_bytes(base64.b64decode(data["installer_signature"], validate=True))
         openssl("dgst", "-sha256", "-verify", str(pub), "-signature", str(sig),
                 data=canonical_signing_payload(data))
@@ -225,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--verify", type=Path, help="Verify an existing windows-update.json")
     modes.add_argument("--init-key", action="store_true", help="Generate a new P-256 signing key pair")
+    modes.add_argument("--check-public-key", metavar="SPKI", help="Validate a Base64 P-256 SPKI key and print it without surrounding whitespace")
     parser.add_argument("--private-key-out", type=Path)
     parser.add_argument("--public-key-out", type=Path)
     parser.add_argument("--sign-key-file", help="P-256 private key PEM path or - for stdin")
@@ -244,8 +259,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.verify_public_key is not None and args.verify is None:
             raise ValueError("--verify-public-key requires --verify")
-        if args.sign_key_file is not None and (args.verify or args.init_key):
+        if args.sign_key_file is not None and (args.verify or args.init_key or args.check_public_key is not None):
             raise ValueError("--sign-key-file is only for manifest creation")
+        if args.check_public_key is not None:
+            print(check_public_key(args.check_public_key))
+            return 0
         if args.init_key:
             if not args.private_key_out or not args.public_key_out:
                 raise ValueError("--init-key requires --private-key-out and --public-key-out")

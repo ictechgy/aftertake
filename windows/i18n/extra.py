@@ -200,6 +200,11 @@ T: "dict[str, tuple[str, str, str]]" = {
         "AfterTake に接続している AI ツールを終了して、もう一度更新してください。",
         "请退出连接到 AfterTake 的 AI 工具后重试更新。",
     ),
+    "설치 승인을 기다리는 중…": (
+        "Waiting for installation approval…",
+        "インストールの承認を待っています…",
+        "正在等待安装授权…",
+    ),
     "설치 승인을 기다리는 시간이 지났어요. 업데이트를 다시 시도해 주세요.": (
         "The installation approval timed out. Try updating again.",
         "インストールの承認がタイムアウトしました。もう一度更新してください。",

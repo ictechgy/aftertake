@@ -110,28 +110,6 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 
-function WaitForParentProcessIfRequested(): Boolean;
-var
-  ParentPid: Integer;
-  ParentHandle: THandle;
-begin
-  Result := True;
-  ParentPid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
-  if ParentPid <= 0 then Exit;
-  ParentHandle := OpenProcess($00100000, False, ParentPid); { SYNCHRONIZE }
-  if ParentHandle = 0 then
-  begin
-    Result := DLLGetLastError = 87; { ERROR_INVALID_PARAMETER: already exited }
-    Exit;
-  end;
-  try
-    Result := WaitForSingleObject(ParentHandle, 15000) = 0;
-    if not Result then Log('AfterTake did not exit in time. Stopping the update.');
-  finally
-    CloseHandle(ParentHandle);
-  end;
-end;
-
 { Only elevated Setup (or per-user Setup), never SetupLdr, authorizes the handoff. }
 function SignalReadyIfRequested(): Boolean;
 var
@@ -156,11 +134,36 @@ begin
   end;
 end;
 
+{ AfterTake closes on the ready signal, so open its process first: a Setup that
+  could not wait for it must leave it open. }
 function InitializeSetup(): Boolean;
+var
+  ParentPid: Integer;
+  ParentHandle: THandle;
 begin
-  Result := SignalReadyIfRequested();
-  if not Result then Exit;
-  Result := WaitForParentProcessIfRequested();
+  Result := False;
+  ParentHandle := 0;
+  ParentPid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if ParentPid > 0 then
+  begin
+    ParentHandle := OpenProcess($00100000, False, ParentPid); { SYNCHRONIZE }
+    if ParentHandle = 0 then
+      if DLLGetLastError <> 87 then { ERROR_INVALID_PARAMETER: already exited }
+      begin
+        Log('Could not open AfterTake to wait for it. Stopping the update.');
+        Exit;
+      end;
+  end;
+  try
+    Result := SignalReadyIfRequested();
+    if Result and (ParentHandle <> 0) then
+    begin
+      Result := WaitForSingleObject(ParentHandle, 60000) = 0;
+      if not Result then Log('AfterTake did not exit in time. Stopping the update.');
+    end;
+  finally
+    if ParentHandle <> 0 then CloseHandle(ParentHandle);
+  end;
   ParentExited := Result;
 end;
 
@@ -233,11 +236,16 @@ end;
 
 procedure DeinitializeSetup();
 var
+  Dir, Exe: String;
   ResultCode: Integer;
 begin
   if not ParentExited or InstallCompleted or not ShouldRelaunchAfterUpdate() then Exit;
-  if FileExists(ExpandConstant('{app}\AfterTake.exe')) then
-    if not ExecAsOriginalUser(ExpandConstant('{app}\AfterTake.exe'), '--update-failed',
-      ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, ResultCode) then
+  { Setup may stop at AppMutex, before the install folder constant has a value, and
+    expanding it then raises an exception. AfterTake always passes /DIR. }
+  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{param:DIR|}'));
+  if Dir = '' then Exit;
+  Exe := AddBackslash(Dir) + 'AfterTake.exe';
+  if FileExists(Exe) then
+    if not ExecAsOriginalUser(Exe, '--update-failed', Dir, SW_SHOWNORMAL, ewNoWait, ResultCode) then
       Log('Could not reopen AfterTake after an incomplete update: ' + IntToStr(ResultCode));
 end;

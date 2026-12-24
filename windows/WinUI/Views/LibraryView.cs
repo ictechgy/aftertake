@@ -61,7 +61,7 @@ public sealed partial class MainWindow
         Grid.SetRow(scroll, 1);
         page.Children.Add(scroll);
         scroll.IsEnabled = top.IsHitTestVisible = _importJob == null;
-        if (_importJob != null || _status != "AfterTake") PopulateFooter(page);
+        if (_waitingForSetup || _importJob != null || _status != "AfterTake") PopulateFooter(page);
         var drop = StudioCard(Label(T("또는 이 창에 파일·폴더를 끌어다 놓으세요"), 20, true), 36);
         drop.BorderBrush = Ui.Brush("AfterTakeWaveNowBrush");
         drop.BorderThickness = new Thickness(3);
