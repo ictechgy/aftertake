@@ -42,6 +42,47 @@
         "gui_missing": 0,
         "crash_log_lines": 0
       }
+    },
+    {
+      "gate": "win-live-qa",
+      "what": "ack",
+      "made": "2026-12-24",
+      "tree": "37c63689f3773e70ec9fb417a0f1070e740894e9",
+      "note": "God Desktop Win11, Brio 100 muted, both GUIs 11/11 incl. 7b, 3/3 retakes saved and rendered",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "9ad7d2066cd72be2d1eaeb35dc29cb686a19e4fe25972f55fcb0bf6f93d9a25b",
+        "commit": "033f7e2f02d1e078a9a1ed11ac8abd9ce37885c0",
+        "exe_sha256": "7e823609568fac616af700214fc95b7fab5f3a860c664827023a34b35580cd69",
+        "app_sha256": "4b6cc5fe072eb3ed88d09935b129c0b5deb01a7dd2f76154aceaa09563ff1d0a",
+        "gui_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
+    },
+    {
+      "gate": "win-gpu-stems",
+      "what": "ack",
+      "made": "2026-12-24",
+      "tree": "37c63689f3773e70ec9fb417a0f1070e740894e9",
+      "note": "God Desktop RTX 5090, DirectML vocals and subroformer, CPU scnet and hybrid, 4/4 PASS without fallback",
+      "proof": {
+        "file": "qa-result.json",
+        "qa_sha256": "9ad7d2066cd72be2d1eaeb35dc29cb686a19e4fe25972f55fcb0bf6f93d9a25b",
+        "commit": "033f7e2f02d1e078a9a1ed11ac8abd9ce37885c0",
+        "exe_sha256": "7e823609568fac616af700214fc95b7fab5f3a860c664827023a34b35580cd69",
+        "app_sha256": "4b6cc5fe072eb3ed88d09935b129c0b5deb01a7dd2f76154aceaa09563ff1d0a",
+        "gui_status": "PASS",
+        "gpu_bench_status": "PASS",
+        "gui_passed": 11,
+        "gui_failed": 0,
+        "gui_skipped": 0,
+        "gui_missing": 0,
+        "crash_log_lines": 0
+      }
     }
   ]
 }
