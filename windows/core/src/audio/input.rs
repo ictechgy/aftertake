@@ -33,6 +33,12 @@ impl CaptureStatus {
     }
 }
 
+/// Whether the stream is over. A discontinuity or a refused thread priority is only a report: cpal still delivers
+/// that packet and the ones after it. Some USB headsets report 25 or more discontinuities a second in WASAPI shared mode.
+fn is_fatal_capture_error(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
+}
+
 /// One cpal producer and one thread-owned consumer. Monotonic indices cannot wrap
 /// during a capture (the write index is capped at MAX_CAPTURE_SAMPLES).
 struct CaptureRing {
@@ -41,6 +47,7 @@ struct CaptureRing {
     written: AtomicUsize,
     peak: AtomicU32,
     flags: AtomicU8,
+    xruns: AtomicUsize,
 }
 
 impl CaptureRing {
@@ -48,11 +55,20 @@ impl CaptureRing {
         Self {
             slots: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
             read: AtomicUsize::new(0), written: AtomicUsize::new(0),
-            peak: AtomicU32::new(0), flags: AtomicU8::new(0),
+            peak: AtomicU32::new(0), flags: AtomicU8::new(0), xruns: AtomicUsize::new(0),
         }
     }
 
     fn status(&self) -> CaptureStatus { CaptureStatus(self.flags.load(Ordering::Acquire)) }
+
+    /// Called on cpal's audio thread: no allocation, no lock.
+    fn record_error(&self, kind: cpal::ErrorKind) {
+        if is_fatal_capture_error(kind) {
+            self.flags.fetch_or(STREAM_ERROR, Ordering::Release);
+        } else if kind == cpal::ErrorKind::Xrun {
+            self.xruns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     fn push<T: cpal::SizedSample>(&self, data: &[T], channels: usize)
     where f32: cpal::FromSample<T> {
@@ -228,7 +244,7 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| ring.push(data, channels),
-            move |_: cpal::Error| { errors.flags.fetch_or(STREAM_ERROR, Ordering::Release); },
+            move |err: cpal::Error| errors.record_error(err.kind()),
             None,
         )
         .map_err(|e| audio_err("the input stream could not be made", e))
@@ -320,6 +336,48 @@ mod tests {
         assert_eq!(out.len(), 4097);
         ring.flags.fetch_or(STREAM_ERROR, Ordering::Release);
         assert_eq!(ring.status().error(), Some("input stream failed"));
+    }
+
+    #[test]
+    fn xruns_and_a_refused_priority_do_not_end_a_capture() {
+        let ring = CaptureRing::new(64);
+        let mut out = Vec::new();
+        // cpal reports the discontinuity first and then delivers the packet it was seen on
+        for i in 0..200 {
+            ring.record_error(cpal::ErrorKind::Xrun);
+            if i % 50 == 0 { ring.record_error(cpal::ErrorKind::RealtimeDenied); }
+            assert_eq!(ring.status().error(), None);
+            ring.push(&[i as f32, i as f32], 2);
+            ring.drain(&mut out);
+        }
+        assert!(out.iter().copied().eq((0..200).map(|i| i as f32)), "every frame after an xrun is kept, in order");
+        assert_eq!(ring.xruns.load(Ordering::Relaxed), 200, "RealtimeDenied is not an xrun");
+        assert_eq!(ring.flags.load(Ordering::Relaxed), 0);
+        assert!(!ring.status().limit_reached());
+    }
+
+    #[test]
+    fn a_fatal_error_ends_a_capture_and_keeps_what_came_before() {
+        use cpal::ErrorKind as E;
+        for kind in [
+            E::StreamInvalidated, E::DeviceNotAvailable, E::PermissionDenied, E::DeviceChanged, E::BackendError, E::Other,
+            E::DeviceBusy, E::HostUnavailable, E::InvalidInput, E::ResourceExhausted, E::UnsupportedConfig, E::UnsupportedOperation,
+        ] {
+            assert!(is_fatal_capture_error(kind), "{kind:?}");
+            let ring = CaptureRing::new(64);
+            let mut out = Vec::new();
+            ring.push(&[0.25f32, 0.5], 1);
+            ring.record_error(E::Xrun);
+            ring.record_error(kind);
+            assert_eq!(ring.status().error(), Some("input stream failed"), "{kind:?}");
+            ring.push(&[0.75f32], 1);
+            ring.record_error(E::Xrun); // a later report does not clear it
+            assert_eq!(ring.status().error(), Some("input stream failed"), "{kind:?}");
+            ring.drain(&mut out);
+            assert_eq!(out, [0.25, 0.5], "{kind:?}");
+            assert_eq!(ring.xruns.load(Ordering::Relaxed), 2);
+        }
+        assert!(!is_fatal_capture_error(E::Xrun) && !is_fatal_capture_error(E::RealtimeDenied));
     }
 
     #[test]
