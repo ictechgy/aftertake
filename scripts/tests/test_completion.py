@@ -1094,7 +1094,7 @@ class Owner(Repository):
         file = self.evidence / "qa-result.json"
 
         def ack(*more: str) -> str:
-            with mock.patch.object(h, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch.object(h, "ROOT", self.root), mock.patch.object(c, "today_utc", lambda: TODAY), contextlib.redirect_stdout(io.StringIO()):
                 try:
                     return str(h.main(["ack", *more, "--note", "ran it", "--base", self.base]))
                 except SystemExit as stopped:
