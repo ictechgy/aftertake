@@ -136,7 +136,7 @@ cannot establish the product or version. A failed trust lookup stops installatio
 Portable installs use the release page. Without a valid update signature the app hides the supplied notes and uses its built-in
 releases URL. Direct links must use HTTPS on `github.com/ictechgy/aftertake/` or `justd2veloper.com`.
 
-Close other AfterTake windows and connected tools first; a connected tool is reported before the download starts. AfterTake holds
+Close other AfterTake windows and connected tools first; either is reported before the download starts. AfterTake holds
 the verified installer read-only until Setup signals readiness after elevation, and Setup signals only once it can wait for
 AfterTake to exit (up to 60 seconds). A declined prompt or timeout leaves the app open. The verified installer stays in
 `%LOCALAPPDATA%\AfterTake\Updates` for about a day, and trying again reuses it after the same size, SHA-256, signature and

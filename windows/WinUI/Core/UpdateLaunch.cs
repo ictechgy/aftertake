@@ -1,8 +1,10 @@
 // SetupLdr can outlive a declined elevation prompt. Only Setup's signal authorizes shutdown.
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -34,26 +36,62 @@ internal static class UpdateLaunch
         return Path.GetFullPath(executable).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
     }
 
-    // A program in the install folder other than this one, such as the MCP server of a connected AI tool. Setup
-    // could not replace its files. The dialog asks before it downloads, and Start asks again right before Setup.
-    internal static bool ToolRunning(string installDir)
+    private static IEnumerable<(int Pid, string? Executable)> Programs()
     {
         var processes = Process.GetProcesses();
         try
         {
             foreach (var process in processes)
             {
-                try
-                {
-                    if (UsesInstallFolder(installDir, process.Id, process.MainModule?.FileName)) return true;
-                }
+                string? executable = null;
+                try { executable = process.MainModule?.FileName; }
                 // Processes can exit mid-scan, and protected system processes deny module access.
                 catch (Exception e) when (e is Win32Exception or InvalidOperationException or NotSupportedException) { }
+                yield return (process.Id, executable);
             }
-            return false;
         }
         finally { foreach (var process in processes) process.Dispose(); }
     }
+
+    // A program in the install folder other than this one, such as the MCP server of a connected AI tool. Setup
+    // could not replace its files.
+    internal static bool ToolRunning(string installDir) =>
+        Programs().Any(p => UsesInstallFolder(installDir, p.Pid, p.Executable));
+
+    // What Start would refuse, known before the download. This window holds RunningMutex until Start, so another one is
+    // told by its program instead: the same executable in another process. A window of another copy is left to Start.
+    internal static UpdateLaunchResult? PreDownloadBlocker(string installDir) =>
+        Blocker(installDir, Environment.ProcessPath, Programs());
+
+    internal static UpdateLaunchResult? Blocker(string installDir, string? app, IEnumerable<(int Pid, string? Executable)> programs)
+    {
+        string? window = string.IsNullOrEmpty(app) ? null : Path.GetFullPath(app);
+        UpdateLaunchResult? found = null;
+        foreach (var (pid, executable) in programs)
+        {
+            if (pid == Environment.ProcessId || string.IsNullOrEmpty(executable)) continue;
+            // As in Start, a window is said before a tool.
+            if (string.Equals(Path.GetFullPath(executable), window, StringComparison.OrdinalIgnoreCase)) return UpdateLaunchResult.OtherWindow;
+            if (UsesInstallFolder(installDir, pid, executable)) found = UpdateLaunchResult.ToolRunning;
+        }
+        return found;
+    }
+
+    // Nothing is asked of the server while something has to be closed first.
+    internal static async Task DownloadUnlessBlockedAsync(Func<UpdateLaunchResult?> blocker, Action<UpdateLaunchResult> say, Func<Task> download)
+    {
+        if (await Task.Run(blocker) is UpdateLaunchResult blocked) say(blocked);
+        else await download();
+    }
+
+    // The same words before the download and before Setup.
+    internal static string Message(UpdateLaunchResult result) => result switch
+    {
+        UpdateLaunchResult.OtherWindow => Strings.T("다른 AfterTake 창을 닫고 다시 업데이트해 주세요."),
+        UpdateLaunchResult.ToolRunning => Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."),
+        UpdateLaunchResult.TimedOut => Strings.T("설치 승인을 기다리는 시간이 지났어요. 업데이트를 다시 시도해 주세요."),
+        _ => Strings.T("설치가 취소되었거나 시작되지 않았어요. 업데이트를 다시 시도해 주세요."),
+    };
 
     [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

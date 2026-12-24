@@ -816,11 +816,25 @@ def test_windows_upgrade_is_explicit_and_waits_for_the_parent():
     footer = (ROOT / "windows/WinUI/MainWindow.cs").read_text(encoding="utf-8").split("private void UpdateFooter()")[1].split("\n    }\n")[0]
     assert '_waitingForSetup ? Strings.T("설치 승인을 기다리는 중…")' in footer
     assert "if (_waitingForSetup || " in (ROOT / "windows/WinUI/Views/LibraryView.cs").read_text(encoding="utf-8")
-    # a connected tool is said before anything is downloaded, and before the download's own dialog opens
-    dialog = (ROOT / "windows/WinUI/Views/Dialogs/UpdateDialog.cs").read_text(encoding="utf-8").split("private static async Task DownloadAsync(")[1]
-    asked = dialog.index("UpdateLaunch.ToolRunning(AppContext.BaseDirectory)")
-    said = dialog.index('host.Notify(Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."));\n            return;')
-    assert dialog.index("host.Jobs.Busy") < asked < said < dialog.index("new ContentDialog") < dialog.index("DownloadAndVerifyInstallerAsync(")
+    # another window or a connected tool is said before anything is downloaded, and before the download's own dialog opens
+    whole = (ROOT / "windows/WinUI/Views/Dialogs/UpdateDialog.cs").read_text(encoding="utf-8")
+    gate, shown = whole.split("private static async Task DownloadAsync(")[1].split("private static async Task ShowDownloadAsync(")
+    in_order = ["if (host.Jobs.Busy)", 'host.Notify(Strings.T("진행 중인 작업이 끝나면 다시 업데이트해 주세요."), severity: InfoBarSeverity.Warning);\n            return;',
+                "await UpdateLaunch.DownloadUnlessBlockedAsync(", "() => UpdateLaunch.PreDownloadBlocker(AppContext.BaseDirectory),",
+                "blocked => host.Notify(UpdateLaunch.Message(blocked)),", "() => host.IsClosed ? Task.CompletedTask : ShowDownloadAsync("]
+    at = [gate.index(step) for step in in_order]
+    assert at == sorted(at) and all(gate.count(step) == 1 for step in in_order), gate
+    assert whole.count("ShowDownloadAsync(") == 2 and whole.count("DownloadAndVerifyInstallerAsync(") == 1       # no way past the gate
+    assert shown.index("new ContentDialog") < shown.index("DownloadAndVerifyInstallerAsync(")
+    assert "AnotherWindow(" not in whole                        # this window still holds the mutex: it would find itself
+    # which of the two it is, a window before a tool, and nothing downloaded for either
+    asked = launch.split("internal static UpdateLaunchResult? Blocker(")[1].split("\n    }\n")[0]
+    assert "Blocker(installDir, Environment.ProcessPath, Programs());" in launch and "pid == Environment.ProcessId" in asked
+    assert asked.index("return UpdateLaunchResult.OtherWindow;") < asked.index("found = UpdateLaunchResult.ToolRunning;") < asked.index("return found;")
+    assert "if (await Task.Run(blocker) is UpdateLaunchResult blocked) say(blocked);\n        else await download();" in launch
+    for result, text in (("OtherWindow", "다른 AfterTake 창을 닫고 다시 업데이트해 주세요."), ("ToolRunning", "AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요.")):
+        assert f'UpdateLaunchResult.{result} => Strings.T("{text}"),' in launch
+    assert "Notify(UpdateLaunch.Message(outcome));" in window
 
 
 def test_ci_runs_the_installer_against_a_running_aftertake():

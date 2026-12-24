@@ -153,11 +153,13 @@ internal static partial class Program
             }
             CheckPublisherAndReleaseDetails(root.FullName, signed, pub);
             CheckSetupHandshake(root.FullName);
+            CheckBlocker(root.FullName);
             CheckToolRunning();
             CheckInstallPlan();
             await CheckUpdateRedirectsAsync(root.FullName, manifest.ToJsonString(), signed, contents, pub);
             await CheckDownloadsAsync(Path.Combine(root.FullName, "Updates"), signed, contents, pub);
             await CheckKeptInstallersAsync(Path.Combine(root.FullName, "Kept"), signed, contents, pub);
+            await CheckBlockedDownloadsAsync(Path.Combine(root.FullName, "Blocked"), signed, contents, pub);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -224,6 +226,84 @@ internal static partial class Program
             && UpdateLaunch.WaitForReady(named, exited, TimeSpan.Zero) == UpdateLaunchResult.Ready, "named ACL event accepts Setup signal");
     }
 
+    private const string OtherWindowText = "다른 AfterTake 창을 닫고 다시 업데이트해 주세요.";
+    private const string ToolRunningText = "AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요.";
+
+    private static void CheckLaunchMessages(string locale)
+    {
+        string window = UpdateLaunch.Message(UpdateLaunchResult.OtherWindow), tool = UpdateLaunch.Message(UpdateLaunchResult.ToolRunning);
+        Check(Strings.Has(OtherWindowText) && Strings.Has(ToolRunningText) && window == Strings.T(OtherWindowText) && tool == Strings.T(ToolRunningText)
+            && window != tool && HasHangul(window + tool) == (locale == "ko-KR"), $"{locale}: another window and a tool are told apart: {window} / {tool}");
+        Check(new[] { window, tool, UpdateLaunch.Message(UpdateLaunchResult.TimedOut), UpdateLaunch.Message(UpdateLaunchResult.Cancelled) }.Distinct().Count() == 4,
+            $"{locale}: every reason has words of its own");
+    }
+
+    // Another process of the same program is a window of this app; any other one in its folder is a tool.
+    private static void CheckBlocker(string root)
+    {
+        string install = Path.Combine(root, "AfterTake"), app = Path.Combine(install, "AfterTake.exe");
+        string python = Path.Combine(install, "engine", "python", "python.exe");
+        (int, string?) window = (-1, app), tool = (-2, python);
+        (int, string?)[] unrelated = [(Environment.ProcessId, app), (Environment.ProcessId, python), (-3, null), (-4, ""),
+            (-5, Path.Combine(install + "-old", "AfterTake.exe")), (-6, Path.Combine(root, "python.exe"))];
+        UpdateLaunchResult? Of(string? running, params (int, string?)[] programs) => UpdateLaunch.Blocker(install, running, programs);
+
+        Check(Of(app) is null && Of(app, unrelated) is null, "this process, a neighbour folder and an unreadable process block nothing");
+        Check(Of(app, [.. unrelated, window]) == UpdateLaunchResult.OtherWindow, "a second AfterTake.exe is another window, not an AI tool");
+        Check(Of(app, (-1, app.ToUpperInvariant())) == UpdateLaunchResult.OtherWindow
+            && Of(app, (-1, Path.Combine(install, "engine", "..", "AfterTake.exe"))) == UpdateLaunchResult.OtherWindow
+            && Of(Path.Combine(install, ".", "AfterTake.exe"), window) == UpdateLaunchResult.OtherWindow, "however its path is written");
+        Check(Of(app, [.. unrelated, tool]) == UpdateLaunchResult.ToolRunning, "a program under the install folder is a tool");
+        Check(Of(app, (-1, Path.Combine(install, "engine", "AfterTake.exe"))) == UpdateLaunchResult.ToolRunning, "the same name elsewhere in the folder is no window");
+        Check(Of(app, tool, window) == UpdateLaunchResult.OtherWindow && Of(app, window, tool) == UpdateLaunchResult.OtherWindow,
+            "with both, the window is said first, whichever is found first");
+        Check(Of(null, window) == UpdateLaunchResult.ToolRunning, "a program that cannot name itself still sees its folder in use");
+    }
+
+    // The gate the dialog downloads through, with the real installer behind it and a count of what is asked of the server.
+    private static async Task CheckBlockedDownloadsAsync(string folder, UpdateInfo info, byte[] contents, string pub)
+    {
+        string install = Path.Combine(folder, "AfterTake"), app = Path.Combine(install, "AfterTake.exe");
+        (int, string?) window = (-1, app), tool = (-2, Path.Combine(install, "engine", "python", "python.exe"));
+        string updates = Path.Combine(folder, "Updates");
+        var feed = new Hops("", 0, contents);
+        using var http = new HttpClient(feed);
+        var installer = new UpdateInstaller(pub, new Publisher(null, null), "AfterTake.exe", updates, http);
+        foreach (var (what, programs, text) in new (string, (int, string?)[], string?)[] {
+            ("another window", [window], OtherWindowText), ("another window and a tool", [tool, window], OtherWindowText),
+            ("a tool", [tool], ToolRunningText), ("neither", [(Environment.ProcessId, app)], null) })
+        {
+            var said = new List<string>();
+            string? path = null;
+            await UpdateLaunch.DownloadUnlessBlockedAsync(() => UpdateLaunch.Blocker(install, app, programs),
+                blocked => said.Add(UpdateLaunch.Message(blocked)),
+                async () => path = await installer.DownloadAndVerifyInstallerAsync(info));
+            if (text is null) Check(said.Count == 0 && feed.Count == 1 && File.Exists(path), $"{what}: downloaded, and nothing said");
+            else Check(said.SequenceEqual([Strings.T(text)]) && feed.Count == 0 && path is null && !Directory.Exists(updates),
+                $"{what}: said once, with 0 download requests: {said.FirstOrDefault()}");
+        }
+    }
+
+    private const string SecondWindow = "--second-window";
+
+    // This program once more: what a second window of AfterTake is to the first.
+    private static Process OpenSecondWindow()
+    {
+        var process = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, SecondWindow)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+        })!;
+        Check(process.StandardOutput.ReadLine() == "open", "a second process of this program runs");
+        return process;
+    }
+
+    private static void Quit(Process process)
+    {
+        process.StandardInput.Close(); // it reads its input to the end
+        if (!process.WaitForExit(10_000)) process.Kill();
+        process.WaitForExit();
+    }
+
     // The dialog asks this before it downloads and Start asks it again: a real program, in a folder that stands in for {app}.
     private static void CheckToolRunning()
     {
@@ -233,7 +313,14 @@ internal static partial class Program
         Directory.CreateDirectory(Path.GetDirectoryName(tool)!);
         try
         {
-            Check(!UpdateLaunch.ToolRunning(app), "nothing runs from the install folder: the download may start");
+            Check(!UpdateLaunch.ToolRunning(app) && UpdateLaunch.PreDownloadBlocker(app) is null,
+                "nothing runs from the install folder: the download may start");
+            using (var second = OpenSecondWindow())
+            {
+                try { Check(UpdateLaunch.PreDownloadBlocker(app) == UpdateLaunchResult.OtherWindow, "a running second window is found before the download"); }
+                finally { Quit(second); }
+            }
+            Check(UpdateLaunch.PreDownloadBlocker(app) is null, "the update may go on once the second window was closed");
             if (!OperatingSystem.IsWindows()) return; // macOS does not run a copy of a system program
             File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), tool);
             using var process = Process.Start(new ProcessStartInfo(tool, "/d /q /k")
@@ -242,17 +329,15 @@ internal static partial class Program
             })!;
             try
             {
-                Check(UpdateLaunch.ToolRunning(app) && UpdateLaunch.ToolRunning(app + Path.DirectorySeparatorChar),
-                    "a running tool is found before the download");
+                Check(UpdateLaunch.ToolRunning(app) && UpdateLaunch.ToolRunning(app + Path.DirectorySeparatorChar)
+                    && UpdateLaunch.PreDownloadBlocker(app) == UpdateLaunchResult.ToolRunning, "a running tool is found before the download");
                 Check(!UpdateLaunch.ToolRunning(Path.Combine(app, "engine", "py")), "a folder whose name only begins the same is not held");
+                using var second = OpenSecondWindow();
+                try { Check(UpdateLaunch.PreDownloadBlocker(app) == UpdateLaunchResult.OtherWindow, "with a running tool too, the second window is said first"); }
+                finally { Quit(second); }
             }
-            finally
-            {
-                process.StandardInput.Close(); // it reads its input to the end
-                if (!process.WaitForExit(10_000)) process.Kill();
-                process.WaitForExit();
-            }
-            Check(!UpdateLaunch.ToolRunning(app), "the update may go on once the tool was quit");
+            finally { Quit(process); }
+            Check(!UpdateLaunch.ToolRunning(app) && UpdateLaunch.PreDownloadBlocker(app) is null, "the update may go on once the tool was quit");
         }
         finally
         {

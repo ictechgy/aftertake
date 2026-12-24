@@ -414,13 +414,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             ShowLibrary();
             UpdateInstaller.LogFailure("setup", new InvalidDataException(outcome.ToString()));
-            Notify(outcome switch
-            {
-                UpdateLaunchResult.OtherWindow => Strings.T("다른 AfterTake 창을 닫고 다시 업데이트해 주세요."),
-                UpdateLaunchResult.ToolRunning => Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."),
-                UpdateLaunchResult.TimedOut => Strings.T("설치 승인을 기다리는 시간이 지났어요. 업데이트를 다시 시도해 주세요."),
-                _ => Strings.T("설치가 취소되었거나 시작되지 않았어요. 업데이트를 다시 시도해 주세요."),
-            });
+            Notify(UpdateLaunch.Message(outcome));
             return;
         }
         _forceClosing = true;

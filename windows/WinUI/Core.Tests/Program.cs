@@ -25,8 +25,14 @@ internal static partial class Program
     private static int _failures;
     private static int _checks;
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args is [SecondWindow])
+        {
+            Console.WriteLine("open");
+            Console.In.ReadToEnd();
+            return 0;
+        }
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
@@ -232,6 +238,7 @@ internal static partial class Program
             Check(offset.Contains("+0", StringComparison.Ordinal) && offset.Contains("25", StringComparison.Ordinal), $"{locale}: {offset}");
             Check(Strings.Has(Saved) && Strings.Has(WindowsAac), $"{locale}: the catalogue's and the Windows-only text are there");
             CheckModelNotices(locale);
+            CheckLaunchMessages(locale);
             // a text object as the core gives it (GetAppState), argument within argument
             JsonNode said = JsonNode.Parse("{\"key\":\"%lld번 수정본을 읽는 중이에요\",\"args\":[3],\"ko\":\"3번 수정본을 읽는 중이에요\"}")!;
             Check(Strings.Render(said) == reading, $"{locale}: Render gives what T gives");

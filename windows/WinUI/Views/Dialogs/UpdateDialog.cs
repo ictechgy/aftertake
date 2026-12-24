@@ -160,19 +160,21 @@ internal static class UpdateDialog
         UpdateInstallPlan plan, string releaseUrl, Func<FileStream, UpdateInstallPlan, Task> install)
     {
         // What would stop Setup is said before the download, not after it. The window's own job runs from the install
-        // folder too, so it is asked about first: it is no AI tool. Both are asked again before Setup starts.
+        // folder too, so it is asked about first: it is no AI tool. All of it is asked again before Setup starts.
         if (host.Jobs.Busy)
         {
             host.Notify(Strings.T("진행 중인 작업이 끝나면 다시 업데이트해 주세요."), severity: InfoBarSeverity.Warning);
             return;
         }
-        if (await Task.Run(() => UpdateLaunch.ToolRunning(AppContext.BaseDirectory)))
-        {
-            host.Notify(Strings.T("AfterTake에 연결된 AI 도구를 종료한 뒤 다시 업데이트해 주세요."));
-            return;
-        }
-        if (host.IsClosed) return;
+        await UpdateLaunch.DownloadUnlessBlockedAsync(
+            () => UpdateLaunch.PreDownloadBlocker(AppContext.BaseDirectory),
+            blocked => host.Notify(UpdateLaunch.Message(blocked)),
+            () => host.IsClosed ? Task.CompletedTask : ShowDownloadAsync(host, installer, info, plan, releaseUrl, install));
+    }
 
+    private static async Task ShowDownloadAsync(IWorkbench host, UpdateInstaller installer, UpdateInfo info,
+        UpdateInstallPlan plan, string releaseUrl, Func<FileStream, UpdateInstallPlan, Task> install)
+    {
         var bar = new ProgressBar { Minimum = 0, Maximum = 100 };
         var label = new TextBlock { Text = Strings.T("업데이트 다운로드 중…"), TextWrapping = TextWrapping.Wrap };
         var detail = new TextBlock { Foreground = Ui.Brush("AfterTakeSubBrush") };
