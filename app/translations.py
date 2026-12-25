@@ -3162,7 +3162,7 @@ T: dict[str, tuple[str, str, str]] = {
     '마커 %lld개를 되돌렸어요': ('Restored %lld markers', 'マーカーを%lld個戻しました', '已恢复 %lld 个标记'),
     '마커 %lld번을 삭제할까요?': ('Delete marker %lld?', 'マーカー %lld 番を削除しますか？', '要删除第 %lld 个标记吗？'),
     '마커 삭제…': ('Delete marker…', 'マーカーを削除…', '删除标记…'),
-    '마커 선택 끝내기 (Esc)': ('Exit marker selection (Esc)', 'マーカー選択を終了 (Esc)', '退出标记选择 (Esc)'),
+    '마커 편집 끝내기 (Esc)': ('Exit marker editing (Esc)', 'マーカー編集を終了 (Esc)', '退出标记编辑 (Esc)'),
     '마커 열기': ('Open marker', 'マーカーを開く', '打开标记'),
     '마커를 여러 개 골라 한 번에 삭제해요': ('Select multiple markers to delete them together', '複数のマーカーを選んでまとめて削除します', '选择多个标记并一次删除'),
     '삭제 (%lld)': ('Delete (%lld)', '削除 (%lld)', '删除 (%lld)'),
@@ -3178,4 +3178,5 @@ T: dict[str, tuple[str, str, str]] = {
     '여러 개 선택…': ('Select multiple…', '複数選択…', '多选…'),
     '전체 선택': ('Select all', 'すべて選択', '全选'),
     '전체 해제': ('Deselect all', 'すべて解除', '取消全选'),
+    '편집': ('Edit', '編集', '编辑'),
 }

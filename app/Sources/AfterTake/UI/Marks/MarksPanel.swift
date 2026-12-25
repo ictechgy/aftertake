@@ -497,7 +497,31 @@ private struct RestingSongNote: View {
     }
 }
 
-private struct MarksHeading: View {
+enum MarksHeadingControlTag: Hashable {
+    case title, toChoose, editMode, addMark, selectAll, deleteSelected, doneEditing
+}
+
+struct MarksHeadingFramesKey: PreferenceKey {
+    static var defaultValue: [MarksHeadingControlTag: CGRect] = [:]
+    static func reduce(value: inout [MarksHeadingControlTag: CGRect], nextValue: () -> [MarksHeadingControlTag: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private extension View {
+    func marksHeadingFrame(_ tag: MarksHeadingControlTag) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: MarksHeadingFramesKey.self,
+                    value: [tag: proxy.frame(in: .global)]
+                )
+            }
+        )
+    }
+}
+
+struct MarksHeading: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
@@ -578,77 +602,87 @@ private struct MarksHeading: View {
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
                 .fixedSize()
             } else {
-                if model.isSelectingMarks && !model.marks.isEmpty {
-                    let allSelected = model.selectedMarkIDsForDeletion.count == model.marks.count
-                    let selectedCount = model.selectedMarkIDsForDeletion.count
-                    Button(allSelected ? String(localized: "전체 해제") : String(localized: "전체 선택")) {
-                        model.toggleSelectAllMarksForDeletion()
-                    }
-                    .buttonStyle(TextButtonStyle(size: 12.5))
-                    .lineLimit(1)
-                    .fixedSize()
-                    Spacer(minLength: 6)
-                    HStack(spacing: 8) {
-                        Button(role: .destructive) {
-                            model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
-                        } label: {
-                            Text(selectedCount > 0 ? String(localized: "삭제 (\(selectedCount))") : String(localized: "삭제"))
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(DestructiveOutlineButtonStyle())
-                        .disabled(selectedCount == 0)
-                        .fixedSize()
-                        .accessibilityLabel(
-                            selectedCount == 1
-                                ? String(localized: "선택한 마커 1개 삭제")
-                                : selectedCount > 1
-                                    ? String(localized: "선택한 마커 \(selectedCount)개 삭제")
-                                    : String(localized: "선택한 마커 삭제")
-                        )
-                        Button("완료") { model.exitMarkSelectionMode() }
-                            .buttonStyle(OutlineButtonStyle())
-                            .fixedSize()
-                            .help(String(localized: "마커 선택 끝내기 (Esc)"))
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Color(Theme.ink))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if n.toChoose > 0 {
-                            Button(String(localized: "선택 필요 \(n.toChoose)")) {
-                                model.openNextToChoose()
-                            }
-                            .buttonStyle(TextButtonStyle(size: 12))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .help(String(localized: "수정본을 골라야 하는 마커를 차례로 열어요"))
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) {
-                        if !model.marks.isEmpty {
-                            Button("선택") { model.enterMarkSelectionMode() }
-                                .buttonStyle(TextButtonStyle(size: 12.5))
-                                .lineLimit(1)
-                                .fixedSize()
-                                .help(String(localized: "마커를 여러 개 골라 한 번에 삭제해요"))
-                                .accessibilityIdentifier("marks.selectModeButton")
-                        }
-                        Button { model.addMark() } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("마커 추가")
-                                    .lineLimit(1)
-                            }
+                HStack(spacing: 6) {
+                    if model.isSelectingMarks && !model.marks.isEmpty {
+                        let allSelected = model.selectedMarkIDsForDeletion.count == model.marks.count
+                        let selectedCount = model.selectedMarkIDsForDeletion.count
+                        Button(allSelected ? String(localized: "전체 해제") : String(localized: "전체 선택")) {
+                            model.toggleSelectAllMarksForDeletion()
                         }
                         .buttonStyle(OutlineButtonStyle())
+                        .lineLimit(1)
                         .fixedSize()
-                        .help("재생 위치나 선택한 구간에 마커 추가 (M)")
-                        .accessibilityLabel(String(localized: "마커 추가"))
+                        .marksHeadingFrame(.selectAll)
+                        Spacer(minLength: 0)
+                        HStack(spacing: 10) {
+                            Button(role: .destructive) {
+                                model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
+                            } label: {
+                                Text(selectedCount > 0 ? String(localized: "삭제 (\(selectedCount))") : String(localized: "삭제"))
+                                    .lineLimit(1)
+                            }
+                            .buttonStyle(DestructiveOutlineButtonStyle())
+                            .disabled(selectedCount == 0)
+                            .fixedSize()
+                            .marksHeadingFrame(.deleteSelected)
+                            .accessibilityLabel(
+                                selectedCount == 1
+                                    ? String(localized: "선택한 마커 1개 삭제")
+                                    : selectedCount > 1
+                                        ? String(localized: "선택한 마커 \(selectedCount)개 삭제")
+                                        : String(localized: "선택한 마커 삭제")
+                            )
+                            Button("완료") { model.exitMarkSelectionMode() }
+                                .buttonStyle(OutlineButtonStyle())
+                                .fixedSize()
+                                .marksHeadingFrame(.doneEditing)
+                                .help(String(localized: "마커 편집 끝내기 (Esc)"))
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(Color(Theme.ink))
+                                .lineLimit(1)
+                                .minimumScaleFactor(model.marks.isEmpty ? 1 : 0.9)
+                                .truncationMode(.tail)
+                                .marksHeadingFrame(.title)
+                            if n.toChoose > 0 {
+                                Button(String(localized: "선택 필요 \(n.toChoose)")) {
+                                    model.openNextToChoose()
+                                }
+                                .buttonStyle(TextButtonStyle(size: 12))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .marksHeadingFrame(.toChoose)
+                                .help(String(localized: "수정본을 골라야 하는 마커를 차례로 열어요"))
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        HStack(spacing: 10) {
+                            if !model.marks.isEmpty {
+                                Button("편집") { model.enterMarkSelectionMode() }
+                                    .buttonStyle(OutlineButtonStyle())
+                                    .lineLimit(1)
+                                    .fixedSize()
+                                    .marksHeadingFrame(.editMode)
+                                    .help(String(localized: "마커를 여러 개 골라 한 번에 삭제해요"))
+                                    .accessibilityIdentifier("marks.selectModeButton")
+                            }
+                            Button { model.addMark() } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11, weight: .bold))
+                                    Text("마커 추가")
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(OutlineButtonStyle())
+                            .fixedSize()
+                            .marksHeadingFrame(.addMark)
+                            .help("재생 위치나 선택한 구간에 마커 추가 (M)")
+                            .accessibilityLabel(String(localized: "마커 추가"))
+                        }
                     }
                 }
             }

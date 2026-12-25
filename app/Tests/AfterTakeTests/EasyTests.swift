@@ -2082,7 +2082,7 @@ final class EasyTests: ProjectTestCase {
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
                            backing: .buffered, defer: false)
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        let button = NSButton(title: "선택", target: nil, action: nil)
+        let button = NSButton(title: "편집", target: nil, action: nil)
         let field = NSTextField(string: "메모")
         let timeline = TimelineContentView(model: model)
         root.addSubview(button)
@@ -2242,6 +2242,96 @@ final class EasyTests: ProjectTestCase {
         XCTAssertFalse(model.localModelSplitRunning)
         XCTAssertFalse(model.isSelectingMarks)
         XCTAssertTrue(model.selectedMarkIDsForDeletion.isEmpty)
+    }
+
+    func testMarksHeadingEditButtonAffordanceSpacingAndClickFlow() throws {
+        let d = try makeProject("marks-heading-edit")
+        let rows = (1...12).map { i in
+            let start = Double(i) * 0.05
+            return markRow("m\(i)", start, start + 0.03)
+        }
+        try writeMarks(d, rows)
+        try writeFixes(d, [("fix-1", 1, "m1"), ("fix-2", 2, "m2")])
+        let model = AppModel()
+        model.open(d)
+        wait { model.marks.count == 12 && model.markCounts.toChoose >= 2 }
+
+        final class FrameBox { var frames: [MarksHeadingControlTag: CGRect] = [:] }
+        let frameBox = FrameBox()
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 344, height: 44),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+
+        let host = NSHostingView(
+            rootView: MarksHeading(model: model)
+                .frame(width: 344, height: 44, alignment: .topLeading)
+                .onPreferenceChange(MarksHeadingFramesKey.self) { frameBox.frames = $0 }
+        )
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 344, height: 44)
+        win.contentView = host
+        win.setContentSize(NSSize(width: 344, height: 44))
+        host.frame = NSRect(x: 0, y: 0, width: 344, height: 44)
+        win.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        var nextEventNumber = 1
+        func click(_ rect: CGRect) throws {
+            let pt = NSPoint(x: rect.midX, y: host.isFlipped ? rect.midY : host.bounds.height - rect.midY)
+            let winPt = host.convert(pt, to: nil)
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let eDown = nextEventNumber; nextEventNumber += 1
+            let eUp = nextEventNumber; nextEventNumber += 1
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: t0,
+                windowNumber: win.windowNumber, context: nil, eventNumber: eDown, clickCount: 1, pressure: 1
+            ))
+            let up = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: t0 + 0.02,
+                windowNumber: win.windowNumber, context: nil, eventNumber: eUp, clickCount: 1, pressure: 0
+            ))
+            win.sendEvent(down)
+            win.sendEvent(up)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        let title = try XCTUnwrap(frameBox.frames[.title], "Missing title frame: \(frameBox.frames)")
+        let toChoose = try XCTUnwrap(frameBox.frames[.toChoose], "Missing toChoose frame: \(frameBox.frames)")
+        let edit = try XCTUnwrap(frameBox.frames[.editMode], "Missing editMode frame: \(frameBox.frames)")
+        let addMark = try XCTUnwrap(frameBox.frames[.addMark], "Missing addMark frame: \(frameBox.frames)")
+        XCTAssertGreaterThanOrEqual(edit.height, 24, "Edit button should have pill height: \(edit)")
+        XCTAssertGreaterThanOrEqual(edit.width, 40, "Edit button should have pill width: \(edit)")
+        XCTAssertEqual(edit.height, addMark.height, accuracy: 1.0, "Edit height \(edit) should match Add height \(addMark)")
+        XCTAssertGreaterThanOrEqual(addMark.minX - edit.maxX, 9.5, "Expected >=10pt gap between Edit and Add: edit=\(edit) add=\(addMark)")
+        XCTAssertGreaterThanOrEqual(edit.minX - toChoose.maxX, 11.5, "Expected >=12pt separation from toChoose: toChoose=\(toChoose) edit=\(edit)")
+        for (name, rect) in [("title", title), ("toChoose", toChoose), ("edit", edit), ("addMark", addMark)] {
+            XCTAssertGreaterThanOrEqual(rect.minX, 0, "\(name) clipped on left: \(rect)")
+            XCTAssertLessThanOrEqual(rect.maxX, 344.5, "\(name) overflowed 344pt: \(rect)")
+        }
+
+        frameBox.frames = [:]
+        try click(edit)
+        XCTAssertTrue(model.isSelectingMarks)
+
+        let selectAll = try XCTUnwrap(frameBox.frames[.selectAll], "Missing selectAll frame: \(frameBox.frames)")
+        let deleteSelected = try XCTUnwrap(frameBox.frames[.deleteSelected], "Missing deleteSelected frame: \(frameBox.frames)")
+        let doneEditing = try XCTUnwrap(frameBox.frames[.doneEditing], "Missing doneEditing frame: \(frameBox.frames)")
+        for (name, rect) in [("selectAll", selectAll), ("deleteSelected", deleteSelected), ("doneEditing", doneEditing)] {
+            XCTAssertGreaterThanOrEqual(rect.height, 24, "\(name) should have pill height: \(rect)")
+            XCTAssertLessThanOrEqual(rect.maxX, 344.5, "\(name) overflowed 344pt: \(rect)")
+        }
+        XCTAssertGreaterThanOrEqual(doneEditing.minX - deleteSelected.maxX, 9.5, "Expected >=10pt gap between Delete and Done: del=\(deleteSelected) done=\(doneEditing)")
+
+        try click(doneEditing)
+        XCTAssertFalse(model.isSelectingMarks)
     }
 
     func testSubpagePreviewSelectionMatchesActualPlayingSource() {

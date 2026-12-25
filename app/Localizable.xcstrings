@@ -19721,28 +19721,6 @@
         }
       }
     },
-    "마커 선택 끝내기 (Esc)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exit marker selection (Esc)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "マーカー選択を終了 (Esc)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "退出标记选择 (Esc)"
-          }
-        }
-      }
-    },
     "마커 안내": {
       "localizations": {
         "en": {
@@ -19937,6 +19915,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已添加标记：%@"
+          }
+        }
+      }
+    },
+    "마커 편집 끝내기 (Esc)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit marker editing (Esc)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー編集を終了 (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出标记编辑 (Esc)"
           }
         }
       }
@@ -49118,6 +49118,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "编曲看起来不同"
+          }
+        }
+      }
+    },
+    "편집": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "編集"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑"
           }
         }
       }
