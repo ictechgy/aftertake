@@ -7782,6 +7782,28 @@
     "·": {
       "shouldTranslate": false
     },
+    "‘%@’ 마커를 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 복구할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete marker ‘%@’. You can still restore it with Undo or ⌘Z."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー「%@」を削除します。削除後も「元に戻す」または⌘Zで戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将删除标记“%@”。删除后仍可通过“撤销”或 ⌘Z 恢复。"
+          }
+        }
+      }
+    },
     "‘%@’ 설치가 끝나지 않아 남은 파일(격리 환경·체크포인트·임시 파일)을 지울까요? 직접 등록한 러너 설정은 그대로 남아요.": {
       "localizations": {
         "en": {
@@ -19147,6 +19169,28 @@
         }
       }
     },
+    "마커 %lld 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete marker %lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld を削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除标记 %lld"
+          }
+        }
+      }
+    },
     "마커 %lld 삭제됨": {
       "localizations": {
         "en": {
@@ -19269,6 +19313,72 @@
         }
       }
     },
+    "마커 %lld개 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld個のマーカーを削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除 %lld 个标记"
+          }
+        }
+      }
+    },
+    "마커 %lld개 삭제됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted %lld markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを%lld個削除しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除 %lld 个标记"
+          }
+        }
+      }
+    },
+    "마커 %lld개 삭제됨. ⌘Z로 되돌려요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted %lld markers. Press ⌘Z to undo"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを%lld個削除しました。⌘Zで元に戻せます"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除 %lld 个标记。按 ⌘Z 撤销"
+          }
+        }
+      }
+    },
     "마커 %lld개 추가됨": {
       "localizations": {
         "en": {
@@ -19287,6 +19397,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "已添加 %lld 个标记"
+          }
+        }
+      }
+    },
+    "마커 %lld개를 되돌렸어요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restored %lld markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを%lld個戻しました"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复 %lld 个标记"
+          }
+        }
+      }
+    },
+    "마커 %lld번을 삭제할까요?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete marker %lld?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー %lld 番を削除しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除第 %lld 个标记吗？"
           }
         }
       }
@@ -19545,6 +19699,50 @@
         }
       }
     },
+    "마커 삭제…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete marker…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを削除…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除标记…"
+          }
+        }
+      }
+    },
+    "마커 선택 끝내기 (Esc)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit marker selection (Esc)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー選択を終了 (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出标记选择 (Esc)"
+          }
+        }
+      }
+    },
     "마커 안내": {
       "localizations": {
         "en": {
@@ -19563,6 +19761,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "标记指引"
+          }
+        }
+      }
+    },
+    "마커 열기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを開く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开标记"
           }
         }
       }
@@ -19893,6 +20113,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先选择一个标记"
+          }
+        }
+      }
+    },
+    "마커를 여러 개 골라 한 번에 삭제해요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select multiple markers to delete them together"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複数のマーカーを選んでまとめて削除します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择多个标记并一次删除"
           }
         }
       }
@@ -25757,6 +25999,28 @@
         }
       }
     },
+    "삭제 (%lld)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete (%lld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除 (%lld)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除 (%lld)"
+          }
+        }
+      }
+    },
     "삭제 (자동 반주로 돌아감)": {
       "localizations": {
         "en": {
@@ -26670,6 +26934,28 @@
         }
       }
     },
+    "선택 안 됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not selected"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未选择"
+          }
+        }
+      }
+    },
     "선택 취소": {
       "localizations": {
         "en": {
@@ -26732,6 +27018,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "待选 %lld"
+          }
+        }
+      }
+    },
+    "선택 해제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択を解除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消选择"
           }
         }
       }
@@ -26908,6 +27216,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "所选运行器会从官方来源下载并安装到 ~/Library/Application Support/AfterTake/runners/。首次安装因 PyTorch 等依赖可能需要几分钟，随时可以移除。"
+          }
+        }
+      }
+    },
+    "선택한 마커 %lld개 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld selected markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカーを%lld個削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除所选的 %lld 个标记"
+          }
+        }
+      }
+    },
+    "선택한 마커 %lld개 삭제…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld selected markers…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカーを%lld個削除…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除所选的 %lld 个标记…"
+          }
+        }
+      }
+    },
+    "선택한 마커 %lld개를 삭제할까요?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld selected markers?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカー%lld個を削除しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要删除所选的 %lld 个标记吗？"
+          }
+        }
+      }
+    },
+    "선택한 마커 %lld개를 한 번에 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 한꺼번에 복구할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld selected markers at once. You can still restore all of them with Undo or ⌘Z."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカー%lld個をまとめて削除します。削除後も「元に戻す」または⌘Zでまとめて戻せます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将一次删除所选的 %lld 个标记。删除后仍可通过“撤销”或 ⌘Z 全部恢复。"
+          }
+        }
+      }
+    },
+    "선택한 마커 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete selected markers"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカーを削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除所选标记"
           }
         }
       }
@@ -27752,28 +28170,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "沙锤"
-          }
-        }
-      }
-    },
-    "소리 · AI 요청으로 바꾸기": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Switch to sound / AI request"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "音選び・AI依頼に切り替え"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "切换为声音 / AI 请求"
           }
         }
       }
@@ -33028,6 +33424,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "拖放到此处即作为副本导入"
+          }
+        }
+      }
+    },
+    "여러 개 선택…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select multiple…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複数選択…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多选…"
           }
         }
       }
@@ -41878,6 +42296,28 @@
         }
       }
     },
+    "전체 선택": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select all"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全选"
+          }
+        }
+      }
+    },
     "전체 음량 맞추기": {
       "localizations": {
         "en": {
@@ -41896,6 +42336,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "整首响度调整"
+          }
+        }
+      }
+    },
+    "전체 해제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deselect all"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべて解除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消全选"
           }
         }
       }
@@ -49982,6 +50444,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "找到 %lld 处需要确认"
+          }
+        }
+      }
+    },
+    "확인할 곳 %lld개를 찾았어요. 들어 보고 정하세요": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found %lld spots to check. Listen and decide"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認する所が%lld箇所見つかりました。聴いて決めてください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找到 %lld 个值得确认的地方。听一听再决定"
           }
         }
       }

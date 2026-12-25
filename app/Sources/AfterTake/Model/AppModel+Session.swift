@@ -117,6 +117,7 @@ extension AppModel {
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         adHocLoopRange = nil
         activePanePage = nil; markDirectSubpageID = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
+        isSelectingMarks = false; selectedMarkIDsForDeletion = []; lastToggledDeletionMarkID = nil; pendingDeleteMarksPrompt = nil
         deletedMark = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
@@ -130,7 +131,7 @@ extension AppModel {
         melody = nil; notePart = nil; pickedNote = nil
         resetFolds()
         master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
-        tempo = nil; analyzingBeats = false; splittingStems = false; localSplitMode = nil; importingMIDI = false
+        tempo = nil; analyzingBeats = false; splittingStems = false; localSplitMode = nil; localModelSplitRunning = false; importingMIDI = false
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)
         staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false

@@ -1583,7 +1583,7 @@ final class EasyTests: ProjectTestCase {
         }
     }
 
-    func testStageControlBarNeverOverflows188ptAcrossDetailToggleStates() {
+    func testStageControlBarNeverOverflows188ptAcrossDetailToggleStates() throws {
         let model = AppModel()
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 80),
@@ -1594,47 +1594,373 @@ final class EasyTests: ProjectTestCase {
         win.isReleasedWhenClosed = false
         defer { win.orderOut(nil) }
 
-        let host = NSHostingView(rootView: StageControlBar(model: model))
+        final class FrameBox { var frames: [String: CGRect] = [:] }
+        let box = FrameBox()
+        let host = NSHostingView(
+            rootView: StageControlBar(model: model)
+                .onPreferenceChange(StageButtonFramesKey.self) { box.frames = $0 }
+        )
         host.sizingOptions = []
         win.contentView = host
         win.orderFront(nil)
 
-        func minButtonX(in view: NSView) -> CGFloat? {
-            var best: CGFloat?
-            func walk(_ v: NSView) {
-                if let acc = v.accessibilityLabel(), acc == "정밀 보기" || acc == "스템 분리" {
-                    let x = v.convert(NSPoint.zero, to: host).x
-                    best = best.map { min($0, x) } ?? x
-                }
-                for child in v.subviews { walk(child) }
-            }
-            walk(view)
-            return best
-        }
-
-        var recordedXs: [CGFloat] = []
+        var recordedDetailXs: [CGFloat] = []
         for open in [false, true] {
             model.showDetailStage = open
             for width: CGFloat in [188, 600] {
                 host.frame = NSRect(x: 0, y: 0, width: width, height: 32)
                 host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
                 host.layoutSubtreeIfNeeded()
                 XCTAssertLessThanOrEqual(
                     host.fittingSize.width,
                     188.5,
                     "StageControlBar overflowed 188pt (open=\(open), width=\(width), fitting=\(host.fittingSize.width))"
                 )
-                if let x = minButtonX(in: host) {
-                    XCTAssertGreaterThanOrEqual(x, -0.5, "Button shifted left (open=\(open), width=\(width), x=\(x))")
-                    recordedXs.append(x)
-                }
+                let detailFrame = try XCTUnwrap(
+                    box.frames["detail"],
+                    "Missing detail frame preference (open=\(open), width=\(width))"
+                )
+                let stemsFrame = try XCTUnwrap(
+                    box.frames["stems"],
+                    "Missing stems frame preference (open=\(open), width=\(width))"
+                )
+                XCTAssertEqual(detailFrame.width, 96, accuracy: 0.5)
+                XCTAssertEqual(detailFrame.height, 30, accuracy: 0.5)
+                XCTAssertEqual(stemsFrame.width, 86, accuracy: 0.5)
+                XCTAssertEqual(stemsFrame.height, 30, accuracy: 0.5)
+                XCTAssertEqual(stemsFrame.minX - detailFrame.maxX, 6, accuracy: 0.5)
+                XCTAssertGreaterThanOrEqual(detailFrame.minX, -0.5, "Button shifted left (open=\(open), width=\(width))")
+                recordedDetailXs.append(detailFrame.minX)
             }
         }
-        if let first = recordedXs.first {
-            for x in recordedXs {
-                XCTAssertEqual(x, first, accuracy: 0.5, "Button X shifted across detail toggle states: \(recordedXs)")
+        let firstX = try XCTUnwrap(recordedDetailXs.first)
+        for x in recordedDetailXs {
+            XCTAssertEqual(x, firstX, accuracy: 0.5, "Button X shifted across detail toggle states: \(recordedDetailXs)")
+        }
+    }
+
+    func testMarkerListSingleAndBulkDeleteConfirmationAndBatchUndo() throws {
+        let d = try makeProject("marker-list-bulk-delete")
+        try writeMarks(d, [
+            markRow("m1", 0.1, 0.2),
+            markRow("m2", 0.3, 0.4),
+            markRow("m3", 0.5, 0.6),
+            markRow("m4", 0.7, 0.8),
+        ])
+        let undo = UndoManager()
+        let model = AppModel()
+        model.undoManager = undo
+        model.open(d)
+        wait { model.marks.count == 4 }
+
+        model.updateMark("m2") { $0.note = "팝 소리" }
+        model.updateMark("m3") {
+            $0.status = "resolved"
+            $0.chosen_candidate_id = "original"
+        }
+
+        // Single marker confirmation flow from list: cancel leaves all intact, confirm removes once and undo restores.
+        model.requestDeleteMarks(["m2"])
+        XCTAssertEqual(model.marks.map(\.id), ["m1", "m2", "m3", "m4"])
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.ids, ["m2"])
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.singleNumber, 2)
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.singleTitle, "팝 소리")
+        XCTAssertTrue(model.anyModalOrAlertOpen)
+        model.cancelPendingDeleteMarks()
+        XCTAssertNil(model.pendingDeleteMarksPrompt)
+        XCTAssertFalse(model.anyModalOrAlertOpen)
+        XCTAssertEqual(model.marks.count, 4)
+
+        model.requestDeleteMarks(["m2"])
+        undo.beginUndoGrouping()
+        model.confirmPendingDeleteMarks()
+        undo.endUndoGrouping()
+        XCTAssertEqual(model.marks.map(\.id), ["m1", "m3", "m4"])
+        XCTAssertEqual(model.deletedMark?.number, 2)
+        XCTAssertEqual(model.deletedMark?.isBatch, false)
+        model.undoDelete()
+        XCTAssertEqual(model.marks.map(\.id), ["m1", "m2", "m3", "m4"])
+        XCTAssertEqual(model.mark("m2")?.note, "팝 소리")
+
+        // Multi-select mode with Shift-range selection, toggle off, confirmation alert, single-step batch undo/redo.
+        model.enterMarkSelectionMode()
+        XCTAssertTrue(model.isSelectingMarks)
+        model.toggleMarkForDeletion("m1")
+        model.toggleMarkForDeletion("m3", extendRange: true)
+        XCTAssertEqual(model.selectedMarkIDsForDeletion, ["m1", "m2", "m3"])
+        model.toggleMarkForDeletion("m2")
+        XCTAssertEqual(model.selectedMarkIDsForDeletion, ["m1", "m3"])
+
+        model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.count, 2)
+        XCTAssertNil(model.pendingDeleteMarksPrompt?.singleNumber)
+        XCTAssertEqual(model.marks.count, 4)
+
+        undo.beginUndoGrouping()
+        model.confirmPendingDeleteMarks()
+        undo.endUndoGrouping()
+        XCTAssertFalse(model.isSelectingMarks)
+        XCTAssertTrue(model.selectedMarkIDsForDeletion.isEmpty)
+        XCTAssertEqual(model.marks.map(\.id), ["m2", "m4"])
+        XCTAssertEqual(model.deletedMark?.isBatch, true)
+        XCTAssertEqual(model.deletedMark?.count, 2)
+
+        undo.undo()
+        XCTAssertEqual(model.marks.map(\.id), ["m1", "m2", "m3", "m4"])
+        XCTAssertEqual(model.mark("m3")?.status, "resolved")
+        XCTAssertEqual(model.mark("m3")?.chosen_candidate_id, "original")
+        undo.redo()
+        XCTAssertEqual(model.marks.map(\.id), ["m2", "m4"])
+        model.undoDelete()
+        XCTAssertEqual(model.marks.map(\.id), ["m1", "m2", "m3", "m4"])
+
+        // Esc exits marker selection mode when no mark or tool page is open.
+        model.enterMarkSelectionMode()
+        let timeline = TimelineContentView(model: model)
+        let esc = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        timeline.keyDown(with: esc)
+        XCTAssertFalse(model.isSelectingMarks)
+    }
+
+    func testAutoCheckupRunsQuietlyWhileManualCheckupShowsRunningHUD() throws {
+        let d = try makeProject("auto-vs-manual-checkup")
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.refreshEnvironmentStatus(force: true)
+        defer { model.cancelProjectJobs() }
+
+        if model.engineReady {
+            model.autoCheckupIfNeeded(allowInTests: true)
+            XCTAssertTrue(model.checkingUp)
+            XCTAssertNil(model.checkupNotice)
+            model.cancelProjectJobs()
+            model.checkingUp = false
+            model.checkupNotice = nil
+
+            model.runCheckup()
+            XCTAssertTrue(model.checkingUp)
+            XCTAssertEqual(model.checkupNotice, .running)
+        } else {
+            model.checkupNotice = .running
+        }
+
+        // Waveform click dismisses even a running checkup HUD and still seeks.
+        model.showDetailStage = true
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        let timeline = TimelineContentView(model: model)
+        timeline.frame = NSRect(x: 0, y: 0, width: 800, height: 420)
+        win.contentView = timeline
+        win.orderFront(nil)
+        let clickPt = NSPoint(x: 420, y: 20)
+        let winPt = timeline.convert(clickPt, to: nil)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: 0,
+            windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let up = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: 0.01,
+            windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+        ))
+        timeline.mouseDown(with: down)
+        timeline.mouseUp(with: up)
+        XCTAssertNil(model.checkupNotice)
+        XCTAssertGreaterThan(model.cursor, 0)
+    }
+
+    func testMixDerivedPitchFindingKeepsAIRequestAndDirectEditWithoutLosingMetadata() throws {
+        let d = try makeProject("mix-pitch-finding")
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+
+        let findingJSON = #"{"id":"pitch-1","check":"pitch","scope":"place","start":0.2,"end":0.5,"kind":"melody","title":"음정","detail":"원곡에서 추정","pitch":64,"pitch_part":"vocals","from_mix":true}"#
+        let finding = try JSONDecoder().decode(Finding.self, from: Data(findingJSON.utf8))
+        let id = try XCTUnwrap(model.acceptFinding(finding))
+        let mark = try XCTUnwrap(model.mark(id))
+        XCTAssertEqual(mark.kind, .melody)
+        XCTAssertEqual(mark.pitch, 64)
+        XCTAssertNil(mark.stem)
+        XCTAssertEqual(MarkDetail.entryMode(model, mark), .outside(.melody))
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 800),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        final class SectionsBox { var sections: Set<MarkDetailSectionTag> = [] }
+        let sectionsBox = SectionsBox()
+        let host = NSHostingView(rootView: HostedMarkDetail(model: model, markID: id) { sectionsBox.sections = $0 }.frame(width: 344, height: 800))
+        host.frame = NSRect(x: 0, y: 0, width: 344, height: 800)
+        win.contentView = host
+        win.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertTrue(sectionsBox.sections.contains(.askClaude), "Missing AskClaude in outside pitch marker: \(sectionsBox.sections)")
+        XCTAssertTrue(sectionsBox.sections.contains(.directEditLink), "Missing directEditLink in outside pitch marker: \(sectionsBox.sections)")
+        XCTAssertTrue(sectionsBox.sections.contains(.vocalRetake), "Missing vocalRetake in outside pitch marker: \(sectionsBox.sections)")
+
+        model.openDirectEditSubpage(for: id)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sectionsBox.sections.contains(.cardsSection), "Missing CardsSection in direct-edit subpage: \(sectionsBox.sections)")
+        XCTAssertTrue(model.isDirectEditSubpageOpen(for: try XCTUnwrap(model.mark(id))))
+        XCTAssertEqual(model.mark(id)?.kind, .melody)
+        XCTAssertEqual(model.mark(id)?.pitch, 64)
+        XCTAssertNil(model.mark(id)?.stem)
+    }
+
+    func testCancellingRequestOnReopenedMarkerRestoresReadyActions() throws {
+        let d = try makeProject("cancel-reopened-request")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.marks.count == 1 }
+
+        model.request("m1")
+        model.closeMark()
+        model.selectMark("m1")
+        let requestedMark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(MarkDetail.entryMode(model, requestedMark), .working)
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 800),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        final class SectionsBox { var sections: Set<MarkDetailSectionTag> = [] }
+        let sectionsBox = SectionsBox()
+        let host = NSHostingView(rootView: HostedMarkDetail(model: model, markID: "m1") { sectionsBox.sections = $0 }.frame(width: 344, height: 800))
+        host.frame = NSRect(x: 0, y: 0, width: 344, height: 800)
+        win.contentView = host
+        win.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        model.cancelRequest("m1")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        let cancelled = try XCTUnwrap(model.mark("m1"))
+        XCTAssertNil(cancelled.requested)
+        XCTAssertEqual(MarkDetail.entryMode(model, cancelled), .ask)
+        XCTAssertTrue(sectionsBox.sections.contains(.askClaude), "Missing AskClaude after cancel: \(sectionsBox.sections)")
+        XCTAssertTrue(sectionsBox.sections.contains(.directEditLink), "Missing directEditLink after cancel: \(sectionsBox.sections)")
+    }
+
+    func testUnlinkedAskClaudeAllowsCopyWithoutSettingRequested() throws {
+        let d = try makeProject("unlinked-copy")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        model.mcpStatus = .notConnected
+        let mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertNil(mark.requested)
+
+        model.copyRequest(mark)
+        XCTAssertNil(model.mark("m1")?.requested)
+        let pasted = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(pasted.contains("m1"))
+    }
+
+    func testDirectDeselectionClearsDirectEditSubpageBeforeEscape() throws {
+        let d = try makeProject("direct-deselect-esc")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        model.selectMark("m1")
+        model.openDirectEditSubpage(for: "m1")
+        XCTAssertEqual(model.markDirectSubpageID, "m1")
+
+        model.selectedMarkID = nil
+        XCTAssertNil(model.markDirectSubpageID)
+
+        model.selection = 0.2...0.5
+        let timeline = TimelineContentView(model: model)
+        let esc = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        timeline.keyDown(with: esc)
+        XCTAssertNil(model.selection)
+    }
+
+    func testOpenBeatResetsTransientSongFlags() throws {
+        let d = try makeProject("song-to-beat-reset")
+        let beatDir = try makeProject("beat-target")
+        try #"{"kind":"beat","title":"Beat"}"#.write(to: beatDir.appendingPathComponent("project.json"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        model.open(d)
+        model.markDirectSubpageID = "m1"
+        model.checkupNotice = .running
+        model.checkingUp = true
+        model.localSplitMode = "vocals"
+        model.localModelSplitRunning = true
+        model.isSelectingMarks = true
+        model.selectedMarkIDsForDeletion = ["m1"]
+
+        XCTAssertTrue(model.openBeat(beatDir, title: "Beat", force: true, betaNotice: false))
+        XCTAssertNil(model.markDirectSubpageID)
+        XCTAssertNil(model.checkupNotice)
+        XCTAssertFalse(model.checkingUp)
+        XCTAssertNil(model.localSplitMode)
+        XCTAssertFalse(model.localModelSplitRunning)
+        XCTAssertFalse(model.isSelectingMarks)
+        XCTAssertTrue(model.selectedMarkIDsForDeletion.isEmpty)
+    }
+
+    func testSubpagePreviewSelectionMatchesActualPlayingSource() {
+        XCTAssertEqual(
+            MarkDetail.subpagePreviewSelection(activeSlot: 0, activeCandidateID: nil, previewCandidateID: "cards-m1", hearingRemoved: false),
+            0
+        )
+        XCTAssertEqual(
+            MarkDetail.subpagePreviewSelection(activeSlot: 1, activeCandidateID: "cards-m1", previewCandidateID: "cards-m1", hearingRemoved: false),
+            1
+        )
+        XCTAssertNil(
+            MarkDetail.subpagePreviewSelection(activeSlot: 2, activeCandidateID: "ai-1", previewCandidateID: "cards-m1", hearingRemoved: false)
+        )
+        XCTAssertNil(
+            MarkDetail.subpagePreviewSelection(activeSlot: Player.masterSlot, activeCandidateID: nil, previewCandidateID: "cards-m1", hearingRemoved: false)
+        )
+        XCTAssertNil(
+            MarkDetail.subpagePreviewSelection(activeSlot: 1, activeCandidateID: "cards-m1", previewCandidateID: "cards-m1", hearingRemoved: true)
+        )
+    }
+}
+
+private struct HostedMarkDetail: View {
+    @ObservedObject var model: AppModel
+    let markID: String
+    let onSections: (Set<MarkDetailSectionTag>) -> Void
+
+    var body: some View {
+        if let m = model.marks.first(where: { $0.id == markID }) {
+            ScrollView {
+                MarkDetail(model: model, mark: m)
+                    .padding(16)
             }
+            .onPreferenceChange(MarkDetailSectionsKey.self, perform: onSections)
         }
     }
 }

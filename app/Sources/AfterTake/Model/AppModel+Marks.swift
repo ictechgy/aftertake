@@ -163,65 +163,184 @@ extension AppModel {
         }
     }
 
-    /// Delete a marker. It can come back (⌘Z, or 되돌리기 on the panel) with everything it had: the memo, band,
-    /// effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
-    func deleteMark(_ id: String) {
-        guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
-        let m = marks.remove(at: i)
-        let wasOpen = selectedMarkID == id
-        if markDirectSubpageID == id { markDirectSubpageID = nil }
-        if wasOpen {
+    // MARK: marker list selection & deletion confirmation
+
+    func enterMarkSelectionMode(preselecting id: String? = nil) {
+        guard !marks.isEmpty else { return }
+        isSelectingMarks = true
+        if let id, marks.contains(where: { $0.id == id }) {
+            selectedMarkIDsForDeletion = [id]
+            lastToggledDeletionMarkID = id
+        } else {
+            selectedMarkIDsForDeletion = []
+            lastToggledDeletionMarkID = nil
+        }
+    }
+
+    func exitMarkSelectionMode() {
+        isSelectingMarks = false
+        selectedMarkIDsForDeletion = []
+        lastToggledDeletionMarkID = nil
+    }
+
+    func toggleMarkForDeletion(_ id: String, extendRange: Bool = false) {
+        guard marks.contains(where: { $0.id == id }) else { return }
+        if extendRange,
+           let anchorID = lastToggledDeletionMarkID,
+           let a = marks.firstIndex(where: { $0.id == anchorID }),
+           let b = marks.firstIndex(where: { $0.id == id }) {
+            for idx in min(a, b)...max(a, b) {
+                selectedMarkIDsForDeletion.insert(marks[idx].id)
+            }
+            lastToggledDeletionMarkID = id
+            return
+        }
+        if selectedMarkIDsForDeletion.contains(id) {
+            selectedMarkIDsForDeletion.remove(id)
+        } else {
+            selectedMarkIDsForDeletion.insert(id)
+        }
+        lastToggledDeletionMarkID = id
+    }
+
+    func toggleSelectAllMarksForDeletion() {
+        if !marks.isEmpty, selectedMarkIDsForDeletion.count == marks.count {
+            selectedMarkIDsForDeletion = []
+            lastToggledDeletionMarkID = nil
+        } else {
+            selectedMarkIDsForDeletion = Set(marks.map(\.id))
+        }
+    }
+
+    func reconcileMarkListSelection() {
+        let valid = Set(marks.map(\.id))
+        if !selectedMarkIDsForDeletion.isSubset(of: valid) {
+            selectedMarkIDsForDeletion.formIntersection(valid)
+        }
+        if let last = lastToggledDeletionMarkID, !valid.contains(last) {
+            lastToggledDeletionMarkID = nil
+        }
+        if marks.isEmpty && isSelectingMarks {
+            exitMarkSelectionMode()
+        }
+        if let prompt = pendingDeleteMarksPrompt, !prompt.ids.contains(where: { valid.contains($0) }) {
+            pendingDeleteMarksPrompt = nil
+        }
+    }
+
+    func requestDeleteMarks(_ ids: some Collection<String>) {
+        let idSet = Set(ids)
+        let matched = marks.enumerated().filter { idSet.contains($0.element.id) }
+        guard !matched.isEmpty else { return }
+        if matched.count == 1 {
+            let (idx, m) = matched[0]
+            pendingDeleteMarksPrompt = DeleteMarksPrompt(ids: [m.id], singleNumber: idx + 1, singleTitle: markName(m))
+        } else {
+            pendingDeleteMarksPrompt = DeleteMarksPrompt(ids: matched.map(\.element.id), singleNumber: nil, singleTitle: nil)
+        }
+    }
+
+    func confirmPendingDeleteMarks() {
+        guard let prompt = pendingDeleteMarksPrompt else { return }
+        pendingDeleteMarksPrompt = nil
+        exitMarkSelectionMode()
+        deleteMarks(prompt.ids)
+    }
+
+    func cancelPendingDeleteMarks() {
+        pendingDeleteMarksPrompt = nil
+    }
+
+    /// Delete one or more markers together as one undoable step. They can come back (⌘Z, or 되돌리기 on the panel)
+    /// with everything they had: memos, bands, effect cards, requests and choices. Fixes remain in candidates.json
+    /// and rejoin them by marker id.
+    func deleteMarks(_ ids: some Collection<String>) {
+        let idSet = Set(ids)
+        let matched = marks.enumerated().filter { idSet.contains($0.element.id) }
+        guard !matched.isEmpty else { return }
+        let entries = matched.map { idx, m in
+            DeletedMark.Entry(mark: m, number: idx + 1, title: markName(m), wasOpen: selectedMarkID == m.id)
+        }
+        let removedIDs = Set(entries.map(\.mark.id))
+        marks.removeAll { removedIDs.contains($0.id) }
+        for id in removedIDs {
+            renderWork[id]?.cancel()
+            renderWork.removeValue(forKey: id)
+            renderAgain.remove(id)
+            renderAfterStop.remove(id)
+            renderFailed.removeValue(forKey: id)
+        }
+        if let r = renderingMarkID, removedIDs.contains(r) { renderingMarkID = nil }
+        if let sub = markDirectSubpageID, removedIDs.contains(sub) { markDirectSubpageID = nil }
+        if let openID = selectedMarkID, removedIDs.contains(openID) {
             selectedMarkID = nil; markFocused = false
             markDirectSubpageID = nil
             if looping, selection == nil { looping = false }   // it was looping this marker's range
         }
-        if activeSlot != 0, candidate(slot: activeSlot)?.mark_id == id {
+        if let closed = lastClosedMarkID, removedIDs.contains(closed) { lastClosedMarkID = nil }
+        if activeSlot != 0, let mid = candidate(slot: activeSlot)?.mark_id, removedIDs.contains(mid) {
             setActive(0)
         }
         saveMarks()
-        renderFailed.removeValue(forKey: id)
-        let d = DeletedMark(mark: m, number: i + 1, title: markName(m), wasOpen: wasOpen)
+        let d = DeletedMark(entries: entries)
         deletedMark = d
-        undoManager?.registerUndo(withTarget: self) { $0.restoreMark(d) }
+        undoManager?.registerUndo(withTarget: self) { $0.restoreMarks(d) }
         undoManager?.setActionName(String(localized: "마커 삭제"))
         syncCanUndo()
     }
 
-    /// Put a deleted marker back where it was (in time order), and reopen it if it was open.
-    func restoreMark(_ d: DeletedMark) {
-        guard !marks.contains(where: { $0.id == d.mark.id }) else { return }
-        // back at its number: a marker sharing its start must not swap places with it (numbers, ↑/↓ order)
-        marks.insert(d.mark, at: min(d.number - 1, marks.count))
+    /// Delete a marker. It can come back (⌘Z, or 되돌리기 on the panel) with everything it had: the memo, band,
+    /// effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
+    func deleteMark(_ id: String) {
+        deleteMarks([id])
+    }
+
+    /// Put deleted marker(s) back where they were (in time order), and reopen one if it was open.
+    func restoreMarks(_ d: DeletedMark) {
+        let ordered = d.entries.sorted { $0.number < $1.number }
+        var insertedCount = 0
+        for entry in ordered where !marks.contains(where: { $0.id == entry.mark.id }) {
+            marks.insert(entry.mark, at: min(max(0, entry.number - 1), marks.count))
+            insertedCount += 1
+        }
+        guard insertedCount > 0 else { return }
         if !zip(marks, marks.dropFirst()).allSatisfy({ $0.start <= $1.start }) {
             marks = marks.enumerated().sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
         }
         saveMarks()
-        if deletedMark?.mark.id == d.mark.id { deletedMark = nil }
+        if deletedMark?.token == d.token || deletedMark?.entries.map(\.mark.id) == d.entries.map(\.mark.id) {
+            deletedMark = nil
+        }
         // only as ⌘Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
         if let u = undoManager, u.isUndoing || u.isRedoing {
-            u.registerUndo(withTarget: self) { $0.deleteMark(d.mark.id) }
+            let ids = d.entries.map(\.mark.id)
+            u.registerUndo(withTarget: self) { $0.deleteMarks(ids) }
             u.setActionName(String(localized: "마커 삭제"))
         }
         syncCanUndo()
-        if d.wasOpen { selectMark(d.mark.id) }
-        status = String(localized: "마커를 되돌렸어요")
+        if let reopened = d.entries.first(where: \.wasOpen) { selectMark(reopened.mark.id) }
+        status = d.isBatch ? String(localized: "마커 \(insertedCount)개를 되돌렸어요") : String(localized: "마커를 되돌렸어요")
     }
 
-    /// 되돌리기 on the panel: ⌘Z when this delete is the last thing done, else put the marker back directly and
+    func restoreMark(_ d: DeletedMark) {
+        restoreMarks(d)
+    }
+
+    /// 되돌리기 on the panel: ⌘Z when this delete is the last thing done, else put the marker(s) back directly and
     /// drop older marker steps if needed (preserving newer undoable edits recorded after the delete).
     func undoDelete() {
         guard let d = deletedMark else { return }
         if let u = undoManager, u.canUndo, u.undoActionName == String(localized: "마커 삭제") {
             u.undo()
             syncCanUndo()
-            if marks.contains(where: { $0.id == d.mark.id }) { return }
+            if d.entries.allSatisfy({ e in marks.contains(where: { $0.id == e.mark.id }) }) { return }
         }
         if !d.commandZ || (undoManager?.canUndo == true && undoManager?.undoActionName == String(localized: "AI 마커 추가")) {
-            restoreMark(d)
+            restoreMarks(d)
             return
         }
         undoManager?.removeAllActions(withTarget: self)
-        restoreMark(d)
+        restoreMarks(d)
     }
 
     /// Open the reversible "이펙트로 직접 고치기" subpage for a marker.

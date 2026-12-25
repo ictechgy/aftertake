@@ -267,6 +267,37 @@ struct ContentView: View {
         } message: {
             Text(Self.sixStemNoticeText)
         }
+        .alert(
+            model.pendingDeleteMarksPrompt.map { prompt in
+                if let n = prompt.singleNumber {
+                    return String(localized: "마커 \(n)번을 삭제할까요?")
+                }
+                return String(localized: "선택한 마커 \(prompt.count)개를 삭제할까요?")
+            } ?? "",
+            isPresented: Binding(
+                get: { model.pendingDeleteMarksPrompt != nil },
+                set: { if !$0 { model.cancelPendingDeleteMarks() } }
+            ),
+            presenting: model.pendingDeleteMarksPrompt
+        ) { prompt in
+            Button(
+                prompt.count > 1
+                    ? String(localized: "마커 \(prompt.count)개 삭제")
+                    : String(localized: "마커 삭제"),
+                role: .destructive
+            ) {
+                model.confirmPendingDeleteMarks()
+            }
+            Button(String(localized: "취소"), role: .cancel) {
+                model.cancelPendingDeleteMarks()
+            }
+        } message: { prompt in
+            if let title = prompt.singleTitle, prompt.count == 1 {
+                Text("‘\(title)’ 마커를 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 복구할 수 있어요.")
+            } else {
+                Text("선택한 마커 \(prompt.count)개를 한 번에 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 한꺼번에 복구할 수 있어요.")
+            }
+        }
     }
 
     /// 6스템 분리 (연구용): what the user agrees to before HTDemucs-6s is downloaded.

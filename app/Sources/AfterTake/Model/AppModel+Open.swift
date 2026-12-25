@@ -53,6 +53,7 @@ extension AppModel {
         spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         activePanePage = nil; markDirectSubpageID = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
+        isSelectingMarks = false; selectedMarkIDsForDeletion = []; lastToggledDeletionMarkID = nil; pendingDeleteMarksPrompt = nil
         // a deleted marker belongs to the project it came from: never bring it back into another one
         let another = url != shownRoot
         if another {
@@ -73,7 +74,7 @@ extension AppModel {
         donorSearches = []; searchingDonorsMarkID = nil
         checkup = nil; dismissedFindings = []; checkingUp = false; checkupNotice = nil
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
-        splittingStems = false; localSplitMode = nil; importingMIDI = false
+        splittingStems = false; localSplitMode = nil; localModelSplitRunning = false; importingMIDI = false
         melody = nil; notePart = nil; pickedNote = nil
         if another { resetFolds() }
         tempo = nil; analyzingBeats = false

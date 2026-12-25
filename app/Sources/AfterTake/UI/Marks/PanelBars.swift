@@ -37,8 +37,13 @@ struct DeletedBar: View {
             if let d = model.deletedMark {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("마커 \(d.number) 삭제됨").font(.system(size: 12, weight: .semibold))
-                        Text(d.title).font(.system(size: 11)).opacity(0.75).lineLimit(1)
+                        if d.isBatch {
+                            Text("마커 \(d.count)개 삭제됨").font(.system(size: 12, weight: .semibold))
+                            Text(d.entries.map(\.title).joined(separator: ", ")).font(.system(size: 11)).opacity(0.75).lineLimit(1)
+                        } else {
+                            Text("마커 \(d.number) 삭제됨").font(.system(size: 12, weight: .semibold))
+                            Text(d.title).font(.system(size: 11)).opacity(0.75).lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 8)
                     Button { model.undoDelete() } label: {
@@ -58,7 +63,9 @@ struct DeletedBar: View {
                 .padding(12)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task(id: d.token) {
-                    Announce.say(String(localized: "마커 \(d.number) 삭제됨. ⌘Z로 되돌려요"))
+                    Announce.say(d.isBatch
+                                 ? String(localized: "마커 \(d.count)개 삭제됨. ⌘Z로 되돌려요")
+                                 : String(localized: "마커 \(d.number) 삭제됨. ⌘Z로 되돌려요"))
                     try? await Task.sleep(for: .seconds(8))
                     model.dismissDeleted(d.token)
                 }

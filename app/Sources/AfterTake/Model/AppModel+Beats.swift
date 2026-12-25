@@ -33,14 +33,17 @@ extension AppModel {
         marks = []; candidates = []; lines = []; words = []; lineSpans = []
         marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
         selection = nil; selectedMarkID = nil
+        activePanePage = nil; markDirectSubpageID = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
+        isSelectingMarks = false; selectedMarkIDsForDeletion = []; lastToggledDeletionMarkID = nil; pendingDeleteMarksPrompt = nil
         deletedMark = nil
+        checkup = nil; dismissedFindings = []; checkingUp = false; checkupNotice = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
         spareLoadingID = nil; spareListen = nil; archived = []
         resetFolds()
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
-        tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
+        tempo = nil; analyzingBeats = false; splittingStems = false; localSplitMode = nil; localModelSplitRunning = false; importingMIDI = false
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
         staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false

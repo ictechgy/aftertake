@@ -65,7 +65,7 @@ final class AppModel: ObservableObject {
     @Published var lines: [LyricLine] = []
     @Published var words: [FlatWord] = []
     @Published var lineSpans: [LineSpan] = []
-    @Published var marks: [Mark] = []
+    @Published var marks: [Mark] = [] { didSet { reconcileMarkListSelection() } }
     @Published var candidates: [Candidate] = [] { didSet { syncSpectrumPreference(); syncTakeFold() } }
     @Published var lyricsOffset: Double = 0
     /// 비슷한 곳 찾기: the engine's searches (suggestions.json), what the user dismissed, and the mark being searched.
@@ -174,7 +174,17 @@ final class AppModel: ObservableObject {
     @Published var showNoticesSheet = false
     @Published var showHelpSheet = false
     @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
+    struct DeleteMarksPrompt: Equatable {
+        let ids: [String]
+        let singleNumber: Int?
+        let singleTitle: String?
+        var count: Int { ids.count }
+    }
     @Published var markDirectSubpageID: String? = nil
+    @Published var isSelectingMarks = false
+    @Published var selectedMarkIDsForDeletion: Set<String> = []
+    var lastToggledDeletionMarkID: String? = nil
+    @Published var pendingDeleteMarksPrompt: DeleteMarksPrompt? = nil
     @Published var lastClosedMarkID: String?
     @Published var focusedFindingID: String?
     @Published var hasPlayedCurrentSong = false
@@ -427,6 +437,12 @@ final class AppModel: ObservableObject {
     @Published var selectionBand: ClosedRange<Double>? { didSet { applyBand() } }
     @Published var selectedMarkID: String? {
         didSet {
+            if markDirectSubpageID != nil, markDirectSubpageID != selectedMarkID {
+                markDirectSubpageID = nil
+            }
+            if selectedMarkID != nil, isSelectingMarks || !selectedMarkIDsForDeletion.isEmpty {
+                exitMarkSelectionMode()
+            }
             guard oldValue != selectedMarkID else { return }
             syncSpectrumPreference()
             syncTakeFold()
@@ -482,15 +498,33 @@ final class AppModel: ObservableObject {
         deletedMark?.commandZ = false
         syncCanUndo()
     }
-    /// The marker just deleted, for the panel's 되돌리기 (the same as ⌘Z) while it shows.
+    /// The marker(s) just deleted, for the panel's 되돌리기 (the same as ⌘Z) while it shows.
     struct DeletedMark: Equatable {
-        let mark: Mark
-        let number: Int
-        let title: String
-        let wasOpen: Bool
+        struct Entry: Equatable {
+            let mark: Mark
+            let number: Int
+            let title: String
+            let wasOpen: Bool
+        }
+        let entries: [Entry]
+        var mark: Mark { entries[0].mark }
+        var number: Int { entries[0].number }
+        var title: String { entries[0].title }
+        var wasOpen: Bool { entries[0].wasOpen }
+        var count: Int { entries.count }
+        var isBatch: Bool { entries.count > 1 }
         let token = UUID()
-        /// ⌘Z still brings it back first. False once AI marks came in after it: ⌘Z takes that batch back first.
+        /// ⌘Z still brings it back first. False once AI marks or field edits came in after it: ⌘Z takes those back first.
         var commandZ = true
+
+        init(entries: [Entry]) {
+            precondition(!entries.isEmpty)
+            self.entries = entries
+        }
+
+        init(mark: Mark, number: Int, title: String, wasOpen: Bool) {
+            self.entries = [Entry(mark: mark, number: number, title: title, wasOpen: wasOpen)]
+        }
     }
     @Published var deletedMark: DeletedMark?
     /// The project the marker steps in ⌘Z belong to (reopening the same one keeps them).
@@ -575,10 +609,12 @@ final class AppModel: ObservableObject {
     }
 
     func openTool(_ page: PanePage) {
+        exitMarkSelectionMode()
         activePanePage = page
     }
 
     func showTool(_ page: PanePage) {
+        exitMarkSelectionMode()
         activePanePage = page
     }
 

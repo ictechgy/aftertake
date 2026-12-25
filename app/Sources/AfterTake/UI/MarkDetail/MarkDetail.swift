@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+enum MarkDetailSectionTag: Hashable {
+    case askClaude, directEditLink, cardsSection, vocalRetake
+}
+
+struct MarkDetailSectionsKey: PreferenceKey {
+    static var defaultValue: Set<MarkDetailSectionTag> = []
+    static func reduce(value: inout Set<MarkDetailSectionTag>, nextValue: () -> Set<MarkDetailSectionTag>) {
+        value.formUnion(nextValue())
+    }
+}
+
 /// Unified marker detail page used by the right panel (`시안 A`: AI request card on top + 2×3 sound chips below,
 /// 16pt alignment, calm 16/15/14/13.5/12.5pt hierarchy with Korean line spacing).
 /// Entry priority is captured once per `(navigationGeneration, mark.id)` so late-arriving fixes
@@ -166,6 +177,13 @@ struct MarkDetail: View {
             repickSound = false
             entryMode = .compare
         }
+        .onChange(of: mark.requested) { old, new in
+            guard old != nil, new == nil,
+                  !Self.opensToCompare(model, mark),
+                  !model.isRenderPending(for: mark.id),
+                  model.renderFailed[mark.id] == nil else { return }
+            entryMode = Self.entryMode(model, mark)
+        }
         .onChange(of: model.cardsOpened) { _, _ in
             showCards()
         }
@@ -227,9 +245,9 @@ struct MarkDetail: View {
                     }
                 }
                 Divider()
-                Button("마커 삭제", role: .destructive) {
+                Button("마커 삭제…", role: .destructive) {
                     memoFocused = false
-                    model.deleteMark(mark.id)
+                    model.requestDeleteMarks([mark.id])
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -369,12 +387,29 @@ struct MarkDetail: View {
         CardsSection(model: model, mark: mark)
     }
 
+    static func subpagePreviewSelection(
+        activeSlot: Int,
+        activeCandidateID: String?,
+        previewCandidateID: String,
+        hearingRemoved: Bool
+    ) -> Int? {
+        if activeSlot == 0 { return 0 }
+        return (activeCandidateID == previewCandidateID && !hearingRemoved) ? 1 : nil
+    }
+
     private func subpagePreviewBar(fixes: [Candidate]) -> some View {
         let previewFix = model.cardCandidate(for: mark.id) ?? fixes.first
         let rendering = model.isRenderPending(for: mark.id)
         return EasyGroup {
             HStack(spacing: 8) {
                 if let previewFix {
+                    let activeCand = model.activeSlot == 0 ? nil : model.candidate(slot: model.activeSlot)
+                    let selectedPreview = Self.subpagePreviewSelection(
+                        activeSlot: model.activeSlot,
+                        activeCandidateID: activeCand?.id,
+                        previewCandidateID: previewFix.id,
+                        hearingRemoved: model.hearingRemoved
+                    )
                     Text("미리듣기")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(Color(Theme.sub))
@@ -383,19 +418,19 @@ struct MarkDetail: View {
                     }
                     Spacer(minLength: 6)
                     Segmented(
-                        items: [(0, String(localized: "원본")), (1, String(localized: "수정본"))],
-                        selection: Binding(
-                            get: { model.activeSlot == 0 ? 0 : 1 },
+                        items: [(Int?(0), String(localized: "원본")), (Int?(1), String(localized: "수정본"))],
+                        selection: Binding<Int?>(
+                            get: { selectedPreview },
                             set: { v in
                                 if v == 0 {
                                     model.listen(to: nil, at: mark.id)
-                                } else {
-                                    model.listen(to: previewFix, at: mark.id)
+                                } else if v == 1 {
+                                    model.listen(to: previewFix, at: mark.id, removed: false)
                                 }
                             }
                         ),
                         compact: true,
-                        tints: [1: Theme.candidate]
+                        tints: [Int?(1): Theme.candidate]
                     )
                     .fixedSize()
                 } else if rendering {
@@ -474,10 +509,22 @@ struct MarkDetail: View {
         } else if model.easyOutside(mark) != nil {
             outsideSection(compact: false)
         } else if mark.requested == nil {
-            if mark.chain != nil {
-                CardsSection(model: model, mark: mark)
+            if Self.entryMode(model, mark) == .directEdit {
+                directEditBody(
+                    fixes: fixes,
+                    shelved: shelved,
+                    resolved: resolved,
+                    hasComparable: hasComparable,
+                    isChosenMissing: isChosenMissing
+                )
             } else {
-                soundPickerBlock(again: false)
+                askBody(
+                    fixes: fixes,
+                    shelved: shelved,
+                    resolved: resolved,
+                    hasComparable: hasComparable,
+                    isChosenMissing: isChosenMissing
+                )
             }
         }
         if mark.requested != nil {
@@ -531,18 +578,28 @@ struct MarkDetail: View {
         isChosenMissing: Bool
     ) -> some View {
         if repickSound {
-            soundPickerBlock(again: false)
-        } else if model.easyOutside(mark) != nil {
-            outsideSection(compact: false)
-        } else if model.isRenderPending(for: mark.id) {
-            makingCard
-        } else if let err = model.renderFailed[mark.id] {
-            renderFailureCard(err)
-        } else if !hasComparable {
-            soundPickerBlock(again: false)
-        }
-        if hasComparable {
-            compareBlock(fixes: fixes, shelved: shelved, resolved: resolved, isChosenMissing: isChosenMissing)
+            soundPickerBlock(again: mark.chain != nil)
+        } else {
+            if hasComparable {
+                compareBlock(fixes: fixes, shelved: shelved, resolved: resolved, isChosenMissing: isChosenMissing)
+            }
+            if !resolved {
+                AskClaude(
+                    model: model,
+                    mark: mark,
+                    hasFixes: !fixes.isEmpty,
+                    resolved: resolved,
+                    note: $note,
+                    memoFocused: $memoFocused,
+                    primaryAction: !hasComparable
+                )
+            }
+            if model.isRenderPending(for: mark.id) {
+                makingCard
+            } else if let err = model.renderFailed[mark.id] {
+                renderFailureCard(err)
+            }
+            outsideSection(compact: hasComparable)
         }
     }
 
@@ -909,6 +966,7 @@ struct MarkDetail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .preference(key: MarkDetailSectionsKey.self, value: [.directEditLink])
     }
 
     private var pointNudgeButtons: some View {
@@ -949,12 +1007,26 @@ struct MarkDetail: View {
 
     private func outsideSection(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            VocalRetakeButton(model: model, mark: mark, prominent: true)
+            VocalRetakeButton(model: model, mark: mark, prominent: false)
+                .preference(key: MarkDetailSectionsKey.self, value: [.vocalRetake])
             if !compact {
-                Button("소리 · AI 요청으로 바꾸기") {
-                    model.clearEasyOutside(mark.id)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) {
+                        askFooterLinks
+                        Button("소리 칩으로 고르기") {
+                            withAnimation(.easeOut(duration: 0.15)) { repickSound = true }
+                        }
+                        .buttonStyle(TextButtonStyle(size: 12.5))
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        askFooterLinks
+                        Button("소리 칩으로 고르기") {
+                            withAnimation(.easeOut(duration: 0.15)) { repickSound = true }
+                        }
+                        .buttonStyle(TextButtonStyle(size: 12.5))
+                    }
                 }
-                .buttonStyle(TextButtonStyle(size: 12.5))
             }
         }
     }
@@ -975,7 +1047,7 @@ struct MarkDetail: View {
         case .compare:
             return compareAIOpen
         case .outside:
-            return false
+            return !repickSound
         }
     }
 

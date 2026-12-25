@@ -603,6 +603,17 @@ final class TimelineContainer: NSView {
     }
 }
 
+struct StageButtonFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private enum StageCoordSpace {
+    case bar
+}
+
 /// Fixed top-left 40pt stage control bar kept at the exact same coordinates in open and closed modes:
 /// `[정밀 보기 (켜짐/꺼짐)] [스템 분리 ▾ / 스템 N ▾]` (+ subtle hint when closed and wide enough).
 struct StageControlBar: View {
@@ -644,6 +655,15 @@ struct StageControlBar: View {
                   : String(localized: "확대 파형, 수정본 비교 줄, 스펙트로그램과 스템을 아래에 열어요 (⌘0)"))
             .accessibilityLabel(String(localized: "정밀 보기"))
             .accessibilityValue(detailOpen ? String(localized: "펼쳐짐") : String(localized: "접힘"))
+            .accessibilityIdentifier("stage.detailToggle")
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: StageButtonFramesKey.self,
+                        value: ["detail": proxy.frame(in: .named(StageCoordSpace.bar))]
+                    )
+                }
+            )
 
             Button { showStemsPopover.toggle() } label: {
                 HStack(spacing: 3) {
@@ -682,8 +702,18 @@ struct StageControlBar: View {
             }
             .help(String(localized: "보컬·악기 스템 분리 및 관리"))
             .accessibilityLabel(parts.isEmpty ? String(localized: "스템 분리") : String(localized: "스템 \(parts.count)개"))
+            .accessibilityIdentifier("stage.stemsToggle")
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: StageButtonFramesKey.self,
+                        value: ["stems": proxy.frame(in: .named(StageCoordSpace.bar))]
+                    )
+                }
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .coordinateSpace(name: StageCoordSpace.bar)
         .overlay(alignment: .leading) {
             GeometryReader { geo in
                 if !detailOpen && geo.size.width > 220 {
@@ -3039,7 +3069,7 @@ final class TimelineContentView: NSView {
     override func mouseDown(with e: NSEvent) {
         guard let model else { return }
         window?.makeFirstResponder(self)
-        if let notice = model.checkupNotice, notice != .running {
+        if model.checkupNotice != nil {
             model.checkupNotice = nil
         }
         let p = convert(e.locationInWindow, from: nil)
@@ -3396,7 +3426,12 @@ final class TimelineContentView: NSView {
             else { model.seek(model.cursor + dir * (shift ? 0.1 : 1)) }
             return
         case 51, 117:                                               // delete
-            if let id = model.selectedMarkID, model.markFocused { model.deleteMark(id) }
+            if let id = model.selectedMarkID, model.markFocused {
+                model.deleteMark(id)
+            } else if model.selectedMarkID == nil, model.activePanePage == nil,
+                      model.isSelectingMarks, !model.selectedMarkIDsForDeletion.isEmpty {
+                model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
+            }
             return
         case 125, 126:                                              // down, up: the next or previous marker
             model.openAdjacentMark(e.keyCode == 125 ? 1 : -1)
@@ -3439,6 +3474,10 @@ final class TimelineContentView: NSView {
             }
             if model.markDirectSubpageID != nil {
                 model.closeDirectEditSubpage()
+                return
+            }
+            if model.selectedMarkID == nil, model.activePanePage == nil, model.isSelectingMarks {
+                model.exitMarkSelectionMode()
                 return
             }
             model.closeMark()

@@ -62,6 +62,7 @@ struct AskClaude: View {
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.well)))
             }
         }
+        .preference(key: MarkDetailSectionsKey.self, value: [.askClaude])
     }
 
     @ViewBuilder
@@ -105,13 +106,31 @@ struct AskClaude: View {
             if let note {
                 memoInput(note)
             }
-            HStack(spacing: 12) {
-                Button("연결 방법") { model.showSetupGuide = true }
-                    .buttonStyle(PanelActionButtonStyle(kind: .plain))
-                Button("목록에 먼저 담기") { model.request(mark.id) }
-                    .buttonStyle(TextButtonStyle(size: 12.5))
-                    .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
-                Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Button("연결 방법") { model.showSetupGuide = true }
+                        .buttonStyle(PanelActionButtonStyle(kind: .plain))
+                    Button("목록에 먼저 담기") { model.request(mark.id) }
+                        .buttonStyle(TextButtonStyle(size: 12.5))
+                        .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
+                    Button("요청문 복사") { model.copyRequest(mark) }
+                        .buttonStyle(TextButtonStyle(size: 12.5))
+                        .help("AI 대화창에 붙여 넣을 요청문 복사")
+                    Spacer(minLength: 0)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Button("연결 방법") { model.showSetupGuide = true }
+                        .buttonStyle(PanelActionButtonStyle(kind: .plain))
+                    HStack(spacing: 12) {
+                        Button("목록에 먼저 담기") { model.request(mark.id) }
+                            .buttonStyle(TextButtonStyle(size: 12.5))
+                            .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
+                        Button("요청문 복사") { model.copyRequest(mark) }
+                            .buttonStyle(TextButtonStyle(size: 12.5))
+                            .help("AI 대화창에 붙여 넣을 요청문 복사")
+                        Spacer(minLength: 0)
+                    }
+                }
             }
         } else {
             Text("목록에 담고, 연결한 AI에게 고쳐 달라고 말하면 돼요.")

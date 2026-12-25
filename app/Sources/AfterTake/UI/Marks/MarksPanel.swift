@@ -578,35 +578,73 @@ private struct MarksHeading: View {
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
                 .fixedSize()
             } else {
-                HStack(spacing: 8) {
-                    Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if n.toChoose > 0 {
-                        Button(String(localized: "선택 필요 \(n.toChoose)")) {
-                            model.openNextToChoose()
+                if model.isSelectingMarks && !model.marks.isEmpty {
+                    let allSelected = model.selectedMarkIDsForDeletion.count == model.marks.count
+                    let selectedCount = model.selectedMarkIDsForDeletion.count
+                    Button(allSelected ? String(localized: "전체 해제") : String(localized: "전체 선택")) {
+                        model.toggleSelectAllMarksForDeletion()
+                    }
+                    .buttonStyle(TextButtonStyle(size: 12.5))
+                    .lineLimit(1)
+                    .fixedSize()
+                    Spacer(minLength: 6)
+                    HStack(spacing: 8) {
+                        Button(role: .destructive) {
+                            model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
+                        } label: {
+                            Text(selectedCount > 0 ? String(localized: "삭제 (\(selectedCount))") : String(localized: "삭제"))
+                                .lineLimit(1)
                         }
-                        .buttonStyle(TextButtonStyle(size: 12))
-                        .lineLimit(1)
+                        .buttonStyle(DestructiveOutlineButtonStyle())
+                        .disabled(selectedCount == 0)
                         .fixedSize()
-                        .help(String(localized: "수정본을 골라야 하는 마커를 차례로 열어요"))
+                        .accessibilityLabel(selectedCount > 0 ? String(localized: "선택한 마커 \(selectedCount)개 삭제") : String(localized: "선택한 마커 삭제"))
+                        Button("완료") { model.exitMarkSelectionMode() }
+                            .buttonStyle(OutlineButtonStyle())
+                            .fixedSize()
+                            .help(String(localized: "마커 선택 끝내기 (Esc)"))
                     }
-                }
-                Spacer(minLength: 8)
-                Button { model.addMark() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("마커 추가")
+                } else {
+                    HStack(spacing: 8) {
+                        Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
                             .lineLimit(1)
+                            .truncationMode(.tail)
+                        if n.toChoose > 0 {
+                            Button(String(localized: "선택 필요 \(n.toChoose)")) {
+                                model.openNextToChoose()
+                            }
+                            .buttonStyle(TextButtonStyle(size: 12))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .help(String(localized: "수정본을 골라야 하는 마커를 차례로 열어요"))
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 8) {
+                        if !model.marks.isEmpty {
+                            Button("선택") { model.enterMarkSelectionMode() }
+                                .buttonStyle(TextButtonStyle(size: 12.5))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .help(String(localized: "마커를 여러 개 골라 한 번에 삭제해요"))
+                                .accessibilityIdentifier("marks.selectModeButton")
+                        }
+                        Button { model.addMark() } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("마커 추가")
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(OutlineButtonStyle())
+                        .fixedSize()
+                        .help("재생 위치나 선택한 구간에 마커 추가 (M)")
+                        .accessibilityLabel(String(localized: "마커 추가"))
                     }
                 }
-                .buttonStyle(OutlineButtonStyle())
-                .fixedSize()
-                .help("재생 위치나 선택한 구간에 마커 추가 (M)")
-                .accessibilityLabel(String(localized: "마커 추가"))
             }
         }
         .padding(.horizontal, 16)
@@ -643,5 +681,20 @@ private struct HeadingNavButton: View {
         .opacity(enabled ? 1 : 0.35)
         .fixedSize()
         .accessibilityLabel(title)
+    }
+}
+
+private struct DestructiveOutlineButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.72) {
+            configuration.label
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.accentText))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5.5)
+                .background(shape.fill(Color(Theme.accent).opacity(0.08)))
+                .overlay(shape.strokeBorder(Color(Theme.accent).opacity(0.35), lineWidth: 1))
+        }
     }
 }

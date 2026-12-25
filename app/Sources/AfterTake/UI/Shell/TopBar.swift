@@ -449,31 +449,36 @@ private struct TopBarMorePopover: View {
                     .buttonStyle(PopoverRowStyle())
 
                     if showOrphans {
-                        ForEach(model.orphanedCandidates) { c in
-                            let name = model.title(of: c)
-                            let isArchived = model.archived.contains(c.id)
-                            Button {
-                                close()
-                                if isArchived { model.unarchive([c]) }
-                                model.listen(to: c, at: nil, removed: false, focus: false)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Text(name)
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Color(Theme.ink))
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    Text(isArchived ? String(localized: "꺼내기") : String(localized: "듣기"))
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(Color(Theme.sub))
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(model.orphanedCandidates) { c in
+                                    let name = model.title(of: c)
+                                    let isArchived = model.archived.contains(c.id)
+                                    Button {
+                                        close()
+                                        if isArchived { model.unarchive([c]) }
+                                        model.listen(to: c, at: nil, removed: false, focus: false)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(name)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(Color(Theme.ink))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(isArchived ? String(localized: "꺼내기") : String(localized: "듣기"))
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(Color(Theme.sub))
+                                        }
+                                        .padding(.leading, 38)
+                                        .padding(.trailing, 12)
+                                        .frame(height: 30)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(PopoverRowStyle())
                                 }
-                                .padding(.leading, 38)
-                                .padding(.trailing, 12)
-                                .frame(height: 30)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(PopoverRowStyle())
                         }
+                        .frame(maxHeight: min(CGFloat(model.orphanedCandidates.count) * 30, 180))
                     }
                 }
             }

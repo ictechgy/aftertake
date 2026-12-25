@@ -151,6 +151,7 @@ struct CardsSection: View {
                 withAnimation(.easeOut(duration: 0.15)) { showAdvanced = true }
             }
         }
+        .preference(key: MarkDetailSectionsKey.self, value: [.cardsSection])
     }
 
     private func shortTag(for kind: CardKind) -> String {

@@ -15,6 +15,7 @@ extension AppModel {
             || showNoticesSheet || showHelpSheet || vocalRetakeMark != nil
             || pendingStemAction != nil || showBeatBetaAlert || showLinkComingSoonAlert
             || showFirstLaunchLanguageSheet || showLanguageRelaunchAlert
+            || pendingDeleteMarksPrompt != nil
     }
 
     // MARK: notices before features that are not finished (beat beta, iPhone link)

@@ -137,55 +137,125 @@ struct MarkRow: View {
     var isRecentlyClosed = false
     let open: () -> Void
     @State private var hover = false
+    @State private var trashHover = false
 
     var body: some View {
         let state = model.state(of: mark)
         let done = model.isFinished(mark)
         let memo = AppModel.memoTitle(mark)
         let hollow: Bool = { if case .fixes = state { return false }; return true }()
-        let rowBG: Color = selected
+        let selecting = model.isSelectingMarks
+        let isChecked = selecting && model.selectedMarkIDsForDeletion.contains(mark.id)
+        let rowBG: Color = isChecked
             ? Color(Theme.selected)
-            : isNextToChoose
-                ? Color(Theme.markTone).opacity(0.08)
-                : isRecentlyClosed
-                    ? Color(Theme.selected).opacity(0.55)
-                    : Color(Theme.ink).opacity(hover ? 0.05 : 0)
-        Button(action: open) {
-            HStack(spacing: 9) {
-                NumberPin(number: number, done: done, hollow: hollow)
-                Text(memo ?? model.describe(mark))
-                    .font(.system(size: 13.5, weight: isNextToChoose ? .semibold : .medium))
-                    .foregroundStyle(Color(done && !selected ? Theme.sub : Theme.ink))
-                    .lineLimit(1).truncationMode(.tail)
-                if mark.source == "ai" { AITag(size: 11) }
-                Spacer(minLength: 6)
-                Text(verbatim: Fmt.cs(mark.start)).font(Theme.digits(12)).foregroundStyle(Color(Theme.sub))
-                    .lineLimit(1).fixedSize()
-                Group {
-                    if case .fixes = state {
-                        Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(12, weight: .medium))
-                            .foregroundStyle(Color(Theme.ink))
-                    } else if case .chosenMissing = state {
-                        Text("지워짐").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.accentText))
-                    } else if case .chosen = state {
-                        Text("선택됨").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.heardText))
-                    } else if case .keptOriginal = state {
-                        Text("원본 유지").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+            : selected
+                ? Color(Theme.selected)
+                : isNextToChoose
+                    ? Color(Theme.markTone).opacity(0.08)
+                    : isRecentlyClosed
+                        ? Color(Theme.selected).opacity(0.55)
+                        : Color(Theme.ink).opacity(hover ? 0.05 : 0)
+        HStack(spacing: 0) {
+            Button {
+                if selecting {
+                    let shift = NSApp.currentEvent?.modifierFlags.contains(.shift) == true
+                    model.toggleMarkForDeletion(mark.id, extendRange: shift)
+                } else {
+                    open()
+                }
+            } label: {
+                HStack(spacing: 9) {
+                    if selecting {
+                        let box = RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                        ZStack {
+                            box.fill(Color(isChecked ? Theme.ink : Theme.lane))
+                            if isChecked {
+                                CheckGlyph()
+                                    .stroke(Color(Theme.primaryInk), style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+                                    .frame(width: 9, height: 9)
+                            } else {
+                                box.strokeBorder(Color(Theme.edge), lineWidth: 1.2)
+                            }
+                        }
+                        .frame(width: 16, height: 16)
+                        .accessibilityHidden(true)
+                    }
+                    NumberPin(number: number, done: done, hollow: hollow)
+                    Text(memo ?? model.describe(mark))
+                        .font(.system(size: 13.5, weight: isNextToChoose ? .semibold : .medium))
+                        .foregroundStyle(Color(done && !selected && !isChecked ? Theme.sub : Theme.ink))
+                        .lineLimit(1).truncationMode(.tail)
+                    if mark.source == "ai" { AITag(size: 11) }
+                    Spacer(minLength: 6)
+                    Text(verbatim: Fmt.cs(mark.start)).font(Theme.digits(12)).foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1).fixedSize()
+                    Group {
+                        if case .fixes = state {
+                            Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(12, weight: .medium))
+                                .foregroundStyle(Color(Theme.ink))
+                        } else if case .chosenMissing = state {
+                            Text("지워짐").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.accentText))
+                        } else if case .chosen = state {
+                            Text("선택됨").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.heardText))
+                        } else if case .keptOriginal = state {
+                            Text("원본 유지").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                        }
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .frame(width: selecting ? 74 : 64, alignment: .trailing)
+                }
+                .padding(.leading, 16)
+                .padding(.trailing, selecting ? 16 : 4)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label(state, memo))
+            .accessibilityValue(selecting ? (isChecked ? String(localized: "선택됨") : String(localized: "선택 안 됨")) : "")
+            .accessibilityAddTraits((selecting ? isChecked : selected) ? [.isButton, .isSelected] : .isButton)
+
+            if !selecting {
+                Button {
+                    model.requestDeleteMarks([mark.id])
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color(trashHover ? Theme.accentText : Theme.sub))
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.accent).opacity(trashHover ? 0.12 : 0)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hover || trashHover ? 1 : 0)
+                .onHover { trashHover = $0 }
+                .padding(.trailing, 10)
+                .help(String(localized: "마커 삭제…"))
+                .accessibilityLabel(String(localized: "마커 \(number) 삭제"))
+            }
+        }
+        .background(rowBG)
+        .onHover { hover = $0 }
+        .contextMenu {
+            if !selecting {
+                Button("마커 열기") { open() }
+                if model.marks.count > 1 {
+                    Button("여러 개 선택…") { model.enterMarkSelectionMode(preselecting: mark.id) }
+                }
+                Divider()
+                Button("마커 삭제…", role: .destructive) { model.requestDeleteMarks([mark.id]) }
+            } else {
+                Button(isChecked ? String(localized: "선택 해제") : String(localized: "선택")) {
+                    model.toggleMarkForDeletion(mark.id)
+                }
+                if !model.selectedMarkIDsForDeletion.isEmpty {
+                    Divider()
+                    Button(String(localized: "선택한 마커 \(model.selectedMarkIDsForDeletion.count)개 삭제…"), role: .destructive) {
+                        model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
                     }
                 }
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .frame(width: 74, alignment: .trailing)
             }
-            .padding(.horizontal, 16)
-            .frame(maxHeight: .infinity)
-            .background(rowBG)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label(state, memo))
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     private func label(_ state: AppModel.MarkState, _ memo: String?) -> String {

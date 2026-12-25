@@ -386,12 +386,11 @@ extension AppModel {
         refreshEnvironmentStatus(force: false)
         guard engineReady else { return }
         autoCheckupTriedRoot = root
-        runCheckup()
+        runCheckup(userStarted: false)
     }
 
     /// Compatibility entry point: now delegates to the mode-independent project-load checkup.
     func easyOpened() {
-        autoCheckupTriedRoot = root
-        runCheckup(userStarted: false)
+        autoCheckupIfNeeded(allowInTests: true)
     }
 }
