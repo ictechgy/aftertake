@@ -653,6 +653,7 @@ final class TimelineContainer: NSView {
     private func placeTakeBar() {
         let L = content.layout
         let top = L.pinnedHeight
+        takeHost.isHidden = !L.detailOpen
         takeHost.frame = CGRect(x: content.detailGutter, y: top, width: content.detailWidth,
                                 height: max(0, bounds.height - top))
         let visible = L.detailOpen && L.takeCount > 0 && L.takeHeaderRect.maxY > top
@@ -1365,8 +1366,10 @@ final class TimelineContentView: NSView {
     private var stereoBusy: PCM?
     private var diff: (original: PCM, fixed: PCM, frames: Range<Int>, peaks: DiffPeaks)?
     private var diffBusy: (PCM, PCM, Range<Int>)?
-    /// Top whole-song overview (EasyStage.swift): what was last drawn, for the playhead overlay and for clicks.
+    /// Top whole-song overview (EasyStage.swift): what was last laid out/drawn, for the playhead overlay and clicks.
     var easyBars: [(rect: CGRect, plain: Bool)] = []
+    var easyBarColors: [NSColor] = []
+    var easyOverviewKey: EasyOverviewKey?
     var easyHits: [EasyPlaceHit] = []
     var easyLyricRow: [(line: LineSpan, x: CGFloat, width: CGFloat)] = []
     var easyLyricWidths: [String: CGFloat] = [:]
@@ -1672,7 +1675,7 @@ final class TimelineContentView: NSView {
         if time > viewStart + visible * 0.95 || time < viewStart {
             viewStart = time - visible * 0.05
             clampView()
-            needsDisplay = true
+            redrawAll()
         }
     }
 
@@ -1680,7 +1683,10 @@ final class TimelineContentView: NSView {
         let wasFit = abs(pps - minPPS) < 1e-6
         super.setFrameSize(newSize)
         if wasFit { pps = minPPS }
+        easyOverviewKey = nil
         clampView()
+        needsDisplay = true
+        superview?.subviews.forEach { $0.needsDisplay = true }
     }
 
     func zoom(by factor: Double, around px: CGFloat) {

@@ -1065,6 +1065,81 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "{name} をダウンロード中… {mb} MB",
         "zh-Hans": "正在下载 {name}… {mb} MB",
     },
+    "{name} 연결이 끊겨 이어서 다시 받아요… ({mb} MB 받음)": {
+        "en": "Connection interrupted while downloading {name}; resuming… ({mb} MB received)",
+        "ja": "{name} の接続が切れたため、続きから再開します…（{mb} MB 取得済み）",
+        "zh-Hans": "下载 {name} 时连接中断，正在断点续传…（已下载 {mb} MB）",
+    },
+    "{name} 응답이 지연돼 다시 시도해요… ({attempt}/{total})": {
+        "en": "No response yet for {name}; retrying… ({attempt}/{total})",
+        "ja": "{name} の応答が遅れているため再試行します…（{attempt}/{total}）",
+        "zh-Hans": "{name} 响应超时，正在重试…（{attempt}/{total}）",
+    },
+    "{name} 내려받기가 시간 초과로 중단됐어요. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Downloading {name} timed out. Check your network connection and try again.",
+        "ja": "{name} のダウンロードがタイムアウトしました。ネットワーク状態を確認してからもう一度お試しください。",
+        "zh-Hans": "下载 {name} 超时已中断。请检查网络连接后重试。",
+    },
+    "보안 연결(SSL) 인증서를 확인하지 못해 {name} 파일을 내려받지 못했어요. 시스템 날짜·시간이나 네트워크 보안 설정을 확인해 주세요.": {
+        "en": "Could not verify the secure (SSL) certificate while downloading {name}. Check your system date/time or network security settings.",
+        "ja": "安全な接続（SSL）の証明書を確認できず、{name} をダウンロードできませんでした。システムの日時やネットワークのセキュリティ設定を確認してください。",
+        "zh-Hans": "无法验证安全连接（SSL）证书，未能下载 {name}。请检查系统日期和时间或网络安全设置。",
+    },
+    "다운로드 서버에서 {name} 파일을 찾거나 접근할 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "Could not find or access {name} on the download server (HTTP {code}). Please try again later.",
+        "ja": "ダウンロードサーバーで {name} が見つからないかアクセスできませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "无法在下载服务器上找到或访问 {name}（HTTP {code}）。请稍后重试。",
+    },
+    "다운로드 서버 요청이 몰려 {name} 파일을 잠시 받을 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "The download server is busy right now, so {name} couldn't be downloaded (HTTP {code}). Please try again shortly.",
+        "ja": "ダウンロードサーバーへのアクセスが集中しているため、{name} を一時的に取得できませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "下载服务器当前请求过多，暂时无法下载 {name}（HTTP {code}）。请稍后重试。",
+    },
+    "다운로드 서버 응답이 불안정해 {name} 파일을 받지 못했어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "The download server returned an unstable response while fetching {name} (HTTP {code}). Please try again shortly.",
+        "ja": "ダウンロードサーバーの応答が不安定なため、{name} を取得できませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "下载服务器响应不稳定，未能下载 {name}（HTTP {code}）。请稍后重试。",
+    },
+    "다운로드 서버 주소를 찾지 못해 {name} 파일을 내려받지 못했어요. 인터넷 연결이나 DNS 설정을 확인해 주세요.": {
+        "en": "Could not look up the download server address for {name}. Check your internet connection or DNS settings.",
+        "ja": "ダウンロードサーバーのアドレスが見つからず、{name} をダウンロードできませんでした。インターネット接続や DNS 設定を確認してください。",
+        "zh-Hans": "无法解析下载服务器地址，未能下载 {name}。请检查网络连接或 DNS 设置。",
+    },
+    "네트워크 연결이 끊겨 {name} 파일을 끝까지 내려받지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.": {
+        "en": "The network connection dropped before {name} finished downloading. Check your internet connection and try again.",
+        "ja": "ネットワーク接続が切れたため、{name} を最後までダウンロードできませんでした。インターネット接続を確認してからもう一度お試しください。",
+        "zh-Hans": "网络连接中断，未能完成下载 {name}。请检查网络连接后重试。",
+    },
+    "저장 공간이 부족해 {name} 파일을 내려받지 못했어요. 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.": {
+        "en": "Not enough disk space to download {name}. Free up some space and try again.",
+        "ja": "空き容量が不足しているため {name} をダウンロードできませんでした。ディスクの空き容量を確保してからもう一度お試しください。",
+        "zh-Hans": "磁盘空间不足，无法下载 {name}。请清理空间后重试。",
+    },
+    "{name} 파일을 저장하지 못했어요. 폴더 권한이나 저장 공간을 확인해 주세요.": {
+        "en": "Could not save {name}. Check folder permissions and available disk space.",
+        "ja": "{name} を保存できませんでした。フォルダの権限や空き容量を確認してください。",
+        "zh-Hans": "无法保存 {name}。请检查文件夹权限和可用磁盘空间。",
+    },
+    "압축 파일을 풀지 못했어요 ({name}). 다시 시도해 주세요.": {
+        "en": "Could not extract the archive ({name}). Please try again.",
+        "ja": "アーカイブを展開できませんでした（{name}）。もう一度お試しください。",
+        "zh-Hans": "无法解压文件（{name}）。请重试。",
+    },
+    "저장 공간이 부족해 외부 러너 패키지를 설치하지 못했어요. 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.": {
+        "en": "Not enough disk space to install the external runner packages. Free up some space and try again.",
+        "ja": "空き容量が不足しているため、外部ランナーのパッケージをインストールできませんでした。ディスクの空き容量を確保してからもう一度お試しください。",
+        "zh-Hans": "磁盘空间不足，无法安装外部运行器软件包。请清理空间后重试。",
+    },
+    "패키지 빌드에 필요한 Xcode Command Line Tools를 찾지 못했어요. 터미널에서 xcode-select --install을 실행한 뒤 다시 시도해 주세요.": {
+        "en": "Could not find the Xcode Command Line Tools needed to build packages. Run xcode-select --install in Terminal and try again.",
+        "ja": "パッケージのビルドに必要な Xcode Command Line Tools が見つかりませんでした。ターミナルで xcode-select --install を実行してからもう一度お試しください。",
+        "zh-Hans": "未找到构建软件包所需的 Xcode Command Line Tools。请在终端运行 xcode-select --install 后重试。",
+    },
+    "패키지를 내려받는 중 네트워크 연결이 불안정하거나 시간이 초과됐어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.": {
+        "en": "The network connection became unstable or timed out while downloading packages. Check your internet connection and try again.",
+        "ja": "パッケージのダウンロード中にネットワーク接続が不安定になったか、タイムアウトしました。インターネット接続を確認してからもう一度お試しください。",
+        "zh-Hans": "下载软件包时网络连接不稳定或超时。请检查网络连接后重试。",
+    },
     "AFTERTAKE_UV가 가리키는 uv 실행 파일이 없어요: {path}": {
         "en": "AFTERTAKE_UV does not point to a uv executable: {path}",
         "ja": "AFTERTAKE_UV が指す uv 実行ファイルがありません：{path}",

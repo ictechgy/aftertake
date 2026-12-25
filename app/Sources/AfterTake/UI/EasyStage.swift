@@ -51,6 +51,31 @@ struct EasyPlaceHit {
     var label: CGRect
 }
 
+struct EasyPlaceKey: Equatable {
+    let id: String
+    let start: Double
+    let end: Double
+    let done: Bool
+    let isFindingOnly: Bool
+    let label: String
+}
+
+struct EasyOverviewKey: Equatable {
+    let boundsWidth: CGFloat
+    let overviewHeight: CGFloat
+    let left: CGFloat
+    let width: CGFloat
+    let isCompact: Bool
+    let duration: Double
+    let peaksCount: Int
+    let peaksTop: Float
+    let sampleRate: Double
+    let openPlaceID: String?
+    let places: [EasyPlaceKey]
+    let easyDrag: ClosedRange<Double>?
+    let lineSpansCount: Int
+}
+
 extension TimelineContentView {
     var easyStage: EasyStage {
         let ovBounds = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
@@ -78,28 +103,44 @@ extension TimelineContentView {
         }?.id
     }
 
-    /// Draws the top whole-song overview pane using `overviewLeft`, `overviewWidth`, and `overviewX` exclusively.
-    func drawOverviewStage(_ ctx: CGContext, _ model: AppModel) {
+    /// Recomputes `easyHits`, `easyBars`, `easyBarColors`, and `easyLyricRow` whenever the overview geometry or data
+    /// changes so `PlayheadOverlay` never draws the previous mode's bars if Core Animation draws it before `content`.
+    @discardableResult
+    func ensureOverviewLayout(_ model: AppModel) -> EasyStage {
         let S = easyStage
         let left = overviewLeft
         let right = left + overviewWidth
-        let paneRect = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
-        ctx.setFillColor(Theme.canvas.cgColor)
-        ctx.fill(paneRect)
-        if S.isCompact {
-            ctx.setFillColor(Theme.surface.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: detailGutter, height: layout.overviewHeight))
-        }
-
-        if S.isCompact {
-            drawCompactOverviewHeader(ctx, S, left: left, right: right, model: model)
-        } else {
-            drawEasyRuler(ctx, S, left: left, right: right, model: model)
-        }
-
         let places = model.easyPlaces
         let open = easyOpenPlace(places, model)
-        // the bands, under the bars
+        let pk = model.peaks[0]
+        let sr = model.player?.source(0)?.sampleRate ?? 0
+        let placeKeys = places.map {
+            EasyPlaceKey(
+                id: $0.id,
+                start: $0.start,
+                end: $0.end,
+                done: $0.done,
+                isFindingOnly: $0.finding != nil && $0.markID == nil,
+                label: $0.label
+            )
+        }
+        let key = EasyOverviewKey(
+            boundsWidth: bounds.width,
+            overviewHeight: layout.overviewHeight,
+            left: left,
+            width: overviewWidth,
+            isCompact: S.isCompact,
+            duration: duration,
+            peaksCount: pk?.mins.count ?? 0,
+            peaksTop: pk?.top ?? 0,
+            sampleRate: sr,
+            openPlaceID: open,
+            places: placeKeys,
+            easyDrag: easyDrag,
+            lineSpansCount: model.lineSpans.count
+        )
+        if easyOverviewKey == key { return S }
+
         var hits: [EasyPlaceHit] = []
         for p in places {
             let a = overviewX(p.start), b = overviewX(p.end)
@@ -107,40 +148,18 @@ extension TimelineContentView {
             let w = max(S.isCompact ? 8 : 14, b - a + (S.isCompact ? 4 : 6))
             let mid = (a + b) / 2
             let band = CGRect(x: max(left - 2, mid - w / 2), y: S.wave.minY, width: min(w, overviewWidth + 4), height: S.wave.height)
-            let strong = p.id == open, faded = open != nil && !strong
-            let isFindingOnly = p.finding != nil && p.markID == nil
-            let tone = p.done ? Theme.ink : Theme.markTone
-            let radius: CGFloat = S.isCompact ? 4 : 7
-            let path = CGPath(roundedRect: band, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            if isFindingOnly {
-                ctx.setFillColor(tone.withAlphaComponent(faded ? 0.02 : 0.04).cgColor)
-                ctx.addPath(path); ctx.fillPath()
-                ctx.setStrokeColor(tone.withAlphaComponent(strong ? 0.85 : faded ? 0.25 : 0.55).cgColor)
-                ctx.setLineWidth(1.2)
-                ctx.addPath(path); ctx.strokePath()
-            } else {
-                let alpha: CGFloat = p.done ? (faded ? 0.025 : 0.055) : strong ? 0.17 : faded ? 0.045 : 0.10
-                ctx.setFillColor(tone.withAlphaComponent(alpha).cgColor)
-                ctx.addPath(path); ctx.fillPath()
-            }
             hits.append(EasyPlaceHit(place: p, band: band, label: .zero))
         }
 
-        // the stretch being dragged: the same red as a place that is open
         var dragBand: CGRect?
         if let d = easyDrag {
             let a = max(left, overviewX(d.lowerBound)), b = min(right, overviewX(d.upperBound))
-            let band = CGRect(x: a, y: S.wave.minY, width: max(2, b - a), height: S.wave.height)
-            let r = min(S.isCompact ? 4 : 7, band.width / 2)
-            ctx.setFillColor(Theme.markTone.withAlphaComponent(0.17).cgColor)
-            ctx.addPath(CGPath(roundedRect: band, cornerWidth: r, cornerHeight: r, transform: nil))
-            ctx.fillPath()
-            dragBand = band
+            dragBand = CGRect(x: a, y: S.wave.minY, width: max(2, b - a), height: S.wave.height)
         }
 
-        // the whole song as thin bars spanning 0 ... duration across overviewWidth
         var bars: [(rect: CGRect, plain: Bool)] = []
-        if let pk = model.peaks[0], let sr = model.player?.source(0)?.sampleRate, !pk.mins.isEmpty, duration > 0 {
+        var barColors: [NSColor] = []
+        if let pk, sr > 0, !pk.mins.isEmpty, duration > 0 {
             let pitch = EasyStage.barPitch
             let half = S.wave.height / 2 * 0.94 / CGFloat(max(pk.top, 1e-4))
             let barCount = max(1, Int((overviewWidth / pitch).rounded(.down)))
@@ -172,15 +191,102 @@ extension TimelineContentView {
                     color = Theme.markTone
                     plain = false
                 }
-                ctx.setFillColor(color.cgColor)
-                ctx.addPath(CGPath(roundedRect: r, cornerWidth: 1, cornerHeight: 1, transform: nil))
-                ctx.fillPath()
                 bars.append((r, plain))
+                barColors.append(color)
+            }
+        }
+
+        if !S.isCompact {
+            var free: [CGFloat] = [-.infinity, -.infinity]
+            let attrs = textAttrs(color: Theme.sub, size: 13, weight: .semibold, mono: true)
+            for i in hits.indices {
+                let p = hits[i].place
+                let size = (p.label as NSString).size(withAttributes: attrs)
+                let w = min(size.width, 150)
+                let x0 = min(max(hits[i].band.midX - w / 2, left), right - w)
+                guard x0 >= left - 1, hits[i].band.maxX >= left, hits[i].band.minX <= right else { continue }
+                guard let row = [1, 0].first(where: { x0 >= free[$0] }) else { continue }
+                let y = S.labels.minY + (row == 1 ? 24 : 3)
+                let rect = CGRect(x: x0, y: y, width: w, height: size.height + 1)
+                free[row] = rect.maxX + 12
+                hits[i].label = rect.insetBy(dx: -4, dy: -3)
+            }
+            easyLyricRow = easyLyricLayout(model, left: left, right: right)
+        } else {
+            easyLyricRow = []
+        }
+
+        easyHits = hits
+        easyBars = bars
+        easyBarColors = barColors
+        easyOverviewKey = key
+        return S
+    }
+
+    /// Draws the top whole-song overview pane using `overviewLeft`, `overviewWidth`, and `overviewX` exclusively.
+    func drawOverviewStage(_ ctx: CGContext, _ model: AppModel) {
+        let S = ensureOverviewLayout(model)
+        let left = overviewLeft
+        let right = left + overviewWidth
+        let paneRect = CGRect(x: 0, y: 0, width: bounds.width, height: layout.overviewHeight)
+        ctx.setFillColor(Theme.canvas.cgColor)
+        ctx.fill(paneRect)
+        if S.isCompact {
+            ctx.setFillColor(Theme.surface.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: detailGutter, height: layout.overviewHeight))
+        }
+
+        if S.isCompact {
+            drawCompactOverviewHeader(ctx, S, left: left, right: right, model: model)
+        } else {
+            drawEasyRuler(ctx, S, left: left, right: right, model: model)
+        }
+
+        let open = easyOpenPlace(model.easyPlaces, model)
+        // the bands, under the bars
+        for hit in easyHits {
+            let p = hit.place
+            let strong = p.id == open, faded = open != nil && !strong
+            let isFindingOnly = p.finding != nil && p.markID == nil
+            let tone = p.done ? Theme.ink : Theme.markTone
+            let radius: CGFloat = S.isCompact ? 4 : 7
+            let path = CGPath(roundedRect: hit.band, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            if isFindingOnly {
+                ctx.setFillColor(tone.withAlphaComponent(faded ? 0.02 : 0.04).cgColor)
+                ctx.addPath(path); ctx.fillPath()
+                ctx.setStrokeColor(tone.withAlphaComponent(strong ? 0.85 : faded ? 0.25 : 0.55).cgColor)
+                ctx.setLineWidth(1.2)
+                ctx.addPath(path); ctx.strokePath()
+            } else {
+                let alpha: CGFloat = p.done ? (faded ? 0.025 : 0.055) : strong ? 0.17 : faded ? 0.045 : 0.10
+                ctx.setFillColor(tone.withAlphaComponent(alpha).cgColor)
+                ctx.addPath(path); ctx.fillPath()
+            }
+        }
+
+        // the stretch being dragged: the same red as a place that is open
+        var dragBand: CGRect?
+        if let d = easyDrag {
+            let a = max(left, overviewX(d.lowerBound)), b = min(right, overviewX(d.upperBound))
+            let band = CGRect(x: a, y: S.wave.minY, width: max(2, b - a), height: S.wave.height)
+            let r = min(S.isCompact ? 4 : 7, band.width / 2)
+            ctx.setFillColor(Theme.markTone.withAlphaComponent(0.17).cgColor)
+            ctx.addPath(CGPath(roundedRect: band, cornerWidth: r, cornerHeight: r, transform: nil))
+            ctx.fillPath()
+            dragBand = band
+        }
+
+        // the whole song as thin bars spanning 0 ... duration across overviewWidth
+        if !easyBars.isEmpty {
+            for (i, b) in easyBars.enumerated() {
+                let color = i < easyBarColors.count ? easyBarColors[i] : Theme.wave
+                ctx.setFillColor(color.cgColor)
+                ctx.addPath(CGPath(roundedRect: b.rect, cornerWidth: 1, cornerHeight: 1, transform: nil))
+                ctx.fillPath()
             }
         } else if model.root != nil {
             drawText(String(localized: "오디오 읽는 중…"), at: CGPoint(x: left, y: S.wave.midY - 8), color: Theme.sub, size: 13)
         }
-        easyBars = bars
 
         if S.isCompact {
             // marker dots along the bottom edge of the compact overview waveform
@@ -217,30 +323,18 @@ extension TimelineContentView {
                 ctx.addPath(CGPath(roundedRect: grip, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
                 ctx.fillPath()
             }
-            easyHits = hits
-            easyLyricRow = []
             return
         }
 
         // Full mode: two-row place labels right over the waveform
-        var free: [CGFloat] = [-.infinity, -.infinity]
-        for i in hits.indices {
-            let p = hits[i].place
+        for hit in easyHits where hit.label != .zero {
+            let p = hit.place
             let strong = p.id == open, faded = open != nil && !strong
             let color = (p.done ? Theme.sub : Theme.markTone).withAlphaComponent(faded ? 0.4 : 1)
             let attrs = textAttrs(color: color, size: 13, weight: .semibold, mono: true)
-            let size = (p.label as NSString).size(withAttributes: attrs)
-            let w = min(size.width, 150)
-            let x0 = min(max(hits[i].band.midX - w / 2, left), right - w)
-            guard x0 >= left - 1, hits[i].band.maxX >= left, hits[i].band.minX <= right else { continue }
-            guard let row = [1, 0].first(where: { x0 >= free[$0] }) else { continue }
-            let y = S.labels.minY + (row == 1 ? 24 : 3)
-            let rect = CGRect(x: x0, y: y, width: w, height: size.height + 1)
+            let rect = hit.label.insetBy(dx: 4, dy: 3)
             drawTruncated(p.label, in: rect, attrs: attrs)
-            free[row] = rect.maxX + 12
-            hits[i].label = rect.insetBy(dx: -4, dy: -3)
         }
-        easyHits = hits
 
         if let d = easyDrag, let band = dragBand {
             let attrs = textAttrs(color: Theme.markTone, size: 13, weight: .semibold, mono: true)
@@ -252,7 +346,6 @@ extension TimelineContentView {
             ctx.fill(rect.insetBy(dx: -6, dy: -2))
             text.draw(at: rect.origin, withAttributes: attrs)
         }
-        easyLyricRow = easyLyricLayout(model, left: left, right: right)
     }
 
     private func drawCompactOverviewHeader(_ ctx: CGContext, _ S: EasyStage, left: CGFloat, right: CGFloat, model: AppModel) {
@@ -382,7 +475,10 @@ extension TimelineContentView {
 extension PlayheadOverlay {
     /// Over the top whole-song overview pane: played bars, optional full-mode lyric row, and the play line.
     func drawOverviewPlayhead(_ ctx: CGContext, _ c: TimelineContentView, _ model: AppModel) {
-        let S = c.easyStage
+        let S = c.ensureOverviewLayout(model)
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: 0, y: 0, width: c.bounds.width, height: c.layout.overviewHeight))
+        defer { ctx.restoreGState() }
         let left = c.overviewLeft
         let right = left + c.overviewWidth
         let ox = c.overviewX(model.cursor)

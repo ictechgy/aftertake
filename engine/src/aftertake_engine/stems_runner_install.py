@@ -14,11 +14,17 @@ install that would collide takes `managed-<id>` instead, and uninstall removes o
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
+import http.client
 import os
 import platform
 import queue
+import re
 import shutil
+import socket
+import ssl
 import stat
 import subprocess
 import tarfile
@@ -145,6 +151,16 @@ _CHUNK_BYTES = 262_144
 _MAX_UV_BYTES = 80 * 1024 * 1024
 _MAX_DEFORMER_SRC_BYTES = 100 * 1024 * 1024
 _UV_META = "uv.json"
+_DOWNLOAD_TIMEOUT_S = 120.0
+_DOWNLOAD_MAX_STALLED_ATTEMPTS = 4
+_DOWNLOAD_MAX_TOTAL_ATTEMPTS = 16
+_DOWNLOAD_RETRY_BACKOFF_S: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
+_RETRYABLE_HTTP_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+_CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
+
+
+class _RetryFromZeroError(Exception):
+    """Internal signal to discard a partial download and restart cleanly from byte 0."""
 
 
 def nc_runner_install_enabled() -> bool:
@@ -380,6 +396,120 @@ def _sha256_file(path: Path, cancel_check: Callable[[], bool] | None = None) -> 
     return digest.hexdigest()
 
 
+def _wait_before_retry(
+    delay_s: float,
+    cancel_check: Callable[[], bool] | None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    remaining = max(0.0, delay_s)
+    while remaining > 0:
+        _check_cancel(cancel_check)
+        step = min(0.1, remaining)
+        sleep_fn(step)
+        _check_cancel(cancel_check)
+        remaining -= step
+
+
+def _iter_causes(exc: BaseException):
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        cid = id(cur)
+        if cid in seen:
+            continue
+        seen.add(cid)
+        yield cur
+        if isinstance(cur, urllib.error.URLError) and isinstance(cur.reason, BaseException):
+            stack.append(cur.reason)
+        if isinstance(cur.__cause__, BaseException):
+            stack.append(cur.__cause__)
+        if isinstance(cur.__context__, BaseException):
+            stack.append(cur.__context__)
+
+
+def _is_disk_full(exc: BaseException) -> bool:
+    return any(isinstance(e, OSError) and getattr(e, "errno", None) == errno.ENOSPC for e in _iter_causes(exc))
+
+
+def _is_ssl_cert_error(exc: BaseException) -> bool:
+    return any(
+        isinstance(e, ssl.SSLCertVerificationError)
+        or (isinstance(e, ssl.SSLError) and "CERTIFICATE_VERIFY_FAILED" in str(e).upper())
+        for e in _iter_causes(exc)
+    )
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    return (
+        any(
+            isinstance(e, (TimeoutError, socket.timeout))
+            or (isinstance(e, ssl.SSLError) and "timed out" in str(e).lower())
+            for e in _iter_causes(exc)
+        )
+        or "timed out" in str(exc).lower()
+    )
+
+
+def _is_dns_error(exc: BaseException) -> bool:
+    return any(isinstance(e, socket.gaierror) for e in _iter_causes(exc))
+
+
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None or not hasattr(headers, "get"):
+        return None
+    raw = headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        secs = float(str(raw).strip())
+    except ValueError:
+        return None
+    if secs <= 0:
+        return None
+    return min(15.0, max(0.5, secs))
+
+
+def _friendly_download_error(exc: BaseException, name: str, *, disk_phase: bool = False) -> ProjectError:
+    if _is_disk_full(exc):
+        return ProjectError(
+            tr("저장 공간이 부족해 {name} 파일을 내려받지 못했어요. 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.", name=name)
+        )
+    if disk_phase:
+        return ProjectError(tr("{name} 파일을 저장하지 못했어요. 폴더 권한이나 저장 공간을 확인해 주세요.", name=name))
+    if _is_ssl_cert_error(exc):
+        return ProjectError(
+            tr("보안 연결(SSL) 인증서를 확인하지 못해 {name} 파일을 내려받지 못했어요. 시스템 날짜·시간이나 네트워크 보안 설정을 확인해 주세요.", name=name)
+        )
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (408, 504):
+            return ProjectError(
+                tr("{name} 내려받기가 시간 초과로 중단됐어요. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", name=name)
+            )
+        if exc.code == 429:
+            return ProjectError(
+                tr("다운로드 서버 요청이 몰려 {name} 파일을 잠시 받을 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.", name=name, code=exc.code)
+            )
+        if exc.code in _RETRYABLE_HTTP_CODES:
+            return ProjectError(
+                tr("다운로드 서버 응답이 불안정해 {name} 파일을 받지 못했어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.", name=name, code=exc.code)
+            )
+        return ProjectError(
+            tr("다운로드 서버에서 {name} 파일을 찾거나 접근할 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.", name=name, code=exc.code)
+        )
+    if _is_timeout_error(exc):
+        return ProjectError(
+            tr("{name} 내려받기가 시간 초과로 중단됐어요. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.", name=name)
+        )
+    if _is_dns_error(exc):
+        return ProjectError(
+            tr("다운로드 서버 주소를 찾지 못해 {name} 파일을 내려받지 못했어요. 인터넷 연결이나 DNS 설정을 확인해 주세요.", name=name)
+        )
+    return ProjectError(
+        tr("네트워크 연결이 끊겨 {name} 파일을 끝까지 내려받지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.", name=name)
+    )
+
+
 def _download_verified(
     url: str,
     dest: Path,
@@ -388,6 +518,9 @@ def _download_verified(
     max_bytes: int | None = None,
     log: Callable[[str], None] = print,
     cancel_check: Callable[[], bool] | None = None,
+    timeout_s: float = _DOWNLOAD_TIMEOUT_S,
+    max_attempts: int = _DOWNLOAD_MAX_STALLED_ATTEMPTS,
+    retry_sleep: Callable[[float], None] = time.sleep,
 ) -> Path:
     if not url.startswith("https://"):
         raise ProjectError(tr("보안되지 않은 다운로드 주소는 사용할 수 없어요: {url}", url=url))
@@ -396,42 +529,164 @@ def _download_verified(
     _sweep_stale_tmps(dest.parent, f".{dest.name}.")
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
     _ensure_no_symlink(tmp)
-    digest = hashlib.sha256()
-    received = 0
-    last_reported = 0.0
-    req = urllib.request.Request(url, headers={"User-Agent": "AfterTake/0.1"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            total_hdr = resp.headers.get("Content-Length")
-            total = int(total_hdr) if total_hdr and total_hdr.isdigit() else 0
-            with open(tmp, "wb") as out:
-                while True:
-                    _check_cancel(cancel_check)
-                    chunk = resp.read(_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    received += len(chunk)
-                    if max_bytes is not None and received > max_bytes:
-                        raise ProjectError(tr("내려받은 파일이 허용 크기를 넘었어요: {name}", name=dest.name))
-                    out.write(chunk)
-                    digest.update(chunk)
-                    now = time.monotonic()
-                    if now - last_reported >= 0.6:
-                        mb = f"{received / (1024 * 1024):.1f}"
-                        if total > 0:
-                            pct = min(100, int(received * 100 / total))
-                            log(tr("{name} 내려받는 중… {pct}% ({mb} MB)", name=dest.name, pct=pct, mb=mb))
+        tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+
+    max_stalled = max(1, max_attempts)
+    max_total = max(max_stalled, _DOWNLOAD_MAX_TOTAL_ATTEMPTS)
+    stalled_attempts = 0
+    total_attempts = 0
+    last_reported = 0.0
+
+    try:
+        while True:
+            _check_cancel(cancel_check)
+            total_attempts += 1
+            try:
+                offset = tmp.stat().st_size if tmp.is_file() else 0
+            except OSError as exc:
+                raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+            attempt_start = offset
+            headers = {"User-Agent": "AfterTake/0.2"}
+            if offset > 0:
+                headers["Range"] = f"bytes={offset}-"
+            req = urllib.request.Request(url, headers=headers)
+            retry_exc: BaseException | None = None
+            retry_after: float | None = None
+            completed = False
+
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    status = getattr(resp, "status", None) or (resp.getcode() if hasattr(resp, "getcode") else 200) or 200
+                    if offset > 0 and status == 206:
+                        content_range = str(resp.headers.get("Content-Range") or "").strip()
+                        match = _CONTENT_RANGE_RE.match(content_range)
+                        if not match or int(match.group(1)) != offset or int(match.group(2)) < offset:
+                            try:
+                                tmp.unlink(missing_ok=True)
+                            except OSError as exc:
+                                raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+                            raise _RetryFromZeroError("Content-Range mismatch")
+                        file_mode = "ab"
+                        received = offset
+                        total_str = match.group(3)
+                        if total_str.isdigit():
+                            expected_total = int(total_str)
                         else:
-                            log(tr("{name} 내려받는 중… {mb} MB", name=dest.name, mb=mb))
-                        last_reported = now
-        actual = digest.hexdigest()
-        if expected_sha256 is not None and actual != expected_sha256.lower():
-            raise ProjectError(
-                tr("파일 무결성 검사에 실패했어요 ({name}): 예상 {exp}, 실제 {got}",
-                   name=dest.name, exp=expected_sha256[:12], got=actual[:12])
-            )
-        _os.replace(tmp, dest)
-        return dest
+                            cl = resp.headers.get("Content-Length")
+                            expected_total = offset + int(cl) if cl and cl.isdigit() else 0
+                    else:
+                        file_mode = "wb"
+                        received = 0
+                        cl = resp.headers.get("Content-Length")
+                        expected_total = int(cl) if cl and cl.isdigit() else 0
+
+                    if max_bytes is not None and expected_total > max_bytes:
+                        raise ProjectError(tr("내려받은 파일이 허용 크기를 넘었어요: {name}", name=dest.name))
+
+                    try:
+                        out = open(tmp, file_mode)
+                    except OSError as exc:
+                        raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+                    with out:
+                        while True:
+                            _check_cancel(cancel_check)
+                            chunk = resp.read(_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            received += len(chunk)
+                            if max_bytes is not None and received > max_bytes:
+                                raise ProjectError(tr("내려받은 파일이 허용 크기를 넘었어요: {name}", name=dest.name))
+                            try:
+                                out.write(chunk)
+                            except OSError as exc:
+                                raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+                            now = time.monotonic()
+                            if now - last_reported >= 0.6:
+                                mb = f"{received / (1024 * 1024):.1f}"
+                                if expected_total > 0:
+                                    pct = min(100, int(received * 100 / expected_total))
+                                    log(tr("{name} 내려받는 중… {pct}% ({mb} MB)", name=dest.name, pct=pct, mb=mb))
+                                else:
+                                    log(tr("{name} 내려받는 중… {mb} MB", name=dest.name, mb=mb))
+                                last_reported = now
+                    if expected_total > 0 and received < expected_total:
+                        raise http.client.IncompleteRead(b"", expected_total - received)
+                    completed = True
+            except (StemsCancelled, ProjectError):
+                raise
+            except urllib.error.HTTPError as exc:
+                try:
+                    if exc.code == 416 and offset > 0:
+                        if (
+                            expected_sha256 is not None
+                            and (max_bytes is None or offset <= max_bytes)
+                            and tmp.is_file()
+                            and _sha256_file(tmp, cancel_check) == expected_sha256.lower()
+                        ):
+                            try:
+                                _os.replace(tmp, dest)
+                            except OSError as disk_exc:
+                                raise _friendly_download_error(disk_exc, dest.name, disk_phase=True) from disk_exc
+                            return dest
+                        try:
+                            tmp.unlink(missing_ok=True)
+                        except OSError as disk_exc:
+                            raise _friendly_download_error(disk_exc, dest.name, disk_phase=True) from disk_exc
+                        retry_exc = _RetryFromZeroError("HTTP 416 Range Not Satisfiable")
+                    elif exc.code not in _RETRYABLE_HTTP_CODES:
+                        raise _friendly_download_error(exc, dest.name) from exc
+                    else:
+                        retry_after = _parse_retry_after(exc.headers)
+                        retry_exc = exc
+                finally:
+                    with contextlib.suppress(Exception):
+                        exc.close()
+            except (urllib.error.URLError, http.client.HTTPException, ssl.SSLError, TimeoutError, OSError, _RetryFromZeroError) as exc:
+                if _is_disk_full(exc) or _is_ssl_cert_error(exc):
+                    raise _friendly_download_error(exc, dest.name) from exc
+                retry_exc = exc
+
+            if completed:
+                try:
+                    actual = _sha256_file(tmp, cancel_check)
+                except OSError as exc:
+                    raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+                if expected_sha256 is not None and actual != expected_sha256.lower():
+                    raise ProjectError(
+                        tr("파일 무결성 검사에 실패했어요 ({name}): 예상 {exp}, 실제 {got}",
+                           name=dest.name, exp=expected_sha256[:12], got=actual[:12])
+                    )
+                try:
+                    _os.replace(tmp, dest)
+                except OSError as exc:
+                    raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+                return dest
+
+            assert retry_exc is not None
+            try:
+                now_size = tmp.stat().st_size if tmp.is_file() else 0
+            except OSError as exc:
+                raise _friendly_download_error(exc, dest.name, disk_phase=True) from exc
+            made_progress = now_size > attempt_start and not isinstance(retry_exc, _RetryFromZeroError)
+            if made_progress:
+                stalled_attempts = 0
+            else:
+                stalled_attempts += 1
+            if stalled_attempts >= max_stalled or total_attempts >= max_total:
+                raise _friendly_download_error(retry_exc, dest.name) from retry_exc
+
+            backoff_idx = min(max(0, stalled_attempts - 1), len(_DOWNLOAD_RETRY_BACKOFF_S) - 1)
+            delay = retry_after if retry_after is not None else _DOWNLOAD_RETRY_BACKOFF_S[backoff_idx]
+            if now_size > 0:
+                mb = f"{now_size / (1024 * 1024):.1f}"
+                log(tr("{name} 연결이 끊겨 이어서 다시 받아요… ({mb} MB 받음)", name=dest.name, mb=mb))
+            else:
+                log(tr("{name} 응답이 지연돼 다시 시도해요… ({attempt}/{total})",
+                       name=dest.name, attempt=stalled_attempts + 1, total=max_stalled))
+            _wait_before_retry(delay, cancel_check, retry_sleep)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -441,38 +696,47 @@ def _safe_extract_tar(archive_path: Path, dest_dir: Path) -> Path:
     """Safely extract a tar archive, rejecting absolute paths, traversal, links, and special files."""
     _ensure_no_symlink(archive_path)
     _ensure_no_symlink(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_resolved = dest_dir.resolve()
-    with tarfile.open(archive_path, mode="r:*") as tf:
-        members = tf.getmembers()
-        if not members:
-            raise ProjectError(tr("압축 파일이 비어 있어요: {name}", name=archive_path.name))
-        for member in members:
-            if member.issym() or member.islnk() or member.isdev() or member.isfifo():
-                raise ProjectError(tr("압축 파일에 허용되지 않는 항목이 있어요: {name}", name=member.name))
-            name = member.name
-            if not name or name.startswith("/") or "\\" in name or ":" in name:
-                raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
-            parts = Path(name).parts
-            if ".." in parts:
-                raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
-            target = (dest_dir / name).resolve()
-            if target != dest_resolved and not target.is_relative_to(dest_resolved):
-                raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
-        for member in members:
-            if member.isdir():
-                target = dest_dir / member.name
-                target.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                target = dest_dir / member.name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                src = tf.extractfile(member)
-                if src is None:
-                    raise ProjectError(tr("압축 파일을 읽지 못했어요: {name}", name=member.name))
-                with src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out, length=_CHUNK_BYTES)
-                mode = stat.S_IMODE(member.mode) & 0o755
-                _os.publish_mode(target, mode or 0o644)
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest_dir.resolve()
+        with tarfile.open(archive_path, mode="r:*") as tf:
+            members = tf.getmembers()
+            if not members:
+                raise ProjectError(tr("압축 파일이 비어 있어요: {name}", name=archive_path.name))
+            for member in members:
+                if member.issym() or member.islnk() or member.isdev() or member.isfifo():
+                    raise ProjectError(tr("압축 파일에 허용되지 않는 항목이 있어요: {name}", name=member.name))
+                name = member.name
+                if not name or name.startswith("/") or "\\" in name or ":" in name:
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                parts = Path(name).parts
+                if ".." in parts:
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+                target = (dest_dir / name).resolve()
+                if target != dest_resolved and not target.is_relative_to(dest_resolved):
+                    raise ProjectError(tr("압축 파일에 안전하지 않은 경로가 있어요: {name}", name=name))
+            for member in members:
+                if member.isdir():
+                    target = dest_dir / member.name
+                    target.mkdir(parents=True, exist_ok=True)
+                elif member.isfile():
+                    target = dest_dir / member.name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    src = tf.extractfile(member)
+                    if src is None:
+                        raise ProjectError(tr("압축 파일을 읽지 못했어요: {name}", name=member.name))
+                    with src, open(target, "wb") as out:
+                        shutil.copyfileobj(src, out, length=_CHUNK_BYTES)
+                    mode = stat.S_IMODE(member.mode) & 0o755
+                    _os.publish_mode(target, mode or 0o644)
+    except ProjectError:
+        raise
+    except OSError as exc:
+        if _is_disk_full(exc):
+            raise _friendly_download_error(exc, archive_path.name) from exc
+        raise ProjectError(tr("압축 파일을 풀지 못했어요 ({name}). 다시 시도해 주세요.", name=archive_path.name)) from exc
+    except (tarfile.TarError, EOFError) as exc:
+        raise ProjectError(tr("압축 파일을 풀지 못했어요 ({name}). 다시 시도해 주세요.", name=archive_path.name)) from exc
     return dest_dir
 
 
@@ -580,6 +844,32 @@ def _run_streaming(
                 except OSError:
                     pass
     if rc != 0:
+        joined = "\n".join(tail).lower()
+        if "no space left on device" in joined or "os error 28" in joined:
+            raise ProjectError(
+                tr("저장 공간이 부족해 외부 러너 패키지를 설치하지 못했어요. 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.")
+            )
+        if "invalid active developer path" in joined or "xcode-select --install" in joined:
+            raise ProjectError(
+                tr("패키지 빌드에 필요한 Xcode Command Line Tools를 찾지 못했어요. 터미널에서 xcode-select --install을 실행한 뒤 다시 시도해 주세요.")
+            )
+        if any(
+            marker in joined
+            for marker in (
+                "operation timed out",
+                "network timeout",
+                "timed out",
+                "connection reset",
+                "failed to download",
+                "failed to fetch",
+                "temporary failure in name resolution",
+                "nodename nor servname",
+                "dns error",
+            )
+        ):
+            raise ProjectError(
+                tr("패키지를 내려받는 중 네트워크 연결이 불안정하거나 시간이 초과됐어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.")
+            )
         detail = next((line for line in reversed(tail) if line.strip()), f"exit {rc}")
         raise ProjectError(tr("외부 러너 설치 명령이 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
 
@@ -596,6 +886,8 @@ def _clean_installer_env() -> dict[str, str]:
     env["UV_PYTHON_INSTALL_DIR"] = str(py_dir)
     env["UV_CACHE_DIR"] = str(cache_dir)
     env["PYTHONUTF8"] = "1"
+    env.setdefault("UV_HTTP_TIMEOUT", "120")
+    env.setdefault("UV_HTTP_RETRIES", "5")
     # the pins and the cutoff are in the command line: no uv.toml and no setting that changes what resolves may
     # move them (a package index the user's network needs, UV_INDEX_URL and the like, is left as it is)
     env["UV_NO_CONFIG"] = "1"

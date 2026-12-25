@@ -2561,6 +2561,112 @@ final class EasyTests: ProjectTestCase {
         XCTAssertTrue(container.bandBar.isHidden, "Floating bar should hide after creating the band marker")
     }
 
+    func testTogglingDetailStageLeavesNoOverviewPlayheadGhostInEitherDrawOrder() throws {
+        let d = try makeProject("detail-stage-no-ghost")
+        try #"{"source":"suno","lines":[{"text":"첫 가사 줄","start":0.1,"end":0.8,"section":"1절","words":[{"w":"첫","s":0.1,"e":0.4,"est":false},{"w":"가사","s":0.4,"e":0.8,"est":false}]}]}"#
+            .write(to: d.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        try writeMarks(d, [markRow("m1", 0.25, 0.55)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.showDetailStage = false
+        model.seek(model.duration * 0.55)
+
+        let size = NSSize(width: 860, height: 560)
+        let container = TimelineContainer(model: model)
+        container.frame = NSRect(origin: .zero, size: size)
+        let win = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        win.contentView = container
+        win.orderFront(nil)
+        container.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        container.layoutSubtreeIfNeeded()
+
+        func renderView(_ view: NSView) throws -> NSBitmapImageRep {
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: Int(size.width),
+                pixelsHigh: Int(size.height),
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = size
+            let rawCtx = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+            let cg = rawCtx.cgContext
+            cg.clear(CGRect(origin: .zero, size: size))
+            cg.translateBy(x: 0, y: size.height)
+            cg.scaleBy(x: 1, y: -1)
+            let flippedCtx = NSGraphicsContext(cgContext: cg, flipped: true)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = flippedCtx
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+
+        // Seed full-stage layout & pixels.
+        _ = try renderView(container.content)
+        XCTAssertTrue(container.content.easyBars.contains { $0.rect.minX < container.content.detailGutter })
+        XCTAssertTrue(container.content.easyBars.contains { $0.rect.maxY > TimelineLayout.overviewIdeal + 20 })
+
+        // Switch closed -> open and draw PlayheadOverlay BEFORE TimelineContentView draws.
+        model.setDetailStage(true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        container.layoutSubtreeIfNeeded()
+        let openOverlayRep = try renderView(container.overlay)
+        let L = container.content.layout
+        XCTAssertFalse(container.content.easyBars.isEmpty)
+        XCTAssertTrue(container.content.easyBars.allSatisfy {
+            $0.rect.minX >= container.content.detailGutter - 0.5 && $0.rect.maxY <= L.overviewHeight
+        })
+        let playX = Int(container.content.x(model.cursor).rounded())
+        let lowerFloor = Int(max(L.pinnedHeight, L.lyricsLane.maxY)) + 2
+        var gutterHits = 0
+        var lowerGhostHits = 0
+        for y in 0..<Int(size.height) {
+            for x in 0..<(Int(container.content.detailGutter) - 2) {
+                if (openOverlayRep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { gutterHits += 1 }
+            }
+            if y > lowerFloor {
+                for x in 0..<Int(size.width) where abs(x - playX) > 8 {
+                    if (openOverlayRep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { lowerGhostHits += 1 }
+                }
+            }
+        }
+        XCTAssertEqual(gutterHits, 0, "Compact overview overlay must not paint into the detail gutter")
+        XCTAssertEqual(lowerGhostHits, 0, "Compact overview overlay must not leave old full-stage bars below lyricsLane")
+
+        // Render full frame in open mode, then switch open -> closed and draw PlayheadOverlay BEFORE content.
+        _ = try renderView(container.content)
+        model.setDetailStage(false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        container.layoutSubtreeIfNeeded()
+        let closedOverlayRep = try renderView(container.overlay)
+        XCTAssertTrue(container.content.easyBars.contains { $0.rect.minX < container.content.detailGutter })
+        XCTAssertTrue(container.content.easyBars.contains { $0.rect.maxY > TimelineLayout.overviewIdeal + 20 })
+        XCTAssertFalse(container.content.easyLyricRow.isEmpty)
+        let rulerFloor = max(0, Int(container.content.easyStage.wave.minY) - 14)
+        var rulerGhostHits = 0
+        for y in 0..<rulerFloor {
+            for x in 0..<Int(size.width) {
+                if (closedOverlayRep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { rulerGhostHits += 1 }
+            }
+        }
+        XCTAssertEqual(rulerGhostHits, 0, "Full overview overlay must not leave compact bars in the top ruler region")
+    }
+
     func testSubpagePreviewSelectionMatchesActualPlayingSource() {
         XCTAssertEqual(
             MarkDetail.subpagePreviewSelection(activeSlot: 0, activeCandidateID: nil, previewCandidateID: "cards-m1", hearingRemoved: false),

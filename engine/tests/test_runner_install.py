@@ -728,3 +728,294 @@ def test_sigterm_cancel_reaps_uv_tree_and_leaves_no_tmp(tmp_path: Path) -> None:
     assert [p for p in support.rglob("*.tmp")] == []
     assert not (support / "runners" / "receipts" / "demucs-cli.json").exists()
     assert not (support / "stem_runners.json").exists()
+
+
+# -- round 11: Range resume, retry backoff, friendly localized errors --------------------------------
+class _FakeHTTPResp:
+    def __init__(
+        self,
+        chunks: list[bytes | BaseException],
+        *,
+        status: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self._chunks = list(chunks)
+        self.status = status
+        self.headers = dict(headers or {})
+
+    def read(self, n: int = -1) -> bytes:
+        if not self._chunks:
+            return b""
+        item = self._chunks.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def getcode(self) -> int:
+        return self.status
+
+    def __enter__(self) -> "_FakeHTTPResp":
+        return self
+
+    def __exit__(self, *args) -> None:
+        pass
+
+
+def test_download_resumes_with_range_after_read_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    part1, part2, part3 = b"A" * 2048, b"B" * 2048, b"C" * 1024
+    payload = part1 + part2 + part3
+    sha = hashlib.sha256(payload).hexdigest()
+    total = len(payload)
+    seen_ranges: list[str | None] = []
+    seen_timeouts: list[float] = []
+    logs: list[str] = []
+
+    def _fake_urlopen(req, timeout=0):
+        seen_ranges.append(req.get_header("Range"))
+        seen_timeouts.append(timeout)
+        n = len(seen_ranges)
+        if n == 1:
+            return _FakeHTTPResp(
+                [part1, TimeoutError("The read operation timed out")],
+                status=200,
+                headers={"Content-Length": str(total)},
+            )
+        if n == 2:
+            assert req.get_header("Range") == f"bytes={len(part1)}-"
+            return _FakeHTTPResp(
+                [part2, TimeoutError("The read operation timed out")],
+                status=206,
+                headers={
+                    "Content-Range": f"bytes {len(part1)}-{total - 1}/{total}",
+                    "Content-Length": str(len(part2) + len(part3)),
+                },
+            )
+        assert req.get_header("Range") == f"bytes={len(part1) + len(part2)}-"
+        return _FakeHTTPResp(
+            [part3],
+            status=206,
+            headers={
+                "Content-Range": f"bytes {len(part1) + len(part2)}-{total - 1}/{total}",
+                "Content-Length": str(len(part3)),
+            },
+        )
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setenv("AFTERTAKE_LANG", "ko")
+    dest = tmp_path / "deformer_m.pt"
+    out = installer._download_verified(
+        "https://example.com/deformer_m.pt",
+        dest,
+        expected_sha256=sha,
+        log=logs.append,
+        retry_sleep=lambda _: None,
+    )
+    assert out == dest
+    assert dest.read_bytes() == payload
+    assert seen_ranges == [None, f"bytes={len(part1)}-", f"bytes={len(part1) + len(part2)}-"]
+    assert all(t == installer._DOWNLOAD_TIMEOUT_S for t in seen_timeouts)
+    assert any("이어서 다시 받아요" in m for m in logs)
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_download_handles_200_ignore_range_and_premature_eof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    part1, part2 = b"1" * 1024, b"2" * 1024
+    payload = part1 + part2
+    sha = hashlib.sha256(payload).hexdigest()
+    calls = {"n": 0}
+
+    def _fake_urlopen(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # premature EOF: claims full length, closes after part1
+            return _FakeHTTPResp([part1], status=200, headers={"Content-Length": str(len(payload))})
+        assert req.get_header("Range") == f"bytes={len(part1)}-"
+        # server ignores Range and sends 200 OK from byte 0: must truncate, never duplicate
+        return _FakeHTTPResp([payload], status=200, headers={"Content-Length": str(len(payload))})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _fake_urlopen)
+    dest = tmp_path / "weights.pt"
+    installer._download_verified(
+        "https://example.com/weights.pt",
+        dest,
+        expected_sha256=sha,
+        log=lambda _: None,
+        retry_sleep=lambda _: None,
+    )
+    assert calls["n"] == 2
+    assert dest.read_bytes() == payload
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_download_invalid_content_range_and_416_reset_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    part1 = b"X" * 512
+    payload = b"X" * 512 + b"Y" * 512
+    sha = hashlib.sha256(payload).hexdigest()
+    calls = {"n": 0}
+
+    def _fake_urlopen(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([part1, TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": str(len(payload))})
+        if calls["n"] == 2:
+            # mismatched Content-Range start
+            return _FakeHTTPResp([b"BAD"], status=206,
+                                 headers={"Content-Range": f"bytes 0-{len(payload) - 1}/{len(payload)}"})
+        if calls["n"] == 3:
+            assert req.get_header("Range") is None
+            return _FakeHTTPResp([part1, TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": str(len(payload))})
+        if calls["n"] == 4:
+            assert req.get_header("Range") == f"bytes={len(part1)}-"
+            raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+        assert req.get_header("Range") is None
+        return _FakeHTTPResp([payload], status=200, headers={"Content-Length": str(len(payload))})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _fake_urlopen)
+    dest = tmp_path / "range.pt"
+    installer._download_verified(
+        "https://example.com/range.pt",
+        dest,
+        expected_sha256=sha,
+        log=lambda _: None,
+        retry_sleep=lambda _: None,
+    )
+    assert calls["n"] == 5
+    assert dest.read_bytes() == payload
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_download_416_with_complete_verified_tmp_publishes_directly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    payload = b"Z" * 1024
+    sha = hashlib.sha256(payload).hexdigest()
+    calls = {"n": 0}
+
+    def _fake_urlopen(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([payload, TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": str(len(payload))})
+        raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _fake_urlopen)
+    dest = tmp_path / "done.pt"
+    installer._download_verified(
+        "https://example.com/done.pt",
+        dest,
+        expected_sha256=sha,
+        log=lambda _: None,
+        retry_sleep=lambda _: None,
+    )
+    assert calls["n"] == 2
+    assert dest.read_bytes() == payload
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_download_non_retryable_errors_fail_immediately(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+    import ssl
+    import urllib.error
+
+    cases = [
+        (urllib.error.HTTPError("https://example.com/a", 404, "Not Found", {}, None), "HTTP 404"),
+        (ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED"), "SSL"),
+        (OSError(errno.ENOSPC, "No space left on device"), "저장 공간"),
+    ]
+    monkeypatch.setenv("AFTERTAKE_LANG", "ko")
+    for exc, needle in cases:
+        calls = {"n": 0}
+
+        def _fail(req, timeout=0, _exc=exc):
+            calls["n"] += 1
+            raise _exc
+
+        monkeypatch.setattr(installer.urllib.request, "urlopen", _fail)
+        dest = tmp_path / "fail.pt"
+        with pytest.raises(ProjectError, match=needle):
+            installer._download_verified(
+                "https://example.com/fail.pt",
+                dest,
+                log=lambda _: None,
+                retry_sleep=lambda _: None,
+            )
+        assert calls["n"] == 1
+        assert list(tmp_path.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("lang_code, timeout_needle, dns_needle, http503_needle", [
+    ("ko", "시간 초과", "DNS", "HTTP 503"),
+    ("en", "timed out", "DNS", "HTTP 503"),
+    ("ja", "タイムアウト", "DNS", "HTTP 503"),
+    ("zh-Hans", "超时", "DNS", "HTTP 503"),
+])
+def test_download_exhausted_retries_emit_friendly_localized_messages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lang_code: str,
+    timeout_needle: str,
+    dns_needle: str,
+    http503_needle: str,
+) -> None:
+    import socket
+    import urllib.error
+
+    monkeypatch.setenv("AFTERTAKE_LANG", lang_code)
+    errors = [
+        (TimeoutError("The read operation timed out"), timeout_needle),
+        (urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided")), dns_needle),
+        (urllib.error.HTTPError("https://example.com/m", 503, "Service Unavailable", {}, None), http503_needle),
+    ]
+    for exc, needle in errors:
+        calls = {"n": 0}
+
+        def _fail(req, timeout=0, _exc=exc):
+            calls["n"] += 1
+            raise _exc
+
+        monkeypatch.setattr(installer.urllib.request, "urlopen", _fail)
+        dest = tmp_path / "m.pt"
+        with pytest.raises(ProjectError) as info:
+            installer._download_verified(
+                "https://example.com/m.pt",
+                dest,
+                max_attempts=2,
+                log=lambda _: None,
+                retry_sleep=lambda _: None,
+            )
+        msg = str(info.value)
+        assert needle in msg
+        assert "The read operation timed out" not in msg
+        assert calls["n"] == 2
+        assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_safe_extract_tar_and_run_streaming_friendly_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AFTERTAKE_LANG", "ko")
+    bad_tar = tmp_path / "broken.tar.gz"
+    bad_tar.write_bytes(b"not-a-valid-tar-archive")
+    with pytest.raises(ProjectError, match="압축 파일을 풀지 못했어요"):
+        installer._safe_extract_tar(bad_tar, tmp_path / "out")
+
+    env = installer._clean_installer_env()
+    assert env["UV_HTTP_TIMEOUT"] == "120"
+    assert env["UV_HTTP_RETRIES"] == "5"
+
+    cases = [
+        ("No space left on device (os error 28)", "저장 공간이 부족해"),
+        ("xcode-select: error: invalid active developer path", "Xcode Command Line Tools"),
+        ("Failed to download distribution due to network timeout", "네트워크 연결이 불안정하거나 시간이 초과됐어요"),
+    ]
+    for stderr_line, expected in cases:
+        script = tmp_path / "fail_step.py"
+        script.write_text(
+            f"import sys\nprint({stderr_line!r}, flush=True)\nsys.exit(1)\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        with pytest.raises(ProjectError, match=expected):
+            installer._run_streaming([sys.executable, str(script)], env=env, log=lambda _: None)
