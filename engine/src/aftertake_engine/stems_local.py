@@ -716,13 +716,14 @@ def _demucs_tick_schedule(model, pair_lengths: list[int], shifts: int) -> tuple[
     sub_models = list(getattr(model, "models", None) or [model])
     is_bag = hasattr(model, "models") and bool(getattr(model, "models", None))
     n_shifts = max(0, int(shifts))
-    rng = random.Random(0) if n_shifts else None
 
     total_batches = 0
     ticks_by_pair: list[list[bool]] = []
     pair_end_batches: list[int] = []
 
     for length in pair_lengths:
+        # Each top-level apply_model(..., seed=0) call starts from a fresh Random(0).
+        rng = random.Random(0) if n_shifts else None
         ticks: list[bool] = [False]  # top-level apply_model header tick
         prev_completed = False
 

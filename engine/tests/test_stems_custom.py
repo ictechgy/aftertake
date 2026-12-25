@@ -747,21 +747,25 @@ def test_custom_runner_streams_cr_tqdm_progress_multibyte_utf8_and_error_tail(tm
         stems_custom.run_custom_stem_runner(p, "tqdm-fail", log=lambda *_: None)
 
 
-def test_managed_deformer_wrapper_emits_window_progress_and_keeps_restricted_tier(tmp_path, monkeypatch):
+@pytest.mark.parametrize("io_encoding", ["cp1252:strict", "cp949:strict"])
+def test_managed_deformer_wrapper_emits_window_progress_and_keeps_restricted_tier(tmp_path, monkeypatch, io_encoding):
     import os
+    import venv
 
     runner_root = tmp_path / "app-support" / "runners"
     cfg = tmp_path / "app-support" / "stem_runners.json"
     monkeypatch.setenv("AFTERTAKE_RUNNER_ROOT", str(runner_root))
     monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
     monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.setenv("PYTHONUTF8", "0")
+    monkeypatch.setenv("PYTHONIOENCODING", io_encoding)
     monkeypatch.delenv("AFTERTAKE_LANG", raising=False)
 
     p = _song(tmp_path, "deformer-wrap", sec=1.0)
     venv_dir = runner_root / "_venvs" / "deformer"
+    venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(venv_dir)
     bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-    bin_dir.mkdir(parents=True)
-    site_dir = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else (venv_dir / "lib" / "python3.12" / "site-packages")
+    site_dir = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else next((venv_dir / "lib").glob("python*/site-packages"))
     pkg = site_dir / "deformer"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8", newline="\n")
@@ -820,21 +824,11 @@ def test_managed_deformer_wrapper_emits_window_progress_and_keeps_restricted_tie
         newline="\n",
     )
 
-    py_name = "python.exe" if os.name == "nt" else "python"
     exe_name = "deformer-separate.exe" if os.name == "nt" else "deformer-separate"
-    venv_py = bin_dir / py_name
     fake_exe = bin_dir / exe_name
     fake_exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
     if os.name != "nt":
-        os.symlink(sys.executable, venv_py)
-        fake_exe.chmod(0o755)
-    else:
-        import shutil
-        shutil.copyfile(sys.executable, venv_py)
-
-    # Ensure wrapper resolves our synthetic site-packages cleanly even with -s.
-    monkeypatch.setattr(stems_custom, "_DEFORMER_PROGRESS_WRAPPER",
-                        f"import sys\nsys.path.insert(0, {str(site_dir)!r})\n" + stems_custom._DEFORMER_PROGRESS_WRAPPER)
+        os.chmod(fake_exe, 0o755)
 
     stems_custom.upsert_runner({
         "id": "deformer-m",
@@ -853,4 +847,186 @@ def test_managed_deformer_wrapper_emits_window_progress_and_keeps_restricted_tie
     assert "12스템 파일 저장 중…" in logs
     assert res["source"]["license_tier"] == "author_restricted"
     assert res["source"]["commercial_safe"] is False
+
+
+def test_custom_runner_crlf_error_slow_log_and_leading_cr_idle_flush(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "stream-edges", sec=1.0)
+
+    # 1. CRLF exception line containing "10%" is never swallowed as transient progress.
+    crlf_fail = tmp_path / "crlf_fail.py"
+    crlf_fail.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'startup\\r\\n10%\\rRuntimeError: failed at 10% (out of memory)\\r\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "crlf-fail",
+        "name": "CRLF Fail",
+        "executable": sys.executable,
+        "args": [str(crlf_fail), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    seen: list[str] = []
+    with pytest.raises(ProjectError, match=r"RuntimeError: failed at 10% \(out of memory\)"):
+        stems_custom.run_custom_stem_runner(p, "crlf-fail", log=seen.append)
+    assert "RuntimeError: failed at 10% (out of memory)" in seen
+
+    # 2. Slow log callback does not lose FINAL_ERROR behind many CR redraws.
+    slow_fail = tmp_path / "slow_fail.py"
+    slow_fail.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'phase\\r' * 150 + b'FINAL_ERROR\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "slow-fail",
+        "name": "Slow Fail",
+        "executable": sys.executable,
+        "args": [str(slow_fail), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+
+    def _slow_log(_line: str) -> None:
+        time.sleep(0.002)
+
+    with pytest.raises(ProjectError, match="FINAL_ERROR"):
+        stems_custom.run_custom_stem_runner(p, "slow-fail", log=_slow_log)
+
+    # 3. Leading-CR tqdm updates arrive while the child is paused (50% arrives before 100% is written).
+    cr_timing = tmp_path / "cr_timing.py"
+    cr_timing.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
+        "import shutil, sys, time\n"
+        "from pathlib import Path\n"
+        "out = Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)\n"
+        "sys.stdout.buffer.write(b'\\r0%|   | 0/2'); sys.stdout.buffer.flush()\n"
+        "time.sleep(0.55)\n"
+        "sys.stdout.buffer.write(b'\\r50%|# | 1/2'); sys.stdout.buffer.flush()\n"
+        "time.sleep(0.55)\n"
+        "sys.stdout.buffer.write(b'\\r100%|##| 2/2\\n'); sys.stdout.buffer.flush()\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "cr-timing",
+        "name": "CR Timing",
+        "executable": sys.executable,
+        "args": [str(cr_timing), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    events: list[tuple[float, str]] = []
+    t0 = time.monotonic()
+    stems_custom.run_custom_stem_runner(p, "cr-timing", log=lambda line: events.append((time.monotonic() - t0, line)))
+    t_50 = next(dt for dt, line in events if "50%" in line)
+    t_100 = next(dt for dt, line in events if "100%" in line)
+    assert t_100 - t_50 >= 0.35, events
+
+
+def test_managed_deformer_wrapper_optional_hooks_and_return_code_resilience(tmp_path, monkeypatch):
+    import os
+    import venv
+
+    runner_root = tmp_path / "app-support" / "runners"
+    cfg = tmp_path / "app-support" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_RUNNER_ROOT", str(runner_root))
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "deformer-resilience", sec=1.0)
+
+    venv_dir = runner_root / "_venvs" / "deformer"
+    venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(venv_dir)
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    site_dir = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else next((venv_dir / "lib").glob("python*/site-packages"))
+    pkg = site_dir / "deformer"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+    exe_name = "deformer-separate.exe" if os.name == "nt" else "deformer-separate"
+    fake_exe = bin_dir / exe_name
+    fake_exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        os.chmod(fake_exe, 0o755)
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+    })
+
+    # 1. Missing deformer.inference falls back cleanly and runs CLI main() once.
+    (pkg / "cli.py").write_text(
+        "import argparse, shutil\n"
+        "from pathlib import Path\n"
+        "def main(argv=None):\n"
+        "    ap = argparse.ArgumentParser(); ap.add_argument('inputs', nargs='+'); ap.add_argument('-o', '--out', required=True)\n"
+        "    args = ap.parse_args(argv)\n"
+        "    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(args.inputs[0], out / 'vocals.wav')\n"
+        "    shutil.copyfile(args.inputs[0], out / 'drums.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=lambda *_: None)
+
+    # 2. register_forward_hook raising still runs separate_tensor exactly once.
+    (pkg / "inference.py").write_text(
+        "class _Cfg:\n    segment_samples = 4\n"
+        "class _Arr:\n    def __init__(self, n): self.shape = (1, 2, n)\n"
+        "class _Model:\n"
+        "    def register_forward_hook(self, fn): raise RuntimeError('hook unsupported')\n"
+        "class Separator:\n"
+        "    calls = 0\n"
+        "    def __init__(self): self.cfg = _Cfg(); self.model = _Model()\n"
+        "    def _window_starts(self, n): return [0]\n"
+        "    def separate_tensor(self, wav):\n"
+        "        Separator.calls += 1\n"
+        "        assert Separator.calls == 1\n"
+        "        return wav\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (pkg / "cli.py").write_text(
+        "import argparse, shutil\n"
+        "from pathlib import Path\n"
+        "from .inference import Separator, _Arr\n"
+        "def main(argv=None):\n"
+        "    ap = argparse.ArgumentParser(); ap.add_argument('inputs', nargs='+'); ap.add_argument('-o', '--out', required=True)\n"
+        "    args = ap.parse_args(argv)\n"
+        "    Separator().separate_tensor(_Arr(4))\n"
+        "    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(args.inputs[0], out / 'vocals.wav')\n"
+        "    shutil.copyfile(args.inputs[0], out / 'drums.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=lambda *_: None)
+
+    # 3. Non-zero integer return value from main() propagates exit code 9.
+    (pkg / "cli.py").write_text("def main(argv=None):\n    return 9\n", encoding="utf-8", newline="\n")
+    with pytest.raises(ProjectError, match="종료 코드 9"):
+        stems_custom.run_custom_stem_runner(p, "deformer-m", log=lambda *_: None)
+
+
+def test_is_progress_line_rejects_filenames_commas_and_errors():
+    assert stems_custom._is_progress_line("12스템 분리 중… 42% (5/12)")
+    assert stems_custom._is_progress_line("분리 진행 중… 35% (7/20)")
+    assert not stems_custom._is_progress_line("song100%.wav")
+    assert not stems_custom._is_progress_line("100%.wav")
+    assert not stems_custom._is_progress_line("/tmp/100%/mix.wav")
+    assert not stems_custom._is_progress_line("1,5%")
+    assert not stems_custom._is_progress_line("100%_mix.wav")
+    assert not stems_custom._is_progress_line("RuntimeError: failed at 10% (out of memory)")
+    assert not stems_custom._is_progress_line("ValueError: bad 50%")
 

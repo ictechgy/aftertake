@@ -28,7 +28,12 @@ struct ContentView: View {
     @State private var activeGuide: ContextualGuide? = nil
     @State private var activeGuideStemsInGutter = false
     @State private var activeGuideDownloadInBanner = false
+    @State private var activeGuideDownloadInStage = false
     @State private var suppressGuideUntil: Date = .distantPast
+
+    static func stemsDownloadTargetsStageButton(activePanePage: PanePage?) -> Bool {
+        activePanePage != .stems
+    }
 
     private func stemActionBinding(_ action: AppModel.PendingStemAction) -> Binding<Bool> {
         Binding(
@@ -144,6 +149,7 @@ struct ContentView: View {
                     guide: guide,
                     stemsInGutter: activeGuideStemsInGutter,
                     downloadInBanner: activeGuideDownloadInBanner,
+                    downloadInStageButton: activeGuideDownloadInStage,
                     anchors: anchors,
                     onDismiss: { dismissContextualGuide(guide) },
                     onDisableAll: { disableAllOnboarding() },
@@ -371,6 +377,9 @@ struct ContentView: View {
             }
         }
         .onChange(of: model.activePanePage) { _, page in
+            if activeGuide == .stemsDownload {
+                activeGuideDownloadInStage = Self.stemsDownloadTargetsStageButton(activePanePage: page)
+            }
             guard canTriggerContextualGuide else { return }
             switch page {
             case .checkup where !guideSeenCheckupTab:
@@ -396,6 +405,7 @@ struct ContentView: View {
                         dismissContextualGuide(.stemsDownload)
                     } else {
                         activeGuideDownloadInBanner = false
+                        activeGuideDownloadInStage = false
                         withAnimation(.easeOut(duration: 0.18)) { activeGuide = nil }
                     }
                 }
@@ -405,6 +415,7 @@ struct ContentView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                 guard model.localModelSplitRunning, canTriggerContextualGuide, !guideSeenStemsDownload else { return }
                 activeGuideDownloadInBanner = false
+                activeGuideDownloadInStage = Self.stemsDownloadTargetsStageButton(activePanePage: model.activePanePage)
                 withAnimation(.easeOut(duration: 0.2)) { activeGuide = .stemsDownload }
             }
         }

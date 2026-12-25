@@ -522,20 +522,28 @@ final class SpotlightOnboardingTests: XCTestCase {
             var withBanner = workbench(size)
             withBanner[.activityBanner] = CGRect(x: 0, y: 0, width: size.width, height: 48)
             for anchors in [withBanner, [:]] {
-                for banner in [true, false] {
-                    let label = "stemsDownload \(size) banner=\(banner) anchors=\(anchors.count)"
+                for (banner, stage) in [(true, false), (false, false), (false, true)] {
+                    let label = "stemsDownload \(size) banner=\(banner) stage=\(stage) anchors=\(anchors.count)"
                     let cutout = SpotlightLayout.guideCutoutRect(for: .stemsDownload, anchors: anchors,
-                                                                 stemsInGutter: false, downloadInBanner: banner, in: size)
+                                                                 stemsInGutter: false, downloadInBanner: banner,
+                                                                 downloadInStageButton: stage, in: size)
                     let gesture = SpotlightLayout.guideGestureRect(for: .stemsDownload, cutout: cutout,
-                                                                   stemsInGutter: false, downloadInBanner: banner, in: size)
+                                                                   stemsInGutter: false, downloadInBanner: banner,
+                                                                   downloadInStageButton: stage, in: size)
                     XCTAssertFalse(cutout.isEmpty, label)
                     XCTAssertTrue(window.contains(cutout), label)
                     XCTAssertTrue(window.contains(gesture), label)
+                    if stage {
+                        let wf = anchors[.waveform] ?? CGRect(origin: .zero, size: size)
+                        XCTAssertLessThan(cutout.maxX, wf.maxX, "\(label) should target stage button, not right panel")
+                        XCTAssertEqual(cutout.width, 92, accuracy: 0.5, label)
+                    }
                     for height in [SpotlightLayout.cardEstimatedHeight, 254] {
                         let card = CGSize(width: SpotlightLayout.cardWidth, height: height)
                         let origin = SpotlightLayout.guideCaptionOrigin(for: .stemsDownload, cutout: cutout,
                                                                         gesture: gesture, cardSize: card,
-                                                                        stemsInGutter: false, downloadInBanner: banner, in: size)
+                                                                        stemsInGutter: false, downloadInBanner: banner,
+                                                                        downloadInStageButton: stage, in: size)
                         let caption = CGRect(origin: origin, size: card)
                         XCTAssertTrue(window.insetBy(dx: 16, dy: 16).contains(caption), label)
                         XCTAssertFalse(caption.intersects(cutout), label)
@@ -544,6 +552,14 @@ final class SpotlightOnboardingTests: XCTestCase {
                 }
             }
         }
+    }
+
+    @MainActor
+    func testStemsDownloadEntryRoutingMatchesOpenPane() {
+        XCTAssertTrue(ContentView.stemsDownloadTargetsStageButton(activePanePage: nil))
+        XCTAssertTrue(ContentView.stemsDownloadTargetsStageButton(activePanePage: .checkup))
+        XCTAssertTrue(ContentView.stemsDownloadTargetsStageButton(activePanePage: .master))
+        XCTAssertFalse(ContentView.stemsDownloadTargetsStageButton(activePanePage: .stems))
     }
 
     func testLibrarySpotlightTourClearsCutoutsInEmptyAndPopulatedStates() {

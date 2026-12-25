@@ -762,3 +762,45 @@ def test_mlx_demucs_emits_batch_progress_and_checks_cancel(tmp_path, monkeypatch
             log=lambda _: None, quality="test_q", cancel_check=_cancel_after_two,
         )
     assert cancel_calls >= 3
+
+
+def test_demucs_tick_schedule_resets_seed_per_channel_pair(monkeypatch):
+    import random
+    import types
+
+    sr = 44100
+    seg_sec = 7.8
+    length = 2_054_880
+
+    class _SubModel:
+        def __init__(self):
+            self.samplerate = sr
+            self.segment = seg_sec
+            self.sources = ("drums", "bass", "other", "vocals")
+
+    fake_dm = types.ModuleType("demucs_mlx")
+    fake_defaults = types.ModuleType("demucs_mlx.defaults")
+    fake_defaults.DEFAULT_BATCH_SIZE = 8
+    fake_ht = types.ModuleType("demucs_mlx.mlx_htdemucs")
+    fake_ht.HTDemucsMLX = _SubModel
+    monkeypatch.setitem(sys.modules, "demucs_mlx", fake_dm)
+    monkeypatch.setitem(sys.modules, "demucs_mlx.defaults", fake_defaults)
+    monkeypatch.setitem(sys.modules, "demucs_mlx.mlx_htdemucs", fake_ht)
+
+    model = _SubModel()
+    total, ticks_by_pair, pair_end_batches = stems_local._demucs_tick_schedule(model, [length, length], shifts=1)
+    assert pair_end_batches == [2, 4]
+    assert total == 4
+
+    # Verify each channel pair independently matches apply_model(..., seed=0).
+    for pair_idx in range(2):
+        rng = random.Random(0)
+        max_shift = int(0.5 * sr)
+        offset = rng.randint(0, max_shift)
+        shifted_len = length + max_shift - offset
+        seg_len = int(sr * seg_sec)
+        stride = int(0.75 * seg_len)
+        offsets = list(range(0, shifted_len, stride))
+        n_batches = (len(offsets) + 8 - 1) // 8
+        assert n_batches == 2
+        assert ticks_by_pair[pair_idx] == [False, False, False, True]

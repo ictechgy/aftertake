@@ -602,7 +602,7 @@ extension AppModel {
     nonisolated static func parseProgressFraction(_ text: String?) -> Double? {
         guard let text, !text.isEmpty else { return nil }
         guard let regex = try? NSRegularExpression(
-            pattern: #"(?<![0-9.-])(\d{1,3}(?:\.\d+)?)\s*%(?![0-9A-Za-z_])"#
+            pattern: #"(?<![0-9A-Za-z_,./\\-])(\d{1,3}(?:\.\d+)?)\s*%(?![0-9A-Za-z_/,\\-]|\.[0-9A-Za-z_])"#
         ) else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         let matches = regex.matches(in: text, range: range)

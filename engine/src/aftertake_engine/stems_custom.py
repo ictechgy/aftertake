@@ -34,21 +34,40 @@ PLACEHOLDER_RE = re.compile(r"\{(input|output_dir|sample_rate|channels)\}")
 _RUNNER_TMP_PREFIX = "aftertake-runner-"
 _STALE_RUNNER_TMP_AGE_S = 7200.0
 _PROGRESS_INTERVAL_S = 0.4
+_IDLE_CR_FLUSH_S = 0.03
 _MAX_STREAM_LINE_BYTES = 65_536
+_MAX_STREAM_EVENTS = 512
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _TQDM_BAR_RE = re.compile(r"^\s*(?:(?P<prefix>[^|\r\n]{1,48}?):\s*)?(?P<pct>100|\d{1,2})%\|[^|]*\|\s*(?P<rest>.*)$")
-_PROGRESS_PCT_RE = re.compile(r"(?<![0-9.-])(100|\d{1,2}(?:\.\d+)?)\s*%(?![0-9A-Za-z_])")
+_PROGRESS_PCT_RE = re.compile(
+    r"(?<![0-9A-Za-z_,./\\-])(100|\d{1,2}(?:\.\d+)?)\s*%(?![0-9A-Za-z_/,\\-]|\.[0-9A-Za-z_])"
+)
+_ERROR_MARKER_RE = re.compile(
+    r"(?:^|\b)(?:Traceback|[A-Za-z_]*(?:Error|Exception)|CRITICAL|FATAL|failed)\b",
+    re.IGNORECASE,
+)
 
 _DEFORMER_PROGRESS_WRAPPER = """import os
 import sys
 import time
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 _script_dir = str(Path(__file__).resolve().parent)
 sys.path = [p for p in sys.path if not p or str(Path(p).resolve()) != _script_dir]
 
 import deformer.cli as _dcli
-import deformer.inference as _dinf
+
+try:
+    import deformer.inference as _dinf
+except Exception:
+    _dinf = None
 
 _exe = os.environ.get("AFTERTAKE_DEFORMER_EXE", "deformer-separate")
 _loading_label = os.environ.get("AFTERTAKE_PROGRESS_LOADING", "12스템 모델 불러오는 중…")
@@ -57,7 +76,8 @@ _save_label = os.environ.get("AFTERTAKE_PROGRESS_SAVING", "12스템 파일 저�
 sys.argv[0] = _exe
 
 _has_hooks = (
-    hasattr(_dcli, "main")
+    _dinf is not None
+    and hasattr(_dcli, "main")
     and hasattr(_dinf, "Separator")
     and hasattr(_dinf.Separator, "separate_tensor")
     and hasattr(_dinf.Separator, "_window_starts")
@@ -78,15 +98,11 @@ if _has_hooks:
     _orig_separate_tensor = _dinf.Separator.separate_tensor
 
     def _patched_separate_tensor(self, wav):
-        idx = _state["index"]
-        n_inputs = max(1, _state["total_inputs"])
-        _state["index"] = idx + 1
-        start_pct = (100 * idx) / n_inputs
-        end_pct = (100 * (idx + 1)) / n_inputs
-        seg = int(self.cfg.segment_samples)
-        n = int(wav.shape[-1])
-        starts = self._window_starts(max(n, seg))
-        total = max(1, len(starts))
+        handle = None
+        instrumented = False
+        total = 1
+        start_pct = 0.0
+        end_pct = 100.0
         progress = {"done": 0, "last": None}
 
         def _emit(force=False):
@@ -97,26 +113,49 @@ if _has_hooks:
                 pct = int(round(start_pct + (end_pct - start_pct) * done / total))
                 print(f"{_sep_label} {pct}% ({done}/{total})", flush=True)
 
-        _emit(force=True)
-        model = getattr(self, "model", None)
-        handle = None
-        if model is not None and hasattr(model, "register_forward_hook"):
-            def _hook(_mod, inp, _out):
+        try:
+            idx = _state["index"]
+            n_inputs = max(1, _state["total_inputs"])
+            _state["index"] = idx + 1
+            start_pct = (100 * idx) / n_inputs
+            end_pct = (100 * (idx + 1)) / n_inputs
+            seg = int(self.cfg.segment_samples)
+            n = int(wav.shape[-1])
+            starts = self._window_starts(max(n, seg))
+            total = max(1, len(starts))
+            model = getattr(self, "model", None)
+            if model is not None and hasattr(model, "register_forward_hook"):
+                def _hook(_mod, inp, _out):
+                    try:
+                        batch_n = int(inp[0].shape[0]) if inp else 1
+                    except Exception:
+                        batch_n = 1
+                    progress["done"] = min(total, progress["done"] + max(1, batch_n))
+                    _emit(force=(progress["done"] == 1 or progress["done"] >= total))
+                handle = model.register_forward_hook(_hook)
+            _emit(force=True)
+            instrumented = True
+        except Exception:
+            if handle is not None:
                 try:
-                    batch_n = int(inp[0].shape[0]) if inp else 1
+                    handle.remove()
                 except Exception:
-                    batch_n = 1
-                progress["done"] = min(total, progress["done"] + max(1, batch_n))
-                _emit(force=(progress["done"] == 1 or progress["done"] >= total))
-            handle = model.register_forward_hook(_hook)
+                    pass
+                handle = None
+            instrumented = False
+
         try:
             result = _orig_separate_tensor(self, wav)
         finally:
             if handle is not None:
-                handle.remove()
-        if progress["done"] < total:
-            progress["done"] = total
-        _emit(force=True)
+                try:
+                    handle.remove()
+                except Exception:
+                    pass
+        if instrumented:
+            if progress["done"] < total:
+                progress["done"] = total
+            _emit(force=True)
         return result
 
     _dinf.Separator.separate_tensor = _patched_separate_tensor
@@ -131,7 +170,7 @@ if _has_hooks:
             return _orig_write_audio(path, wav, sample_rate, subtype=subtype)
         _dcli.write_audio = _patched_write_audio
 
-_dcli.main()
+raise SystemExit(_dcli.main())
 """
 
 
@@ -158,7 +197,9 @@ def _clean_runner_line(raw: str) -> str:
 def _is_progress_line(text: str) -> bool:
     if not text:
         return False
-    if text.startswith(("Traceback", "Error", "✗")):
+    if text.startswith("✗") or "실패" in text or "오류" in text:
+        return False
+    if _ERROR_MARKER_RE.search(text):
         return False
     return bool(_PROGRESS_PCT_RE.search(text))
 
@@ -182,8 +223,10 @@ def _prepare_runner_argv_and_env(
     tmp_dir: Path,
     env: dict[str, str],
 ) -> list[str]:
-    """Ensure unbuffered runner output and inject a progress hook for managed DeFormer installs."""
+    """Ensure unbuffered UTF-8 runner output and inject a progress hook for managed DeFormer installs."""
     env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
     if exe.stem.lower() == "deformer-separate":
         from .stems_runner_install import managed_tier_for_executable
 
@@ -572,73 +615,119 @@ def run_custom_stem_runner(
                 merged_dirs.append(entry)
         env["PATH"] = os.pathsep.join(merged_dirs)
 
-        lines_q: queue.Queue[tuple[str, str | None]] = queue.Queue(maxsize=256)
+        stream_lock = threading.Lock()
+        wake_q: queue.Queue[None] = queue.Queue(maxsize=1)
+        buf = bytearray()
+        pending_cr_bytes: bytes | None = None
+        last_byte_ts = time.monotonic()
+        reader_eof = False
+        diag_tail: deque[str] = deque(maxlen=25)
+        last_diag_progress: str | None = None
+        events: deque[tuple[str, str]] = deque()
+        last_progress_log: float | None = None
 
-        def _push_q(item: tuple[str, str | None]) -> None:
-            while True:
+        def _nudge() -> None:
+            try:
+                wake_q.put_nowait(None)
+            except queue.Full:
+                pass
+
+        def _record_decoded(kind: str, raw_bytes: bytes) -> None:
+            nonlocal last_diag_progress
+            if not raw_bytes:
+                return
+            decoded = raw_bytes.decode("utf-8", errors="replace")
+            cleaned = _clean_runner_line(decoded)
+            if not cleaned:
+                return
+            if kind == "cr" and _is_progress_line(cleaned):
+                last_diag_progress = cleaned
+                if (
+                    events
+                    and events[-1][0] == "cr"
+                    and _is_progress_line(events[-1][1])
+                    and "100%" not in events[-1][1]
+                    and "100%" not in cleaned
+                ):
+                    events[-1] = ("cr", cleaned)
+                else:
+                    events.append(("cr", cleaned))
+            else:
+                diag_tail.append(cleaned)
+                events.append(("line", cleaned))
+            while len(events) > _MAX_STREAM_EVENTS:
+                events.popleft()
+
+        def _flush_idle_under_lock(now: float) -> None:
+            nonlocal pending_cr_bytes
+            if reader_eof or (now - last_byte_ts) < _IDLE_CR_FLUSH_S:
+                return
+            if pending_cr_bytes is not None:
+                _record_decoded("cr", pending_cr_bytes)
+                pending_cr_bytes = None
+            if buf:
                 try:
-                    lines_q.put(item, timeout=0.05)
+                    decoded = bytes(buf).decode("utf-8")
+                except UnicodeDecodeError:
                     return
-                except queue.Full:
-                    try:
-                        lines_q.get_nowait()
-                    except queue.Empty:
-                        pass
+                cleaned = _clean_runner_line(decoded)
+                if cleaned and _is_progress_line(cleaned):
+                    raw = bytes(buf)
+                    buf.clear()
+                    _record_decoded("cr", raw)
+
+        def _emit_batch(batch: list[tuple[str, str]]) -> None:
+            nonlocal last_progress_log
+            for kind, text in batch:
+                if kind == "cr" and _is_progress_line(text):
+                    now = time.monotonic()
+                    if last_progress_log is None or "100%" in text or now - last_progress_log >= _PROGRESS_INTERVAL_S:
+                        last_progress_log = now
+                        log(text)
+                    continue
+                log(text)
 
         def _reader(stream) -> None:
-            buf = bytearray()
-            prev_cr = False
+            nonlocal pending_cr_bytes, last_byte_ts, reader_eof
             read_chunk = getattr(stream, "read1", None) or stream.read
-
-            def _emit_buf(kind: str) -> None:
-                if not buf:
-                    return
-                decoded = bytes(buf).decode("utf-8", errors="replace")
-                buf.clear()
-                cleaned = _clean_runner_line(decoded)
-                if cleaned:
-                    _push_q((kind, cleaned))
-
             try:
                 while True:
                     chunk = read_chunk(4096)
                     if not chunk:
                         break
-                    for byte in chunk:
-                        if byte == 0x0A:
-                            if prev_cr:
-                                prev_cr = False
-                                continue
-                            _emit_buf("line")
-                        elif byte == 0x0D:
-                            _emit_buf("cr")
-                            prev_cr = True
-                        else:
-                            prev_cr = False
-                            buf.append(byte)
-                            if len(buf) > _MAX_STREAM_LINE_BYTES:
-                                del buf[:-_MAX_STREAM_LINE_BYTES]
-                _emit_buf("line")
+                    with stream_lock:
+                        last_byte_ts = time.monotonic()
+                        for byte in chunk:
+                            if pending_cr_bytes is not None:
+                                if byte == 0x0A:
+                                    _record_decoded("line", pending_cr_bytes)
+                                    pending_cr_bytes = None
+                                    continue
+                                _record_decoded("cr", pending_cr_bytes)
+                                pending_cr_bytes = None
+                            if byte == 0x0A:
+                                _record_decoded("line", bytes(buf))
+                                buf.clear()
+                            elif byte == 0x0D:
+                                pending_cr_bytes = bytes(buf)
+                                buf.clear()
+                            else:
+                                buf.append(byte)
+                                if len(buf) > _MAX_STREAM_LINE_BYTES:
+                                    del buf[:-_MAX_STREAM_LINE_BYTES]
+                    _nudge()
             except (OSError, ValueError):
                 pass
             finally:
-                _push_q(("eof", None))
-
-        tail: deque[str] = deque(maxlen=25)
-        last_progress: str | None = None
-        last_progress_log: float | None = None
-
-        def _consume_item(kind: str, text: str) -> None:
-            nonlocal last_progress, last_progress_log
-            if kind == "cr" and _is_progress_line(text):
-                last_progress = text
-                now = time.monotonic()
-                if last_progress_log is None or "100%" in text or now - last_progress_log >= _PROGRESS_INTERVAL_S:
-                    last_progress_log = now
-                    log(text)
-                return
-            tail.append(text)
-            log(text)
+                with stream_lock:
+                    if pending_cr_bytes is not None:
+                        _record_decoded("cr", pending_cr_bytes)
+                        pending_cr_bytes = None
+                    if buf:
+                        _record_decoded("line", bytes(buf))
+                        buf.clear()
+                    reader_eof = True
+                _nudge()
 
         deadline = time.monotonic() + float(runner["timeout_seconds"])
         proc = None
@@ -678,39 +767,45 @@ def run_custom_stem_runner(
                             tr("커스텀 스템 러너 시간이 초과됐어요 ({sec}초): {name}", sec=runner["timeout_seconds"], name=runner["name"])
                         )
                     try:
-                        kind, text = lines_q.get(timeout=min(0.1, remaining))
-                        if kind == "eof":
-                            eof = True
-                        elif text:
-                            _consume_item(kind, text)
+                        wake_q.get(timeout=min(_IDLE_CR_FLUSH_S, remaining))
                     except queue.Empty:
                         pass
+                    with stream_lock:
+                        _flush_idle_under_lock(time.monotonic())
+                        batch = list(events)
+                        events.clear()
+                        eof = reader_eof
+                    if batch:
+                        _emit_batch(batch)
                     if rc is None:
                         rc = proc.poll()
                     if rc is not None and eof:
                         break
                     if rc is not None and not eof:
-                        drain_until = time.monotonic() + 0.2
-                        while time.monotonic() < drain_until:
-                            try:
-                                kind, text = lines_q.get(timeout=0.05)
-                                if kind == "eof":
-                                    eof = True
-                                    break
-                                if text:
-                                    _consume_item(kind, text)
-                            except queue.Empty:
-                                break
-                        _os.terminate_tree(proc)
+                        reader.join(timeout=0.2)
+                        if reader.is_alive():
+                            _os.terminate_tree(proc)
+                            reader.join(timeout=1.0)
+                        with stream_lock:
+                            batch = list(events)
+                            events.clear()
+                        if batch:
+                            _emit_batch(batch)
                         break
                 reader.join(timeout=1.0)
+                with stream_lock:
+                    batch = list(events)
+                    events.clear()
+                if batch:
+                    _emit_batch(batch)
             except BaseException:
                 _os.terminate_tree(proc)
                 reader.join(timeout=1.0)
                 raise
 
             if rc != 0:
-                detail = next((line for line in reversed(tail) if line.strip()), None) or last_progress or f"exit {rc}"
+                with stream_lock:
+                    detail = next((line for line in reversed(diag_tail) if line.strip()), None) or last_diag_progress or f"exit {rc}"
                 raise ProjectError(tr("커스텀 스템 러너가 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
         finally:
             _os.close_tree(proc)

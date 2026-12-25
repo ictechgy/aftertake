@@ -76,13 +76,15 @@ enum ContextualGuide: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    fileprivate enum Placement { case detailButton, stemGutter, rightPanel, spectrogram, activityBanner }
+    fileprivate enum Placement { case detailButton, stemsButton, stemGutter, rightPanel, spectrogram, activityBanner }
 
-    fileprivate func placement(stemsInGutter: Bool, downloadInBanner: Bool = false) -> Placement {
+    fileprivate func placement(stemsInGutter: Bool, downloadInBanner: Bool = false,
+                               downloadInStageButton: Bool = false) -> Placement {
         switch self {
         case .detailClosed, .detailOpened: .detailButton
         case .stems: stemsInGutter ? .stemGutter : .rightPanel
-        case .stemsDownload: downloadInBanner ? .activityBanner : .rightPanel
+        case .stemsDownload:
+            downloadInBanner ? .activityBanner : (downloadInStageButton ? .stemsButton : .rightPanel)
         case .markerDetail, .checkupTab, .masterTab: .rightPanel
         case .spectrogram: .spectrogram
         }
@@ -295,12 +297,16 @@ enum SpotlightLayout {
 
     static func guideCutoutRect(for guide: ContextualGuide, anchors: [SpotlightTarget: CGRect],
                                 stemsInGutter: Bool, downloadInBanner: Bool = false,
+                                downloadInStageButton: Bool = false,
                                 in windowSize: CGSize) -> CGRect {
         let wf = waveformRect(anchors, in: windowSize)
         let rect: CGRect
-        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner) {
+        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
+                               downloadInStageButton: downloadInStageButton) {
         case .detailButton:
             rect = CGRect(x: wf.minX + 2, y: wf.minY + 2, width: 102, height: 38)
+        case .stemsButton:
+            rect = CGRect(x: wf.minX + 103, y: wf.minY + 2, width: 92, height: 38)
         case .stemGutter:
             if let live = anchors[.stemGutter], !live.isEmpty {
                 rect = CGRect(x: live.minX + 2, y: live.minY + 2,
@@ -331,13 +337,17 @@ enum SpotlightLayout {
     }
 
     static func guideGestureRect(for guide: ContextualGuide, cutout: CGRect, stemsInGutter: Bool,
-                                 downloadInBanner: Bool = false, in windowSize: CGSize) -> CGRect {
+                                 downloadInBanner: Bool = false, downloadInStageButton: Bool = false,
+                                 in windowSize: CGSize) -> CGRect {
         let size = guide.lottieSize
         let lowestTop = windowSize.height - size.height - tallCardHeight - bottomMargin
         let origin: CGPoint
-        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner) {
+        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
+                               downloadInStageButton: downloadInStageButton) {
         case .detailButton:
             origin = CGPoint(x: cutout.minX - 2, y: cutout.minY - 2)
+        case .stemsButton:
+            origin = CGPoint(x: cutout.minX, y: cutout.maxY + 8)
         case .stemGutter:
             // Keep room for the longer caption as the window crosses the compact-height threshold.
             let y = windowSize.height < 640 ? 68 : max(68, min(cutout.midY - size.height / 2, lowestTop - captionGap))
@@ -362,10 +372,12 @@ enum SpotlightLayout {
 
     static func guideCaptionOrigin(for guide: ContextualGuide, cutout: CGRect, gesture: CGRect,
                                    cardSize: CGSize, stemsInGutter: Bool, downloadInBanner: Bool = false,
+                                   downloadInStageButton: Bool = false,
                                    in windowSize: CGSize) -> CGPoint {
         let x: CGFloat
-        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner) {
-        case .detailButton:
+        switch guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
+                               downloadInStageButton: downloadInStageButton) {
+        case .detailButton, .stemsButton:
             return stageCaptionOrigin(cutout: cutout, gesture: gesture, cardSize: cardSize, in: windowSize)
         case .stemGutter:
             x = gesture.minX
@@ -504,6 +516,7 @@ struct ContextualSpotlightOverlay: View {
     let guide: ContextualGuide
     let stemsInGutter: Bool
     var downloadInBanner: Bool = false
+    var downloadInStageButton: Bool = false
     let anchors: [SpotlightTarget: SwiftUI.Anchor<CGRect>]
     let onDismiss: () -> Void
     let onDisableAll: () -> Void
@@ -530,18 +543,24 @@ struct ContextualSpotlightOverlay: View {
             }()
             let cutout = SpotlightLayout.guideCutoutRect(for: guide, anchors: rects,
                                                          stemsInGutter: stemsInGutter,
-                                                         downloadInBanner: downloadInBanner, in: size)
+                                                         downloadInBanner: downloadInBanner,
+                                                         downloadInStageButton: downloadInStageButton, in: size)
             let gesture = SpotlightLayout.guideGestureRect(for: guide, cutout: cutout,
                                                            stemsInGutter: stemsInGutter,
-                                                           downloadInBanner: downloadInBanner, in: size)
+                                                           downloadInBanner: downloadInBanner,
+                                                           downloadInStageButton: downloadInStageButton, in: size)
             let cardSize = CGSize(width: SpotlightLayout.cardWidth, height: cardHeight)
             let origin = SpotlightLayout.guideCaptionOrigin(for: guide, cutout: cutout, gesture: gesture,
                                                              cardSize: cardSize, stemsInGutter: stemsInGutter,
-                                                             downloadInBanner: downloadInBanner, in: size)
-            let placement = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner)
+                                                             downloadInBanner: downloadInBanner,
+                                                             downloadInStageButton: downloadInStageButton, in: size)
+            let placement = guide.placement(stemsInGutter: stemsInGutter, downloadInBanner: downloadInBanner,
+                                            downloadInStageButton: downloadInStageButton)
             let isDetail = placement == .detailButton
 
-            SpotlightBackdrop(cutout: cutout, radius: isDetail || placement == .activityBanner ? 10 : 12, accent: guide.accent)
+            SpotlightBackdrop(cutout: cutout,
+                              radius: isDetail || placement == .stemsButton || placement == .activityBanner ? 10 : 12,
+                              accent: guide.accent)
 
             LottieView(name: guide.lottieName)
                 .id(guide)
