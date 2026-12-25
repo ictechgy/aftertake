@@ -83,6 +83,20 @@
         "gui_missing": 0,
         "crash_log_lines": 0
       }
+    },
+    {
+      "gate": "eyes.mac",
+      "what": "ack",
+      "made": "2026-12-25",
+      "tree": "43b8ab43279d6aa148b515b0f408146dc2f22f7f",
+      "note": "Owner confirmed Mac UI polish across right panel, marker edit and bulk delete, checkup HUD, stems/runners/save sheets, release notes, and spectrogram band action bar"
+    },
+    {
+      "gate": "listening",
+      "what": "ack",
+      "made": "2026-12-25",
+      "tree": "43b8ab43279d6aa148b515b0f408146dc2f22f7f",
+      "note": "Owner confirmed real audio playback and listening verification for Mac v0.2.0 release"
     }
   ]
 }
