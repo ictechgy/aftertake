@@ -35,8 +35,8 @@ extension AppModel {
     }
 
     func copyRequest(_ m: Mark) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(requestText(for: m), forType: .string)
+        requestPasteboard.clearContents()
+        requestPasteboard.setString(requestText(for: m), forType: .string)
         status = String(localized: "요청문 복사됨. AI에 붙여 넣으세요")
     }
 

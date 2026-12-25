@@ -599,7 +599,7 @@ struct MarkDetail: View {
             } else if let err = model.renderFailed[mark.id] {
                 renderFailureCard(err)
             }
-            outsideSection(compact: hasComparable)
+            outsideSection(compact: false)
         }
     }
 

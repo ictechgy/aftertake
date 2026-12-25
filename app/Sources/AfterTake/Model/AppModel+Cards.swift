@@ -260,6 +260,22 @@ extension AppModel {
         renderingMarkID == markID || renderWork[markID] != nil || renderAgain.contains(markID) || renderAfterStop.contains(markID)
     }
 
+    /// True when the mark's current card settings still require rendering (or removing a stale/all-off card fix).
+    func needsCardRender(_ m: Mark) -> Bool {
+        let active = cards(for: m).contains(where: \.isActive)
+        if let c = cardCandidate(for: m.id) {
+            return !active || !Self.staleReasons(m, c).isEmpty
+        }
+        return active
+    }
+
+    func drainNextRender() {
+        while renderingMarkID == nil, let next = renderAgain.first {
+            renderAgain.remove(next)
+            startRender(next)
+        }
+    }
+
     /// Debounced and coalesced: one render at a time; a change during a render renders once more after it.
     /// The render belongs to the marker as it is now (its render generation): if the marker changes again
     /// before it starts without asking for a new render (an undo, a move), it does not start.
@@ -299,7 +315,9 @@ extension AppModel {
         refreshEnvironmentStatus(force: false)
         guard let command = engineCommand else { presentUVMissingError(); return }
         guard command.isBundled || engineDirPresent else { presentEngineMissingError(); return }
+        let jobID = UUID()
         renderingMarkID = markID
+        renderingJobID = jobID
         renderFailed.removeValue(forKey: markID)
         let gen = renderGeneration[markID] ?? 0
         if archived.remove("cards-\(markID)") != nil { writeSettings() }   // changed cards are a live try again
@@ -307,7 +325,6 @@ extension AppModel {
         let root = f.root.path
         // tracked like an engine job of this project: closing or switching the project stops it at once
         // (cancelProjectJobs), so no render writes into a project that is no longer open
-        let jobID = UUID()
         let p = Process()
         p.executableURL = command.executableURL
         p.arguments = command.arguments(["render", root, markID])
@@ -337,21 +354,32 @@ extension AppModel {
                 self.runningProcesses.removeValue(forKey: jobID)
                 self.projectJobIDs.remove(jobID)
                 let cancelled = self.cancelledJobIDs.remove(jobID) != nil
-                guard !cancelled, self.files === f else { return }
-                self.renderFinished(markID, generation: gen, ok: ok, text: text)
+                guard self.files === f else { return }
+                if cancelled {
+                    if self.renderingJobID == jobID {
+                        self.renderingJobID = nil
+                        self.renderingMarkID = nil
+                        self.drainNextRender()
+                    }
+                    return
+                }
+                self.renderFinished(markID, jobID: jobID, generation: gen, ok: ok, text: text)
             }
         }
     }
 
     /// A card render is over: what came of it (a fix number is its marker's), the new sound when the original is heard
     /// at that marker, then the next render waiting.
-    func renderFinished(_ markID: String, generation: UInt64? = nil, ok: Bool, text: String) {
+    func renderFinished(_ markID: String, jobID: UUID? = nil, generation: UInt64? = nil, ok: Bool, text: String) {
+        if let jobID {
+            guard renderingJobID == jobID else { return }
+        } else {
+            guard renderingMarkID == nil || renderingMarkID == markID else { return }
+        }
+        renderingJobID = nil
         renderingMarkID = nil
         if let generation, generation != (renderGeneration[markID] ?? 0) {
-            while renderingMarkID == nil, let next = renderAgain.first {
-                renderAgain.remove(next)
-                startRender(next)
-            }
+            drainNextRender()
             return
         }
         if ok, text.contains("모두 꺼서") {
@@ -389,9 +417,6 @@ extension AppModel {
             presentError(title: String(localized: "수정본을 만들지 못했어요"), summary: summary, detail: text)
         }
         // the next one waiting; one that cannot start (nothing on, saving stopped) does not hold up the rest
-        while renderingMarkID == nil, let next = renderAgain.first {
-            renderAgain.remove(next)
-            startRender(next)
-        }
+        drainNextRender()
     }
 }

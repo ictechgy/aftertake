@@ -356,6 +356,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The keys the timeline takes even when another control has the focus: Space, ←, →, ↓, ↑, Home, Esc.
     static let timelineKeyCodes: Set<UInt16> = [49, 123, 124, 125, 126, 115, 53]
+    /// Delete and Forward Delete are forwarded only while marker-list multi-select has items checked.
+    static let deleteKeyCodes: Set<UInt16> = [51, 117]
 
     /// The timeline that should take this key although it is not the first responder, or nil to let the key go its
     /// usual way: only in the song window (not the beat screen or the start screen), with no sheet, alert,
@@ -363,7 +365,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// (menu shortcuts), and never while text is being edited.
     @MainActor
     static func timelineKeyTarget(for e: NSEvent, model: AppModel?) -> TimelineContentView? {
-        guard e.type == .keyDown, timelineKeyCodes.contains(e.keyCode),
+        let isListSelectionDelete = deleteKeyCodes.contains(e.keyCode)
+            && model?.selectedMarkID == nil
+            && model?.activePanePage == nil
+            && model?.isSelectingMarks == true
+            && model?.selectedMarkIDsForDeletion.isEmpty == false
+        guard e.type == .keyDown,
+              timelineKeyCodes.contains(e.keyCode) || isListSelectionDelete,
               e.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let model, model.root != nil, model.beat == nil, !model.anyModalOrAlertOpen,
               !model.keyCapturingOverlayOpen,

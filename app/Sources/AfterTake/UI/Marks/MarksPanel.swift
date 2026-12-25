@@ -598,7 +598,13 @@ private struct MarksHeading: View {
                         .buttonStyle(DestructiveOutlineButtonStyle())
                         .disabled(selectedCount == 0)
                         .fixedSize()
-                        .accessibilityLabel(selectedCount > 0 ? String(localized: "선택한 마커 \(selectedCount)개 삭제") : String(localized: "선택한 마커 삭제"))
+                        .accessibilityLabel(
+                            selectedCount == 1
+                                ? String(localized: "선택한 마커 1개 삭제")
+                                : selectedCount > 1
+                                    ? String(localized: "선택한 마커 \(selectedCount)개 삭제")
+                                    : String(localized: "선택한 마커 삭제")
+                        )
                         Button("완료") { model.exitMarkSelectionMode() }
                             .buttonStyle(OutlineButtonStyle())
                             .fixedSize()

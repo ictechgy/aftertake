@@ -1,6 +1,21 @@
 import AppKit
 import SwiftUI
 
+enum AskClaudeButtonTag: Hashable {
+    case setupGuide, copyRequest
+}
+
+struct AskClaudeButtonFramesKey: PreferenceKey {
+    static var defaultValue: [AskClaudeButtonTag: CGRect] = [:]
+    static func reduce(value: inout [AskClaudeButtonTag: CGRect], nextValue: () -> [AskClaudeButtonTag: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private enum AskClaudeCoordSpace {
+    case card
+}
+
 /// Compact 36pt action button matching the right panel's Typography & Spacing recipe (`시안 A`).
 struct PanelActionButtonStyle: ButtonStyle {
     enum Kind { case primary, plain }
@@ -62,6 +77,7 @@ struct AskClaude: View {
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.well)))
             }
         }
+        .coordinateSpace(name: AskClaudeCoordSpace.card)
         .preference(key: MarkDetailSectionsKey.self, value: [.askClaude])
     }
 
@@ -108,26 +124,20 @@ struct AskClaude: View {
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
-                    Button("연결 방법") { model.showSetupGuide = true }
-                        .buttonStyle(PanelActionButtonStyle(kind: .plain))
+                    unlinkedSetupButton
                     Button("목록에 먼저 담기") { model.request(mark.id) }
                         .buttonStyle(TextButtonStyle(size: 12.5))
                         .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
-                    Button("요청문 복사") { model.copyRequest(mark) }
-                        .buttonStyle(TextButtonStyle(size: 12.5))
-                        .help("AI 대화창에 붙여 넣을 요청문 복사")
+                    unlinkedCopyButton
                     Spacer(minLength: 0)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Button("연결 방법") { model.showSetupGuide = true }
-                        .buttonStyle(PanelActionButtonStyle(kind: .plain))
+                    unlinkedSetupButton
                     HStack(spacing: 12) {
                         Button("목록에 먼저 담기") { model.request(mark.id) }
                             .buttonStyle(TextButtonStyle(size: 12.5))
                             .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
-                        Button("요청문 복사") { model.copyRequest(mark) }
-                            .buttonStyle(TextButtonStyle(size: 12.5))
-                            .help("AI 대화창에 붙여 넣을 요청문 복사")
+                        unlinkedCopyButton
                         Spacer(minLength: 0)
                     }
                 }
@@ -266,6 +276,33 @@ struct AskClaude: View {
                     .help("AI 대화창에 붙여 넣을 요청문 복사")
             }
         }
+    }
+
+    private var unlinkedSetupButton: some View {
+        Button("연결 방법") { model.showSetupGuide = true }
+            .buttonStyle(PanelActionButtonStyle(kind: .plain))
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: AskClaudeButtonFramesKey.self,
+                        value: [.setupGuide: proxy.frame(in: .named(AskClaudeCoordSpace.card))]
+                    )
+                }
+            )
+    }
+
+    private var unlinkedCopyButton: some View {
+        Button("요청문 복사") { model.copyRequest(mark) }
+            .buttonStyle(TextButtonStyle(size: 12.5))
+            .help("AI 대화창에 붙여 넣을 요청문 복사")
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: AskClaudeButtonFramesKey.self,
+                        value: [.copyRequest: proxy.frame(in: .named(AskClaudeCoordSpace.card))]
+                    )
+                }
+            )
     }
 
     private func statusIndicator(waiting: Bool, seenByAI: Bool) -> some View {

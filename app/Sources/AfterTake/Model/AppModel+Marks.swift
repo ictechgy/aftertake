@@ -223,21 +223,27 @@ extension AppModel {
         if marks.isEmpty && isSelectingMarks {
             exitMarkSelectionMode()
         }
-        if let prompt = pendingDeleteMarksPrompt, !prompt.ids.contains(where: { valid.contains($0) }) {
-            pendingDeleteMarksPrompt = nil
+        if let prompt = pendingDeleteMarksPrompt {
+            if !Set(prompt.ids).isSubset(of: valid) || makeDeleteMarksPrompt(for: prompt.ids) != prompt {
+                pendingDeleteMarksPrompt = nil
+            }
         }
     }
 
-    func requestDeleteMarks(_ ids: some Collection<String>) {
+    private func makeDeleteMarksPrompt(for ids: some Collection<String>) -> DeleteMarksPrompt? {
         let idSet = Set(ids)
         let matched = marks.enumerated().filter { idSet.contains($0.element.id) }
-        guard !matched.isEmpty else { return }
+        guard !matched.isEmpty else { return nil }
         if matched.count == 1 {
             let (idx, m) = matched[0]
-            pendingDeleteMarksPrompt = DeleteMarksPrompt(ids: [m.id], singleNumber: idx + 1, singleTitle: markName(m))
-        } else {
-            pendingDeleteMarksPrompt = DeleteMarksPrompt(ids: matched.map(\.element.id), singleNumber: nil, singleTitle: nil)
+            return DeleteMarksPrompt(ids: [m.id], singleNumber: idx + 1, singleTitle: markName(m))
         }
+        return DeleteMarksPrompt(ids: matched.map(\.element.id), singleNumber: nil, singleTitle: nil)
+    }
+
+    func requestDeleteMarks(_ ids: some Collection<String>) {
+        guard let prompt = makeDeleteMarksPrompt(for: ids) else { return }
+        pendingDeleteMarksPrompt = prompt
     }
 
     func confirmPendingDeleteMarks() {
@@ -259,18 +265,31 @@ extension AppModel {
         let matched = marks.enumerated().filter { idSet.contains($0.element.id) }
         guard !matched.isEmpty else { return }
         let entries = matched.map { idx, m in
-            DeletedMark.Entry(mark: m, number: idx + 1, title: markName(m), wasOpen: selectedMarkID == m.id)
+            DeletedMark.Entry(
+                mark: m,
+                number: idx + 1,
+                title: markName(m),
+                wasOpen: selectedMarkID == m.id,
+                hadPendingRender: isRenderPending(for: m.id)
+            )
         }
         let removedIDs = Set(entries.map(\.mark.id))
         marks.removeAll { removedIDs.contains($0.id) }
         for id in removedIDs {
-            renderWork[id]?.cancel()
-            renderWork.removeValue(forKey: id)
-            renderAgain.remove(id)
-            renderAfterStop.remove(id)
+            renderGeneration[id, default: 0] &+= 1
+            cancelPendingRender(id)
             renderFailed.removeValue(forKey: id)
         }
-        if let r = renderingMarkID, removedIDs.contains(r) { renderingMarkID = nil }
+        if let r = renderingMarkID, removedIDs.contains(r) {
+            if let activeJob = renderingJobID, let p = runningProcesses[activeJob] {
+                cancelledJobIDs.insert(activeJob)
+                if p.isRunning { p.terminate() }
+            } else {
+                renderingJobID = nil
+                renderingMarkID = nil
+                drainNextRender()
+            }
+        }
         if let sub = markDirectSubpageID, removedIDs.contains(sub) { markDirectSubpageID = nil }
         if let openID = selectedMarkID, removedIDs.contains(openID) {
             selectedMarkID = nil; markFocused = false
@@ -298,12 +317,12 @@ extension AppModel {
     /// Put deleted marker(s) back where they were (in time order), and reopen one if it was open.
     func restoreMarks(_ d: DeletedMark) {
         let ordered = d.entries.sorted { $0.number < $1.number }
-        var insertedCount = 0
+        var inserted: [DeletedMark.Entry] = []
         for entry in ordered where !marks.contains(where: { $0.id == entry.mark.id }) {
             marks.insert(entry.mark, at: min(max(0, entry.number - 1), marks.count))
-            insertedCount += 1
+            inserted.append(entry)
         }
-        guard insertedCount > 0 else { return }
+        guard !inserted.isEmpty else { return }
         if !zip(marks, marks.dropFirst()).allSatisfy({ $0.start <= $1.start }) {
             marks = marks.enumerated().sorted { ($0.element.start, $0.offset) < ($1.element.start, $1.offset) }.map(\.element)
         }
@@ -313,13 +332,21 @@ extension AppModel {
         }
         // only as ⌘Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
         if let u = undoManager, u.isUndoing || u.isRedoing {
-            let ids = d.entries.map(\.mark.id)
-            u.registerUndo(withTarget: self) { $0.deleteMarks(ids) }
+            let insertedIDs = inserted.map(\.mark.id)
+            u.registerUndo(withTarget: self) { $0.deleteMarks(insertedIDs) }
             u.setActionName(String(localized: "마커 삭제"))
         }
         syncCanUndo()
-        if let reopened = d.entries.first(where: \.wasOpen) { selectMark(reopened.mark.id) }
-        status = d.isBatch ? String(localized: "마커 \(insertedCount)개를 되돌렸어요") : String(localized: "마커를 되돌렸어요")
+        for entry in inserted where entry.hadPendingRender {
+            guard let live = marks.first(where: { $0.id == entry.mark.id }), needsCardRender(live) else { continue }
+            if marksUnreadable {
+                renderAfterStop.insert(live.id)
+            } else {
+                scheduleRender(live.id)
+            }
+        }
+        if let reopened = inserted.first(where: \.wasOpen) { selectMark(reopened.mark.id) }
+        status = inserted.count > 1 ? String(localized: "마커 \(inserted.count)개를 되돌렸어요") : String(localized: "마커를 되돌렸어요")
     }
 
     func restoreMark(_ d: DeletedMark) {

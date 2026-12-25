@@ -1816,6 +1816,15 @@ final class EasyTests: ProjectTestCase {
         XCTAssertTrue(sectionsBox.sections.contains(.directEditLink), "Missing directEditLink in outside pitch marker: \(sectionsBox.sections)")
         XCTAssertTrue(sectionsBox.sections.contains(.vocalRetake), "Missing vocalRetake in outside pitch marker: \(sectionsBox.sections)")
 
+        // P2-4: late chainless AI fix arriving while .outside is open must keep the direct-edit link visible.
+        try writeFixes(d, [("ai-pitch", 1, id)])
+        model.poll()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sectionsBox.sections.contains(.directEditLink), "Late AI fix hid directEditLink in outside pitch marker: \(sectionsBox.sections)")
+        XCTAssertTrue(sectionsBox.sections.contains(.askClaude))
+
+        let chainBefore = model.mark(id)?.chain
         model.openDirectEditSubpage(for: id)
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         host.layoutSubtreeIfNeeded()
@@ -1824,6 +1833,7 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(model.mark(id)?.kind, .melody)
         XCTAssertEqual(model.mark(id)?.pitch, 64)
         XCTAssertNil(model.mark(id)?.stem)
+        XCTAssertEqual(model.mark(id)?.chain, chainBefore)
     }
 
     func testCancellingRequestOnReopenedMarkerRestoresReadyActions() throws {
@@ -1872,13 +1882,309 @@ final class EasyTests: ProjectTestCase {
         let model = AppModel()
         model.open(d)
         model.mcpStatus = .notConnected
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        model.requestPasteboard = pb
         let mark = try XCTUnwrap(model.mark("m1"))
         XCTAssertNil(mark.requested)
 
-        model.copyRequest(mark)
-        XCTAssertNil(model.mark("m1")?.requested)
-        let pasted = NSPasteboard.general.string(forType: .string) ?? ""
-        XCTAssertTrue(pasted.contains("m1"))
+        final class ButtonFrameBox { var frames: [AskClaudeButtonTag: CGRect] = [:] }
+        let frameBox = ButtonFrameBox()
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 420),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+
+        func clickCopy(width: CGFloat, verticalFallback: Bool) throws {
+            pb.clearContents()
+            frameBox.frames = [:]
+            let host = NSHostingView(
+                rootView: AskClaude(
+                    model: model,
+                    mark: mark,
+                    hasFixes: false,
+                    resolved: false,
+                    note: .constant(mark.note)
+                )
+                .frame(width: width, alignment: .topLeading)
+                .onPreferenceChange(AskClaudeButtonFramesKey.self) { frameBox.frames = $0 }
+            )
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 320)
+            win.setContentSize(NSSize(width: width, height: 320))
+            win.contentView = host
+            win.orderFront(nil)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            host.layoutSubtreeIfNeeded()
+
+            let guide = try XCTUnwrap(frameBox.frames[.setupGuide], "Missing setupGuide frame at width \(width)")
+            let copy = try XCTUnwrap(frameBox.frames[.copyRequest], "Missing copyRequest frame at width \(width)")
+            if verticalFallback {
+                XCTAssertGreaterThan(copy.minY, guide.maxY, "Expected vertical fallback at width \(width): guide=\(guide) copy=\(copy)")
+            } else {
+                XCTAssertLessThan(abs(copy.midY - guide.midY), 4, "Expected horizontal row at width \(width): guide=\(guide) copy=\(copy)")
+            }
+
+            let pt = NSPoint(x: copy.midX, y: host.isFlipped ? copy.midY : host.bounds.height - copy.midY)
+            let winPt = host.convert(pt, to: nil)
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: 0,
+                windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            let up = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: 0.02,
+                windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+            ))
+            win.sendEvent(down)
+            win.sendEvent(up)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+
+            XCTAssertNil(model.mark("m1")?.requested)
+            let pasted = pb.string(forType: .string) ?? ""
+            XCTAssertTrue(pasted.contains("m1"), "Copy button did not write request text at width \(width): \(pasted)")
+        }
+
+        try clickCopy(width: 344, verticalFallback: false)
+        try clickCopy(width: 180, verticalFallback: true)
+    }
+
+    func testBatchRestoreRedoSkipsExternallyUpdatedMarkerAfterMerge() throws {
+        let d = try makeProject("batch-redo-merge")
+        try writeMarks(d, [
+            markRow("mA", 0.1, 0.2),
+            markRow("mB", 0.3, 0.4),
+            markRow("mC", 0.5, 0.6),
+        ])
+        let undo = UndoManager()
+        let model = AppModel()
+        model.undoManager = undo
+        model.open(d)
+        wait { model.marks.count == 3 }
+
+        // Batch-delete mA and mC before the 0.25s save debounce fires.
+        undo.beginUndoGrouping()
+        model.deleteMarks(["mA", "mC"])
+        undo.endUndoGrouping()
+        XCTAssertEqual(model.marks.map(\.id), ["mB"])
+
+        // External edit modifies mA on disk while leaving mB and mC untouched.
+        try writeMarks(d, [
+            #"{"id":"mA","start":0.1,"end":0.2,"kind":"noise","note":"외부 편집","amount":"normal","keep":["melody","timing"],"status":"resolved","chosen_candidate_id":"original","created":"2026-11-22T10:00:00.000+09:00","updated":"2026-11-22T10:00:01.000+09:00"}"#,
+            markRow("mB", 0.3, 0.4),
+            markRow("mC", 0.5, 0.6),
+        ])
+        model.reloadMarks()
+        XCTAssertEqual(model.marks.map(\.id), ["mA", "mB"])
+        XCTAssertEqual(model.mark("mA")?.note, "외부 편집")
+        XCTAssertEqual(model.mark("mA")?.status, "resolved")
+
+        // Undo inserts only mC; Redo must delete only mC and preserve externally updated mA.
+        undo.undo()
+        XCTAssertEqual(model.marks.map(\.id), ["mA", "mB", "mC"])
+        XCTAssertEqual(model.mark("mA")?.note, "외부 편집")
+        undo.redo()
+        XCTAssertEqual(model.marks.map(\.id), ["mA", "mB"])
+        XCTAssertEqual(model.mark("mA")?.note, "외부 편집")
+        XCTAssertEqual(model.mark("mA")?.status, "resolved")
+
+        model.flush()
+        let reopened = AppModel()
+        reopened.open(d)
+        wait { reopened.marks.count == 2 }
+        XCTAssertEqual(reopened.marks.map(\.id), ["mA", "mB"])
+        XCTAssertEqual(reopened.mark("mA")?.note, "외부 편집")
+        XCTAssertEqual(reopened.mark("mA")?.status, "resolved")
+    }
+
+    func testDeletedMarkerLateRenderDoesNotClearActiveRenderOrAllowPrematureMaster() throws {
+        let d = try makeProject("late-render-slot")
+        try writeMarks(d, [markRow("mA", 0.1, 0.2), markRow("mB", 0.3, 0.4)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.marks.count == 2 }
+
+        let jobA = UUID()
+        model.renderingMarkID = "mA"
+        model.renderingJobID = jobA
+        model.deleteMark("mA")
+
+        let jobB = UUID()
+        model.renderingMarkID = "mB"
+        model.renderingJobID = jobB
+        XCTAssertFalse(model.buildMaster())
+
+        model.renderFinished("mA", jobID: jobA, generation: 0, ok: false, text: "boom")
+        model.renderFinished("mA", ok: false, text: "late-nil-job")
+        XCTAssertTrue(model.isRenderPending(for: "mB"))
+        XCTAssertEqual(model.renderingMarkID, "mB")
+        XCTAssertEqual(model.renderingJobID, jobB)
+        XCTAssertNil(model.renderFailed["mA"])
+        XCTAssertNil(model.activeError)
+
+        // Undo mA and re-edit with out-of-order callbacks: older jobA1 must not clear newer jobA2.
+        model.undoDelete()
+        model.renderingMarkID = "mA"
+        let jobA1 = UUID()
+        let jobA2 = UUID()
+        model.renderingJobID = jobA2
+        model.renderFinished("mA", jobID: jobA1, generation: model.renderGeneration["mA"] ?? 0, ok: false, text: "stale")
+        XCTAssertEqual(model.renderingMarkID, "mA")
+        XCTAssertEqual(model.renderingJobID, jobA2)
+        XCTAssertNil(model.renderFailed["mA"])
+    }
+
+    func testDeleteMarksPromptInvalidatesOnPartialListRefreshOrRenumber() throws {
+        let d = try makeProject("prompt-invalidate")
+        try writeMarks(d, [markRow("m1", 0.1, 0.2), markRow("m2", 0.3, 0.4), markRow("m3", 0.5, 0.6)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.marks.count == 3 }
+
+        model.enterMarkSelectionMode()
+        model.toggleSelectAllMarksForDeletion()
+        model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.count, 3)
+
+        model.marks = model.marks.filter { $0.id == "m2" }
+        XCTAssertNil(model.pendingDeleteMarksPrompt)
+        XCTAssertEqual(model.selectedMarkIDsForDeletion, ["m2"])
+
+        model.requestDeleteMarks(["m2"])
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.singleNumber, 1)
+        let early = Mark(id: "m0", start: 0.05, end: 0.08, kind: .noise, note: "", amount: .normal,
+                         keep: ["melody", "timing"], anchor: nil, status: "open", chosen_candidate_id: nil,
+                         created: "", updated: "")
+        model.marks.insert(early, at: 0)
+        XCTAssertNil(model.pendingDeleteMarksPrompt)
+    }
+
+    func testButtonFocusForwardsDeleteOnlyDuringActiveMarkerListSelection() throws {
+        let d = try makeProject("btn-focus-delete")
+        try writeMarks(d, [markRow("m1", 0.1, 0.2), markRow("m2", 0.3, 0.4)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.marks.count == 2 }
+
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled],
+                           backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let button = NSButton(title: "선택", target: nil, action: nil)
+        let field = NSTextField(string: "메모")
+        let timeline = TimelineContentView(model: model)
+        root.addSubview(button)
+        root.addSubview(field)
+        root.addSubview(timeline)
+        win.contentView = root
+        win.orderFront(nil)
+        defer { win.orderOut(nil) }
+
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: win.windowNumber, context: nil, characters: "\u{7f}",
+                             charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: code)!
+        }
+
+        XCTAssertTrue(win.makeFirstResponder(button))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(51), model: model))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(117), model: model))
+
+        model.enterMarkSelectionMode()
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(51), model: model))
+
+        model.toggleMarkForDeletion("m1")
+        for flags: NSEvent.ModifierFlags in [.command, .option, .control] {
+            XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(51, flags), model: model))
+        }
+        XCTAssertTrue(win.makeFirstResponder(field))
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(51), model: model))
+
+        XCTAssertTrue(win.makeFirstResponder(button))
+        let target = try XCTUnwrap(AppDelegate.timelineKeyTarget(for: key(51), model: model))
+        XCTAssertTrue(target === timeline)
+        XCTAssertTrue(AppDelegate.timelineKeyTarget(for: key(117), model: model) === timeline)
+        target.keyDown(with: key(51))
+        XCTAssertEqual(model.pendingDeleteMarksPrompt?.ids, ["m1"])
+        XCTAssertNil(AppDelegate.timelineKeyTarget(for: key(51), model: model))
+
+        model.cancelPendingDeleteMarks()
+        model.exitMarkSelectionMode()
+        model.selectMark("m1")
+        XCTAssertTrue(model.markFocused)
+        timeline.keyDown(with: key(51))
+        XCTAssertEqual(model.marks.map(\.id), ["m2"])
+    }
+
+    func testUndoDeleteRestoresPendingRenderIntentAndSkipsAlreadyFreshFix() throws {
+        let d = try makeProject("undo-pending-render")
+        try writeMarks(d, [
+            markRow("m1", 0.1, 0.2),
+            markRow("m2", 0.3, 0.4),
+            markRow("m3", 0.5, 0.6),
+            markRow("m4", 0.7, 0.8),
+        ])
+        try writeFixes(d, [("cards-m4", 1, "m4")])
+        let undo = UndoManager()
+        let model = AppModel()
+        model.undoManager = undo
+        model.open(d)
+        wait { model.marks.count == 4 && model.candidates.count == 1 }
+        defer {
+            model.renderWork.values.forEach { $0.cancel() }
+            model.renderWork = [:]
+        }
+
+        for id in ["m1", "m2", "m3", "m4"] {
+            model.setCard(id, .denoise, on: true)
+            model.renderWork.removeValue(forKey: id)?.cancel()
+        }
+        // Make m4's candidate match m4's exact current card settings (so needsCardRender("m4") == false).
+        let m4 = try XCTUnwrap(model.mark("m4"))
+        let c4 = try XCTUnwrap(model.candidates.first { $0.id == "cards-m4" })
+        let rm = RenderedMark(
+            start: m4.start,
+            end: m4.end,
+            fmin: m4.fmin,
+            fmax: m4.fmax,
+            stem: m4.stem,
+            harmonics: m4.harmonics,
+            chain: m4.chain ?? []
+        )
+        var freshCand = c4
+        freshCand.region = [m4.start, m4.end]
+        freshCand.rendered_mark = rm
+        model.candidates = [freshCand]
+        XCTAssertFalse(model.needsCardRender(m4))
+
+        model.renderAgain = ["m1"]
+        model.renderAfterStop = ["m2"]
+        model.renderWork["m3"] = DispatchWorkItem {}
+
+        undo.beginUndoGrouping()
+        model.deleteMarks(["m1", "m2", "m3", "m4"])
+        undo.endUndoGrouping()
+        undo.undo()
+
+        XCTAssertEqual(
+            ["m1", "m2", "m3", "m4"].map { model.isRenderPending(for: $0) },
+            [true, true, true, false]
+        )
+
+        // When marks.json is unreadable, undo queues pending markers in renderAfterStop instead of starting render.
+        model.renderWork.values.forEach { $0.cancel() }
+        model.renderWork = [:]
+        model.renderAgain = ["m1"]
+        model.renderAfterStop = ["m2"]
+        model.renderWork["m3"] = DispatchWorkItem {}
+        undo.beginUndoGrouping()
+        model.deleteMarks(["m1", "m2", "m3", "m4"])
+        undo.endUndoGrouping()
+        model.marksUnreadable = true
+        undo.undo()
+        XCTAssertEqual(model.renderAfterStop, ["m1", "m2", "m3"])
     }
 
     func testDirectDeselectionClearsDirectEditSubpageBeforeEscape() throws {

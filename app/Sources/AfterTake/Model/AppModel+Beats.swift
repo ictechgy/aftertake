@@ -44,7 +44,7 @@ extension AppModel {
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
         tempo = nil; analyzingBeats = false; splittingStems = false; localSplitMode = nil; localModelSplitRunning = false; importingMIDI = false
-        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
+        renderingMarkID = nil; renderingJobID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)   // the song's steps don't undo in a beat
         staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false
         padShortLoop = true; userDisabledLoop = false; autoCheckupTriedRoot = nil

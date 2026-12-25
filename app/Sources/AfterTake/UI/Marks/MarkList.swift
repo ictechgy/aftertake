@@ -249,8 +249,14 @@ struct MarkRow: View {
                     model.toggleMarkForDeletion(mark.id)
                 }
                 if !model.selectedMarkIDsForDeletion.isEmpty {
+                    let selectedCount = model.selectedMarkIDsForDeletion.count
                     Divider()
-                    Button(String(localized: "선택한 마커 \(model.selectedMarkIDsForDeletion.count)개 삭제…"), role: .destructive) {
+                    Button(
+                        selectedCount == 1
+                            ? String(localized: "선택한 마커 삭제…")
+                            : String(localized: "선택한 마커 \(selectedCount)개 삭제…"),
+                        role: .destructive
+                    ) {
                         model.requestDeleteMarks(model.selectedMarkIDsForDeletion)
                     }
                 }

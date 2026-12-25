@@ -82,7 +82,7 @@ extension AppModel {
         codec = nil; codecPartner = nil
         adHocLoopRange = nil
         // a render of the previous project finishing later is ignored (files !== f); start clean here
-        renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
+        renderingMarkID = nil; renderingJobID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         renderWork.values.forEach { $0.cancel() }; renderWork = [:]
         player = Player(sampleRate: Double(m.sample_rate), channels: m.channels)
         player?.rate = speed

@@ -27308,6 +27308,28 @@
         }
       }
     },
+    "선택한 마커 1개 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete 1 selected marker"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカーを1個削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除所选的 1 个标记"
+          }
+        }
+      }
+    },
     "선택한 마커 삭제": {
       "localizations": {
         "en": {
@@ -27326,6 +27348,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除所选标记"
+          }
+        }
+      }
+    },
+    "선택한 마커 삭제…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete selected marker…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したマーカーを削除…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除所选标记…"
           }
         }
       }

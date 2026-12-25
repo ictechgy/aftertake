@@ -114,6 +114,8 @@ final class AppModel: ObservableObject {
     @Published var mutedStems: Set<String> = []
     /// 처리 카드: the mark whose cards are being rendered, and marks changed meanwhile (rendered next).
     @Published var renderingMarkID: String?
+    /// Active card-render job token owning `renderingMarkID` until its process exits.
+    var renderingJobID: UUID? = nil
     /// Latest card-render failure summary per marker ID for inline retry display in MarkDetail.
     @Published var renderFailed: [String: String] = [:]
 
@@ -283,6 +285,7 @@ final class AppModel: ObservableObject {
     @Published var engineBundled = false
     @Published var mcpStatus: MCPConnectionStatus = .notConnected
     @Published var mcpRequestsSeen: [String: Date] = [:]
+    var requestPasteboard: NSPasteboard = .general
 
     var engineReady: Bool { engineBundled || (engineUVPath != nil && engineDirPresent) }
 
@@ -505,6 +508,7 @@ final class AppModel: ObservableObject {
             let number: Int
             let title: String
             let wasOpen: Bool
+            var hadPendingRender: Bool = false
         }
         let entries: [Entry]
         var mark: Mark { entries[0].mark }
