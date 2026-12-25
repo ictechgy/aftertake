@@ -1398,13 +1398,49 @@ final class EasyTests: ProjectTestCase {
         XCTAssertNil(model.markDirectSubpageID)
     }
 
-    func testGlobalActivityBannerSkipsCheckupButKeepsStemsAndImports() {
-        for kind: AppModel.AppJob.Kind in [.importing, .creatingBeat, .stems, .midi, .beats] {
+    func testGlobalActivityBannerSkipsCheckupAndStemsButKeepsImports() {
+        for kind: AppModel.AppJob.Kind in [.importing, .creatingBeat, .midi, .beats] {
             XCTAssertTrue(GlobalActivityBanner.showsInGlobalBanner(kind), "\(kind) should stay in global banner")
         }
-        for kind: AppModel.AppJob.Kind in [.checkup, .master, .export, .codec, .similar, .donors, .compare, .retake] {
+        for kind: AppModel.AppJob.Kind in [.stems, .checkup, .master, .export, .codec, .similar, .donors, .compare, .retake] {
             XCTAssertFalse(GlobalActivityBanner.showsInGlobalBanner(kind), "\(kind) should not shift workbench via global banner")
         }
+    }
+
+    func testStemProgressFractionParsingAndHUDHosting() throws {
+        XCTAssertEqual(AppModel.parseProgressFraction("보컬 분리 중… 42% (21/50)"), 0.42)
+        XCTAssertEqual(AppModel.parseProgressFraction("4스템 분리 중… 0% (0/12)"), 0.0)
+        XCTAssertEqual(AppModel.parseProgressFraction("12스템 분리 중… 100% (118/118)"), 1.0)
+        XCTAssertEqual(AppModel.parseProgressFraction("Downloading 67.5%") ?? -1, 0.675, accuracy: 0.0001)
+        XCTAssertNil(AppModel.parseProgressFraction("스템 저장 및 음표 분석 중…"))
+        XCTAssertNil(AppModel.parseProgressFraction("100%_mix.wav"))
+        XCTAssertNil(AppModel.parseProgressFraction("200%"))
+        XCTAssertNil(AppModel.parseProgressFraction("-5%"))
+        XCTAssertNil(AppModel.parseProgressFraction(nil))
+
+        let d = try makeProject("stems-hud")
+        let model = AppModel()
+        model.open(d)
+        let jobID = UUID()
+        model.splittingStems = true
+        model.activeJobs = [AppModel.AppJob(id: jobID, kind: .stems, title: "로컬 4스템 나누는 중…", detail: nil, cancellable: true)]
+        let host = NSHostingView(rootView: StemsActivityHUD(model: model))
+        host.layoutSubtreeIfNeeded()
+        let hNil = host.fittingSize.height
+        XCTAssertGreaterThan(host.fittingSize.width, 280)
+        XCTAssertGreaterThan(hNil, 80)
+
+        model.activeJobs = [AppModel.AppJob(id: jobID, kind: .stems, title: "로컬 4스템 나누는 중…", detail: "4스템 분리 중… 42% (5/12)", cancellable: true)]
+        host.rootView = StemsActivityHUD(model: model)
+        host.layoutSubtreeIfNeeded()
+        let hPct = host.fittingSize.height
+        XCTAssertLessThanOrEqual(abs(hNil - hPct), 1.0, "HUD height should stay stable when percentage appears")
+
+        model.activeJobs = [AppModel.AppJob(id: jobID, kind: .stems, title: "로컬 4스템 나누는 중…", detail: "스템 저장 및 음표 분석 중…", cancellable: true)]
+        host.rootView = StemsActivityHUD(model: model)
+        host.layoutSubtreeIfNeeded()
+        let hSave = host.fittingSize.height
+        XCTAssertLessThanOrEqual(abs(hPct - hSave), 1.0, "HUD height should stay stable during save phase")
     }
 
     func testDirectEditSubpageHidesDecisionBarUntilFixArrivesAndPromotesOwnFixOnly() throws {
@@ -2494,6 +2530,116 @@ final class EasyTests: ProjectTestCase {
         let saveHost = NSHostingView(rootView: SaveSongSheet(model: model))
         saveHost.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(saveHost.fittingSize.width, 400)
+    }
+
+    func testCustomStemRunnersFooterButtonsHaveUniformHeightAndAlignment() throws {
+        let exe = "/tmp/fake-deformer-separate"
+        let installedM = ManagedStemRunnerStatus(
+            id: "deformer-m",
+            name: "DeFormer-M 12스템 (비상업·연구용)",
+            stems_label: "12스템 → 최대 10레인 · 고품질",
+            code_license: "CC-BY-NC-4.0",
+            weights_license: "CC-BY-NC-4.0",
+            license_tier: "author_restricted",
+            non_commercial_only: true,
+            approx_size_mb: 1350,
+            venv_group: "deformer",
+            entrypoint: "deformer-separate",
+            terms_url: "https://huggingface.co/facebook/DeFormer",
+            source_url: "https://github.com/facebookresearch/DeFormer",
+            summary: "summary",
+            installed: true,
+            registered: true,
+            executable: exe,
+            installed_bytes: 1_167 * 1024 * 1024,
+            registered_id: "deformer-m"
+        )
+        let partialS = ManagedStemRunnerStatus(
+            id: "deformer-s",
+            name: "DeFormer-S 12스템 (비상업·경량)",
+            stems_label: "12스템 → 최대 10레인 · 경량",
+            code_license: "CC-BY-NC-4.0",
+            weights_license: "CC-BY-NC-4.0",
+            license_tier: "author_restricted",
+            non_commercial_only: true,
+            approx_size_mb: 900,
+            venv_group: "deformer",
+            entrypoint: "deformer-separate",
+            terms_url: "https://huggingface.co/facebook/DeFormer",
+            source_url: "https://github.com/facebookresearch/DeFormer",
+            summary: "summary",
+            installed: false,
+            registered: false,
+            partial: true
+        )
+        let model = AppModel()
+        model.managedStemRunners = [installedM, partialS]
+        model.customStemRunners = [
+            CustomStemRunner(
+                id: "deformer-m",
+                name: "DeFormer-M",
+                executable: exe,
+                args: ["-o", "{output_dir}", "{input}"],
+                sample_locked: "off",
+                terms_url: "https://huggingface.co/facebook/DeFormer",
+                commercial_cleared: false
+            ),
+        ]
+
+        var captured: [String: CGRect] = [:]
+        let view = CustomStemRunnersSheet(model: model)
+            .onPreferenceChange(RunnerCardButtonFramesKey.self) { frames in
+                captured.merge(frames, uniquingKeysWith: { _, new in new })
+            }
+        let host = NSHostingView(rootView: view)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 640),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        win.contentView = host
+        win.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // `onAppear` resets runners from disk; re-seed after initial appear if needed.
+        model.managedStemRunners = [installedM, partialS]
+        model.customStemRunners = [
+            CustomStemRunner(
+                id: "deformer-m",
+                name: "DeFormer-M",
+                executable: exe,
+                args: ["-o", "{output_dir}", "{input}"],
+                sample_locked: "off",
+                terms_url: "https://huggingface.co/facebook/DeFormer",
+                commercial_cleared: false
+            ),
+        ]
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+
+        let installedKeys = ["deformer-m.remove", "deformer-m.edit", "deformer-m.run"]
+        let partialKeys = ["deformer-s.cleanPartial", "deformer-s.reinstall"]
+        let installedFrames = try installedKeys.map { key in
+            try XCTUnwrap(captured[key], "Missing frame for \(key)")
+        }
+        let partialFrames = try partialKeys.map { key in
+            try XCTUnwrap(captured[key], "Missing frame for \(key)")
+        }
+        for (key, frame) in zip(installedKeys + partialKeys, installedFrames + partialFrames) {
+            XCTAssertEqual(frame.height, 30.0, accuracy: 1.0, "\(key) height should be ~30pt")
+        }
+        let mMidY = installedFrames[0].midY
+        for f in installedFrames.dropFirst() {
+            XCTAssertEqual(f.midY, mMidY, accuracy: 0.5, "Installed footer buttons should align on midY")
+        }
+        let sMidY = partialFrames[0].midY
+        for f in partialFrames.dropFirst() {
+            XCTAssertEqual(f.midY, sMidY, accuracy: 0.5, "Partial footer buttons should align on midY")
+        }
     }
 
     func testSpectrogramBoxSelectionShowsFloatingBandBarAndCreatesBandMarker() throws {

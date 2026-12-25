@@ -369,3 +369,161 @@ struct CheckupHUD: View {
         }
     }
 }
+
+/// Fixed-height (`5pt`) linear progress track for stem separation so switching between indeterminate
+/// setup/save phases and determinate `0...100%` phases never shifts card height.
+struct StemProgressBar: View {
+    let fraction: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(0, geo.size.width)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color(Theme.well))
+                if let fraction {
+                    let clamped = min(1.0, max(0.0, fraction))
+                    let fillW = clamped > 0 ? max(6, w * CGFloat(clamped)) : 0
+                    Capsule()
+                        .fill(Color(Theme.waveNow))
+                        .frame(width: fillW)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: clamped)
+                } else {
+                    TimelineView(.animation(paused: reduceMotion)) { context in
+                        let barW = w * 0.28
+                        let travel = max(0, w - barW)
+                        let phase: CGFloat = {
+                            guard !reduceMotion, travel > 0 else { return 0 }
+                            let cycle = context.date.timeIntervalSinceReferenceDate
+                                .truncatingRemainder(dividingBy: 1.6) / 1.6
+                            let wave = 0.5 - 0.5 * cos(cycle * 2.0 * .pi)
+                            return CGFloat(wave)
+                        }()
+                        Capsule()
+                            .fill(Color(Theme.waveNow).opacity(0.45))
+                            .frame(width: barW)
+                            .offset(x: travel * phase)
+                    }
+                }
+            }
+        }
+        .frame(height: 5)
+        .clipped()
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(fraction.map { "\(Int(($0 * 100).rounded()))%" } ?? String(localized: "나누는 중"))
+    }
+}
+
+/// Non-shifting floating progress card shown in the bottom-right corner of the timeline while stems separate.
+struct StemsActivityHUD: View {
+    @ObservedObject var model: AppModel
+    @State private var dismissedJobID: UUID? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let job = model.activeStemsJob
+        let visible: AppModel.AppJob? = {
+            guard let job, model.splittingStems, dismissedJobID != job.id,
+                  model.activePanePage != .stems, model.root != nil, model.beat == nil,
+                  !model.anyModalOrAlertOpen, !model.keyCapturingOverlayOpen else {
+                return nil
+            }
+            return job
+        }()
+        ZStack {
+            if let visible {
+                card(visible)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.18), value: visible?.id)
+        .onChange(of: job?.id) { _, newID in
+            if newID == nil || newID != dismissedJobID {
+                dismissedJobID = nil
+            }
+        }
+    }
+
+    private func card(_ job: AppModel.AppJob) -> some View {
+        let fraction = model.activeStemsProgress
+        let pctLabel = model.activeStemsPercentLabel
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(verbatim: job.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let pctLabel {
+                    Text(verbatim: pctLabel)
+                        .font(Theme.digits(12, weight: .semibold))
+                        .foregroundStyle(Color(Theme.waveNow))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                Button {
+                    dismissedJobID = job.id
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(Theme.sub))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "닫기"))
+                .accessibilityLabel(String(localized: "닫기"))
+            }
+
+            StemProgressBar(fraction: fraction)
+
+            Text(verbatim: (job.detail?.isEmpty == false ? job.detail! : " "))
+                .font(.system(size: 11.5))
+                .foregroundStyle(Color(Theme.sub))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .opacity((job.detail?.isEmpty == false) ? 1 : 0)
+
+            HStack(spacing: 8) {
+                hudButton(String(localized: "진행 보기")) {
+                    model.showTool(.stems)
+                }
+                if job.cancellable {
+                    hudButton(String(localized: "분리 취소")) {
+                        model.cancelJob(job.id)
+                    }
+                }
+            }
+        }
+        .padding(13)
+        .frame(width: 316, alignment: .leading)
+        .background(
+            shape.fill(Color(Theme.elevated))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.45 : 0.16), radius: 18, y: 8)
+        )
+        .overlay(shape.strokeBorder(Color(Theme.edge), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func hudButton(_ title: String, action: @escaping () -> Void) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        return Button(action: action) {
+            Text(verbatim: title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(Theme.ink))
+                .lineLimit(1)
+                .minimumScaleFactor(0.88)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .background(shape.fill(Color(Theme.lane)))
+                .overlay(shape.strokeBorder(Color(Theme.edge), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}

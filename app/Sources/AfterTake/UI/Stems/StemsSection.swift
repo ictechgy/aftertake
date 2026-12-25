@@ -128,26 +128,41 @@ struct StemsSection: View {
     var body: some View {
         let parts = model.stems?.present ?? []
         let qualityName = model.stemQuality == "precise" ? String(localized: "정밀하게") : String(localized: "빠르게")
-        let job = model.activeJobs.first(where: { $0.kind == .stems })
+        let job = model.activeStemsJob
         VStack(alignment: .leading, spacing: 14) {
             if model.splittingStems {
+                let fraction = model.activeStemsProgress
+                let pctLabel = model.activeStemsPercentLabel
                 EasyGroup {
-                    HStack(alignment: .top, spacing: 10) {
-                        ProgressView().controlSize(.small).padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center, spacing: 8) {
+                            ProgressView().controlSize(.small)
                             Text(verbatim: job?.title ?? String(localized: "로컬에서 스템 나누는 중…"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Color(Theme.ink))
-                            Text(verbatim: job?.detail ?? String(localized: "끝나면 타임라인 왼쪽에 악기 줄이 생겨요"))
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color(Theme.sub))
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let job, job.cancellable {
-                                Button("분리 취소") { model.cancelJob(job.id) }
-                                    .buttonStyle(TextButtonStyle(size: 12.5))
-                                    .padding(.top, 4)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            if let pctLabel {
+                                Text(verbatim: pctLabel)
+                                    .font(Theme.digits(12.5, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.waveNow))
+                                    .fixedSize()
                             }
+                        }
+                        StemProgressBar(fraction: fraction)
+                        Text(verbatim: job?.detail ?? String(localized: "끝나면 타임라인 왼쪽에 악기 줄이 생겨요"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let job, job.cancellable {
+                            HStack {
+                                Spacer(minLength: 0)
+                                Button("분리 취소") { model.cancelJob(job.id) }
+                                    .buttonStyle(OutlineButtonStyle())
+                            }
+                            .padding(.top, 2)
                         }
                     }
                     .padding(14)

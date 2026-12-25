@@ -298,6 +298,10 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 TimelineRepresentable(model: model)
                     .frame(minWidth: 480, minHeight: 300)
+                    .overlay(alignment: .bottomTrailing) {
+                        StemsActivityHUD(model: model)
+                            .padding(14)
+                    }
                     .anchorPreference(key: SpotlightAnchorKey.self, value: .bounds) { [.waveform: $0] }
                 Rectangle().fill(Color(Theme.line)).frame(width: 1)
                 MarksPanel(model: model)
@@ -400,7 +404,7 @@ struct ContentView: View {
             guard !guideSeenStemsDownload else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
                 guard model.localModelSplitRunning, canTriggerContextualGuide, !guideSeenStemsDownload else { return }
-                activeGuideDownloadInBanner = true
+                activeGuideDownloadInBanner = false
                 withAnimation(.easeOut(duration: 0.2)) { activeGuide = .stemsDownload }
             }
         }

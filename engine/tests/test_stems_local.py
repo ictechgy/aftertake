@@ -644,3 +644,121 @@ def test_the_onnx_export_is_pinned_and_described(tmp_path, monkeypatch):
     assert status["commercial_safe"] is False and status["license_tier"] == "dataset_notice" and status["consented"] is False
     models.record_consent(ONNX_ID)
     assert models.model_status(ONNX_ID)["consented"] is True
+
+
+@pytest.mark.parametrize("sources, expected_prefix, shifts, bagged", [
+    (("drums", "bass", "other", "vocals"), "4스템 분리 중…", 0, False),
+    (("drums", "bass", "other", "vocals", "guitar", "piano"), "6스템 분리 중…", 2, True),
+])
+def test_mlx_demucs_emits_batch_progress_and_checks_cancel(tmp_path, monkeypatch, sources, expected_prefix, shifts, bagged):
+    import random
+    import types
+
+    sr = 44100
+    seg_sec = 2.0
+    mix = np.zeros((int(sr * 5.0), 2), dtype=np.float32)
+
+    class _FakeArray:
+        def __init__(self, data):
+            self.data = np.asarray(data, dtype=np.float32)
+            self.shape = self.data.shape
+
+        def astype(self, dtype):
+            return _FakeArray(self.data.astype(dtype))
+
+        def __getitem__(self, item):
+            return _FakeArray(self.data[item])
+
+        def __array__(self, dtype=None):
+            return np.asarray(self.data, dtype=dtype)
+
+    class _SubModel:
+        def __init__(self):
+            self.samplerate = sr
+            self.segment = seg_sec
+            self.sources = sources
+
+    class _BagModel:
+        def __init__(self):
+            self.samplerate = sr
+            self.segment = seg_sec
+            self.sources = sources
+            self.models = [_SubModel(), _SubModel()]
+
+    fake_model = _BagModel() if bagged else _SubModel()
+
+    def _fake_apply(model, x, shifts=0, seed=None, _check_cancel=None):
+        if _check_cancel is not None:
+            _check_cancel()
+        rng = random.Random(seed) if seed is not None else random.Random(0)
+        if hasattr(model, "models"):
+            for sub in model.models:
+                _fake_apply_sub(sub, x.shape[-1], shifts, rng, _check_cancel)
+        else:
+            _fake_apply_sub(model, x.shape[-1], shifts, rng, _check_cancel)
+        out = np.zeros((1, len(sources), x.shape[1], x.shape[2]), dtype=np.float32)
+        return _FakeArray(out)
+
+    def _fake_apply_sub(sub, length, shifts_n, rng, _check_cancel):
+        if _check_cancel is not None:
+            _check_cancel()
+        if shifts_n:
+            max_shift = int(0.5 * sub.samplerate)
+            for _ in range(shifts_n):
+                offset = rng.randint(0, max_shift)
+                _fake_apply_sub(sub, length + max_shift - offset, 0, rng, _check_cancel)
+            return
+        seg_len = max(1, int(sub.samplerate * sub.segment))
+        stride = max(1, int(0.75 * seg_len))
+        offsets = list(range(0, max(1, length), stride))
+        batch = 2
+        for idx in range(0, len(offsets), batch):
+            if _check_cancel is not None:
+                _check_cancel()
+
+    fake_mx = types.ModuleType("mlx.core")
+    fake_mx.float32 = np.float32
+    fake_mx.array = lambda a: _FakeArray(a)
+    fake_mlx = types.ModuleType("mlx")
+    fake_mlx.core = fake_mx
+
+    fake_dm = types.ModuleType("demucs_mlx")
+    fake_apply_mod = types.ModuleType("demucs_mlx.apply_mlx")
+    fake_apply_mod.apply_model = _fake_apply
+    fake_defaults = types.ModuleType("demucs_mlx.defaults")
+    fake_defaults.DEFAULT_BATCH_SIZE = 2
+    fake_ht = types.ModuleType("demucs_mlx.mlx_htdemucs")
+    fake_ht.HTDemucsMLX = _SubModel
+
+    monkeypatch.setitem(sys.modules, "mlx", fake_mlx)
+    monkeypatch.setitem(sys.modules, "mlx.core", fake_mx)
+    monkeypatch.setitem(sys.modules, "demucs_mlx", fake_dm)
+    monkeypatch.setitem(sys.modules, "demucs_mlx.apply_mlx", fake_apply_mod)
+    monkeypatch.setitem(sys.modules, "demucs_mlx.defaults", fake_defaults)
+    monkeypatch.setitem(sys.modules, "demucs_mlx.mlx_htdemucs", fake_ht)
+    monkeypatch.setattr(stems_local, "_load_demucs", lambda path, mid: fake_model)
+    monkeypatch.setattr(stems_local, "_resample", lambda a, s, t: np.asarray(a, dtype=np.float32))
+    monkeypatch.setattr(stems_local, "PROGRESS_SECONDS", 0.0)
+    monkeypatch.setitem(stems_local.QUALITIES, "test_q", {"shifts": shifts, "num_overlap": 2})
+
+    logs: list[str] = []
+    out = stems_local._run_mlx(mix, sr, tmp_path / "htdemucs.safetensors", "htdemucs", log=logs.append, quality="test_q")
+    assert set(out.keys()) == set(sources)
+    assert logs[0].startswith(f"{expected_prefix} 0% (0/")
+    assert any("% (" in line and not line.startswith(f"{expected_prefix} 0%") and "100%" not in line for line in logs)
+    assert logs[-1].startswith(f"{expected_prefix} 100% (")
+
+    # Verify cancel_check fires inside apply_model ticks even with batch progress active.
+    cancel_calls = 0
+
+    def _cancel_after_two() -> bool:
+        nonlocal cancel_calls
+        cancel_calls += 1
+        return cancel_calls >= 3
+
+    with pytest.raises(stems_local.StemsCancelled):
+        stems_local._run_mlx(
+            mix, sr, tmp_path / "htdemucs.safetensors", "htdemucs",
+            log=lambda _: None, quality="test_q", cancel_check=_cancel_after_two,
+        )
+    assert cancel_calls >= 3

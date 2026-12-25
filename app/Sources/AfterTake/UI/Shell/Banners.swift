@@ -67,12 +67,12 @@ struct ConnectionStatusPill: View {
 struct GlobalActivityBanner: View {
     @ObservedObject var model: AppModel
 
-    /// Show only workbench-level jobs that block or download assets; checkup/master/export/retake show progress inline.
+    /// Show only workbench-level jobs that block or download assets; stems/checkup/master/export/retake show progress without shifting layout.
     static func showsInGlobalBanner(_ kind: AppModel.AppJob.Kind) -> Bool {
         switch kind {
-        case .importing, .creatingBeat, .stems, .midi, .beats:
+        case .importing, .creatingBeat, .midi, .beats:
             return true
-        case .checkup, .master, .export, .codec, .similar, .donors, .compare, .retake:
+        case .stems, .checkup, .master, .export, .codec, .similar, .donors, .compare, .retake:
             return false
         }
     }

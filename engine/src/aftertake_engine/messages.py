@@ -580,6 +580,61 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "ステムを分離中… ({done}/{total})",
         "zh-Hans": "正在分轨… （{done}/{total}）",
     },
+    "6스템 분리 중…": {
+        "en": "Separating 6 stems…",
+        "ja": "6ステムを分離中…",
+        "zh-Hans": "正在分离 6 分轨…",
+    },
+    "12스템 모델 불러오는 중…": {
+        "en": "Loading 12-stem model…",
+        "ja": "12ステムモデルを読み込み中…",
+        "zh-Hans": "正在加载 12 分轨模型…",
+    },
+    "12스템 분리 중…": {
+        "en": "Separating 12 stems…",
+        "ja": "12ステムを分離中…",
+        "zh-Hans": "正在分离 12 分轨…",
+    },
+    "12스템 파일 저장 중…": {
+        "en": "Saving 12-stem audio files…",
+        "ja": "12ステムの音声を保存中…",
+        "zh-Hans": "正在保存 12 分轨音频文件…",
+    },
+    "분리 진행 중… {pct}% ({detail})": {
+        "en": "Separating… {pct}% ({detail})",
+        "ja": "分離中… {pct}% ({detail})",
+        "zh-Hans": "正在分离… {pct}%（{detail}）",
+    },
+    "분리 진행 중… {pct}%": {
+        "en": "Separating… {pct}%",
+        "ja": "分離中… {pct}%",
+        "zh-Hans": "正在分离… {pct}%",
+    },
+    "모델 확인 중: {name} (최초 실행 시 약 {size} MB)": {
+        "en": "Checking model: {name} (about {size} MB on first run)",
+        "ja": "モデルを確認中: {name}（初回は約 {size} MB）",
+        "zh-Hans": "正在检查模型：{name}（首次运行约 {size} MB）",
+    },
+    "이 컴퓨터에서 오디오 분리 중…": {
+        "en": "Separating audio on this computer…",
+        "ja": "このコンピュータで音声を分離中…",
+        "zh-Hans": "正在此电脑上分离音频…",
+    },
+    "스템 저장 및 음표 분석 중…": {
+        "en": "Saving stems and analyzing notes…",
+        "ja": "ステムの保存と音符の解析中…",
+        "zh-Hans": "正在保存分轨并分析音符…",
+    },
+    "로컬 스템 {count}개, 합친 것과 원본의 차이 {db}dB": {
+        "en": "Saved {count} local stems (sum vs. original: {db} dB)",
+        "ja": "ローカルステム {count} 個（合算と原音の差 {db}dB）",
+        "zh-Hans": "已生成 {count} 个本地分轨（合算与原曲误差 {db}dB）",
+    },
+    "커스텀 스템 러너 실행: {name} ({id})": {
+        "en": "Running external stem runner: {name} ({id})",
+        "ja": "外部ステムランナーを実行中: {name} ({id})",
+        "zh-Hans": "正在运行外部分轨工具：{name} ({id})",
+    },
     "스템 분리 품질은 fast(빠르게) 또는 precise(정밀하게) 중 하나여야 해요.": {
         "en": "Stem separation quality must be fast or precise.",
         "ja": "ステム分離の品質は fast（速く）か precise（精密に）のどちらかです。",

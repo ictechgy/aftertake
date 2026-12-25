@@ -673,3 +673,184 @@ def test_deformer_license_classification_forces_author_restricted():
         assert normalized["license_tier"] == "author_restricted", src
         assert normalized["commercial_safe"] is False, src
 
+
+def test_custom_runner_streams_cr_tqdm_progress_multibyte_utf8_and_error_tail(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "tqdm-runner", sec=1.0)
+
+    # 1. Live \r-delimited tqdm progress + multibyte Hangul split across writes + clean bar stripping.
+    script = tmp_path / "tqdm_runner.py"
+    script.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
+        "import shutil, sys, time\n"
+        "from pathlib import Path\n"
+        "out = Path(sys.argv[2])\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "raw = '분리 준비\\n'.encode('utf-8')\n"
+        "sys.stdout.buffer.write(raw[:4]); sys.stdout.buffer.flush(); time.sleep(0.05)\n"
+        "sys.stdout.buffer.write(raw[4:]); sys.stdout.buffer.flush()\n"
+        "for pct, done in ((15, 3), (55, 11), (100, 20)):\n"
+        "    line = f'\\r{pct}%|\u2588\u2588\u2588   | {done}/20 [00:01<00:02]'\n"
+        "    sys.stdout.buffer.write(line.encode('utf-8')); sys.stdout.buffer.flush()\n"
+        "    time.sleep(0.45 if pct < 100 else 0.05)\n"
+        "sys.stdout.buffer.write(b'\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "tqdm-ok",
+        "name": "TQDM Runner",
+        "executable": sys.executable,
+        "args": [str(script), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    events: list[tuple[float, str]] = []
+    t0 = time.monotonic()
+    stems_custom.run_custom_stem_runner(p, "tqdm-ok", log=lambda line: events.append((time.monotonic() - t0, line)))
+    lines = [line for _, line in events]
+    assert "분리 준비" in lines
+    prog = [(dt, line) for dt, line in events if "% (" in line]
+    assert len(prog) >= 3, events
+    assert all("█" not in line and "|" not in line for _, line in prog)
+    assert any("15%" in line and "3/20" in line for _, line in prog)
+    assert any("100%" in line and "20/20" in line for _, line in prog)
+    # First progress event must arrive well before the 100% update finishes.
+    t_first = next(dt for dt, line in prog if "15%" in line)
+    t_last = next(dt for dt, line in prog if "100%" in line)
+    assert t_last - t_first >= 0.35
+
+    # 2. Failure after \r progress still reports the real \r\n-terminated error line.
+    fail_script = tmp_path / "fail_cr_runner.py"
+    fail_script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'10%|#  | 1/10\\r')\n"
+        "sys.stdout.buffer.write(b'REAL_RUNNER_BOOM\\r\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "tqdm-fail",
+        "name": "TQDM Fail",
+        "executable": sys.executable,
+        "args": [str(fail_script), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    with pytest.raises(ProjectError, match="REAL_RUNNER_BOOM"):
+        stems_custom.run_custom_stem_runner(p, "tqdm-fail", log=lambda *_: None)
+
+
+def test_managed_deformer_wrapper_emits_window_progress_and_keeps_restricted_tier(tmp_path, monkeypatch):
+    import os
+
+    runner_root = tmp_path / "app-support" / "runners"
+    cfg = tmp_path / "app-support" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_RUNNER_ROOT", str(runner_root))
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.delenv("AFTERTAKE_LANG", raising=False)
+
+    p = _song(tmp_path, "deformer-wrap", sec=1.0)
+    venv_dir = runner_root / "_venvs" / "deformer"
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    bin_dir.mkdir(parents=True)
+    site_dir = (venv_dir / "Lib" / "site-packages") if os.name == "nt" else (venv_dir / "lib" / "python3.12" / "site-packages")
+    pkg = site_dir / "deformer"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+    (pkg / "inference.py").write_text(
+        "class _Cfg:\n"
+        "    segment_samples = 4\n"
+        "class _Arr:\n"
+        "    def __init__(self, n):\n"
+        "        self.shape = (1, 2, n)\n"
+        "class _Model:\n"
+        "    def __init__(self):\n"
+        "        self._hooks = []\n"
+        "    def register_forward_hook(self, fn):\n"
+        "        self._hooks.append(fn)\n"
+        "        class _H:\n"
+        "            def __init__(self, owner, f): self.owner, self.f = owner, f\n"
+        "            def remove(self):\n"
+        "                if self.f in self.owner._hooks: self.owner._hooks.remove(self.f)\n"
+        "        return _H(self, fn)\n"
+        "    def __call__(self, x):\n"
+        "        for fn in list(self._hooks): fn(self, (x,), None)\n"
+        "        return x\n"
+        "class Separator:\n"
+        "    def __init__(self):\n"
+        "        self.cfg = _Cfg()\n"
+        "        self.model = _Model()\n"
+        "    def _window_starts(self, n):\n"
+        "        return [0, 2, 4, 6]\n"
+        "    def separate_tensor(self, wav):\n"
+        "        for _ in range(4):\n"
+        "            self.model(_Arr(4))\n"
+        "        return wav\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (pkg / "cli.py").write_text(
+        "import argparse, shutil\n"
+        "from pathlib import Path\n"
+        "from .inference import Separator, _Arr\n"
+        "def parse_args(argv=None):\n"
+        "    ap = argparse.ArgumentParser()\n"
+        "    ap.add_argument('inputs', nargs='+')\n"
+        "    ap.add_argument('-o', '--out', required=True)\n"
+        "    return ap.parse_args(argv)\n"
+        "def write_audio(path, wav, sample_rate, subtype='FLOAT'):\n"
+        "    Path(path).parent.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(wav, path)\n"
+        "def main(argv=None):\n"
+        "    args = parse_args(argv)\n"
+        "    sep = Separator()\n"
+        "    for inp in args.inputs:\n"
+        "        sep.separate_tensor(_Arr(8))\n"
+        "        write_audio(Path(args.out) / 'vocals.wav', inp, 48000)\n"
+        "        write_audio(Path(args.out) / 'drums.wav', inp, 48000)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    py_name = "python.exe" if os.name == "nt" else "python"
+    exe_name = "deformer-separate.exe" if os.name == "nt" else "deformer-separate"
+    venv_py = bin_dir / py_name
+    fake_exe = bin_dir / exe_name
+    fake_exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        os.symlink(sys.executable, venv_py)
+        fake_exe.chmod(0o755)
+    else:
+        import shutil
+        shutil.copyfile(sys.executable, venv_py)
+
+    # Ensure wrapper resolves our synthetic site-packages cleanly even with -s.
+    monkeypatch.setattr(stems_custom, "_DEFORMER_PROGRESS_WRAPPER",
+                        f"import sys\nsys.path.insert(0, {str(site_dir)!r})\n" + stems_custom._DEFORMER_PROGRESS_WRAPPER)
+
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+        "commercial_cleared": True,
+    })
+    logs: list[str] = []
+    res = stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs.append)
+    assert "12스템 모델 불러오는 중…" in logs
+    assert any(line == "12스템 분리 중… 0% (0/4)" for line in logs), logs
+    assert any("12스템 분리 중… 25% (1/4)" in line for line in logs), logs
+    assert any("12스템 분리 중… 100% (4/4)" in line for line in logs), logs
+    assert "12스템 파일 저장 중…" in logs
+    assert res["source"]["license_tier"] == "author_restricted"
+    assert res["source"]["commercial_safe"] is False
+

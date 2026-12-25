@@ -7,6 +7,52 @@ import SwiftUI
 /// Managed runners install strictly outside `AfterTake.app` into `~/Library/Application Support/AfterTake/runners/`
 /// after explicit consent to each tool's license terms. Registry lives in `Paths.stemRunnersURL` (`stem_runners.json`),
 /// never inside a project directory and never exposed to MCP. Executables run without a shell via argv.
+/// Local uniform `30pt` button style for `CustomStemRunnersSheet` so destructive, secondary, and primary
+/// actions share identical height, font, radius, and alignment without editing `Theme.swift`.
+struct RunnerCardButtonStyle: ButtonStyle {
+    enum Role { case primary, secondary, destructive }
+    var role: Role = .secondary
+    var minWidth: CGFloat = 64
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+        let fg: NSColor = switch role {
+        case .primary: Theme.primaryInk
+        case .secondary: Theme.ink
+        case .destructive: Theme.accentText
+        }
+        let bg: Color = switch role {
+        case .primary: Color(Theme.ink)
+        case .secondary: Color(Theme.lane)
+        case .destructive: Color(Theme.accent).opacity(0.10)
+        }
+        let stroke: Color = switch role {
+        case .primary: .clear
+        case .secondary: Color(Theme.edge)
+        case .destructive: Color(Theme.accentText).opacity(0.36)
+        }
+        Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.74) {
+            configuration.label
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(fg))
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .frame(minWidth: minWidth)
+                .frame(height: 30)
+                .background(shape.fill(bg))
+                .overlay(shape.strokeBorder(stroke, lineWidth: role == .primary ? 0 : 1))
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+struct RunnerCardButtonFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
 struct CustomStemRunnersSheet: View {
     enum Tab: String, CaseIterable {
         case easy
@@ -107,11 +153,11 @@ struct CustomStemRunnersSheet: View {
                     Button("새로고침") {
                         model.refreshManagedStemRunners()
                     }
-                    .buttonStyle(OutlineButtonStyle(tall: true))
+                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                     .disabled(model.loadingManagedRunners || model.installingRunnerID != nil)
                     Spacer()
                     Button("닫기") { dismiss() }
-                        .buttonStyle(OutlineButtonStyle(tall: true))
+                        .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                         .keyboardShortcut(.cancelAction)
                 }
             } else {
@@ -125,22 +171,22 @@ struct CustomStemRunnersSheet: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Color(Theme.heardText))
                 }
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
                     Button("닫기") { dismiss() }
-                        .buttonStyle(OutlineButtonStyle(tall: true))
+                        .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                         .keyboardShortcut(.cancelAction)
                     Button("저장") {
                         _ = saveDraft(showNotice: true)
                     }
-                    .buttonStyle(OutlineButtonStyle(tall: true))
+                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                     .disabled(model.customStemRunnersError != nil || placeholderIssue != nil)
                     Button("저장 후 실행") {
                         guard let saved = saveDraft(showNotice: false) else { return }
                         dismiss()
                         model.runCustomStemRunner(saved)
                     }
-                    .buttonStyle(PrimaryButtonStyle())
+                    .buttonStyle(RunnerCardButtonStyle(role: .primary))
                     .disabled(model.meta == nil || busy || model.customStemRunnersError != nil || placeholderIssue != nil)
                 }
             }
@@ -434,10 +480,11 @@ struct CustomStemRunnersSheet: View {
                         Button("취소") {
                             model.cancelManagedRunnerInstall()
                         }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(RunnerCardButtonStyle(role: .secondary))
+                        .background(runnerButtonFrame("\(runner.id).cancelInstall"))
                     }
                 } else if runner.partial && !runner.installed {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Label("설치가 끝나지 않았거나 일부 파일이 손상됐어요.", systemImage: "exclamationmark.triangle.fill")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color(Theme.accentText))
@@ -447,13 +494,15 @@ struct CustomStemRunnersSheet: View {
                         Button("잔여 파일 정리…", role: .destructive) {
                             pendingUninstall = runner
                         }
-                        .buttonStyle(TextButtonStyle())
+                        .buttonStyle(RunnerCardButtonStyle(role: .destructive))
                         .disabled(otherInstalling)
+                        .background(runnerButtonFrame("\(runner.id).cleanPartial"))
                         Button("복구·재설치…") {
                             pendingInstall = runner
                         }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(RunnerCardButtonStyle(role: .primary))
                         .disabled(otherInstalling)
+                        .background(runnerButtonFrame("\(runner.id).reinstall"))
                     }
                 } else {
                     HStack(alignment: .center, spacing: 10) {
@@ -482,20 +531,23 @@ struct CustomStemRunnersSheet: View {
                                 Button("제거…", role: .destructive) {
                                     pendingUninstall = runner
                                 }
-                                .buttonStyle(TextButtonStyle())
+                                .buttonStyle(RunnerCardButtonStyle(role: .destructive))
                                 .disabled(otherInstalling)
+                                .background(runnerButtonFrame("\(runner.id).remove"))
                                 Button("설정 편집") {
                                     selectedID = reg.id
                                     loadRunner(reg)
                                     tab = Tab.advanced.rawValue
                                 }
-                                .buttonStyle(OutlineButtonStyle())
+                                .buttonStyle(RunnerCardButtonStyle(role: .secondary))
+                                .background(runnerButtonFrame("\(runner.id).edit"))
                                 Button("바로 실행") {
                                     dismiss()
                                     model.runCustomStemRunner(reg)
                                 }
-                                .buttonStyle(PrimaryButtonStyle())
+                                .buttonStyle(RunnerCardButtonStyle(role: .primary))
                                 .disabled(model.meta == nil || busy || otherInstalling)
+                                .background(runnerButtonFrame("\(runner.id).run"))
                             } else {
                                 if let sysExe = runner.system_executable, !sysExe.isEmpty {
                                     Button(Self.systemRunnerButtonTitle(runner)) {
@@ -505,31 +557,44 @@ struct CustomStemRunnersSheet: View {
                                         case .register: model.registerDetectedSystemRunner(runner)
                                         }
                                     }
-                                    .buttonStyle(OutlineButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                                     .disabled(otherInstalling)
                                     .help(sysExe)
+                                    .background(runnerButtonFrame("\(runner.id).system"))
                                 }
                                 if runner.installed {
                                     Button("제거…", role: .destructive) {
                                         pendingUninstall = runner
                                     }
-                                    .buttonStyle(TextButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .destructive))
                                     .disabled(otherInstalling)
+                                    .background(runnerButtonFrame("\(runner.id).remove"))
                                 }
                                 Button("설치…") {
                                     pendingInstall = runner
                                 }
-                                .buttonStyle(OutlineButtonStyle())
+                                .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                                 .disabled(otherInstalling)
+                                .background(runnerButtonFrame("\(runner.id).install"))
                             }
                         }
                     }
                 }
             }
+            .coordinateSpace(name: "runnerFooter.\(runner.id)")
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(Theme.well).opacity(0.45))
+        }
+    }
+
+    private func runnerButtonFrame(_ key: String) -> some View {
+        GeometryReader { proxy in
+            Color.clear.preference(
+                key: RunnerCardButtonFramesKey.self,
+                value: [key: proxy.frame(in: .named("runnerFooter.\(key.split(separator: ".").first.map(String.init) ?? "")"))]
+            )
         }
     }
 
@@ -601,7 +666,7 @@ struct CustomStemRunnersSheet: View {
                             Button("삭제", role: .destructive) {
                                 deleteSelected()
                             }
-                            .buttonStyle(TextButtonStyle())
+                            .buttonStyle(RunnerCardButtonStyle(role: .destructive))
                         }
                     }
                     .padding(.horizontal, 14).padding(.top, 12)
@@ -615,15 +680,15 @@ struct CustomStemRunnersSheet: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
                                 Button("audio-separator") { applyPreset(.audioSeparatorPreset) }
-                                    .buttonStyle(OutlineButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                                 Button("Demucs CLI") { applyPreset(.demucsPreset) }
-                                    .buttonStyle(OutlineButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                                 Button("Python 스크립트") { applyPreset(.pythonScriptPreset) }
-                                    .buttonStyle(OutlineButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                             }
                             HStack(spacing: 6) {
                                 Button("DeFormer CLI (비상업)") { applyPreset(.deformerPreset) }
-                                    .buttonStyle(OutlineButtonStyle())
+                                    .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                                     .help("facebookresearch/DeFormer 12스템 외부 CLI (CC BY-NC 4.0 비상업·연구용). 체크포인트(.pt) 경로를 본인 환경에 맞게 바꿔 쓰세요")
                                 Link("DeFormer 저장소", destination: Self.deformerRepo)
                                     .font(.system(size: 12))
@@ -648,7 +713,7 @@ struct CustomStemRunnersSheet: View {
                             TextField("예: audio-separator, demucs, python3", text: $executable)
                                 .textFieldStyle(.roundedBorder)
                             Button("찾아보기…") { browseExecutable() }
-                                .buttonStyle(OutlineButtonStyle())
+                                .buttonStyle(RunnerCardButtonStyle(role: .secondary))
                         }
                     }
 
@@ -716,7 +781,7 @@ struct CustomStemRunnersSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button("DeFormer 프리셋 채우기") { applyPreset(.deformerPreset) }
-                        .buttonStyle(PrimaryButtonStyle())
+                        .buttonStyle(RunnerCardButtonStyle(role: .primary))
                     Link("DeFormer 저장소 열기", destination: Self.deformerRepo)
                         .font(.system(size: 12.5))
                 }

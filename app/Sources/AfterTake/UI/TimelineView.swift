@@ -689,6 +689,8 @@ struct StageControlBar: View {
             ? (toggleHover ? Theme.waveEdge.withAlphaComponent(0.35) : Theme.waveFill)
             : (toggleHover ? Theme.well : Theme.lane)
         let detailEdge = detailOpen ? Theme.waveEdge : (toggleHover ? Theme.ink.withAlphaComponent(0.28) : Theme.edge)
+        let pctLabel = model.splittingStems ? model.activeStemsPercentLabel : nil
+        let progress = model.splittingStems ? model.activeStemsProgress : nil
         let stemsFill = parts.isEmpty ? (stemsHover ? Theme.well : Theme.lane) : Theme.waveFill
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         HStack(spacing: 6) {
@@ -729,10 +731,17 @@ struct StageControlBar: View {
                 HStack(spacing: 3) {
                     if model.splittingStems {
                         ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 11, height: 11)
-                        Text("나누는 중")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Color(Theme.ink))
-                            .lineLimit(1)
+                        if let pctLabel {
+                            Text(verbatim: pctLabel)
+                                .font(Theme.digits(11.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.ink))
+                                .lineLimit(1)
+                        } else {
+                            Text("나누는 중")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.ink))
+                                .lineLimit(1)
+                        }
                     } else {
                         Image(systemName: "square.stack.3d.up")
                             .font(.system(size: 10, weight: .semibold))
@@ -750,7 +759,18 @@ struct StageControlBar: View {
                     }
                 }
                 .frame(width: 86, height: 30)
-                .background(shape.fill(Color(stemsFill)))
+                .background {
+                    ZStack(alignment: .leading) {
+                        shape.fill(Color(stemsFill))
+                        if let progress {
+                            GeometryReader { geo in
+                                Color(Theme.waveNow).opacity(0.16)
+                                    .frame(width: geo.size.width * CGFloat(min(1.0, max(0.0, progress))))
+                            }
+                            .clipShape(shape)
+                        }
+                    }
+                }
                 .overlay(shape.strokeBorder(Color(parts.isEmpty ? Theme.edge : Theme.waveEdge), lineWidth: 1))
                 .contentShape(Rectangle())
             }
@@ -797,22 +817,34 @@ private struct StemsQuickPopover: View {
 
     var body: some View {
         let parts = model.stems?.present ?? []
-        let job = model.activeJobs.first(where: { $0.kind == .stems })
+        let job = model.activeStemsJob
         VStack(alignment: .leading, spacing: 12) {
             if model.splittingStems {
-                HStack(alignment: .top, spacing: 10) {
-                    ProgressView().controlSize(.small).padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 2) {
+                let fraction = model.activeStemsProgress
+                let pctLabel = model.activeStemsPercentLabel
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
+                        ProgressView().controlSize(.small)
                         Text(verbatim: job?.title ?? String(localized: "스템 나누는 중…"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
-                        if let detail = job?.detail, !detail.isEmpty {
-                            Text(verbatim: detail)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color(Theme.sub))
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        if let pctLabel {
+                            Text(verbatim: pctLabel)
+                                .font(Theme.digits(12.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.waveNow))
+                                .fixedSize()
                         }
+                    }
+                    StemProgressBar(fraction: fraction)
+                    if let detail = job?.detail, !detail.isEmpty {
+                        Text(verbatim: detail)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 HStack(spacing: 8) {

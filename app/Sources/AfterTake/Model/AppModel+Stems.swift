@@ -598,6 +598,30 @@ extension AppModel {
         return removed
     }
 
+    /// Extract a `0.0...1.0` progress fraction from engine log text (e.g. `"보컬 분리 중… 42% (21/50)"`).
+    nonisolated static func parseProgressFraction(_ text: String?) -> Double? {
+        guard let text, !text.isEmpty else { return nil }
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(?<![0-9.-])(\d{1,3}(?:\.\d+)?)\s*%(?![0-9A-Za-z_])"#
+        ) else { return nil }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        let matches = regex.matches(in: text, range: range)
+        for match in matches.reversed() {
+            guard match.numberOfRanges > 1,
+                  let capture = Range(match.range(at: 1), in: text),
+                  let value = Double(text[capture]),
+                  value >= 0.0, value <= 100.0 else { continue }
+            return value / 100.0
+        }
+        return nil
+    }
+
+    var activeStemsJob: AppJob? { activeJobs.last(where: { $0.kind == .stems }) }
+    var activeStemsProgress: Double? { Self.parseProgressFraction(activeStemsJob?.detail) }
+    var activeStemsPercentLabel: String? {
+        activeStemsProgress.map { "\(Int(($0 * 100).rounded()))%" }
+    }
+
     func runCustomStemRunner(_ runner: CustomStemRunner, sampleLockedOverride: String? = nil) {
         guard !splittingStems, !importingMIDI, !isImportingOrCreating, let f = files else { return }
         if let example = CustomStemRunnerStore.placeholderPaths(executable: runner.executable, args: runner.args).first {
@@ -616,7 +640,7 @@ extension AppModel {
         launchEngineJob(
             kind: .stems,
             title: String(localized: "커스텀 러너 실행 중: \(runner.name)"),
-            initialDetail: runner.executable,
+            initialDetail: URL(fileURLWithPath: runner.executable).lastPathComponent,
             args: args,
             extraEnv: ["AFTERTAKE_STEM_RUNNERS": Paths.stemRunnersURL.path],
             in: f

@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import os
+import random
 import subprocess
 import time
 from pathlib import Path
@@ -652,15 +653,175 @@ def _load_demucs(path: Path, model_id: str):
     return model
 
 
-def _demucs_options(apply_model, shifts: int, cancel_check: Callable[[], bool] | None) -> dict:
+def _demucs_leaf_batches(sub_model, length: int) -> int:
+    """Count batches `demucs_mlx.apply_mlx.apply_model` executes for one leaf model call with shifts=0."""
+    try:
+        from demucs_mlx.defaults import DEFAULT_BATCH_SIZE
+        from demucs_mlx.mlx_htdemucs import HTDemucsMLX
+
+        is_htdemucs = isinstance(sub_model, HTDemucsMLX)
+    except Exception:
+        DEFAULT_BATCH_SIZE = "auto"
+        is_htdemucs = True
+
+    sr = float(getattr(sub_model, "samplerate", MODEL_RATE))
+    segment = float(getattr(sub_model, "segment", 7.8))
+    segment_length = max(1, int(sr * segment))
+    stride = max(1, int((1 - 0.25) * segment_length))
+    offsets = list(range(0, max(1, int(length)), stride))
+
+    if DEFAULT_BATCH_SIZE is None or str(DEFAULT_BATCH_SIZE).lower() == "auto":
+        try:
+            from demucs_mlx.hardware import fit_batch_size, optimal_batch_size
+
+            effective_batch_size = max(1, int(fit_batch_size(len(offsets), optimal_batch_size())))
+        except Exception:
+            effective_batch_size = max(1, min(len(offsets), 8))
+    else:
+        effective_batch_size = max(1, int(DEFAULT_BATCH_SIZE))
+
+    def padded_length(chunk_len: int) -> int:
+        if is_htdemucs:
+            return segment_length
+        valid_length = getattr(sub_model, "valid_length", None)
+        if callable(valid_length):
+            try:
+                return int(valid_length(chunk_len))
+            except Exception:
+                return chunk_len
+        return chunk_len
+
+    batch_count = 0
+    current_count = 0
+    current_len: int | None = None
+    for offset in offsets:
+        this_chunk_len = min(segment_length, max(1, int(length)) - offset)
+        this_padded = padded_length(this_chunk_len)
+        if current_count and (this_padded != current_len or current_count >= effective_batch_size):
+            batch_count += 1
+            current_count = 0
+        current_count += 1
+        current_len = this_padded
+    if current_count:
+        batch_count += 1
+    return max(1, batch_count)
+
+
+def _demucs_tick_schedule(model, pair_lengths: list[int], shifts: int) -> tuple[int, list[list[bool]], list[int]]:
+    """Simulate `demucs_mlx.apply_mlx.apply_model`'s `_check_cancel` ticks for each channel pair.
+
+    Returns `(total_batches, ticks_by_pair, pair_end_batches)` where each `True` entry in `ticks_by_pair[p]`
+    means the previous GPU batch completed right before that tick fires.
+    """
+    sub_models = list(getattr(model, "models", None) or [model])
+    is_bag = hasattr(model, "models") and bool(getattr(model, "models", None))
+    n_shifts = max(0, int(shifts))
+    rng = random.Random(0) if n_shifts else None
+
+    total_batches = 0
+    ticks_by_pair: list[list[bool]] = []
+    pair_end_batches: list[int] = []
+
+    for length in pair_lengths:
+        ticks: list[bool] = [False]  # top-level apply_model header tick
+        prev_completed = False
+
+        def visit(sub, seg_len: int, rem_shifts: int) -> None:
+            nonlocal prev_completed, total_batches
+            ticks.append(prev_completed)
+            prev_completed = False
+            if rem_shifts > 0:
+                max_shift = int(0.5 * float(getattr(sub, "samplerate", MODEL_RATE)))
+                for _ in range(rem_shifts):
+                    offset = rng.randint(0, max_shift) if rng is not None else 0
+                    shifted_len = max(1, seg_len + max_shift - offset)
+                    visit(sub, shifted_len, 0)
+                return
+            batches = _demucs_leaf_batches(sub, seg_len)
+            for _ in range(batches):
+                ticks.append(prev_completed)
+                prev_completed = True
+            total_batches += batches
+
+        if is_bag:
+            for sub in sub_models:
+                visit(sub, int(length), n_shifts)
+        else:
+            visit(model, int(length), n_shifts)
+            # Without BagOfModelsMLX, `visit(model, ...)` emitted the top-level header tick again; drop one leading False.
+            if ticks:
+                ticks.pop(0)
+
+        ticks_by_pair.append(ticks)
+        pair_end_batches.append(total_batches)
+
+    return max(1, total_batches), ticks_by_pair, pair_end_batches
+
+
+class _DemucsProgress:
+    """Throttled batch-level progress reporter driven by `demucs_mlx.apply_mlx.apply_model`'s cancel hook."""
+
+    def __init__(self, log, label: str, total: int, ticks_by_pair: list[list[bool]], pair_end_batches: list[int],
+                 *, clock=time.monotonic) -> None:
+        self.log = log
+        self.label = label
+        self.total = max(1, int(total))
+        self.ticks_by_pair = ticks_by_pair
+        self.pair_end_batches = pair_end_batches
+        self.clock = clock
+        self.done = 0
+        self.last: float | None = None
+        self.pair_idx = 0
+        self.cursor = 0
+
+    def _emit(self, *, force: bool = False) -> None:
+        if self.log is None:
+            return
+        now = self.clock()
+        if force or self.done >= self.total or self.last is None or now - self.last >= PROGRESS_SECONDS:
+            self.last = now
+            done = min(self.done, self.total)
+            pct = 100 * done // self.total
+            self.log(f"{self.label} {pct}% ({done}/{self.total})")
+
+    def start_pair(self, pair_idx: int) -> None:
+        self.pair_idx = pair_idx
+        self.cursor = 0
+        if pair_idx == 0:
+            self._emit(force=True)
+
+    def tick(self) -> None:
+        if self.pair_idx >= len(self.ticks_by_pair):
+            return
+        sched = self.ticks_by_pair[self.pair_idx]
+        if self.cursor >= len(sched):
+            return
+        completed = sched[self.cursor]
+        self.cursor += 1
+        if completed and self.done < self.pair_end_batches[self.pair_idx]:
+            self.done = min(self.done + 1, self.total - 1)
+            self._emit()
+
+    def finish_pair(self, pair_idx: int) -> None:
+        if pair_idx < len(self.pair_end_batches):
+            self.done = max(self.done, self.pair_end_batches[pair_idx])
+        self._emit(force=(self.done >= self.total))
+
+
+def _demucs_options(apply_model, shifts: int, cancel_check: Callable[[], bool] | None,
+                    on_tick: Callable[[], None] | None = None) -> dict:
     """Keyword arguments for demucs_mlx's apply_model: the quality's shifts (from a fixed seed, so a song
-    splits the same way twice) and the cancel check between its batches, where this build takes them."""
+    splits the same way twice) and the cancel/progress check between its batches, where this build takes them."""
     params = inspect.signature(apply_model).parameters
     options: dict = {"shifts": int(shifts)}
     if shifts and "seed" in params:
         options["seed"] = 0
-    if cancel_check is not None and "_check_cancel" in params:
-        options["_check_cancel"] = lambda: _check(cancel_check)
+    if (cancel_check is not None or on_tick is not None) and "_check_cancel" in params:
+        def _hook() -> None:
+            _check(cancel_check)
+            if on_tick is not None:
+                on_tick()
+        options["_check_cancel"] = _hook
     return options
 
 
@@ -687,15 +848,29 @@ def _run_mlx(mix: np.ndarray, sr: int, model_path: Path, model_id: str, *, log=N
 
         model = _load_demucs(model_path, model_id)
         rate = int(model.samplerate)
-        kwargs = _demucs_options(apply_model, options["shifts"], cancel_check)
+        n_rate = max(1, int(round(len(mix) * rate / sr)))
+        label = tr("6스템 분리 중…") if len(getattr(model, "sources", ())) >= 6 else tr("4스템 분리 중…")
+        demucs_progress: _DemucsProgress | None = None
+        if log is not None:
+            total_batches, ticks_by_pair, pair_end_batches = _demucs_tick_schedule(
+                model, [n_rate] * len(pairs), options["shifts"],
+            )
+            demucs_progress = _DemucsProgress(log, label, total_batches, ticks_by_pair, pair_end_batches)
+        kwargs = _demucs_options(
+            apply_model, options["shifts"], cancel_check,
+            on_tick=(demucs_progress.tick if demucs_progress is not None else None),
+        )
         done = {"pairs": 0}
 
         def separate(audio):
             _check(cancel_check)
-            if log is not None:
-                log(tr("스템 분리 중… ({done}/{total})", done=done["pairs"] + 1, total=len(pairs)))
+            idx = done["pairs"]
+            if demucs_progress is not None:
+                demucs_progress.start_pair(idx)
             separated = apply_model(model, mx.array(audio)[None], **kwargs)[0]
             done["pairs"] += 1
+            if demucs_progress is not None:
+                demucs_progress.finish_pair(idx)
             return {name: np.asarray(track.astype(mx.float32))
                     for name, track in zip(model.sources, separated, strict=True)}
 
@@ -906,7 +1081,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     vocal_path = None
     if vocal_id is not None:
         vocal_spec = models.get_spec(vocal_id)
-        log(f"모델 확인 중: {vocal_spec['name']} (최초 실행 시 약 {vocal_spec['size_mb']} MB)")
+        log(tr("모델 확인 중: {name} (최초 실행 시 약 {size} MB)", name=vocal_spec["name"], size=vocal_spec["size_mb"]))
         vocal_path = models.resolve_model(
             vocal_id,
             allow_download=allow_download,
@@ -925,7 +1100,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
             "parts": ["vocals"],
             "input": "mix",
         })
-    log(f"모델 확인 중: {spec['name']} (최초 실행 시 약 {spec['size_mb']} MB)")
+    log(tr("모델 확인 중: {name} (최초 실행 시 약 {size} MB)", name=spec["name"], size=spec["size_mb"]))
     path = models.resolve_model(
         weights_id,
         allow_download=allow_download,
@@ -957,7 +1132,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
     ran: dict[str, _Execution] = {}           # by model id: what each ONNX graph ran on
     _check(cancel_check)
     if _runner is None:
-        log("이 컴퓨터에서 오디오 분리 중…")
+        log(tr("이 컴퓨터에서 오디오 분리 중…"))
         # onnxruntime's own errors (Fail, InvalidArgument, ...) and ffmpeg's CalledProcessError derive from
         # Exception only, so the ONNX side catches that. ffmpeg's resampler runs on both sides.
         failures = Exception if effective_backend == "onnx" or hybrid else (
@@ -1137,7 +1312,7 @@ def separate_local_stems(project: Project, mode: str = "vocals", *, quality: str
                               for stage in pipeline]
     data = {"schema_version": 1, "parts": parts, "leftover_db": residual_db, "source": source}
     _check(cancel_check)
-    log("스템 저장 및 음표 분석 중…")
+    log(tr("스템 저장 및 음표 분석 중…"))
     stems._publish(project, sr, data, audio, source_version, replace_midi=replace_midi, log=log)
-    log(f"로컬 스템 {len(audio)}개, 합친 것과 원본의 차이 {residual_db}dB")
+    log(tr("로컬 스템 {count}개, 합친 것과 원본의 차이 {db}dB", count=len(audio), db=residual_db))
     return data

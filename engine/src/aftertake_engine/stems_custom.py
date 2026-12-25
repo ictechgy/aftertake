@@ -33,6 +33,173 @@ RUNNER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 PLACEHOLDER_RE = re.compile(r"\{(input|output_dir|sample_rate|channels)\}")
 _RUNNER_TMP_PREFIX = "aftertake-runner-"
 _STALE_RUNNER_TMP_AGE_S = 7200.0
+_PROGRESS_INTERVAL_S = 0.4
+_MAX_STREAM_LINE_BYTES = 65_536
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_TQDM_BAR_RE = re.compile(r"^\s*(?:(?P<prefix>[^|\r\n]{1,48}?):\s*)?(?P<pct>100|\d{1,2})%\|[^|]*\|\s*(?P<rest>.*)$")
+_PROGRESS_PCT_RE = re.compile(r"(?<![0-9.-])(100|\d{1,2}(?:\.\d+)?)\s*%(?![0-9A-Za-z_])")
+
+_DEFORMER_PROGRESS_WRAPPER = """import os
+import sys
+import time
+from pathlib import Path
+
+_script_dir = str(Path(__file__).resolve().parent)
+sys.path = [p for p in sys.path if not p or str(Path(p).resolve()) != _script_dir]
+
+import deformer.cli as _dcli
+import deformer.inference as _dinf
+
+_exe = os.environ.get("AFTERTAKE_DEFORMER_EXE", "deformer-separate")
+_loading_label = os.environ.get("AFTERTAKE_PROGRESS_LOADING", "12스템 모델 불러오는 중…")
+_sep_label = os.environ.get("AFTERTAKE_PROGRESS_SEPARATING", "12스템 분리 중…")
+_save_label = os.environ.get("AFTERTAKE_PROGRESS_SAVING", "12스템 파일 저장 중…")
+sys.argv[0] = _exe
+
+_has_hooks = (
+    hasattr(_dcli, "main")
+    and hasattr(_dinf, "Separator")
+    and hasattr(_dinf.Separator, "separate_tensor")
+    and hasattr(_dinf.Separator, "_window_starts")
+)
+
+if _has_hooks:
+    print(_loading_label, flush=True)
+    _state = {"index": 0, "total_inputs": 1, "saved_for": None}
+    _orig_parse_args = getattr(_dcli, "parse_args", None)
+    if callable(_orig_parse_args):
+        def _patched_parse_args(argv=None):
+            parsed = _orig_parse_args(argv)
+            inputs = getattr(parsed, "inputs", None) or []
+            _state["total_inputs"] = max(1, len(inputs))
+            return parsed
+        _dcli.parse_args = _patched_parse_args
+
+    _orig_separate_tensor = _dinf.Separator.separate_tensor
+
+    def _patched_separate_tensor(self, wav):
+        idx = _state["index"]
+        n_inputs = max(1, _state["total_inputs"])
+        _state["index"] = idx + 1
+        start_pct = (100 * idx) / n_inputs
+        end_pct = (100 * (idx + 1)) / n_inputs
+        seg = int(self.cfg.segment_samples)
+        n = int(wav.shape[-1])
+        starts = self._window_starts(max(n, seg))
+        total = max(1, len(starts))
+        progress = {"done": 0, "last": None}
+
+        def _emit(force=False):
+            now = time.monotonic()
+            done = min(progress["done"], total)
+            if force or done >= total or progress["last"] is None or now - progress["last"] >= 0.4:
+                progress["last"] = now
+                pct = int(round(start_pct + (end_pct - start_pct) * done / total))
+                print(f"{_sep_label} {pct}% ({done}/{total})", flush=True)
+
+        _emit(force=True)
+        model = getattr(self, "model", None)
+        handle = None
+        if model is not None and hasattr(model, "register_forward_hook"):
+            def _hook(_mod, inp, _out):
+                try:
+                    batch_n = int(inp[0].shape[0]) if inp else 1
+                except Exception:
+                    batch_n = 1
+                progress["done"] = min(total, progress["done"] + max(1, batch_n))
+                _emit(force=(progress["done"] == 1 or progress["done"] >= total))
+            handle = model.register_forward_hook(_hook)
+        try:
+            result = _orig_separate_tensor(self, wav)
+        finally:
+            if handle is not None:
+                handle.remove()
+        if progress["done"] < total:
+            progress["done"] = total
+        _emit(force=True)
+        return result
+
+    _dinf.Separator.separate_tensor = _patched_separate_tensor
+
+    _orig_write_audio = getattr(_dcli, "write_audio", None)
+    if callable(_orig_write_audio):
+        def _patched_write_audio(path, wav, sample_rate, subtype="FLOAT"):
+            parent = str(Path(path).parent)
+            if _state["saved_for"] != parent:
+                _state["saved_for"] = parent
+                print(_save_label, flush=True)
+            return _orig_write_audio(path, wav, sample_rate, subtype=subtype)
+        _dcli.write_audio = _patched_write_audio
+
+_dcli.main()
+"""
+
+
+def _clean_runner_line(raw: str) -> str:
+    """Strip ANSI codes and turn verbose tqdm bars into compact localized percentage text."""
+    text = _ANSI_RE.sub("", raw).strip()
+    if not text:
+        return ""
+    m = _TQDM_BAR_RE.match(text)
+    if not m:
+        return text
+    pct = int(m.group("pct"))
+    prefix = (m.group("prefix") or "").strip()
+    rest = (m.group("rest") or "").strip()
+    cm = re.match(r"^(\d+(?:\.\d+)?/\d+(?:\.\d+)?)", rest)
+    counter = cm.group(1) if cm else ""
+    if prefix:
+        return f"{prefix}: {pct}% ({counter})" if counter else f"{prefix}: {pct}%"
+    if counter:
+        return tr("분리 진행 중… {pct}% ({detail})", pct=pct, detail=counter)
+    return tr("분리 진행 중… {pct}%", pct=pct)
+
+
+def _is_progress_line(text: str) -> bool:
+    if not text:
+        return False
+    if text.startswith(("Traceback", "Error", "✗")):
+        return False
+    return bool(_PROGRESS_PCT_RE.search(text))
+
+
+def _venv_has_deformer(exe: Path) -> bool:
+    venv_dir = exe.parent.parent
+    try:
+        if (venv_dir / "Lib" / "site-packages" / "deformer" / "cli.py").is_file():
+            return True
+        lib_dir = venv_dir / "lib"
+        if lib_dir.is_dir():
+            return any((lib_dir).glob("python*/site-packages/deformer/cli.py"))
+    except OSError:
+        return False
+    return False
+
+
+def _prepare_runner_argv_and_env(
+    exe: Path,
+    expanded_args: list[str],
+    tmp_dir: Path,
+    env: dict[str, str],
+) -> list[str]:
+    """Ensure unbuffered runner output and inject a progress hook for managed DeFormer installs."""
+    env["PYTHONUNBUFFERED"] = "1"
+    if exe.stem.lower() == "deformer-separate":
+        from .stems_runner_install import managed_tier_for_executable
+
+        if managed_tier_for_executable(exe) is not None:
+            py_name = "python.exe" if _os.IS_WINDOWS else "python"
+            venv_py = exe.with_name(py_name)
+            if venv_py.is_file() and _venv_has_deformer(exe):
+                wrapper = tmp_dir / "_aftertake_deformer_run.py"
+                _ensure_no_symlink(wrapper)
+                wrapper.write_text(_DEFORMER_PROGRESS_WRAPPER, encoding="utf-8", newline="\n")
+                env["AFTERTAKE_DEFORMER_EXE"] = str(exe)
+                env["AFTERTAKE_PROGRESS_LOADING"] = tr("12스템 모델 불러오는 중…")
+                env["AFTERTAKE_PROGRESS_SEPARATING"] = tr("12스템 분리 중…")
+                env["AFTERTAKE_PROGRESS_SAVING"] = tr("12스템 파일 저장 중…")
+                return [str(venv_py), "-s", "-u", str(wrapper), *expanded_args]
+    return [str(exe), *expanded_args]
 
 
 def runners_path() -> Path:
@@ -379,14 +546,15 @@ def run_custom_stem_runner(
             "{sample_rate}": str(sr),
             "{channels}": str(ch),
         }
-        argv = [str(exe), *_expand_args(runner["args"], tokens)]
-        log(f"커스텀 스템 러너 실행: {runner['name']} ({runner['id']})")
+        expanded_args = _expand_args(runner["args"], tokens)
+        log(tr("커스텀 스템 러너 실행: {name} ({id})", name=runner["name"], id=runner["id"]))
 
         env = dict(os.environ)
         # the engine's own Python settings never reach the runner's interpreter; PYTHONDONTWRITEBYTECODE (the
         # bundled engine sets it for itself) would stop a PyTorch runner caching its .pyc and slow every start
         for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE"):
             env.pop(key, None)
+        argv = _prepare_runner_argv_and_env(exe, expanded_args, tmp_dir, env)
         # AfterTake's ffmpeg first (the DMG's LGPL build), then the runner's own folder: an ffmpeg that happens to
         # sit next to a runner (Homebrew's GPL one in /opt/homebrew/bin) never decodes or writes the stems
         prepend_dirs: list[str] = []
@@ -418,17 +586,60 @@ def run_custom_stem_runner(
                         pass
 
         def _reader(stream) -> None:
+            buf = bytearray()
+            prev_cr = False
+            read_chunk = getattr(stream, "read1", None) or stream.read
+
+            def _emit_buf(kind: str) -> None:
+                if not buf:
+                    return
+                decoded = bytes(buf).decode("utf-8", errors="replace")
+                buf.clear()
+                cleaned = _clean_runner_line(decoded)
+                if cleaned:
+                    _push_q((kind, cleaned))
+
             try:
-                while raw_line := stream.readline(8192):
-                    text_line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-                    if text_line:
-                        _push_q(("line", text_line))
+                while True:
+                    chunk = read_chunk(4096)
+                    if not chunk:
+                        break
+                    for byte in chunk:
+                        if byte == 0x0A:
+                            if prev_cr:
+                                prev_cr = False
+                                continue
+                            _emit_buf("line")
+                        elif byte == 0x0D:
+                            _emit_buf("cr")
+                            prev_cr = True
+                        else:
+                            prev_cr = False
+                            buf.append(byte)
+                            if len(buf) > _MAX_STREAM_LINE_BYTES:
+                                del buf[:-_MAX_STREAM_LINE_BYTES]
+                _emit_buf("line")
             except (OSError, ValueError):
                 pass
             finally:
                 _push_q(("eof", None))
 
         tail: deque[str] = deque(maxlen=25)
+        last_progress: str | None = None
+        last_progress_log: float | None = None
+
+        def _consume_item(kind: str, text: str) -> None:
+            nonlocal last_progress, last_progress_log
+            if kind == "cr" and _is_progress_line(text):
+                last_progress = text
+                now = time.monotonic()
+                if last_progress_log is None or "100%" in text or now - last_progress_log >= _PROGRESS_INTERVAL_S:
+                    last_progress_log = now
+                    log(text)
+                return
+            tail.append(text)
+            log(text)
+
         deadline = time.monotonic() + float(runner["timeout_seconds"])
         proc = None
         try:
@@ -471,8 +682,7 @@ def run_custom_stem_runner(
                         if kind == "eof":
                             eof = True
                         elif text:
-                            tail.append(text)
-                            log(text)
+                            _consume_item(kind, text)
                     except queue.Empty:
                         pass
                     if rc is None:
@@ -488,8 +698,7 @@ def run_custom_stem_runner(
                                     eof = True
                                     break
                                 if text:
-                                    tail.append(text)
-                                    log(text)
+                                    _consume_item(kind, text)
                             except queue.Empty:
                                 break
                         _os.terminate_tree(proc)
@@ -501,7 +710,7 @@ def run_custom_stem_runner(
                 raise
 
             if rc != 0:
-                detail = next((line for line in reversed(tail) if line.strip()), f"exit {rc}")
+                detail = next((line for line in reversed(tail) if line.strip()), None) or last_progress or f"exit {rc}"
                 raise ProjectError(tr("커스텀 스템 러너가 실패했어요 (종료 코드 {code}): {detail}", code=rc, detail=detail))
         finally:
             _os.close_tree(proc)
