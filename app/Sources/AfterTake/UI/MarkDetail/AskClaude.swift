@@ -12,10 +12,6 @@ struct AskClaudeButtonFramesKey: PreferenceKey {
     }
 }
 
-private enum AskClaudeCoordSpace {
-    case card
-}
-
 /// Compact 36pt action button matching the right panel's Typography & Spacing recipe (`시안 A`).
 struct PanelActionButtonStyle: ButtonStyle {
     enum Kind { case primary, plain }
@@ -77,7 +73,6 @@ struct AskClaude: View {
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(Theme.well)))
             }
         }
-        .coordinateSpace(name: AskClaudeCoordSpace.card)
         .preference(key: MarkDetailSectionsKey.self, value: [.askClaude])
     }
 
@@ -125,20 +120,22 @@ struct AskClaude: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     unlinkedSetupButton
-                    Button("목록에 먼저 담기") { model.request(mark.id) }
-                        .buttonStyle(TextButtonStyle(size: 12.5))
-                        .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
+                    unlinkedQueueFirstButton
                     unlinkedCopyButton
                     Spacer(minLength: 0)
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     unlinkedSetupButton
-                    HStack(spacing: 12) {
-                        Button("목록에 먼저 담기") { model.request(mark.id) }
-                            .buttonStyle(TextButtonStyle(size: 12.5))
-                            .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
-                        unlinkedCopyButton
-                        Spacer(minLength: 0)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            unlinkedQueueFirstButton
+                            unlinkedCopyButton
+                            Spacer(minLength: 0)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            unlinkedQueueFirstButton
+                            unlinkedCopyButton
+                        }
                     }
                 }
             }
@@ -285,10 +282,16 @@ struct AskClaude: View {
                 GeometryReader { proxy in
                     Color.clear.preference(
                         key: AskClaudeButtonFramesKey.self,
-                        value: [.setupGuide: proxy.frame(in: .named(AskClaudeCoordSpace.card))]
+                        value: [.setupGuide: proxy.frame(in: .global)]
                     )
                 }
             )
+    }
+
+    private var unlinkedQueueFirstButton: some View {
+        Button("목록에 먼저 담기") { model.request(mark.id) }
+            .buttonStyle(TextButtonStyle(size: 12.5))
+            .help("AI 연결 전에도 이 마커를 요청 목록에 먼저 올려 둘 수 있어요")
     }
 
     private var unlinkedCopyButton: some View {
@@ -299,7 +302,7 @@ struct AskClaude: View {
                 GeometryReader { proxy in
                     Color.clear.preference(
                         key: AskClaudeButtonFramesKey.self,
-                        value: [.copyRequest: proxy.frame(in: .named(AskClaudeCoordSpace.card))]
+                        value: [.copyRequest: proxy.frame(in: .global)]
                     )
                 }
             )

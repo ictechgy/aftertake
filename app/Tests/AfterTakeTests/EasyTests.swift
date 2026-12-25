@@ -1890,18 +1890,20 @@ final class EasyTests: ProjectTestCase {
 
         final class ButtonFrameBox { var frames: [AskClaudeButtonTag: CGRect] = [:] }
         let frameBox = ButtonFrameBox()
-        let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 420),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        win.isReleasedWhenClosed = false
-        defer { win.orderOut(nil) }
+        var nextEventNumber = 1
 
         func clickCopy(width: CGFloat, verticalFallback: Bool) throws {
             pb.clearContents()
             frameBox.frames = [:]
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: width, height: 320),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.isReleasedWhenClosed = false
+            defer { win.orderOut(nil) }
+
             let host = NSHostingView(
                 rootView: AskClaude(
                     model: model,
@@ -1910,19 +1912,23 @@ final class EasyTests: ProjectTestCase {
                     resolved: false,
                     note: .constant(mark.note)
                 )
-                .frame(width: width, alignment: .topLeading)
+                .frame(width: width, height: 320, alignment: .topLeading)
                 .onPreferenceChange(AskClaudeButtonFramesKey.self) { frameBox.frames = $0 }
             )
+            host.sizingOptions = []
             host.frame = NSRect(x: 0, y: 0, width: width, height: 320)
-            win.setContentSize(NSSize(width: width, height: 320))
             win.contentView = host
+            win.setContentSize(NSSize(width: width, height: 320))
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 320)
             win.orderFront(nil)
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
             host.layoutSubtreeIfNeeded()
 
+            XCTAssertEqual(host.bounds.width, width, accuracy: 0.5)
             let guide = try XCTUnwrap(frameBox.frames[.setupGuide], "Missing setupGuide frame at width \(width)")
             let copy = try XCTUnwrap(frameBox.frames[.copyRequest], "Missing copyRequest frame at width \(width)")
+            XCTAssertTrue(host.bounds.contains(CGPoint(x: copy.midX, y: copy.midY)), "Copy button outside host bounds at width \(width): copy=\(copy) bounds=\(host.bounds)")
             if verticalFallback {
                 XCTAssertGreaterThan(copy.minY, guide.maxY, "Expected vertical fallback at width \(width): guide=\(guide) copy=\(copy)")
             } else {
@@ -1931,17 +1937,20 @@ final class EasyTests: ProjectTestCase {
 
             let pt = NSPoint(x: copy.midX, y: host.isFlipped ? copy.midY : host.bounds.height - copy.midY)
             let winPt = host.convert(pt, to: nil)
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let eDown = nextEventNumber; nextEventNumber += 1
+            let eUp = nextEventNumber; nextEventNumber += 1
             let down = try XCTUnwrap(NSEvent.mouseEvent(
-                with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: 0,
-                windowNumber: win.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: t0,
+                windowNumber: win.windowNumber, context: nil, eventNumber: eDown, clickCount: 1, pressure: 1
             ))
             let up = try XCTUnwrap(NSEvent.mouseEvent(
-                with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: 0.02,
-                windowNumber: win.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0
+                with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: t0 + 0.02,
+                windowNumber: win.windowNumber, context: nil, eventNumber: eUp, clickCount: 1, pressure: 0
             ))
             win.sendEvent(down)
             win.sendEvent(up)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
             XCTAssertNil(model.mark("m1")?.requested)
             let pasted = pb.string(forType: .string) ?? ""
@@ -1949,6 +1958,7 @@ final class EasyTests: ProjectTestCase {
         }
 
         try clickCopy(width: 344, verticalFallback: false)
+        try clickCopy(width: 220, verticalFallback: true)
         try clickCopy(width: 180, verticalFallback: true)
     }
 
