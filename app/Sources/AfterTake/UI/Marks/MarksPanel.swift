@@ -29,16 +29,16 @@ struct MarksPanel: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 if !model.staleChosenMarkNumbers.isEmpty {
                                     staleBanner
-                                        .padding(.horizontal, 14).padding(.top, 12)
+                                        .padding(.horizontal, 16).padding(.top, 12)
                                 }
                                 if !model.marks.isEmpty {
                                     MarkList(model: model, highlightedID: model.lastClosedMarkID)
                                 }
                                 restingCheckup
-                                    .padding(.horizontal, 14)
-                                    .padding(.top, model.marks.isEmpty ? 14 : 6)
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, model.marks.isEmpty ? 16 : 8)
                                 LooseFixes(model: model)
-                                    .padding(.horizontal, 14)
+                                    .padding(.horizontal, 16)
                                     .padding(.top, 12)
                                 Spacer(minLength: 20)
                             }
@@ -62,8 +62,8 @@ struct MarksPanel: View {
                 if let m = open {
                     ScrollView {
                         MarkDetail(model: model, mark: m)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 16)
                     }
                     .id("\(model.navigationGeneration)-\(m.id)")
                     .background(Color(Theme.panel))
@@ -84,7 +84,7 @@ struct MarksPanel: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(16)
                     }
                     .id(p)
                     .background(Color(Theme.panel))
@@ -149,6 +149,10 @@ struct MarksPanel: View {
                             .foregroundStyle(Color(Theme.sub))
                             .lineLimit(1)
                         Spacer(minLength: 0)
+                        if let job = model.activeJobs.first(where: { $0.kind == .checkup }), job.cancellable {
+                            Button("취소") { model.cancelJob(job.id) }
+                                .buttonStyle(TextButtonStyle(size: 12.5))
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -280,11 +284,11 @@ private struct StemsBackBar: View {
             .help(String(localized: "돌아가기 (Esc)"))
             Spacer(minLength: 6)
             Text("스템 설정")
-                .font(.system(size: 13.5, weight: .bold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color(Theme.ink))
                 .lineLimit(1)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(height: 36)
         .background(Color(Theme.panel))
     }
@@ -311,7 +315,7 @@ private struct PaneToolStrip: View {
             .help(String(localized: "사용법"))
             .accessibilityLabel(String(localized: "사용법"))
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(height: 34)
         .background(Color(Theme.panel))
     }
@@ -324,7 +328,7 @@ private struct PaneToolStrip: View {
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 Text(label)
-                    .font(.system(size: 13, weight: active ? .bold : .medium))
+                    .font(.system(size: 13, weight: active ? .semibold : .medium))
                     .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
                     .lineLimit(1)
                     .fixedSize()
@@ -349,7 +353,7 @@ private struct PaneToolStrip: View {
                 Spacer(minLength: 0)
                 HStack(spacing: 4) {
                     Text(p.stripTitle)
-                        .font(.system(size: 13, weight: active ? .bold : .medium))
+                        .font(.system(size: 13, weight: active ? .semibold : .medium))
                         .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
                         .lineLimit(1)
                         .fixedSize()
@@ -426,17 +430,19 @@ private struct RestingFindingRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(String(localized: "\(Fmt.clock(f.start ?? 0))쯤 \(title)"))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(text?.detail ?? f.shownDetail)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(Color(Theme.sub))
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if !AppModel.easyFixable(f) {
                     Text("앱이 바로 고쳐 주지는 못하는 곳이에요.")
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color(Theme.sub))
+                        .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ViewThatFits(in: .horizontal) {
@@ -471,12 +477,13 @@ private struct RestingSongNote: View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(text?.title ?? f.shownTitle)
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color(Theme.ink))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(text?.detail ?? f.shownDetail)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(Color(Theme.sub))
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
@@ -523,12 +530,19 @@ private struct MarksHeading: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(Color(Theme.ink))
                     .lineLimit(1)
-            } else if open != nil, let i = openIdx {
-                Button { model.closeMark() } label: {
+            } else if let m = open, let i = openIdx {
+                let inSubpage = model.isDirectEditSubpageOpen(for: m)
+                Button {
+                    if inSubpage {
+                        model.closeDirectEditSubpage()
+                    } else {
+                        model.closeMark()
+                    }
+                } label: {
                     HStack(spacing: 5) {
                         Chevron().stroke(Color(Theme.ink), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
                             .frame(width: 6, height: 9).rotationEffect(.degrees(180))
-                        Text("마커 목록")
+                        Text(inSubpage ? String(localized: "마커로 돌아가기") : String(localized: "마커 목록"))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
                             .lineLimit(1)
@@ -537,8 +551,8 @@ private struct MarksHeading: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(String(localized: "목록으로 (Esc)"))
-                .accessibilityLabel(String(localized: "마커 목록으로 돌아가기"))
+                .help(inSubpage ? String(localized: "이전 화면으로 (Esc)") : String(localized: "목록으로 (Esc)"))
+                .accessibilityLabel(inSubpage ? String(localized: "마커 화면으로 돌아가기") : String(localized: "마커 목록으로 돌아가기"))
                 Spacer(minLength: 6)
                 // Grouped 3-part navigation: [ ↑ 이전 | 2 / 3 | 다음 ↓ ] (count is plain read-only text).
                 HStack(spacing: 0) {
@@ -566,7 +580,7 @@ private struct MarksHeading: View {
             } else {
                 HStack(spacing: 8) {
                     Text(model.marks.isEmpty ? model.title : String(localized: "마커 \(model.marks.count)"))
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Color(Theme.ink))
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -595,7 +609,7 @@ private struct MarksHeading: View {
                 .accessibilityLabel(String(localized: "마커 추가"))
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(height: 44)
     }
 }

@@ -12,10 +12,13 @@ extension AppModel {
         }
     }
 
-    func runCheckup() {
+    func runCheckup(userStarted: Bool = true) {
         guard !checkingUp, let f = files else { return }
         checkingUp = true
-        status = String(localized: "곡 전체 점검 중…")
+        checkupNotice = userStarted ? .running : nil
+        if userStarted {
+            Announce.say(String(localized: "곡 전체를 점검하고 있어요"))
+        }
         launchEngineJob(
             kind: .checkup,
             title: String(localized: "곡 전체 점검 중…"),
@@ -25,12 +28,12 @@ extension AppModel {
         ) { [weak self] ok, cancelled, text in
             guard let self else { return }
             self.checkingUp = false
+            self.checkupNotice = nil
             self.reloadCheckup()
             if cancelled {
                 self.status = String(localized: "곡 점검을 취소했어요")
             } else if ok {
-                let n = self.shownFindings.count
-                self.status = n > 0 ? String(localized: "확인할 곳 \(n)개를 찾았어요. 들어 보고 정하세요") : String(localized: "찾은 문제가 없어요")
+                self.showCheckupResult(self.shownFindings.count)
             } else if !Self.isUVMissing(text) {
                 let err = Self.lastError(text)
                 let summary = err.isEmpty ? String(localized: "점검 실패") : err
@@ -42,6 +45,15 @@ extension AppModel {
                 )
             }
         }
+    }
+
+    func showCheckupResult(_ n: Int) {
+        Announce.say(n > 0 ? String(localized: "확인할 곳 \(n)개를 찾았어요") : String(localized: "찾은 문제가 없어요"))
+        guard !anyModalOrAlertOpen, !keyCapturingOverlayOpen else {
+            checkupNotice = nil
+            return
+        }
+        checkupNotice = n > 0 ? .found(n) : .clean
     }
 
     /// Accept a finding: it becomes an ordinary mark with the finding's band and cards, opened, and its cards are

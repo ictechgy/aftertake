@@ -295,7 +295,8 @@ final class FocusTests: XCTestCase {
     }
 
     private static func textView(in view: NSView) -> NSView? {
-        if view is NSTextView || view is NSTextField { return view }
+        if let tv = view as? NSTextView, tv.isEditable { return tv }
+        if let tf = view as? NSTextField, tf.isEditable { return tf }
         for v in view.subviews { if let t = textView(in: v) { return t } }
         return nil
     }

@@ -94,6 +94,9 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             Toast(text: model.toastText, serial: model.statusSerial)
         }
+        .overlay {
+            CheckupHUD(model: model)
+        }
         .overlay(alignment: .bottomTrailing) {
             if let update = updater.visibleUpdateBadge, !keyCapturingOverlay {
                 UpdateAvailableBadge(

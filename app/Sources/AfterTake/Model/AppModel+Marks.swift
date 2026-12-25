@@ -169,8 +169,10 @@ extension AppModel {
         guard let i = marks.firstIndex(where: { $0.id == id }) else { return }
         let m = marks.remove(at: i)
         let wasOpen = selectedMarkID == id
+        if markDirectSubpageID == id { markDirectSubpageID = nil }
         if wasOpen {
             selectedMarkID = nil; markFocused = false
+            markDirectSubpageID = nil
             if looping, selection == nil { looping = false }   // it was looping this marker's range
         }
         if activeSlot != 0, candidate(slot: activeSlot)?.mark_id == id {
@@ -222,9 +224,26 @@ extension AppModel {
         restoreMark(d)
     }
 
+    /// Open the reversible "이펙트로 직접 고치기" subpage for a marker.
+    func openDirectEditSubpage(for id: String) {
+        guard marks.contains(where: { $0.id == id }) else { return }
+        if selectedMarkID != id { selectMark(id) }
+        markDirectSubpageID = id
+    }
+
+    /// Leave the "이펙트로 직접 고치기" subpage back to the marker's main screen.
+    func closeDirectEditSubpage() {
+        markDirectSubpageID = nil
+    }
+
+    func isDirectEditSubpageOpen(for mark: Mark) -> Bool {
+        markDirectSubpageID == mark.id
+    }
+
     /// ‹ 마커 목록 and Esc: back to the list; the selection and the loop that went with the marker end too.
     func closeMark() {
         lastClosedMarkID = selectedMarkID
+        markDirectSubpageID = nil
         selectMark(nil)
         selection = nil
         looping = false
@@ -238,6 +257,7 @@ extension AppModel {
     /// that switches the sound itself next (listening to one of its fixes): one switch, not two.
     func selectMark(_ id: String?, reveal shouldReveal: Bool = true, seek: Bool = true, hearChoice: Bool = true, autoLoop: Bool = false) {
         let changed = id != selectedMarkID
+        if changed || id == nil { markDirectSubpageID = nil }
         selectedMarkID = id
         markFocused = id != nil
         if id != nil {

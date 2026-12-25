@@ -52,7 +52,7 @@ extension AppModel {
         pendingSpectrogramPaths.removeAll()
         spareLoadingID = nil; spareListen = nil; archived = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
-        activePanePage = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
+        activePanePage = nil; markDirectSubpageID = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
         // a deleted marker belongs to the project it came from: never bring it back into another one
         let another = url != shownRoot
         if another {
@@ -71,9 +71,9 @@ extension AppModel {
         bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         donorSearches = []; searchingDonorsMarkID = nil
-        checkup = nil; dismissedFindings = []; checkingUp = false
+        checkup = nil; dismissedFindings = []; checkingUp = false; checkupNotice = nil
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
-        splittingStems = false; importingMIDI = false
+        splittingStems = false; localSplitMode = nil; importingMIDI = false
         melody = nil; notePart = nil; pickedNote = nil
         if another { resetFolds() }
         tempo = nil; analyzingBeats = false

@@ -79,6 +79,8 @@ final class AppModel: ObservableObject {
     @Published var checkup: CheckupFile?
     @Published var dismissedFindings: Set<String> = []
     @Published var checkingUp = false
+    enum CheckupNotice: Equatable { case running, clean, found(Int) }
+    @Published var checkupNotice: CheckupNotice? = nil
     /// 악기별 소리 (stems.json): the parts, which are loaded, and what the user is listening to.
     @Published var stems: StemsFile?
     /// A local split (stems-local) running.
@@ -86,6 +88,7 @@ final class AppModel: ObservableObject {
     /// A local AI split (engine `stems-local`, which may download its model first) is running: the one stem job
     /// the 스템 다운로드 안내 is about (not 이전 스템 되돌리기 or a custom runner, which also set `splittingStems`).
     @Published var localModelSplitRunning = false
+    @Published var localSplitMode: String? = nil
     @Published var vocalRetakeMark: Mark?
     /// A MIDI import running.
     @Published var importingMIDI = false
@@ -171,6 +174,7 @@ final class AppModel: ObservableObject {
     @Published var showNoticesSheet = false
     @Published var showHelpSheet = false
     @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
+    @Published var markDirectSubpageID: String? = nil
     @Published var lastClosedMarkID: String?
     @Published var focusedFindingID: String?
     @Published var hasPlayedCurrentSong = false

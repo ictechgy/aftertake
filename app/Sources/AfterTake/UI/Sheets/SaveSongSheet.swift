@@ -277,6 +277,7 @@ struct SaveSongSheet: View {
                     commitDraftAndRun {
                         if model.exportMaster(to: saveFolder, exportDAW: includeReaper ? "reaper" : nil, exportFormat: exportFormat,
                                               allowStale: allowStale) {
+                            model.showTool(.master)
                             dismiss()
                         } else {
                             inlineError = model.status.isEmpty ? String(localized: "저장을 시작하지 못했어요") : model.status

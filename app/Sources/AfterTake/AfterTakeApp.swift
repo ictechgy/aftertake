@@ -126,6 +126,13 @@ struct AfterTakeApp: App {
                 Toggle("음량 맞춰 비교하기", isOn: Binding(get: { model.loudnessMatch }, set: { model.loudnessMatch = $0 }))
                     .disabled(model.meta == nil)
                 Divider()
+                Button("곡 전체 보기") { model.zoom(.fit) }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Button("확대") { model.zoom(.zoomIn) }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Button("축소") { model.zoom(.zoomOut) }
+                    .disabled(model.meta == nil || model.beat != nil)
+                Divider()
                 Picker("화면 테마", selection: $model.appearance) {
                     ForEach(AppModel.AppAppearance.allCases, id: \.self) { mode in
                         Text(mode.menuLabel).tag(mode)

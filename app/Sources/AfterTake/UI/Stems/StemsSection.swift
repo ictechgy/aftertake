@@ -128,19 +128,26 @@ struct StemsSection: View {
     var body: some View {
         let parts = model.stems?.present ?? []
         let qualityName = model.stemQuality == "precise" ? String(localized: "정밀하게") : String(localized: "빠르게")
+        let job = model.activeJobs.first(where: { $0.kind == .stems })
         VStack(alignment: .leading, spacing: 14) {
             if model.splittingStems {
                 EasyGroup {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
+                    HStack(alignment: .top, spacing: 10) {
+                        ProgressView().controlSize(.small).padding(.top, 1)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("로컬에서 스템 나누는 중…")
+                            Text(verbatim: job?.title ?? String(localized: "로컬에서 스템 나누는 중…"))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Color(Theme.ink))
-                            Text("끝나면 타임라인 왼쪽에 악기 줄이 생겨요")
+                            Text(verbatim: job?.detail ?? String(localized: "끝나면 타임라인 왼쪽에 악기 줄이 생겨요"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(Color(Theme.sub))
+                                .lineLimit(2)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let job, job.cancellable {
+                                Button("분리 취소") { model.cancelJob(job.id) }
+                                    .buttonStyle(TextButtonStyle(size: 12.5))
+                                    .padding(.top, 4)
+                            }
                         }
                     }
                     .padding(14)
@@ -148,55 +155,10 @@ struct StemsSection: View {
                 }
             }
             if parts.isEmpty {
-                localSplitHero
-                ToolDisclosure(title: "분리 옵션", summary: qualityName, isOpen: $showSplitOptions) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        qualityPicker
-                        fourStemModelPicker
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                EasyGroup {
+                    StemSplitForm(model: model)
                 }
-                ToolDisclosure(title: "다른 방법으로 가져오기", isOpen: $showMoreSources) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ToolActionRow(symbol: "folder", title: "스템 가져오기…") {
-                            Panels.importStems(model)
-                        }
-                        .disabled(!model.canImportMIDI)
-                        EasyRowLine()
-                        ToolActionRow(
-                            symbol: "waveform.path.badge.plus",
-                            title: "외부 무손실 WAV 가져오기…",
-                            subtitle: "합산·지연 검증 후 음정·박자 편집 지원"
-                        ) {
-                            Panels.importStems(model, sampleLocked: true)
-                        }
-                        .disabled(!model.canImportMIDI)
-                        .help("Logic Pro·Moises·LALAL.AI 등에서 만든 무손실 WAV 스템을 합산·지연 검증해 가져와요")
-                        EasyRowLine()
-                        sunoRequestButtons
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                        EasyRowLine()
-                        ToolActionRow(symbol: "terminal", title: "커스텀 스템 러너…") {
-                            model.presentCustomStemRunners()
-                        }
-                        .help("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요")
-                        EasyRowLine()
-                        ToolActionRow(symbol: "square.grid.3x3", title: "외부 러너 설치 · 실행 (12스템 DeFormer 등)…",
-                                      subtitle: "동의 후 격리 폴더에 설치 · 기본 미포함") {
-                            model.presentCustomStemRunners(deformerGuide: true)
-                        }
-                        .help("DeFormer(12스템, CC-BY-NC-4.0 비상업)·audio-separator(MIT)·Demucs CLI를 동의 후 격리 폴더에 설치해 실행해요. DMG에는 포함되지 않아요")
-                        registeredRunnerQuickButtons
-                        EasyRowLine()
-                        ToolActionRow(symbol: "pianokeys", title: "MIDI 가져오기…") {
-                            Panels.importMIDI(model)
-                        }
-                        .disabled(!model.canImportMIDI)
-                        .help("악기별 .mid 폴더(Suno MIDI)나 다트랙 .mid로 음표를 만들어요. NeuralNote v2는 가중치가 CC-BY-NC-4.0(비상업용)이라 앱 밖에서 만든 MIDI를 가져와요")
-                    }
-                }
+                externalToolsSection
             } else {
                 presentStemsCard(parts)
                 EasyGroup {
@@ -204,151 +166,54 @@ struct StemsSection: View {
                         sending = true
                     }
                     .disabled(!model.canImportMIDI || model.analyzingBeats)
-                    EasyRowLine()
-                    ToolActionRow(symbol: "pianokeys", title: "MIDI 가져오기…") {
-                        Panels.importMIDI(model)
-                    }
-                    .disabled(!model.canImportMIDI)
-                    .help("악기별 .mid 폴더(Suno MIDI)나 다트랙 .mid로 음표를 만들어요. NeuralNote v2는 가중치가 CC-BY-NC-4.0(비상업용)이라 앱 밖에서 만든 MIDI를 가져와요")
-                    EasyRowLine()
-                    ToolActionRow(symbol: "folder", title: "스템 가져오기…") {
-                        Panels.importStems(model)
-                    }
-                    .disabled(!model.canImportMIDI)
-                }
-                ToolDisclosure(title: "다시 분리 · 고급 설정", isOpen: $showReSplit) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(spacing: 8) {
-                            Button("보컬 · 반주 분리") { model.pendingStemAction = .localVocals }
-                                .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
-                                .disabled(model.splittingStems)
-                                .help("이 Mac에서 보컬과 반주를 다시 나눠요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요")
-                            Button("4스템 분리") { model.pendingStemAction = .localFourStems }
-                                .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
-                                .disabled(model.splittingStems)
-                                .help("보컬·드럼·베이스·그 밖 4개 스템으로 다시 나눠요. 연구용·비상업 학습 데이터 조건이 있어 먼저 안내를 확인해요")
-                            sixStemButton
-                        }
-                        qualityPicker
-                        fourStemModelPicker
+                    if let backup = model.stems?.backup {
                         EasyRowLine()
-                        sunoRequestButtons
-                        EasyRowLine()
-                        Button("외부 무손실 WAV 가져오기…") { Panels.importStems(model, sampleLocked: true) }
-                            .buttonStyle(OutlineButtonStyle())
-                            .disabled(!model.canImportMIDI)
-                            .help("Logic Pro·Moises·LALAL.AI 등에서 만든 무손실 WAV 스템을 합산·지연 검증해 가져와요")
-                        Button("커스텀 스템 러너…") { model.presentCustomStemRunners() }
-                            .buttonStyle(OutlineButtonStyle())
-                        twelveStemRunnerButton
-                        registeredRunnerQuickButtons
-                        if let backup = model.stems?.backup {
-                            EasyRowLine()
-                            Button("이전 스템 되돌리기 (\(backupLabel(backup)))") { model.pendingStemAction = .restoreBackup }
-                                .buttonStyle(TextButtonStyle(size: 12.5))
-                                .disabled(model.splittingStems)
-                                .help("로컬 분리 전에 보관해 둔 스템으로 되돌려요")
+                        Button {
+                            model.pendingStemAction = .restoreBackup
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .frame(width: 18)
+                                Text(String(localized: "이전 스템 되돌리기 (\(backupLabel(backup)))"))
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundStyle(Color(Theme.ink))
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(PopoverRowStyle())
+                        .disabled(model.splittingStems)
+                        .help("로컬 분리 전에 보관해 둔 스템으로 되돌려요")
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                ToolDisclosure(title: "다시 나누기", summary: qualityName, isOpen: $showReSplit) {
+                    StemSplitForm(model: model, flat: true)
+                }
+                externalToolsSection
             }
         }
         .sheet(isPresented: $sending) { SendSongToBeatView(model: model) }
     }
 
-    /// 6스템 분리 (연구용): HTDemucs-6s on MLX, after its own notice (ContentView's `.localSixStems` dialog).
-    private var sixStemButton: some View {
-        Button("6스템 분리 (연구용)") { model.pendingStemAction = .localSixStems }
-            .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
-            .disabled(model.splittingStems || !SetupGuideSheet.isAppleSilicon)
-            .help(SetupGuideSheet.isAppleSilicon
-                  ? String(localized: "보컬·드럼·베이스·기타·건반·그 밖으로 나눠요. 가중치가 연구·과학 목적 전용(#327)이라 먼저 안내를 확인해요")
-                  : String(localized: "6스템은 Apple Silicon Mac(MLX)에서만 나눌 수 있어요"))
-    }
-
-    /// Suno's 2- or 12-track split, as a request to copy for the user's AI: the app never spends credits; the AI
-    /// confirms the song and the cost before it does. Shown whether or not the song has stems already.
-    private var sunoRequestButtons: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Suno 크레딧 요청 복사")
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Color(Theme.ink))
-                Text("AI 요청문 복사 · 실제 크레딧 비용은 AI나 Suno에서 확인한 뒤 진행해요")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 8) {
-                // no price on the buttons: Suno sets the credit cost and can change it
-                Button("보컬·반주 요청") { model.copyStemsRequest(mode: "two") }
-                    .buttonStyle(OutlineButtonStyle())
-                    .help("AI에 보낼 요청문을 복사해요. AI가 Suno에서 비용을 확인해 알려 주고, 크레딧을 쓰기 전에 다시 물어요")
-                Button("12트랙 요청") { model.copyStemsRequest(mode: "twelve") }
-                    .buttonStyle(OutlineButtonStyle())
-                    .help("보컬, 코러스, 드럼, 베이스, 기타, 건반 등 12트랙으로 나누는 요청문을 복사해요")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var twelveStemRunnerButton: some View {
-        Button("외부 러너 설치 · 실행 (12스템 DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
-            .buttonStyle(OutlineButtonStyle())
-            .help("DeFormer(12스템, CC-BY-NC-4.0 비상업)·audio-separator(MIT)·Demucs CLI를 동의 후 격리 폴더에 설치해 실행해요. DMG에는 포함되지 않아요")
-    }
-
-    @ViewBuilder
-    private var registeredRunnerQuickButtons: some View {
-        if !model.customStemRunners.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(model.customStemRunners) { runner in
-                    Button(String(localized: "\(runner.name) 실행")) {
-                        model.runCustomStemRunner(runner)
-                    }
-                    .buttonStyle(OutlineButtonStyle())
-                    .disabled(model.splittingStems || !model.canImportMIDI)
+    private var externalToolsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ToolSectionLabel("외부 도구")
+            EasyGroup {
+                ToolActionRow(
+                    symbol: "terminal",
+                    title: "커스텀 스템 러너…",
+                    subtitle: "다른 분리 도구를 등록하고 실행해요"
+                ) {
+                    model.presentCustomStemRunners()
                 }
+                .help("audio-separator·Demucs·사용자 Python 스크립트 같은 로컬 스템 분리 CLI를 등록하고 실행해요")
             }
-            .padding(.top, 2)
-        }
-    }
-
-    private var localSplitHero: some View {
-        EasyGroup {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 10) {
-                    ToolIconBadge(symbol: "square.stack.3d.up")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("악기별로 나누기")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundStyle(Color(Theme.ink))
-                        Text("보컬·반주를 따로 듣고 한 악기만 다듬어요")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(Color(Theme.sub))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                VStack(spacing: 8) {
-                    Button("보컬 · 반주 분리") { model.pendingStemAction = .localVocals }
-                        .buttonStyle(EasyButtonStyle(kind: .primary, wide: true))
-                        .disabled(model.splittingStems)
-                        .help("이 Mac에서 보컬과 반주로 나눠요. Kim(MIT) 가중치는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요")
-                    Button("4스템 분리") { model.pendingStemAction = .localFourStems }
-                        .buttonStyle(EasyButtonStyle(kind: .plain, wide: true))
-                        .disabled(model.splittingStems)
-                        .help("보컬·드럼·베이스·그 밖으로 나눠요. 연구용·비상업 데이터셋 조건이 있어 먼저 안내를 확인해요")
-                    sixStemButton
-                }
-                Text("이 Mac에서 무료 · 실행 전 데이터셋 안내를 확인해요")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -386,14 +251,14 @@ struct StemsSection: View {
                                     .font(.system(size: 12, weight: soloed ? .semibold : .medium))
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(Color(soloed ? Theme.accentText : part.fix == true ? Theme.ink : Theme.sub))
+                            .foregroundStyle(Color(soloed ? Theme.waveNow : part.fix == true ? Theme.ink : Theme.sub))
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(soloed ? Color(Theme.accent).opacity(0.12) : Color(Theme.lane)))
+                                .fill(soloed ? Color(Theme.waveFill) : Color(Theme.lane)))
                             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(soloed ? Color(Theme.accent) : Color(Theme.hairline), lineWidth: 1))
+                                .strokeBorder(soloed ? Color(Theme.waveNow) : Color(Theme.hairline), lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(soloed ? .isSelected : [])
@@ -442,31 +307,83 @@ struct StemsSection: View {
     private var isLocal: Bool { model.stems?.source?.isLocalSplit == true || model.stems?.source?.sample_locked == true }
 
     private var provenance: String { stemsProvenance(model.stems?.source) }
+}
 
-    /// 4스템 모델 선택 (SubRoformer 48k / SCNet Base / Hybrid / HTDemucs).
-    /// The label sits on its own line above the menu: in the 344 pt side panel a label beside a fixed-size menu
-    /// broke one letter per line (4/스/템/모/델).
-    private var fourStemModelPicker: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("4스템 모델").font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
-                .lineLimit(1)
-            Picker("4스템 모델", selection: $model.stemFourModel) {
-                Text("SubRoformer 48k (고품질 · 207 MB)").tag("subroformer")
-                Text("SCNet Base (빠름 · 13 MB)").tag("scnet")
-                Text("Kim + SCNet-large (하이브리드)").tag("hybrid")
-                Text("HTDemucs (연구 전용)").tag("htdemucs")
+/// Shared stem-count, quality, and 4-stem model form used in both empty and re-split states.
+struct StemSplitForm: View {
+    enum Count: CaseIterable, Hashable {
+        case two, four, six
+        var label: String {
+            switch self {
+            case .two: return String(localized: "2개")
+            case .four: return String(localized: "4개")
+            case .six: return String(localized: "6개")
             }
-            .pickerStyle(.menu).labelsHidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(model.splittingStems)
-            .help("SubRoformer는 48 kHz 네이티브 최고 품질(207 MB), SCNet Base는 초경량 빠른 4스템(13 MB), HTDemucs는 연구·과학 목적 전용 모델이에요")
         }
     }
 
-    /// 품질: 빠르게 or 정밀하게, for every local split from here (AppModel.stemQuality).
-    private var qualityPicker: some View {
+    @ObservedObject var model: AppModel
+    var flat = false
+    @State private var count: Count = .two
+
+    static func pendingAction(for count: Count) -> AppModel.PendingStemAction {
+        switch count {
+        case .two: return .localVocals
+        case .four: return .localFourStems
+        case .six: return .localSixStems
+        }
+    }
+
+    var body: some View {
+        let canSix = SetupGuideSheet.isAppleSilicon
+        VStack(alignment: .leading, spacing: 12) {
+            if !flat {
+                Text("몇 개로 나눌까요?")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                StemCountPicker(selection: $count, sixAvailable: canSix)
+                Text(subtitle(canSix: canSix))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Rectangle().fill(Color(Theme.groupLine)).frame(height: 1)
+            qualityRow
+            if count == .four {
+                modelRow
+            }
+            Button("이대로 나누기") {
+                model.pendingStemAction = Self.pendingAction(for: count)
+            }
+            .buttonStyle(PanelActionButtonStyle(kind: .primary, wide: true))
+            Text("무료 · 실행 전 데이터셋 안내")
+                .font(.system(size: 12))
+                .foregroundStyle(Color(Theme.sub))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(!model.canImportMIDI)
+    }
+
+    private func subtitle(canSix: Bool) -> String {
+        switch count {
+        case .two: return String(localized: "목소리와 반주 2개로 빠르게 나눠요")
+        case .four: return String(localized: "보컬 · 드럼 · 베이스 · 그 밖")
+        case .six:
+            return canSix
+                ? String(localized: "4스템에 기타 · 건반까지")
+                : String(localized: "6스템은 Apple Silicon Mac(MLX)에서만 나눌 수 있어요")
+        }
+    }
+
+    private var qualityRow: some View {
         HStack(spacing: 8) {
-            Text("품질").font(.system(size: 13)).foregroundStyle(Color(Theme.sub))
+            Text("품질")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(Theme.ink))
             Spacer(minLength: 6)
             Segmented(
                 items: [
@@ -477,9 +394,91 @@ struct StemsSection: View {
                 compact: true
             )
             .fixedSize()
-            .disabled(model.splittingStems)
             .help("정밀하게는 곡을 더 촘촘히 겹쳐 나눠 경계가 매끄럽지만, 시간이 두 배쯤 걸려요")
         }
+    }
+
+    private var shortModelName: String {
+        switch model.stemFourModel {
+        case "scnet": return "SCNet Base"
+        case "hybrid": return "Kim + SCNet"
+        case "htdemucs": return "HTDemucs"
+        default: return "SubRoformer 48k"
+        }
+    }
+
+    private var modelRow: some View {
+        HStack(spacing: 8) {
+            Text("4스템 모델")
+                .font(.system(size: 13))
+                .foregroundStyle(Color(Theme.ink))
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Menu {
+                Picker("4스템 모델", selection: $model.stemFourModel) {
+                    Text("SubRoformer 48k (고품질 · 207 MB)").tag("subroformer")
+                    Text("SCNet Base (빠름 · 13 MB)").tag("scnet")
+                    Text("Kim + SCNet-large (하이브리드)").tag("hybrid")
+                    Text("HTDemucs (연구 전용)").tag("htdemucs")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 6) {
+                    Text(verbatim: shortModelName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.ink))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(Color(Theme.sub))
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.lane)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color(Theme.edge), lineWidth: 1))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel(String(localized: "4스템 모델"))
+            .accessibilityValue(Text(verbatim: shortModelName))
+            .help("SubRoformer는 48 kHz 네이티브 최고 품질(207 MB), SCNet Base는 초경량 빠른 4스템(13 MB), HTDemucs는 연구·과학 목적 전용 모델이에요")
+        }
+    }
+}
+
+private struct StemCountPicker: View {
+    @Binding var selection: StemSplitForm.Count
+    let sixAvailable: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(StemSplitForm.Count.allCases, id: \.self) { item in
+                let active = selection == item
+                let enabled = item != .six || sixAvailable
+                Button {
+                    selection = item
+                } label: {
+                    Text(item.label)
+                        .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(Color(active ? Theme.ink : Theme.sub))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(active ? Color(Theme.segOn) : Color.clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!enabled)
+                .opacity(enabled ? 1 : 0.45)
+                .accessibilityAddTraits(active ? .isSelected : [])
+            }
+        }
+        .padding(2.5)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(Theme.groupLine)))
     }
 }
 

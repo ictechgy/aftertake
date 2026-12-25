@@ -151,7 +151,7 @@ struct TermsAndNoticesSheet: View {
                         Text("4. 사용자 책임 및 상업 발매 안내")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color(Theme.ink))
-                        Text("원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘외부 무손실 WAV 가져오기…’) 사용을 권장합니다.")
+                        Text("원곡·스템·가사·MIDI의 저작권, 외부 AI 서비스 약관, 다운로드한 모델 가중치의 이용 조건 준수 및 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 음원 발매용으로는 DAW나 상용 스템 도구에서 만든 무손실 WAV 스템(‘스템 가져오기…’) 사용을 권장합니다.")
                             .font(.system(size: 12))
                             .foregroundStyle(Color(Theme.sub))
                             .fixedSize(horizontal: false, vertical: true)

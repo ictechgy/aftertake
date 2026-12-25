@@ -391,6 +391,7 @@ extension AppModel {
 
     /// Compatibility entry point: now delegates to the mode-independent project-load checkup.
     func easyOpened() {
-        autoCheckupIfNeeded()
+        autoCheckupTriedRoot = root
+        runCheckup(userStarted: false)
     }
 }

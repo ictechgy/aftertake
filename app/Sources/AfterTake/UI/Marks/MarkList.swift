@@ -80,6 +80,7 @@ struct LooseFixes: View {
                     Text("마커에 연결되지 않은 수정본이에요. 들어 볼 수만 있고 저장하는 곡에는 들어가지 않아요.")
                         .font(.system(size: 12.5))
                         .foregroundStyle(Color(Theme.sub))
+                        .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                     Card {
                         ForEach(Array(AppModel.listenItems(loose).enumerated()), id: \.element.id) { i, item in
@@ -153,7 +154,7 @@ struct MarkRow: View {
             HStack(spacing: 9) {
                 NumberPin(number: number, done: done, hollow: hollow)
                 Text(memo ?? model.describe(mark))
-                    .font(.system(size: 13.5, weight: isNextToChoose ? .bold : .semibold))
+                    .font(.system(size: 13.5, weight: isNextToChoose ? .semibold : .medium))
                     .foregroundStyle(Color(done && !selected ? Theme.sub : Theme.ink))
                     .lineLimit(1).truncationMode(.tail)
                 if mark.source == "ai" { AITag(size: 11) }
@@ -162,7 +163,7 @@ struct MarkRow: View {
                     .lineLimit(1).fixedSize()
                 Group {
                     if case .fixes = state {
-                        Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(12, weight: .semibold))
+                        Text("수정본 \(model.shownCandidates(for: mark.id).count)개").font(Theme.digits(12, weight: .medium))
                             .foregroundStyle(Color(Theme.ink))
                     } else if case .chosenMissing = state {
                         Text("지워짐").font(.system(size: 12, weight: .medium)).foregroundStyle(Color(Theme.accentText))
@@ -175,7 +176,7 @@ struct MarkRow: View {
                 .lineLimit(1).minimumScaleFactor(0.85)
                 .frame(width: 74, alignment: .trailing)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .frame(maxHeight: .infinity)
             .background(rowBG)
             .contentShape(Rectangle())

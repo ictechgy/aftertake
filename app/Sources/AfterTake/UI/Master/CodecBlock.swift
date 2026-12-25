@@ -52,7 +52,13 @@ struct CodecBlock: View {
                     }
                     Spacer(minLength: 6)
                     if model.masterWork == .codec {
-                        ProgressView().controlSize(.mini)
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.mini)
+                            if let job = model.activeJobs.first(where: { $0.kind == .codec }), job.cancellable {
+                                Button("취소") { model.cancelJob(job.id) }
+                                    .buttonStyle(TextButtonStyle(size: 12))
+                            }
+                        }
                     } else {
                         let make = Button(model.codec == nil ? String(localized: "만들기") : String(localized: "다시 만들기")) {
                             model.buildCodec()

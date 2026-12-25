@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import AfterTake
 @testable import AfterTakeCore
@@ -1310,6 +1311,331 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(model.validChosenFixes.map(\.candidate.id), ["c1"])
         XCTAssertEqual(model.missingChosenMarks, [3])
         model.stop()
+    }
+
+    func testRequestingFromAskHidesDecisionBarAndReRequestRefreshesTimestamp() throws {
+        let d = try makeProject("ask-request-state")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        var mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertTrue(MarkDetail.hidesDecisionBar(model, mark))
+
+        // Requesting from .ask keeps DecisionBar hidden until a fix exists.
+        model.request("m1")
+        mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertNotNil(mark.requested)
+        XCTAssertTrue(MarkDetail.hidesDecisionBar(model, mark))
+        XCTAssertTrue(AskClaude.showsStrengthMenu(for: mark))
+
+        // Candidate arrival makes DecisionBar appear; calling request again refreshes timestamp and resets answers.
+        try writeFixes(d, [("c1", 1, "m1")])
+        model.poll()
+        mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertFalse(MarkDetail.hidesDecisionBar(model, mark))
+        let firstRequested = try XCTUnwrap(mark.requested)
+
+        Thread.sleep(forTimeInterval: 0.02)
+        model.request("m1")
+        mark = try XCTUnwrap(model.mark("m1"))
+        let secondRequested = try XCTUnwrap(mark.requested)
+        XCTAssertNotEqual(firstRequested, secondRequested)
+        XCTAssertEqual(model.answers(to: mark), 0)
+
+        // When an app effect chain exists, AI strength menu stays hidden so preset detection is unaffected.
+        var chained = mark
+        chained.chain = [ChainCard(kind: "denoise", on: true, amount: 0.4)]
+        XCTAssertFalse(AskClaude.showsStrengthMenu(for: chained))
+    }
+
+    func testEasySoundFixChipCountAndHeaderTitle() throws {
+        XCTAssertEqual(EasySound.allCases.filter { !$0.outside }.count, 6)
+        let d = try makeProject("header-title")
+        try writeMarks(d, [markRow("m1", 0.2, 0.9)])
+        let model = AppModel()
+        model.open(d)
+        let m = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(MarkDetail.headerTitle(model, m), "0:00–0:00")
+        model.updateMark("m1") { $0.note = "숨소리 큼" }
+        let named = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(MarkDetail.headerTitle(model, named), "숨소리 큼")
+    }
+
+    func testDirectEditSubpageBackAndAutoClearOnMarkChange() throws {
+        let d = try makeProject("direct-subpage")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5), markRow("m2", 0.6, 0.9)])
+        let model = AppModel()
+        model.open(d)
+        let m1 = try XCTUnwrap(model.mark("m1"))
+        let m2 = try XCTUnwrap(model.mark("m2"))
+
+        model.openDirectEditSubpage(for: "m1")
+        XCTAssertEqual(model.markDirectSubpageID, "m1")
+        XCTAssertEqual(model.selectedMarkID, "m1")
+        XCTAssertTrue(model.isDirectEditSubpageOpen(for: m1))
+        XCTAssertFalse(model.isDirectEditSubpageOpen(for: m2))
+
+        model.closeDirectEditSubpage()
+        XCTAssertNil(model.markDirectSubpageID)
+        XCTAssertEqual(model.selectedMarkID, "m1")
+
+        model.openDirectEditSubpage(for: "m1")
+        model.selectMark("m2", reveal: false, seek: false)
+        XCTAssertNil(model.markDirectSubpageID)
+        XCTAssertEqual(model.selectedMarkID, "m2")
+
+        model.openDirectEditSubpage(for: "m2")
+        model.closeMark()
+        XCTAssertNil(model.markDirectSubpageID)
+        XCTAssertNil(model.selectedMarkID)
+
+        model.openDirectEditSubpage(for: "m1")
+        model.deleteMark("m1")
+        XCTAssertNil(model.markDirectSubpageID)
+
+        model.openDirectEditSubpage(for: "m2")
+        model.closeProject(force: true)
+        XCTAssertNil(model.markDirectSubpageID)
+    }
+
+    func testGlobalActivityBannerSkipsCheckupButKeepsStemsAndImports() {
+        for kind: AppModel.AppJob.Kind in [.importing, .creatingBeat, .stems, .midi, .beats] {
+            XCTAssertTrue(GlobalActivityBanner.showsInGlobalBanner(kind), "\(kind) should stay in global banner")
+        }
+        for kind: AppModel.AppJob.Kind in [.checkup, .master, .export, .codec, .similar, .donors, .compare, .retake] {
+            XCTAssertFalse(GlobalActivityBanner.showsInGlobalBanner(kind), "\(kind) should not shift workbench via global banner")
+        }
+    }
+
+    func testDirectEditSubpageHidesDecisionBarUntilFixArrivesAndPromotesOwnFixOnly() throws {
+        let d = try makeProject("subpage-promote")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        model.openDirectEditSubpage(for: "m1")
+        model.updateMark("m1") { $0.chain = [ChainCard(kind: "denoise", on: true, amount: 0.3)] }
+        let m1 = try XCTUnwrap(model.mark("m1"))
+        XCTAssertTrue(MarkDetail.hidesDecisionBar(model, m1))
+
+        // Late AI fix exposes DecisionBar, but does not count as an app-rendered own fix.
+        try writeFixes(d, [("ai-1", 1, "m1")])
+        model.poll()
+        let withAI = try XCTUnwrap(model.mark("m1"))
+        XCTAssertFalse(MarkDetail.hidesDecisionBar(model, withAI))
+        let ownReadyAfterAI = model.cardCandidate(for: "m1") != nil && !model.isRenderPending(for: "m1")
+        XCTAssertFalse(ownReadyAfterAI)
+        XCTAssertFalse(MarkDetail.shouldPromoteToCompare(ownFixReady: ownReadyAfterAI, entryMode: .ask))
+
+        // Own card fix promotes `.ask` / `.working` / `.outside` to `.compare`, but keeps native `.directEdit`.
+        try writeFixes(d, [("ai-1", 1, "m1"), ("cards-m1", 2, "m1")])
+        model.poll()
+        let ownReadyAfterCard = model.cardCandidate(for: "m1") != nil && !model.isRenderPending(for: "m1")
+        XCTAssertTrue(ownReadyAfterCard)
+        XCTAssertTrue(MarkDetail.shouldPromoteToCompare(ownFixReady: ownReadyAfterCard, entryMode: .ask))
+        XCTAssertTrue(MarkDetail.shouldPromoteToCompare(ownFixReady: ownReadyAfterCard, entryMode: .working))
+        XCTAssertFalse(MarkDetail.shouldPromoteToCompare(ownFixReady: ownReadyAfterCard, entryMode: .directEdit))
+        XCTAssertFalse(MarkDetail.shouldPromoteToCompare(ownFixReady: ownReadyAfterCard, entryMode: .compare))
+    }
+
+    func testMarkDetailAICardMemoPersistsToMarkAndRequestText() throws {
+        let d = try makeProject("ai-memo-persist")
+        try writeMarks(d, [markRow("m1", 0.2, 0.5)])
+        let model = AppModel()
+        model.open(d)
+        let mark = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(mark.note, "")
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 800),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        let host = NSHostingView(rootView: ScrollView {
+            MarkDetail(model: model, mark: mark)
+                .padding(16)
+        }.frame(width: 344, height: 800))
+        host.frame = NSRect(x: 0, y: 0, width: 344, height: 800)
+        win.contentView = host
+        win.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func findEditable(in view: NSView) -> NSView? {
+            if let tv = view as? NSTextView, tv.isEditable { return tv }
+            if let tf = view as? NSTextField, tf.isEditable { return tf }
+            for v in view.subviews {
+                if let hit = findEditable(in: v) { return hit }
+            }
+            return nil
+        }
+
+        let editable = try XCTUnwrap(findEditable(in: host))
+        XCTAssertTrue(win.makeFirstResponder(editable))
+        if let tv = win.firstResponder as? NSTextView {
+            tv.insertText("숨소리가 커요", replacementRange: NSRange(location: 0, length: 0))
+            tv.didChangeText()
+        } else if let tf = editable as? NSTextField {
+            tf.stringValue = "숨소리가 커요"
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: tf)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+
+        let updated = try XCTUnwrap(model.mark("m1"))
+        XCTAssertEqual(updated.note, "숨소리가 커요")
+        XCTAssertTrue(model.requestText(for: updated).contains("숨소리가 커요"))
+    }
+
+    func testCheckupNoticeLifecycleEscapeAndModalSuppression() throws {
+        let d = try makeProject("checkup-notice")
+        let model = AppModel()
+        model.open(d)
+        let startSerial = model.statusSerial
+
+        model.showCheckupResult(0)
+        XCTAssertEqual(model.checkupNotice, .clean)
+        XCTAssertEqual(model.statusSerial, startSerial)
+
+        model.showCheckupResult(3)
+        XCTAssertEqual(model.checkupNotice, .found(3))
+        XCTAssertEqual(model.statusSerial, startSerial)
+
+        model.showReleaseChecklist = true
+        model.showCheckupResult(2)
+        XCTAssertNil(model.checkupNotice)
+        model.showReleaseChecklist = false
+
+        model.checkupNotice = .found(2)
+        model.activePanePage = .checkup
+        let timeline = TimelineContentView(model: model)
+        let esc = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        timeline.keyDown(with: esc)
+        XCTAssertNil(model.checkupNotice)
+        XCTAssertEqual(model.activePanePage, .checkup)
+        timeline.keyDown(with: esc)
+        XCTAssertNil(model.activePanePage)
+
+        model.checkupNotice = .found(2)
+        model.closeProject(force: true)
+        XCTAssertNil(model.checkupNotice)
+
+        XCTAssertEqual(CheckupHUD.autoDismiss(.clean), 4)
+        XCTAssertEqual(CheckupHUD.autoDismiss(.found(2)), 10)
+        XCTAssertNil(CheckupHUD.autoDismiss(.running))
+        XCTAssertNil(CheckupHUD.autoDismiss(nil))
+    }
+
+    func testStemSplitFormMappingAndRound4FourLanguageBudgets() throws {
+        XCTAssertEqual(StemSplitForm.pendingAction(for: .two), .localVocals)
+        XCTAssertEqual(StemSplitForm.pendingAction(for: .four), .localFourStems)
+        XCTAssertEqual(StemSplitForm.pendingAction(for: .six), .localSixStems)
+
+        let catalogURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Localizable.xcstrings")
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: catalogURL)) as? [String: Any])
+        let strings = try XCTUnwrap(raw["strings"] as? [String: [String: Any]])
+
+        func localized(_ key: String, lang: String) -> String {
+            guard let entry = strings[key],
+                  let locs = entry["localizations"] as? [String: [String: Any]],
+                  let unit = locs[lang]?["stringUnit"] as? [String: String],
+                  let val = unit["value"] else { return key }
+            return val
+        }
+
+        XCTAssertEqual(localized("모든 스템 듣기", lang: "en"), "Hear all stems")
+
+        let toggleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let recoveryFont = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let subtitleFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+        let popoverSubtitles = [
+            "DeFormer 등을 설치해 이 Mac에서 나눠요",
+            "WAV · 폴더 · Suno ZIP",
+            "4스템에 기타 · 건반까지",
+            "악기별 음표를 가져와요",
+        ]
+
+        for lang in ["ko", "en", "ja", "zh-Hans"] {
+            let detailText = localized("정밀 보기", lang: lang)
+            let detailW = ceil((detailText as NSString).size(withAttributes: [.font: toggleFont]).width)
+            XCTAssertLessThanOrEqual(detailW, 71, "\(lang) 정밀 보기 overflow: \(detailW) > 71 (\(detailText))")
+
+            for key in ["보컬 분리하기", "로컬 보컬로 바꾸기", "보컬 나누는 중…"] {
+                let text = localized(key, lang: lang)
+                let w = ceil((text as NSString).size(withAttributes: [.font: recoveryFont]).width)
+                XCTAssertLessThanOrEqual(w, 178, "\(lang) \(key) overflow: \(w) > 178 (\(text))")
+            }
+
+            for key in popoverSubtitles {
+                let text = localized(key, lang: lang)
+                let w = ceil((text as NSString).size(withAttributes: [.font: subtitleFont]).width)
+                XCTAssertLessThanOrEqual(w, 240, "\(lang) \(key) overflow: \(w) > 240 (\(text))")
+            }
+        }
+    }
+
+    func testStageControlBarNeverOverflows188ptAcrossDetailToggleStates() {
+        let model = AppModel()
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 80),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+
+        let host = NSHostingView(rootView: StageControlBar(model: model))
+        host.sizingOptions = []
+        win.contentView = host
+        win.orderFront(nil)
+
+        func minButtonX(in view: NSView) -> CGFloat? {
+            var best: CGFloat?
+            func walk(_ v: NSView) {
+                if let acc = v.accessibilityLabel(), acc == "정밀 보기" || acc == "스템 분리" {
+                    let x = v.convert(NSPoint.zero, to: host).x
+                    best = best.map { min($0, x) } ?? x
+                }
+                for child in v.subviews { walk(child) }
+            }
+            walk(view)
+            return best
+        }
+
+        var recordedXs: [CGFloat] = []
+        for open in [false, true] {
+            model.showDetailStage = open
+            for width: CGFloat in [188, 600] {
+                host.frame = NSRect(x: 0, y: 0, width: width, height: 32)
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                host.layoutSubtreeIfNeeded()
+                XCTAssertLessThanOrEqual(
+                    host.fittingSize.width,
+                    188.5,
+                    "StageControlBar overflowed 188pt (open=\(open), width=\(width), fitting=\(host.fittingSize.width))"
+                )
+                if let x = minButtonX(in: host) {
+                    XCTAssertGreaterThanOrEqual(x, -0.5, "Button shifted left (open=\(open), width=\(width), x=\(x))")
+                    recordedXs.append(x)
+                }
+            }
+        }
+        if let first = recordedXs.first {
+            for x in recordedXs {
+                XCTAssertEqual(x, first, accuracy: 0.5, "Button X shifted across detail toggle states: \(recordedXs)")
+            }
+        }
     }
 }
 

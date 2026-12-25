@@ -138,6 +138,19 @@ struct ToolDisclosure<Content: View>: View {
     }
 }
 
+struct PopoverRowStyle: ButtonStyle {
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Color(Theme.ink).opacity(!enabled ? 0 : (configuration.isPressed ? 0.09 : (hover ? 0.05 : 0)))
+            )
+            .onHover { hover = $0 }
+    }
+}
+
 struct ToolActionRow: View {
     let symbol: String
     let title: LocalizedStringKey
@@ -175,6 +188,61 @@ struct ToolActionRow: View {
             .contentShape(Rectangle())
             .opacity(enabled ? 1 : 0.45)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PopoverRowStyle())
+    }
+}
+
+/// Immediate action row inside popovers (no trailing chevron).
+struct PopoverActionRow: View {
+    let symbol: String
+    var title: LocalizedStringKey? = nil
+    var verbatimTitle: String? = nil
+    var subtitle: LocalizedStringKey? = nil
+    var badge: String? = nil
+    var truncationMode: Text.TruncationMode = .tail
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.sub))
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Group {
+                            if let verbatimTitle {
+                                Text(verbatim: verbatimTitle)
+                            } else if let title {
+                                Text(title)
+                            }
+                        }
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.ink))
+                        .lineLimit(1)
+                        .truncationMode(truncationMode)
+                        if let badge {
+                            ToolBadge(text: badge)
+                        }
+                    }
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, subtitle == nil ? 6 : 8)
+            .frame(maxWidth: .infinity, minHeight: subtitle == nil ? 34 : 48, alignment: .leading)
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.45)
+        }
+        .buttonStyle(PopoverRowStyle())
     }
 }

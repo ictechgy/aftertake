@@ -374,4 +374,35 @@ T: "dict[str, tuple[str, str, str]]" = {
         "空いたマスを押すと音符を入れ、音符の最初のマスを押すと消えます。続きのマスを押すと音符を選びます。",
         "点击空格添加音符，点击音符的首格将其删除。点击音符的其余部分可选中它。",
     ),
+    # Retired from the Mac right-panel polish (시안 A) while Windows WinUI still references them.
+    "AI가 확인했어요": ("Seen by AI", "AIが確認済み", "AI 已查看"),
+    "AI에게 맡기기": ("Leave it to AI", "AIに任せる", "交给 AI"),
+    "거슬리는 소리 종류를 고르면 수정본이 자동으로 만들어져요. 원본과 수정본을 번갈아 들어 본 뒤, 아래에서 ‘이걸로 선택’ 또는 ‘원본 유지’를 누르세요.": (
+        "Pick the sound issue and a fix is generated automatically. Switch between original and fix to compare, then click 'Choose this' or 'Keep original' below.",
+        "気になる音の種類を選ぶと修正版を自動作成します。原音と修正版を聞き比べてから、下で「これを選ぶ」または「オリジナルのまま」を押してください。",
+        "选择令人介意的声音类型即可自动生成修复版。交替试听原音和修复版后，在下方点击“选这个”或“保留原版”。",
+    ),
+    "무엇이 거슬리는지 (마커 이름이 되고, AI 요청에도 들어가요)": (
+        "What bothers you (it names the marker and goes with the AI request)",
+        "何が気になるか（マーカーの名前になり、AIへの依頼にも入ります）",
+        "哪里不舒服（会成为标记名称，也会写进 AI 请求）",
+    ),
+    "알맞게": ("Medium", "ほどよく", "适中"),
+    "어떤 소리가 거슬리나요?": ("What sound bothers you?", "どんな音が気になりますか？", "哪种声音刺耳？"),
+    "요청 목록에 있어요": ("On the request list", "依頼リストにあります", "在请求列表中"),
+    "직접 수정": ("Manual", "手動で修正", "手动修复"),
+    # Retired from Mac Round 2 right-panel & stems popover polish while Windows WinUI still references them.
+    "다시 부르기": ("Sing Again", "歌い直す", "重唱"),
+    "외부 스템 가져오기…": ("Import external stems…", "外部ステムを読み込む…", "导入外部分轨…"),
+    # Retired from Mac Round 3 TopBarMorePopover while Windows WinUI still references it.
+    "대기": ("Idle", "待機", "待机"),
+    # Retired from Mac Round 4 StageControlBar, StemsSection, and StemsQuickPopover while Windows WinUI still references them.
+    "분리 옵션": ("Split options", "分離オプション", "分离选项"),
+    "정밀 닫기": ("Hide detail", "詳細を閉じる", "收起详细"),
+    "‘정밀 보기(⌘0)’로 확대 파형·비교 줄·스펙트로그램을 열고, ‘정밀 닫기’를 눌러도 작업은 그대로 남으며 같은 버튼으로 언제든 되돌아와요. 옆 ‘스템 분리’로 보컬·악기를 나눠요.": (
+        "Open zoom, comparison lanes and spectrogram with 'Detail view (⌘0)'. Closing keeps all your work intact—click the same button anytime to bring it back. Use 'Split stems' beside it for vocals and instruments.",
+        "「詳細ビュー (⌘0)」で拡大波形・比較レーン・スペクトログラムを開けます。「詳細を閉じる」を押しても作業はそのまま残り、同じボタンでいつでも戻れます。隣の「ステム分離」でボーカルと楽器を分けられます。",
+        "用“详细视图 (⌘0)”展开放大波形、对比轨和频谱图。收起后所有操作都会保留，随时点同一个按钮即可恢复。旁的“分离分轨”用于拆分人声和乐器。",
+    ),
+    "파일 가져오기…": ("Import files…", "ファイルを取り込む…", "导入文件…"),
 }

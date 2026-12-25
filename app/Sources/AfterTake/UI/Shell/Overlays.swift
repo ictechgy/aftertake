@@ -228,3 +228,144 @@ struct DropTargetOverlay: View {
         .allowsHitTesting(false)
     }
 }
+
+/// Centered non-modal checkup HUD card (`340pt`) shown over the workbench without shifting layout.
+struct CheckupHUD: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovering = false
+
+    private struct DismissKey: Equatable {
+        let notice: AppModel.CheckupNotice?
+        let hovering: Bool
+    }
+
+    static func autoDismiss(_ n: AppModel.CheckupNotice?) -> Double? {
+        switch n {
+        case .clean: return 4
+        case .found: return 10
+        case .running, nil: return nil
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if let notice = model.checkupNotice, model.root != nil, model.beat == nil,
+               !model.anyModalOrAlertOpen, !model.keyCapturingOverlayOpen {
+                card(notice)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.18), value: model.checkupNotice)
+        .task(id: DismissKey(notice: model.checkupNotice, hovering: hovering)) {
+            guard let delay = Self.autoDismiss(model.checkupNotice), !hovering,
+                  !NSWorkspace.shared.isVoiceOverEnabled else { return }
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            model.checkupNotice = nil
+        }
+    }
+
+    @ViewBuilder
+    private func card(_ notice: AppModel.CheckupNotice) -> some View {
+        let hasButtons: Bool = {
+            switch notice {
+            case .clean: return false
+            case .found: return true
+            case .running:
+                return model.activeJobs.first(where: { $0.kind == .checkup })?.cancellable == true
+            }
+        }()
+        VStack(spacing: 0) {
+            Group {
+                switch notice {
+                case .running:
+                    ProgressView().controlSize(.regular)
+                case .clean:
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(Color(Theme.waveNow))
+                case .found:
+                    Image(systemName: "waveform.badge.magnifyingglass")
+                        .font(.system(size: 28, weight: .medium))
+                        .foregroundStyle(Color(Theme.waveNow))
+                }
+            }
+            .frame(height: 36)
+            .padding(.bottom, 12)
+
+            Text(title(for: notice))
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Color(Theme.ink))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 6)
+
+            Text(subtitle(for: notice))
+                .font(.system(size: 13))
+                .foregroundStyle(Color(Theme.sub))
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            switch notice {
+            case .running:
+                if let job = model.activeJobs.first(where: { $0.kind == .checkup }), job.cancellable {
+                    Button("점검 취소") { model.cancelJob(job.id) }
+                        .buttonStyle(PanelActionButtonStyle(kind: .plain))
+                        .padding(.top, 18)
+                }
+            case .clean:
+                EmptyView()
+            case .found:
+                HStack(spacing: 8) {
+                    Button("닫기") { model.checkupNotice = nil }
+                        .buttonStyle(PanelActionButtonStyle(kind: .plain, wide: true))
+                    Button("결과 보기") {
+                        model.checkupNotice = nil
+                        model.showTool(.checkup)
+                    }
+                    .buttonStyle(PanelActionButtonStyle(kind: .primary, wide: true))
+                }
+                .padding(.top, 18)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 24)
+        .padding(.bottom, hasButtons ? 20 : 26)
+        .frame(width: 340)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(Theme.elevated))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.18), radius: 24, y: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color(Theme.edge), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture {
+            if notice == .clean { model.checkupNotice = nil }
+        }
+        .onHover { hovering = $0 }
+        .onDisappear { hovering = false }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func title(for notice: AppModel.CheckupNotice) -> String {
+        switch notice {
+        case .running: return String(localized: "곡 전체를 점검하고 있어요")
+        case .clean: return String(localized: "찾은 문제가 없어요")
+        case .found(let n): return String(localized: "확인할 곳 \(n)개를 찾았어요")
+        }
+    }
+
+    private func subtitle(for notice: AppModel.CheckupNotice) -> String {
+        switch notice {
+        case .running: return String(localized: "계속 듣거나 작업해도 돼요")
+        case .clean: return String(localized: "거슬리는 곳은 파형을 끌어 표시하세요")
+        case .found: return String(localized: "하나씩 들어 보고 고칠지 정하세요")
+        }
+    }
+}

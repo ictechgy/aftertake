@@ -7,25 +7,34 @@ struct CardsSection: View {
     let mark: Mark
     @State private var dragging: [String: Double] = [:]   // slider values while held
     @State private var confirmingPitchSplit = false
+    @State private var showAdvanced = false
 
     var body: some View {
         let cards = model.cards(for: mark)
+        let mainCards = cards.filter { $0.kind != CardKind.pitch.rawValue }
+        let pitchCard = cards.first { $0.kind == CardKind.pitch.rawValue }
         let rendering = model.renderingMarkID == mark.id
-        VStack(alignment: .leading, spacing: 6) {
+        let needsInitialRender = model.cardCandidate(for: mark.id) == nil && cards.contains(where: \.isActive)
+        let advancedActive = mark.harmonics != nil || (pitchCard?.on == true)
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("켠 이펙트로 이 구간을 수정해 바로 들어 봐요.").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                Text(needsInitialRender
+                     ? String(localized: "켜진 이펙트로 수정본을 만들어 보세요.")
+                     : String(localized: "켜면 바로 고쳐서 들려줘요."))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Color(Theme.sub))
                 Spacer()
                 if rendering {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
-                        Text("만드는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                        Text("만드는 중…").font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
                     }
                 } else {
                     // both can show: cards copied by 모두 마커 추가 (or opened from a draft) are not made yet
                     HStack(spacing: 10) {
                         if mark.chain != nil {
                             Button("기본값") { model.resetCards(mark.id) }
-                                .buttonStyle(TextButtonStyle(size: 11.5))
+                                .buttonStyle(TextButtonStyle(size: 12.5))
                                 .help("이 마커의 유형과 강도에 맞는 기본 이펙트로 되돌려요")
                         }
                         if model.cardCandidate(for: mark.id) == nil, cards.contains(where: \.isActive) {
@@ -44,11 +53,11 @@ struct CardsSection: View {
                 // with many stems the switch would run past the panel: a menu then
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        Text("수정 대상").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        Text("수정 대상").font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
                         Segmented(items: items, selection: target, compact: true).fixedSize()
                     }
                     HStack(spacing: 8) {
-                        Text("수정 대상").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+                        Text("수정 대상").font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
                         Picker("", selection: target) {
                             ForEach(items, id: \.0) { Text($0.1).tag($0.0) }
                         }
@@ -57,47 +66,105 @@ struct CardsSection: View {
                 }
                 .help("스템을 고르면 그 스템에서만 수정해요. 예: 보컬의 ㅅ만 줄이고 하이햇은 그대로")
                 if let fit = model.cardCandidate(for: mark.id)?.stem, fit.part == mark.stem, let why = fit.shownWhy {
-                    Text(why).font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
+                    Text(why).font(.system(size: 12.5)).foregroundStyle(Color(Theme.accentText))
+                        .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if model.stems?.present.isEmpty ?? true {
-                Button("스템이 없어요 · 스템 분리…") { model.openTool(.stems) }
-                    .buttonStyle(TextButtonStyle(size: 12))
             }
-            HarmonicsRow(model: model, mark: mark)
-            if mark.kind != .noise {
-                // a note on a local stem can be moved with 음정/박자; anything else is the AI's
-                Text(pitchBlocked(.pitch) == nil
-                     ? String(localized: "음정/박자 카드로 이 스템의 한 음을 옮길 수 있어요. 그 밖의 멜로디·박자·엔딩 문제는 AI에게 맡겨 보세요.")
-                     : String(localized: "멜로디·박자·엔딩 문제는 이펙트로 고치기 어려워요. AI에게 맡겨 보세요."))
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+            if mark.kind != .noise && pitchBlocked(.pitch) != nil {
+                Text("멜로디·박자·엔딩은 AI에게 요청하는 편이 좋아요.")
+                    .font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 0) {
-                ForEach(Array(cards.enumerated()), id: \.element.id) { i, c in
+                ForEach(Array(mainCards.enumerated()), id: \.element.id) { i, c in
                     if i > 0 { RowDivider() }
                     if let kind = CardKind(rawValue: c.kind) { row(kind, c) }
                 }
             }
             .studioCard(radius: Theme.Radius.tile, shadow: false)
             .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
-            if let c = model.cardCandidate(for: mark.id), let k = model.key(of: c) {
-                Text("이펙트 수정본은 위의 비교 듣기에 있어요 (\(k) 키). 설정을 바꾸면 바로 다시 만들어요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if mark.band == nil, mark.kind == .noise {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("스펙트로그램에 네모를 그려 대역 마커를 만들면 그 대역만 수정해요.")
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !model.spectrumShown {
-                        Button("스펙트로그램 켜기") { model.setSpectrumVisible(true) }
-                            .buttonStyle(TextButtonStyle(size: 11))
-                            .help("주파수별로 소리를 보여 줘요. 그 위에서 네모를 드래그해 대역 마커를 만들어요 (⌘2)")
+
+            EasyGroup {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { showAdvanced.toggle() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("음정 · 고급 설정")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(Color(Theme.ink))
+                        Spacer(minLength: 6)
+                        if advancedActive {
+                            Text("켜짐")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color(Theme.sub))
+                        }
+                        Chevron()
+                            .stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            .frame(width: 6, height: 9)
+                            .rotationEffect(.degrees(showAdvanced ? 90 : 0))
                     }
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showAdvanced ? String(localized: "펼쳐짐") : String(localized: "접힘"))
+
+                if showAdvanced {
+                    EasyRowLine()
+                    if let pitchCard {
+                        row(.pitch, pitchCard)
+                        EasyRowLine()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HarmonicsRow(model: model, mark: mark)
+                        if mark.band == nil, mark.kind == .noise {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("특정 높이의 소리만 고치려면 스펙트로그램에 네모를 그리세요.")
+                                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !model.spectrumShown {
+                                    Button("스펙트로그램 켜기") { model.setSpectrumVisible(true) }
+                                        .buttonStyle(TextButtonStyle(size: 12))
+                                        .fixedSize()
+                                        .help("주파수별로 소리를 보여 줘요. 그 위에서 네모를 드래그해 대역 마커를 만들어요 (⌘2)")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+        .onAppear {
+            if advancedActive {
+                showAdvanced = true
+            }
+        }
+        .onChange(of: advancedActive) { _, on in
+            if on {
+                withAnimation(.easeOut(duration: 0.15)) { showAdvanced = true }
+            }
+        }
+    }
+
+    private func shortTag(for kind: CardKind) -> String {
+        switch kind {
+        case .declick: return String(localized: "클릭 · 팝")
+        case .tonal: return String(localized: "계속 울리는 음")
+        case .attenuate: return String(localized: "주변보다 튈 때")
+        case .denoise: return String(localized: "쉬— 깔린 소리")
+        case .deess: return String(localized: "ㅅ · ㅈ · ㅊ")
+        case .deshimmer: return String(localized: "차가운 금속음")
+        case .eq: return String(localized: "전체가 날카로울 때")
+        case .dyneq: return String(localized: "세게 부를 때만")
+        case .warmth: return String(localized: "목소리가 차가울 때")
+        case .pitch: return String(localized: "한 음 보정")
         }
     }
 
@@ -117,30 +184,27 @@ struct CardsSection: View {
         let wholeOnly = mark.stem != nil && !AppModel.stemCards.contains(kind)
         let blocked = pitchBlocked(kind)
         let off = wholeOnly || blocked != nil
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Toggle("", isOn: Binding(get: { c.on }, set: { model.setCard(mark.id, kind, on: $0) }))
-                    .toggleStyle(.switch).controlSize(.mini).labelsHidden()
-                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(kind.label).font(.system(size: 12.5, weight: c.on && !off ? .semibold : .regular))
-                        .foregroundStyle(Color(c.on && !off ? Theme.ink : Theme.sub))
-                        .lineLimit(1)
-                    Text(wholeOnly ? String(localized: "곡 전체에서만 사용") : blocked ?? kind.hint(band: mark.band != nil))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+        let expanded = c.on && !off
+        return VStack(alignment: .leading, spacing: expanded ? 6 : 0) {
+            if expanded {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Toggle("", isOn: Binding(get: { c.on }, set: { model.setCard(mark.id, kind, on: $0) }))
+                        .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(kind.label).font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                        Text(kind.hint(band: mark.band != nil))
+                            .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                            .lineSpacing(2)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 4)
                 }
-                Spacer(minLength: 4)
-            }
-            .disabled(off)
-            if kind == .pitch, blocked != nil {
-                pitchRecoveryAction
-                    .padding(.leading, 40)
-            }
-            if c.on && !off {
                 HStack(spacing: 8) {
-                    Text("강도").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Text("강도").font(.system(size: 12.5)).foregroundStyle(Color(Theme.sub))
                     Slider(value: Binding(get: { value }, set: { dragging[c.kind] = $0 }), in: 0...1) { editing in
                         if !editing, let v = dragging[c.kind] {
                             dragging[c.kind] = nil
@@ -149,7 +213,7 @@ struct CardsSection: View {
                     }
                     .controlSize(.small)
                     .tint(Color(Theme.ink))
-                    Text("\(Int((value * 100).rounded()))").font(.system(size: 11).monospacedDigit())
+                    Text("\(Int((value * 100).rounded()))").font(.system(size: 12).monospacedDigit())
                         .foregroundStyle(Color(Theme.sub)).frame(width: 24, alignment: .trailing)
                 }
                 .padding(.leading, 40)
@@ -162,13 +226,58 @@ struct CardsSection: View {
                     Text(left.why == "partial"
                          ? String(localized: "\(hz)Hz는 노래 배음일 수 있어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요.")
                          : String(localized: "\(hz)Hz는 노래 배음인지 알 수 없어 남겼어요. 그 높이에 네모를 그려 새 마커를 만들고 고정음 제거를 켜면 깎아요."))
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                        .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 40)
                 }
+            } else {
+                let rightTag: String? = wholeOnly ? String(localized: "곡 전체 전용") : (blocked == nil ? shortTag(for: kind) : nil)
+                let labelText = Text(kind.label)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.ink))
+                    .opacity(off ? 0.45 : 1)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(get: { c.on }, set: { model.setCard(mark.id, kind, on: $0) }))
+                        .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                        .disabled(off)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            labelText.layoutPriority(1)
+                            Spacer(minLength: 6)
+                            if let rightTag {
+                                Text(rightTag)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                        HStack(spacing: 0) {
+                            labelText
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .frame(minHeight: 24)
+                if kind == .pitch, let blocked {
+                    Text(blocked)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 40)
+                        .padding(.top, 2)
+                    pitchRecoveryAction
+                        .padding(.leading, 40)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                }
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
+        .padding(.horizontal, 12)
+        .padding(.vertical, expanded ? 10 : 7)
+        .frame(minHeight: expanded ? nil : 38)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(c.on ? String(localized: "\(kind.label), 켜짐") : String(localized: "\(kind.label), 꺼짐"))
     }
@@ -177,21 +286,60 @@ struct CardsSection: View {
         Group {
             if mark.stem == nil {
                 if let localStem = model.fixableStems.first(where: { model.stemPitchable($0.part) }) {
-                    Button("\(localStem.shown) 대상으로 바꾸기") { model.setMarkStem(mark.id, localStem.part) }
-                        .buttonStyle(TextButtonStyle(size: 11))
-                } else {
-                    Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리 (MIT · 무료)")) {
-                        splitForPitch()
+                    Button {
+                        model.setMarkStem(mark.id, localStem.part)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.waveNow))
+                            Text("\(localStem.shown) 대상으로 바꾸기")
+                        }
                     }
-                    .buttonStyle(TextButtonStyle(size: 11))
+                    .buttonStyle(RecoveryButtonStyle())
+                } else {
+                    Button {
+                        splitForPitch()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if model.splittingStems {
+                                ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                Text(model.localSplitMode == "vocals"
+                                     ? String(localized: "보컬 나누는 중…")
+                                     : String(localized: "로컬 스템 나누는 중…"))
+                            } else {
+                                Image(systemName: "square.stack.3d.up")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Color(Theme.waveNow))
+                                Text("보컬 분리하기")
+                            }
+                        }
+                    }
+                    .buttonStyle(RecoveryButtonStyle())
                     .disabled(model.splittingStems)
+                    .help("이 Mac에서 보컬과 반주로 나눠요. Kim(MIT) 가중치는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요")
                 }
             } else if let s = mark.stem, !model.stemPitchable(s) {
-                Button(model.splittingStems ? String(localized: "로컬 스템 나누는 중…") : String(localized: "로컬 보컬 분리로 바꾸기 (데이터셋 안내)")) {
+                Button {
                     splitForPitch()
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.splittingStems {
+                            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                            Text(model.localSplitMode == "vocals"
+                                 ? String(localized: "보컬 나누는 중…")
+                                 : String(localized: "로컬 스템 나누는 중…"))
+                        } else {
+                            Image(systemName: "square.stack.3d.up")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(Theme.waveNow))
+                            Text("로컬 보컬로 바꾸기")
+                        }
+                    }
                 }
-                .buttonStyle(TextButtonStyle(size: 11))
+                .buttonStyle(RecoveryButtonStyle())
                 .disabled(model.splittingStems)
+                .help("이 Mac에서 보컬과 반주를 다시 나눠요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요")
             }
         }
         .confirmationDialog(
@@ -226,7 +374,7 @@ struct CardsSection: View {
         let keepsTiming = mark.keep.contains("timing")
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text("음높이").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                Text("음높이").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                 Slider(value: Binding(get: { cents }, set: { dragging["pitch.cents"] = $0.rounded() }), in: -200...200) { editing in
                     if !editing, let v = dragging["pitch.cents"] {
                         dragging["pitch.cents"] = nil
@@ -235,12 +383,12 @@ struct CardsSection: View {
                 }
                 .controlSize(.small)
                 .tint(Color(Theme.ink))
-                Text(ChainCard.centsText(cents)).font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Color(Theme.sub)).frame(width: 44, alignment: .trailing)
+                Text(ChainCard.centsText(cents)).font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Color(Theme.sub)).frame(width: 46, alignment: .trailing)
             }
             .help("반음 = 100센트. 음이 낮으면 +로, 높으면 −로 옮겨요")
             HStack(spacing: 8) {
-                Text("박자").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                Text("박자").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                 Slider(value: Binding(get: { shift }, set: { dragging["pitch.shift"] = $0.rounded() }), in: -120...120) { editing in
                     if !editing, let v = dragging["pitch.shift"] {
                         dragging["pitch.shift"] = nil
@@ -250,8 +398,8 @@ struct CardsSection: View {
                 .controlSize(.small)
                 .tint(Color(Theme.ink))
                 .disabled(keepsTiming)
-                Text(ChainCard.shiftText(shift)).font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(Color(Theme.sub)).frame(width: 44, alignment: .trailing)
+                Text(ChainCard.shiftText(shift)).font(.system(size: 12).monospacedDigit())
+                    .foregroundStyle(Color(Theme.sub)).frame(width: 46, alignment: .trailing)
             }
             .help(keepsTiming ? String(localized: "이 마커는 박자를 지켜요. 음높이만 옮겨요")
                               : String(localized: "음이 늦으면 −로 당기고, 이르면 +로 밀어요"))
@@ -259,18 +407,50 @@ struct CardsSection: View {
                    isOn: Binding(get: { c.formant ?? true }, set: { model.setCard(mark.id, .pitch, formant: $0) }))
                 .toggleStyle(.switch)
                 .controlSize(.mini)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(Color(Theme.sub))
                 .help("음높이를 바꿔도 원래 목소리의 음색과 성도 톤을 그대로 지켜요")
             if keepsTiming {
                 Text("박자 유지 마커라 박자는 옮기지 않아요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
             } else if abs(cents) < 1e-6 && abs(shift) < 1e-6 {
                 Text("음높이나 박자를 옮기면 수정본을 만들어요.")
-                    .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// Tactile small recovery button shown under blocked cards (e.g. `보컬 분리하기`).
+private struct RecoveryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        StyleBody(configuration: configuration)
+    }
+
+    private struct StyleBody: View {
+        let configuration: Configuration
+        @State private var hover = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+            let edge = hover && enabled ? Theme.ink.withAlphaComponent(0.28) : Theme.edge
+            Dimmed(pressed: configuration.isPressed, pressedOpacity: 0.7) {
+                configuration.label
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                    .padding(.horizontal, 12)
+                    .frame(height: 30)
+                    .background(shape.fill(Color(Theme.lane)))
+                    .overlay(shape.strokeBorder(Color(edge), lineWidth: 1))
+                    .contentShape(shape)
+            }
+            .opacity(enabled ? 1 : 0.35)
+            .onHover { hover = $0 }
         }
     }
 }
@@ -288,7 +468,7 @@ private struct HarmonicsRow: View {
         items.append(("gaps", String(localized: "배음 사이")))
         let mode = Binding(get: { mark.harmonics ?? "" }, set: { model.setHarmonics(mark.id, $0.isEmpty ? nil : $0) })
         return HStack(spacing: 8) {
-            Text("배음 제한").font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub))
+            Text("배음 제한").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
             Segmented(items: items, selection: mode, compact: true).fixedSize()
         }
         .help(partials
@@ -311,11 +491,11 @@ private struct AttenuateReference: View {
             // a long label (English) goes above the switch instead of being squeezed beside it
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    Text("기준").font(.system(size: 11)).foregroundStyle(Color(Theme.sub)).fixedSize()
+                    Text("기준").font(.system(size: 12)).foregroundStyle(Color(Theme.sub)).fixedSize()
                     picker.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("기준").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Text("기준").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                     picker.fixedSize()
                 }
             }
@@ -323,18 +503,22 @@ private struct AttenuateReference: View {
             if ref == "near" {
                 if mark.band == nil {
                     Text("앞뒤 기준은 대역이 있어야 해요. 스펙트로그램에 네모를 그려 대역 마커를 새로 만들거나 다른 반복을 기준으로 삼아요.")
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.accentText))
+                        .font(.system(size: 12)).foregroundStyle(Color(Theme.accentText))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else if model.searchingDonorsMarkID == mark.id {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("다른 반복 찾는 중…").font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                    Text("다른 반복 찾는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                    if let job = model.activeJobs.first(where: { $0.kind == .donors }), job.cancellable {
+                        Button("취소") { model.cancelJob(job.id) }
+                            .buttonStyle(TextButtonStyle(size: 12))
+                    }
                 }
             } else if let search = model.donorSearch(for: mark) {
                 if search.donors.isEmpty {
                     Text("같은 가사를 다시 부르는 곳이 없어요. 앞뒤 기준을 써 주세요.")
-                        .font(.system(size: 11)).foregroundStyle(Color(Theme.sub))
+                        .font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     let current = model.donorOffset(for: mark)
@@ -354,13 +538,13 @@ private struct AttenuateReference: View {
                         let auto = search.donors.contains { !$0.isFlagged && ($0.score ?? 0) >= Donor.minAutoScore }
                         Text(auto ? String(localized: "처음엔 가장 잘 맞는 곳을 저절로 써요. 들어 보고 바꿀 수 있어요.")
                                   : String(localized: "저절로 쓸 만한 곳이 없어요. 들어 보고 하나를 골라 주세요."))
-                            .font(.system(size: 11)).foregroundStyle(Color(auto ? Theme.sub : Theme.accentText))
+                            .font(.system(size: 12)).foregroundStyle(Color(auto ? Theme.sub : Theme.accentText))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {
                 Button("다른 반복 찾기") { model.findDonors(mark.id) }
-                    .buttonStyle(TextButtonStyle(size: 11))
+                    .buttonStyle(TextButtonStyle(size: 12))
                     .disabled(model.searchingDonorsMarkID != nil)
                     .help("마커를 옮겼거나 대역을 바꿨으면 다시 찾아요")
             }
@@ -385,15 +569,15 @@ private struct DonorRow: View {
                 Text(model.donorLabel(d)).font(.system(size: 12, weight: heard || current ? .semibold : .regular))
                     .foregroundStyle(Color(Theme.ink)).lineLimit(1)
                 if let note = note {
-                    Text(note).font(.system(size: 10.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
+                    Text(note).font(.system(size: 11.5)).foregroundStyle(Color(Theme.sub)).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
             if current {
-                Text("지금 기준").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color(Theme.ink))
+                Text("지금 기준").font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(Theme.ink))
             } else {
                 Button("기준으로") { model.useDonor(mark.id, d) }
-                    .buttonStyle(TextButtonStyle(size: 11))
+                    .buttonStyle(TextButtonStyle(size: 12))
                     .help("이 반복과 견줘서 튀는 만큼만 줄여요")
             }
         }

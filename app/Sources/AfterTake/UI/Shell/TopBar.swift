@@ -19,6 +19,7 @@ struct TopBar: View {
     @ObservedObject var model: AppModel
     @AppStorage("abHintSeen") private var abHintSeen = false
     @State private var speedHover = false
+    @State private var showMorePopover = false
 
     static let barHeight: CGFloat = 56
     static let outerPadding: CGFloat = 16
@@ -322,65 +323,7 @@ struct TopBar: View {
         let badgeColor: NSColor? = !model.engineReady
             ? Theme.accentText
             : (model.linkRunning || model.mcpStatus.isConnected) ? Theme.fixed : nil
-        return Menu {
-            Button("곡 점검") { model.showTool(.checkup) }
-            Button("스템 분리") { model.showTool(.stems) }
-            Button("완성본") { model.showTool(.master) }
-            Divider()
-            Button("마커 추가") { model.addMark() }
-            Button(model.showDetailStage ? String(localized: "정밀 보기 닫기 (⌘0)") : String(localized: "정밀 보기 열기 (⌘0)")) {
-                model.setDetailStage(!model.showDetailStage)
-            }
-            Button("곡 전체 보기 (F)") { model.zoom(.fit) }
-            Button("확대 (+)") { model.zoom(.zoomIn) }
-            Button("축소 (−)") { model.zoom(.zoomOut) }
-            if !model.orphanedCandidates.isEmpty {
-                Divider()
-                Menu(String(localized: "연결 끊긴 수정본 (\(model.orphanedCandidates.count))")) {
-                    ForEach(model.orphanedCandidates) { c in
-                        let name = model.title(of: c)
-                        let isArchived = model.archived.contains(c.id)
-                        Button(isArchived ? "\(name) · 꺼내기" : "\(name) · 듣기") {
-                            if isArchived { model.unarchive([c]) }
-                            model.listen(to: c, at: nil, removed: false, focus: false)
-                        }
-                    }
-                }
-            }
-            Divider()
-            Button("발매 전 점검표…") { model.showReleaseChecklist = true }
-            Button(AppModel.phoneLinkAvailable && model.linkRunning
-                   ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
-                   : String(localized: "휴대폰 앱 연결…")) {
-                model.openPhoneLink()
-            }
-            Button(!model.engineReady
-                   ? String(localized: "엔진 설정 필요")
-                   : model.mcpStatus.isConnected
-                     ? String(localized: "AI 연결됨")
-                     : String(localized: "AI 연결")) {
-                model.refreshEnvironmentStatus(force: true)
-                model.showSetupGuide = true
-            }
-            if model.linkedBeatURL != nil {
-                Button("비트 편곡") { model.openLinkedBeat() }
-            }
-            Divider()
-            Menu("화면 테마") {
-                Picker("화면 테마", selection: $model.appearance) {
-                    ForEach(AppModel.AppAppearance.allCases, id: \.self) { mode in
-                        Label(mode.menuLabel, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-            }
-            Divider()
-            Button("사용법") { model.showHelpSheet = true }
-            Button("안내 말풍선 다시 보기") { model.replayOnboarding() }
-            Button("단축키 보기 (⌘/)") { model.showShortcuts = true }
-            Button("이용 안내 · 모델 고지…") { model.showNoticesSheet = true }
-        } label: {
+        return Button { showMorePopover.toggle() } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -396,11 +339,193 @@ struct TopBar: View {
                 }
             }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .frame(width: Self.iconButtonWidth, height: 34)
+        .popover(isPresented: $showMorePopover, arrowEdge: .bottom) {
+            TopBarMorePopover(model: model) { showMorePopover = false }
+        }
         .accessibilityLabel(String(localized: "더 보기"))
         .help(String(localized: "더 보기"))
+    }
+}
+
+private struct TopBarMorePopover: View {
+    @ObservedObject var model: AppModel
+    let close: () -> Void
+    @State private var showOrphans = false
+
+    private var connectionDot: NSColor {
+        if !model.engineReady { return Theme.accentText }
+        return model.mcpStatus.isConnected ? Theme.fixed : Theme.sub
+    }
+
+    private var connectionText: String {
+        if !model.engineReady { return String(localized: "설정 필요") }
+        switch model.mcpStatus {
+        case .connected: return String(localized: "연결됨")
+        case .seenBefore: return String(localized: "이전에 연결됨")
+        case .notConnected: return String(localized: "미연결")
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            EasyGroup {
+                Button {
+                    close()
+                    model.refreshEnvironmentStatus(force: true)
+                    model.showSetupGuide = true
+                } label: {
+                    HStack(spacing: 10) {
+                        LED(color: connectionDot, on: !model.engineReady || model.mcpStatus.isConnected)
+                            .frame(width: 16)
+                        Text("AI · 엔진 연결")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                        Spacer(minLength: 6)
+                        Text(connectionText)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color(!model.engineReady ? Theme.accentText : Theme.sub))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 38)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PopoverRowStyle())
+
+                EasyRowLine()
+                popoverRow(symbol: "checklist", title: String(localized: "발매 전 점검표")) {
+                    close()
+                    model.showReleaseChecklist = true
+                }
+
+                if model.linkedBeatURL != nil {
+                    EasyRowLine()
+                    popoverRow(symbol: "square.grid.2x2", title: String(localized: "비트 편곡 열기")) {
+                        close()
+                        model.openLinkedBeat()
+                    }
+                }
+
+                if AppModel.phoneLinkAvailable {
+                    EasyRowLine()
+                    popoverRow(
+                        symbol: "iphone",
+                        title: model.linkRunning
+                            ? String(localized: "iPhone 연결됨 (포트 \(model.linkPort))")
+                            : String(localized: "휴대폰 앱 연결")
+                    ) {
+                        close()
+                        model.openPhoneLink()
+                    }
+                }
+
+                if !model.orphanedCandidates.isEmpty {
+                    EasyRowLine()
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) { showOrphans.toggle() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "link.badge.plus")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(Color(Theme.sub))
+                                .frame(width: 16)
+                            Text(String(localized: "연결 끊긴 수정본 (\(model.orphanedCandidates.count))"))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Color(Theme.ink))
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Chevron()
+                                .stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                                .frame(width: 5, height: 8)
+                                .rotationEffect(.degrees(showOrphans ? 90 : 0))
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PopoverRowStyle())
+
+                    if showOrphans {
+                        ForEach(model.orphanedCandidates) { c in
+                            let name = model.title(of: c)
+                            let isArchived = model.archived.contains(c.id)
+                            Button {
+                                close()
+                                if isArchived { model.unarchive([c]) }
+                                model.listen(to: c, at: nil, removed: false, focus: false)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(name)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color(Theme.ink))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(isArchived ? String(localized: "꺼내기") : String(localized: "듣기"))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(Color(Theme.sub))
+                                }
+                                .padding(.leading, 38)
+                                .padding(.trailing, 12)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PopoverRowStyle())
+                        }
+                    }
+                }
+            }
+
+            EasyGroup {
+                popoverRow(symbol: "book", title: String(localized: "사용법 보기")) {
+                    close()
+                    model.showHelpSheet = true
+                }
+                EasyRowLine()
+                popoverRow(symbol: "keyboard", title: String(localized: "단축키"), badge: "⌘/") {
+                    close()
+                    model.showShortcuts = true
+                }
+                EasyRowLine()
+                popoverRow(symbol: "info.circle", title: String(localized: "이용 안내 · 모델 고지")) {
+                    close()
+                    model.showNoticesSheet = true
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 244)
+    }
+
+    private func popoverRow(symbol: String, title: String, badge: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color(Theme.sub))
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color(Theme.ink))
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                if let badge {
+                    Text(verbatim: badge)
+                        .font(.system(size: 11, weight: .medium).monospaced())
+                        .foregroundStyle(Color(Theme.sub))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color(Theme.lane)))
+                        .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color(Theme.hairline), lineWidth: 1))
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PopoverRowStyle())
     }
 }
 

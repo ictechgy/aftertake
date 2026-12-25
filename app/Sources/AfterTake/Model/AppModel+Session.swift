@@ -116,7 +116,7 @@ extension AppModel {
         marksOnDisk = []; marksDirty = false; lastAcceptedAll = []
         selection = nil; selectedMarkID = nil; cursor = 0; activeSlot = 0; lastHeard = nil; slotOwner = nil
         adHocLoopRange = nil
-        activePanePage = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
+        activePanePage = nil; markDirectSubpageID = nil; lastClosedMarkID = nil; focusedFindingID = nil; hasPlayedCurrentSong = false
         deletedMark = nil
         peaks = [:]; spectrograms = [:]; loadedSlots = []; loadingSlots = [:]; loadedFiles = [:]; slotCandidate = [:]
         reads = [:]; pendingSpectrogramPaths.removeAll(); analysed = [:]
@@ -125,12 +125,12 @@ extension AppModel {
         hearingRemoved = false; bandSolo = false; selectionBand = nil
         searches = []; dismissedSuggestions = []; searchingMarkID = nil
         donorSearches = []; searchingDonorsMarkID = nil
-        checkup = nil; dismissedFindings = []; checkingUp = false
+        checkup = nil; dismissedFindings = []; checkingUp = false; checkupNotice = nil
         stems = nil; loadedStems = []; stemPeaks = [:]; stemFiles = [:]; soloStems = []; mutedStems = []
         melody = nil; notePart = nil; pickedNote = nil
         resetFolds()
         master = nil; masterWork = nil; lastExport = nil; codec = nil; codecPartner = nil
-        tempo = nil; analyzingBeats = false; splittingStems = false; importingMIDI = false
+        tempo = nil; analyzingBeats = false; splittingStems = false; localSplitMode = nil; importingMIDI = false
         renderingMarkID = nil; renderAgain = []; renderAfterStop = []; autoListen = nil
         undoManager?.removeAllActions(withTarget: self)
         staleChosenMarks = []; strengthBaselines = [:]; renderGeneration = [:]; renderFailed = [:]; markDragStart = [:]; showSaveSheet = false

@@ -67,8 +67,18 @@ struct ConnectionStatusPill: View {
 struct GlobalActivityBanner: View {
     @ObservedObject var model: AppModel
 
+    /// Show only workbench-level jobs that block or download assets; checkup/master/export/retake show progress inline.
+    static func showsInGlobalBanner(_ kind: AppModel.AppJob.Kind) -> Bool {
+        switch kind {
+        case .importing, .creatingBeat, .stems, .midi, .beats:
+            return true
+        case .checkup, .master, .export, .codec, .similar, .donors, .compare, .retake:
+            return false
+        }
+    }
+
     var body: some View {
-        if let job = model.activeJobs.last {
+        if let job = model.activeJobs.last(where: { Self.showsInGlobalBanner($0.kind) }) {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {

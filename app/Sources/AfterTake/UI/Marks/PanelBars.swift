@@ -78,8 +78,8 @@ struct DecisionBar: View {
     let mark: Mark
 
     static let buttonHeight: CGFloat = 38
-    static let buttonFontSize: CGFloat = 14.5
-    static let horizontalPadding: CGFloat = 12
+    static let buttonFontSize: CGFloat = 14
+    static let horizontalPadding: CGFloat = 16
     static let buttonPadding: CGFloat = 14
     static let buttonSpacing: CGFloat = 8
     static let archiveIconSize: CGFloat = 38
@@ -115,13 +115,15 @@ struct DecisionBar: View {
             VStack(spacing: 6) {
                 if hearingDiff {
                     Text("차이(빠진 소리)만 듣는 중")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color(Theme.sub))
+                        .lineSpacing(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else if heard == nil && !isChoice && hasComparable {
                     Text("수정본을 들으면 고를 수 있어요")
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(Color(Theme.sub))
+                        .lineSpacing(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if showArchive {

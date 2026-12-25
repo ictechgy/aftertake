@@ -44,6 +44,10 @@ struct SimilarSection: View {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini)
                         Text("찾는 중…").font(.system(size: 12)).foregroundStyle(Color(Theme.sub))
+                        if let job = model.activeJobs.first(where: { $0.kind == .similar }), job.cancellable {
+                            Button("취소") { model.cancelJob(job.id) }
+                                .buttonStyle(TextButtonStyle(size: 12))
+                        }
                     }
                 } else if !tooLong, search == nil {
                     Button("곡 전체에서 찾기") { model.findSimilar(mark.id) }

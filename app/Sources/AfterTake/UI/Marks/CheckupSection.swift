@@ -174,6 +174,10 @@ struct CheckupSection: View {
                         Text("점검 중…")
                             .font(.system(size: 13))
                             .foregroundStyle(Color(Theme.sub))
+                        if let job = model.activeJobs.first(where: { $0.kind == .checkup }), job.cancellable {
+                            Button("취소") { model.cancelJob(job.id) }
+                                .buttonStyle(TextButtonStyle(size: 12.5))
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: Easy.button)
@@ -208,7 +212,12 @@ struct CheckupSection: View {
                     .foregroundStyle(Color(Theme.ink))
             }
             Spacer(minLength: 6)
-            if !model.checkingUp {
+            if model.checkingUp {
+                if let job = model.activeJobs.first(where: { $0.kind == .checkup }), job.cancellable {
+                    Button("취소") { model.cancelJob(job.id) }
+                        .buttonStyle(TextButtonStyle(size: 12.5))
+                }
+            } else {
                 Button("다시 점검") { model.runCheckup() }
                     .buttonStyle(TextButtonStyle(size: 13))
                     .help("곡을 수정한 뒤 다시 분석해요. 제외한 항목은 다시 나오지 않아요")

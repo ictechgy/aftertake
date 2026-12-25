@@ -225,6 +225,10 @@ struct MasterSection: View {
                             Text(model.masterWork == .exporting ? "내보내는 중…" : model.masterWork == .codec ? "코덱 미리듣기 만드는 중…" : "만드는 중…")
                                 .font(.system(size: 13))
                                 .foregroundStyle(Color(Theme.sub))
+                            if let job = model.activeJobs.first(where: { [.master, .export, .codec].contains($0.kind) }), job.cancellable {
+                                Button("취소") { model.cancelJob(job.id) }
+                                    .buttonStyle(TextButtonStyle(size: 12.5))
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: Easy.button)

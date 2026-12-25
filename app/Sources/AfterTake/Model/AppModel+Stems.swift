@@ -183,6 +183,7 @@ extension AppModel {
         default: String(localized: "로컬 스템 나누는 중…")
         }
         localModelSplitRunning = true
+        localSplitMode = mode
         launchEngineJob(
             kind: .stems,
             title: jobTitle,
@@ -194,6 +195,7 @@ extension AppModel {
             guard let self else { return }
             self.splittingStems = false
             self.localModelSplitRunning = false
+            self.localSplitMode = nil
             self.reloadStems(); self.reloadMelody()
             if cancelled {
                 self.status = String(localized: "스템 분리를 취소했어요")

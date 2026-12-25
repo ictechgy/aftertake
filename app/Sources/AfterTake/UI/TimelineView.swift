@@ -467,6 +467,7 @@ final class TimelineContainer: NSView {
                     self.content.clampVerticalScroll()
                 }
                 self.placeControls()
+                self.stageToggle.layoutSubtreeIfNeeded()
                 self.reportSpotlightRects(immediate: true)
                 redraw()
             }
@@ -603,11 +604,12 @@ final class TimelineContainer: NSView {
 }
 
 /// Fixed top-left 40pt stage control bar kept at the exact same coordinates in open and closed modes:
-/// `[▸ 정밀 보기 / ▾ 정밀 닫기] [스템 분리 ▾ / 스템 N ▾]` (+ subtle hint when closed and wide enough).
+/// `[정밀 보기 (켜짐/꺼짐)] [스템 분리 ▾ / 스템 N ▾]` (+ subtle hint when closed and wide enough).
 struct StageControlBar: View {
     @ObservedObject var model: AppModel
     @State private var toggleHover = false
     @State private var stemsHover = false
+    @State private var showStemsPopover = false
 
     var body: some View {
         let parts = model.stems?.present ?? []
@@ -624,9 +626,7 @@ struct StageControlBar: View {
                     Image(systemName: detailOpen ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(Color(detailOpen ? Theme.waveNow : Theme.sub))
-                    Text(detailOpen
-                         ? String(localized: "정밀 닫기")
-                         : String(localized: "정밀 보기"))
+                    Text("정밀 보기")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color(Theme.ink))
                         .lineLimit(1)
@@ -642,32 +642,10 @@ struct StageControlBar: View {
             .help(detailOpen
                   ? String(localized: "정밀 보기를 닫고 곡 전체 파형만 크게 봐요 (⌘0)")
                   : String(localized: "확대 파형, 수정본 비교 줄, 스펙트로그램과 스템을 아래에 열어요 (⌘0)"))
-            .accessibilityLabel(detailOpen ? String(localized: "정밀 보기 닫기") : String(localized: "정밀 보기 열기"))
+            .accessibilityLabel(String(localized: "정밀 보기"))
+            .accessibilityValue(detailOpen ? String(localized: "펼쳐짐") : String(localized: "접힘"))
 
-            Menu {
-                if model.splittingStems {
-                    Button("진행 보기…") { model.showTool(.stems) }
-                    if let job = model.activeJobs.first(where: { $0.kind == .stems }) {
-                        Button("분리 취소", role: .destructive) { model.cancelJob(job.id) }
-                    }
-                } else {
-                    if !parts.isEmpty {
-                        Button("스템 안내 보기") { model.jumpToStems() }
-                        Divider()
-                    }
-                    Button("보컬 · 반주 분리") { model.pendingStemAction = .localVocals }
-                        .disabled(model.splittingStems || !model.canImportMIDI)
-                    Button("4스템 분리") { model.pendingStemAction = .localFourStems }
-                        .disabled(model.splittingStems || !model.canImportMIDI)
-                    Button("6스템 분리 (연구용)") { model.pendingStemAction = .localSixStems }
-                        .disabled(model.splittingStems || !model.canImportMIDI || !SetupGuideSheet.isAppleSilicon)
-                    Divider()
-                    Button("외부 스템 가져오기…") { Panels.importStems(model) }
-                        .disabled(!model.canImportMIDI)
-                    Button("12스템 외부 러너 설정 (DeFormer 등)…") { model.presentCustomStemRunners(deformerGuide: true) }
-                    Button("자세한 설정…") { model.showTool(.stems) }
-                }
-            } label: {
+            Button { showStemsPopover.toggle() } label: {
                 HStack(spacing: 3) {
                     if model.splittingStems {
                         ProgressView().controlSize(.mini).scaleEffect(0.65).frame(width: 11, height: 11)
@@ -696,23 +674,273 @@ struct StageControlBar: View {
                 .overlay(shape.strokeBorder(Color(parts.isEmpty ? Theme.edge : Theme.waveEdge), lineWidth: 1))
                 .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .frame(width: 86, height: 30)
             .onHover { stemsHover = $0 }
+            .popover(isPresented: $showStemsPopover, arrowEdge: .bottom) {
+                StemsQuickPopover(model: model) { showStemsPopover = false }
+            }
             .help(String(localized: "보컬·악기 스템 분리 및 관리"))
             .accessibilityLabel(parts.isEmpty ? String(localized: "스템 분리") : String(localized: "스템 \(parts.count)개"))
-
-            if !detailOpen {
-                Text("확대 파형 · 비교 · 스펙트로그램 · 스템")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(Theme.sub))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.leading, 8)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            GeometryReader { geo in
+                if !detailOpen && geo.size.width > 220 {
+                    Text("확대 파형 · 비교 · 스펙트로그램 · 스템")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 202)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct StemsQuickPopover: View {
+    @ObservedObject var model: AppModel
+    let close: () -> Void
+
+    var body: some View {
+        let parts = model.stems?.present ?? []
+        let job = model.activeJobs.first(where: { $0.kind == .stems })
+        VStack(alignment: .leading, spacing: 12) {
+            if model.splittingStems {
+                HStack(alignment: .top, spacing: 10) {
+                    ProgressView().controlSize(.small).padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: job?.title ?? String(localized: "스템 나누는 중…"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        if let detail = job?.detail, !detail.isEmpty {
+                            Text(verbatim: detail)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color(Theme.sub))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button("진행 보기") {
+                        close()
+                        model.showTool(.stems)
+                    }
+                    .buttonStyle(PanelActionButtonStyle(kind: .plain, wide: true))
+                    if let job, job.cancellable {
+                        Button("분리 취소") {
+                            close()
+                            model.cancelJob(job.id)
+                        }
+                        .buttonStyle(PanelActionButtonStyle(kind: .plain, wide: true))
+                    }
+                }
+            } else if parts.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("스템 분리")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                    Text("보컬·악기를 따로 듣고 한 파트만 다듬어요")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                popoverSection("이 Mac에서 나누기") {
+                    localSplitRows(compact: false)
+                }
+                popoverSection("가져오기 · 외부 도구") {
+                    importAndToolRows(compact: false)
+                }
+                HStack(spacing: 12) {
+                    Text("무료 · 실행 전 데이터셋 안내")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    settingsFooterButton
+                }
+                .padding(.horizontal, 2)
+            } else {
+                HStack(spacing: 8) {
+                    Text(String(localized: "스템 \(parts.count)개"))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color(Theme.ink))
+                    ToolBadge(text: stemsProvenance(model.stems?.source))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !model.soloStems.isEmpty || !model.mutedStems.isEmpty {
+                        Button("모든 스템 듣기") {
+                            model.hearAllStems()
+                        }
+                        .buttonStyle(TextButtonStyle(size: 12))
+                        .fixedSize()
+                    }
+                }
+                let colCount = parts.count >= 9 ? 3 : 2
+                LazyVGrid(
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: colCount),
+                    spacing: 6
+                ) {
+                    ForEach(parts, id: \.part) { part in
+                        let soloed = model.soloStems.contains(part.part)
+                        Button {
+                            model.toggleSolo(part.part)
+                        } label: {
+                            HStack(spacing: 4) {
+                                if soloed {
+                                    Image(systemName: "headphones")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                Text(verbatim: part.shown)
+                                    .font(.system(size: 12, weight: soloed ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
+                            .foregroundStyle(Color(soloed ? Theme.waveNow : part.fix == true ? Theme.ink : Theme.sub))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .padding(.horizontal, 6)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(soloed ? Color(Theme.waveFill) : Color(Theme.lane)))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(soloed ? Color(Theme.waveNow) : Color(Theme.hairline), lineWidth: 1))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                popoverSection("다시 나누기") {
+                    localSplitRows(compact: true)
+                }
+                popoverSection("가져오기 · 외부 도구") {
+                    importAndToolRows(compact: true)
+                }
+                HStack(spacing: 12) {
+                    Button("스템 줄 보기") {
+                        close()
+                        model.jumpToStems()
+                    }
+                    .buttonStyle(TextButtonStyle(size: 12))
+                    Spacer(minLength: 4)
+                    settingsFooterButton
+                }
+                .padding(.horizontal, 2)
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+
+    private func popoverSection<Content: View>(_ label: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(Color(Theme.sub))
+                .padding(.leading, 2)
+            EasyGroup {
+                content()
+            }
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color(Theme.groupLine), lineWidth: 1))
+        }
+    }
+
+    @ViewBuilder
+    private func localSplitRows(compact: Bool) -> some View {
+        let canSix = SetupGuideSheet.isAppleSilicon
+        PopoverActionRow(
+            symbol: "mic",
+            title: "보컬 · 반주 분리",
+            subtitle: compact ? nil : "목소리와 반주 2개로 빠르게 나눠요"
+        ) {
+            close()
+            model.pendingStemAction = .localVocals
+        }
+        .disabled(!model.canImportMIDI)
+        EasyRowLine().padding(.leading, 40)
+        PopoverActionRow(
+            symbol: "square.stack.3d.up",
+            title: "4스템 분리",
+            subtitle: compact ? nil : "보컬 · 드럼 · 베이스 · 그 밖"
+        ) {
+            close()
+            model.pendingStemAction = .localFourStems
+        }
+        .disabled(!model.canImportMIDI)
+        EasyRowLine().padding(.leading, 40)
+        PopoverActionRow(
+            symbol: "square.stack.3d.up.fill",
+            title: "6스템 분리",
+            subtitle: compact ? nil : (canSix ? "4스템에 기타 · 건반까지" : "Apple Silicon Mac에서만 나눌 수 있어요"),
+            badge: String(localized: "연구용")
+        ) {
+            close()
+            model.pendingStemAction = .localSixStems
+        }
+        .disabled(!model.canImportMIDI || !canSix)
+    }
+
+    @ViewBuilder
+    private func importAndToolRows(compact: Bool) -> some View {
+        PopoverActionRow(
+            symbol: "folder",
+            title: "스템 가져오기…",
+            subtitle: compact ? nil : "WAV · 폴더 · Suno ZIP"
+        ) {
+            close()
+            Panels.importStems(model)
+        }
+        .disabled(!model.canImportMIDI)
+        EasyRowLine().padding(.leading, 40)
+        PopoverActionRow(
+            symbol: "square.grid.3x3",
+            title: "12스템 외부 러너…",
+            subtitle: compact ? nil : "DeFormer 등을 설치해 이 Mac에서 나눠요"
+        ) {
+            close()
+            model.presentCustomStemRunners(deformerGuide: true)
+        }
+        ForEach(Array(model.customStemRunners.prefix(3))) { runner in
+            EasyRowLine().padding(.leading, 40)
+            PopoverActionRow(
+                symbol: "terminal",
+                verbatimTitle: String(localized: "\(runner.name) 실행"),
+                truncationMode: .middle
+            ) {
+                close()
+                model.runCustomStemRunner(runner)
+            }
+            .disabled(!model.canImportMIDI)
+        }
+        EasyRowLine().padding(.leading, 40)
+        PopoverActionRow(
+            symbol: "pianokeys",
+            title: "MIDI 가져오기…",
+            subtitle: compact ? nil : "악기별 음표를 가져와요"
+        ) {
+            close()
+            Panels.importMIDI(model)
+        }
+        .disabled(!model.canImportMIDI)
+    }
+
+    private var settingsFooterButton: some View {
+        Button {
+            close()
+            model.showTool(.stems)
+        } label: {
+            HStack(spacing: 4) {
+                Text("스템 설정")
+                Chevron()
+                    .stroke(Color(Theme.sub), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                    .frame(width: 5, height: 8)
+            }
+        }
+        .buttonStyle(TextButtonStyle(size: 12))
     }
 }
 
@@ -2811,6 +3039,9 @@ final class TimelineContentView: NSView {
     override func mouseDown(with e: NSEvent) {
         guard let model else { return }
         window?.makeFirstResponder(self)
+        if let notice = model.checkupNotice, notice != .running {
+            model.checkupNotice = nil
+        }
         let p = convert(e.locationInWindow, from: nil)
         let L = layout
         dragging = false
@@ -3198,8 +3429,16 @@ final class TimelineContentView: NSView {
                 needsDisplay = true
                 return
             }
+            if model.checkupNotice != nil {
+                model.checkupNotice = nil
+                return
+            }
             if model.activePanePage != nil {
                 model.closeTool()
+                return
+            }
+            if model.markDirectSubpageID != nil {
+                model.closeDirectEditSubpage()
                 return
             }
             model.closeMark()
