@@ -494,6 +494,11 @@ private struct TopBarMorePopover: View {
                     model.showShortcuts = true
                 }
                 EasyRowLine()
+                popoverRow(symbol: "sparkles", title: String(localized: "릴리즈 노트")) {
+                    close()
+                    model.presentReleaseNotes()
+                }
+                EasyRowLine()
                 popoverRow(symbol: "info.circle", title: String(localized: "이용 안내 · 모델 고지")) {
                     close()
                     model.showNoticesSheet = true

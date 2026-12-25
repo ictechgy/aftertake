@@ -181,6 +181,7 @@ struct LanguageMenuButton: View {
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var updater: AppUpdater
+    @State private var showReleaseNotes = false
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 8) {
@@ -272,12 +273,27 @@ struct SettingsView: View {
                             title: String(localized: "릴리스 페이지 열기…")
                         )
                     }
+                    EasyRowLine().padding(.leading, 14)
+                    HStack(alignment: .center, spacing: 14) {
+                        Text("최근 버전의 바뀐 내용과 새 기능을 다시 볼 수 있어요.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 8)
+                        Button("릴리즈 노트 보기…") { showReleaseNotes = true }
+                            .buttonStyle(OutlineButtonStyle())
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
             }
         }
         .padding(24)
         .frame(width: 520)
         .background(Color(Theme.canvas))
+        .sheet(isPresented: $showReleaseNotes) {
+            ReleaseNotesSheet(model: model, openedFromUpdate: false)
+        }
     }
 
     private var languageRow: some View {

@@ -1,0 +1,256 @@
+import AppKit
+import SwiftUI
+
+struct ReleaseNoteItem: Equatable, Identifiable {
+    let id: String
+    let symbol: String
+    let title: String
+    let detail: String
+}
+
+struct ReleaseNoteEntry: Equatable, Identifiable {
+    let version: String
+    let summary: String
+    let items: [ReleaseNoteItem]
+    var id: String { version }
+}
+
+/// Bundled release notes and post-update launch policy.
+enum ReleaseNotesCatalog {
+    static let baselineVersion = "0.1.0"
+    static let upcomingFallbackVersion = "0.2.0"
+    static let lastSeenDefaultsKey = "lastSeenReleaseNotesVersion"
+
+    enum LaunchDecision: Equatable {
+        case none
+        case recordSilently(String)
+        case presentAndRecord(String)
+    }
+
+    static func currentBundleVersion(_ info: [String: Any]?) -> String? {
+        guard let raw = info?["CFBundleShortVersionString"] as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = stripPrefix(trimmed)
+        return stripped.isEmpty ? nil : stripped
+    }
+
+    private static func stripPrefix(_ version: String) -> String {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("v") || trimmed.hasPrefix("V") {
+            return String(trimmed.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
+    }
+
+    static func compareVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let a = stripPrefix(lhs).split(separator: ".").map(String.init)
+        let b = stripPrefix(rhs).split(separator: ".").map(String.init)
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let sa = i < a.count ? a[i] : "0"
+            let sb = i < b.count ? b[i] : "0"
+            if let na = Int(sa), let nb = Int(sb) {
+                if na < nb { return .orderedAscending }
+                if na > nb { return .orderedDescending }
+            } else {
+                let cmp = sa.compare(sb, options: .numeric)
+                if cmp != .orderedSame { return cmp }
+            }
+        }
+        return .orderedSame
+    }
+
+    static func evaluateLaunch(
+        currentVersion: String?,
+        lastSeenVersion: String?,
+        hasExistingUserHistory: Bool,
+        isShowingFirstLaunchLanguage: Bool,
+        isDebugRun: Bool,
+        isRunningTests: Bool,
+        isScriptedRun: Bool
+    ) -> LaunchDecision {
+        if isRunningTests || isDebugRun || isScriptedRun { return .none }
+        guard let rawCurrent = currentVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCurrent.isEmpty else { return .none }
+        let current = stripPrefix(rawCurrent)
+        guard !current.isEmpty else { return .none }
+
+        let seen = stripPrefix(lastSeenVersion ?? "")
+        if seen.isEmpty {
+            if !hasExistingUserHistory || isShowingFirstLaunchLanguage {
+                return .recordSilently(current)
+            }
+            if compareVersions(current, baselineVersion) == .orderedDescending {
+                return .presentAndRecord(current)
+            }
+            return .recordSilently(current)
+        }
+        if compareVersions(current, seen) == .orderedDescending {
+            return .presentAndRecord(current)
+        }
+        return .none
+    }
+
+    static func entries(currentVersion: String?) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
+        let normalizedCurrent = currentVersion.map(stripPrefix).flatMap { $0.isEmpty ? nil : $0 }
+        let primaryVersion: String = {
+            if let normalizedCurrent, compareVersions(normalizedCurrent, baselineVersion) == .orderedDescending {
+                return normalizedCurrent
+            }
+            return upcomingFallbackVersion
+        }()
+
+        let primary = ReleaseNoteEntry(
+            version: primaryVersion,
+            summary: String(localized: "마커 편집, 스템 분리 안내, 점검 화면을 더 직관적으로 다듬었어요."),
+            items: [
+                ReleaseNoteItem(
+                    id: "right-panel",
+                    symbol: "sparkles",
+                    title: String(localized: "우측 마커 패널 · AI 요청 개편"),
+                    detail: String(localized: "마커를 열면 AI 요청 카드와 소리 다듬기 칩이 바로 보이고, 이펙트 직접 수정에서 원본·수정본 비교와 되돌아가기가 쉬워졌어요.")
+                ),
+                ReleaseNoteItem(
+                    id: "bulk-edit",
+                    symbol: "checklist",
+                    title: String(localized: "마커 목록 편집 · 다중 삭제"),
+                    detail: String(localized: "목록 헤더의 ‘편집’ 버튼으로 여러 마커를 한 번에 골라 확인 후 삭제하고, ‘되돌리기’나 ⌘Z로 한꺼번에 복구해요.")
+                ),
+                ReleaseNoteItem(
+                    id: "checkup-stems",
+                    symbol: "waveform.badge.magnifyingglass",
+                    title: String(localized: "중앙 곡 점검 카드 & 빠른 스템 팝오버"),
+                    detail: String(localized: "곡 점검 상태를 화면 가운데 카드로 또렷하게 보여 주고, 상단 ‘스템 분리’ 팝오버에서 2·4·6스템과 파일 가져오기를 바로 실행해요.")
+                ),
+                ReleaseNoteItem(
+                    id: "consent-notes",
+                    symbol: "checkmark.shield",
+                    title: String(localized: "읽기 쉬운 스템 안내 & 업데이트 알림"),
+                    detail: String(localized: "로컬 스템 분리 전 모델·학습 데이터·용량을 요약 카드로 한눈에 정리하고, 업데이트 후 새 기능을 바로 안내해요.")
+                ),
+            ]
+        )
+
+        let v010 = ReleaseNoteEntry(
+            version: baselineVersion,
+            summary: String(localized: "AfterTake 첫 공개 릴리스"),
+            items: [
+                ReleaseNoteItem(
+                    id: "v010-compare",
+                    symbol: "waveform",
+                    title: String(localized: "타임라인 파형 · 스펙트로그램 · 마커 A/B 비교"),
+                    detail: String(localized: "거슬리는 구간을 마커로 짚고 숫자 키로 원본과 수정본, 차이 듣기를 즉시 비교해요.")
+                ),
+                ReleaseNoteItem(
+                    id: "v010-ai-stems",
+                    symbol: "cpu",
+                    title: String(localized: "로컬 AI 스템 분리 & MCP AI 연동"),
+                    detail: String(localized: "보컬·4·6스템 로컬 분리, 외부 무손실 스템 가져오기, Claude Code·Codex 등 AI 도구 연동을 지원해요.")
+                ),
+                ReleaseNoteItem(
+                    id: "v010-master",
+                    symbol: "dial.medium",
+                    title: String(localized: "완성본 합성 · 스트리밍 코덱 미리듣기 · 비트 베타"),
+                    detail: String(localized: "선택한 수정본을 자연스럽게 합치고 음량·코덱 변화를 확인한 뒤 저장해요.")
+                ),
+            ]
+        )
+
+        return (primary, [v010])
+    }
+}
+
+/// Clean post-update "What's New" sheet (also opened manually from `⋯`, Help menu, and Settings).
+struct ReleaseNotesSheet: View {
+    @ObservedObject var model: AppModel
+    var openedFromUpdate: Bool = false
+    @Environment(\.dismiss) private var dismiss
+    @State private var showPrevious = false
+
+    var body: some View {
+        let content = ReleaseNotesCatalog.entries(
+            currentVersion: ReleaseNotesCatalog.currentBundleVersion(Bundle.main.infoDictionary)
+        )
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                AppIconMark(size: 40)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(openedFromUpdate ? String(localized: "AfterTake의 새로운 기능") : String(localized: "릴리즈 노트"))
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                        ToolBadge(text: "v\(content.primary.version)", monospaced: true)
+                        if openedFromUpdate {
+                            ToolBadge(text: String(localized: "업데이트됨"), tint: Theme.waveNow)
+                        }
+                    }
+                    Text(verbatim: content.primary.summary)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    EasyGroup {
+                        ForEach(Array(content.primary.items.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 { EasyRowLine() }
+                            releaseItemRow(item)
+                        }
+                    }
+                    ForEach(content.previous) { prev in
+                        ToolDisclosure(title: "이전 버전", summary: "v\(prev.version)", isOpen: $showPrevious) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(prev.items.enumerated()), id: \.element.id) { idx, item in
+                                    if idx > 0 { EasyRowLine() }
+                                    releaseItemRow(item, compact: true)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.bottom, 2)
+            }
+            .frame(maxHeight: 380)
+
+            HStack(spacing: 10) {
+                Button("전체 릴리스 노트 (GitHub)…") {
+                    NSWorkspace.shared.open(AppLinks.releases)
+                }
+                .buttonStyle(OutlineButtonStyle(tall: true))
+                Spacer(minLength: 8)
+                Button("확인") { dismiss() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
+        .background(Color(Theme.canvas))
+    }
+
+    private func releaseItemRow(_ item: ReleaseNoteItem, compact: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            ToolIconBadge(symbol: item.symbol)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: item.title)
+                    .font(.system(size: compact ? 13 : 13.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: item.detail)
+                    .font(.system(size: compact ? 12 : 12.5))
+                    .foregroundStyle(Color(Theme.sub))
+                    .lineSpacing(2.5)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, compact ? 10 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

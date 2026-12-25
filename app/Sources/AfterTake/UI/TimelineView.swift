@@ -328,6 +328,7 @@ final class TimelineContainer: NSView {
     let overlay: PlayheadOverlay
     private let takeHost = PassThroughView()
     private let takeBar: NSHostingView<TakeBar>
+    let bandBar: NSHostingView<SpectrogramBandBar>
     private let stageToggle: NSHostingView<StageControlBar>
     private weak var model: AppModel?
     private var bag = Set<AnyCancellable>()
@@ -340,22 +341,32 @@ final class TimelineContainer: NSView {
         content = TimelineContentView(model: model)
         overlay = PlayheadOverlay(content: content)
         takeBar = NSHostingView(rootView: TakeBar(model: model))
+        bandBar = NSHostingView(rootView: SpectrogramBandBar(model: model))
         stageToggle = NSHostingView(rootView: StageControlBar(model: model))
         super.init(frame: .zero)
         addSubview(content)
         addSubview(overlay)
         takeBar.sizingOptions = []
+        bandBar.sizingOptions = []
+        bandBar.isHidden = true
         takeHost.wantsLayer = true
         takeHost.layer?.masksToBounds = true
         takeHost.addSubview(takeBar)
+        takeHost.addSubview(bandBar)
         addSubview(takeHost)
         stageToggle.sizingOptions = []
         addSubview(stageToggle)
         content.lanesMoved = { [weak self] in self?.placeControls() }
         let redraw: () -> Void = { [weak self] in self?.content.needsDisplay = true; self?.overlay.needsDisplay = true }
         let later = { (_: Any) in DispatchQueue.main.async(execute: redraw) }
+        let relocate = { [weak self] (_: Any) in
+            DispatchQueue.main.async {
+                self?.placeControls()
+                redraw()
+            }
+        }
         model.$marks.sink(receiveValue: later).store(in: &bag)
-        model.$selection.sink(receiveValue: later).store(in: &bag)
+        model.$selection.sink(receiveValue: relocate).store(in: &bag)
         model.$adHocLoopRange.sink(receiveValue: later).store(in: &bag)
         // after the detail stage has opened (its own sink scrolls to the top first) and the view has laid out:
         // two turns of the main queue, then the layout read fresh
@@ -475,7 +486,8 @@ final class TimelineContainer: NSView {
         model.$checkup.sink(receiveValue: later).store(in: &bag)             // overview draws the found places
         model.$dismissedFindings.sink(receiveValue: later).store(in: &bag)
         model.$searches.sink(receiveValue: later).store(in: &bag)
-        model.$selectionBand.sink(receiveValue: later).store(in: &bag)
+        model.$selectionBand.sink(receiveValue: relocate).store(in: &bag)
+        model.$bandSolo.sink(receiveValue: relocate).store(in: &bag)
         model.$dismissedSuggestions.sink(receiveValue: later).store(in: &bag)
         model.$stems.sink { [weak self] _ in
             DispatchQueue.main.async {
@@ -549,7 +561,54 @@ final class TimelineContainer: NSView {
     private func placeControls() {
         placeStageToggle()
         placeTakeBar()
+        placeBandBar()
         reportSpotlightRects(immediate: false)
+    }
+
+    private func placeBandBar() {
+        guard let model,
+              content.isDetailOpen,
+              model.spectrumShown,
+              !content.isDraggingSpectrogramBox,
+              let sel = model.selection, sel.upperBound > sel.lowerBound,
+              let band = model.selectionBand,
+              let lane = content.layout.spectroLanes.first,
+              takeHost.bounds.width > 40,
+              takeHost.bounds.height > 36 else {
+            bandBar.isHidden = true
+            return
+        }
+        let L = content.layout
+        let top = L.pinnedHeight
+        let box = content.bandRect(sel.lowerBound, sel.upperBound, band, lane)
+        let bx0 = box.minX - content.detailGutter
+        let bx1 = box.maxX - content.detailGutter
+        let by0 = box.minY - top
+        let by1 = box.maxY - top
+        let safeTop: CGFloat = (!takeBar.isHidden && L.takeHeaderRect.maxY > top) ? max(4, L.takeHeaderRect.maxY - top + 4) : 4
+        guard bx1 > 8, bx0 < takeHost.bounds.width - 8, by1 > safeTop, by0 < takeHost.bounds.height - 8 else {
+            bandBar.isHidden = true
+            return
+        }
+        bandBar.layoutSubtreeIfNeeded()
+        let fit = bandBar.fittingSize
+        let w = max(fit.width, 220)
+        let h = max(fit.height, 34)
+        let visX0 = max(0, bx0)
+        let visX1 = min(takeHost.bounds.width, bx1)
+        let midX = (visX0 + visX1) / 2
+        let xPos = min(max(6, midX - w / 2), max(6, takeHost.bounds.width - w - 6))
+        let safeBottom = max(safeTop, takeHost.bounds.height - h - 6)
+        let yPos: CGFloat
+        if by1 + 6 <= safeBottom {
+            yPos = max(safeTop, by1 + 6)
+        } else if by0 - h - 6 >= safeTop {
+            yPos = by0 - h - 6
+        } else {
+            yPos = min(max(safeTop, by1 - h - 6), safeBottom)
+        }
+        bandBar.frame = CGRect(x: round(xPos), y: round(yPos), width: ceil(w), height: ceil(h))
+        bandBar.isHidden = false
     }
 
     private func rectApproxEqual(_ a: CGRect, _ b: CGRect) -> Bool {
@@ -980,6 +1039,81 @@ private final class PassThroughView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let v = super.hitTest(point)
         return v === self ? nil : v
+    }
+}
+
+struct SpectrogramBandBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if let band = model.selectionBand, let sel = model.selection, sel.upperBound > sel.lowerBound {
+            HStack(spacing: 6) {
+                Text(verbatim: Fmt.band(band))
+                    .font(Theme.digits(11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.hudInk).opacity(0.82))
+                    .lineLimit(1)
+                    .fixedSize()
+                Button {
+                    model.addMark()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("이 영역 마커 만들기")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color(Theme.hud))
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(Theme.hudInk)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(String(localized: "선택한 시간·주파수 영역으로 마커 만들기 (M)"))
+                .accessibilityIdentifier("spectrogram.createBandMark")
+
+                Button {
+                    model.toggleBandSolo()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: model.bandSolo ? "speaker.wave.2.fill" : "headphones")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(model.bandSolo ? String(localized: "대역 듣는 중") : String(localized: "대역만 듣기"))
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color(Theme.hudInk))
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color(Theme.hudInk).opacity(model.bandSolo ? 0.26 : 0.13)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(String(localized: "선택한 주파수 대역만 듣기 (B)"))
+
+                Button {
+                    model.clearSpectrogramSelection()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Color(Theme.hudInk).opacity(0.75))
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(String(localized: "영역 선택 해제 (Esc)"))
+                .accessibilityLabel(String(localized: "영역 선택 해제"))
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 6)
+            .frame(height: 34)
+            .studioHUD()
+            .fixedSize()
+        }
     }
 }
 
@@ -1478,9 +1612,12 @@ final class TimelineContentView: NSView {
         clampVerticalScroll()
     }
 
+    var isDraggingSpectrogramBox: Bool { dragging && boxLane != nil }
+
     private func redrawAll() {
         needsDisplay = true
         superview?.subviews.forEach { $0.needsDisplay = true }
+        lanesMoved?()
     }
 
     func fitAll() { pps = minPPS; viewStart = 0; redrawAll() }
@@ -2812,7 +2949,7 @@ final class TimelineContentView: NSView {
         return r.minY + CGFloat(1 - frac) * r.height
     }
 
-    private func bandRect(_ a: Double, _ b: Double, _ band: ClosedRange<Double>, _ r: CGRect) -> CGRect {
+    func bandRect(_ a: Double, _ b: Double, _ band: ClosedRange<Double>, _ r: CGRect) -> CGRect {
         var x0 = x(a), x1 = x(b)
         if x1 - x0 < 6 { let m = (x0 + x1) / 2; x0 = m - 3; x1 = m + 3 }
         let top = y(forHz: band.upperBound, in: r), bottom = y(forHz: band.lowerBound, in: r)
@@ -3261,8 +3398,9 @@ final class TimelineContentView: NSView {
     override func mouseUp(with e: NSEvent) {
         guard let model else { return }
         defer {
-            dragStart = nil; draggingMark = nil; boxStartY = nil; boxLane = nil
+            dragging = false; dragStart = nil; draggingMark = nil; boxStartY = nil; boxLane = nil
             overviewDrag = false; topDrag = false; waveDrag = false; easyRulerDrag = false
+            lanesMoved?()
         }
         if overviewDrag {
             NSCursor.openHand.set()
@@ -3461,7 +3599,15 @@ final class TimelineContentView: NSView {
                 boxLane = nil
                 model.selection = nil
                 model.selectionBand = nil
+                model.applyBand()
                 needsDisplay = true
+                lanesMoved?()
+                return
+            }
+            if model.selectionBand != nil {
+                model.clearSpectrogramSelection()
+                needsDisplay = true
+                lanesMoved?()
                 return
             }
             if model.checkupNotice != nil {

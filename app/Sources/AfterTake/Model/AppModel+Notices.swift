@@ -12,7 +12,7 @@ extension AppModel {
     var anyModalOrAlertOpen: Bool {
         showSetupGuide || showReleaseChecklist || showSaveSheet || showShortcuts
             || showLinkSheet || showingImportStemsSheet || showingCustomStemRunnersSheet
-            || showNoticesSheet || showHelpSheet || vocalRetakeMark != nil
+            || showNoticesSheet || showReleaseNotesSheet || showHelpSheet || vocalRetakeMark != nil
             || pendingStemAction != nil || showBeatBetaAlert || showLinkComingSoonAlert
             || showFirstLaunchLanguageSheet || showLanguageRelaunchAlert
             || pendingDeleteMarksPrompt != nil
@@ -60,5 +60,43 @@ extension AppModel {
     /// 휴대폰 앱 연결 (the ⋯ menu, 도움말 → iPhone 연결): not offered yet, so a 준비 중 notice. LinkSheet stays for later.
     func openPhoneLink() {
         showLinkComingSoonAlert = true
+    }
+
+    func presentReleaseNotes(fromUpdate: Bool = false) {
+        releaseNotesOpenedFromUpdate = fromUpdate
+        showReleaseNotesSheet = true
+    }
+
+    @discardableResult
+    func evaluateLaunchReleaseNotes(
+        infoDictionary: [String: Any]? = Bundle.main.infoDictionary,
+        defaults: UserDefaults = .standard,
+        hasExistingUserHistory: Bool,
+        isShowingFirstLaunchLanguage: Bool,
+        isDebugRun: Bool = AppModel.debugRun,
+        isRunningTests: Bool = AppModel.underTest,
+        isScriptedRun: Bool = ProcessInfo.processInfo.environment["AFTERTAKE_SCRIPT"] != nil
+    ) -> ReleaseNotesCatalog.LaunchDecision {
+        let current = ReleaseNotesCatalog.currentBundleVersion(infoDictionary)
+        let lastSeen = defaults.string(forKey: ReleaseNotesCatalog.lastSeenDefaultsKey)
+        let decision = ReleaseNotesCatalog.evaluateLaunch(
+            currentVersion: current,
+            lastSeenVersion: lastSeen,
+            hasExistingUserHistory: hasExistingUserHistory,
+            isShowingFirstLaunchLanguage: isShowingFirstLaunchLanguage,
+            isDebugRun: isDebugRun,
+            isRunningTests: isRunningTests,
+            isScriptedRun: isScriptedRun
+        )
+        switch decision {
+        case .none:
+            break
+        case .recordSilently(let version):
+            defaults.set(version, forKey: ReleaseNotesCatalog.lastSeenDefaultsKey)
+        case .presentAndRecord(let version):
+            defaults.set(version, forKey: ReleaseNotesCatalog.lastSeenDefaultsKey)
+            presentReleaseNotes(fromUpdate: true)
+        }
+        return decision
     }
 }

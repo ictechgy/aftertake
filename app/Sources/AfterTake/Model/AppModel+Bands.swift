@@ -27,6 +27,13 @@ extension AppModel {
         setMarkBand(id, fmin: nil, fmax: nil, actionName: String(localized: "대역 지우기"), toast: String(localized: "대역 지움"))
     }
 
+    func clearSpectrogramSelection() {
+        selection = nil
+        selectionBand = nil
+        applyBand()
+        selectionChanged()
+    }
+
     private func setMarkBand(_ id: String, fmin: Double?, fmax: Double?, actionName: String, toast: String? = nil) {
         guard let cur = marks.first(where: { $0.id == id }) else { return }
         let oldMin = cur.fmin, oldMax = cur.fmax

@@ -43,7 +43,7 @@ struct TermsAndNoticesSheet: View {
                     .textSelection(.enabled)
                 Spacer()
                 Button("닫기") { dismiss() }
-                    .buttonStyle(TextButtonStyle())
+                    .buttonStyle(OutlineButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
 

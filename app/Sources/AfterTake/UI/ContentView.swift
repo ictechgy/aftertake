@@ -37,17 +37,22 @@ struct ContentView: View {
         )
     }
 
-    private var fourStemNoticeText: String {
-        switch model.stemFourModel {
-        case "subroformer":
-            return String(localized: "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, MUSDB18-HQ 100곡과 내부 500곡이 학습 데이터에 포함되어 있어요. 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
-        case "scnet":
-            return String(localized: "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었어요. 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
-        case "hybrid":
-            return String(localized: "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 480 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.")
-        default:
-            return String(localized: "HTDemucs(보컬·드럼·베이스·그 밖)는 코드만 MIT이고 가중치는 연구·과학 목적 전용(#327, MUSDB18)이에요. 제3자 저장소(Hugging Face, 약 160 MB)에서 사용자 선택으로 내려받으며, 상업 음원 발매용으로는 권장하지 않습니다.")
-        }
+    private var localStemConsentBinding: Binding<AppModel.PendingStemAction?> {
+        Binding(
+            get: {
+                switch model.pendingStemAction {
+                case .localVocals, .localFourStems, .localSixStems:
+                    return model.pendingStemAction
+                case .restoreBackup, nil:
+                    return nil
+                }
+            },
+            set: { newValue in
+                if newValue == nil, model.pendingStemAction != .restoreBackup {
+                    model.pendingStemAction = nil
+                }
+            }
+        )
     }
 
     private var anySheetOpen: Bool { model.anyModalOrAlertOpen }
@@ -209,27 +214,33 @@ struct ContentView: View {
         .sheet(isPresented: $model.showNoticesSheet) {
             TermsAndNoticesSheet(model: model)
         }
+        .sheet(isPresented: $model.showReleaseNotesSheet, onDismiss: {
+            model.releaseNotesOpenedFromUpdate = false
+            maybeStartSpotlightTour()
+            maybeStartLibraryTour()
+        }) {
+            ReleaseNotesSheet(model: model, openedFromUpdate: model.releaseNotesOpenedFromUpdate)
+        }
         .sheet(item: $model.vocalRetakeMark) { mark in
             VocalRetakeSheet(model: model, mark: mark)
         }
-        .confirmationDialog(String(localized: "로컬 보컬 분리 (Kim · 데이터셋 안내)"), isPresented: stemActionBinding(.localVocals), titleVisibility: .visible) {
-            Button("안내 확인하고 분리") {
-                model.pendingStemAction = nil
-                model.separateLocalStems(mode: "vocals", acceptResearchWeights: true)
-            }
-            Button("이용 안내 · 모델 고지 보기…") {
-                model.pendingStemAction = nil
-                model.showNoticesSheet = true
-            }
-            Button("취소", role: .cancel) { model.pendingStemAction = nil }
-        } message: {
-            let parts = model.stems?.present ?? []
-            let provenance = stemsProvenance(model.stems?.source)
-            if parts.isEmpty {
-                Text("Kim MelBand RoFormer 가중치는 2026-04-22에 MIT로 재라이선스되었으나, 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face, 약 435 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 상업 발매곡은 필요 시 DAW/상용 도구의 무손실 WAV 스템 가져오기를 사용하세요.")
-            } else {
-                Text("지금 쓰던 스템(\(provenance))을 이 Mac에서 나눈 보컬·반주로 바꿔요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 지금 스템은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.")
-            }
+        .sheet(item: localStemConsentBinding) { action in
+            StemSeparationConsentSheet(
+                model: model,
+                action: action,
+                onConfirm: {
+                    let mode = StemConsentSpec.spec(for: action, fourStemModel: model.stemFourModel)?.engineMode ?? "vocals"
+                    model.pendingStemAction = nil
+                    model.separateLocalStems(mode: mode, acceptResearchWeights: true)
+                },
+                onOpenNotices: {
+                    model.pendingStemAction = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        model.showNoticesSheet = true
+                    }
+                },
+                onCancel: { model.pendingStemAction = nil }
+            )
         }
         .confirmationDialog(String(localized: "이전 스템으로 되돌리기"), isPresented: stemActionBinding(.restoreBackup), titleVisibility: .visible) {
             Button("이전 스템으로 되돌리기") {
@@ -240,32 +251,6 @@ struct ContentView: View {
         } message: {
             let provenance = stemsProvenance(model.stems?.source)
             Text("지금 스템(\(provenance))을 지우고 보관해 둔 \(model.stems?.backup.map(backupLabel) ?? "")으로 되돌려요. 원곡, 마커, 이미 만든 수정본은 그대로 남아요.")
-        }
-        .confirmationDialog(String(localized: "연구용·데이터셋 안내 확인 후 4스템 나누기"), isPresented: stemActionBinding(.localFourStems), titleVisibility: .visible) {
-            Button("동의하고 나누기") {
-                model.pendingStemAction = nil
-                model.separateLocalStems(mode: "4stems", acceptResearchWeights: true)
-            }
-            Button("이용 안내 · 모델 고지 보기…") {
-                model.pendingStemAction = nil
-                model.showNoticesSheet = true
-            }
-            Button("취소", role: .cancel) { model.pendingStemAction = nil }
-        } message: {
-            Text(fourStemNoticeText)
-        }
-        .confirmationDialog(String(localized: "6스템 분리 (연구용) 안내"), isPresented: stemActionBinding(.localSixStems), titleVisibility: .visible) {
-            Button("연구용으로 동의하고 나누기") {
-                model.pendingStemAction = nil
-                model.separateLocalStems(mode: "6stems", acceptResearchWeights: true)
-            }
-            Button("이용 안내 · 모델 고지 보기…") {
-                model.pendingStemAction = nil
-                model.showNoticesSheet = true
-            }
-            Button("취소", role: .cancel) { model.pendingStemAction = nil }
-        } message: {
-            Text(Self.sixStemNoticeText)
         }
         .alert(
             model.pendingDeleteMarksPrompt.map { prompt in
@@ -301,9 +286,7 @@ struct ContentView: View {
     }
 
     /// 6스템 분리 (연구용): what the user agrees to before HTDemucs-6s is downloaded.
-    static var sixStemNoticeText: String {
-        String(localized: "보컬·드럼·베이스·기타·건반·그 밖, 6개로 나눠요. HTDemucs-6s 가중치는 연구·과학 목적 전용(facebookresearch/demucs#327)이고, 기타·건반은 Meta 내부 CC-BY-NC(비상업) 데이터로도 학습됐어요. 연구·시험용으로만 쓰고, 상업 발매곡에는 DAW나 상용 도구에서 만든 외부 무손실 WAV 스템을 가져와 쓰세요. Apple Silicon Mac(MLX)에서만 돌아가며, 처음에 제3자 저장소(Hugging Face, 약 105 MB)에서 내려받아요.")
-    }
+    static var sixStemNoticeText: String { StemConsentSpec.sixStemDetailNotice }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         model.resolveDrop(providers)
@@ -485,6 +468,10 @@ struct ContentView: View {
             ) {
                 model.showFirstLaunchLanguageSheet = true
             }
+            model.evaluateLaunchReleaseNotes(
+                hasExistingUserHistory: languagePromptSeen || libraryTourSeen || spotlightTourSeen || introSeen || !Paths.listProjects().isEmpty,
+                isShowingFirstLaunchLanguage: model.showFirstLaunchLanguageSheet
+            )
             maybeStartSpotlightTour()
             maybeStartLibraryTour()
         }

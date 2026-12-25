@@ -174,6 +174,8 @@ final class AppModel: ObservableObject {
     /// opening another existing beat does not raise it again until the app is restarted.
     var beatBetaSeenThisSession = false
     @Published var showNoticesSheet = false
+    @Published var showReleaseNotesSheet = false
+    @Published var releaseNotesOpenedFromUpdate = false
     @Published var showHelpSheet = false
     @Published var activePanePage: PanePage? = MasterSection.debugOpen ? .master : nil
     struct DeleteMarksPrompt: Equatable {

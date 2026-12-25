@@ -68,9 +68,9 @@ struct CustomStemRunnersSheet: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("외부 스템 러너")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 16.5, weight: .bold))
                         .foregroundStyle(Color(Theme.ink))
-                    Text("앱 번들을 바꾸지 않고 격리 폴더(Application Support/AfterTake/runners/)에 외부 분리기를 설치하거나 직접 등록해 실행해요.")
+                    Text("추가 분리 도구를 격리 폴더에 간편 설치하거나 직접 등록해 실행해요.")
                         .font(.system(size: 12))
                         .foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
@@ -177,23 +177,21 @@ struct CustomStemRunnersSheet: View {
                 clearFields()
             }
         }
-        .alert(
-            pendingInstall.map { installDialogTitle($0) } ?? "",
-            isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } }),
-            presenting: pendingInstall
-        ) { runner in
-            Button(installButtonTitle(runner)) {
-                pendingInstall = nil
-                model.installManagedStemRunner(runner, acceptNonCommercial: runner.non_commercial_only)
-            }
-            if let url = URL(string: runner.terms_url) {
-                Button("약관·출처 열기") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            Button("취소", role: .cancel) { pendingInstall = nil }
-        } message: { runner in
-            Text(installDialogMessage(runner))
+        .sheet(item: $pendingInstall) { runner in
+            ManagedRunnerInstallConsentSheet(
+                runner: runner,
+                confirmTitle: installButtonTitle(runner),
+                onConfirm: {
+                    pendingInstall = nil
+                    model.installManagedStemRunner(runner, acceptNonCommercial: runner.non_commercial_only)
+                },
+                onOpenTerms: {
+                    if let url = URL(string: runner.terms_url) {
+                        NSWorkspace.shared.open(url)
+                    }
+                },
+                onCancel: { pendingInstall = nil }
+            )
         }
         .alert(
             pendingUninstall.map { $0.installed ? String(localized: "외부 러너 제거") : String(localized: "남은 설치 파일 정리") } ?? "",
@@ -252,24 +250,27 @@ struct CustomStemRunnersSheet: View {
 
     private var easyInstallView: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Card {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("격리 설치 · 라이선스 안내")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                    Text("선택한 러너는 공식 출처에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치돼요. 첫 설치 시 PyTorch 등 의존성 때문에 수 분이 걸릴 수 있으며, 언제든 제거할 수 있어요.")
-                        .font(.system(size: 11.5))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "folder.badge.gearshape")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.sub))
+                        .padding(.top, 1)
+                    Text("공식 출처에서 격리 폴더(Application Support/AfterTake/runners)에 설치되며 언제든 제거할 수 있어요.")
+                        .font(.system(size: 12))
                         .foregroundStyle(Color(Theme.sub))
                         .fixedSize(horizontal: false, vertical: true)
-                    if !AppModel.allowNonCommercialRunnerInstall {
-                        Text("이 빌드에서는 비상업·연구 전용 외부 러너(DeFormer, Demucs CLI) 설치가 비활성화되어 있어요.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Color(Theme.accentText))
-                    }
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if !AppModel.allowNonCommercialRunnerInstall {
+                    Text("이 빌드에서는 비상업·연구 전용 외부 러너(DeFormer, Demucs CLI) 설치가 비활성화되어 있어요.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.accentText))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color(Theme.well)))
 
             if model.loadingManagedRunners && model.managedStemRunners.isEmpty {
                 HStack(spacing: 8) {
@@ -303,43 +304,124 @@ struct CustomStemRunnersSheet: View {
         .padding(.bottom, 2)
     }
 
+    struct RunnerCardPresentation: Equatable {
+        let title: String
+        let variantTag: String?
+        let capabilityBadge: String
+        let licenseBadge: String
+        let isRestricted: Bool
+        let headline: String
+        let footnote: String?
+    }
+
+    static func presentation(for runner: ManagedStemRunnerStatus) -> RunnerCardPresentation {
+        switch runner.id {
+        case "deformer-m":
+            return RunnerCardPresentation(
+                title: "DeFormer-M",
+                variantTag: String(localized: "12스템 · 고품질"),
+                capabilityBadge: String(localized: "최대 10레인"),
+                licenseBadge: String(localized: "비상업 CC-BY-NC-4.0"),
+                isRestricted: true,
+                headline: String(localized: "드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요."),
+                footnote: String(localized: "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
+            )
+        case "deformer-s":
+            return RunnerCardPresentation(
+                title: "DeFormer-S",
+                variantTag: String(localized: "12스템 · 경량"),
+                capabilityBadge: String(localized: "최대 10레인"),
+                licenseBadge: String(localized: "비상업 CC-BY-NC-4.0"),
+                isRestricted: true,
+                headline: String(localized: "DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요."),
+                footnote: String(localized: "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
+            )
+        case "audio-separator":
+            return RunnerCardPresentation(
+                title: "audio-separator",
+                variantTag: String(localized: "다중 모델 CLI"),
+                capabilityBadge: "RoFormer · MDX",
+                licenseBadge: String(localized: "코드 MIT"),
+                isRestricted: false,
+                headline: String(localized: "RoFormer·MDX 등 다양한 분리 체크포인트를 골라 실행하는 오픈소스 CLI예요."),
+                footnote: String(localized: "모델별 가중치 라이선스 개별 확인 · 첫 설치 시 Xcode Command Line Tools 필요")
+            )
+        case "demucs-cli":
+            return RunnerCardPresentation(
+                title: "Demucs CLI",
+                variantTag: String(localized: "4·6스템 (htdemucs)"),
+                capabilityBadge: String(localized: "4 · 6스템"),
+                licenseBadge: String(localized: "연구 전용 #327"),
+                isRestricted: true,
+                headline: String(localized: "PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요."),
+                footnote: String(localized: "코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가")
+            )
+        default:
+            let license: String = {
+                if runner.code_license.uppercased().contains("NC") {
+                    return String(localized: "비상업 \(runner.code_license)")
+                } else if runner.isRestricted {
+                    return String(localized: "연구 전용")
+                }
+                return runner.code_license
+            }()
+            return RunnerCardPresentation(
+                title: runner.name,
+                variantTag: nil,
+                capabilityBadge: runner.stems_label,
+                licenseBadge: license,
+                isRestricted: runner.isRestricted,
+                headline: runner.summary,
+                footnote: nil
+            )
+        }
+    }
+
     private func managedRunnerCard(_ runner: ManagedStemRunnerStatus) -> some View {
         let isInstalling = model.installingRunnerID == runner.id
         let otherInstalling = model.installingRunnerID != nil && !isInstalling
-        // the entry this install wrote (managed-<id> when the user's own entry had the runner's ID), never a
-        // hand-made one that happens to share the name
         let registered = Self.managedRegistration(runner, in: model.customStemRunners)
         let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
-        return Card {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(verbatim: runner.name)
-                        .font(.system(size: 13.5, weight: .semibold))
+        let p = Self.presentation(for: runner)
+        return EasyGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(verbatim: p.title)
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(Color(Theme.ink))
-                    Spacer(minLength: 4)
-                    ToolBadge(text: runner.stems_label)
-                    licenseBadge(runner)
-                }
-
-                Text(verbatim: runner.summary)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color(Theme.sub))
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 8) {
-                    statusPill(runner, installedSizeMB: runner.installed_bytes / (1024 * 1024))
-                    if !runner.installed {
-                        Text(String(localized: "예상 용량 약 \(sizeGB)"))
-                            .font(.system(size: 11))
+                        .lineLimit(1)
+                    if let tag = p.variantTag {
+                        Text(verbatim: tag)
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(Color(Theme.sub))
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
-                    if let url = URL(string: runner.source_url) {
-                        Link("공식 저장소", destination: url)
-                            .font(.system(size: 11.5))
+                    Spacer(minLength: 6)
+                    if !p.capabilityBadge.isEmpty {
+                        ToolBadge(text: p.capabilityBadge)
                     }
+                    ToolBadge(text: p.licenseBadge, tint: p.isRestricted ? Theme.caution : nil)
                 }
 
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: p.headline)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(Theme.ink))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let footnote = p.footnote {
+                        Text(verbatim: footnote)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            EasyRowLine()
+
+            Group {
                 if isInstalling {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -348,96 +430,106 @@ struct CustomStemRunnersSheet: View {
                             .foregroundStyle(Color(Theme.sub))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 6)
                         Button("취소") {
                             model.cancelManagedRunnerInstall()
                         }
                         .buttonStyle(OutlineButtonStyle())
                     }
                 } else if runner.partial && !runner.installed {
-                    VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
                         Label("설치가 끝나지 않았거나 일부 파일이 손상됐어요.", systemImage: "exclamationmark.triangle.fill")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color(Theme.accentText))
+                            .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 8) {
-                            Button("복구·재설치…") {
-                                pendingInstall = runner
-                            }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .disabled(otherInstalling)
-                            Spacer()
-                            Button("잔여 파일 정리…", role: .destructive) {
-                                pendingUninstall = runner
-                            }
-                            .buttonStyle(TextButtonStyle())
-                            .disabled(otherInstalling)
+                        Spacer(minLength: 8)
+                        Button("잔여 파일 정리…", role: .destructive) {
+                            pendingUninstall = runner
                         }
+                        .buttonStyle(TextButtonStyle())
+                        .disabled(otherInstalling)
+                        Button("복구·재설치…") {
+                            pendingInstall = runner
+                        }
+                        .buttonStyle(OutlineButtonStyle())
+                        .disabled(otherInstalling)
                     }
                 } else {
-                    HStack(spacing: 8) {
-                        if runner.installed, let reg = registered {
-                            Button("바로 실행") {
-                                dismiss()
-                                model.runCustomStemRunner(reg)
+                    HStack(alignment: .center, spacing: 10) {
+                        HStack(spacing: 6) {
+                            statusPill(runner, installedSizeMB: runner.installed_bytes / (1024 * 1024))
+                            if !runner.installed {
+                                Text(verbatim: "· " + String(localized: "약 \(sizeGB)"))
+                                    .font(Theme.digits(11.5))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .disabled(model.meta == nil || busy || otherInstalling)
-                            Button("설정 편집") {
-                                selectedID = reg.id
-                                loadRunner(reg)
-                                tab = Tab.advanced.rawValue
+                            if let url = URL(string: runner.source_url) {
+                                Text(verbatim: "·")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(Color(Theme.sub))
+                                Link("공식 저장소 ↗", destination: url)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Color(Theme.sub))
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(OutlineButtonStyle())
-                            Spacer()
-                            Button("제거…", role: .destructive) {
-                                pendingUninstall = runner
-                            }
-                            .buttonStyle(TextButtonStyle())
-                            .disabled(otherInstalling)
-                        } else {
-                            Button("설치…") {
-                                pendingInstall = runner
-                            }
-                            .buttonStyle(PrimaryButtonStyle())
-                            .disabled(otherInstalling)
-                            if let sysExe = runner.system_executable, !sysExe.isEmpty {
-                                Button(Self.systemRunnerButtonTitle(runner)) {
-                                    switch Self.systemRunnerRoute(runner) {
-                                    case .advanced: openDetectedInAdvanced(runner)
-                                    case .consent: pendingSystemRegister = runner
-                                    case .register: model.registerDetectedSystemRunner(runner)
-                                    }
-                                }
-                                .buttonStyle(OutlineButtonStyle())
-                                .disabled(otherInstalling)
-                                .help(sysExe)
-                            }
-                            Spacer()
-                            if runner.installed {
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        HStack(spacing: 8) {
+                            if runner.installed, let reg = registered {
                                 Button("제거…", role: .destructive) {
                                     pendingUninstall = runner
                                 }
                                 .buttonStyle(TextButtonStyle())
+                                .disabled(otherInstalling)
+                                Button("설정 편집") {
+                                    selectedID = reg.id
+                                    loadRunner(reg)
+                                    tab = Tab.advanced.rawValue
+                                }
+                                .buttonStyle(OutlineButtonStyle())
+                                Button("바로 실행") {
+                                    dismiss()
+                                    model.runCustomStemRunner(reg)
+                                }
+                                .buttonStyle(PrimaryButtonStyle())
+                                .disabled(model.meta == nil || busy || otherInstalling)
+                            } else {
+                                if let sysExe = runner.system_executable, !sysExe.isEmpty {
+                                    Button(Self.systemRunnerButtonTitle(runner)) {
+                                        switch Self.systemRunnerRoute(runner) {
+                                        case .advanced: openDetectedInAdvanced(runner)
+                                        case .consent: pendingSystemRegister = runner
+                                        case .register: model.registerDetectedSystemRunner(runner)
+                                        }
+                                    }
+                                    .buttonStyle(OutlineButtonStyle())
+                                    .disabled(otherInstalling)
+                                    .help(sysExe)
+                                }
+                                if runner.installed {
+                                    Button("제거…", role: .destructive) {
+                                        pendingUninstall = runner
+                                    }
+                                    .buttonStyle(TextButtonStyle())
+                                    .disabled(otherInstalling)
+                                }
+                                Button("설치…") {
+                                    pendingInstall = runner
+                                }
+                                .buttonStyle(OutlineButtonStyle())
                                 .disabled(otherInstalling)
                             }
                         }
                     }
                 }
             }
-            .padding(13)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    @ViewBuilder
-    private func licenseBadge(_ runner: ManagedStemRunnerStatus) -> some View {
-        if runner.code_license.uppercased().contains("NC") {
-            ToolBadge(text: String(localized: "비상업 \(runner.code_license)"))
-        } else if runner.isRestricted {
-            ToolBadge(text: String(localized: "연구 전용"))
-        } else {
-            ToolBadge(text: runner.code_license)
+            .background(Color(Theme.well).opacity(0.45))
         }
     }
 
@@ -487,23 +579,6 @@ struct CustomStemRunnersSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Color(Theme.sub))
         }
-    }
-
-    private func installDialogTitle(_ runner: ManagedStemRunnerStatus) -> String {
-        runner.non_commercial_only
-            ? String(localized: "비상업·연구 전용 외부 러너 설치: \(runner.name)")
-            : String(localized: "외부 러너 설치: \(runner.name)")
-    }
-
-    private func installDialogMessage(_ runner: ManagedStemRunnerStatus) -> String {
-        let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
-        if runner.non_commercial_only && runner.code_license.uppercased().contains("NC") {
-            return String(localized: "이 러너의 코드와 모델 가중치는 \(runner.code_license)(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(\(runner.source_url), Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 \(sizeGB)). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다.")
-        }
-        if runner.non_commercial_only {
-            return String(localized: "이 러너의 코드는 \(runner.code_license)이지만 모델 가중치(\(runner.weights_license))는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(\(runner.source_url))에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 \(sizeGB)). 결과 스템은 항상 연구용 스템으로 표시됩니다.")
-        }
-        return String(localized: "공식 출처(\(runner.source_url))에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 \(sizeGB)). 코드 라이선스: \(runner.code_license) / 모델 가중치: \(runner.weights_license). 결과물의 이용 조건 확인 책임은 사용자에게 있습니다.")
     }
 
     private var advancedEditorView: some View {
@@ -746,5 +821,131 @@ struct CustomStemRunnersSheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+struct ManagedRunnerInstallConsentSheet: View {
+    let runner: ManagedStemRunnerStatus
+    let confirmTitle: String
+    let onConfirm: () -> Void
+    let onOpenTerms: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
+        let presentation = CustomStemRunnersSheet.presentation(for: runner)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: runner.isRestricted ? "exclamationmark.shield" : "arrow.down.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color(runner.isRestricted ? Theme.caution : Theme.ink))
+                    .frame(width: 36, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color(runner.isRestricted ? Theme.caution.withAlphaComponent(0.12) : Theme.lane)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color(runner.isRestricted ? Theme.caution.withAlphaComponent(0.3) : Theme.hairline), lineWidth: 1))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(runner.non_commercial_only ? String(localized: "비상업·연구 전용 외부 러너 설치") : String(localized: "외부 러너 설치"))
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(Color(Theme.ink))
+                            .lineLimit(1)
+                        ToolBadge(text: presentation.licenseBadge, tint: runner.isRestricted ? Theme.caution : nil)
+                    }
+                    Text(verbatim: runner.name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+
+            EasyGroup {
+                row(symbol: "shippingbox", label: "설치 대상") {
+                    HStack(spacing: 6) {
+                        Text(verbatim: presentation.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        ToolBadge(text: String(localized: "약 \(sizeGB)"), monospaced: true)
+                    }
+                    Text("공식 출처에서 격리 환경과 모델 파일을 내려받아요.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Color(Theme.sub))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                EasyRowLine()
+                row(symbol: "folder", label: "설치 경로") {
+                    Text(verbatim: "~/Library/Application Support/AfterTake/runners/")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Color(Theme.ink))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                EasyRowLine()
+                row(
+                    symbol: runner.non_commercial_only ? "exclamationmark.triangle" : "checkmark.shield",
+                    label: "라이선스 조건",
+                    tint: runner.non_commercial_only ? Theme.caution : Theme.sub
+                ) {
+                    Text(String(localized: "코드: \(runner.code_license) · 가중치: \(runner.weights_license)"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color(Theme.ink))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if runner.non_commercial_only {
+                        Text("비상업·연구 전용 조건이라 상업 발매곡에는 쓸 수 없으며, 결과 스템은 항상 연구용으로 표시돼요.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.accentText))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("결과물의 이용 조건 확인 책임은 사용자에게 있습니다.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.sub))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                if URL(string: runner.terms_url) != nil {
+                    Button("약관·출처 열기") { onOpenTerms() }
+                        .buttonStyle(OutlineButtonStyle(tall: true))
+                }
+                Spacer(minLength: 8)
+                Button("취소") { onCancel() }
+                    .buttonStyle(OutlineButtonStyle(tall: true))
+                    .keyboardShortcut(.cancelAction)
+                Button(confirmTitle) { onConfirm() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 468)
+        .background(Color(Theme.canvas))
+    }
+
+    private func row<Content: View>(
+        symbol: String,
+        label: LocalizedStringKey,
+        tint: NSColor = Theme.sub,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color(tint))
+                .frame(width: 18)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(Theme.sub))
+                content()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

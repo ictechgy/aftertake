@@ -2161,6 +2161,50 @@
         }
       }
     },
+    "12스템 · 경량": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12-stem · Light"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12ステム・軽量"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12分轨 · 轻量"
+          }
+        }
+      }
+    },
+    "12스템 · 고품질": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12-stem · High quality"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12ステム・高品質"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12分轨 · 高品质"
+          }
+        }
+      }
+    },
     "12스템 외부 러너: DeFormer (수동 설정)": {
       "localizations": {
         "en": {
@@ -2757,6 +2801,28 @@
         }
       }
     },
+    "4 · 6스템": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 · 6 stems"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4・6ステム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 · 6分轨"
+          }
+        }
+      }
+    },
     "4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. macOS에서는 CPU로 실행돼요.": {
       "localizations": {
         "en": {
@@ -2819,6 +2885,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "4. 详细与分轨"
+          }
+        }
+      }
+    },
+    "4·6스템 (htdemucs)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4 & 6 stems (htdemucs)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4・6ステム (htdemucs)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "4/6分轨 (htdemucs)"
           }
         }
       }
@@ -3046,28 +3134,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "分离为 6 轨"
-          }
-        }
-      }
-    },
-    "6스템 분리 (연구용) 안내": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Splitting into 6 stems (research use)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "6ステム分離（研究用）について"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "分离为 6 轨（研究用）说明"
           }
         }
       }
@@ -4432,6 +4498,28 @@
         }
       }
     },
+    "AfterTake 첫 공개 릴리스": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First public release of AfterTake"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 初回公開リリース"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 首个公开发布版本"
+          }
+        }
+      }
+    },
     "AfterTake 프로젝트 %@(「%@」)의 원곡을 Suno에서 %@로 나눠 줘. 크레딧을 쓰기 전에 곡 ID와 비용을 나한테 확인하고, 받은 파일을 aftertake-engine stems로 가져와 줘.": {
       "localizations": {
         "en": {
@@ -4500,6 +4588,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "AfterTake 是独立项目，并非由 Suno 制作、与其关联或经其认可的产品。Suno 是其权利人的商标，此处仅用于说明兼容对象。AfterTake 仅通过您的 AI 工具和您本人的 Suno 账户使用官方 Suno MCP/API，Suno 请求所需的积分和使用条款由 Suno 规定。"
+          }
+        }
+      }
+    },
+    "AfterTake의 새로운 기능": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What's New in AfterTake"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake の新機能"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AfterTake 新功能"
           }
         }
       }
@@ -4925,6 +5035,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "填入 DeFormer 预设"
+          }
+        }
+      }
+    },
+    "DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast lightweight DeFormer model (46M). Shares the same virtual environment with DeFormer-M."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DeFormer の高速・軽量モデル（46M）です。DeFormer-M と仮想環境を共有します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DeFormer 的高速轻量模型（46M），与 DeFormer-M 共用同一虚拟环境。"
           }
         }
       }
@@ -6270,6 +6402,28 @@
         }
       }
     },
+    "MIT · 데이터셋 안내": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT · Dataset notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT・データセット案内"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT · 数据集说明"
+          }
+        }
+      }
+    },
     "MP3 · WAV · ZIP · 폴더 가져오기 또는 드래그앤드롭": {
       "localizations": {
         "en": {
@@ -6288,6 +6442,94 @@
           "stringUnit": {
             "state": "translated",
             "value": "导入 MP3 · WAV · ZIP · 文件夹，或直接拖放"
+          }
+        }
+      }
+    },
+    "MUSDB18-HQ 100곡과 내부 500곡 포함 학습": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trained with 100 MUSDB18-HQ tracks and 500 internal tracks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MUSDB18-HQ 100曲と内部データ500曲を含めて学習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "训练数据包含 100 首 MUSDB18-HQ 与 500 首内部曲目"
+          }
+        }
+      }
+    },
+    "MUSDB18-HQ(교육·비상업 데이터셋)로만 학습": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trained solely on MUSDB18-HQ (educational/non-commercial dataset)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MUSDB18-HQ（教育・非商用データセット）のみで学習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅使用 MUSDB18-HQ（教育/非商业数据集）训练"
+          }
+        }
+      }
+    },
+    "MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trained on ~1,400 tracks including MUSDB18 & MoisesDB (non-commercial/research)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MUSDB18・MoisesDB（非商用・研究用）を含む約1,400曲で学習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用包含 MUSDB18 与 MoisesDB（非商业/研究用）的约 1,400 首曲目训练"
+          }
+        }
+      }
+    },
+    "MUSDB18·MoisesDB·MUSDB18-HQ(연구·비상업) 포함 학습": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trained with MUSDB18, MoisesDB & MUSDB18-HQ (research/non-commercial)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MUSDB18・MoisesDB・MUSDB18-HQ（研究・非商用）を含めて学習"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "训练数据包含 MUSDB18、MoisesDB 与 MUSDB18-HQ（研究/非商业）"
           }
         }
       }
@@ -6354,6 +6596,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "这台 Mac 上的 Tailscale 已关闭"
+          }
+        }
+      }
+    },
+    "PyTorch 기반 공식 Demucs CLI로 4스템·6스템 분리를 실행해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Runs 4-stem and 6-stem separation via the official PyTorch-based Demucs CLI."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PyTorch ベースの公式 Demucs CLI で 4・6ステム分離を実行します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过基于 PyTorch 的官方 Demucs CLI 执行 4 分轨和 6 分轨分离。"
           }
         }
       }
@@ -6442,6 +6706,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "同时保存 REAPER 工程文件（.rpp）"
+          }
+        }
+      }
+    },
+    "RoFormer·MDX 등 다양한 분리 체크포인트를 골라 실행하는 오픈소스 CLI예요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-source CLI that runs separation checkpoints such as RoFormer and MDX."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RoFormer・MDX など多様な分離チェックポイントを選んで実行できるオープンソース CLI です。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可选择 RoFormer、MDX 等多种分离模型权重的开源 CLI。"
           }
         }
       }
@@ -6647,6 +6933,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "SubRoformer 48k（高质量 · 207 MB）"
+          }
+        }
+      }
+    },
+    "SubRoformer 라이선스 고지": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SubRoformer license notice"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SubRoformer ライセンス告知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SubRoformer 许可说明"
           }
         }
       }
@@ -7022,6 +7330,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "将 WAV/MP3/M4A 文件拖放到任意鼓轨行即可立即替换音色。"
+          }
+        }
+      }
+    },
+    "WAV와 함께 Apple 무손실(.m4a) 사본을 추가로 만들어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also saves an Apple Lossless (.m4a) copy alongside the WAV."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WAV とあわせて Apple ロスレス（.m4a）のコピーも保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "除 WAV 外额外生成一份 Apple 无损（.m4a）副本。"
+          }
+        }
+      }
+    },
+    "WAV와 함께 가볍게 공유할 수 있는 AAC-256(.m4a) 사본을 추가로 만들어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Also saves a lightweight AAC-256 (.m4a) copy for easy sharing alongside the WAV."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WAV とあわせて共有しやすい AAC-256（.m4a）のコピーも保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "除 WAV 外额外生成一份便于分享的 AAC-256（.m4a）副本。"
           }
         }
       }
@@ -7452,6 +7804,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已从 iPhone 添加标记：%@"
+          }
+        }
+      }
+    },
+    "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU only on macOS · No retake or pitch edit · Non-commercial only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS は CPU 実行・リテイク／音程編集不可・商用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 仅 CPU 运行 · 不支持重录与音高编辑 · 不可商用"
           }
         }
       }
@@ -9008,6 +9382,28 @@
         }
       }
     },
+    "가중치는 연구·과학 목적 전용(#327, MUSDB18)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Weights are for research/scientific use only (#327, MUSDB18)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重みは研究・科学目的専用（#327, MUSDB18）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权重仅限研究与科学用途（#327, MUSDB18）"
+          }
+        }
+      }
+    },
     "각 드럼, 건반, 베이스, 악기 트랙을 개별 24-bit WAV 스템 파일로 저장해요": {
       "localizations": {
         "en": {
@@ -9708,6 +10104,28 @@
         }
       }
     },
+    "거슬리는 구간을 마커로 짚고 숫자 키로 원본과 수정본, 차이 듣기를 즉시 비교해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mark distracting spots and compare Original, fixes, and Hear the difference instantly with number keys."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "気になる箇所にマーカーを置き、数字キーでオリジナル・修正版・差分をすぐ聴き比べられます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记不满意的段落，用数字键即时对比原版、修复版和差异声音。"
+          }
+        }
+      }
+    },
     "거친 고역과 스테레오 지글거림을 정돈해요": {
       "localizations": {
         "en": {
@@ -10006,28 +10424,6 @@
         }
       }
     },
-    "격리 설치 · 라이선스 안내": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Isolated install · Licence notice"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隔離インストール・ライセンス案内"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "隔离安装 · 许可证说明"
-          }
-        }
-      }
-    },
     "격자: %@": {
       "localizations": {
         "en": {
@@ -10068,6 +10464,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "查看结果"
+          }
+        }
+      }
+    },
+    "결과물 이용 조건은 직접 확인해야 해요. 필요 시 외부 무손실 WAV를 가져오세요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verify output usage terms yourself. Import lossless external WAV stems if needed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力物の利用条件はご自身で確認してください。必要に応じて外部のロスレス WAV を読み込んでください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请自行确认输出文件的商业使用条件。如需请导入外部无损 WAV 分轨。"
+          }
+        }
+      }
+    },
+    "결과물의 이용 조건 확인 책임은 사용자에게 있습니다.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You are responsible for verifying usage terms for the outputs."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "出力物の利用条件の確認責任はユーザーにあります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "由您自行负责确认输出文件的使用条件。"
           }
         }
       }
@@ -11448,6 +11888,28 @@
         }
       }
     },
+    "곡 점검 상태를 화면 가운데 카드로 또렷하게 보여 주고, 상단 ‘스템 분리’ 팝오버에서 2·4·6스템과 파일 가져오기를 바로 실행해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows song checkup progress clearly in a centered card, and launches 2/4/6-stem splits or imports right from the top Stems popover."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "曲チェックの状態を画面中央のカードで見やすく表示し、上部の「ステム分離」ポップオーバーから 2・4・6ステム分離や読み込みをすぐ実行できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在屏幕中央卡片清晰展示歌曲检查状态，并从顶部“分轨”弹出窗口直接执行 2/4/6 分轨或导入文件。"
+          }
+        }
+      }
+    },
     "곡 점검 시작": {
       "localizations": {
         "en": {
@@ -11888,52 +12350,68 @@
         }
       }
     },
-    "공식 저장소": {
+    "공식 저장소 ↗": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Official repository"
+            "value": "Repository ↗"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "公式リポジトリ"
+            "value": "公式リポジトリ ↗"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "官方仓库"
+            "value": "官方仓库 ↗"
           }
         }
       }
     },
-    "공식 출처(%@)에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 %@). 코드 라이선스: %@ / 모델 가중치: %@. 결과물의 이용 조건 확인 책임은 사용자에게 있습니다.": {
+    "공식 출처에서 격리 폴더(Application Support/AfterTake/runners)에 설치되며 언제든 제거할 수 있어요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Downloads and installs from the official source (%@) into an isolated folder (~/Library/Application Support/AfterTake/runners/; about %@). Code licence: %@ / Model weights: %@. You are responsible for verifying the usage terms of the output."
+            "value": "Installs from official sources into an isolated folder (Application Support/AfterTake/runners) and can be removed anytime."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "公式ソース（%@）から隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にダウンロードしてインストールします（目安容量 約 %@）。コードライセンス：%@ / モデル重み：%@。出力物の利用条件確認は利用者の責任となります。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "new",
-            "value": "공식 출처(%1$@)에서 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 내려받아 설치합니다(예상 용량 약 %2$@). 코드 라이선스: %3$@ / 모델 가중치: %4$@. 결과물의 이용 조건 확인 책임은 사용자에게 있습니다."
+            "value": "公式ソースから隔離フォルダ（Application Support/AfterTake/runners）にインストールされ、いつでも削除できます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将从官方来源（%@）下载并安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/，预计约 %@）。代码许可：%@ / 模型权重：%@。请自行确认输出结果的适用条款。"
+            "value": "从官方来源安装到隔离目录（Application Support/AfterTake/runners），可随时移除。"
+          }
+        }
+      }
+    },
+    "공식 출처에서 격리 환경과 모델 파일을 내려받아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads an isolated environment and model files from official sources."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公式ソースから隔離環境とモデルファイルをダウンロードします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从官方来源下载隔离环境与模型文件。"
           }
         }
       }
@@ -15498,6 +15976,28 @@
         }
       }
     },
+    "다중 모델 CLI": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multi-model CLI"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マルチモデル CLI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "多模型 CLI"
+          }
+        }
+      }
+    },
     "다크": {
       "localizations": {
         "en": {
@@ -15784,6 +16284,28 @@
         }
       }
     },
+    "대역 듣는 중": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Soloing band"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帯域ソロ中"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在独听频段"
+          }
+        }
+      }
+    },
     "대역 복원됨": {
       "localizations": {
         "en": {
@@ -15890,6 +16412,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "仅此频段"
+          }
+        }
+      }
+    },
+    "대역만 듣기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo band"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "帯域だけ聴く"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只听此频段"
           }
         }
       }
@@ -16819,6 +17363,28 @@
         }
       }
     },
+    "드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separates into 12 instruments including drums, bass, vocals, guitar, keys, brass, and strings."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ドラム・ベース・ボーカル・ギター・鍵盤・管楽器・弦楽器など12種類に細かく分離します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "精细分离为鼓、贝斯、人声、吉他、键盘、管乐、弦乐等 12 种乐器。"
+          }
+        }
+      }
+    },
     "드럼이 다 들어오기 전": {
       "localizations": {
         "en": {
@@ -17171,6 +17737,28 @@
         }
       }
     },
+    "라이선스 조건": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "License terms"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライセンス条件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "许可条款"
+          }
+        }
+      }
+    },
     "라이트": {
       "localizations": {
         "en": {
@@ -17501,6 +18089,28 @@
         }
       }
     },
+    "로컬 4스템 분리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local 4-stem split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル 4ステム分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 4 分轨分离"
+          }
+        }
+      }
+    },
     "로컬 6스템 나누는 중…": {
       "localizations": {
         "en": {
@@ -17519,6 +18129,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在本地分离 6 轨分轨…"
+          }
+        }
+      }
+    },
+    "로컬 6스템 분리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local 6-stem split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル 6ステム分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地 6 分轨分离"
           }
         }
       }
@@ -17545,24 +18177,46 @@
         }
       }
     },
-    "로컬 보컬 분리 (Kim · 데이터셋 안내)": {
+    "로컬 AI 스템 분리 & MCP AI 연동": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Local vocal split (Kim · dataset notice)"
+            "value": "Local AI stems & MCP AI link"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ローカルボーカル分離（Kim・データセット案内）"
+            "value": "ローカル AI ステム分離と MCP AI 連携"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本地人声分离（Kim · 数据集说明）"
+            "value": "本地 AI 分轨与 MCP AI 联动"
+          }
+        }
+      }
+    },
+    "로컬 보컬 분리": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local vocal split"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル ボーカル分離"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地人声分离"
           }
         }
       }
@@ -17589,28 +18243,6 @@
         }
       }
     },
-    "로컬 보컬 분리 안내 확인": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm local vocal split notice"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカルボーカル分離の案内確認"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认本地人声分离提示"
-          }
-        }
-      }
-    },
     "로컬 보컬 분리(Kim MelBand RoFormer · MIT, 학습 데이터에 MUSDB18·MoisesDB 포함)로 나누거나, 외부 DAW 무손실 WAV 스템을 가져와 쓸 수 있어요. 기존 스템은 보관해 두어 되돌릴 수 있어요.": {
       "localizations": {
         "en": {
@@ -17629,28 +18261,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "可通过本地人声分离（Kim MelBand RoFormer · MIT，训练数据含 MUSDB18·MoisesDB）拆分，或导入外部 DAW 无损 WAV 分轨。原有分轨会被保留以便还原。"
-          }
-        }
-      }
-    },
-    "로컬 보컬 분리를 시작할까요?": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Start local vocal split?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカルボーカル分離を開始しますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要开始本地人声分离吗？"
           }
         }
       }
@@ -17959,6 +18569,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "请先同意本地分轨提示后再执行分离"
+          }
+        }
+      }
+    },
+    "로컬 스템 분리 전 모델·학습 데이터·용량을 요약 카드로 한눈에 정리하고, 업데이트 후 새 기능을 바로 안내해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarizes model, dataset, and size in a scannable card before splitting stems, and highlights new features after updates."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローカル分離前にモデル・学習データ・容量をカードで見やすく確認でき、アップデート後には新機能を紹介します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地分轨前以卡片清晰呈现模型、训练数据与大小，并在更新后自动介绍新功能。"
           }
         }
       }
@@ -18603,6 +19235,72 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开发布页面…"
+          }
+        }
+      }
+    },
+    "릴리즈 노트": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release Notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リリースノート"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发行说明"
+          }
+        }
+      }
+    },
+    "릴리즈 노트 보기…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "View Release Notes…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リリースノートを見る…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看发行说明…"
+          }
+        }
+      }
+    },
+    "릴리즈 노트…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Release Notes…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リリースノート…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发行说明…"
           }
         }
       }
@@ -19611,6 +20309,28 @@
         }
       }
     },
+    "마커 목록 편집 · 다중 삭제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker list editing & bulk delete"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー一覧の編集・一括削除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记列表编辑与批量删除"
+          }
+        }
+      }
+    },
     "마커 목록으로 돌아가기": {
       "localizations": {
         "en": {
@@ -19941,6 +20661,28 @@
         }
       }
     },
+    "마커 편집, 스템 분리 안내, 점검 화면을 더 직관적으로 다듬었어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refined marker editing, stem separation consent, and checkup status for a clearer workflow."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー編集、ステム分離の案内、曲チェック表示をより直感的に整えました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进一步优化了标记编辑、分轨说明和歌曲检查界面，操作更直观。"
+          }
+        }
+      }
+    },
     "마커 화면으로 돌아가기": {
       "localizations": {
         "en": {
@@ -20135,6 +20877,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择多个标记并一次删除"
+          }
+        }
+      }
+    },
+    "마커를 열면 AI 요청 카드와 소리 다듬기 칩이 바로 보이고, 이펙트 직접 수정에서 원본·수정본 비교와 되돌아가기가 쉬워졌어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opening a marker puts the AI request card and sound chips right up front, with easier A/B compare and back navigation in manual effects."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカーを開くと AI 依頼カードと音作りチップがすぐ見え、手動エフェクトでも比較や戻りが簡単になりました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开标记即可看到 AI 请求卡片与音色调整标签，手动效果器也更便于对比和返回。"
           }
         }
       }
@@ -20959,6 +21723,50 @@
         }
       }
     },
+    "모델 출처 · 데이터셋 상세 고지": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source & dataset details"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モデル出典・データセット詳細"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型来源与数据集详情"
+          }
+        }
+      }
+    },
+    "모델별 가중치 라이선스 개별 확인 · 첫 설치 시 Xcode Command Line Tools 필요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check each checkpoint license individually · Requires Xcode Command Line Tools on first install"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重みライセンスはモデルごとに確認・初回は Xcode Command Line Tools が必要"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需逐个确认模型权重许可 · 首次安装需要 Xcode Command Line Tools"
+          }
+        }
+      }
+    },
     "모두 건너뛰기": {
       "localizations": {
         "en": {
@@ -21241,6 +22049,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "木管"
+          }
+        }
+      }
+    },
+    "목록 헤더의 ‘편집’ 버튼으로 여러 마커를 한 번에 골라 확인 후 삭제하고, ‘되돌리기’나 ⌘Z로 한꺼번에 복구해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Edit in the list header to select multiple markers, confirm deletion, and restore them all at once with Undo or ⌘Z."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一覧ヘッダーの「編集」ボタンで複数マーカーを選んで確認後に削除し、「元に戻す」や ⌘Z でまとめて復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击列表顶部的“编辑”按钮可多选标记并确认删除，并可通过“撤销”或 ⌘Z 一次恢复。"
           }
         }
       }
@@ -24028,6 +24858,28 @@
         }
       }
     },
+    "보컬 · 드럼 · 베이스 · 기타 · 건반 · 그 밖": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vocals · Drums · Bass · Guitar · Keys · Other"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカル・ドラム・ベース・ギター・鍵盤・その他"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "人声 · 鼓 · 贝斯 · 吉他 · 键盘 · 其他"
+          }
+        }
+      }
+    },
     "보컬 · 반주 분리": {
       "localizations": {
         "en": {
@@ -24096,6 +24948,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "分离人声"
+          }
+        }
+      }
+    },
+    "보컬·4·6스템 로컬 분리, 외부 무손실 스템 가져오기, Claude Code·Codex 등 AI 도구 연동을 지원해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports local vocal/4/6-stem splitting, lossless external stem import, and AI tool integration (Claude Code, Codex, etc.)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ボーカル・4・6ステムのローカル分離、外部ロスレス読み込み、Claude Code・Codex などの AI 連携に対応。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持本地人声/4/6 分轨、导入外部无损分轨以及 Claude Code、Codex 等 AI 工具联动。"
           }
         }
       }
@@ -24783,6 +25657,28 @@
         }
       }
     },
+    "비상업 CC-BY-NC-4.0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-commercial CC-BY-NC-4.0"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用 CC-BY-NC-4.0"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商业 CC-BY-NC-4.0"
+          }
+        }
+      }
+    },
     "비상업 조건 동의하고 다시 설치": {
       "localizations": {
         "en": {
@@ -24827,24 +25723,24 @@
         }
       }
     },
-    "비상업·연구 전용 외부 러너 설치: %@": {
+    "비상업·연구 전용 외부 러너 설치": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install non-commercial external runner: %@"
+            "value": "Install non-commercial external runner"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "非商用・研究専用の外部ランナーを導入：%@"
+            "value": "非商用・研究用外部ランナーのインストール"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装非商业与研究专用外部运行器：%@"
+            "value": "安装非商业/研究用外部运行器"
           }
         }
       }
@@ -24867,6 +25763,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "必须同意非商业、研究专用条款才能安装。"
+          }
+        }
+      }
+    },
+    "비상업·연구 전용 조건이라 상업 발매곡에는 쓸 수 없으며, 결과 스템은 항상 연구용으로 표시돼요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non-commercial/research license only: cannot be used for commercial releases, and outputs are always marked research-only."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非商用・研究専用のため商用リリースには使えず、出力ステムは常に研究用として表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限非商业/研究用途，不可用于商业发行，输出分轨始终标记为研究用。"
           }
         }
       }
@@ -25823,6 +26741,28 @@
         }
       }
     },
+    "사용 모델": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用モデル"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用模型"
+          }
+        }
+      }
+    },
     "사용법": {
       "localizations": {
         "en": {
@@ -26109,6 +27049,28 @@
         }
       }
     },
+    "상업 발매": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commercial use"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "商用リリース"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "商业发行"
+          }
+        }
+      }
+    },
     "상업 발매 시 권리 확인 기록을 stems.json과 발매 전 점검표에 함께 남깁니다.": {
       "extractionState": "manual",
       "localizations": {
@@ -26128,6 +27090,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "会将此商用权利确认记录保存到 stems.json 和发行前检查清单中。"
+          }
+        }
+      }
+    },
+    "상업 발매곡에는 권장하지 않아요. 외부 무손실 WAV 스템을 권장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not recommended for commercial releases. Import lossless external WAV stems instead."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "商用リリースには推奨しません。外部のロスレス WAV ステムの使用をおすすめします。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不建议用于商业发行。建议导入外部无损 WAV 分轨。"
           }
         }
       }
@@ -27198,28 +28182,6 @@
         }
       }
     },
-    "선택한 러너는 공식 출처에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치돼요. 첫 설치 시 PyTorch 등 의존성 때문에 수 분이 걸릴 수 있으며, 언제든 제거할 수 있어요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Selected runners are downloaded from official sources into ~/Library/Application Support/AfterTake/runners/. The first install can take several minutes (PyTorch etc.), and you can remove them at any time."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選択したランナーは公式ソースから ~/Library/Application Support/AfterTake/runners/ にダウンロードしてインストールされます。初回は PyTorch などの依存関係で数分かかる場合があり、いつでも削除できます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所选运行器会从官方来源下载并安装到 ~/Library/Application Support/AfterTake/runners/。首次安装因 PyTorch 等依赖可能需要几分钟，随时可以移除。"
-          }
-        }
-      }
-    },
     "선택한 마커 %lld개 삭제": {
       "localizations": {
         "en": {
@@ -27446,6 +28408,28 @@
         }
       }
     },
+    "선택한 수정본을 자연스럽게 합치고 음량·코덱 변화를 확인한 뒤 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blends your chosen fixes seamlessly, previews loudness and streaming codecs, and saves the result."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選んだ修正版を自然につなぎ、音量や配信コーデックの変化を確認して保存できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自然合并所选修复版，试听响度与流媒体编码变化后保存。"
+          }
+        }
+      }
+    },
     "선택한 수정본을 합치고 곡 전체 다듬기와 음량을 적용해 여기서 먼저 들어 봐요. 원본은 그대로예요": {
       "localizations": {
         "en": {
@@ -27486,6 +28470,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "所选修复版已被删除。请选择其他修复版或取消选择。"
+          }
+        }
+      }
+    },
+    "선택한 시간·주파수 영역으로 마커 만들기 (M)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create a marker for the selected time and frequency box (M)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した時間・周波数領域からマーカーを作成 (M)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用所选时间与频率区域创建标记 (M)"
           }
         }
       }
@@ -27552,6 +28558,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "只听所选频段"
+          }
+        }
+      }
+    },
+    "선택한 주파수 대역만 듣기 (B)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solo the selected frequency band (B)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した周波数帯域だけ聴く (B)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅试听所选频段 (B)"
           }
         }
       }
@@ -27840,6 +28868,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在加载可安装的外部运行器列表…"
+          }
+        }
+      }
+    },
+    "설치 경로": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install location"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール先"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装路径"
+          }
+        }
+      }
+    },
+    "설치 대상": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Package"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "インストール対象"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装内容"
           }
         }
       }
@@ -32064,28 +33136,6 @@
         }
       }
     },
-    "안내 확인하고 분리": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Confirm notice & split"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "案内を確認して分離"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认说明并分离"
-          }
-        }
-      }
-    },
     "알겠어요": {
       "localizations": {
         "en": {
@@ -32368,28 +33418,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "深情"
-          }
-        }
-      }
-    },
-    "앱 번들을 바꾸지 않고 격리 폴더(Application Support/AfterTake/runners/)에 외부 분리기를 설치하거나 직접 등록해 실행해요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Install or register external stem splitters inside an isolated folder (Application Support/AfterTake/runners/) without modifying the signed app bundle."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "署名済みアプリ本体を変更せず、隔離フォルダ（Application Support/AfterTake/runners/）に外部の分離ツールを導入または手動登録して実行します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在不修改已签名应用包的前提下，将外部分离器安装或手动注册到隔离文件夹（Application Support/AfterTake/runners/）并运行。"
           }
         }
       }
@@ -33098,6 +34126,28 @@
         }
       }
     },
+    "업데이트됨": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アップデート済み"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新"
+          }
+        }
+      }
+    },
     "업데이트하기": {
       "localizations": {
         "en": {
@@ -33780,6 +34830,50 @@
         }
       }
     },
+    "연구 전용 #327": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Research-only #327"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究専用 #327"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限研究 #327"
+          }
+        }
+      }
+    },
+    "연구·과학 목적 전용(#327), 기타·건반은 Meta CC-BY-NC 포함": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Research/scientific use only (#327); guitar & keys include Meta CC-BY-NC data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究・科学目的専用（#327）、ギター・鍵盤は Meta CC-BY-NC データを含む"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅限研究与科学用途（#327），吉他与键盘含 Meta CC-BY-NC 数据"
+          }
+        }
+      }
+    },
     "연구·비상업 전용 가중치를 쓰는 러너예요. 안내에 동의한 뒤 등록할 수 있어요.": {
       "localizations": {
         "en": {
@@ -33824,6 +34918,28 @@
         }
       }
     },
+    "연구·시험용": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Research only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究・試験用"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "研究/测试用"
+          }
+        }
+      }
+    },
     "연구용": {
       "localizations": {
         "en": {
@@ -33842,28 +34958,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "研究用"
-          }
-        }
-      }
-    },
-    "연구용·데이터셋 안내 확인 후 4스템 나누기": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review research & dataset notice for 4-stem split"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "研究・データセット案内を確認して4ステム分離"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "确认研究与数据集说明后拆分 4 分轨"
           }
         }
       }
@@ -34022,6 +35116,50 @@
         }
       }
     },
+    "영역 선택 해제": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear band selection"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "範囲選択を解除"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除区域选择"
+          }
+        }
+      }
+    },
+    "영역 선택 해제 (Esc)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear band selection (Esc)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "範囲選択を解除 (Esc)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清除区域选择 (Esc)"
+          }
+        }
+      }
+    },
     "예: 1번보다 조금 더 약하게": {
       "localizations": {
         "en": {
@@ -34129,28 +35267,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "例如：凌晨漫步"
-          }
-        }
-      }
-    },
-    "예상 용량 약 %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "About %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "目安 約 %@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "预计约 %@"
           }
         }
       }
@@ -35344,6 +36460,28 @@
         }
       }
     },
+    "완성본 합성 · 스트리밍 코덱 미리듣기 · 비트 베타": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finished song bounce · Streaming codec preview · Beat beta"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成版の書き出し・配信コーデック試聴・ビート β"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "成品合成 · 流媒体编码试听 · 节拍 Beta"
+          }
+        }
+      }
+    },
     "완성본과 코덱 미리듣기 전환 (` 키). 0은 원본, 1–9는 열린 마커의 수정본으로 가요": {
       "localizations": {
         "en": {
@@ -35636,6 +36774,28 @@
         }
       }
     },
+    "외부 러너 설치": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install external runner"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部ランナーのインストール"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安装外部运行器"
+          }
+        }
+      }
+    },
     "외부 러너 설치 완료: %@": {
       "localizations": {
         "en": {
@@ -35654,28 +36814,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "外部运行器安装完成：%@"
-          }
-        }
-      }
-    },
-    "외부 러너 설치: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Install external runner: %@"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "外部ランナーのインストール：%@"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "安装外部运行器：%@"
           }
         }
       }
@@ -36255,6 +37393,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "修复已请求的位置"
+          }
+        }
+      }
+    },
+    "우측 마커 패널 · AI 요청 개편": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Marker panel & AI request redesign"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右側マーカーパネル・AI 依頼の刷新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右侧标记面板与 AI 请求重设计"
           }
         }
       }
@@ -38762,62 +39922,6 @@
         }
       }
     },
-    "이 러너의 코드는 %@이지만 모델 가중치(%@)는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(%@)에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 %@). 결과 스템은 항상 연구용 스템으로 표시됩니다.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This runner’s code is %@, but its model weights (%@) are for research and non-commercial use only and cannot be used for commercial releases. If you choose to install, it is downloaded from the official source (%@) into ~/Library/Application Support/AfterTake/runners/ (about %@). Resulting stems are always marked as research stems."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このランナーのコードは %@ ですが、モデルの重み（%@）は研究・非商用目的専用のため、商用リリースの曲には使用できません。利用者の選択により公式ソース（%@）から ~/Library/Application Support/AfterTake/runners/ へダウンロードしてインストールします（目安容量 約 %@）。結果のステムは常に研究用ステムとして表示されます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "new",
-            "value": "이 러너의 코드는 %1$@이지만 모델 가중치(%2$@)는 연구·비상업 목적 전용이라 상업 발매곡에 사용할 수 없어요. 사용자 선택으로 공식 출처(%3$@)에서 ~/Library/Application Support/AfterTake/runners/ 로 내려받아 설치합니다(예상 용량 약 %4$@). 결과 스템은 항상 연구용 스템으로 표시됩니다."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此运行器的代码为 %@，但模型权重（%@）仅限研究和非商业用途，不得用于商业发行的歌曲。用户确认后会从官方来源（%@）下载并安装到 ~/Library/Application Support/AfterTake/runners/（预计约 %@）。生成的分轨始终标记为研究用分轨。"
-          }
-        }
-      }
-    },
-    "이 러너의 코드와 모델 가중치는 %@(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(%@, Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 %@). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This runner’s code and weights are %@ (non-commercial, research only) and cannot be used for commercial releases. In the free open-source build, choosing Install downloads directly from the official source (%@, Hugging Face) into ~/Library/Application Support/AfterTake/runners/ (about %@). Resulting stems are always marked non-commercial."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このランナーのコードとモデル重みは %@（非商用・研究専用）のため、商用リリースの曲には使用できません。無料のオープンソース版では、利用者の選択により公式ソース（%@、Hugging Face）から ~/Library/Application Support/AfterTake/runners/ へ直接ダウンロードします（目安容量 約 %@）。結果のステムは常に非商用条件付きとして表示されます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "new",
-            "value": "이 러너의 코드와 모델 가중치는 %1$@(비상업·연구 전용)이므로 상업 발매곡에 사용할 수 없어요. 무료 오픈소스 버전에서 사용자 선택으로 공식 출처(%2$@, Hugging Face)에서 ~/Library/Application Support/AfterTake/runners/ 로 직접 내려받습니다(예상 용량 약 %3$@). 결과 스템은 항상 비상업 조건이 붙은 스템으로 표시됩니다."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此运行器的代码和模型权重为 %@（非商业、研究专用），不得用于商业发行的歌曲。在免费开源版本中，用户确认后会直接从官方来源（%@、Hugging Face）下载到 ~/Library/Application Support/AfterTake/runners/（预计约 %@）。生成的分轨将始终标记为非商业条件。"
-          }
-        }
-      }
-    },
     "이 마디는 건반과 베이스가 쉬어요": {
       "localizations": {
         "en": {
@@ -39238,6 +40342,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "此应用不包含本地 AI 包。请下载包含本地 AI 包的 AfterTake。"
+          }
+        }
+      }
+    },
+    "이 영역 마커 만들기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mark this area"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この領域をマーカー化"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记此区域"
           }
         }
       }
@@ -40084,6 +41210,28 @@
         }
       }
     },
+    "이전 버전": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous version"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前のバージョン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前的版本"
+          }
+        }
+      }
+    },
     "이전 스템 되돌리기 (%@)": {
       "localizations": {
         "en": {
@@ -40806,6 +41954,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "一次性配对 PIN 码（配对后自动更换）"
+          }
+        }
+      }
+    },
+    "읽기 쉬운 스템 안내 & 업데이트 알림": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clearer stem consent & update notes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "見やすいステム案内と更新通知"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更清晰的分轨说明与更新提示"
           }
         }
       }
@@ -42296,6 +43466,28 @@
         }
       }
     },
+    "전체 릴리스 노트 (GitHub)…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Release Notes (GitHub)…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すべてのリリースノート (GitHub)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部发行说明 (GitHub)…"
+          }
+        }
+      }
+    },
     "전체 배경 잡음 정리": {
       "localizations": {
         "en": {
@@ -43666,6 +44858,28 @@
         }
       }
     },
+    "중앙 곡 점검 카드 & 빠른 스템 팝오버": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Centered checkup card & quick Stems popover"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中央チェックカード＆クイック分離メニュー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "居中检查卡片与快捷分轨菜单"
+          }
+        }
+      }
+    },
     "중음": {
       "localizations": {
         "en": {
@@ -43954,28 +45168,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除当前分轨（%1$@），恢复保存的 %2$@。原曲、标记和已有修复版保持不变。"
-          }
-        }
-      }
-    },
-    "지금 스템을 로컬 보컬 분리로 바꿀까요?": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replace the current stems with a local vocal split?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今のステムをローカルのボーカル分離に置き換えますか？"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要用本地人声分离替换当前分轨吗？"
           }
         }
       }
@@ -45709,6 +46901,28 @@
         }
       }
     },
+    "최근 버전의 바뀐 내용과 새 기능을 다시 볼 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review what changed and new features in recent versions."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近のバージョンの変更点と新機能をもう一度確認できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可再次查看近期版本的更新内容与新功能。"
+          }
+        }
+      }
+    },
     "최근 저장된 폴더: %@": {
       "localizations": {
         "en": {
@@ -45749,6 +46963,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "最近的项目"
+          }
+        }
+      }
+    },
+    "최대 10레인": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Up to 10 lanes"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最大10レーン"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最多 10 轨"
           }
         }
       }
@@ -45825,6 +47061,50 @@
         }
       }
     },
+    "최초 1회 Hugging Face에서 캐시 폴더로 내려받아요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloads once from Hugging Face to the local cache folder"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初回のみ Hugging Face からキャッシュフォルダにダウンロードします"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅首次从 Hugging Face 下载到本地缓存目录"
+          }
+        }
+      }
+    },
+    "추가 분리 도구를 격리 폴더에 간편 설치하거나 직접 등록해 실행해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install extra separation tools into an isolated folder or register your own."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加の分離ツールを隔離フォルダに簡単インストール、または手動登録して実行できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将额外的分离工具便捷安装到隔离目录，或手动注册并运行。"
+          }
+        }
+      }
+    },
     "추가 사본": {
       "localizations": {
         "en": {
@@ -45843,6 +47123,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "附加副本"
+          }
+        }
+      }
+    },
+    "추가 사본 없이 기본 WAV(24비트)만 저장해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves only the primary 24-bit WAV without extra copies."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加コピーなしで基本の WAV（24ビット）のみ保存します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅保存主文件 WAV（24 位），不生成额外副本。"
           }
         }
       }
@@ -46859,6 +48161,28 @@
         }
       }
     },
+    "코드 MIT": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code MIT"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コード MIT"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码 MIT"
+          }
+        }
+      }
+    },
     "코드 길이 바꾸기": {
       "localizations": {
         "en": {
@@ -46947,6 +48271,34 @@
         }
       }
     },
+    "코드: %@ · 가중치: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code: %@ · Weights: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コード: %@ ・ 重み: %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "new",
+            "value": "코드: %1$@ · 가중치: %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码：%@ · 权重：%@"
+          }
+        }
+      }
+    },
     "코드가 있는 마디에서 연주해요. 오른쪽 클릭으로 피아노 롤 편집 가능": {
       "localizations": {
         "en": {
@@ -46965,6 +48317,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在有和弦的小节演奏。右键可在钢琴卷帘中编辑。"
+          }
+        }
+      }
+    },
+    "코드는 MIT이나 기본 가중치(#327, MUSDB18)는 연구·비상업 전용 · 상업 발매 불가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT code, but default weights (#327, MUSDB18) are research/non-commercial only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コードは MIT ですが標準の重み（#327, MUSDB18）は研究・非商用専用です"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码为 MIT，但默认权重（#327, MUSDB18）仅限研究/非商业用途"
           }
         }
       }
@@ -47763,6 +49137,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "微调"
+          }
+        }
+      }
+    },
+    "타임라인 파형 · 스펙트로그램 · 마커 A/B 비교": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timeline waveform, spectrogram & marker A/B compare"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タイムライン波形・スペクトログラム・マーカー A/B 比較"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时间轴波形、频谱图与标记 A/B 对比"
           }
         }
       }
@@ -50008,6 +51404,28 @@
         }
       }
     },
+    "학습 데이터": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Training data"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "学習データ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "训练数据"
+          }
+        }
+      }
+    },
     "한 음 보정": {
       "localizations": {
         "en": {
@@ -50048,6 +51466,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "有一个音唱得略高或略低。"
+          }
+        }
+      }
+    },
+    "항상 저장": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Always saved"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "常に保存"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "始终保存"
           }
         }
       }
@@ -50136,6 +51576,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "弦乐"
+          }
+        }
+      }
+    },
+    "현재 스템(%@)은 자동 보관되며 ‘이전 스템 되돌리기’로 복구할 수 있어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your current stems (%@) are backed up automatically and can be restored anytime."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のステム（%@）は自動で控えが残り、「前のステムに戻す」で復元できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前分轨（%@）会自动备份，可随时通过“还原之前的分轨”恢复。"
           }
         }
       }

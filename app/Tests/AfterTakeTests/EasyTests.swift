@@ -2334,6 +2334,233 @@ final class EasyTests: ProjectTestCase {
         XCTAssertFalse(model.isSelectingMarks)
     }
 
+    func testReleaseNotesLaunchEvaluationCoversFreshInstallUpgradeAndRepeatLaunch() {
+        let suiteName = "aftertake-release-notes-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(ReleaseNotesCatalog.compareVersions("0.10.0", "0.2.0"), .orderedDescending)
+        XCTAssertEqual(ReleaseNotesCatalog.compareVersions("v0.2.0", "0.2.0"), .orderedSame)
+        XCTAssertEqual(ReleaseNotesCatalog.compareVersions("0.1.0", "0.1.1"), .orderedAscending)
+
+        // Fresh install records silently without interrupting onboarding.
+        XCTAssertEqual(
+            ReleaseNotesCatalog.evaluateLaunch(
+                currentVersion: "0.2.0",
+                lastSeenVersion: nil,
+                hasExistingUserHistory: false,
+                isShowingFirstLaunchLanguage: true,
+                isDebugRun: false,
+                isRunningTests: false,
+                isScriptedRun: false
+            ),
+            .recordSilently("0.2.0")
+        )
+
+        // Test / debug / scripted runs never pop release notes.
+        XCTAssertEqual(
+            ReleaseNotesCatalog.evaluateLaunch(
+                currentVersion: "0.2.0",
+                lastSeenVersion: "0.1.0",
+                hasExistingUserHistory: true,
+                isShowingFirstLaunchLanguage: false,
+                isDebugRun: false,
+                isRunningTests: true,
+                isScriptedRun: false
+            ),
+            .none
+        )
+
+        // Existing v0.1.0 user launching v0.2.0 gets the popup once, then never again for v0.2.0.
+        let model = AppModel()
+        let first = model.evaluateLaunchReleaseNotes(
+            infoDictionary: ["CFBundleShortVersionString": "0.2.0"],
+            defaults: defaults,
+            hasExistingUserHistory: true,
+            isShowingFirstLaunchLanguage: false,
+            isDebugRun: false,
+            isRunningTests: false,
+            isScriptedRun: false
+        )
+        XCTAssertEqual(first, .presentAndRecord("0.2.0"))
+        XCTAssertTrue(model.showReleaseNotesSheet)
+        XCTAssertTrue(model.releaseNotesOpenedFromUpdate)
+        XCTAssertTrue(model.anyModalOrAlertOpen)
+        XCTAssertEqual(defaults.string(forKey: ReleaseNotesCatalog.lastSeenDefaultsKey), "0.2.0")
+
+        model.showReleaseNotesSheet = false
+        let repeatLaunch = model.evaluateLaunchReleaseNotes(
+            infoDictionary: ["CFBundleShortVersionString": "0.2.0"],
+            defaults: defaults,
+            hasExistingUserHistory: true,
+            isShowingFirstLaunchLanguage: false,
+            isDebugRun: false,
+            isRunningTests: false,
+            isScriptedRun: false
+        )
+        XCTAssertEqual(repeatLaunch, .none)
+        XCTAssertFalse(model.showReleaseNotesSheet)
+
+        // Manual open uses non-update header mode.
+        model.presentReleaseNotes()
+        XCTAssertTrue(model.showReleaseNotesSheet)
+        XCTAssertFalse(model.releaseNotesOpenedFromUpdate)
+    }
+
+    func testStemSeparationConsentSheetSpecsAndHostedRendering() {
+        let model = AppModel()
+        XCTAssertNil(StemConsentSpec.spec(for: .restoreBackup, fourStemModel: "subroformer"))
+
+        let vocals = StemConsentSpec.spec(for: .localVocals, fourStemModel: "subroformer")
+        XCTAssertEqual(vocals?.engineMode, "vocals")
+        XCTAssertFalse(vocals?.isResearchOnly ?? true)
+        XCTAssertEqual(vocals?.sizeLabel, "~435 MB")
+
+        for (fourID, expectedModel, expectedResearch) in [
+            ("subroformer", "SubRoformer 48k", false),
+            ("scnet", "SCNet Base", false),
+            ("hybrid", "Kim + SCNet-large", false),
+            ("htdemucs", "HTDemucs", true),
+        ] {
+            let spec = StemConsentSpec.spec(for: .localFourStems, fourStemModel: fourID)
+            XCTAssertEqual(spec?.modelName, expectedModel)
+            XCTAssertEqual(spec?.isResearchOnly, expectedResearch)
+            XCTAssertEqual(spec?.engineMode, "4stems")
+        }
+
+        let six = StemConsentSpec.spec(for: .localSixStems, fourStemModel: "subroformer")
+        XCTAssertTrue(six?.isResearchOnly ?? false)
+        XCTAssertEqual(six?.engineMode, "6stems")
+        XCTAssertEqual(ContentView.sixStemNoticeText, StemConsentSpec.sixStemDetailNotice)
+
+        let consentHost = NSHostingView(
+            rootView: StemSeparationConsentSheet(
+                model: model,
+                action: .localFourStems,
+                onConfirm: {},
+                onOpenNotices: {},
+                onCancel: {}
+            )
+        )
+        consentHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(consentHost.fittingSize.width, 400)
+
+        let notesHost = NSHostingView(rootView: ReleaseNotesSheet(model: model, openedFromUpdate: true))
+        notesHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(notesHost.fittingSize.width, 400)
+    }
+
+    func testCustomStemRunnersPresentationAndHostedRendering() {
+        let deformerM = ManagedStemRunnerStatus(
+            id: "deformer-m",
+            name: "DeFormer-M 12스템 (비상업·연구용)",
+            stems_label: "12스템 → 최대 10레인 · 고품질",
+            code_license: "CC-BY-NC-4.0",
+            weights_license: "CC-BY-NC-4.0",
+            license_tier: "author_restricted",
+            non_commercial_only: true,
+            approx_size_mb: 1350,
+            venv_group: "deformer",
+            entrypoint: "deformer-separate",
+            terms_url: "https://huggingface.co/facebook/DeFormer",
+            source_url: "https://github.com/facebookresearch/DeFormer",
+            summary: "summary",
+            installed: false,
+            registered: false
+        )
+        let p = CustomStemRunnersSheet.presentation(for: deformerM)
+        XCTAssertEqual(p.title, "DeFormer-M")
+        XCTAssertTrue(p.isRestricted)
+        XCTAssertNotNil(p.footnote)
+
+        let model = AppModel()
+        model.managedStemRunners = [deformerM]
+        let runnersHost = NSHostingView(rootView: CustomStemRunnersSheet(model: model))
+        runnersHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(runnersHost.fittingSize.width, 500)
+
+        let installHost = NSHostingView(
+            rootView: ManagedRunnerInstallConsentSheet(
+                runner: deformerM,
+                confirmTitle: "비상업 조건 동의하고 설치",
+                onConfirm: {},
+                onOpenTerms: {},
+                onCancel: {}
+            )
+        )
+        installHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(installHost.fittingSize.width, 400)
+
+        let saveHost = NSHostingView(rootView: SaveSongSheet(model: model))
+        saveHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(saveHost.fittingSize.width, 400)
+    }
+
+    func testSpectrogramBoxSelectionShowsFloatingBandBarAndCreatesBandMarker() throws {
+        let d = try makeProject("spectro-band-bar")
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.showDetailStage = true
+        model.showSpectrum = true
+
+        let container = TimelineContainer(model: model)
+        container.frame = NSRect(x: 0, y: 0, width: 860, height: 560)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 560),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        defer { win.orderOut(nil) }
+        win.contentView = container
+        win.orderFront(nil)
+        container.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        container.layoutSubtreeIfNeeded()
+
+        let L = container.content.layout
+        let lane = try XCTUnwrap(L.spectroLanes.first, "Expected visible spectrogram lane")
+        let startPt = NSPoint(x: max(container.content.detailGutter + 40, lane.minX + 40), y: lane.minY + lane.height * 0.25)
+        let endPt = NSPoint(x: min(lane.maxX - 40, startPt.x + 140), y: lane.minY + lane.height * 0.72)
+
+        func mouse(_ type: NSEvent.EventType, _ pt: NSPoint, _ num: Int) throws -> NSEvent {
+            let winPt = container.content.convert(pt, to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: winPt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: win.windowNumber, context: nil, eventNumber: num, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+            ))
+        }
+
+        container.content.mouseDown(with: try mouse(.leftMouseDown, startPt, 1))
+        container.content.mouseDragged(with: try mouse(.leftMouseDragged, endPt, 2))
+        XCTAssertTrue(container.content.isDraggingSpectrogramBox)
+        XCTAssertTrue(container.bandBar.isHidden, "Floating bar should stay hidden while dragging")
+
+        container.content.mouseUp(with: try mouse(.leftMouseUp, endPt, 3))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        container.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(container.content.isDraggingSpectrogramBox)
+        XCTAssertNotNil(model.selectionBand)
+        XCTAssertFalse(container.bandBar.isHidden, "Floating bar should appear after dragging a spectrogram box")
+        XCTAssertGreaterThan(container.bandBar.frame.width, 180)
+        XCTAssertGreaterThan(container.bandBar.frame.height, 30)
+
+        let countBefore = model.marks.count
+        model.addMark()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        container.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(model.marks.count, countBefore + 1)
+        let created = try XCTUnwrap(model.selectedMark)
+        XCTAssertNotNil(created.fmin)
+        XCTAssertNotNil(created.fmax)
+        XCTAssertNil(model.selectionBand)
+        XCTAssertTrue(container.bandBar.isHidden, "Floating bar should hide after creating the band marker")
+    }
+
     func testSubpagePreviewSelectionMatchesActualPlayingSource() {
         XCTAssertEqual(
             MarkDetail.subpagePreviewSelection(activeSlot: 0, activeCandidateID: nil, previewCandidateID: "cards-m1", hearingRemoved: false),

@@ -6,7 +6,6 @@ struct CardsSection: View {
     @ObservedObject var model: AppModel
     let mark: Mark
     @State private var dragging: [String: Double] = [:]   // slider values while held
-    @State private var confirmingPitchSplit = false
     @State private var showAdvanced = false
 
     var body: some View {
@@ -343,28 +342,11 @@ struct CardsSection: View {
                 .help("이 Mac에서 보컬과 반주를 다시 나눠요. Kim MelBand RoFormer(MIT)는 학습에 MUSDB18·MoisesDB가 포함돼 먼저 안내를 확인해요")
             }
         }
-        .confirmationDialog(
-            model.localSplitReplacesKeptStems
-                ? String(localized: "지금 스템을 로컬 보컬 분리로 바꿀까요?")
-                : String(localized: "로컬 보컬 분리를 시작할까요?"),
-            isPresented: $confirmingPitchSplit,
-            titleVisibility: .visible
-        ) {
-            Button("안내 확인하고 분리") { model.separateLocalStems(mode: "vocals", acceptResearchWeights: true) }
-            Button("이용 안내 · 모델 고지 보기…") { model.showNoticesSheet = true }
-            Button("취소", role: .cancel) {}
-        } message: {
-            if model.localSplitReplacesKeptStems {
-                Text("Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 지금 스템(\(stemsProvenance(model.stems?.source)) \(model.stems?.present.count ?? 0)개)은 보관해 두어 ‘이전 스템 되돌리기’로 되돌릴 수 있어요.")
-            } else {
-                Text("Kim MelBand RoFormer(2026-04-22 MIT 재라이선스)는 학습 데이터에 MUSDB18·MoisesDB(비상업·연구용)가 포함돼 상업 발매 전 확인이 필요해요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 또는 DAW에서 뽑은 무손실 WAV 스템을 가져와 쓸 수도 있어요.")
-            }
-        }
     }
 
-    /// The pitch card's own split: confirms dataset-notice consent (and notes backup when replacing kept stems).
+    /// The pitch card's own split: routes through the shared structured stem consent sheet.
     private func splitForPitch() {
-        confirmingPitchSplit = true
+        model.pendingStemAction = .localVocals
     }
 
     /// 음정/박자's move: how far the note goes in pitch (cents, ±200) and in time (ms, ±120). A marker that keeps

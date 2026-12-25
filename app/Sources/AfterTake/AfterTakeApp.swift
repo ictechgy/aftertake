@@ -178,6 +178,7 @@ struct AfterTakeApp: App {
                 Divider()
                 Button("이용 안내 · 라이선스 및 모델 고지…") { model.showNoticesSheet = true }
                 Divider()
+                Button("릴리즈 노트…") { model.presentReleaseNotes() }
                 CheckForUpdatesButton(updater: updater)
                 Button("문제 제보…") { NSWorkspace.shared.open(AppLinks.issues) }
             }

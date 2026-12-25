@@ -41,16 +41,22 @@ struct SaveSongSheet: View {
         let allowStale = !staleNums.isEmpty && allowStaleAsOldSpan
 
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 8) {
                 Text("고친 곡 저장하기")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(Color(Theme.ink))
                 Spacer()
-                Button("발매 전 점검표…") { showChecklist = true }
-                    .buttonStyle(TextButtonStyle())
-                    .sheet(isPresented: $showChecklist) { ReleaseChecklistSheet(model: model) }
+                Button { showChecklist = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checklist")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("발매 전 점검표…")
+                    }
+                }
+                .buttonStyle(OutlineButtonStyle())
+                .sheet(isPresented: $showChecklist) { ReleaseChecklistSheet(model: model) }
                 Button("닫기") { dismiss() }
-                    .buttonStyle(TextButtonStyle())
+                    .buttonStyle(OutlineButtonStyle())
                     .keyboardShortcut(.cancelAction)
             }
 
@@ -170,6 +176,10 @@ struct SaveSongSheet: View {
                             ),
                             compact: true
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                                .strokeBorder(Color(Theme.edge), lineWidth: 1)
+                        )
                         Text(loudnessHint)
                             .font(.system(size: 11.5))
                             .foregroundStyle(Color(Theme.sub))
@@ -191,10 +201,18 @@ struct SaveSongSheet: View {
 
             Card {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("기본 파일: 고음질 WAV (24비트)")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Color(Theme.ink))
-                    LabeledRow("추가 사본") {
+                    HStack(spacing: 8) {
+                        Text("기본 파일: 고음질 WAV (24비트)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
+                        Spacer(minLength: 6)
+                        ToolBadge(text: String(localized: "항상 저장"))
+                    }
+                    RowDivider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("추가 사본")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(Color(Theme.ink))
                         Segmented(
                             items: [
                                 ("", String(localized: "없음")),
@@ -207,6 +225,13 @@ struct SaveSongSheet: View {
                             ),
                             compact: true
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                                .strokeBorder(Color(Theme.edge), lineWidth: 1)
+                        )
+                        Text(exportFormatHint)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color(Theme.sub))
                     }
                     Toggle("REAPER 프로젝트 파일(.rpp)도 함께 저장", isOn: $includeReaper)
                         .toggleStyle(.checkbox)
@@ -247,7 +272,7 @@ struct SaveSongSheet: View {
                         .foregroundStyle(Color(Theme.sub))
                         .lineLimit(1)
                     Button("Finder에서 열기") { NSWorkspace.shared.activateFileViewerSelecting([e]) }
-                        .buttonStyle(TextButtonStyle(size: 11.5))
+                        .buttonStyle(OutlineButtonStyle())
                 }
             }
 
@@ -257,7 +282,7 @@ struct SaveSongSheet: View {
                     .foregroundStyle(Color(Theme.accentText))
             }
 
-            HStack {
+            HStack(spacing: 10) {
                 Button("앱 안에서 먼저 들어보기") {
                     commitDraftAndRun {
                         if model.buildMaster(allowStale: allowStale) {
@@ -268,11 +293,11 @@ struct SaveSongSheet: View {
                         }
                     }
                 }
-                .buttonStyle(OutlineButtonStyle())
+                .buttonStyle(OutlineButtonStyle(tall: true))
                 .disabled(model.masterWork != nil || renderBusy || missingBlocked || staleBlocked)
-                Spacer()
+                Spacer(minLength: 8)
                 Button("취소") { dismiss() }
-                    .buttonStyle(TextButtonStyle())
+                    .buttonStyle(OutlineButtonStyle(tall: true))
                 Button("이 폴더에 저장") {
                     commitDraftAndRun {
                         if model.exportMaster(to: saveFolder, exportDAW: includeReaper ? "reaper" : nil, exportFormat: exportFormat,
@@ -285,6 +310,7 @@ struct SaveSongSheet: View {
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
+                .keyboardShortcut(.defaultAction)
                 .disabled(model.masterWork != nil || renderBusy || missingBlocked || staleBlocked)
             }
         }
@@ -293,6 +319,14 @@ struct SaveSongSheet: View {
         .background(Color(Theme.bg))
         .onAppear {
             draft = model.masterSettings
+        }
+    }
+
+    private var exportFormatHint: String {
+        switch exportFormat {
+        case "alac": return String(localized: "WAV와 함께 Apple 무손실(.m4a) 사본을 추가로 만들어요.")
+        case "aac": return String(localized: "WAV와 함께 가볍게 공유할 수 있는 AAC-256(.m4a) 사본을 추가로 만들어요.")
+        default: return String(localized: "추가 사본 없이 기본 WAV(24비트)만 저장해요.")
         }
     }
 

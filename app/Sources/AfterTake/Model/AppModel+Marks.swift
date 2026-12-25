@@ -51,7 +51,9 @@ extension AppModel {
         // eight 「방은」 중간 rows, five of them on one range (2026-11-22)
         if let same = marks.first(where: { Self.isSameSpot($0, m) }) {
             selection = nil
+            selectionBand = nil
             selectMark(same.id, seek: false)
+            applyBand()
             selectionChanged()
             status = String(localized: "같은 곳에 이미 마커가 있어서 열었어요")
             return
@@ -60,6 +62,8 @@ extension AppModel {
         marks.sort { $0.start < $1.start }
         selectMark(m.id, reveal: false, seek: false)   // another marker's fix stops, the loop moves here (Grok)
         selection = nil
+        selectionBand = nil
+        applyBand()
         saveMarks()
         selectionChanged()
         status = String(localized: "마커 추가됨: \(describe(m))")
@@ -392,6 +396,8 @@ extension AppModel {
         markDirectSubpageID = nil
         selectMark(nil)
         selection = nil
+        selectionBand = nil
+        applyBand()
         looping = false
     }
 
