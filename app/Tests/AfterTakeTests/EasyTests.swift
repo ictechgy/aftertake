@@ -1398,7 +1398,7 @@ final class EasyTests: ProjectTestCase {
         XCTAssertNil(model.markDirectSubpageID)
     }
 
-    func testGlobalActivityBannerSkipsCheckupAndStemsButKeepsImports() {
+    func testGlobalActivityBannerSkipsCheckupButKeepsStemsAndImports() {
         for kind: AppModel.AppJob.Kind in [.importing, .creatingBeat, .midi, .beats] {
             XCTAssertTrue(GlobalActivityBanner.showsInGlobalBanner(kind), "\(kind) should stay in global banner")
         }
@@ -1412,6 +1412,8 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(AppModel.parseProgressFraction("4스템 분리 중… 0% (0/12)"), 0.0)
         XCTAssertEqual(AppModel.parseProgressFraction("12스템 분리 중… 100% (118/118)"), 1.0)
         XCTAssertEqual(AppModel.parseProgressFraction("Downloading 67.5%") ?? -1, 0.675, accuracy: 0.0001)
+        XCTAssertEqual(AppModel.parseProgressFraction("42%, ETA 5s"), 0.42)
+        XCTAssertEqual(AppModel.parseProgressFraction("Stage 1: 42%, 21 of 50"), 0.42)
         XCTAssertEqual(AppModel.parseProgressFraction("[42%]"), 0.42)
         XCTAssertEqual(AppModel.parseProgressFraction("/tmp/song100%.wav -> 분리 진행 중… 35% (7/20)"), 0.35)
         XCTAssertEqual(AppModel.parseProgressFraction("Done 42%."), 0.42)

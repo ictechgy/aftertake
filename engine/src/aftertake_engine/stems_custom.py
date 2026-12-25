@@ -40,15 +40,14 @@ _MAX_STREAM_EVENTS = 512
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 _TQDM_BAR_RE = re.compile(r"^\s*(?:(?P<prefix>[^|\r\n]{1,48}?):\s*)?(?P<pct>100|\d{1,2})%\|[^|]*\|\s*(?P<rest>.*)$")
 _PROGRESS_PCT_RE = re.compile(
-    r"(?<![0-9A-Za-z_,./\\-])(100|\d{1,2}(?:\.\d+)?)\s*%(?![0-9A-Za-z_/,\\-]|\.[0-9A-Za-z_])"
+    r"(?<![0-9A-Za-z_,./\\-])(100|\d{1,2}(?:\.\d+)?)\s*%(?![0-9A-Za-z_/\\-]|,[0-9]|\.[0-9A-Za-z_])"
 )
 _ERROR_MARKER_RE = re.compile(
     r"(?:^|\b)(?:Traceback|[A-Za-z_]*(?:Error|Exception)|CRITICAL|FATAL|failed)\b",
     re.IGNORECASE,
 )
 
-_DEFORMER_PROGRESS_WRAPPER = """import os
-import sys
+_DEFORMER_PROGRESS_WRAPPER = """import sys
 import time
 from pathlib import Path
 
@@ -69,10 +68,10 @@ try:
 except Exception:
     _dinf = None
 
-_exe = os.environ.get("AFTERTAKE_DEFORMER_EXE", "deformer-separate")
-_loading_label = os.environ.get("AFTERTAKE_PROGRESS_LOADING", "12스템 모델 불러오는 중…")
-_sep_label = os.environ.get("AFTERTAKE_PROGRESS_SEPARATING", "12스템 분리 중…")
-_save_label = os.environ.get("AFTERTAKE_PROGRESS_SAVING", "12스템 파일 저장 중…")
+_exe = _EXE
+_loading_label = _LOADING_LABEL
+_sep_label = _SEP_LABEL
+_save_label = _SAVE_LABEL
 sys.argv[0] = _exe
 
 _has_hooks = (
@@ -236,11 +235,13 @@ def _prepare_runner_argv_and_env(
             if venv_py.is_file() and _venv_has_deformer(exe):
                 wrapper = tmp_dir / "_aftertake_deformer_run.py"
                 _ensure_no_symlink(wrapper)
-                wrapper.write_text(_DEFORMER_PROGRESS_WRAPPER, encoding="utf-8", newline="\n")
-                env["AFTERTAKE_DEFORMER_EXE"] = str(exe)
-                env["AFTERTAKE_PROGRESS_LOADING"] = tr("12스템 모델 불러오는 중…")
-                env["AFTERTAKE_PROGRESS_SEPARATING"] = tr("12스템 분리 중…")
-                env["AFTERTAKE_PROGRESS_SAVING"] = tr("12스템 파일 저장 중…")
+                header = (
+                    f"_EXE = {str(exe)!r}\n"
+                    f"_LOADING_LABEL = {tr('12스템 모델 불러오는 중…')!r}\n"
+                    f"_SEP_LABEL = {tr('12스템 분리 중…')!r}\n"
+                    f"_SAVE_LABEL = {tr('12스템 파일 저장 중…')!r}\n"
+                )
+                wrapper.write_text(header + _DEFORMER_PROGRESS_WRAPPER, encoding="utf-8", newline="\n")
                 return [str(venv_py), "-s", "-u", str(wrapper), *expanded_args]
     return [str(exe), *expanded_args]
 
@@ -619,6 +620,8 @@ def run_custom_stem_runner(
         wake_q: queue.Queue[None] = queue.Queue(maxsize=1)
         buf = bytearray()
         pending_cr_bytes: bytes | None = None
+        saw_cr_since_nl = False
+        idle_preview_raw: bytes | None = None
         last_byte_ts = time.monotonic()
         reader_eof = False
         diag_tail: deque[str] = deque(maxlen=25)
@@ -659,26 +662,33 @@ def run_custom_stem_runner(
                 events.popleft()
 
         def _flush_idle_under_lock(now: float) -> None:
-            nonlocal pending_cr_bytes
+            nonlocal pending_cr_bytes, saw_cr_since_nl, idle_preview_raw
             if reader_eof or (now - last_byte_ts) < _IDLE_CR_FLUSH_S:
                 return
             if pending_cr_bytes is not None:
-                _record_decoded("cr", pending_cr_bytes)
+                if pending_cr_bytes != idle_preview_raw:
+                    _record_decoded("cr", pending_cr_bytes)
                 pending_cr_bytes = None
-            if buf:
+                idle_preview_raw = None
+                saw_cr_since_nl = True
+            if saw_cr_since_nl and buf:
+                raw = bytes(buf)
+                if raw == idle_preview_raw:
+                    return
                 try:
-                    decoded = bytes(buf).decode("utf-8")
+                    decoded = raw.decode("utf-8")
                 except UnicodeDecodeError:
                     return
                 cleaned = _clean_runner_line(decoded)
                 if cleaned and _is_progress_line(cleaned):
-                    raw = bytes(buf)
-                    buf.clear()
+                    idle_preview_raw = raw
                     _record_decoded("cr", raw)
 
         def _emit_batch(batch: list[tuple[str, str]]) -> None:
             nonlocal last_progress_log
             for kind, text in batch:
+                if cancel_check is not None and cancel_check():
+                    raise StemsCancelled()
                 if kind == "cr" and _is_progress_line(text):
                     now = time.monotonic()
                     if last_progress_log is None or "100%" in text or now - last_progress_log >= _PROGRESS_INTERVAL_S:
@@ -688,7 +698,7 @@ def run_custom_stem_runner(
                 log(text)
 
         def _reader(stream) -> None:
-            nonlocal pending_cr_bytes, last_byte_ts, reader_eof
+            nonlocal pending_cr_bytes, saw_cr_since_nl, idle_preview_raw, last_byte_ts, reader_eof
             read_chunk = getattr(stream, "read1", None) or stream.read
             try:
                 while True:
@@ -700,14 +710,24 @@ def run_custom_stem_runner(
                         for byte in chunk:
                             if pending_cr_bytes is not None:
                                 if byte == 0x0A:
-                                    _record_decoded("line", pending_cr_bytes)
+                                    if pending_cr_bytes != idle_preview_raw:
+                                        _record_decoded("line", pending_cr_bytes)
                                     pending_cr_bytes = None
+                                    idle_preview_raw = None
+                                    saw_cr_since_nl = False
                                     continue
-                                _record_decoded("cr", pending_cr_bytes)
+                                if pending_cr_bytes != idle_preview_raw:
+                                    _record_decoded("cr", pending_cr_bytes)
                                 pending_cr_bytes = None
+                                idle_preview_raw = None
+                                saw_cr_since_nl = True
                             if byte == 0x0A:
-                                _record_decoded("line", bytes(buf))
+                                raw = bytes(buf)
                                 buf.clear()
+                                if raw != idle_preview_raw:
+                                    _record_decoded("line", raw)
+                                idle_preview_raw = None
+                                saw_cr_since_nl = False
                             elif byte == 0x0D:
                                 pending_cr_bytes = bytes(buf)
                                 buf.clear()
@@ -721,11 +741,16 @@ def run_custom_stem_runner(
             finally:
                 with stream_lock:
                     if pending_cr_bytes is not None:
-                        _record_decoded("cr", pending_cr_bytes)
+                        if pending_cr_bytes != idle_preview_raw:
+                            _record_decoded("cr", pending_cr_bytes)
                         pending_cr_bytes = None
                     if buf:
-                        _record_decoded("line", bytes(buf))
+                        raw = bytes(buf)
                         buf.clear()
+                        if raw != idle_preview_raw:
+                            _record_decoded("line", raw)
+                    idle_preview_raw = None
+                    saw_cr_since_nl = False
                     reader_eof = True
                 _nudge()
 
@@ -812,6 +837,8 @@ def run_custom_stem_runner(
             if stems._audio_sha256(audio_path) != before_sha:
                 raise ProjectError(tr("커스텀 스템 러너 실행 중 원본 오디오가 바뀌었어요."))
 
+        if cancel_check is not None and cancel_check():
+            raise StemsCancelled()
         audio_files, midi_files = _collect_outputs(out_dir)
         if not audio_files:
             raise ProjectError(tr("커스텀 스템 러너가 스템 오디오 파일을 만들지 않았어요."))

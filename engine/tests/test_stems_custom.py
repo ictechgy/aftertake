@@ -1022,11 +1022,88 @@ def test_managed_deformer_wrapper_optional_hooks_and_return_code_resilience(tmp_
 def test_is_progress_line_rejects_filenames_commas_and_errors():
     assert stems_custom._is_progress_line("12스템 분리 중… 42% (5/12)")
     assert stems_custom._is_progress_line("분리 진행 중… 35% (7/20)")
+    assert stems_custom._is_progress_line("42%, ETA 5s")
     assert not stems_custom._is_progress_line("song100%.wav")
     assert not stems_custom._is_progress_line("100%.wav")
     assert not stems_custom._is_progress_line("/tmp/100%/mix.wav")
     assert not stems_custom._is_progress_line("1,5%")
+    assert not stems_custom._is_progress_line("42%,5")
     assert not stems_custom._is_progress_line("100%_mix.wav")
     assert not stems_custom._is_progress_line("RuntimeError: failed at 10% (out of memory)")
     assert not stems_custom._is_progress_line("ValueError: bad 50%")
+
+
+def test_custom_runner_delayed_split_diagnostic_and_batch_cancel(tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "delayed-diag", sec=1.0)
+
+    # P2 A: Non-CR partial line containing "100%" is never previewed or split across an idle gap.
+    split_fail = tmp_path / "split_fail.py"
+    split_fail.write_text(
+        "import sys, time\n"
+        "sys.stdout.buffer.write(b'cannot open 100%'); sys.stdout.buffer.flush()\n"
+        "time.sleep(0.18)\n"
+        "sys.stdout.buffer.write(b'.wav\\r\\n'); sys.stdout.buffer.flush()\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "split-fail",
+        "name": "Split Fail",
+        "executable": sys.executable,
+        "args": [str(split_fail), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    seen: list[str] = []
+    with pytest.raises(ProjectError, match=r"cannot open 100%\.wav"):
+        stems_custom.run_custom_stem_runner(p, "split-fail", log=seen.append)
+    assert "cannot open 100%" not in seen
+    assert "cannot open 100%.wav" in seen
+
+    # P2 C: Cancellation requested mid-batch on a slow logger aborts before collecting/importing stems.
+    batch_ok = tmp_path / "batch_ok.py"
+    batch_ok.write_text(
+        f"TRUTH_VOC = {str(p.root / 'truth_vocals.wav')!r}\n"
+        f"TRUTH_INST = {str(p.root / 'truth_inst.wav')!r}\n"
+        "import shutil, sys, time\n"
+        "from pathlib import Path\n"
+        "out = Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)\n"
+        "sys.stdout.buffer.write(b'x\\n' * 400); sys.stdout.buffer.flush()\n"
+        "shutil.copyfile(TRUTH_VOC, out / 'vocals.wav')\n"
+        "shutil.copyfile(TRUTH_INST, out / 'instrumental.wav')\n"
+        "time.sleep(0.25)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    stems_custom.upsert_runner({
+        "id": "batch-ok",
+        "name": "Batch OK",
+        "executable": sys.executable,
+        "args": [str(batch_ok), "{input}", "{output_dir}"],
+        "sample_locked": "off",
+    })
+    imported = 0
+
+    def _forbid_import(*_a, **_kw):
+        nonlocal imported
+        imported += 1
+        raise AssertionError("import_stems should not run after cancellation")
+
+    monkeypatch.setattr(stems, "import_stems", _forbid_import)
+    delivered = 0
+
+    def _slow_logger(_line: str) -> None:
+        nonlocal delivered
+        delivered += 1
+        time.sleep(0.003)
+
+    with pytest.raises(StemsCancelled):
+        stems_custom.run_custom_stem_runner(
+            p, "batch-ok", log=_slow_logger, cancel_check=lambda: delivered >= 10
+        )
+    assert delivered <= 12, delivered
+    assert imported == 0
 
