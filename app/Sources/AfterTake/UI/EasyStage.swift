@@ -51,29 +51,45 @@ struct EasyPlaceHit {
     var label: CGRect
 }
 
-struct EasyPlaceKey: Equatable {
-    let id: String
-    let start: Double
-    let end: Double
-    let done: Bool
-    let isFindingOnly: Bool
-    let label: String
+struct OverviewPeaksKey: Equatable {
+    let frames: Int
+    let blockSize: Int
+    let top: Float
+    let mins: [Float]
+    let maxs: [Float]
+
+    init(_ pk: Peaks) {
+        frames = pk.frames
+        blockSize = pk.blockSize
+        top = pk.top
+        mins = pk.mins
+        maxs = pk.maxs
+    }
+}
+
+struct EasyPlacesInputsKey: Equatable {
+    let marks: [Mark]
+    let candidates: [Candidate]
+    let archived: Set<String>
+    let checkup: CheckupFile?
+    let dismissedFindings: Set<String>
+    let words: [FlatWord]
 }
 
 struct EasyOverviewKey: Equatable {
+    let placesInputs: EasyPlacesInputsKey
     let boundsWidth: CGFloat
     let overviewHeight: CGFloat
     let left: CGFloat
     let width: CGFloat
     let isCompact: Bool
     let duration: Double
-    let peaksCount: Int
-    let peaksTop: Float
     let sampleRate: Double
+    let analysisVersion: Int
+    let peaks: OverviewPeaksKey?
     let openPlaceID: String?
-    let places: [EasyPlaceKey]
     let easyDrag: ClosedRange<Double>?
-    let lineSpansCount: Int
+    let lineSpans: [LineSpan]
 }
 
 extension TimelineContentView {
@@ -103,41 +119,46 @@ extension TimelineContentView {
         }?.id
     }
 
-    /// Recomputes `easyHits`, `easyBars`, `easyBarColors`, and `easyLyricRow` whenever the overview geometry or data
-    /// changes so `PlayheadOverlay` never draws the previous mode's bars if Core Animation draws it before `content`.
+    /// Recomputes `easyCachedPlaces`, `easyHits`, `easyBars`, `easyBarColors`, and `easyLyricRow` only when their
+    /// inputs change so cursor-only playhead frames stay O(1) and `PlayheadOverlay` never draws stale geometry.
     @discardableResult
     func ensureOverviewLayout(_ model: AppModel) -> EasyStage {
         let S = easyStage
         let left = overviewLeft
         let right = left + overviewWidth
-        let places = model.easyPlaces
+        let placesInputs = EasyPlacesInputsKey(
+            marks: model.marks,
+            candidates: model.candidates,
+            archived: model.archived,
+            checkup: model.checkup,
+            dismissedFindings: model.dismissedFindings,
+            words: model.words
+        )
+        let places: [AppModel.EasyPlace]
+        if easyPlacesKey == placesInputs {
+            places = easyCachedPlaces
+        } else {
+            places = model.easyPlaces
+            easyCachedPlaces = places
+            easyPlacesKey = placesInputs
+        }
         let open = easyOpenPlace(places, model)
         let pk = model.peaks[0]
         let sr = model.player?.source(0)?.sampleRate ?? 0
-        let placeKeys = places.map {
-            EasyPlaceKey(
-                id: $0.id,
-                start: $0.start,
-                end: $0.end,
-                done: $0.done,
-                isFindingOnly: $0.finding != nil && $0.markID == nil,
-                label: $0.label
-            )
-        }
         let key = EasyOverviewKey(
+            placesInputs: placesInputs,
             boundsWidth: bounds.width,
             overviewHeight: layout.overviewHeight,
             left: left,
             width: overviewWidth,
             isCompact: S.isCompact,
             duration: duration,
-            peaksCount: pk?.mins.count ?? 0,
-            peaksTop: pk?.top ?? 0,
             sampleRate: sr,
+            analysisVersion: model.analysisVersion,
+            peaks: pk.map(OverviewPeaksKey.init),
             openPlaceID: open,
-            places: placeKeys,
             easyDrag: easyDrag,
-            lineSpansCount: model.lineSpans.count
+            lineSpans: model.lineSpans
         )
         if easyOverviewKey == key { return S }
 
@@ -242,7 +263,7 @@ extension TimelineContentView {
             drawEasyRuler(ctx, S, left: left, right: right, model: model)
         }
 
-        let open = easyOpenPlace(model.easyPlaces, model)
+        let open = easyOpenPlace(easyCachedPlaces, model)
         // the bands, under the bars
         for hit in easyHits {
             let p = hit.place
@@ -459,7 +480,8 @@ extension TimelineContentView {
 
     /// The place under a point on the whole-song overview: its label or its band.
     func easyPlace(at p: CGPoint) -> EasyPlaceHit? {
-        easyHits.last { $0.label.contains(p) } ?? easyHits.last { $0.band.insetBy(dx: -3, dy: 0).contains(p) }
+        if let model { _ = ensureOverviewLayout(model) }
+        return easyHits.last { $0.label.contains(p) } ?? easyHits.last { $0.band.insetBy(dx: -3, dy: 0).contains(p) }
     }
 
     /// A place clicked on the overview: a marker opens, a found place is heard.

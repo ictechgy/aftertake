@@ -1073,7 +1073,7 @@ TABLE: dict[str, dict[str, str]] = {
     "{name} 응답이 지연돼 다시 시도해요… ({attempt}/{total})": {
         "en": "No response yet for {name}; retrying… ({attempt}/{total})",
         "ja": "{name} の応答が遅れているため再試行します…（{attempt}/{total}）",
-        "zh-Hans": "{name} 响应超时，正在重试…（{attempt}/{total}）",
+        "zh-Hans": "{name} 响应延迟，正在重试…（{attempt}/{total}）",
     },
     "{name} 내려받기가 시간 초과로 중단됐어요. 네트워크 상태를 확인한 뒤 다시 시도해 주세요.": {
         "en": "Downloading {name} timed out. Check your network connection and try again.",
@@ -1139,6 +1139,81 @@ TABLE: dict[str, dict[str, str]] = {
         "en": "The network connection became unstable or timed out while downloading packages. Check your internet connection and try again.",
         "ja": "パッケージのダウンロード中にネットワーク接続が不安定になったか、タイムアウトしました。インターネット接続を確認してからもう一度お試しください。",
         "zh-Hans": "下载软件包时网络连接不稳定或超时。请检查网络连接后重试。",
+    },
+    "저장 공간이 부족해 압축 파일을 풀지 못했어요 ({name}). 디스크 여유 공간을 확보한 뒤 다시 시도해 주세요.": {
+        "en": "Not enough disk space to extract the archive ({name}). Free up some space and try again.",
+        "ja": "空き容量が不足しているためアーカイブを展開できませんでした（{name}）。ディスクの空き容量を確保してからもう一度お試しください。",
+        "zh-Hans": "磁盘空间不足，无法解压文件（{name}）。请清理空间后重试。",
+    },
+    "패키지 다운로드 응답이 지연돼 다시 시도하고 있어요…": {
+        "en": "Package download stalled; retrying…",
+        "ja": "パッケージのダウンロード応答が遅れているため再試行しています…",
+        "zh-Hans": "软件包下载响应延迟，正在重试…",
+    },
+    "패키지 내려받는 중… ({pkg})": {
+        "en": "Downloading package… ({pkg})",
+        "ja": "パッケージをダウンロード中…（{pkg}）",
+        "zh-Hans": "正在下载软件包…（{pkg}）",
+    },
+    "패키지 내려받는 중…": {
+        "en": "Downloading packages…",
+        "ja": "パッケージをダウンロード中…",
+        "zh-Hans": "正在下载软件包…",
+    },
+    "필요한 패키지 버전을 확인하는 중…": {
+        "en": "Resolving required package versions…",
+        "ja": "必要なパッケージのバージョンを確認中…",
+        "zh-Hans": "正在解析所需软件包版本…",
+    },
+    "패키지를 이 컴퓨터에 맞게 빌드하는 중…": {
+        "en": "Building packages for this computer…",
+        "ja": "このコンピュータ向けにパッケージをビルド中…",
+        "zh-Hans": "正在为此电脑构建软件包…",
+    },
+    "격리 가상환경에 패키지 설치하는 중…": {
+        "en": "Installing packages into the isolated environment…",
+        "ja": "分離された仮想環境にパッケージをインストール中…",
+        "zh-Hans": "正在将软件包安装到隔离虚拟环境中…",
+    },
+    "보안 연결(SSL) 인증서를 확인하지 못해 외부 러너 패키지를 설치하지 못했어요. 시스템 날짜·시간이나 네트워크 보안 설정을 확인해 주세요.": {
+        "en": "Could not verify the secure (SSL) certificate while installing external runner packages. Check your system date/time or network security settings.",
+        "ja": "安全な接続（SSL）の証明書を確認できず、外部ランナーのパッケージをインストールできませんでした。システムの日時やネットワークのセキュリティ設定を確認してください。",
+        "zh-Hans": "无法验证安全连接（SSL）证书，未能安装外部运行器软件包。请检查系统日期和时间或网络安全设置。",
+    },
+    "파일 접근 권한이 없거나 읽기 전용 폴더여서 외부 러너 패키지를 설치하지 못했어요. 폴더 권한을 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Could not install external runner packages due to insufficient permissions or a read-only folder. Check folder permissions and try again.",
+        "ja": "アクセス権限がないか読み取り専用フォルダのため、外部ランナーのパッケージをインストールできませんでした。フォルダの権限を確認してからもう一度お試しください。",
+        "zh-Hans": "由于权限不足或文件夹为只读，未能安装外部运行器软件包。请检查文件夹权限后重试。",
+    },
+    "패키지 서버 요청이 몰려 잠시 설치할 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "The package server is busy right now, so installation couldn't finish (HTTP {code}). Please try again shortly.",
+        "ja": "パッケージサーバーへのアクセスが集中しているため、一時的にインストールできませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "软件包服务器当前请求过多，暂时无法完成安装（HTTP {code}）。请稍后重试。",
+    },
+    "패키지 서버에서 파일을 찾거나 접근할 수 없어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "Could not find or access the package on the server (HTTP {code}). Please try again later.",
+        "ja": "パッケージサーバーでファイルが見つからないかアクセスできませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "无法在软件包服务器上找到或访问文件（HTTP {code}）。请稍后重试。",
+    },
+    "패키지 서버 응답이 불안정해 설치하지 못했어요 (HTTP {code}). 잠시 후 다시 시도해 주세요.": {
+        "en": "The package server returned an unstable response (HTTP {code}). Please try again shortly.",
+        "ja": "パッケージサーバーの応答が不安定なためインストールできませんでした（HTTP {code}）。しばらくしてからもう一度お試しください。",
+        "zh-Hans": "软件包服务器响应不稳定，未能完成安装（HTTP {code}）。请稍后重试。",
+    },
+    "패키지 서버 주소를 찾지 못해 설치하지 못했어요. 인터넷 연결이나 DNS 설정을 확인해 주세요.": {
+        "en": "Could not look up the package server address. Check your internet connection or DNS settings.",
+        "ja": "パッケージサーバーのアドレスが見つからずインストールできませんでした。インターネット接続や DNS 設定を確認してください。",
+        "zh-Hans": "无法解析软件包服务器地址，未能完成安装。请检查网络连接或 DNS 设置。",
+    },
+    "외부 러너 패키지를 빌드하지 못했어요. 개발 도구와 네트워크 상태를 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Could not build the external runner packages. Check your developer tools and network connection, then try again.",
+        "ja": "外部ランナーのパッケージをビルドできませんでした。開発ツールとネットワーク状態を確認してからもう一度お試しください。",
+        "zh-Hans": "未能构建外部运行器软件包。请检查开发工具和网络状态后重试。",
+    },
+    "외부 러너 패키지를 설치하지 못했어요 (종료 코드 {code}). 네트워크와 저장 공간을 확인한 뒤 다시 시도해 주세요.": {
+        "en": "Could not install the external runner packages (exit code {code}). Check your network and available disk space, then try again.",
+        "ja": "外部ランナーのパッケージをインストールできませんでした（終了コード {code}）。ネットワークと空き容量を確認してからもう一度お試しください。",
+        "zh-Hans": "未能安装外部运行器软件包（退出码 {code}）。请检查网络和可用磁盘空间后重试。",
     },
     "AFTERTAKE_UV가 가리키는 uv 실행 파일이 없어요: {path}": {
         "en": "AFTERTAKE_UV does not point to a uv executable: {path}",

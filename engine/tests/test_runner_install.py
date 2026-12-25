@@ -558,15 +558,21 @@ def test_corrupt_sibling_receipt_keeps_shared_venv(tmp_path: Path, monkeypatch: 
 
 def test_download_sweeps_stale_tmp_and_cancel_leaves_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = b"x" * (installer._CHUNK_BYTES * 3)
+    cancel_state = {"after_write": False, "saw_tmp_nonempty": False}
 
     class _Resp:
         headers = {"Content-Length": str(len(payload))}
 
         def __init__(self) -> None:
             self._buf = io.BytesIO(payload)
+            self._calls = 0
 
         def read(self, n: int = -1) -> bytes:
-            return self._buf.read(n)
+            self._calls += 1
+            data = self._buf.read(n)
+            if self._calls == 1:
+                cancel_state["after_write"] = True
+            return data
 
         def __enter__(self):
             return self
@@ -581,15 +587,18 @@ def test_download_sweeps_stale_tmp_and_cancel_leaves_none(tmp_path: Path, monkey
     dead.write_bytes(b"old")
     keep = dest.parent / ".other.pt.999999.tmp"       # another file's leftover is not this download's business
     keep.write_bytes(b"other")
-    reads = {"n": 0}
+    tmp_path_active = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
 
-    def _cancel_after_first_chunk() -> bool:
-        reads["n"] += 1
-        return reads["n"] > 1
+    def _cancel_after_written_chunk() -> bool:
+        if cancel_state["after_write"] and tmp_path_active.is_file() and tmp_path_active.stat().st_size > 0:
+            cancel_state["saw_tmp_nonempty"] = True
+            return True
+        return False
 
     from aftertake_engine.stems_local import StemsCancelled
     with pytest.raises(StemsCancelled):
-        installer._download_verified("https://example.com/model.pt", dest, cancel_check=_cancel_after_first_chunk)
+        installer._download_verified("https://example.com/model.pt", dest, cancel_check=_cancel_after_written_chunk)
+    assert cancel_state["saw_tmp_nonempty"] is True
     assert not dead.exists() and keep.exists()
     assert sorted(p.name for p in dest.parent.iterdir()) == [".other.pt.999999.tmp"]
 
@@ -995,27 +1004,264 @@ def test_download_exhausted_retries_emit_friendly_localized_messages(
 
 
 def test_safe_extract_tar_and_run_streaming_friendly_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+    import tarfile as _tarfile
+
     monkeypatch.setenv("AFTERTAKE_LANG", "ko")
+    monkeypatch.delenv("UV_HTTP_TIMEOUT", raising=False)
+    monkeypatch.delenv("UV_HTTP_RETRIES", raising=False)
     bad_tar = tmp_path / "broken.tar.gz"
     bad_tar.write_bytes(b"not-a-valid-tar-archive")
     with pytest.raises(ProjectError, match="압축 파일을 풀지 못했어요"):
         installer._safe_extract_tar(bad_tar, tmp_path / "out")
 
+    # Extraction ENOSPC reports extraction space error, not download wording.
+    orig_open = _tarfile.open
+    def _enospc_tar(*a, **kw):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(_tarfile, "open", _enospc_tar)
+    with pytest.raises(ProjectError, match="압축 파일을 풀지 못했어요"):
+        installer._safe_extract_tar(bad_tar, tmp_path / "out2")
+    monkeypatch.setattr(_tarfile, "open", orig_open)
+
     env = installer._clean_installer_env()
     assert env["UV_HTTP_TIMEOUT"] == "120"
     assert env["UV_HTTP_RETRIES"] == "5"
 
+    # Explicit user overrides survive setdefault.
+    monkeypatch.setenv("UV_HTTP_TIMEOUT", "42")
+    monkeypatch.setenv("UV_HTTP_RETRIES", "3")
+    env_override = installer._clean_installer_env()
+    assert env_override["UV_HTTP_TIMEOUT"] == "42"
+    assert env_override["UV_HTTP_RETRIES"] == "3"
+
     cases = [
-        ("No space left on device (os error 28)", "저장 공간이 부족해"),
-        ("xcode-select: error: invalid active developer path", "Xcode Command Line Tools"),
-        ("Failed to download distribution due to network timeout", "네트워크 연결이 불안정하거나 시간이 초과됐어요"),
+        (["No space left on device (os error 28)"], "저장 공간이 부족해"),
+        (["Failed to download wheel", "Caused by: os error 112 not enough space on the disk"], "저장 공간이 부족해"),
+        (["Failed to fetch metadata", "Caused by: HTTP status client error (403 Forbidden)"], "HTTP 403"),
+        (["Failed to download wheel", "Caused by: certificate verify failed (UnknownIssuer)"], "SSL"),
+        (["Failed to download wheel", "Caused by: Permission denied (os error 13)"], "권한"),
+        (["warning: The read operation timed out, retrying", "error: No space left on device (os error 28)"], "저장 공간이 부족해"),
+        (["xcode-select: error: invalid active developer path"], "Xcode Command Line Tools"),
+        (["Failed to download distribution due to network timeout"], "네트워크 연결이 불안정하거나 시간이 초과됐어요"),
+        (["weird opaque internal crash xyz"], "종료 코드 1"),
     ]
-    for stderr_line, expected in cases:
+    for lines, expected in cases:
         script = tmp_path / "fail_step.py"
+        body = "".join(f"print({ln!r}, flush=True)\n" for ln in lines)
         script.write_text(
-            f"import sys\nprint({stderr_line!r}, flush=True)\nsys.exit(1)\n",
+            f"import sys\n{body}sys.exit(1)\n",
             encoding="utf-8",
             newline="\n",
         )
-        with pytest.raises(ProjectError, match=expected):
-            installer._run_streaming([sys.executable, str(script)], env=env, log=lambda _: None)
+        seen_logs: list[str] = []
+        with pytest.raises(ProjectError) as info:
+            installer._run_streaming([sys.executable, str(script)], env=env, log=seen_logs.append)
+        assert expected in str(info.value)
+        assert "The read operation timed out" not in str(info.value)
+        assert all("The read operation timed out" not in m for m in seen_logs)
+        assert "weird opaque internal crash xyz" not in str(info.value)
+
+
+@pytest.mark.parametrize("lang_code, retry_needle, dl_needle, install_needle, timeout_needle", [
+    ("ko", "다시 시도하고 있어요", "내려받는 중… (torch)", "가상환경에 패키지 설치", "시간이 초과됐어요"),
+    ("en", "retrying", "Downloading package… (torch)", "Installing packages", "timed out"),
+    ("ja", "再試行しています", "ダウンロード中…（torch）", "仮想環境にパッケージ", "タイムアウトしました"),
+    ("zh-Hans", "正在重试", "正在下载软件包…（torch）", "隔离虚拟环境", "超时"),
+])
+def test_run_streaming_filters_raw_child_output_in_all_languages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lang_code: str,
+    retry_needle: str,
+    dl_needle: str,
+    install_needle: str,
+    timeout_needle: str,
+) -> None:
+    monkeypatch.setenv("AFTERTAKE_LANG", lang_code)
+    env = installer._clean_installer_env()
+
+    ok_script = tmp_path / "ok_retry.py"
+    ok_script.write_text(
+        "print('warning: The read operation timed out, retrying', flush=True)\n"
+        "print('Downloading torch (70.1MiB)', flush=True)\n"
+        "print('Installing collected packages', flush=True)\n"
+        "print('opaque debug line that must not leak', flush=True)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    ok_logs: list[str] = []
+    installer._run_streaming([sys.executable, str(ok_script)], env=env, log=ok_logs.append)
+    assert any(retry_needle in m for m in ok_logs)
+    assert any(dl_needle in m for m in ok_logs)
+    assert any(install_needle in m for m in ok_logs)
+    assert all("The read operation timed out" not in m for m in ok_logs)
+    assert all("opaque debug line" not in m for m in ok_logs)
+
+    fail_script = tmp_path / "fail_timeout.py"
+    fail_script.write_text(
+        "import sys\nprint('The read operation timed out', flush=True)\nsys.exit(1)\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    fail_logs: list[str] = []
+    with pytest.raises(ProjectError) as info:
+        installer._run_streaming([sys.executable, str(fail_script)], env=env, log=fail_logs.append)
+    assert timeout_needle in str(info.value)
+    assert all("The read operation timed out" not in m for m in fail_logs)
+    assert "The read operation timed out" not in str(info.value)
+
+
+def test_download_206_completeness_and_unsolicited_partial_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1) Unpinned 206 with bytes 2-5/* and 1-byte body after known_total=6 must resume, never publish 3 bytes.
+    calls = {"n": 0}
+    def _short_star_with_known_total(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([b"ab", TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": "6"})
+        if calls["n"] == 2:
+            assert req.get_header("Range") == "bytes=2-"
+            return _FakeHTTPResp([b"c"], status=206, headers={"Content-Range": "bytes 2-5/*"})
+        assert req.get_header("Range") == "bytes=3-"
+        return _FakeHTTPResp([b"def"], status=206, headers={"Content-Range": "bytes 3-5/6", "Content-Length": "3"})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _short_star_with_known_total)
+    dest = tmp_path / "star.bin"
+    installer._download_verified("https://example.com/star.bin", dest, log=lambda _: None, retry_sleep=lambda _: None)
+    assert dest.read_bytes() == b"abcdef"
+    assert calls["n"] == 3
+
+    # 2) Unpinned 206 with bytes 2-5/* when known_total is 0 (no Content-Length on attempt 1) rejects and restarts.
+    calls["n"] = 0
+    def _unverifiable_star(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([b"ab", TimeoutError("The read operation timed out")], status=200, headers={})
+        if calls["n"] == 2:
+            return _FakeHTTPResp([b"c"], status=206, headers={"Content-Range": "bytes 2-5/*"})
+        assert req.get_header("Range") is None
+        return _FakeHTTPResp([b"abcdef"], status=200, headers={"Content-Length": "6"})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _unverifiable_star)
+    dest2 = tmp_path / "star2.bin"
+    installer._download_verified("https://example.com/star2.bin", dest2, log=lambda _: None, retry_sleep=lambda _: None)
+    assert dest2.read_bytes() == b"abcdef"
+    assert calls["n"] == 3
+
+    # 3) Contradictory bytes 2-5/3 and unsolicited 206 at offset 0 are rejected.
+    calls["n"] = 0
+    def _contradictory_and_unsolicited(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([b"x"], status=206, headers={"Content-Range": "bytes 0-5/6"})
+        if calls["n"] == 2:
+            return _FakeHTTPResp([b"ab", TimeoutError("The read operation timed out")], status=200, headers={})
+        if calls["n"] == 3:
+            return _FakeHTTPResp([b"cdef"], status=206, headers={"Content-Range": "bytes 2-5/3"})
+        assert req.get_header("Range") is None
+        return _FakeHTTPResp([b"abcdef"], status=200, headers={"Content-Length": "6"})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _contradictory_and_unsolicited)
+    dest3 = tmp_path / "bad206.bin"
+    installer._download_verified("https://example.com/bad206.bin", dest3, log=lambda _: None, retry_sleep=lambda _: None)
+    assert dest3.read_bytes() == b"abcdef"
+    assert calls["n"] == 4
+
+
+def test_download_local_io_errors_and_cleanup_preserve_primary_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import builtins
+    import errno
+    import urllib.error
+
+    monkeypatch.setenv("AFTERTAKE_LANG", "ko")
+
+    # 1) OSError(EIO) on output close fails immediately as disk error (1 attempt, not retried as network).
+    real_open = builtins.open
+    class _FailCloseFile:
+        def __init__(self, f): self._f = f
+        def write(self, data): return self._f.write(data)
+        def flush(self): self._f.flush()
+        def close(self):
+            self._f.close()
+            raise OSError(errno.EIO, "input/output error")
+
+    attempts = {"n": 0}
+    def _ok_resp(req, timeout=0):
+        attempts["n"] += 1
+        return _FakeHTTPResp([b"hello"], status=200, headers={"Content-Length": "5"})
+
+    def _wrapped_open(path, mode="r", *a, **kw):
+        f = real_open(path, mode, *a, **kw)
+        if str(path).endswith(".tmp") and "b" in mode and ("w" in mode or "a" in mode):
+            return _FailCloseFile(f)
+        return f
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _ok_resp)
+    monkeypatch.setattr(builtins, "open", _wrapped_open)
+    with pytest.raises(ProjectError, match="저장하지 못했어요"):
+        installer._download_verified("https://example.com/eio.bin", tmp_path / "eio.bin",
+                                     log=lambda _: None, retry_sleep=lambda _: None)
+    assert attempts["n"] == 1
+    monkeypatch.setattr(builtins, "open", real_open)
+
+    # 2) PermissionError during 416 SHA-256 verification translates to localized disk error.
+    calls = {"n": 0}
+    def _resp_416(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([b"hello", TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": "5"})
+        raise urllib.error.HTTPError(req.full_url, 416, "Range Not Satisfiable", {}, None)
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _resp_416)
+    monkeypatch.setattr(installer, "_sha256_file", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("denied")))
+    with pytest.raises(ProjectError, match="저장하지 못했어요"):
+        installer._download_verified("https://example.com/p416.bin", tmp_path / "p416.bin",
+                                     expected_sha256="a" * 64, log=lambda _: None, retry_sleep=lambda _: None)
+
+    # 3) Cleanup unlink failure never masks the original checksum ProjectError.
+    orig_sha = hashlib.sha256(b"hello").hexdigest()
+    monkeypatch.setattr(installer, "_sha256_file", lambda *a, **kw: orig_sha)
+    monkeypatch.setattr(installer.urllib.request, "urlopen",
+                        lambda req, timeout=0: _FakeHTTPResp([b"hello"], status=200, headers={"Content-Length": "5"}))
+    real_unlink = installer._os.unlink
+    def _fail_final_unlink(p):
+        if Path(p).exists():
+            raise PermissionError("held")
+        return True
+    monkeypatch.setattr(installer._os, "unlink", _fail_final_unlink)
+    with pytest.raises(ProjectError, match="무결성"):
+        installer._download_verified("https://example.com/badsha.bin", tmp_path / "badsha.bin",
+                                     expected_sha256="0" * 64, log=lambda _: None, retry_sleep=lambda _: None)
+    monkeypatch.setattr(installer._os, "unlink", real_unlink)
+
+
+def test_download_retry_ceilings_clamped_strictly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1) Oversized max_attempts=18 is strictly clamped to _DOWNLOAD_MAX_TOTAL_ATTEMPTS (16).
+    calls = {"n": 0}
+    def _always_timeout(req, timeout=0):
+        calls["n"] += 1
+        raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _always_timeout)
+    with pytest.raises(ProjectError):
+        installer._download_verified("https://example.com/cap.bin", tmp_path / "cap.bin",
+                                     max_attempts=18, log=lambda _: None, retry_sleep=lambda _: None)
+    assert calls["n"] == installer._DOWNLOAD_MAX_TOTAL_ATTEMPTS
+
+    # 2) Progressing attempts still stop at _DOWNLOAD_MAX_TOTAL_ATTEMPTS (16).
+    calls["n"] = 0
+    def _progress_then_timeout(req, timeout=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _FakeHTTPResp([b"a", TimeoutError("The read operation timed out")], status=200,
+                                 headers={"Content-Length": "100"})
+        return _FakeHTTPResp([b"a", TimeoutError("The read operation timed out")], status=206,
+                             headers={"Content-Range": f"bytes {calls['n'] - 1}-{calls['n'] - 1}/100"})
+
+    monkeypatch.setattr(installer.urllib.request, "urlopen", _progress_then_timeout)
+    with pytest.raises(ProjectError):
+        installer._download_verified("https://example.com/prog.bin", tmp_path / "prog.bin",
+                                     max_attempts=2, log=lambda _: None, retry_sleep=lambda _: None)
+    assert calls["n"] == installer._DOWNLOAD_MAX_TOTAL_ATTEMPTS

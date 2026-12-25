@@ -1369,6 +1369,8 @@ final class TimelineContentView: NSView {
     /// Top whole-song overview (EasyStage.swift): what was last laid out/drawn, for the playhead overlay and clicks.
     var easyBars: [(rect: CGRect, plain: Bool)] = []
     var easyBarColors: [NSColor] = []
+    var easyPlacesKey: EasyPlacesInputsKey?
+    var easyCachedPlaces: [AppModel.EasyPlace] = []
     var easyOverviewKey: EasyOverviewKey?
     var easyHits: [EasyPlaceHit] = []
     var easyLyricRow: [(line: LineSpan, x: CGFloat, width: CGFloat)] = []
@@ -3494,6 +3496,7 @@ final class TimelineContentView: NSView {
     override func accessibilityChildren() -> [Any]? {
         guard let model else { return nil }
         if !isDetailOpen {
+            _ = ensureOverviewLayout(model)
             return easyHits.compactMap { h -> NSAccessibilityElement? in
                 guard let id = h.place.markID else { return nil }
                 let el = MarkAccessibilityElement(model: model, markID: id)

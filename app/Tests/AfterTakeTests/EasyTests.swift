@@ -2621,10 +2621,12 @@ final class EasyTests: ProjectTestCase {
         XCTAssertTrue(container.content.easyBars.contains { $0.rect.minX < container.content.detailGutter })
         XCTAssertTrue(container.content.easyBars.contains { $0.rect.maxY > TimelineLayout.overviewIdeal + 20 })
 
-        // Switch closed -> open and draw PlayheadOverlay BEFORE TimelineContentView draws.
+        // Switch closed -> open without yielding the run loop: easyBars must still be stale full-stage geometry
+        // right before PlayheadOverlay.draw runs so we genuinely reproduce the overlay-first ghost race.
         model.setDetailStage(true)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        container.layoutSubtreeIfNeeded()
+        container.layout()
+        XCTAssertTrue(container.content.easyBars.contains { $0.rect.minX < container.content.detailGutter },
+                      "Precondition: content has not redrawn yet, so easyBars still holds the old full-stage geometry")
         let openOverlayRep = try renderView(container.overlay)
         let L = container.content.layout
         XCTAssertFalse(container.content.easyBars.isEmpty)
@@ -2648,11 +2650,21 @@ final class EasyTests: ProjectTestCase {
         XCTAssertEqual(gutterHits, 0, "Compact overview overlay must not paint into the detail gutter")
         XCTAssertEqual(lowerGhostHits, 0, "Compact overview overlay must not leave old full-stage bars below lyricsLane")
 
-        // Render full frame in open mode, then switch open -> closed and draw PlayheadOverlay BEFORE content.
+        // Verify reverse draw order (content first, then overlay) stays clean in open mode.
         _ = try renderView(container.content)
+        let openAfterContentRep = try renderView(container.overlay)
+        XCTAssertEqual(
+            (0..<Int(container.content.detailGutter) - 2).reduce(0) { acc, x in
+                acc + (0..<Int(size.height)).filter { (openAfterContentRep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.05 }.count
+            },
+            0
+        )
+
+        // Switch open -> closed without yielding the run loop: easyBars must still hold compact geometry right before overlay draws.
         model.setDetailStage(false)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        container.layoutSubtreeIfNeeded()
+        container.layout()
+        XCTAssertTrue(container.content.easyBars.allSatisfy { $0.rect.minX >= container.content.detailGutter - 0.5 },
+                      "Precondition: content has not redrawn yet, so easyBars still holds the old compact geometry")
         let closedOverlayRep = try renderView(container.overlay)
         XCTAssertTrue(container.content.easyBars.contains { $0.rect.minX < container.content.detailGutter })
         XCTAssertTrue(container.content.easyBars.contains { $0.rect.maxY > TimelineLayout.overviewIdeal + 20 })
@@ -2665,6 +2677,80 @@ final class EasyTests: ProjectTestCase {
             }
         }
         XCTAssertEqual(rulerGhostHits, 0, "Full overview overlay must not leave compact bars in the top ruler region")
+
+        // Reverse draw order (content first, then overlay) in closed mode.
+        _ = try renderView(container.content)
+        let closedAfterContentRep = try renderView(container.overlay)
+        var closedRulerAfterContentHits = 0
+        for y in 0..<rulerFloor {
+            for x in 0..<Int(size.width) {
+                if (closedAfterContentRep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.05 { closedRulerAfterContentHits += 1 }
+            }
+        }
+        XCTAssertEqual(closedRulerAfterContentHits, 0)
+    }
+
+    func testOverviewLayoutRefreshesOnLyricsNudgeReloadSameShapePeaksAndPitchEdit() throws {
+        let d = try makeProject("overview-cache-refresh")
+        try #"{"source":"suno","lines":[{"text":"lineA","start":0.1,"end":0.5,"section":"1절","words":[{"w":"lineA","s":0.1,"e":0.5,"est":false}]}]}"#
+            .write(to: d.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        try writeMarks(d, [markRow("m1", 0.25, 0.55)])
+        let model = AppModel()
+        model.open(d)
+        wait { model.loadedSlots.contains(0) }
+        model.showDetailStage = false
+
+        let container = TimelineContainer(model: model)
+        container.frame = NSRect(x: 0, y: 0, width: 860, height: 560)
+        container.layout()
+
+        // 1) Initial layout and lyrics offset nudge (+0.2 s) without resizing.
+        container.content.ensureOverviewLayout(model)
+        let initialLyric = try XCTUnwrap(container.content.easyLyricRow.first)
+        XCTAssertEqual(initialLyric.line.text, "lineA")
+        let xBeforeNudge = initialLyric.x
+
+        model.nudgeLyrics(0.2)
+        container.content.ensureOverviewLayout(model)
+        let nudgedLyric = try XCTUnwrap(container.content.easyLyricRow.first)
+        XCTAssertGreaterThan(nudgedLyric.x, xBeforeNudge + 50, "Lyric x coordinate must update after offset nudge")
+
+        // 2) Same-count lyrics.json reload replacing lineA -> lineB.
+        try #"{"source":"suno","lines":[{"text":"lineB","start":0.1,"end":0.5,"section":"1절","words":[{"w":"lineB","s":0.1,"e":0.5,"est":false}]}]}"#
+            .write(to: d.appendingPathComponent("lyrics.json"), atomically: true, encoding: .utf8)
+        model.reloadLyrics()
+        container.content.ensureOverviewLayout(model)
+        let reloadedLyric = try XCTUnwrap(container.content.easyLyricRow.first)
+        XCTAssertEqual(reloadedLyric.line.text, "lineB", "Same-count lyrics reload must replace cached text")
+
+        // 3) Same-shape Peaks replacement (identical frames, blockSize, mins.count, and top).
+        let origPeaks = try XCTUnwrap(model.peaks[0])
+        let n = origPeaks.frames
+        var samplesA = [Float](repeating: 0, count: n)
+        samplesA[0] = 0.8
+        let peaksA = samplesA.withUnsafeBufferPointer { Peaks(interleaved: $0.baseAddress!, frames: n, channels: 1, blockSize: origPeaks.blockSize) }
+        var samplesB = [Float](repeating: 0, count: n)
+        samplesB[n - 1] = 0.8
+        let peaksB = samplesB.withUnsafeBufferPointer { Peaks(interleaved: $0.baseAddress!, frames: n, channels: 1, blockSize: origPeaks.blockSize) }
+        XCTAssertEqual(peaksA.mins.count, peaksB.mins.count)
+        XCTAssertEqual(peaksA.top, peaksB.top)
+
+        model.peaks[0] = peaksA
+        model.analysisVersion += 1
+        container.content.ensureOverviewLayout(model)
+        let firstBarTall = try XCTUnwrap(container.content.easyBars.first?.rect.height)
+
+        model.peaks[0] = peaksB
+        model.analysisVersion += 1
+        container.content.ensureOverviewLayout(model)
+        let firstBarFlat = try XCTUnwrap(container.content.easyBars.first?.rect.height)
+        XCTAssertLessThan(firstBarFlat, firstBarTall * 0.25, "Same-shape peaks replacement must rebuild overview bars")
+
+        // 4) Updating a mark's pitch updates accessibilityChildren immediately without a draw call.
+        model.updateMark("m1") { $0.pitch = 67 }
+        let children = (container.content.accessibilityChildren() as? [NSAccessibilityElement]) ?? []
+        XCTAssertTrue(children.contains { ($0.accessibilityLabel() ?? "").contains("G4") },
+                      "Accessible mark label must include G4 immediately after setting pitch 67")
     }
 
     func testSubpagePreviewSelectionMatchesActualPlayingSource() {
