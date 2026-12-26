@@ -365,7 +365,7 @@ def test_a_bundle_is_assembled_from_a_python_folder(tmp_path, python_dir, monkey
         assert (out / name).read_bytes() == (ROOT / name).read_bytes()
     manifest = json.loads((out / "bundle-manifest.json").read_text(encoding="utf-8"))
     assert (manifest["target"], manifest["ml_extra"], manifest["python_version"]) == ("win-x64", "none", "3.12.13")
-    assert manifest["version"] == bundler.engine_version() == "0.1.0" and manifest["created_at_utc"].endswith("Z")
+    assert manifest["version"] == bundler.engine_version() == "0.2.0" and manifest["created_at_utc"].endswith("Z")
     assert set(manifest["files"]) == {"engine/python/python.exe", "engine/ffmpeg.exe", "aftertake-engine.cmd",
                                       "aftertake-mcp.cmd", "LICENSE", "THIRD_PARTY_NOTICES.md", bundler.PYTHON_NOTICES}
     for rel, entry in manifest["files"].items():

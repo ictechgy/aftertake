@@ -1,6 +1,6 @@
 [project]
 name = "aftertake-engine"
-version = "0.1.0"
+version = "0.2.0"
 license = "MIT"
 description = "AfterTake processing engine and MCP server"
 requires-python = ">=3.12"
