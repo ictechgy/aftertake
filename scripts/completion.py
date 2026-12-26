@@ -31,7 +31,7 @@ PASS, FAIL, NOT_RUN = "pass", "fail", "not_run"
 EVIDENCE_VERSION = 2                                     # 2: the tree before and after the run, and what was skipped
 POLICY, ACKS = "contract/product/completion-policy.json", "contract/product/acks.json"
 RELEASE_NOTES_MAC = "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift"
-_CANONICAL_SEMVER = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
+_CANONICAL_SEMVER = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
 _DECL_STARTERS = frozenset({"static", "enum", "struct", "class", "func", "let", "var", "private", "internal", "public", "fileprivate", "case", "typealias", "init", "extension"})
 
 

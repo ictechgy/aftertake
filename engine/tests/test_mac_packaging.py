@@ -664,6 +664,19 @@ def test_packaging_and_appcast_refuse_missing_release_notes(tmp_path):
     assert combo.returncode == 1
     assert "cannot be used together" in combo.stderr.decode("utf-8")
 
+    init_sparkle = tmp_path / "init-sparkle-bin"
+    init_sparkle.mkdir()
+    gk = init_sparkle / "generate_keys"
+    gk.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+    gk.chmod(0o755)
+    init_bad = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"), "--init-key",
+         "--allow-no-release-notes", "--sparkle-bin", str(init_sparkle)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert init_bad.returncode == 1
+    assert "--allow-no-release-notes is only for --dmg" in init_bad.stderr.decode("utf-8")
+
     # Comment-only version mentions must never pass, while valid multi-line Swift syntax passes.
     sys.path.insert(0, str(ROOT / "scripts"))
     import completion as comp
@@ -751,7 +764,7 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
     key_file = tmp_path / "ed25519.key"
     key_file.write_text(seed_b64 + "\n", encoding="utf-8")
 
-    # Minimal ad-hoc signed .app inside a DMG.
+    # Minimal ad-hoc signed .app inside Review.dmg (build 23).
     stage = tmp_path / "stage"
     app = stage / "Review.app"
     macos = app / "Contents" / "MacOS"
@@ -768,14 +781,14 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
         '<key>CFBundleName</key><string>Review</string>'
         '<key>CFBundlePackageType</key><string>APPL</string>'
         '<key>CFBundleShortVersionString</key><string>0.2.0</string>'
-        '<key>CFBundleVersion</key><string>6</string>'
+        '<key>CFBundleVersion</key><string>23</string>'
         '<key>LSMinimumSystemVersion</key><string>15.0</string>'
         f'<key>SUPublicEDKey</key><string>{pub_b64}</string>'
         '</dict></plist>\n',
         encoding="utf-8",
     )
     subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
-    dmg = tmp_path / "Review-0.2.0.dmg"
+    dmg = tmp_path / "Review.dmg"
     subprocess.run(
         ["hdiutil", "create", "-volname", "Review", "-srcfolder", str(stage), "-ov", "-format", "UDZO", str(dmg)],
         check=True, capture_output=True,
@@ -791,20 +804,35 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
     env = {**os.environ, "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
 
     out_xml = tmp_path / "appcast.xml"
+    old_prefix = "https://example.invalid/releases/download/v0.1.0/"
     prefix = "https://example.invalid/releases/download/v0.2.0/"
     notes1 = tmp_path / "notes1.md"
     notes1.write_text("## First notes\n- Embedded item one\n", encoding="utf-8")
     notes2 = tmp_path / "notes2.md"
     notes2.write_text("## Updated notes\n- Embedded item two\n", encoding="utf-8")
 
-    # Seed an existing appcast with a stale releaseNotesLink for the same DMG before run 1.
+    sparkle_ns = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+    pub_date = "Thu, 25 Dec 2026 00:00:00 +0000"
+    # Seed two unrelated historical items (one with identical basename Review.dmg, one under the same prefix)
+    # plus build 23 on beta channel with a phased rollout interval, pubDate, and stale releaseNotesLink.
     out_xml.write_text(
         '<?xml version="1.0" encoding="utf-8"?>'
-        '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
-        '<channel><title>Review</title><item>'
-        '<title>0.2.0</title>'
-        f'<sparkle:releaseNotesLink>{prefix}Review-0.2.0.md</sparkle:releaseNotesLink>'
-        f'<enclosure url="{prefix}Review-0.2.0.dmg" sparkle:version="6" sparkle:shortVersionString="0.2.0" length="1" type="application/octet-stream"/>'
+        f'<rss version="2.0" xmlns:sparkle="{sparkle_ns}">'
+        '<channel><title>Review</title>'
+        '<item><title>0.1.0</title>'
+        f'<sparkle:releaseNotesLink>{old_prefix}Review.md</sparkle:releaseNotesLink>'
+        f'<enclosure url="{old_prefix}Review.dmg" sparkle:version="5" sparkle:shortVersionString="0.1.0" length="1" type="application/octet-stream"/>'
+        '</item>'
+        '<item><title>0.2.0-rc1</title>'
+        f'<sparkle:releaseNotesLink>{prefix}Prior.md</sparkle:releaseNotesLink>'
+        f'<enclosure url="{prefix}Prior.dmg" sparkle:version="22" sparkle:shortVersionString="0.2.0" length="1" type="application/octet-stream"/>'
+        '</item>'
+        '<item><title>0.2.0</title>'
+        f'<pubDate>{pub_date}</pubDate>'
+        '<sparkle:channel>beta</sparkle:channel>'
+        '<sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>'
+        f'<sparkle:releaseNotesLink>{prefix}Review.md</sparkle:releaseNotesLink>'
+        f'<enclosure url="{prefix}Review.dmg" sparkle:version="23" sparkle:shortVersionString="0.2.0" length="1" type="application/octet-stream"/>'
         '</item></channel></rss>\n',
         encoding="utf-8",
     )
@@ -820,8 +848,22 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
         assert res.returncode == 0, res.stderr.decode("utf-8") + res.stdout.decode("utf-8")
         channel = ET.parse(out_xml).getroot().find("channel")
         assert channel is not None
-        items = channel.findall("item")
-        assert len(items) == 1
-        assert not any(child.tag.split("}", 1)[-1] == "releaseNotesLink" for child in items[0])
-        desc = items[0].find("description")
+        by_url = {}
+        for item in channel.findall("item"):
+            enc = item.find("enclosure")
+            assert enc is not None
+            by_url[enc.attrib["url"]] = item
+        assert set(by_url) == {f"{old_prefix}Review.dmg", f"{prefix}Prior.dmg", f"{prefix}Review.dmg"}
+
+        # Unrelated items keep their external releaseNotesLink untouched.
+        assert by_url[f"{old_prefix}Review.dmg"].findtext(f"{{{sparkle_ns}}}releaseNotesLink") == f"{old_prefix}Review.md"
+        assert by_url[f"{prefix}Prior.dmg"].findtext(f"{{{sparkle_ns}}}releaseNotesLink") == f"{prefix}Prior.md"
+
+        # Target build 23 embeds fresh notes with no releaseNotesLink and preserves targeting/history.
+        target = by_url[f"{prefix}Review.dmg"]
+        assert not any(child.tag.split("}", 1)[-1] == "releaseNotesLink" for child in target)
+        desc = target.find("description")
         assert desc is not None and desc.text and expected in desc.text
+        assert target.findtext(f"{{{sparkle_ns}}}channel") == "beta"
+        assert target.findtext(f"{{{sparkle_ns}}}phasedRolloutInterval") == "86400"
+        assert target.findtext("pubDate") == pub_date

@@ -60,6 +60,8 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$MODE" ] || usage
+[ -z "$NOTES" ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--release-notes and --allow-no-release-notes cannot be used together"
+[ "$MODE" = dmg ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--allow-no-release-notes is only for --dmg"
 
 tool() {   # <name>: Sparkle's tool, or a clear refusal
     local t="$SPARKLE_BIN/$1"
@@ -96,11 +98,15 @@ key_args=()
 APPCAST_TOOL="$(tool generate_appcast)"
 
 WORK=""
-cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
+MNT=""
+cleanup() {
+    if [ -n "$MNT" ]; then
+        hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
 trap cleanup EXIT
 
-[ -z "$NOTES" ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--release-notes and --allow-no-release-notes cannot be used together"
-[ "$MODE" = dmg ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--allow-no-release-notes is only for --dmg"
 SYS_PY="/usr/bin/python3"
 [ -x "$SYS_PY" ] || SYS_PY="$(command -v python3 || true)"
 [ -n "$SYS_PY" ] || die "python3 not found"
@@ -134,34 +140,68 @@ if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) !=
         echo "warning: $DMG carries no notarization ticket: notarize it (package-dmg.sh --notarize) before publishing" >&2
     fi
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/aftertake-appcast.XXXXXX")"
+    MNT="$WORK/mnt"
+    mkdir -p "$MNT"
+    hdiutil attach "$DMG" -mountpoint "$MNT" -readonly -nobrowse -noverify -noautoopen >/dev/null 2>&1 \
+        || die "could not mount DMG to inspect app bundle: $DMG"
+    DMG_BUILD="$("$SYS_PY" -I -c 'import pathlib, plistlib, sys
+mnt = pathlib.Path(sys.argv[1])
+apps = [p for p in sorted(mnt.iterdir()) if p.suffix == ".app" and not p.name.startswith(".") and (p / "Contents/Info.plist").is_file()]
+if len(apps) != 1:
+    sys.exit(f"make-appcast: expected 1 .app in DMG, found {len(apps)}")
+with open(apps[0] / "Contents/Info.plist", "rb") as fh:
+    info = plistlib.load(fh)
+ver = str(info.get("CFBundleVersion") or "").strip()
+if not ver:
+    sys.exit("make-appcast: .app Info.plist lacks CFBundleVersion")
+print(ver)
+' "$MNT")"
+    hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+    MNT=""
     ARCHIVES="$WORK/archives"
     mkdir -p "$ARCHIVES"
     cp "$DMG" "$ARCHIVES/"
     [ -z "$NOTES" ] || cp "$NOTES" "$ARCHIVES/$(basename "$DMG" .dmg).${NOTES##*.}"
-    # Preserve earlier releases while dropping any stale entry/link for this DMG so Sparkle embeds fresh notes.
+    # Preserve existing items and targeting (channel, rollout, pubDate); remove only a stale notes link on this build.
     if [ -f "$OUT" ]; then
-        "$SYS_PY" -I -c 'import pathlib, sys, xml.etree.ElementTree as ET
-src, dst, prefix, dmg_name = sys.argv[1:5]
-ET.register_namespace("sparkle", "http://www.andymatuschak.org/xml-namespaces/sparkle")
+        "$SYS_PY" -I -c 'import shutil, sys, xml.etree.ElementTree as ET
+src, dst, target_url, dmg_build = sys.argv[1:5]
+SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+ET.register_namespace("sparkle", SPARKLE)
 ET.register_namespace("dc", "http://purl.org/dc/elements/1.1/")
 tree = ET.parse(src)
 channel = tree.getroot().find("channel")
 if channel is None:
     sys.exit("make-appcast: existing appcast has no <channel>: " + src)
-target_url = prefix + dmg_name
-for item in list(channel.findall("item")):
-    enc = item.find("enclosure")
-    url = enc.attrib.get("url", "") if enc is not None else ""
-    if url == target_url or url.endswith("/" + dmg_name):
-        channel.remove(item)
-        continue
-    if url.startswith(prefix):
-        for child in list(item):
-            if child.tag.split("}", 1)[-1] == "releaseNotesLink":
-                item.remove(child)
-if channel.findall("item"):
-    tree.write(dst, encoding="utf-8", xml_declaration=True)
-' "$OUT" "$ARCHIVES/appcast.xml" "$PREFIX" "$(basename "$DMG")"
+def item_build(it):
+    enc = it.find("enclosure")
+    if enc is not None:
+        v = enc.attrib.get(f"{{{SPARKLE}}}version") or enc.attrib.get("version")
+        if v and v.strip():
+            return v.strip()
+    el = it.find(f"{{{SPARKLE}}}version")
+    return el.text.strip() if el is not None and el.text and el.text.strip() else ""
+def item_url(it):
+    enc = it.find("enclosure")
+    return enc.attrib.get("url", "") if enc is not None else ""
+matches = [it for it in channel.findall("item") if item_build(it) == dmg_build or item_url(it) == target_url]
+if len(matches) > 1:
+    sys.exit(f"make-appcast: existing appcast has {len(matches)} ambiguous items matching build {dmg_build} or {target_url}")
+if len(matches) == 1:
+    target = matches[0]
+    existing_build = item_build(target)
+    if existing_build and existing_build != dmg_build:
+        sys.exit(f"make-appcast: existing appcast maps {target_url} to build {existing_build}, not {dmg_build}")
+    links = [ch for ch in list(target) if ch.tag.split("}", 1)[-1] == "releaseNotesLink"]
+    if links:
+        for ch in links:
+            target.remove(ch)
+        tree.write(dst, encoding="utf-8", xml_declaration=True)
+    else:
+        shutil.copy2(src, dst)
+else:
+    shutil.copy2(src, dst)
+' "$OUT" "$ARCHIVES/appcast.xml" "${PREFIX}$(basename "$DMG")" "$DMG_BUILD"
     fi
 else
     [ -d "$ARCHIVES" ] || die "--archives-dir: no such folder: $ARCHIVES"
@@ -180,42 +220,51 @@ xmllint --noout "$RESULT" 2>/dev/null || die "the appcast is not well-formed XML
 grep -q 'sparkle:edSignature=' "$RESULT" || die "the appcast has no EdDSA signature: the app's SUPublicEDKey must be the public half of the private key used here (build the DMG with --sparkle-public-key from --init-key; a DMG built without one cannot be signed), and the key must be in the keychain or given with --ed-key-file"
 grep -qF "url=\"$PREFIX" "$RESULT" || die "the appcast's enclosure does not point under $PREFIX"
 if [ "$MODE" = dmg ]; then
-    # the new item's signature checks out against the DMG itself (sign_update --verify, same key)
+    # Verify exact (target URL, build), embedded notes, zero releaseNotesLink, and the EdDSA signature on this DMG.
     SIGN_TOOL="$(tool sign_update)"
     DMG_NAME="$(basename "$DMG")"
-    SIG="$(tr '\n' ' ' < "$RESULT" | grep -o '<enclosure[^>]*>' | grep -F "$DMG_NAME" \
-        | sed -n '1s/.*sparkle:edSignature="\([^"]*\)".*/\1/p' || true)"
-    [ -n "$SIG" ] || die "the appcast has no signed enclosure for $DMG_NAME"
+    TARGET_URL="${PREFIX}${DMG_NAME}"
+    SIG="$("$SYS_PY" -I -c 'import sys, unicodedata, xml.etree.ElementTree as ET
+result, target_url, dmg_build, require_notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+root = ET.parse(result).getroot()
+channel = root.find("channel")
+if channel is None:
+    sys.exit("make-appcast: appcast has no <channel>")
+def item_build(it):
+    enc = it.find("enclosure")
+    if enc is not None:
+        v = enc.attrib.get(f"{{{SPARKLE}}}version") or enc.attrib.get("version")
+        if v and v.strip():
+            return v.strip()
+    el = it.find(f"{{{SPARKLE}}}version")
+    return el.text.strip() if el is not None and el.text and el.text.strip() else ""
+def item_url(it):
+    enc = it.find("enclosure")
+    return enc.attrib.get("url", "") if enc is not None else ""
+matches = [it for it in channel.findall("item") if item_url(it) == target_url and item_build(it) == dmg_build]
+if len(matches) != 1:
+    sys.exit(f"make-appcast: expected exactly 1 appcast <item> for {target_url} (build {dmg_build}), found {len(matches)}")
+matched = matches[0]
+for child in matched:
+    if child.tag.split("}", 1)[-1] == "releaseNotesLink":
+        sys.exit(f"make-appcast: appcast item for {target_url} (build {dmg_build}) links to an external releaseNotesLink instead of embedding notes")
+if require_notes:
+    desc = matched.find("description")
+    text = desc.text if desc is not None and desc.text is not None else ""
+    if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) != "Cf"):
+        sys.exit(f"make-appcast: appcast item for {target_url} (build {dmg_build}) has no embedded <description> release notes")
+enc = matched.find("enclosure")
+sig = (enc.attrib.get(f"{{{SPARKLE}}}edSignature") or "").strip() if enc is not None else ""
+if not sig:
+    sys.exit(f"make-appcast: appcast has no signed enclosure for {target_url} (build {dmg_build})")
+print(sig)
+' "$RESULT" "$TARGET_URL" "$DMG_BUILD" "$([ "$ALLOW_NO_NOTES" -eq 1 ] && echo 0 || echo 1)")"
     if [ "$KEY_FILE" != - ]; then
         "$SIGN_TOOL" ${account_args[@]+"${account_args[@]}"} ${key_args[@]+"${key_args[@]}"} --verify "$DMG" "$SIG" \
             >/dev/null 2>&1 || die "the EdDSA signature in the appcast does not verify against $DMG"
         echo "sign_update --verify: the appcast's signature matches $DMG_NAME"
     fi
-    "$SYS_PY" -I -c 'import sys, unicodedata, xml.etree.ElementTree as ET
-result, prefix, dmg_name, require_notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
-root = ET.parse(result).getroot()
-channel = root.find("channel")
-if channel is None:
-    sys.exit("make-appcast: appcast has no <channel>")
-target_url = prefix + dmg_name
-matched = None
-for item in channel.findall("item"):
-    enc = item.find("enclosure")
-    url = enc.attrib.get("url", "") if enc is not None else ""
-    if url == target_url or url.endswith("/" + dmg_name):
-        matched = item
-        break
-if matched is None:
-    sys.exit("make-appcast: appcast has no <item> for " + dmg_name)
-for child in matched:
-    if child.tag.split("}", 1)[-1] == "releaseNotesLink":
-        sys.exit("make-appcast: appcast item for " + dmg_name + " links to an external releaseNotesLink instead of embedding notes")
-if require_notes:
-    desc = matched.find("description")
-    text = desc.text if desc is not None and desc.text is not None else ""
-    if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) != "Cf"):
-        sys.exit("make-appcast: appcast item for " + dmg_name + " has no embedded <description> release notes")
-' "$RESULT" "$PREFIX" "$DMG_NAME" "$([ "$ALLOW_NO_NOTES" -eq 1 ] && echo 0 || echo 1)"
 fi
 if [ -n "$OUT" ]; then
     mkdir -p "$(dirname "$OUT")"

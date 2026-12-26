@@ -236,6 +236,8 @@ enum ReleaseNotesCatalog {
             ('String(localized: "설명 둘")', r'String(localized: "\n\t")', "detail must use non-empty String(localized"),
             ('String(localized: "설명 둘")', r'String(localized: "\u{200B}")', "detail must use non-empty String(localized"),
             ('version: "0.2.0"', 'version: "0.02.0"', "canonical literal semver"),
+            ('version: "0.2.0"', 'version: "0.2\uff12.0"', "canonical literal semver"),
+            ('latestNotesVersion = "0.2.0"', 'latestNotesVersion = "0.2\uff12.0"', "canonical semver literal"),
             ('version: "0.1.0"', 'version: baselineVersion', "canonical literal semver"),
             ('*/ still comment */', 'still unclosed', "unclosed block comment"),
         ):
