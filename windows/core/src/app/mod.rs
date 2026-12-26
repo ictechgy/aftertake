@@ -1551,6 +1551,18 @@ impl SongApp {
                 return false;
             }
             recovered = true;
+            let (lyrics_changed, stems_changed, candidates_changed) = self.files.as_mut().map_or((false, false, false), |f| {
+                (f.changed("lyrics.json"), f.changed("stems.json"), f.changed("candidates.json"))
+            });
+            if lyrics_changed {
+                self.reload_lyrics();
+            }
+            if stems_changed {
+                self.reload_stems();
+            }
+            if candidates_changed {
+                self.reload_candidates(deck);
+            }
             if self.ai_marks_waiting || self.files.as_ref().is_some_and(|f| f.exists("ai_marks.json")) {
                 self.reload_ai_marks();
             }

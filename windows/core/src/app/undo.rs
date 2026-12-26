@@ -138,7 +138,7 @@ pub(crate) enum Mode {
     Redoing,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UndoStack {
     undo: Vec<Entry>,
     redo: Vec<Entry>,

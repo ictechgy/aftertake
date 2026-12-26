@@ -1863,6 +1863,7 @@ impl SongApp {
                 let Some(m) = self.mark(id) else { return false };
                 self.marks_on_disk.iter().any(|d| {
                     d.id == *id
+                        && d.kind == m.kind
                         && (d.start - m.start).abs() <= 1e-9
                         && (d.end - m.end).abs() <= 1e-9
                         && d.fmin == m.fmin

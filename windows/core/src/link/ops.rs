@@ -438,7 +438,13 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         app.deck_needs_sync,
         app.render_generation.clone(),
         app.deleted_mark.clone(),
+        app.undo.clone(),
     );
+    let batch_start_epochs: HashMap<String, u64> = app
+        .marks
+        .iter()
+        .map(|m| (m.id.clone(), app.mark_external_epoch(&m.id)))
+        .collect();
 
     let mut receipts = Receipts::new(receipts_file, &request.client_id);
     let mut out = Vec::new();
@@ -455,7 +461,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             out.push(rejected(&op, op.mark_id.as_deref(), "marks_unreadable"));
             continue;
         }
-        let r = apply_open_op(app, deck, &op, dir, max_dur, nyquist, master_busy || master_requested);
+        let r = apply_open_op(app, deck, &op, dir, max_dur, nyquist, master_busy || master_requested, &batch_start_epochs);
         if r.status == "applied" {
             record_id_remap(raw_op, r.mark_id.as_deref(), &mut id_map);
             receipts.record(&op.op_id, r.mark_id.as_deref());
@@ -483,6 +489,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
             deck_needs_sync,
             render_generation,
             deleted_mark,
+            undo,
         ) = rollback;
         app.marks = marks;
         app.marks_on_disk = marks_on_disk;
@@ -497,6 +504,7 @@ pub fn apply_open(app: &mut SongApp, deck: &mut dyn Deck, dir: &Path, request: &
         app.deck_needs_sync = deck_needs_sync;
         app.render_generation = render_generation;
         app.deleted_mark = deleted_mark;
+        app.undo = undo;
         app.reconcile_marks_from_disk();
         app.after_marks_changed();
         app.sync_deck_if_needed(deck);
@@ -523,7 +531,16 @@ fn add_mark_from_mobile(app: &mut SongApp, m: Mark) -> String {
     id
 }
 
-fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path, max_dur: f64, nyquist: f64, master_busy: bool) -> LinkOpReceipt {
+fn apply_open_op(
+    app: &mut SongApp,
+    deck: &mut dyn Deck,
+    op: &LinkOp,
+    dir: &Path,
+    max_dur: f64,
+    nyquist: f64,
+    master_busy: bool,
+    batch_start_epochs: &HashMap<String, u64>,
+) -> LinkOpReceipt {
     let id = op.mark_id.clone().filter(|id| app.mark(id).is_some());
     let not_found = || rejected(op, op.mark_id.as_deref(), "mark_not_found");
     match op.op_type {
@@ -546,12 +563,12 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
             if op.clear_band != Some(true) && validated_band(op.fmin, op.fmax, nyquist).is_err() {
                 return rejected(op, Some(&id), "invalid_band");
             }
-            let epoch_before = app.mark_external_epoch(&id);
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
             app.reconcile_marks_from_disk();
             if app.mark(&id).is_none() {
                 return not_found();
             }
-            if app.mark_external_epoch(&id) != epoch_before {
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
                 return rejected(op, Some(&id), "mark_changed");
             }
             app.update_mark(&id, |m| update_fields(m, op, max_dur));
@@ -562,6 +579,14 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
         }
         LinkOpType::DeleteMark => {
             let Some(id) = id else { return not_found() };
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
+            app.reconcile_marks_from_disk();
+            if app.mark(&id).is_none() {
+                return not_found();
+            }
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
+                return rejected(op, Some(&id), "mark_changed");
+            }
             if app.delete_mark(&id, deck).is_some() {
                 applied(op, Some(&id))
             } else if app.mark(&id).is_none() {
@@ -572,12 +597,12 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
         }
         LinkOpType::ChooseCandidate => {
             let Some(id) = id else { return not_found() };
-            let epoch_before = app.mark_external_epoch(&id);
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
             app.reconcile_marks_from_disk();
             if app.mark(&id).is_none() {
                 return not_found();
             }
-            if app.mark_external_epoch(&id) != epoch_before {
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
                 return rejected(op, Some(&id), "mark_changed");
             }
             if op.keep_original == Some(true) {
@@ -607,12 +632,12 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
         }
         LinkOpType::ReopenMark => {
             let Some(id) = id else { return not_found() };
-            let epoch_before = app.mark_external_epoch(&id);
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
             app.reconcile_marks_from_disk();
             if app.mark(&id).is_none() {
                 return not_found();
             }
-            if app.mark_external_epoch(&id) != epoch_before {
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
                 return rejected(op, Some(&id), "mark_changed");
             }
             app.clear_choice(&id);
@@ -637,12 +662,12 @@ fn apply_open_op(app: &mut SongApp, deck: &mut dyn Deck, op: &LinkOp, dir: &Path
         }
         LinkOpType::RequestAI => {
             let Some(id) = id else { return not_found() };
-            let epoch_before = app.mark_external_epoch(&id);
+            let epoch_before = batch_start_epochs.get(&id).copied().unwrap_or(0);
             app.reconcile_marks_from_disk();
             if app.mark(&id).is_none() {
                 return not_found();
             }
-            if app.mark_external_epoch(&id) != epoch_before {
+            if app.mark_external_epoch(&id) != epoch_before || app.marks.iter().filter(|m| m.id == id).count() != 1 {
                 return rejected(op, Some(&id), "mark_changed");
             }
             if op.requested == Some(false) {
@@ -1050,5 +1075,69 @@ mod tests {
         assert_eq!(upd_res.response.receipts[0].reason.as_deref(), Some("mark_changed"));
         assert!(!read_receipts(&f).unwrap().applied_ops.contains_key("phone:upd-a-stale"));
         assert_eq!(f.read::<MarksFile>("marks.json").unwrap().marks[0].note, "external");
+
+        // 2-op batch [update(B), update(A)] after external edit to A: B applies, A rejects against batch-start epoch.
+        let batch_root1 = temp.path().join("song-batch-upd");
+        let fb1 = write_link_project(
+            &batch_root1,
+            vec![make_link_test_mark("a", 0.1, 0.2, ""), make_link_test_mark("b", 0.5, 0.6, "")],
+        );
+        let mut app_b1 = SongApp::new();
+        let mut deck_b1 = crate::app::test_support::deck();
+        app_b1.open(&batch_root1, &mut deck_b1).unwrap();
+        let mut disk_b1: MarksFile = fb1.read("marks.json").unwrap();
+        disk_b1.marks.iter_mut().find(|m| m.id == "a").unwrap().note = "external".into();
+        std::fs::write(batch_root1.join("marks.json"), serde_json::to_vec(&disk_b1).unwrap()).unwrap();
+
+        let batch_upd_req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [
+                {"op_id": "b1-upd-b", "type": "update_mark", "mark_id": "b", "note": "phoneB"},
+                {"op_id": "b1-upd-a", "type": "update_mark", "mark_id": "a", "note": "phoneA"}
+            ]
+        }))
+        .unwrap();
+        let batch_upd_res = apply_open(&mut app_b1, &mut deck_b1, &batch_root1, &batch_upd_req, false).unwrap();
+        assert_eq!(batch_upd_res.response.receipts[0].status, "applied");
+        assert_eq!(batch_upd_res.response.receipts[1].status, "rejected");
+        assert_eq!(batch_upd_res.response.receipts[1].reason.as_deref(), Some("mark_changed"));
+        let r1 = read_receipts(&fb1).unwrap();
+        assert!(r1.applied_ops.contains_key("phone:b1-upd-b"));
+        assert!(!r1.applied_ops.contains_key("phone:b1-upd-a"));
+        let after_b1 = fb1.read::<MarksFile>("marks.json").unwrap();
+        assert_eq!(after_b1.marks.iter().find(|m| m.id == "b").unwrap().note, "phoneB");
+        assert_eq!(after_b1.marks.iter().find(|m| m.id == "a").unwrap().note, "external");
+
+        // 2-op batch [update(B), delete(A)] after external edit to A: B applies, A rejects against batch-start epoch.
+        let batch_root2 = temp.path().join("song-batch-del");
+        let fb2 = write_link_project(
+            &batch_root2,
+            vec![make_link_test_mark("a", 0.1, 0.2, ""), make_link_test_mark("b", 0.5, 0.6, "")],
+        );
+        let mut app_b2 = SongApp::new();
+        let mut deck_b2 = crate::app::test_support::deck();
+        app_b2.open(&batch_root2, &mut deck_b2).unwrap();
+        let mut disk_b2: MarksFile = fb2.read("marks.json").unwrap();
+        disk_b2.marks.iter_mut().find(|m| m.id == "a").unwrap().note = "external".into();
+        std::fs::write(batch_root2.join("marks.json"), serde_json::to_vec(&disk_b2).unwrap()).unwrap();
+
+        let batch_del_req: LinkOpBatchRequest = serde_json::from_value(serde_json::json!({
+            "client_id": "phone",
+            "ops": [
+                {"op_id": "b2-upd-b", "type": "update_mark", "mark_id": "b", "note": "phoneB2"},
+                {"op_id": "b2-del-a", "type": "delete_mark", "mark_id": "a"}
+            ]
+        }))
+        .unwrap();
+        let batch_del_res = apply_open(&mut app_b2, &mut deck_b2, &batch_root2, &batch_del_req, false).unwrap();
+        assert_eq!(batch_del_res.response.receipts[0].status, "applied");
+        assert_eq!(batch_del_res.response.receipts[1].status, "rejected");
+        assert_eq!(batch_del_res.response.receipts[1].reason.as_deref(), Some("mark_changed"));
+        let r2 = read_receipts(&fb2).unwrap();
+        assert!(r2.applied_ops.contains_key("phone:b2-upd-b"));
+        assert!(!r2.applied_ops.contains_key("phone:b2-del-a"));
+        let after_b2 = fb2.read::<MarksFile>("marks.json").unwrap();
+        assert_eq!(after_b2.marks.iter().find(|m| m.id == "b").unwrap().note, "phoneB2");
+        assert_eq!(after_b2.marks.iter().find(|m| m.id == "a").unwrap().note, "external");
     }
 }
