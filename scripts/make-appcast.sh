@@ -101,7 +101,12 @@ WORK=""
 MNT=""
 cleanup() {
     if [ -n "$MNT" ]; then
-        hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+        if hdiutil detach "$MNT" >/dev/null 2>&1 || hdiutil detach "$MNT" -force >/dev/null 2>&1; then
+            MNT=""
+        else
+            echo "make-appcast: warning: could not detach $MNT; retaining $WORK" >&2
+            return
+        fi
     fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
@@ -144,7 +149,7 @@ if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) !=
     mkdir -p "$MNT"
     hdiutil attach "$DMG" -mountpoint "$MNT" -readonly -nobrowse -noverify -noautoopen >/dev/null 2>&1 \
         || die "could not mount DMG to inspect app bundle: $DMG"
-    DMG_BUILD="$("$SYS_PY" -I -c 'import pathlib, plistlib, sys
+    DMG_META="$("$SYS_PY" -I -c 'import pathlib, plistlib, sys
 mnt = pathlib.Path(sys.argv[1])
 apps = [p for p in sorted(mnt.iterdir()) if p.suffix == ".app" and not p.name.startswith(".") and (p / "Contents/Info.plist").is_file()]
 if len(apps) != 1:
@@ -154,18 +159,25 @@ with open(apps[0] / "Contents/Info.plist", "rb") as fh:
 ver = str(info.get("CFBundleVersion") or "").strip()
 if not ver:
     sys.exit("make-appcast: .app Info.plist lacks CFBundleVersion")
+short = str(info.get("CFBundleShortVersionString") or "").strip()
 print(ver)
+print(short)
 ' "$MNT")"
-    hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
-    MNT=""
+    DMG_BUILD="$(printf '%s\n' "$DMG_META" | sed -n '1p')"
+    DMG_SHORT_VER="$(printf '%s\n' "$DMG_META" | sed -n '2p')"
+    if hdiutil detach "$MNT" >/dev/null 2>&1 || hdiutil detach "$MNT" -force >/dev/null 2>&1; then
+        MNT=""
+    else
+        die "could not detach DMG mount: $MNT"
+    fi
     ARCHIVES="$WORK/archives"
     mkdir -p "$ARCHIVES"
     cp "$DMG" "$ARCHIVES/"
     [ -z "$NOTES" ] || cp "$NOTES" "$ARCHIVES/$(basename "$DMG" .dmg).${NOTES##*.}"
-    # Preserve existing items and targeting (channel, rollout, pubDate); remove only a stale notes link on this build.
+    # Preserve existing items and targeting (channel, rollout, pubDate); require unique explicit (URL, build) match.
     if [ -f "$OUT" ]; then
-        "$SYS_PY" -I -c 'import shutil, sys, xml.etree.ElementTree as ET
-src, dst, target_url, dmg_build = sys.argv[1:5]
+        "$SYS_PY" -I -c 'import posixpath, re, shutil, sys, urllib.parse, xml.etree.ElementTree as ET
+src, dst, target_url, dmg_build, dmg_short = sys.argv[1:6]
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", SPARKLE)
 ET.register_namespace("dc", "http://purl.org/dc/elements/1.1/")
@@ -173,25 +185,68 @@ tree = ET.parse(src)
 channel = tree.getroot().find("channel")
 if channel is None:
     sys.exit("make-appcast: existing appcast has no <channel>: " + src)
-def item_build(it):
-    enc = it.find("enclosure")
-    if enc is not None:
-        v = enc.attrib.get(f"{{{SPARKLE}}}version") or enc.attrib.get("version")
-        if v and v.strip():
-            return v.strip()
-    el = it.find(f"{{{SPARKLE}}}version")
-    return el.text.strip() if el is not None and el.text and el.text.strip() else ""
-def item_url(it):
-    enc = it.find("enclosure")
-    return enc.attrib.get("url", "") if enc is not None else ""
-matches = [it for it in channel.findall("item") if item_build(it) == dmg_build or item_url(it) == target_url]
+def inspect_item(it):
+    encs = it.findall("enclosure")
+    urls = [e.attrib.get("url", "").strip() for e in encs if e.attrib.get("url", "").strip()]
+    explicit_builds = []
+    for e in encs:
+        for attr in (f"{{{SPARKLE}}}version", "version"):
+            if attr in e.attrib:
+                v = e.attrib[attr].strip()
+                if not v:
+                    sys.exit("make-appcast: existing appcast item has empty sparkle:version attribute")
+                explicit_builds.append(v)
+    for el in it.findall(f"{{{SPARKLE}}}version") + it.findall("version"):
+        v = (el.text or "").strip()
+        if not v:
+            sys.exit("make-appcast: existing appcast item has empty <sparkle:version> element")
+        explicit_builds.append(v)
+    if len(set(explicit_builds)) > 1:
+        sys.exit(f"make-appcast: existing appcast item has contradictory sparkle:version values {sorted(set(explicit_builds))}")
+    explicit_build = explicit_builds[0] if explicit_builds else ""
+    explicit_shorts = []
+    for e in encs:
+        for attr in (f"{{{SPARKLE}}}shortVersionString", "shortVersionString"):
+            if attr in e.attrib:
+                s = e.attrib[attr].strip()
+                if not s:
+                    sys.exit("make-appcast: existing appcast item has empty sparkle:shortVersionString attribute")
+                explicit_shorts.append(s)
+    for el in it.findall(f"{{{SPARKLE}}}shortVersionString") + it.findall("shortVersionString"):
+        s = (el.text or "").strip()
+        if not s:
+            sys.exit("make-appcast: existing appcast item has empty <sparkle:shortVersionString> element")
+        explicit_shorts.append(s)
+    if len(set(explicit_shorts)) > 1:
+        sys.exit(f"make-appcast: existing appcast item has contradictory sparkle:shortVersionString values {sorted(set(explicit_shorts))}")
+    explicit_short = explicit_shorts[0] if explicit_shorts else ""
+    inferred_builds = set()
+    if not explicit_build:
+        for u in urls:
+            base = posixpath.basename(urllib.parse.unquote(urllib.parse.urlsplit(u).path))
+            stem = re.sub(r"\.(dmg|zip|tar\.gz|tbz2?)\Z", "", base, flags=re.I)
+            toks = [t for t in re.split(r"[_ \-]+", stem) if t]
+            if toks:
+                inferred_builds.add(toks[-1])
+    return encs, urls, explicit_build, explicit_short, inferred_builds
+matches = []
+for it in channel.findall("item"):
+    info = inspect_item(it)
+    _, urls, explicit_build, _, inferred_builds = info
+    if (target_url in urls) or (explicit_build == dmg_build) or (not explicit_build and dmg_build in inferred_builds):
+        matches.append((it, info))
 if len(matches) > 1:
-    sys.exit(f"make-appcast: existing appcast has {len(matches)} ambiguous items matching build {dmg_build} or {target_url}")
+    sys.exit(f"make-appcast: existing appcast has {len(matches)} conflicting items matching {target_url} or build {dmg_build}")
 if len(matches) == 1:
-    target = matches[0]
-    existing_build = item_build(target)
-    if existing_build and existing_build != dmg_build:
-        sys.exit(f"make-appcast: existing appcast maps {target_url} to build {existing_build}, not {dmg_build}")
+    target, (encs, urls, explicit_build, explicit_short, _) = matches[0]
+    if len(encs) != 1 or urls != [target_url]:
+        other = urls[0] if urls else "another item"
+        sys.exit(f"make-appcast: build {dmg_build} is already used by {other} in existing appcast, cannot reuse for {target_url}")
+    if explicit_build != dmg_build:
+        label = explicit_build or "<missing explicit sparkle:version>"
+        sys.exit(f"make-appcast: existing appcast item for {target_url} has build {label}, expected explicit {dmg_build}")
+    if explicit_short and dmg_short and explicit_short != dmg_short:
+        sys.exit(f"make-appcast: existing appcast item for {target_url} (build {dmg_build}) has shortVersionString {explicit_short}, not {dmg_short}")
     links = [ch for ch in list(target) if ch.tag.split("}", 1)[-1] == "releaseNotesLink"]
     if links:
         for ch in links:
@@ -201,7 +256,7 @@ if len(matches) == 1:
         shutil.copy2(src, dst)
 else:
     shutil.copy2(src, dst)
-' "$OUT" "$ARCHIVES/appcast.xml" "${PREFIX}$(basename "$DMG")" "$DMG_BUILD"
+' "$OUT" "$ARCHIVES/appcast.xml" "${PREFIX}$(basename "$DMG")" "$DMG_BUILD" "$DMG_SHORT_VER"
     fi
 else
     [ -d "$ARCHIVES" ] || die "--archives-dir: no such folder: $ARCHIVES"
@@ -224,28 +279,70 @@ if [ "$MODE" = dmg ]; then
     SIGN_TOOL="$(tool sign_update)"
     DMG_NAME="$(basename "$DMG")"
     TARGET_URL="${PREFIX}${DMG_NAME}"
-    SIG="$("$SYS_PY" -I -c 'import sys, unicodedata, xml.etree.ElementTree as ET
-result, target_url, dmg_build, require_notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+    SIG="$("$SYS_PY" -I -c 'import posixpath, re, sys, unicodedata, urllib.parse, xml.etree.ElementTree as ET
+result, target_url, dmg_build, dmg_short, require_notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1"
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 root = ET.parse(result).getroot()
 channel = root.find("channel")
 if channel is None:
     sys.exit("make-appcast: appcast has no <channel>")
-def item_build(it):
-    enc = it.find("enclosure")
-    if enc is not None:
-        v = enc.attrib.get(f"{{{SPARKLE}}}version") or enc.attrib.get("version")
-        if v and v.strip():
-            return v.strip()
-    el = it.find(f"{{{SPARKLE}}}version")
-    return el.text.strip() if el is not None and el.text and el.text.strip() else ""
-def item_url(it):
-    enc = it.find("enclosure")
-    return enc.attrib.get("url", "") if enc is not None else ""
-matches = [it for it in channel.findall("item") if item_url(it) == target_url and item_build(it) == dmg_build]
+def inspect_item(it):
+    encs = it.findall("enclosure")
+    urls = [e.attrib.get("url", "").strip() for e in encs if e.attrib.get("url", "").strip()]
+    explicit_builds = []
+    for e in encs:
+        for attr in (f"{{{SPARKLE}}}version", "version"):
+            if attr in e.attrib:
+                v = e.attrib[attr].strip()
+                if not v:
+                    sys.exit("make-appcast: appcast item has empty sparkle:version attribute")
+                explicit_builds.append(v)
+    for el in it.findall(f"{{{SPARKLE}}}version") + it.findall("version"):
+        v = (el.text or "").strip()
+        if not v:
+            sys.exit("make-appcast: appcast item has empty <sparkle:version> element")
+        explicit_builds.append(v)
+    if len(set(explicit_builds)) > 1:
+        sys.exit(f"make-appcast: appcast item has contradictory sparkle:version values {sorted(set(explicit_builds))}")
+    explicit_build = explicit_builds[0] if explicit_builds else ""
+    explicit_shorts = []
+    for e in encs:
+        for attr in (f"{{{SPARKLE}}}shortVersionString", "shortVersionString"):
+            if attr in e.attrib:
+                s = e.attrib[attr].strip()
+                if not s:
+                    sys.exit("make-appcast: appcast item has empty sparkle:shortVersionString attribute")
+                explicit_shorts.append(s)
+    for el in it.findall(f"{{{SPARKLE}}}shortVersionString") + it.findall("shortVersionString"):
+        s = (el.text or "").strip()
+        if not s:
+            sys.exit("make-appcast: appcast item has empty <sparkle:shortVersionString> element")
+        explicit_shorts.append(s)
+    if len(set(explicit_shorts)) > 1:
+        sys.exit(f"make-appcast: appcast item has contradictory sparkle:shortVersionString values {sorted(set(explicit_shorts))}")
+    explicit_short = explicit_shorts[0] if explicit_shorts else ""
+    inferred_builds = set()
+    if not explicit_build:
+        for u in urls:
+            base = posixpath.basename(urllib.parse.unquote(urllib.parse.urlsplit(u).path))
+            stem = re.sub(r"\.(dmg|zip|tar\.gz|tbz2?)\Z", "", base, flags=re.I)
+            toks = [t for t in re.split(r"[_ \-]+", stem) if t]
+            if toks:
+                inferred_builds.add(toks[-1])
+    return encs, urls, explicit_build, explicit_short, inferred_builds
+matches = []
+for it in channel.findall("item"):
+    info = inspect_item(it)
+    _, urls, explicit_build, _, inferred_builds = info
+    if (target_url in urls) or (explicit_build == dmg_build) or (not explicit_build and dmg_build in inferred_builds):
+        matches.append((it, info))
 if len(matches) != 1:
     sys.exit(f"make-appcast: expected exactly 1 appcast <item> for {target_url} (build {dmg_build}), found {len(matches)}")
-matched = matches[0]
+matched, (encs, urls, explicit_build, explicit_short, _) = matches[0]
+if len(encs) != 1 or urls != [target_url] or explicit_build != dmg_build:
+    sys.exit(f"make-appcast: appcast item does not uniquely match {target_url} (build {dmg_build})")
+if explicit_short and dmg_short and explicit_short != dmg_short:
+    sys.exit(f"make-appcast: appcast item for {target_url} (build {dmg_build}) has shortVersionString {explicit_short}, not {dmg_short}")
 for child in matched:
     if child.tag.split("}", 1)[-1] == "releaseNotesLink":
         sys.exit(f"make-appcast: appcast item for {target_url} (build {dmg_build}) links to an external releaseNotesLink instead of embedding notes")
@@ -254,12 +351,12 @@ if require_notes:
     text = desc.text if desc is not None and desc.text is not None else ""
     if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) != "Cf"):
         sys.exit(f"make-appcast: appcast item for {target_url} (build {dmg_build}) has no embedded <description> release notes")
-enc = matched.find("enclosure")
-sig = (enc.attrib.get(f"{{{SPARKLE}}}edSignature") or "").strip() if enc is not None else ""
+enc = encs[0]
+sig = (enc.attrib.get(f"{{{SPARKLE}}}edSignature") or "").strip()
 if not sig:
     sys.exit(f"make-appcast: appcast has no signed enclosure for {target_url} (build {dmg_build})")
 print(sig)
-' "$RESULT" "$TARGET_URL" "$DMG_BUILD" "$([ "$ALLOW_NO_NOTES" -eq 1 ] && echo 0 || echo 1)")"
+' "$RESULT" "$TARGET_URL" "$DMG_BUILD" "$DMG_SHORT_VER" "$([ "$ALLOW_NO_NOTES" -eq 1 ] && echo 0 || echo 1)")"
     if [ "$KEY_FILE" != - ]; then
         "$SIGN_TOOL" ${account_args[@]+"${account_args[@]}"} ${key_args[@]+"${key_args[@]}"} --verify "$DMG" "$SIG" \
             >/dev/null 2>&1 || die "the EdDSA signature in the appcast does not verify against $DMG"

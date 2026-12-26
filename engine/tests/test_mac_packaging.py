@@ -848,11 +848,15 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
         assert res.returncode == 0, res.stderr.decode("utf-8") + res.stdout.decode("utf-8")
         channel = ET.parse(out_xml).getroot().find("channel")
         assert channel is not None
+        items = channel.findall("item")
+        assert len(items) == 3
         by_url = {}
-        for item in channel.findall("item"):
+        for item in items:
             enc = item.find("enclosure")
             assert enc is not None
-            by_url[enc.attrib["url"]] = item
+            url = enc.attrib["url"]
+            assert url not in by_url
+            by_url[url] = item
         assert set(by_url) == {f"{old_prefix}Review.dmg", f"{prefix}Prior.dmg", f"{prefix}Review.dmg"}
 
         # Unrelated items keep their external releaseNotesLink untouched.
@@ -867,3 +871,145 @@ def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regenerati
         assert target.findtext(f"{{{sparkle_ns}}}channel") == "beta"
         assert target.findtext(f"{{{sparkle_ns}}}phasedRolloutInterval") == "86400"
         assert target.findtext("pubDate") == pub_date
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or os.uname().machine != "arm64",
+    reason="requires Apple silicon macOS hdiutil and codesign",
+)
+def test_make_appcast_rejects_unversioned_url_match_reused_build_contradictory_versions_and_failed_detach(tmp_path):
+    stage = tmp_path / "stage"
+    app = stage / "Review.app"
+    macos = app / "Contents" / "MacOS"
+    macos.mkdir(parents=True)
+    exe = macos / "Review"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    (app / "Contents" / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        '<plist version="1.0"><dict>'
+        '<key>CFBundleExecutable</key><string>Review</string>'
+        '<key>CFBundleIdentifier</key><string>com.example.Review</string>'
+        '<key>CFBundleName</key><string>Review</string>'
+        '<key>CFBundlePackageType</key><string>APPL</string>'
+        '<key>CFBundleShortVersionString</key><string>0.2.0</string>'
+        '<key>CFBundleVersion</key><string>23</string>'
+        '<key>LSMinimumSystemVersion</key><string>15.0</string>'
+        '</dict></plist>\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+    dmg = tmp_path / "Review_23.dmg"
+    subprocess.run(
+        ["hdiutil", "create", "-volname", "Review", "-srcfolder", str(stage), "-ov", "-format", "UDZO", str(dmg)],
+        check=True, capture_output=True,
+    )
+    subprocess.run(["codesign", "--force", "--sign", "-", str(dmg)], check=True, capture_output=True)
+
+    notes = tmp_path / "notes.md"
+    notes.write_text("## Release notes\n- Body\n", encoding="utf-8")
+    sparkle_bin = tmp_path / "sparkle-bin"
+    sparkle_bin.mkdir()
+    gen_log = tmp_path / "gen.log"
+    for tool in ("generate_keys", "sign_update"):
+        t = sparkle_bin / tool
+        t.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        t.chmod(0o755)
+    ga = sparkle_bin / "generate_appcast"
+    ga.write_text(f'#!/bin/sh\necho called >> "{gen_log}"\nexit 99\n', encoding="utf-8")
+    ga.chmod(0o755)
+
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    xcrun = stub_bin / "xcrun"
+    xcrun.write_text('#!/bin/sh\nif [ "$1" = stapler ]; then exit 0; fi\nexec /usr/bin/xcrun "$@"\n', encoding="utf-8")
+    xcrun.chmod(0o755)
+    base_env = {**os.environ, "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+    sparkle_ns = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+    prefix = "https://example.invalid/v0.2.0/"
+    old_prefix = "https://example.invalid/v0.1.0/"
+
+    cases = [
+        (
+            "unversioned-url",
+            f'<item><sparkle:channel>beta</sparkle:channel><enclosure url="{prefix}Review_23.dmg" length="1" type="application/octet-stream"/></item>',
+            "expected explicit 23",
+        ),
+        (
+            "reused-build",
+            f'<item><title>0.1.0</title><enclosure url="{old_prefix}Old.dmg" sparkle:version="23" sparkle:shortVersionString="0.1.0" length="1" type="application/octet-stream"/></item>',
+            "already used by",
+        ),
+        (
+            "contradictory-version",
+            f'<item><sparkle:version>22</sparkle:version><enclosure url="{prefix}Review_23.dmg" sparkle:version="23" length="1" type="application/octet-stream"/></item>',
+            "contradictory sparkle:version",
+        ),
+    ]
+    for name, item_xml, expected in cases:
+        out_xml = tmp_path / f"{name}.xml"
+        seed = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            f'<rss version="2.0" xmlns:sparkle="{sparkle_ns}"><channel><title>Review</title>{item_xml}</channel></rss>\n'
+        )
+        out_xml.write_text(seed, encoding="utf-8")
+        res = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"),
+             "--dmg", str(dmg), "--download-url-prefix", prefix,
+             "--release-notes", str(notes), "--sparkle-bin", str(sparkle_bin),
+             "--out", str(out_xml)],
+            env=base_env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert res.returncode != 0, name
+        assert expected in res.stderr.decode("utf-8"), (name, res.stderr.decode("utf-8"))
+        assert out_xml.read_text(encoding="utf-8") == seed, name
+        assert not gen_log.exists(), name
+
+    # Failed hdiutil detach must stop execution, retry during cleanup, and retain the mount work folder.
+    detach_log = tmp_path / "detach.log"
+    hdiutil_stub = stub_bin / "hdiutil"
+    hdiutil_stub.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = attach ]; then\n'
+        '  mp=""\n'
+        '  while [ "$#" -gt 0 ]; do\n'
+        '    if [ "$1" = -mountpoint ]; then mp="$2"; shift 2; else shift; fi\n'
+        '  done\n'
+        '  mkdir -p "$mp/Review.app/Contents"\n'
+        f'  cp "{app}/Contents/Info.plist" "$mp/Review.app/Contents/Info.plist"\n'
+        '  exit 0\n'
+        'fi\n'
+        'if [ "$1" = detach ]; then\n'
+        f'  echo "$2" >> "{detach_log}"\n'
+        '  exit 10\n'
+        'fi\n'
+        'exit 1\n',
+        encoding="utf-8",
+    )
+    hdiutil_stub.chmod(0o755)
+    detach_tmp = tmp_path / "detach-tmp"
+    detach_tmp.mkdir()
+    detach_out = tmp_path / "detach.xml"
+    try:
+        res = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"),
+             "--dmg", str(dmg), "--download-url-prefix", prefix,
+             "--release-notes", str(notes), "--sparkle-bin", str(sparkle_bin),
+             "--out", str(detach_out)],
+            env={**base_env, "TMPDIR": str(detach_tmp)},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        stderr = res.stderr.decode("utf-8")
+        assert res.returncode == 1
+        assert "could not detach" in stderr, stderr
+        assert "retaining" in stderr, stderr
+        assert not gen_log.exists()
+        assert not detach_out.exists()
+        detaches = detach_log.read_text(encoding="utf-8").splitlines()
+        assert len(detaches) >= 2
+        retained = [p for p in detach_tmp.iterdir() if p.name.startswith("aftertake-appcast.")]
+        assert len(retained) == 1
+    finally:
+        shutil.rmtree(detach_tmp, ignore_errors=True)
