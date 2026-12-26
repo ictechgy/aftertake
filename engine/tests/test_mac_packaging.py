@@ -564,7 +564,8 @@ def _notarize(tmp_path: Path, says: dict, gh: bool = True) -> tuple:
     cases = "".join(f'  {word}) echo "{said}"; exit {code} ;;\n' for word, (code, said) in says.items())
     (bins / "python3").write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\ncase "$2" in\n{cases}esac\nexit 9\n', encoding="utf-8")
     (bins / "gh").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
-    for tool in ("python3", "gh"):
+    (bins / "git").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for tool in ("python3", "gh", "git"):
         (bins / tool).chmod(0o755)
     if not gh:
         (bins / "gh").unlink()
@@ -625,7 +626,8 @@ def test_package_dmg_notary_api_key_validation_and_redaction(tmp_path):
         cases = "".join(f'  {word}) echo "{said}"; exit {code} ;;\n' for word, (code, said) in fine.items())
         (bins / "python3").write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\ncase "$2" in\n{cases}esac\nexit 9\n', encoding="utf-8")
         (bins / "gh").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
-        for tool in ("python3", "gh"):
+        (bins / "git").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        for tool in ("python3", "gh", "git"):
             (bins / tool).chmod(0o755)
         done = subprocess.run(
             ["/bin/bash", str(ROOT / "scripts" / "package-dmg.sh"), "--version", "9.8.7", "--notarize",
@@ -659,10 +661,18 @@ def test_package_dmg_notary_api_key_validation_and_redaction(tmp_path):
         assert "--notary-key and --notary-key-id must be given together" in out and not cmds
         assert good_id not in out and good_issuer not in out
 
-    for idx, bad_file in enumerate((missing_key, empty_key)):
+    other_regular = tmp_path / "regular.txt"
+    other_regular.write_text("not-a-dir\n", encoding="utf-8")
+    for idx, bad_file in enumerate((
+        missing_key,
+        empty_key,
+        tmp_path / "no_such_dir" / ".." / key_file.name,
+        str(key_file) + "/",
+        str(other_regular) + "/../" + key_file.name,
+    )):
         out, cmds = run_pkg(["--notary-key", str(bad_file), "--notary-key-id", good_id], f"badfile-{idx}")
         assert "--notary-key must be a readable non-empty file" in out and not cmds
-        assert good_id not in out
+        assert good_id not in out and key_file.name not in out
 
     bad_id = "bad id!"
     out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", bad_id], "bad-id")
@@ -1022,13 +1032,33 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
         encoding="utf-8",
     )
 
-    def git(*args: str) -> str:
-        res = subprocess.run([git_bin, "-C", str(repo), *args], check=True, capture_output=True, text=True)
-        return res.stdout.strip()
+    isolated_home = tmp_path / "git_home"
+    empty_hooks = isolated_home / "empty-hooks"
+    empty_hooks.mkdir(parents=True)
+    gitconfig = isolated_home / "gitconfig"
+    gitconfig.write_text("", encoding="utf-8")
+    git_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(isolated_home),
+        "TMPDIR": str(tmp_path),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+    def git(*args: str, input_bytes: bytes | None = None) -> str:
+        res = subprocess.run(
+            [git_bin, "-C", str(repo), *args],
+            input=input_bytes, env=git_env, check=True, capture_output=True,
+        )
+        return res.stdout.decode("utf-8").strip()
 
     git("init", "-b", "main")
     git("config", "user.name", "author")
     git("config", "user.email", "author@example.com")
+    git("config", "commit.gpgsign", "false")
+    git("config", "tag.gpgsign", "false")
+    git("config", "core.hooksPath", str(empty_hooks))
     git("add", ".")
     git("commit", "-m", "base")
     base_sha = git("rev-parse", "HEAD")
@@ -1068,7 +1098,7 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
     for gate in ("eyes.mac", "listening", "release-notes.mac"):
         ack_res = subprocess.run(
             [sys.executable, "-B", str(repo / "scripts" / "harness.py"), "ack", gate, "--note", "ok", "--base", "v0.1.0"],
-            cwd=repo, capture_output=True, text=True,
+            cwd=repo, env=git_env, capture_output=True, text=True,
         )
         assert ack_res.returncode == 0, (gate, ack_res.stdout, ack_res.stderr)
     git("add", "contract/product/acks.json")
@@ -1096,33 +1126,47 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
     (bins / "gh").chmod(0o755)
     (bins / "python3").symlink_to(sys.executable)
 
-    def blob_sha(data: bytes) -> str:
-        return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+    def blob_oid(data: bytes) -> str:
+        return git("hash-object", "--stdin", input_bytes=data)
 
     def blob_exists(sha: str) -> bool:
-        return subprocess.run([git_bin, "-C", str(repo), "cat-file", "-e", sha], capture_output=True).returncode == 0
-
-    def invoke(key_arg: Path, key_id: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
-            ["/bin/bash", str(repo / "scripts" / "package-dmg.sh"),
-             "--version", "0.2.0", "--notarize", "--notary-key", str(key_arg),
-             "--notary-key-id", key_id, "--sparkle-public-key", "PUBKEYTEST", "--sparkle-feed-url", "not-a-url"],
-            cwd=tmp_path, env={"PATH": f"{bins}:/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+            [git_bin, "-C", str(repo), "cat-file", "-e", sha], env=git_env, capture_output=True,
+        ).returncode == 0
+
+    assert blob_exists(blob_oid(b"keep\n"))
+
+    def invoke(key_arg: Path, key_id: str, extra_args: list[str] | None = None) -> subprocess.CompletedProcess[bytes]:
+        args = ["/bin/bash", str(repo / "scripts" / "package-dmg.sh"), "--version", "0.2.0", "--notarize"]
+        if extra_args is not None:
+            args.extend(extra_args)
+        else:
+            args.extend(["--notary-key", str(key_arg), "--notary-key-id", key_id])
+        args.extend(["--sparkle-public-key", "PUBKEYTEST", "--sparkle-feed-url", "not-a-url"])
+        return subprocess.run(
+            args,
+            cwd=tmp_path,
+            env={**git_env, "PATH": f"{bins}:/usr/bin:/bin"},
             stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
         )
 
-    # 1-4: refused before require_done, zero blob retention, zero filename/ID leakage
+    # 1-4 (+ case-insensitive checkout aliases on APFS): refused before require_done, zero blob retention, zero leakage
     outside_ok_id = "OUTSIDEOK1"
     outside_ok = tmp_path / f"AuthKey_{outside_ok_id}.p8"
     outside_ok_bytes = b"synthetic-outside-ok-key\n"
     outside_ok.write_bytes(outside_ok_bytes)
 
-    cases = [
+    cases: list[tuple[str, Path, Path | None, bytes, str]] = [
         ("root", repo / "AuthKey_ROOTKEY111.p8", None, b"synthetic-root-key-1\n", "ROOTKEY111"),
         ("engine", repo / "engine" / "AuthKey_ENGKEY2222.p8", None, b"synthetic-engine-key-2\n", "ENGKEY2222"),
         ("outside-link", tmp_path / "ext_to_engine.p8", repo / "engine" / "AuthKey_LINKKEY333.p8", b"synthetic-link-key-3\n", "LINKKEY333"),
         ("intree-link", repo / "engine" / "inlink_INLINK4444.p8", outside_ok, outside_ok_bytes, "INLINK4444"),
     ]
+    alt_repo = repo.parent / "REPO"
+    if alt_repo.exists() and os.path.samefile(repo, alt_repo):
+        cases.append(("alt-root", alt_repo / "AuthKey_ALTROOT66.p8", None, b"synthetic-alt-root-key-6\n", "ALTROOT66"))
+        cases.append(("alt-engine", alt_repo / "ENGINE" / "AuthKey_ALTENG777.p8", None, b"synthetic-alt-eng-key-7\n", "ALTENG777"))
+
     for label, arg_path, real_target, payload, key_id in cases:
         if real_target is None:
             arg_path.write_bytes(payload)
@@ -1138,10 +1182,22 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
         if real_target is not None:
             assert real_target.name not in out, (label, out)
         if label != "intree-link":
-            assert not blob_exists(blob_sha(payload)), (label, "blob retained in .git/objects")
+            assert not blob_exists(blob_oid(payload)), (label, "blob retained in .git/objects")
         arg_path.unlink()
         if real_target is not None and real_target != outside_ok:
             real_target.unlink()
+
+    # Unrelated dirty tree with --keychain-profile is also rejected before verify-done retains blobs or prints names.
+    dirty_id = "DIRTY8888"
+    dirty_key = repo / "engine" / f"AuthKey_{dirty_id}.p8"
+    dirty_bytes = b"synthetic-dirty-key-8\n"
+    dirty_key.write_bytes(dirty_bytes)
+    res_dirty = invoke(dirty_key, dirty_id, extra_args=["--keychain-profile", "prof"])
+    out_dirty = (res_dirty.stdout + res_dirty.stderr).decode("utf-8")
+    assert res_dirty.returncode == 1 and "--notarize refuses uncommitted or untracked files" in out_dirty, out_dirty
+    assert not blob_exists(blob_oid(dirty_bytes))
+    assert dirty_id not in out_dirty and dirty_key.name not in out_dirty
+    dirty_key.unlink()
 
     # 5: ignored under build/ passes guard and real release checks (no blob retained)
     ignored_id = "IGNORED555"
@@ -1152,7 +1208,7 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
     res_ign = invoke(ignored_key, ignored_id)
     out_ign = (res_ign.stdout + res_ign.stderr).decode("utf-8")
     assert res_ign.returncode == 1 and "must be an https URL" in out_ign, out_ign
-    assert "READY" in out_ign and not blob_exists(blob_sha(ignored_bytes))
+    assert "READY" in out_ign and not blob_exists(blob_oid(ignored_bytes))
     assert ignored_id not in out_ign and ignored_key.name not in out_ign
     ignored_key.unlink()
 
@@ -1160,7 +1216,7 @@ def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_
     res_out = invoke(outside_ok, outside_ok_id)
     out_out = (res_out.stdout + res_out.stderr).decode("utf-8")
     assert res_out.returncode == 1 and "must be an https URL" in out_out, out_out
-    assert "READY" in out_out and not blob_exists(blob_sha(outside_ok_bytes))
+    assert "READY" in out_out and not blob_exists(blob_oid(outside_ok_bytes))
     assert outside_ok_id not in out_out and outside_ok.name not in out_out
 
 

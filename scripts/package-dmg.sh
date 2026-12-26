@@ -171,9 +171,31 @@ if [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
         *) NOTARY_KEY="$PWD/$NOTARY_KEY" ;;
     esac
     NOTARY_KEY_ABS="$NOTARY_KEY"
-    KEY_CHECK_OUT="$("$SYS_PY" -I -c 'import os, pathlib, subprocess, sys
+    KEY_CHECK_OUT="$("$SYS_PY" -I -c 'import fcntl, os, pathlib, stat, subprocess, sys
 root_arg, raw_arg, abs_arg = sys.argv[1], sys.argv[2], sys.argv[3]
 if any(c in s for s in (raw_arg, abs_arg) for c in ("\n", "\r")):
+    print("ERR:newline"); sys.exit(0)
+if raw_arg.endswith("/") or abs_arg.endswith("/"):
+    print("ERR:unreadable"); sys.exit(0)
+try:
+    st_abs = os.stat(abs_arg)
+except OSError:
+    print("ERR:unreadable"); sys.exit(0)
+if not stat.S_ISREG(st_abs.st_mode) or st_abs.st_size <= 0:
+    print("ERR:unreadable"); sys.exit(0)
+try:
+    with open(abs_arg, "rb") as fh:
+        if not fh.read(1):
+            print("ERR:unreadable"); sys.exit(0)
+        try:
+            buf = fcntl.fcntl(fh.fileno(), 50, b"\x00" * 1024)
+            fp_raw = buf.split(b"\x00", 1)[0]
+            kernel_path = os.fsdecode(fp_raw) if fp_raw else ""
+        except (OSError, AttributeError):
+            kernel_path = ""
+except OSError:
+    print("ERR:unreadable"); sys.exit(0)
+if any(c in kernel_path for c in ("\n", "\r")):
     print("ERR:newline"); sys.exit(0)
 candidates = set()
 def walk_path(p: str, depth: int = 0) -> str:
@@ -201,32 +223,91 @@ def walk_path(p: str, depth: int = 0) -> str:
 err = walk_path(abs_arg)
 if err:
     print(err); sys.exit(0)
-real_key = os.path.realpath(abs_arg)
+real_key = os.path.realpath(kernel_path or abs_arg)
 if any(c in real_key for c in ("\n", "\r")):
     print("ERR:newline"); sys.exit(0)
-candidates.add(real_key)
-if not (os.path.isfile(real_key) and os.access(real_key, os.R_OK) and os.path.getsize(real_key) > 0):
+try:
+    if not os.path.samefile(abs_arg, real_key):
+        print("ERR:unreadable"); sys.exit(0)
+except OSError:
     print("ERR:unreadable"); sys.exit(0)
+candidates.add(real_key)
+if kernel_path:
+    candidates.add(kernel_path)
 root_abs = os.path.abspath(root_arg)
 root_real = os.path.realpath(root_arg)
 if os.path.exists(os.path.join(root_real, ".git")) or os.path.exists(os.path.join(root_abs, ".git")):
+    try:
+        st_root = os.stat(root_real)
+    except OSError:
+        print("ERR:in_repo"); sys.exit(0)
+    root_id = (st_root.st_dev, st_root.st_ino)
+    def canonical_rel(rev_parts):
+        cur_dir = root_real
+        canon = []
+        for name in reversed(rev_parts):
+            if name in ("", "."):
+                continue
+            if name == "..":
+                if not canon:
+                    return None
+                canon.pop()
+                cur_dir = os.path.join(root_real, *canon) if canon else root_real
+                continue
+            try:
+                target_st = os.lstat(os.path.join(cur_dir, name))
+                target_id = (target_st.st_dev, target_st.st_ino)
+                matched = None
+                for entry in os.listdir(cur_dir):
+                    try:
+                        est = os.lstat(os.path.join(cur_dir, entry))
+                    except OSError:
+                        continue
+                    if (est.st_dev, est.st_ino) == target_id:
+                        matched = entry
+                        break
+            except OSError:
+                return ""
+            if matched is None:
+                return ""
+            if any(c in matched for c in ("\n", "\r")):
+                print("ERR:newline"); sys.exit(0)
+            canon.append(matched)
+            cur_dir = os.path.join(cur_dir, matched)
+        return "/".join(canon) if canon else None
     in_repo_rel = set()
     for cand in candidates:
-        abs_c = os.path.abspath(cand)
-        for base in (root_abs, root_real):
-            norm_c = os.path.normpath(abs_c)
+        cur = cand.rstrip("/") if cand != "/" else cand
+        rev_parts = []
+        for depth in range(128):
+            if not cur:
+                break
             try:
-                if os.path.commonpath([base, norm_c]) == base and norm_c != base:
-                    in_repo_rel.add(os.path.relpath(norm_c, base))
-            except ValueError:
+                lst = os.lstat(cur)
+                if (lst.st_dev, lst.st_ino) == root_id:
+                    rel = canonical_rel(rev_parts)
+                    if rel == "":
+                        print("ERR:in_repo"); sys.exit(0)
+                    if rel is not None:
+                        in_repo_rel.add(rel)
+                    break
+                if depth > 0:
+                    st_dir = os.stat(cur)
+                    if (st_dir.st_dev, st_dir.st_ino) == root_id:
+                        rel = canonical_rel(rev_parts)
+                        if rel == "":
+                            print("ERR:in_repo"); sys.exit(0)
+                        if rel is not None:
+                            in_repo_rel.add(rel)
+                        break
+            except OSError:
                 pass
-        parent_real = os.path.realpath(os.path.dirname(abs_c))
-        leaf = os.path.join(parent_real, os.path.basename(abs_c))
-        try:
-            if os.path.commonpath([root_real, leaf]) == root_real and leaf != root_real:
-                in_repo_rel.add(os.path.relpath(leaf, root_real))
-        except ValueError:
-            pass
+            parent = os.path.dirname(cur)
+            base = os.path.basename(cur)
+            if parent == cur:
+                break
+            rev_parts.append(base)
+            cur = parent
     if in_repo_rel:
         git_bin = "/usr/bin/git" if os.path.isfile("/usr/bin/git") else "git"
         for rel in sorted(in_repo_rel):
@@ -237,6 +318,10 @@ if os.path.exists(os.path.join(root_real, ".git")) or os.path.exists(os.path.joi
             ig = subprocess.run([git_bin, "-C", root_real, "check-ignore", "-q", "--", rel],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if ig.returncode != 0:
+                print("ERR:in_repo"); sys.exit(0)
+            st = subprocess.run([git_bin, "-C", root_real, "status", "--porcelain", "--untracked-files=all", "--", rel],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if st.returncode != 0 or st.stdout.strip():
                 print("ERR:in_repo"); sys.exit(0)
 print("OK:" + real_key)
 ' "$ROOT" "$NOTARY_KEY_RAW" "$NOTARY_KEY_ABS")"
@@ -273,6 +358,8 @@ if [ "$NOTARIZE" -eq 1 ]; then
     [ "$SKIP_SMOKE" -eq 0 ] || die "--notarize refuses --skip-smoke: the copy must pass the smoke test"
     [ -n "$SPARKLE_PUBLIC_KEY" ] || [ "$ALLOW_NO_SPARKLE_KEY" -eq 1 ] || \
         die "--notarize needs --sparkle-public-key (or AFTERTAKE_SPARKLE_PUBLIC_KEY; scripts/make-appcast.sh --init-key), or --allow-no-sparkle-key for a release without update checks"
+    PRE_DIRTY="$(git -C "$ROOT" status --porcelain -- . ':(exclude)RESEARCH*' 2>/dev/null || echo "not a git checkout")"
+    [ -z "$PRE_DIRTY" ] || die "--notarize refuses uncommitted or untracked files in the repository: commit or clean the tree first"
     require_done
 fi
 case "$SPARKLE_FEED_URL" in https://?*) ;; *) die "--sparkle-feed-url must be an https URL: $SPARKLE_FEED_URL" ;; esac
