@@ -97,6 +97,27 @@
       "made": "2026-12-25",
       "tree": "43b8ab43279d6aa148b515b0f408146dc2f22f7f",
       "note": "Owner confirmed real audio playback and listening verification for Mac v0.2.0 release"
+    },
+    {
+      "gate": "eyes.mac",
+      "what": "ack",
+      "made": "2026-12-26",
+      "tree": "d617c16b75d424aa0638c89e16ace2b226d896f3",
+      "note": "Owner confirmed Mac v0.2.0 live UI across right panel, marker bulk delete, spectrogram band bar, floating stem progress HUD/ETA, DeFormer MPS runner UI, save/consent sheets, and 6-item release notes"
+    },
+    {
+      "gate": "listening",
+      "what": "ack",
+      "made": "2026-12-26",
+      "tree": "d617c16b75d424aa0638c89e16ace2b226d896f3",
+      "note": "Owner confirmed real audio playback, stem separation, and listening verification for Mac v0.2.0 release"
+    },
+    {
+      "gate": "release-notes.mac",
+      "what": "ack",
+      "made": "2026-12-26",
+      "tree": "d617c16b75d424aa0638c89e16ace2b226d896f3",
+      "note": "Owner confirmed bundled v0.2.0 6-item 4-language release notes in live AfterTake.app before v0.2.0 release"
     }
   ]
 }
