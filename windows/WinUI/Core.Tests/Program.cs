@@ -403,11 +403,33 @@ internal static partial class Program
                 new UTF8Encoding(false));
             core.Command(new { type = "OpenProject", dir = root });
             Check(Refuses(() => core.StartMaster(true, null, editedOnReloaded,
-                [new JsonObject { ["mark_id"] = "s1", ["candidate_id"] = "cards-s1" }]), "stale_fixes"),
+                [new JsonObject { ["mark_id"] = "s1", ["candidate_id"] = "cards-s1", ["candidate_file"] = "candidates/cards-s1.wav" }]), "stale_fixes"),
                 "StartMaster rejects unapproved stale marker s2");
+            Check(Refuses(() => core.StartMaster(true, null, editedOnReloaded,
+                [
+                    new JsonObject { ["mark_id"] = "s1", ["candidate_id"] = "cards-s1", ["candidate_file"] = "candidates/cards-s1-old.wav" },
+                    new JsonObject { ["mark_id"] = "s2", ["candidate_id"] = "cards-s2", ["candidate_file"] = "candidates/cards-s2.wav" },
+                ]), "stale_fixes"),
+                "StartMaster rejects replaced candidate_file under same candidate_id");
             File.WriteAllText(Path.Combine(root, "marks.json"), "{");
             Check(Refuses(core.StartMaster, "invalid_argument") && File.ReadAllText(Path.Combine(root, "marks.json")) == "{",
                   "StartMaster preserves unreadable marks");
+            // ResetStemRunners refuses healthy/newer/mismatched files and backs up corrupt JSON cleanly.
+            string runnersPath = Path.Combine(Path.GetDirectoryName(root)!, "stem_runners.json");
+            using var runnerCore = new AfterTakeCoreClient(new { output = "headless", poll_ms = 0, lang = "ko", stem_runners_path = runnersPath });
+            File.WriteAllText(runnersPath, "{\"schema_version\":1,\"runners\":[]}");
+            Check(Refuses(() => runnerCore.ResetStemRunners(), "invalid_argument") && File.Exists(runnersPath),
+                "ResetStemRunners refuses healthy registry");
+            File.WriteAllText(runnersPath, "{\"schema_version\":99,\"runners\":[]}");
+            Check(Refuses(() => runnerCore.ResetStemRunners(), "unsupported_schema_version") && File.Exists(runnersPath),
+                "ResetStemRunners refuses newer schema version");
+            File.WriteAllText(runnersPath, "{bad");
+            string? badSha = StemRunnerRecovery.TryHashFile(runnersPath);
+            Check(badSha is { Length: 64 } && Refuses(() => runnerCore.ResetStemRunners("0000"), "invalid_argument") && File.Exists(runnersPath),
+                "ResetStemRunners refuses hash mismatch");
+            string backupFile = runnerCore.ResetStemRunners(badSha)["backup"]!.GetValue<string>();
+            Check(!File.Exists(runnersPath) && File.ReadAllText(backupFile) == "{bad",
+                "ResetStemRunners backs up confirmed corrupt file");
         }
         finally { Directory.Delete(Path.GetDirectoryName(root)!, recursive: true); }
     }

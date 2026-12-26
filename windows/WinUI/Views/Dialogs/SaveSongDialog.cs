@@ -283,8 +283,16 @@ internal static class SaveSongDialog
             {
                 string? mid = entry["mark_id"]?.GetValue<string>();
                 string? cid = entry["candidate_id"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid))
-                    items.Add(new JsonObject { ["mark_id"] = mid, ["candidate_id"] = cid });
+                string? cfile = entry["candidate_file"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid) && !string.IsNullOrEmpty(cfile))
+                {
+                    items.Add(new JsonObject
+                    {
+                        ["mark_id"] = mid,
+                        ["candidate_id"] = cid,
+                        ["candidate_file"] = cfile,
+                    });
+                }
             }
             return items;
         }
@@ -293,8 +301,17 @@ internal static class SaveSongDialog
             if (mark["stale"]?.GetValue<bool>() != true) continue;
             string? mid = mark["id"]?.GetValue<string>();
             string? cid = mark["chosen"]?.GetValue<string>();
-            if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid) && cid != "original")
-                items.Add(new JsonObject { ["mark_id"] = mid, ["candidate_id"] = cid });
+            string? cfile = (mark["fixes"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(f => f["id"]?.GetValue<string>() == cid)?["file"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(mid) && !string.IsNullOrEmpty(cid) && cid != "original" && !string.IsNullOrEmpty(cfile))
+            {
+                items.Add(new JsonObject
+                {
+                    ["mark_id"] = mid,
+                    ["candidate_id"] = cid,
+                    ["candidate_file"] = cfile,
+                });
+            }
         }
         return items;
     }

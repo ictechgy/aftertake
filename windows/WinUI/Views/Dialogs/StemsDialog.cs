@@ -269,6 +269,8 @@ internal sealed class StemsDialog
         string? currentId = null;
         bool updatingList = false;
         bool registryBroken = false;
+        bool canResetRegistry = false;
+        string? brokenSha256 = null;
         string runnersPath = StemRunnerRecovery.ResolvePath();
         ContentDialog? dialog = null;
 
@@ -387,6 +389,10 @@ internal sealed class StemsDialog
                     }
                 }
                 registryBroken = false;
+                canResetRegistry = false;
+                brokenSha256 = null;
+                backupResetBtn.Visibility = Visibility.Collapsed;
+                backupResetBtn.IsEnabled = false;
                 registryErrorCard.Visibility = Visibility.Collapsed;
                 var labels = new List<string> { T("새 러너…") };
                 foreach (var r in runners)
@@ -409,11 +415,21 @@ internal sealed class StemsDialog
             catch (CoreException ex)
             {
                 registryBroken = true;
+                canResetRegistry = ex.Code is "decode" or "invalid_argument";
+                brokenSha256 = canResetRegistry ? StemRunnerRecovery.TryHashFile(runnersPath) : null;
+                backupResetBtn.Visibility = canResetRegistry ? Visibility.Visible : Visibility.Collapsed;
+                backupResetBtn.IsEnabled = canResetRegistry && brokenSha256 is not null;
                 runners.Clear();
                 selector.ItemsSource = new List<string> { T("새 러너…") };
                 selector.SelectedIndex = 0;
                 ClearFields();
-                registryErrorDetail.Text = EngineJobs.ErrorMessage(ex);
+                registryErrorDetail.Text = ex.Code switch
+                {
+                    "decode" => T("JSON 형식이 손상되어 외부 스템 러너 목록을 읽지 못했어요."),
+                    "unsupported_schema_version" => T("더 새 버전의 앱에서 만든 외부 스템 러너 설정 파일이에요. 앱을 업데이트한 뒤 다시 열어 주세요."),
+                    "invalid_argument" => T("외부 스템 러너 설정 항목이 올바르지 않아 목록을 읽지 못했어요."),
+                    _ => EngineJobs.ErrorMessage(ex),
+                };
                 registryErrorCard.Visibility = Visibility.Visible;
             }
             finally
@@ -440,9 +456,11 @@ internal sealed class StemsDialog
         };
         backupResetBtn.Click += (_, _) =>
         {
+            if (!canResetRegistry) return;
             try
             {
-                string backup = StemRunnerRecovery.BackupAndReset(runnersPath);
+                JsonObject res = _core.ResetStemRunners(brokenSha256);
+                string backup = res["backup"]?.GetValue<string>() ?? "";
                 ReloadRunners(null);
                 if (!registryBroken)
                 {
@@ -450,6 +468,21 @@ internal sealed class StemsDialog
                     statusText.Text = T("손상된 설정 파일을 백업하고 새 목록을 준비했어요: %@", Path.GetFileName(backup));
                     statusText.Visibility = Visibility.Visible;
                 }
+            }
+            catch (CoreException ex) when (ex.Code == "invalid_argument")
+            {
+                ReloadRunners(null);
+                if (!registryBroken)
+                {
+                    statusText.Foreground = Ui.Brush("AfterTakeSubBrush");
+                    statusText.Text = T("외부 스템 러너 설정 파일이 이미 복구되어 현재 목록을 불러왔어요.");
+                }
+                else
+                {
+                    statusText.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+                    statusText.Text = registryErrorDetail.Text;
+                }
+                statusText.Visibility = Visibility.Visible;
             }
             catch (Exception ex)
             {

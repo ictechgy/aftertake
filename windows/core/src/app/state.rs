@@ -376,7 +376,9 @@ impl SongApp {
         let stale_items: Vec<Value> = self
             .stale_chosen_details()
             .into_iter()
-            .map(|(number, mark_id, candidate_id)| json!({"number": number, "mark_id": mark_id, "candidate_id": candidate_id}))
+            .map(|(number, mark_id, candidate_id, candidate_file)| {
+                json!({"number": number, "mark_id": mark_id, "candidate_id": candidate_id, "candidate_file": candidate_file})
+            })
             .collect();
         let deleted_mark = self.deleted_mark.as_ref().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "title": text_json(&d.title), "token": d.token, "command_z": d.command_z}));
         let mut state = json!({

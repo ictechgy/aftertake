@@ -37,6 +37,87 @@ impl Core {
         Ok(json!({"removed": removed}))
     }
 
+    pub(super) fn reset_stem_runners(&self, expected_sha256: Option<&str>) -> Result<Value> {
+        struct RunnersLockGuard(std::fs::File);
+        impl Drop for RunnersLockGuard {
+            fn drop(&mut self) {
+                let _ = self.0.unlock();
+            }
+        }
+        let path = self.stem_runners_path();
+        crate::files::runners::ensure_no_symlink(&path)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent).map_err(|e| CoreError::io(parent, e))?;
+        let lock_path = parent.join(".stem_runners.lock");
+        crate::files::runners::ensure_no_symlink(&lock_path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW).mode(0o600);
+        }
+        let lock_file = opts.open(&lock_path).map_err(|e| CoreError::io(&lock_path, e))?;
+        let meta = lock_file.metadata().map_err(|e| CoreError::io(&lock_path, e))?;
+        if !meta.is_file() {
+            return Err(invalid(format!("lock path is not a regular file: {}", lock_path.display())));
+        }
+        lock_file.lock().map_err(|e| CoreError::io(&lock_path, e))?;
+        let _guard = RunnersLockGuard(lock_file);
+
+        crate::files::runners::ensure_no_symlink(&path)?;
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(invalid("stem_runners_not_corrupt")),
+            Err(e) => return Err(CoreError::io(&path, e)),
+        };
+        let actual_sha = crate::link::crypto::hex(&crate::link::crypto::sha256(&bytes));
+        if let Some(exp) = expected_sha256 {
+            if actual_sha != exp.trim().to_ascii_lowercase() {
+                return Err(invalid("stem_runners_changed"));
+            }
+        }
+        match crate::files::runners::load_runners(&path) {
+            Ok(_) => return Err(invalid("stem_runners_repaired")),
+            Err(e @ CoreError::UnsupportedSchemaVersion { .. }) => return Err(e),
+            Err(e @ CoreError::Io { .. }) => return Err(e),
+            Err(CoreError::Decode { .. } | CoreError::InvalidArgument { .. }) => {}
+            Err(e) => return Err(e),
+        }
+        let raw_now = crate::model::iso::now();
+        let digits: String = raw_now.chars().filter(|c| c.is_ascii_digit()).take(14).collect();
+        let stamp = if digits.len() == 14 {
+            format!("{}-{}", &digits[..8], &digits[8..14])
+        } else {
+            "backup".to_string()
+        };
+        for counter in 1usize..10_000 {
+            let name = if counter == 1 {
+                format!("stem_runners.broken-{stamp}.json")
+            } else {
+                format!("stem_runners.broken-{stamp}-{counter}.json")
+            };
+            let backup = parent.join(name);
+            if backup.exists() {
+                continue;
+            }
+            match crate::app::file_tx::move_file_exclusive(&path, &backup) {
+                Ok(()) => return Ok(json!({"backup": backup.to_string_lossy()})),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists
+                        || matches!(e.raw_os_error(), Some(17 | 80 | 183)) =>
+                {
+                    continue;
+                }
+                Err(e) => return Err(CoreError::io(&backup, e)),
+            }
+        }
+        Err(CoreError::io(&path, std::io::Error::other("could not pick a unique runner backup filename")))
+    }
+
     pub(in crate::ffi::core) fn start_master(
         &self,
         asked: Option<&Path>,
@@ -70,10 +151,15 @@ impl Core {
                     .app
                     .stale_chosen_details()
                     .into_iter()
-                    .filter(|(_, mid, cid)| {
-                        !allow_stale || !approved.iter().any(|a| a.mark_id == *mid && a.candidate_id == *cid)
+                    .filter(|(_, mid, cid, cfile)| {
+                        !allow_stale
+                            || !approved.iter().any(|a| {
+                                a.mark_id == *mid
+                                    && a.candidate_id == *cid
+                                    && a.candidate_file.as_deref() == Some(cfile.as_str())
+                            })
                     })
-                    .map(|(num, _, _)| num)
+                    .map(|(num, _, _, _)| num)
                     .collect();
                 if !unapproved.is_empty() {
                     return Err(CoreError::StaleFixes(unapproved));

@@ -975,11 +975,16 @@ def test_allowed_stale_marks_json_approves_only_listed_pairs(song, tmp_path, cap
     _card_fix(song, mark_id="m2")
     m1 = next(m for m in song.marks if m["id"] == "m1")
     m2 = next(m for m in song.marks if m["id"] == "m2")
+    c1 = next(c for c in song.candidates if c["id"] == "cards-m1")
+    c2 = next(c for c in song.candidates if c["id"] == "cards-m2")
     _move(song, "m1", start=m1["start"] + 0.4, end=m1["end"] + 0.4)
     _move(song, "m2", start=m2["start"] + 0.4, end=m2["end"] + 0.4)
 
-    only_m1 = [{"mark_id": "m1", "candidate_id": "cards-m1"}]
-    both = [{"mark_id": "m1", "candidate_id": "cards-m1"}, {"mark_id": "m2", "candidate_id": "cards-m2"}]
+    only_m1 = [{"mark_id": "m1", "candidate_id": "cards-m1", "candidate_file": c1["file"]}]
+    both = [
+        {"mark_id": "m1", "candidate_id": "cards-m1", "candidate_file": c1["file"]},
+        {"mark_id": "m2", "candidate_id": "cards-m2", "candidate_file": c2["file"]},
+    ]
 
     with pytest.raises(ProjectError, match="마커 2"):
         M.build(song, allow_stale=True, allowed_stale_marks=only_m1)
@@ -989,17 +994,26 @@ def test_allowed_stale_marks_json_approves_only_listed_pairs(song, tmp_path, cap
         M.export(song, dest, allow_stale=True, allowed_stale_marks=only_m1)
     assert list(dest.iterdir()) == []
 
-    # Matching wrong candidate_id is also refused.
-    wrong_cid = [{"mark_id": "m1", "candidate_id": "other"}, {"mark_id": "m2", "candidate_id": "cards-m2"}]
+    # Matching wrong candidate_id or stale candidate_file under the same ID is refused.
+    wrong_cid = [
+        {"mark_id": "m1", "candidate_id": "other", "candidate_file": c1["file"]},
+        {"mark_id": "m2", "candidate_id": "cards-m2", "candidate_file": c2["file"]},
+    ]
     with pytest.raises(ProjectError, match="마커 1"):
         M.build(song, allow_stale=True, allowed_stale_marks=wrong_cid)
+    wrong_file = [
+        {"mark_id": "m1", "candidate_id": "cards-m1", "candidate_file": "candidates/cards-m1-old.wav"},
+        {"mark_id": "m2", "candidate_id": "cards-m2", "candidate_file": c2["file"]},
+    ]
+    with pytest.raises(ProjectError, match="마커 1"):
+        M.build(song, allow_stale=True, allowed_stale_marks=wrong_file)
 
     capsys.readouterr()
     assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps(only_m1)]) == 1
     assert "마커 2" in capsys.readouterr().err
     assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", "{"]) == 1
     assert "valid JSON" in capsys.readouterr().err
-    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps([{"mark_id": "m1"}])]) == 1
-    assert "candidate_id" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps([{"mark_id": "m1", "candidate_id": "cards-m1"}])]) == 1
+    assert "candidate_file" in capsys.readouterr().err
 
     assert cli.main(["master", "p", "--allow-stale", "--allowed-stale-marks-json", _json.dumps(both)]) == 0

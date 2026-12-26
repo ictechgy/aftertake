@@ -104,3 +104,38 @@ fn the_recovery_copy_holds_the_edits_a_stopped_marks_file_cannot_take() {
     assert_eq!(core.command(r#"{"type":"GetAppState"}"#)["master_settings"]["target"], json!(-14.0));
     core.close_project(true).unwrap();
 }
+
+#[test]
+fn finish_engine_jobs_reserves_follow_up_render_before_returning() {
+    let project = make_project("reserve-follow-up");
+    let core = Core::new(r#"{"output":"headless","poll_ms":0}"#).unwrap();
+    core.open_project(project.path()).unwrap();
+    let a = core.command(r#"{"type":"MarkRange","start":0.1,"end":0.2}"#)["mark_id"].as_str().unwrap().to_string();
+    let b = core.command(r#"{"type":"MarkRange","start":0.5,"end":0.6}"#)["mark_id"].as_str().unwrap().to_string();
+    let (job_a, mut events) = core.with_session(|s| {
+        s.app.set_card(&a, crate::model::CardKind::Denoise, &crate::app::marks::CardChange { on: Some(true), amount: Some(0.5), ..Default::default() }, true);
+        s.app.set_card(&b, crate::model::CardKind::Denoise, &crate::app::marks::CardChange { on: Some(true), amount: Some(0.8), ..Default::default() }, true);
+        let reserved = Core::reserve_engine_requests(s, || core.next_job());
+        assert_eq!(reserved.len(), 1, "only render A should launch first");
+        let job_a = reserved[0].0;
+        let events = vec![json!({"type":"engine_done","job":job_a,"ok":true,"stdout":"ok","stderr":""})];
+        Ok((job_a, events))
+    }).unwrap();
+
+    // Immediately after finish_engine_jobs (before drain_loads or spawn_reserved),
+    // follow-up render B must already occupy s.app_jobs so CloseProject and commands see it.
+    let (_gen, reserved) = core.finish_engine_jobs(&mut events).expect("follow-up render B must be reserved inside lock");
+    assert_eq!(reserved.len(), 1);
+    let job_b = reserved[0].0;
+    assert_ne!(job_a, job_b);
+    core.with_session(|s| {
+        assert!(matches!(s.app_jobs.get(&job_b), Some(super::jobs::AppJob::Render { mark_id }) if mark_id == &b));
+        assert!(s.app.engine_requests.is_empty());
+        Ok(())
+    }).unwrap();
+
+    // Closing preserves reserved job_b in detached_renders.
+    core.close_project(false).unwrap();
+    let detached_match = core.lock().detached_renders.iter().any(|q| q.active_job == Some(job_b) && q.active_mark_id.as_deref() == Some(b.as_str()));
+    assert!(detached_match, "closing right after completion must keep reserved follow-up job {job_b}");
+}

@@ -487,6 +487,26 @@ T: "dict[str, tuple[str, str, str]]" = {
         "破損した設定ファイルをバックアップして新しい一覧を準備しました: %@",
         "已备份损坏的配置文件并准备好新列表: %@",
     ),
+    "JSON 형식이 손상되어 외부 스템 러너 목록을 읽지 못했어요.": (
+        "Couldn't read the external stem runner list because the JSON format is corrupted.",
+        "JSON 形式が破損しているため、外部ステムランナー一覧を読み込めませんでした。",
+        "由于 JSON 格式损坏，无法读取外部运行器列表。",
+    ),
+    "더 새 버전의 앱에서 만든 외부 스템 러너 설정 파일이에요. 앱을 업데이트한 뒤 다시 열어 주세요.": (
+        "This external stem runner settings file was created by a newer version of the app. Update the app and try again.",
+        "新しいバージョンのアプリで作成された外部ステムランナー設定ファイルです。アプリを更新してからもう一度開いてください。",
+        "此外部运行器配置文件由更新版本的应用创建。请更新应用后重试。",
+    ),
+    "외부 스템 러너 설정 항목이 올바르지 않아 목록을 읽지 못했어요.": (
+        "Couldn't read the external stem runner list because one or more entries are invalid.",
+        "外部ステムランナー設定の項目が不正なため、一覧を読み込めませんでした。",
+        "由于外部运行器配置项无效，无法读取列表。",
+    ),
+    "외부 스템 러너 설정 파일이 이미 복구되어 현재 목록을 불러왔어요.": (
+        "The external stem runner settings file was already repaired, so the current list has been loaded.",
+        "外部ステムランナー設定ファイルはすでに修復されていたため、現在の一覧を読み込みました。",
+        "外部运行器配置文件已修复，已加载当前列表。",
+    ),
     "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
         "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
         "分離前のモデル・容量・ライセンスを要約カードに整理し、保存ダイアログと詳細ビュー切り替え時の揺れを整えました。",

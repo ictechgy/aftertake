@@ -2305,3 +2305,119 @@ fn banner_restore_retires_token_so_later_undo_never_resurrects_deleted_mark() {
 fn blank_mark_for_test(id: &str, start: f64, end: f64) -> Mark {
     super::marks::blank_mark(id, start, end, MarkKind::Noise)
 }
+
+#[cfg(unix)]
+#[test]
+fn dirty_edits_and_new_mark_survive_checked_delete_and_reload() {
+    use std::os::unix::fs::PermissionsExt;
+    struct DirModeGuard {
+        path: std::path::PathBuf,
+        mode: u32,
+    }
+    impl Drop for DirModeGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let d = make_project("r5-p1-01-dirty-reload-delete");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.4, 0.5, "open", None), ("m3", 0.7, 0.8, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    let orig_mode = std::fs::metadata(d.path()).unwrap().permissions().mode();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let guard = DirModeGuard { path: d.path().to_path_buf(), mode: orig_mode };
+    model.app.set_note("m3", "must keep");
+    model.app.mark_range(0.85, 0.95, &mut model.deck);
+    let m4 = model.app.selected_mark_id().unwrap().to_string();
+    assert!(model.app.has_unsaved_marks());
+    drop(guard);
+
+    // An external edit to m1 polled before saving must keep m3's dirty note and new m4.
+    let mut ext = saved_marks(&d);
+    ext.marks.iter_mut().find(|m| m.id == "m1").unwrap().note = "ext-m1".into();
+    d.write("marks.json", &serde_json::to_string(&ext).unwrap());
+    model.poll();
+    assert_eq!(model.app.mark("m1").unwrap().note, "ext-m1");
+    assert_eq!(model.app.mark("m3").unwrap().note, "must keep");
+    assert!(model.app.mark(&m4).is_some());
+
+    // Now test checked deletion while dirty: repeat write block briefly so m3 is dirty again.
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let guard2 = DirModeGuard { path: d.path().to_path_buf(), mode: orig_mode };
+    model.app.set_note("m3", "must keep 2");
+    assert!(model.app.has_unsaved_marks());
+    drop(guard2);
+
+    let mut revs = std::collections::BTreeMap::new();
+    revs.insert("m1".to_string(), super::marks::mark_revision(model.app.mark("m1").unwrap()));
+    revs.insert("m2".to_string(), super::marks::mark_revision(model.app.mark("m2").unwrap()));
+    let deleted = model.app.delete_marks_checked(&["m1".into(), "m2".into()], Some(&revs), &mut model.deck).unwrap();
+    assert_eq!(deleted.unwrap().count(), 2);
+    assert_eq!(model.app.mark("m3").unwrap().note, "must keep 2");
+    assert_eq!(saved_marks(&d).marks.iter().find(|m| m.id == "m3").unwrap().note, "must keep 2");
+    assert!(saved_marks(&d).marks.iter().any(|m| m.id == m4));
+    assert!(model.app.undo_step(&mut model.deck));
+    assert_eq!(model.app.mark("m3").unwrap().note, "must keep 2");
+}
+
+#[test]
+fn ai_import_duplicate_redo_persists_remapped_receipt_to_disk() {
+    let d = make_project("r5-p2-01-ai-dup-receipt");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None)]);
+    let ai_doc = serde_json::json!({
+        "schema_version": 1,
+        "marks": [{"id":"m1a2b3c4d","start":0.5,"end":0.6,"kind":"noise","note":"ai-orig","amount":"normal","keep":["melody","timing"],"created":"2026-11-23T10:00:00.000+09:00"}]
+    });
+    d.write("ai_marks.json", &ai_doc.to_string());
+    let mut model = Model::new();
+    model.open(&d);
+    model.poll();
+    assert!(model.app.mark("m1a2b3c4d").is_some());
+    assert!(model.app.undo_step(&mut model.deck));
+    assert!(model.app.mark("m1a2b3c4d").is_none());
+
+    // Place a manual mark Y at the same spot on disk before Redo.
+    let mut disk = saved_marks(&d);
+    disk.marks.push(blank_mark_for_test("m7ab24cde", 0.5, 0.6));
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    assert!(model.app.redo_step(&mut model.deck));
+    assert_eq!(model.app.taken_ai_marks().get("m1a2b3c4d").map(String::as_str), Some("m7ab24cde"));
+    // Verify persisted on disk even after closing and reopening.
+    let disk_after = saved_marks(&d);
+    assert_eq!(
+        disk_after.taken_ai_marks.as_ref().and_then(|t| t.get("m1a2b3c4d")).map(String::as_str),
+        Some("m7ab24cde")
+    );
+    let mut reopened = Model::new();
+    reopened.open(&d);
+    assert_eq!(reopened.app.taken_ai_marks().get("m1a2b3c4d").map(String::as_str), Some("m7ab24cde"));
+}
+
+#[test]
+fn field_undo_after_unpolled_external_delete_clears_deck_band() {
+    let d = make_project("r5-p2-02-undo-clears-band");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_kind("m2", MarkKind::Beat);
+    model.app.update_mark("m1", |m| {
+        m.fmin = Some(900.0);
+        m.fmax = Some(4000.0);
+    });
+    model.select(Some("m1"));
+    model.app.toggle_band_solo(&mut model.deck);
+    assert!(model.deck.player().soloed_band().is_some());
+
+    // Externally delete m1 before polling, then undo m2's kind edit.
+    let mut disk = saved_marks(&d);
+    disk.marks.retain(|m| m.id != "m1");
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    assert!(model.app.undo_step(&mut model.deck));
+    assert_eq!(model.app.selected_mark_id(), None);
+    assert!(!model.app.band_solo);
+    assert_eq!(model.deck.player().soloed_band(), None);
+}

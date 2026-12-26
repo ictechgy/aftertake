@@ -73,7 +73,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _meterL;
     private Border? _meterR;
     private string _status = "AfterTake";
-    private long? _importJob, _exportJob, _codecJob;
+    private long? _importJob, _exportJob, _codecJob, _previewMasterJob;
+    private int _previewMasterProjectVersion;
     private string? _exportedFolder;
     private bool _opening;
     private static readonly bool PhoneLinkAvailable = false;
@@ -433,6 +434,12 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             {
                 _exportJob = null;
                 if (success && _projectDir is not null) _exportedFolder = ResultFolder(ev);
+            }
+            if (job is not null && job == _previewMasterJob)
+            {
+                _previewMasterJob = null;
+                if (success && _projectDir is not null && _projectVersion == _previewMasterProjectVersion)
+                    _pane = Pane.Master;
             }
             if ((active || owned) && !success && !cancelled && ev["app"]?.GetValue<string>() != "retake")
             {
@@ -860,6 +867,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _speedIndex = 3;
             _soundPickerMarkId = null;
             _showManualTools = false;
+            _previewMasterJob = null;
             _timeline.ClearSpectrum();
             _timeline.ClearSong();
             string projectFile = Path.Combine(folder, "project.json");
@@ -925,7 +933,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
                 catch (CoreException) { break; } // nothing is open there any more
             }
-            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _timeline.ClearSong();
+            _projectDir = null; _state = null; _speedIndex = 3; _soundPickerMarkId = null; _showManualTools = false; _previewMasterJob = null; _timeline.ClearSong();
             _projectVersion++;
             ShowLibrary();
         });
@@ -1403,7 +1411,10 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                     _jobs.Track(exportJobId);
                     _exportedFolder = null;
                     _exportJob = outcome.SaveToFolder ? exportJobId : null;
+                    _previewMasterJob = outcome.PreviewInApp ? exportJobId : null;
+                    _previewMasterProjectVersion = version;
                 }
+                if (outcome.PreviewInApp || outcome.SaveToFolder) SwitchPane(Pane.Master);
                 UpdateFooter();
                 await RefreshStateAsync();
                 return;

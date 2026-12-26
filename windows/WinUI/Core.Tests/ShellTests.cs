@@ -163,6 +163,22 @@ internal static partial class Program
             string backupPath2 = StemRunnerRecovery.BackupAndReset(runnerPath);
             Check(backupPath2 != backupPath && File.ReadAllText(backupPath2) == "{bad2",
                 "StemRunnerRecovery picks a unique backup filename");
+            File.WriteAllText(runnerPath, "{\"schema_version\":1,\"runners\":[{\"id\":\"r1\",\"name\":\"R1\",\"executable\":\"tool\",\"args\":[\"{input}\",\"{output_dir}\"]}]}");
+            bool healthyRefused = false;
+            try { StemRunnerRecovery.BackupAndReset(runnerPath); }
+            catch (InvalidOperationException ex) when (ex.Message == "stem_runners_repaired") { healthyRefused = true; }
+            Check(healthyRefused && File.Exists(runnerPath), "StemRunnerRecovery refuses healthy repaired registry");
+            File.WriteAllText(runnerPath, "{\"schema_version\":99,\"runners\":[]}");
+            bool schemaRefused = false;
+            try { StemRunnerRecovery.BackupAndReset(runnerPath); }
+            catch (InvalidOperationException ex) when (ex.Message == "unsupported_schema_version") { schemaRefused = true; }
+            Check(schemaRefused && File.Exists(runnerPath), "StemRunnerRecovery refuses newer schema version");
+            File.WriteAllText(runnerPath, "{bad3");
+            string? badHash = StemRunnerRecovery.TryHashFile(runnerPath);
+            bool hashRefused = false;
+            try { StemRunnerRecovery.BackupAndReset(runnerPath, "0000"); }
+            catch (InvalidOperationException ex) when (ex.Message == "stem_runners_changed") { hashRefused = true; }
+            Check(badHash is { Length: 64 } && hashRefused && File.Exists(runnerPath), "StemRunnerRecovery refuses SHA mismatch");
             string linkPath = Path.Combine(runnerDir, "link_runners.json");
             bool symlinkMade = false;
             try { File.CreateSymbolicLink(linkPath, backupPath); symlinkMade = true; }

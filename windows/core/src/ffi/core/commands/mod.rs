@@ -28,6 +28,8 @@ pub use self::beat::BeatCommand;
 pub struct AllowedStaleMark {
     pub mark_id: String,
     pub candidate_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_file: Option<String>,
 }
 
 /// What the caller asks for. `{"type":"Seek","time":12.5}`.
@@ -160,6 +162,10 @@ pub enum Command {
     ListStemRunners,
     SaveStemRunner { runner: Value },
     DeleteStemRunner { id: String },
+    ResetStemRunners {
+        #[serde(default)]
+        expected_sha256: Option<String>,
+    },
     // a headless output only
     /// Pulls `frames` device frames through the player now, as a device would.
     Pump { frames: usize },
@@ -292,6 +298,7 @@ impl Core {
             C::ListStemRunners => self.list_stem_runners(),
             C::SaveStemRunner { runner } => self.save_stem_runner(runner),
             C::DeleteStemRunner { id } => self.delete_stem_runner(&id),
+            C::ResetStemRunners { expected_sha256 } => self.reset_stem_runners(expected_sha256.as_deref()),
             // a headless output only (transport.rs)
             C::Pump { frames } => self.pump(frames),
             C::SimulateDeviceChange { sample_rate, channels } => self.simulate_device_change(sample_rate, channels),
@@ -331,6 +338,7 @@ impl Core {
             let generation = inner.session_gen;
             let s = inner.session.as_mut().ok_or(crate::error::CoreError::NoProject)?;
             let reply = song::run(&mut s.app, &mut s.transport, command)?;
+            s.app.sync_deck_if_needed(&mut s.transport);
             s.app.write_session_if_needed(&s.transport);
             let reserved = Self::reserve_engine_requests(s, || self.next_job());
             s.absorb_own_writes();

@@ -266,7 +266,7 @@ def stale_chosen_marks(project: Project) -> list[dict]:
         if c is None:
             continue                       # gone: `missing` tells it
         if why := stale_reasons(m, c):
-            out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "why": why})
+            out.append({"mark_id": m["id"], "number": n, "candidate_id": cid, "file": c.get("file"), "why": why})
     return out
 
 
@@ -279,7 +279,7 @@ def require_chosen_files(fixes: list[dict]) -> None:
 def refuse_stale(project: Project, allow_stale: bool,
                  allowed_stale_marks: list[dict] | None = None) -> None:
     """A ProjectError naming the stale marks (stale_chosen_marks), unless approved by `allow_stale`
-    (and, when supplied, matching `allowed_stale_marks` by mark_id and candidate_id)."""
+    (and, when supplied, matching `allowed_stale_marks` by mark_id, candidate_id, and candidate_file)."""
     stale = stale_chosen_marks(project)
     if not stale:
         return
@@ -288,8 +288,15 @@ def refuse_stale(project: Project, allow_stale: bool,
                               "다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.",
                               marks=", ".join(str(s["number"]) for s in stale)))
     if allowed_stale_marks is not None:
-        allowed = {(str(item["mark_id"]), str(item["candidate_id"])) for item in allowed_stale_marks}
-        unapproved = [str(s["number"]) for s in stale if (s["mark_id"], s["candidate_id"]) not in allowed]
+        allowed = {
+            (str(item["mark_id"]), str(item["candidate_id"]), str(item.get("candidate_file") or ""))
+            for item in allowed_stale_marks
+        }
+        unapproved = [
+            str(s["number"])
+            for s in stale
+            if not s.get("file") or (s["mark_id"], s["candidate_id"], str(s["file"])) not in allowed
+        ]
         if unapproved:
             raise ProjectError(tr("마커 {marks}의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 그 마커에서 "
                                   "다시 만든 뒤 저장하거나, 예전 수정본 그대로 저장하려면 그렇게 고른 뒤 다시 시도해 주세요.",

@@ -281,6 +281,10 @@ pub struct SongApp {
     pub(crate) mark_drag_start: BTreeMap<String, (f64, f64, u64)>,
     /// Incremented per mark ID whenever an external disk read changes that mark's content or multiplicity.
     pub(crate) mark_external_epoch: BTreeMap<String, u64>,
+    /// Marks removed by reconciliation before playback cleanup has run on a `Deck`.
+    pub(crate) pending_vanished_marks: BTreeSet<String>,
+    pub(crate) pending_vanished_was_open: bool,
+    pub(crate) deck_needs_sync: bool,
 }
 
 impl Default for SongApp {
@@ -380,6 +384,9 @@ impl SongApp {
             note_words: BTreeMap::new(),
             mark_drag_start: BTreeMap::new(),
             mark_external_epoch: BTreeMap::new(),
+            pending_vanished_marks: BTreeSet::new(),
+            pending_vanished_was_open: false,
+            deck_needs_sync: false,
         }
     }
 
@@ -624,6 +631,9 @@ impl SongApp {
         self.words.clear();
         self.line_spans.clear();
         self.mark_drag_start.clear();
+        self.pending_vanished_marks.clear();
+        self.pending_vanished_was_open = false;
+        self.deck_needs_sync = false;
     }
 
     fn peaks_reset(&mut self) {
@@ -794,16 +804,66 @@ impl SongApp {
     }
 
     fn reload_settings(&mut self) {
-        self.link_revision += 1;
         let s: AppSettingsFile = self.read("app.json").unwrap_or_default();
+        self.apply_loaded_settings(s, true);
+    }
+
+    fn apply_loaded_settings(&mut self, s: AppSettingsFile, force_rebuild: bool) {
+        let prev_offset = self.lyrics_offset;
+        self.link_revision += 1;
         self.lyrics_offset = s.lyrics_offset;
         self.dismissed_findings = s.dismissed_findings.iter().flatten().cloned().collect();
         self.dismissed_suggestions = s.dismissed_suggestions.iter().flatten().cloned().collect();
         self.archived = s.archived_candidates.iter().flatten().cloned().collect();
         self.settings = s;
-        self.rebuild_words();
+        if force_rebuild || (prev_offset - self.lyrics_offset).abs() > 1e-9 {
+            self.rebuild_words();
+        }
         self.sync_spectrum_preference();
         self.sync_take_fold();
+    }
+
+    /// Reads `app.json` under `.app-write.lock`, mutates only the caller's fields,
+    /// publishes conditionally, and mirrors the resulting disk document into memory.
+    pub(crate) fn mutate_settings(&mut self, mut mutate: impl FnMut(&mut AppSettingsFile) -> bool) -> bool {
+        let Some(root) = self.root.clone() else {
+            return false;
+        };
+        if self.files.is_none() {
+            let mut next = self.settings.clone();
+            if mutate(&mut next) {
+                self.apply_loaded_settings(next, false);
+                return true;
+            }
+            return false;
+        }
+        match file_tx::update_app_settings_on_disk(&root, mutate) {
+            Ok((written, disk)) => {
+                if written {
+                    if let Some(files_mut) = self.files.as_mut() {
+                        files_mut.mark_seen("app.json");
+                    }
+                }
+                self.apply_loaded_settings(disk, false);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Removes a candidate ID from `archived_candidates` on disk while preserving other fields.
+    pub(crate) fn unarchive_candidate_for_render(&mut self, candidate_id: &str) {
+        if self.files.is_none() {
+            self.archived.remove(candidate_id);
+            return;
+        }
+        let Some(root) = self.root.clone() else { return };
+        if let Ok(Some(disk)) = file_tx::unarchive_candidate_on_disk(&root, candidate_id) {
+            if let Some(files_mut) = self.files.as_mut() {
+                files_mut.mark_seen("app.json");
+            }
+            self.apply_loaded_settings(disk, false);
+        }
     }
 
     /// Updates `self.settings.master` atomically against the current `app.json` on disk.
@@ -928,32 +988,6 @@ impl SongApp {
         Ok(())
     }
 
-    /// app.json with what changed here; the rest as it was read.
-    pub(crate) fn write_settings(&mut self) -> bool {
-        self.link_revision += 1;
-        let mut s = self.settings.clone();
-        s.lyrics_offset = self.lyrics_offset;
-        s.dismissed_findings = (!self.dismissed_findings.is_empty()).then(|| self.dismissed_findings.iter().cloned().collect());
-        s.dismissed_suggestions = (!self.dismissed_suggestions.is_empty()).then(|| self.dismissed_suggestions.iter().cloned().collect());
-        s.archived_candidates = (!self.archived.is_empty()).then(|| self.archived.iter().cloned().collect());
-        if s.master.as_ref().is_some_and(|m| m.normalized() == crate::model::MasterSettings::default()) {
-            s.master = None;
-        }
-        let Some(root) = self.root.clone() else { return false };
-        if self.files.is_none() { return false; }
-        let ok = file_tx::with_project_write_lock(&root, || {
-            let Some(f) = self.files.as_mut() else {
-                return Err(CoreError::NoProject);
-            };
-            f.write("app.json", &s)
-        })
-        .is_ok();
-        if ok {
-            self.settings = s;
-        }
-        ok
-    }
-
     fn rebuild_words(&mut self) {
         let mut out: Vec<FlatWord> = Vec::new();
         let mut spans: Vec<LineSpan> = Vec::new();
@@ -987,14 +1021,27 @@ impl SongApp {
         if self.meta.is_none() || !delta.is_finite() {
             return;
         }
-        self.lyrics_offset = round_to(self.lyrics_offset + delta, 3);
-        self.write_settings();
-        self.rebuild_words();
-        self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
+        if self.mutate_settings(|disk| {
+            disk.lyrics_offset = round_to(disk.lyrics_offset + delta, 3);
+            true
+        }) {
+            self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
+        }
     }
 
     pub fn reset_lyrics_offset(&mut self) {
-        self.nudge_lyrics(-self.lyrics_offset);
+        if self.meta.is_none() {
+            return;
+        }
+        if self.mutate_settings(|disk| {
+            if disk.lyrics_offset == 0.0 {
+                return false;
+            }
+            disk.lyrics_offset = 0.0;
+            true
+        }) {
+            self.say(Text::with("가사 오프셋 %+.2f초", vec![Arg::Float(self.lyrics_offset)]));
+        }
     }
 
     pub fn lyrics_offset(&self) -> f64 {
@@ -1099,6 +1146,8 @@ impl SongApp {
 
     fn reload_marks_inner(&mut self, initial: bool) {
         self.link_revision += 1;
+        let before_marks = self.marks.clone();
+        let had_unsaved = !initial && self.marks_dirty;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("marks.json");
         let exists = f.exists("marks.json");
@@ -1114,9 +1163,21 @@ impl SongApp {
                 if !initial && !self.marks_on_disk.is_empty() {
                     self.note_external_mark_changes(&[]);
                 }
-                self.marks.clear();
+                if had_unsaved {
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                    self.marks_dirty = !self.marks.is_empty();
+                } else {
+                    self.marks.clear();
+                }
                 self.marks_on_disk.clear();
+                self.note_vanished_marks(&before_marks);
+                if !initial && self.marks != before_marks {
+                    self.deck_needs_sync = true;
+                }
                 self.after_marks_changed();
+                if self.marks_dirty {
+                    self.write_marks();
+                }
                 return;
             }
             // the file that did not read was moved away: the marks kept meanwhile are the only copy
@@ -1131,10 +1192,15 @@ impl SongApp {
             return;
         };
         let recovered = self.marks_unreadable;
+        let preserve_dirty = recovered || had_unsaved;
         if !initial && file.marks != self.marks_on_disk {
             self.note_external_mark_changes(&file.marks);
         }
-        let merged = if recovered { merge_after_stop(&self.marks_on_disk, &self.marks, &file.marks) } else { file.marks.clone() };
+        let merged = if preserve_dirty {
+            merge_after_stop(&self.marks_on_disk, &self.marks, &file.marks)
+        } else {
+            file.marks.clone()
+        };
         self.marks_unreadable = false;
         self.marks = merged;
         self.marks_on_disk = file.marks.clone();
@@ -1142,9 +1208,15 @@ impl SongApp {
         for (k, v) in file.taken_ai_marks.clone().unwrap_or_default() {
             self.taken_ai_marks.entry(k).or_insert(v);
         }
-        if recovered && (self.marks != file.marks || self.taken_ai_marks != file.taken_ai_marks.clone().unwrap_or_default()) {
+        self.note_vanished_marks(&before_marks);
+        if !initial && self.marks != before_marks {
+            self.deck_needs_sync = true;
+        }
+        if preserve_dirty && (self.marks != file.marks || self.taken_ai_marks != file.taken_ai_marks.clone().unwrap_or_default()) {
             self.marks_dirty = true;
             self.write_marks();
+        } else if had_unsaved {
+            self.marks_dirty = false;
         }
         self.after_marks_changed();
         if recovered && !self.marks_unreadable {
@@ -1153,14 +1225,28 @@ impl SongApp {
         }
     }
 
+    pub(crate) fn note_vanished_marks(&mut self, before: &[Mark]) {
+        for m in before {
+            if !self.marks.iter().any(|cur| cur.id == m.id) {
+                if self.selected_mark_id.as_deref() == Some(m.id.as_str()) {
+                    self.pending_vanished_was_open = true;
+                }
+                self.pending_vanished_marks.insert(m.id.clone());
+                self.deck_needs_sync = true;
+            }
+        }
+    }
+
     /// The open marker may have changed or gone: what follows it (the band, the folds) follows.
     pub(crate) fn after_marks_changed(&mut self) {
         if self.selected_mark_id.as_deref().is_some_and(|id| !self.marks.iter().any(|m| m.id == id)) {
             self.selected_mark_id = None;
             self.mark_focused = false;
+            self.deck_needs_sync = true;
         }
         if self.band_solo && self.solo_band().is_none() {
             self.band_solo = false;
+            self.deck_needs_sync = true;
         }
         self.sync_spectrum_preference();
         self.sync_take_fold();
@@ -1185,6 +1271,7 @@ impl SongApp {
                 return;
             }
         };
+        let before_marks = self.marks.clone();
         match disk {
             Some(disk) => {
                 let mut changed = false;
@@ -1198,6 +1285,10 @@ impl SongApp {
                     self.taken_ai_marks.entry(key).or_insert(value);
                 }
                 if changed {
+                    self.note_vanished_marks(&before_marks);
+                    if self.marks != before_marks {
+                        self.deck_needs_sync = true;
+                    }
                     self.after_marks_changed();
                 }
             }
@@ -1206,6 +1297,10 @@ impl SongApp {
                     self.note_external_mark_changes(&[]);
                     self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
                     self.marks_on_disk.clear();
+                    self.note_vanished_marks(&before_marks);
+                    if self.marks != before_marks {
+                        self.deck_needs_sync = true;
+                    }
                     self.after_marks_changed();
                 }
             }
@@ -1229,51 +1324,73 @@ impl SongApp {
             if !self.marks_dirty && self.marks == self.marks_on_disk { return true; }
         }
         let Some(root) = self.root.clone() else { return false };
+        let marks_path = self.files.as_ref().expect("checked").path("marks.json");
         enum WriteTx {
             Written,
             DecodeError,
             WriteError,
         }
         let tx = file_tx::with_project_write_lock(&root, || {
-            let Some(files) = self.files.as_ref() else { return Ok(WriteTx::WriteError) };
-            // A polling interval may not have elapsed yet. Read once, even if the stamp and
-            // length are unchanged. Use the same three-way conflict policy as recovery.
-            let disk = match files.read_checked::<MarksFile>("marks.json") {
-                Ok(file) => file,
-                Err(_) => return Ok(WriteTx::DecodeError),
-            };
-            let mut extra = Default::default();
-            match disk {
-                Some(disk) => {
-                    if disk.marks != self.marks_on_disk {
-                        self.note_external_mark_changes(&disk.marks);
-                        self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                        self.after_marks_changed();
+            for _ in 0..3 {
+                let before = match file_tx::read_raw_optional(&marks_path) {
+                    Ok(b) => b,
+                    Err(_) => return Ok(WriteTx::DecodeError),
+                };
+                let before_marks = self.marks.clone();
+                let mut extra = Default::default();
+                match before.as_deref() {
+                    Some(bytes) => {
+                        if file_tx::check_schema_version_bytes("marks.json", bytes).is_err() {
+                            return Ok(WriteTx::WriteError);
+                        }
+                        let disk = match serde_json::from_slice::<MarksFile>(bytes) {
+                            Ok(file) => file,
+                            Err(_) => return Ok(WriteTx::DecodeError),
+                        };
+                        if disk.marks != self.marks_on_disk {
+                            self.note_external_mark_changes(&disk.marks);
+                            self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                            self.marks_on_disk = disk.marks;
+                            self.note_vanished_marks(&before_marks);
+                            if self.marks != before_marks {
+                                self.deck_needs_sync = true;
+                            }
+                            self.after_marks_changed();
+                        }
+                        for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                            self.taken_ai_marks.entry(key).or_insert(value);
+                        }
+                        extra = disk.extra;
                     }
-                    for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                        self.taken_ai_marks.entry(key).or_insert(value);
+                    None => {
+                        if !self.marks_on_disk.is_empty() {
+                            self.note_external_mark_changes(&[]);
+                            self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                            self.marks_on_disk.clear();
+                            self.note_vanished_marks(&before_marks);
+                            if self.marks != before_marks {
+                                self.deck_needs_sync = true;
+                            }
+                            self.after_marks_changed();
+                        }
                     }
-                    extra = disk.extra;
                 }
-                None => {
-                    if !self.marks_on_disk.is_empty() {
-                        self.note_external_mark_changes(&[]);
-                        self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
-                        self.marks_on_disk.clear();
-                        self.after_marks_changed();
+                let mut file = self.marks_file();
+                file.extra = extra;
+                match file_tx::publish_json_if_unchanged(&marks_path, "marks.json", before.as_deref(), &file) {
+                    Ok(file_tx::PublishOutcome::Published) => {
+                        self.marks_on_disk = self.marks.clone();
+                        self.marks_dirty = false;
+                        if let Some(f) = self.files.as_mut() {
+                            f.mark_seen("marks.json");
+                        }
+                        return Ok(WriteTx::Written);
                     }
+                    Ok(file_tx::PublishOutcome::Conflict) => continue,
+                    Err(_) => return Ok(WriteTx::WriteError),
                 }
             }
-            let mut file = self.marks_file();
-            file.extra = extra;
-            let ok = self.files.as_mut().is_some_and(|f| f.write("marks.json", &file).is_ok());
-            if ok {
-                self.marks_on_disk = self.marks.clone();
-                self.marks_dirty = false;
-                Ok(WriteTx::Written)
-            } else {
-                Ok(WriteTx::WriteError)
-            }
+            Ok(WriteTx::WriteError)
         });
         match tx {
             Ok(WriteTx::Written) => true,
@@ -1394,8 +1511,20 @@ impl SongApp {
     }
 
     pub fn sync_deck(&mut self, deck: &mut dyn Deck) {
+        if !self.pending_vanished_marks.is_empty() {
+            let vanished = std::mem::take(&mut self.pending_vanished_marks);
+            let was_open = std::mem::take(&mut self.pending_vanished_was_open);
+            self.cleanup_deleted_playback(&vanished, was_open.then_some("vanished"), deck);
+        }
         self.push_mark_to_deck(deck);
         self.apply_band(deck);
+        self.deck_needs_sync = false;
+    }
+
+    pub fn sync_deck_if_needed(&mut self, deck: &mut dyn Deck) {
+        if self.deck_needs_sync || !self.pending_vanished_marks.is_empty() {
+            self.sync_deck(deck);
+        }
     }
 
     /// The selection on the timeline (a drag), or none. A new range lets a picked note go unless it is its span.

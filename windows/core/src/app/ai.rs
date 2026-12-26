@@ -338,19 +338,23 @@ impl SongApp {
     pub(crate) fn put_back_ai_marks(&mut self, back: Vec<Mark>, deck: &mut dyn Deck) {
         self.reconcile_marks_from_disk();
         let mut attempted: Vec<Mark> = Vec::new();
+        let mut receipts_changed = false;
         for m in back {
             if self.marks.iter().any(|x| x.id == m.id) {
                 continue;
             }
             if let Some(same) = self.duplicate_of(&m).map(|s| s.id.clone()) {
-                self.taken_ai_marks.insert(m.id.clone(), same);
+                if self.taken_ai_marks.get(&m.id).map(String::as_str) != Some(same.as_str()) {
+                    self.taken_ai_marks.insert(m.id.clone(), same);
+                    receipts_changed = true;
+                }
                 continue;
             }
             let at = self.marks.iter().position(|x| x.start > m.start).unwrap_or(self.marks.len());
             attempted.push(m.clone());
             self.marks.insert(at, m);
         }
-        if !attempted.is_empty() {
+        if !attempted.is_empty() || receipts_changed {
             self.save_marks();
             self.after_marks_changed();
         }

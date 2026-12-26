@@ -899,6 +899,9 @@ impl SongApp {
             return None;
         }
         let actual_ids: BTreeSet<String> = actual.iter().map(|(_, m)| m.id.clone()).collect();
+        for id in &actual_ids {
+            self.pending_vanished_marks.remove(id);
+        }
         let pending_renders: BTreeSet<String> = actual_ids
             .iter()
             .filter(|id| {
@@ -1010,7 +1013,9 @@ impl SongApp {
             .into_iter()
             .filter(|(_, m)| !self.marks.iter().any(|cur| cur.id == m.id))
             .collect();
-        self.finish_deleted_marks(actual, was_open_id, deck)
+        let out = self.finish_deleted_marks(actual, was_open_id, deck);
+        self.sync_deck_if_needed(deck);
+        out
     }
 
     /// Delete a marker. It can come back (Ctrl+Z, or 되돌리기 on the panel) with everything it had: the memo,
@@ -1071,11 +1076,13 @@ impl SongApp {
         }
         if self.marks_unreadable {
             self.reload_marks();
-            self.push_mark_to_deck(deck);
-            self.apply_band(deck);
+            self.sync_deck(deck);
             return Err("marks_changed");
         }
         let marks_path = self.files.as_ref().expect("checked").path("marks.json");
+        let base_marks = self.marks_on_disk.clone();
+        let mem_marks = self.marks.clone();
+        let has_unsaved = self.has_unsaved_marks();
         let self_taken = self.taken_ai_marks.clone();
         enum DeleteTx {
             Published {
@@ -1090,31 +1097,45 @@ impl SongApp {
         }
         let tx = super::file_tx::with_project_write_lock(&root, || {
             let before = match super::file_tx::read_raw_optional(&marks_path) {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => return Ok(DeleteTx::Conflict),
+                Ok(b) => b,
                 Err(_) => return Ok(DeleteTx::Unreadable),
             };
-            if super::file_tx::check_schema_version_bytes("marks.json", &before).is_err() {
-                return Ok(DeleteTx::WriteFailed);
-            }
-            let disk = match serde_json::from_slice::<crate::model::MarksFile>(&before) {
-                Ok(d) => d,
-                Err(_) => return Ok(DeleteTx::Unreadable),
+            let disk = match before.as_deref() {
+                None => {
+                    if !has_unsaved || !base_marks.is_empty() {
+                        return Ok(DeleteTx::Conflict);
+                    }
+                    crate::model::MarksFile::new(Vec::new())
+                }
+                Some(bytes) => {
+                    if super::file_tx::check_schema_version_bytes("marks.json", bytes).is_err() {
+                        return Ok(DeleteTx::WriteFailed);
+                    }
+                    match serde_json::from_slice::<crate::model::MarksFile>(bytes) {
+                        Ok(d) => d,
+                        Err(_) => return Ok(DeleteTx::Unreadable),
+                    }
+                }
             };
-            let counts = Self::id_counts(&disk.marks);
+            let disk_counts = Self::id_counts(&disk.marks);
+            let merged = if has_unsaved {
+                super::merge_after_stop(&base_marks, &mem_marks, &disk.marks)
+            } else {
+                disk.marks.clone()
+            };
+            let counts = Self::id_counts(&merged);
             for (id, expected_rev) in revs {
-                if counts.get(id.as_str()) != Some(&1) {
+                if counts.get(id.as_str()) != Some(&1) || disk_counts.get(id.as_str()).copied().unwrap_or(0) > 1 {
                     return Ok(DeleteTx::Conflict);
                 }
-                let Some(cur) = disk.marks.iter().find(|m| m.id == *id) else {
+                let Some(cur) = merged.iter().find(|m| m.id == *id) else {
                     return Ok(DeleteTx::Conflict);
                 };
                 if mark_revision(cur) != *expected_rev {
                     return Ok(DeleteTx::Conflict);
                 }
             }
-            let deleted: Vec<(usize, Mark)> = disk
-                .marks
+            let deleted: Vec<(usize, Mark)> = merged
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| unique_ids.contains(m.id.as_str()))
@@ -1123,8 +1144,7 @@ impl SongApp {
             if deleted.len() != unique_ids.len() {
                 return Ok(DeleteTx::Conflict);
             }
-            let new_marks: Vec<Mark> = disk
-                .marks
+            let new_marks: Vec<Mark> = merged
                 .iter()
                 .filter(|m| !unique_ids.contains(m.id.as_str()))
                 .cloned()
@@ -1136,7 +1156,7 @@ impl SongApp {
             let mut next_file = crate::model::MarksFile::new(new_marks.clone());
             next_file.taken_ai_marks = (!merged_taken.is_empty()).then(|| merged_taken.clone());
             next_file.extra = disk.extra;
-            match super::file_tx::publish_json_if_unchanged(&marks_path, "marks.json", Some(&before), &next_file) {
+            match super::file_tx::publish_json_if_unchanged(&marks_path, "marks.json", before.as_deref(), &next_file) {
                 Ok(super::file_tx::PublishOutcome::Published) => Ok(DeleteTx::Published {
                     disk_marks: disk.marks,
                     new_marks,
@@ -1149,11 +1169,13 @@ impl SongApp {
         });
         match tx {
             Ok(DeleteTx::Published { disk_marks, new_marks, deleted, merged_taken }) => {
+                let before_marks = std::mem::take(&mut self.marks);
+                let was_open_any = self.selected_mark_id.clone();
                 if disk_marks != self.marks_on_disk {
                     self.note_external_mark_changes(&disk_marks);
                 }
-                let deleted_ids: BTreeSet<&str> = deleted.iter().map(|(_, m)| m.id.as_str()).collect();
-                let was_open_id = self.selected_mark_id.clone().filter(|id| deleted_ids.contains(id.as_str()));
+                let deleted_ids: BTreeSet<String> = deleted.iter().map(|(_, m)| m.id.clone()).collect();
+                let was_open_deleted = was_open_any.clone().filter(|id| deleted_ids.contains(id));
                 self.marks = new_marks;
                 self.marks_on_disk = self.marks.clone();
                 self.taken_ai_marks = merged_taken;
@@ -1163,24 +1185,34 @@ impl SongApp {
                 if let Some(f) = self.files.as_mut() {
                     f.mark_seen("marks.json");
                 }
+                let vanished_non_deleted: BTreeSet<String> = before_marks
+                    .into_iter()
+                    .map(|m| m.id)
+                    .filter(|id| !deleted_ids.contains(id) && !self.marks.iter().any(|cur| cur.id == *id))
+                    .collect();
+                let was_open_external = was_open_any.filter(|id| vanished_non_deleted.contains(id));
                 self.after_marks_changed();
-                Ok(self.finish_deleted_marks(deleted, was_open_id, deck))
+                let out = self.finish_deleted_marks(deleted, was_open_deleted, deck);
+                if !vanished_non_deleted.is_empty() {
+                    self.cleanup_deleted_playback(&vanished_non_deleted, was_open_external.as_deref(), deck);
+                }
+                self.pending_vanished_marks.clear();
+                self.pending_vanished_was_open = false;
+                self.deck_needs_sync = false;
+                Ok(out)
             }
             Ok(DeleteTx::Conflict) => {
                 self.reconcile_marks_from_disk();
-                self.push_mark_to_deck(deck);
-                self.apply_band(deck);
+                self.sync_deck(deck);
                 Err("marks_changed")
             }
             Ok(DeleteTx::Unreadable) => {
                 self.reload_marks();
-                self.push_mark_to_deck(deck);
-                self.apply_band(deck);
+                self.sync_deck(deck);
                 Err("marks_changed")
             }
             Ok(DeleteTx::WriteFailed) | Err(_) => {
-                self.push_mark_to_deck(deck);
-                self.apply_band(deck);
+                self.sync_deck(deck);
                 Err("marks_write_failed")
             }
         }
@@ -1447,29 +1479,63 @@ impl SongApp {
     /// 보관: put tried fixes away. They fold under the list, keep their numbers (and number keys) and still play
     /// from their rows. A chosen one is never put away.
     pub fn archive(&mut self, ids: &[String]) {
-        let ids: Vec<String> = ids.iter().filter(|id| !self.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(id.as_str())) && !self.archived.contains(*id)).cloned().collect();
-        if ids.is_empty() {
+        let candidates: Vec<String> = ids
+            .iter()
+            .filter(|id| !self.marks.iter().any(|m| m.chosen_candidate_id.as_deref() == Some(id.as_str())) && !self.archived.contains(*id))
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
             return;
         }
-        self.archived.extend(ids.iter().cloned());
-        self.write_settings();
-        self.say_key("보관함으로 옮겼어요");
-        self.register_field_undo("보관", Step::Archive { ids, archive: false });
-        self.after_selection_changed();
+        let mut added: Vec<String> = Vec::new();
+        let wrote = self.mutate_settings(|disk| {
+            added.clear();
+            let list = disk.archived_candidates.get_or_insert_with(Vec::new);
+            for id in &candidates {
+                if !list.contains(id) {
+                    list.push(id.clone());
+                    added.push(id.clone());
+                }
+            }
+            if list.is_empty() {
+                disk.archived_candidates = None;
+            }
+            !added.is_empty()
+        });
+        if wrote && !added.is_empty() {
+            self.say_key("보관함으로 옮겼어요");
+            self.register_field_undo("보관", Step::Archive { ids: added, archive: false });
+            self.after_selection_changed();
+        }
     }
 
     pub fn unarchive(&mut self, ids: &[String]) {
-        let ids: Vec<String> = ids.iter().filter(|id| self.archived.contains(*id)).cloned().collect();
-        if ids.is_empty() {
+        let candidates: Vec<String> = ids.iter().filter(|id| self.archived.contains(*id)).cloned().collect();
+        if candidates.is_empty() {
             return;
         }
-        for id in &ids {
-            self.archived.remove(id);
+        let mut removed: Vec<String> = Vec::new();
+        let wrote = self.mutate_settings(|disk| {
+            removed.clear();
+            let Some(list) = disk.archived_candidates.as_mut() else {
+                return false;
+            };
+            for id in &candidates {
+                if list.contains(id) {
+                    list.retain(|x| x != id);
+                    removed.push(id.clone());
+                }
+            }
+            if list.is_empty() {
+                disk.archived_candidates = None;
+            }
+            !removed.is_empty()
+        });
+        if wrote && !removed.is_empty() {
+            self.say_key("보관함에서 꺼냈어요");
+            self.register_field_undo("보관", Step::Archive { ids: removed, archive: true });
+            self.after_selection_changed();
         }
-        self.write_settings();
-        self.say_key("보관함에서 꺼냈어요");
-        self.register_field_undo("보관", Step::Archive { ids, archive: true });
-        self.after_selection_changed();
     }
 
     // MARK: 처리 카드
@@ -1671,9 +1737,7 @@ impl SongApp {
         let Some(root) = self.root.clone() else { return };
         self.rendering_mark_id = Some(mark_id.to_string());
         self.rendering_generation = Some(self.render_generation.get(mark_id).copied().unwrap_or(0));
-        if self.archived.remove(&format!("cards-{mark_id}")) {
-            self.write_settings(); // changed cards are a live try again
-        }
+        self.unarchive_candidate_for_render(&format!("cards-{mark_id}")); // changed cards are a live try again
         self.say_key("이펙트 수정본 만드는 중…");
         self.engine_requests.push(EngineRequest::Render {
             mark_id: mark_id.to_string(),
@@ -1698,14 +1762,29 @@ impl SongApp {
     }
 
     pub(crate) fn queued_render_count(&self) -> usize {
-        self.render_again.len() + self.scheduled_renders.len()
+        let unreserved = self
+            .engine_requests
+            .iter()
+            .filter(|r| matches!(r, EngineRequest::Render { .. }))
+            .count();
+        self.render_again.len() + self.scheduled_renders.len() + unreserved
     }
 
     /// Takes queued/scheduled render mark IDs still present in memory, deduplicated in order.
     pub(crate) fn take_pending_render_queue(&mut self) -> Vec<String> {
         let mut out = Vec::new();
-        for id in std::mem::take(&mut self.render_again)
+        let mut kept_requests = Vec::new();
+        let mut unreserved = Vec::new();
+        for req in std::mem::take(&mut self.engine_requests) {
+            match req {
+                EngineRequest::Render { mark_id, .. } => unreserved.push(mark_id),
+                other => kept_requests.push(other),
+            }
+        }
+        self.engine_requests = kept_requests;
+        for id in unreserved
             .into_iter()
+            .chain(std::mem::take(&mut self.render_again))
             .chain(std::mem::take(&mut self.scheduled_renders))
         {
             if self.marks.iter().any(|m| m.id == id) && !out.iter().any(|x| x == &id) {
@@ -1908,19 +1987,29 @@ impl SongApp {
     }
 
     fn set_finding_dismissed(&mut self, id: &str, dismissed: bool, name: &'static str) {
-        if dismissed {
-            if !self.dismissed_findings.insert(id.to_string()) {
-                return;
+        let mut changed = false;
+        let wrote = self.mutate_settings(|disk| {
+            changed = false;
+            if dismissed {
+                let list = disk.dismissed_findings.get_or_insert_with(Vec::new);
+                if !list.iter().any(|x| x == id) {
+                    list.push(id.to_string());
+                    changed = true;
+                }
+            } else if let Some(list) = disk.dismissed_findings.as_mut() {
+                let before = list.len();
+                list.retain(|x| x != id);
+                changed = list.len() != before;
+                if list.is_empty() {
+                    disk.dismissed_findings = None;
+                }
             }
-            self.write_settings();
-            self.say_key("목록에서 제외함");
-        } else {
-            if !self.dismissed_findings.remove(id) {
-                return;
-            }
-            self.write_settings();
-            self.say_key("점검 항목을 다시 표시해요");
+            changed
+        });
+        if !wrote || !changed {
+            return;
         }
+        self.say_key(if dismissed { "목록에서 제외함" } else { "점검 항목을 다시 표시해요" });
         self.register_field_undo(name, Step::FindingDismissed { id: id.to_string(), dismissed: !dismissed });
     }
 
@@ -1932,13 +2021,20 @@ impl SongApp {
     }
 
     fn restore_dismissed_findings(&mut self, target: BTreeSet<String>, name: &'static str) {
-        let prev = self.dismissed_findings.clone();
-        if prev == target {
+        let empty = target.is_empty();
+        let mut prev = BTreeSet::new();
+        let mut changed = false;
+        let wrote = self.mutate_settings(|disk| {
+            prev = disk.dismissed_findings.iter().flatten().cloned().collect();
+            changed = prev != target;
+            if changed {
+                disk.dismissed_findings = (!empty).then(|| target.iter().cloned().collect());
+            }
+            changed
+        });
+        if !wrote || !changed {
             return;
         }
-        let empty = target.is_empty();
-        self.dismissed_findings = target;
-        self.write_settings();
         if empty {
             self.say_key("제외했던 점검 항목을 다시 보여줘요");
         }
@@ -2058,6 +2154,7 @@ impl SongApp {
                 );
             }
         }
+        self.sync_deck_if_needed(deck);
     }
 }
 

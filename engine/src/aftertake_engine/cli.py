@@ -58,9 +58,16 @@ def _parse_allowed_stale_marks(raw: str | None) -> list[dict] | None:
     for item in value:
         if (not isinstance(item, dict)
                 or not isinstance(item.get("mark_id"), str) or not item["mark_id"]
-                or not isinstance(item.get("candidate_id"), str) or not item["candidate_id"]):
-            raise ProjectError("allowed_stale_marks items must have non-empty string mark_id and candidate_id")
-        cleaned.append({"mark_id": item["mark_id"], "candidate_id": item["candidate_id"]})
+                or not isinstance(item.get("candidate_id"), str) or not item["candidate_id"]
+                or not isinstance(item.get("candidate_file"), str) or not item["candidate_file"]):
+            raise ProjectError(
+                "allowed_stale_marks items must have non-empty string mark_id, candidate_id, and candidate_file"
+            )
+        cleaned.append({
+            "mark_id": item["mark_id"],
+            "candidate_id": item["candidate_id"],
+            "candidate_file": item["candidate_file"],
+        })
     return cleaned
 
 
@@ -241,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     ms.add_argument("project")
     ms.add_argument("--allow-stale", action="store_true",
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
-    ms.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id) JSON 목록")
+    ms.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id/candidate_file) JSON 목록")
     ms.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
     cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
     cd.add_argument("project")
@@ -254,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="추가 Apple 전달 포맷 함께 저장 (alac: 24-bit 무손실, aac: ADM 256kbps)")
     ex.add_argument("--allow-stale", action="store_true",
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
-    ex.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id) JSON 목록")
+    ex.add_argument("--allowed-stale-marks-json", help="승인한 예전 수정본 (mark_id/candidate_id/candidate_file) JSON 목록")
     ex.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
 
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")

@@ -79,16 +79,22 @@ impl Core {
     /// engine's 완성본) and the `engine_done` of a command it asked for; the caller then reads `GetAppState`.
     pub fn poll_events(&self) -> Vec<Value> {
         let interval = self.config.poll_ms.unwrap_or(500);
+        let mut polled_reserved: Option<(u64, Vec<(u64, Vec<String>)>)> = None;
         if interval > 0 && self.file_poll_due(interval) {
             let now_us = self.elapsed_us();
             let mut inner = self.lock();
+            let session_gen = inner.session_gen;
             if let Some(s) = inner.session.as_mut().filter(|s| s.looked.elapsed() >= Duration::from_millis(interval)) {
                 s.looked = Instant::now();
                 self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
                 let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| s.files.changed(name)).collect();
                 s.app.poll_files(&mut s.transport);
                 s.app.write_session_if_needed(&s.transport);
+                let r = Self::reserve_engine_requests(s, || self.next_job());
                 s.absorb_own_writes();
+                if !r.is_empty() {
+                    polled_reserved = Some((session_gen, r));
+                }
                 if !changed.is_empty() {
                     self.shared.push(json!({"type": "files_changed", "dir": s.root.to_string_lossy(), "files": changed}));
                 }
@@ -111,8 +117,13 @@ impl Core {
                 self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        if let Some((generation, reserved)) = polled_reserved {
+            self.spawn_reserved(generation, reserved);
+        }
         let mut events: Vec<Value> = self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-        self.finish_engine_jobs(&mut events);
+        if let Some((generation, reserved)) = self.finish_engine_jobs(&mut events) {
+            self.spawn_reserved(generation, reserved);
+        }
         self.drain_detached_renders();
         self.start_link_master();
         self.drain_app();

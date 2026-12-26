@@ -3,18 +3,27 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
 use crate::files::atomic::{replace, temp_path, to_json_text, unlink};
-use crate::model::guard_schema_version;
+#[cfg(windows)]
+use crate::files::atomic::{TRIES, WAIT};
+use crate::model::{guard_schema_version, AppSettingsFile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublishOutcome {
     Published,
+    Conflict,
+}
+
+enum SwapOutcome {
+    Swapped(PathBuf),
+    Replaced,
     Conflict,
 }
 
@@ -62,12 +71,16 @@ pub(crate) fn with_project_write_lock<T>(root: &Path, op: impl FnOnce() -> Resul
     op()
 }
 
-pub(crate) fn read_raw_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn read_raw_optional_io(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(CoreError::io(path, e)),
+        Err(e) => Err(e),
     }
+}
+
+pub(crate) fn read_raw_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    read_raw_optional_io(path).map_err(|e| CoreError::io(path, e))
 }
 
 pub(crate) fn check_schema_version_bytes(file_name: &str, bytes: &[u8]) -> Result<()> {
@@ -75,6 +88,43 @@ pub(crate) fn check_schema_version_bytes(file_name: &str, bytes: &[u8]) -> Resul
         guard_schema_version(file_name, &value)?;
     }
     Ok(())
+}
+
+/// Moves `src` to `dst` without replacing an existing file at `dst`.
+pub(crate) fn move_file_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let src_c = CString::new(src.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid source path"))?;
+        let dst_c = CString::new(dst.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination path"))?;
+        // SAFETY: both pointers are NUL-terminated paths valid for the duration of the call.
+        let rc = unsafe {
+            libc::renameatx_np(libc::AT_FDCWD, src_c.as_ptr(), libc::AT_FDCWD, dst_c.as_ptr(), libc::RENAME_EXCL)
+        };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            fs::hard_link(src, dst)?;
+            let _ = unlink(src);
+            return Ok(());
+        }
+        Err(err)
+    }
+    #[cfg(windows)]
+    {
+        win32::move_exclusive(src, dst)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        fs::hard_link(src, dst)?;
+        let _ = unlink(src);
+        Ok(())
+    }
 }
 
 /// Serializes `value` to a sibling temp file, re-checks destination bytes against `before`,
@@ -116,31 +166,185 @@ pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
     }
 
     match before {
-        None => match fs::hard_link(&tmp, path) {
+        None => publish_create_exclusive(path, &tmp),
+        Some(expected) => publish_replace_checked(path, &tmp, expected, new_bytes),
+    }
+}
+
+/// Reads `app.json` under `.app-write.lock`, applies `mutate` to only the caller's fields,
+/// and publishes conditionally so unrelated concurrent edits (such as master settings or
+/// lyrics offset from another session) are never reverted.
+pub(crate) fn update_app_settings_on_disk(
+    root: &Path,
+    mut mutate: impl FnMut(&mut AppSettingsFile) -> bool,
+) -> Result<(bool, AppSettingsFile)> {
+    let app_path = root.join("app.json");
+    with_project_write_lock(root, || {
+        for _ in 0..3 {
+            let before = read_raw_optional(&app_path)?;
+            let mut disk = match before.as_deref() {
+                None => AppSettingsFile::default(),
+                Some(bytes) => {
+                    check_schema_version_bytes("app.json", bytes)?;
+                    serde_json::from_slice::<AppSettingsFile>(bytes).map_err(|e| CoreError::Decode {
+                        file: "app.json".to_string(),
+                        message: e.to_string(),
+                    })?
+                }
+            };
+            if !mutate(&mut disk) {
+                return Ok((false, disk));
+            }
+            match publish_json_if_unchanged(&app_path, "app.json", before.as_deref(), &disk)? {
+                PublishOutcome::Published => return Ok((true, disk)),
+                PublishOutcome::Conflict => continue,
+            }
+        }
+        Err(CoreError::io(&app_path, io::Error::other("app.json changed concurrently")))
+    })
+}
+
+/// Removes `candidate_id` from `archived_candidates` in `app.json` if present,
+/// preserving all other fields on disk. Returns `Some(updated)` only when a write occurred.
+pub(crate) fn unarchive_candidate_on_disk(root: &Path, candidate_id: &str) -> Result<Option<AppSettingsFile>> {
+    if !root.join("app.json").exists() {
+        return Ok(None);
+    }
+    let (written, disk) = update_app_settings_on_disk(root, |disk| {
+        let Some(list) = disk.archived_candidates.as_mut() else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|x| x != candidate_id);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            disk.archived_candidates = None;
+        }
+        removed
+    })?;
+    Ok(written.then_some(disk))
+}
+
+fn publish_create_exclusive(path: &Path, tmp: &Path) -> Result<PublishOutcome> {
+    let err = |e: io::Error| CoreError::io(path, e);
+    #[cfg(target_os = "macos")]
+    {
+        match move_file_exclusive(tmp, path) {
+            Ok(()) => Ok(PublishOutcome::Published),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists || e.raw_os_error() == Some(libc::EEXIST) => {
+                let _ = unlink(tmp);
+                Ok(PublishOutcome::Conflict)
+            }
+            Err(e) => {
+                let _ = unlink(tmp);
+                Err(err(e))
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let mut left = TRIES.max(1);
+        loop {
+            match win32::move_exclusive(tmp, path) {
+                Ok(()) => return Ok(PublishOutcome::Published),
+                Err(e) if win32::is_exists(&e) => {
+                    let _ = unlink(tmp);
+                    return Ok(PublishOutcome::Conflict);
+                }
+                Err(e) if win32::is_held_create(&e) && left > 1 => {
+                    left -= 1;
+                    std::thread::sleep(WAIT);
+                }
+                Err(e) => {
+                    let _ = unlink(tmp);
+                    return Err(err(e));
+                }
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        match fs::hard_link(tmp, path) {
             Ok(()) => {
-                let _ = unlink(&tmp);
+                let _ = unlink(tmp);
                 Ok(PublishOutcome::Published)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = unlink(&tmp);
+                let _ = unlink(tmp);
                 Ok(PublishOutcome::Conflict)
             }
-            Err(_) => {
-                if path.exists() {
-                    let _ = unlink(&tmp);
+            Err(e) => {
+                let _ = unlink(tmp);
+                Err(err(e))
+            }
+        }
+    }
+}
+
+fn publish_replace_with_ops(
+    path: &Path,
+    tmp: &Path,
+    expected: &[u8],
+    new_bytes: &[u8],
+    tries: u32,
+    wait: Duration,
+    is_held_err: impl Fn(&io::Error) -> bool,
+    mut swap_or_backup: impl FnMut(&Path, &Path) -> io::Result<SwapOutcome>,
+    mut rollback: impl FnMut(&Path, &Path, &[u8]),
+) -> Result<PublishOutcome> {
+    let total = tries.max(1);
+    for attempt in 0..total {
+        let has_more = attempt + 1 < total;
+        match read_raw_optional_io(path) {
+            Ok(current) => {
+                if current.as_deref() != Some(expected) {
+                    let _ = unlink(tmp);
                     return Ok(PublishOutcome::Conflict);
                 }
-                match replace(&tmp, path) {
-                    Ok(()) => Ok(PublishOutcome::Published),
-                    Err(e) => {
-                        let _ = unlink(&tmp);
-                        Err(err(e))
-                    }
-                }
             }
-        },
-        Some(expected) => publish_replace_checked(path, &tmp, expected, new_bytes),
+            Err(e) if is_held_err(&e) && has_more => {
+                std::thread::sleep(wait);
+                continue;
+            }
+            Err(e) => {
+                let _ = unlink(tmp);
+                return Err(CoreError::io(path, e));
+            }
+        }
+        match swap_or_backup(tmp, path) {
+            Ok(SwapOutcome::Swapped(bak)) => {
+                let swapped = fs::read(&bak);
+                if swapped.as_deref().ok() == Some(expected) {
+                    let _ = unlink(&bak);
+                    return Ok(PublishOutcome::Published);
+                }
+                if read_raw_optional_io(path).ok().flatten().as_deref() == Some(new_bytes) {
+                    rollback(&bak, path, new_bytes);
+                }
+                let _ = unlink(&bak);
+                return Ok(PublishOutcome::Conflict);
+            }
+            Ok(SwapOutcome::Replaced) => return Ok(PublishOutcome::Published),
+            Ok(SwapOutcome::Conflict) => {
+                let _ = unlink(tmp);
+                return Ok(PublishOutcome::Conflict);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let _ = unlink(tmp);
+                return Ok(PublishOutcome::Conflict);
+            }
+            Err(e) if is_held_err(&e) && has_more => {
+                std::thread::sleep(wait);
+                continue;
+            }
+            Err(e) => {
+                let _ = unlink(tmp);
+                return Err(CoreError::io(path, e));
+            }
+        }
     }
+    let _ = unlink(tmp);
+    Ok(PublishOutcome::Conflict)
 }
 
 #[cfg(target_os = "macos")]
@@ -148,7 +352,6 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
-    let err = |e: io::Error| CoreError::io(path, e);
     let tmp_c = match CString::new(tmp.as_os_str().as_bytes()) {
         Ok(c) => c,
         Err(_) => {
@@ -163,88 +366,379 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
             return Err(CoreError::InvalidArgument { message: "invalid target path".into() });
         }
     };
-    // SAFETY: both pointers are NUL-terminated paths valid for the duration of the call.
-    let rc = unsafe {
-        libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
-    };
-    if rc == 0 {
-        let swapped = fs::read(tmp);
-        if swapped.as_deref().ok() == Some(expected) {
-            let _ = unlink(tmp);
-            return Ok(PublishOutcome::Published);
-        }
-        // Competing external inode landed between check and swap: roll back atomically.
-        // SAFETY: both pointers remain valid NUL-terminated paths.
-        let back = unsafe {
-            libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
-        };
-        if back == 0 {
-            let post = fs::read(tmp);
-            if post.as_deref().ok() == Some(new_bytes) {
-                let _ = unlink(tmp);
-            } else {
-                // An even newer external write arrived during rollback; let it win.
-                let _ = replace(tmp, path);
-                let _ = unlink(tmp);
+
+    publish_replace_with_ops(
+        path,
+        tmp,
+        expected,
+        new_bytes,
+        1,
+        Duration::ZERO,
+        |_| false,
+        |src, dst| {
+            // SAFETY: both pointers are NUL-terminated paths valid for the duration of the call.
+            let rc = unsafe {
+                libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
+            };
+            if rc == 0 {
+                return Ok(SwapOutcome::Swapped(src.to_path_buf()));
             }
-        } else {
-            let _ = unlink(tmp);
-        }
-        return Ok(PublishOutcome::Conflict);
+            let os_err = io::Error::last_os_error();
+            match os_err.raw_os_error() {
+                Some(libc::ENOENT) => Ok(SwapOutcome::Conflict),
+                Some(libc::ENOTSUP | libc::EINVAL | libc::EXDEV) => {
+                    if read_raw_optional_io(dst)?.as_deref() != Some(expected) {
+                        return Ok(SwapOutcome::Conflict);
+                    }
+                    fs::rename(src, dst)?;
+                    Ok(SwapOutcome::Replaced)
+                }
+                _ => Err(os_err),
+            }
+        },
+        |bak, dst, expected_new| {
+            // SAFETY: both pointers remain valid NUL-terminated paths.
+            let back = unsafe {
+                libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
+            };
+            if back == 0 {
+                let post = fs::read(bak);
+                if post.as_deref().ok() != Some(expected_new) {
+                    // An even newer external write arrived during rollback; let it win.
+                    let _ = replace(bak, dst);
+                }
+            }
+        },
+    )
+}
+
+#[cfg(windows)]
+fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: &[u8]) -> Result<PublishOutcome> {
+    publish_replace_with_ops(
+        path,
+        tmp,
+        expected,
+        new_bytes,
+        TRIES,
+        WAIT,
+        win32::is_held_replace,
+        win32::replace_with_backup,
+        win32::rollback_from_backup,
+    )
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: &[u8]) -> Result<PublishOutcome> {
+    publish_replace_with_ops(
+        path,
+        tmp,
+        expected,
+        new_bytes,
+        1,
+        Duration::ZERO,
+        |_| false,
+        |src, dst| {
+            fs::rename(src, dst)?;
+            Ok(SwapOutcome::Replaced)
+        },
+        |_, _, _| {},
+    )
+}
+
+#[cfg(windows)]
+mod win32 {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_PATH_NOT_FOUND: i32 = 3;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_FILE_EXISTS: i32 = 80;
+    const ERROR_ALREADY_EXISTS: i32 = 183;
+    const ERROR_UNABLE_TO_REMOVE_REPLACED: i32 = 1175;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT: i32 = 1176;
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT_2: i32 = 1177;
+    const ERROR_USER_MAPPED_FILE: i32 = 1224;
+    const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x2;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+        fn ReplaceFileW(
+            replaced_file_name: *const u16,
+            replacement_file_name: *const u16,
+            backup_file_name: *const u16,
+            replace_flags: u32,
+            exclude: *mut c_void,
+            reserved: *mut c_void,
+        ) -> i32;
     }
 
-    let os_err = io::Error::last_os_error();
-    match os_err.raw_os_error() {
-        Some(libc::ENOENT) => {
-            let _ = unlink(tmp);
-            Ok(PublishOutcome::Conflict)
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub(super) fn is_exists(err: &io::Error) -> bool {
+        err.kind() == io::ErrorKind::AlreadyExists
+            || matches!(err.raw_os_error(), Some(ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS))
+    }
+
+    pub(super) fn is_held_create(err: &io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE)
+        )
+    }
+
+    pub(super) fn is_held_replace(err: &io::Error) -> bool {
+        matches!(
+            err.raw_os_error(),
+            Some(
+                ERROR_ACCESS_DENIED
+                    | ERROR_SHARING_VIOLATION
+                    | ERROR_UNABLE_TO_REMOVE_REPLACED
+                    | ERROR_UNABLE_TO_MOVE_REPLACEMENT
+                    | ERROR_USER_MAPPED_FILE
+            )
+        )
+    }
+
+    pub(super) fn move_exclusive(src: &Path, dst: &Path) -> io::Result<()> {
+        let src_w = wide(src);
+        let dst_w = wide(dst);
+        // SAFETY: both slices are NUL-terminated UTF-16 buffers valid for the call.
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0) };
+        if ok != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
         }
-        Some(libc::ENOTSUP | libc::EINVAL | libc::EXDEV) => {
-            let again = match read_raw_optional(path) {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = unlink(tmp);
-                    return Err(e);
+    }
+
+    pub(super) fn replace_with_backup(tmp: &Path, dst: &Path) -> io::Result<SwapOutcome> {
+        let bak = temp_path(dst);
+        let dst_w = wide(dst);
+        let tmp_w = wide(tmp);
+        let bak_w = wide(&bak);
+        // SAFETY: all three slices are NUL-terminated UTF-16 buffers valid for the call.
+        let ok = unsafe {
+            ReplaceFileW(
+                dst_w.as_ptr(),
+                tmp_w.as_ptr(),
+                bak_w.as_ptr(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            return Ok(SwapOutcome::Swapped(bak));
+        }
+        let err = io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => {
+                let _ = unlink(&bak);
+                Ok(SwapOutcome::Conflict)
+            }
+            Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) => {
+                if bak.exists() && !dst.exists() {
+                    let _ = move_exclusive(&bak, dst);
                 }
+                Err(err)
+            }
+            _ => {
+                let _ = unlink(&bak);
+                Err(err)
+            }
+        }
+    }
+
+    pub(super) fn rollback_from_backup(bak: &Path, dst: &Path, expected_new: &[u8]) {
+        for attempt in 0..TRIES {
+            let cur = read_raw_optional_io(dst);
+            match cur {
+                Ok(Some(bytes)) if bytes == expected_new => {}
+                Ok(_) => return,
+                Err(e) if is_held_replace(&e) && attempt + 1 < TRIES => {
+                    std::thread::sleep(WAIT);
+                    continue;
+                }
+                Err(_) => return,
+            }
+            let rb_bak = temp_path(dst);
+            let dst_w = wide(dst);
+            let bak_w = wide(bak);
+            let rb_bak_w = wide(&rb_bak);
+            // SAFETY: all three slices are NUL-terminated UTF-16 buffers valid for the call.
+            let ok = unsafe {
+                ReplaceFileW(
+                    dst_w.as_ptr(),
+                    bak_w.as_ptr(),
+                    rb_bak_w.as_ptr(),
+                    REPLACEFILE_IGNORE_MERGE_ERRORS,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
             };
-            if again.as_deref() != Some(expected) {
-                let _ = unlink(tmp);
-                return Ok(PublishOutcome::Conflict);
-            }
-            match replace(tmp, path) {
-                Ok(()) => Ok(PublishOutcome::Published),
-                Err(e) => {
-                    let _ = unlink(tmp);
-                    Err(err(e))
+            if ok != 0 {
+                if fs::read(&rb_bak).as_deref().ok() != Some(expected_new) {
+                    // An even newer external write landed during rollback; restore it.
+                    let _ = replace(&rb_bak, dst);
                 }
+                let _ = unlink(&rb_bak);
+                return;
             }
-        }
-        _ => {
-            let _ = unlink(tmp);
-            Err(err(os_err))
+            let err = io::Error::last_os_error();
+            let _ = unlink(&rb_bak);
+            if matches!(err.raw_os_error(), Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) {
+                let _ = move_exclusive(bak, dst);
+                return;
+            }
+            if is_held_replace(&err) && attempt + 1 < TRIES {
+                std::thread::sleep(WAIT);
+                continue;
+            }
+            return;
         }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], _new_bytes: &[u8]) -> Result<PublishOutcome> {
-    let err = |e: io::Error| CoreError::io(path, e);
-    let again = match read_raw_optional(path) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = unlink(tmp);
-            return Err(e);
-        }
-    };
-    if again.as_deref() != Some(expected) {
-        let _ = unlink(tmp);
-        return Ok(PublishOutcome::Conflict);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::atomic::testdir::TestDir;
+
+    #[test]
+    fn held_replace_retry_revalidates_and_preserves_competing_write() {
+        let dir = TestDir::new("file-tx-held");
+        let path = dir.path().join("marks.json");
+        let tmp = temp_path(&path);
+        fs::write(&path, b"orig").unwrap();
+        fs::write(&tmp, b"mine").unwrap();
+
+        let other_path = path.clone();
+        let mut attempts = 0u32;
+        let outcome = publish_replace_with_ops(
+            &path,
+            &tmp,
+            b"orig",
+            b"mine",
+            5,
+            Duration::from_millis(15),
+            |e| e.raw_os_error() == Some(32),
+            |_src, _dst| {
+                attempts += 1;
+                if attempts == 1 {
+                    let p = other_path.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(5));
+                        fs::write(&p, b"other-save").unwrap();
+                    })
+                    .join()
+                    .unwrap();
+                    Err(io::Error::from_raw_os_error(32))
+                } else {
+                    panic!("retry must revalidate and conflict before attempting a second replace");
+                }
+            },
+            |_, _, _| panic!("rollback must not run when replace was refused"),
+        )
+        .unwrap();
+
+        assert_eq!(outcome, PublishOutcome::Conflict);
+        assert_eq!(attempts, 1);
+        assert_eq!(fs::read(&path).unwrap(), b"other-save");
+        assert!(!tmp.exists());
     }
-    match replace(tmp, path) {
-        Ok(()) => Ok(PublishOutcome::Published),
-        Err(e) => {
-            let _ = unlink(tmp);
-            Err(err(e))
-        }
+
+    #[test]
+    fn check_to_swap_race_rolls_back_and_preserves_competing_write() {
+        let dir = TestDir::new("file-tx-swap-race");
+        let path = dir.path().join("marks.json");
+        let tmp = temp_path(&path);
+        let bak = temp_path(&path);
+        fs::write(&path, b"orig").unwrap();
+        fs::write(&tmp, b"mine").unwrap();
+
+        let mut rolled_back = false;
+        let outcome = publish_replace_with_ops(
+            &path,
+            &tmp,
+            b"orig",
+            b"mine",
+            1,
+            Duration::ZERO,
+            |_| false,
+            |src, dst| {
+                // Simulate a competing write landing between re-read and swap.
+                fs::write(&bak, b"other-save").unwrap();
+                fs::rename(src, dst)?;
+                Ok(SwapOutcome::Swapped(bak.clone()))
+            },
+            |backup, dst, expected_new| {
+                rolled_back = true;
+                assert_eq!(fs::read(dst).unwrap(), expected_new);
+                fs::rename(backup, dst).unwrap();
+            },
+        )
+        .unwrap();
+
+        assert_eq!(outcome, PublishOutcome::Conflict);
+        assert!(rolled_back);
+        assert_eq!(fs::read(&path).unwrap(), b"other-save");
+        assert!(!tmp.exists());
+        assert!(!bak.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_held_destination_revalidates_before_retry_and_preserves_other_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+
+        let dir = TestDir::new("file-tx-win-held");
+        let path = dir.path().join("marks.json");
+        fs::write(&path, b"\"orig\"\n").unwrap();
+
+        // Hold destination without FILE_SHARE_DELETE so ReplaceFileW fails with a sharing violation.
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            fs::write(&writer_path, b"\"other-save\"\n").unwrap();
+            drop(holder);
+        });
+
+        let outcome = publish_json_if_unchanged(&path, "marks.json", Some(b"\"orig\"\n"), &"mine").unwrap();
+        writer.join().unwrap();
+
+        assert_eq!(outcome, PublishOutcome::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"\"other-save\"\n");
+        let tmps = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(tmps, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_create_exclusive_refuses_existing_destination() {
+        let dir = TestDir::new("file-tx-win-create");
+        let path = dir.path().join("marks.json");
+        fs::write(&path, b"\"existing\"\n").unwrap();
+        let tmp = temp_path(&path);
+        fs::write(&tmp, b"\"mine\"\n").unwrap();
+        let outcome = publish_create_exclusive(&path, &tmp).unwrap();
+        assert_eq!(outcome, PublishOutcome::Conflict);
+        assert_eq!(fs::read(&path).unwrap(), b"\"existing\"\n");
+        assert!(!tmp.exists());
     }
 }

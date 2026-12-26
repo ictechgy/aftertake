@@ -522,8 +522,19 @@ impl SongApp {
         let Some((start, end)) = span else {
             return false;
         };
-        self.dismissed_suggestions.insert(suggestion_id.to_string());
-        self.write_settings();
+        let mut changed = false;
+        let wrote = self.mutate_settings(|disk| {
+            changed = false;
+            let list = disk.dismissed_suggestions.get_or_insert_with(Vec::new);
+            if !list.iter().any(|x| x == suggestion_id) {
+                list.push(suggestion_id.to_string());
+                changed = true;
+            }
+            changed
+        });
+        if !wrote {
+            return false;
+        }
         if self.is_hearing(start, end) {
             self.set_selection(None, deck);
         }

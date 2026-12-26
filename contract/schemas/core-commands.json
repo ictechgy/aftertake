@@ -46,6 +46,7 @@
       }
     },
     {"type": "DeleteStemRunner", "id": "example"},
+    {"type": "ResetStemRunners", "expected_sha256": null},
     {"type": "Pump", "frames": 1},
     {"type": "SimulateDeviceChange", "sample_rate": 48000, "channels": 2},
     {"type": "StartLink"},

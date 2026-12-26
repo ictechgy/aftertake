@@ -1784,18 +1784,210 @@ fn start_master_binds_stale_approval_to_mark_and_candidate_ids() {
     assert_eq!(state["stale_chosen_items"].as_array().unwrap().len(), 2);
 
     // Approving only m1 must reject newly stale m2.
-    let refusal = command(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":[{"mark_id":"m1","candidate_id":"cards-m1"}]}));
+    let refusal = command(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":[{"mark_id":"m1","candidate_id":"cards-m1","candidate_file":"candidates/cards-m1.wav"}]}));
     assert_eq!(refusal["ok"], false);
     assert_eq!(refusal["error"]["code"], "stale_fixes");
     assert_eq!(refusal["error"]["marks"], json!([2]));
 
-    // Approving both passes --allowed-stale-marks-json to the engine.
-    let approved = json!([{"mark_id":"m1","candidate_id":"cards-m1"},{"mark_id":"m2","candidate_id":"cards-m2"}]);
+    // Replacing m1's rendered file under the same candidate_id must reject the earlier candidate_file approval.
+    let stale_file_refusal = command(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":[
+        {"mark_id":"m1","candidate_id":"cards-m1","candidate_file":"candidates/cards-m1-old.wav"},
+        {"mark_id":"m2","candidate_id":"cards-m2","candidate_file":"candidates/cards-m2.wav"}
+    ]}));
+    assert_eq!(stale_file_refusal["ok"], false);
+    assert_eq!(stale_file_refusal["error"]["code"], "stale_fixes");
+    assert_eq!(stale_file_refusal["error"]["marks"], json!([1]));
+
+    // Approving both exact (mark_id, candidate_id, candidate_file) tuples passes --allowed-stale-marks-json.
+    let approved = json!([
+        {"mark_id":"m1","candidate_id":"cards-m1","candidate_file":"candidates/cards-m1.wav"},
+        {"mark_id":"m2","candidate_id":"cards-m2","candidate_file":"candidates/cards-m2.wav"}
+    ]);
     ok(h, json!({"type":"StartMaster","allow_stale":true,"allowed_stale_marks":approved}));
     assert!(until_done(h, 30).iter().any(|e| e["app"] == "master" && e["ok"] == true));
     let master_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("master-args.json")).unwrap()).unwrap();
     let flag = master_args.iter().position(|a| a == "--allowed-stale-marks-json").expect("missing flag");
     let passed: Value = serde_json::from_str(&master_args[flag + 1]).unwrap();
     assert_eq!(passed, approved);
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn stale_session_settings_actions_never_revert_committed_master() {
+    let dir = TempDir::new("r5-p1-02-settings-merge");
+    let root = &dir.0;
+    make_project(root);
+    let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handles destroyed below.
+    let h1 = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    let h2 = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h1, json!({"type":"OpenProject","dir":root}));
+    ok(h2, json!({"type":"OpenProject","dir":root}));
+
+    let initial = json!({"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-14.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0});
+    let updated = json!({"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-11.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0});
+    ok(h1, json!({"type":"SetMasterSettings","settings":updated,"expected_settings":initial}));
+    // Unpolled second session nudges lyrics and archives a candidate: master target -11.0 must survive!
+    ok(h2, json!({"type":"NudgeLyrics","delta":0.25}));
+    ok(h2, json!({"type":"Archive","ids":["c-old"]}));
+
+    let disk: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert_eq!(disk["master"]["target"], json!(-11.0));
+    assert_eq!(disk["lyrics_offset"], json!(0.25));
+    assert_eq!(disk["archived_candidates"], json!(["c-old"]));
+    unsafe {
+        aftertake_core_destroy(h2);
+        aftertake_core_destroy(h1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn checked_delete_preserves_dirty_edits_and_cleans_externally_vanished_playback() {
+    use std::os::unix::fs::PermissionsExt;
+    struct DirModeGuard {
+        path: PathBuf,
+        mode: u32,
+    }
+    impl Drop for DirModeGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(self.mode));
+        }
+    }
+
+    let dir = TempDir::new("r5-p1-01-dirty-delete");
+    let root = &dir.0;
+    make_project(root);
+    let config = CString::new(json!({"output":"headless","poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let c = ok(h, json!({"type":"MarkRange","start":1.0,"end":1.1}))["mark_id"].as_str().unwrap().to_string();
+
+    // Block writes temporarily so editing C and adding D remain dirty in memory.
+    let orig_mode = std::fs::metadata(root).unwrap().permissions().mode();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let guard = DirModeGuard { path: root.clone(), mode: orig_mode };
+    ok(h, json!({"type":"SetNote","id":c,"note":"must keep"}));
+    let d = ok(h, json!({"type":"MarkRange","start":1.3,"end":1.4}))["mark_id"].as_str().unwrap().to_string();
+    drop(guard);
+
+    let st = ok(h, json!({"type":"GetAppState"}));
+    let marks = st["marks"].as_array().unwrap();
+    let rev_of = |id: &str| marks.iter().find(|m| m["id"] == id).unwrap()["revision"].as_str().unwrap().to_string();
+    let mut revs = serde_json::Map::new();
+    revs.insert(a.clone(), json!(rev_of(&a)));
+    revs.insert(b.clone(), json!(rev_of(&b)));
+
+    ok(h, json!({"type":"DeleteMarks","ids":[a,b],"expected_revisions":revs}));
+    let after: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    let disk_marks = after["marks"].as_array().unwrap();
+    assert_eq!(disk_marks.len(), 2);
+    assert_eq!(disk_marks.iter().find(|m| m["id"] == c).unwrap()["note"], json!("must keep"));
+    assert!(disk_marks.iter().any(|m| m["id"] == d));
+
+    // Playback cleanup for externally removed marker whose candidate is playing during checked delete of another marker.
+    std::fs::create_dir_all(root.join("candidates")).unwrap();
+    std::fs::copy(root.join("audio.wav"), root.join("candidates/cards-c.wav")).unwrap();
+    let cand_doc = json!({"schema_version":1,"candidates":[{"id":"cards-c","mark_id":c,"file":"candidates/cards-c.wav","label":"fx"}]});
+    std::fs::write(root.join("candidates.json"), serde_json::to_vec(&cand_doc).unwrap()).unwrap();
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    ok(h, json!({"type":"ListenTo","candidate":"cards-c","mark":c}));
+    let st2 = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(st2["audio"]["active_slot"], json!(1));
+    let d_rev = st2["marks"].as_array().unwrap().iter().find(|m| m["id"] == d).unwrap()["revision"].as_str().unwrap().to_string();
+
+    // Remove C externally on disk, then confirm deletion of D.
+    let mut disk2: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    disk2["marks"].as_array_mut().unwrap().retain(|m| m["id"] != c);
+    std::fs::write(root.join("marks.json"), serde_json::to_vec(&disk2).unwrap()).unwrap();
+    let mut revs2 = serde_json::Map::new();
+    revs2.insert(d.clone(), json!(d_rev));
+    ok(h, json!({"type":"DeleteMarks","ids":[d],"expected_revisions":revs2}));
+    let st3 = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(st3["audio"]["active_slot"], json!(0), "externally vanished marker candidate must stop playing");
+    assert_eq!(st3["marks"].as_array().unwrap().len(), 0);
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn detached_render_unarchives_candidate_and_preserves_master_settings() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r5-p2-04-detached-unarchive");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","200"],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let cand_b = format!("cards-{b}");
+    ok(h, json!({"type":"Archive","ids":[cand_b]}));
+    let master_s = json!({"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-11.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0});
+    ok(h, json!({"type":"SetMasterSettings","settings":master_s}));
+
+    ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.45,"render":true}));
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
+    ok(h, json!({"type":"CloseProject"}));
+
+    let mut done_marks = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while done_marks.len() < 2 && Instant::now() < deadline {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done_marks.push(ev["mark_id"].as_str().unwrap().to_string());
+            }
+        }
+        if done_marks.len() < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert_eq!(done_marks, vec![a, b]);
+    let app_disk: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
+    assert!(app_disk.get("archived_candidates").is_none(), "detached render must unarchive replacement: {app_disk}");
+    assert_eq!(app_disk["master"]["target"], json!(-11.0));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn reset_stem_runners_validates_hash_corruption_and_schema() {
+    let dir = TempDir::new("r5-p2-06-reset-runners");
+    let runners = dir.0.join("stem_runners.json");
+    let config = CString::new(json!({"output":"headless","poll_ms":0,"stem_runners_path":runners}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+
+    // Healthy registry must never be moved.
+    std::fs::write(&runners, r#"{"schema_version":1,"runners":[]}"#).unwrap();
+    let repaired = command(h, json!({"type":"ResetStemRunners"}));
+    assert_eq!(repaired["ok"], false);
+    assert!(repaired["error"]["message"].as_str().unwrap().contains("stem_runners_repaired"));
+    assert!(runners.exists());
+
+    // Newer schema version must never be moved.
+    std::fs::write(&runners, r#"{"schema_version":99,"runners":[]}"#).unwrap();
+    let newer = command(h, json!({"type":"ResetStemRunners"}));
+    assert_eq!(newer["ok"], false);
+    assert_eq!(newer["error"]["code"], "unsupported_schema_version");
+    assert!(runners.exists());
+
+    // SHA mismatch must refuse even on corrupt bytes.
+    std::fs::write(&runners, b"{bad").unwrap();
+    let mismatch = command(h, json!({"type":"ResetStemRunners","expected_sha256":"0000"}));
+    assert_eq!(mismatch["ok"], false);
+    assert!(mismatch["error"]["message"].as_str().unwrap().contains("stem_runners_changed"));
+    assert_eq!(std::fs::read(&runners).unwrap(), b"{bad");
+
+    // Corrupt JSON resets cleanly with an exact backup copy.
+    let sha = aftertake_core::link::crypto::hex(&aftertake_core::link::crypto::sha256(b"{bad"));
+    let reset = ok(h, json!({"type":"ResetStemRunners","expected_sha256":sha}));
+    let backup = PathBuf::from(reset["backup"].as_str().unwrap());
+    assert!(!runners.exists());
+    assert_eq!(std::fs::read(&backup).unwrap(), b"{bad");
     unsafe { aftertake_core_destroy(h) };
 }

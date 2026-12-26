@@ -31,7 +31,7 @@ impl Core {
             return Err(invalid(format!("WriteJson cannot write {name:?}")));
         }
         self.with_session(|s| {
-            s.files.write(&name, &value)?;
+            crate::app::file_tx::with_project_write_lock(&s.root, || s.files.write(&name, &value))?;
             Ok(json!({}))
         })
     }

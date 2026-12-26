@@ -308,6 +308,9 @@ public sealed partial class AfterTakeCoreClient
 
     public bool DeleteStemRunner(string id) => Command(new { type = "DeleteStemRunner", id })["removed"]?.GetValue<bool>() == true;
 
+    public JsonObject ResetStemRunners(string? expectedSha256 = null) =>
+        Command(new { type = "ResetStemRunners", expected_sha256 = expectedSha256 });
+
     public JsonObject RunCustomStemRunner(string runnerId, string? sampleLocked = null) =>
         Command(new { type = "RunCustomStemRunner", runner_id = runnerId, sample_locked = sampleLocked });
 
