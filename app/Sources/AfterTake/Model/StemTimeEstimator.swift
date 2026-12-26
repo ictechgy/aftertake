@@ -36,11 +36,14 @@ enum StemEstimateTarget: Equatable {
     }
 
     static func fromManagedRunner(id: String) -> StemEstimateTarget {
-        switch id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "deformer-m":
+        let norm = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if norm == "deformer-m" || norm == "managed-deformer-m" || norm.hasPrefix("managed-deformer-m-") {
             return .deformerM
-        case "deformer-s":
+        }
+        if norm == "deformer-s" || norm == "managed-deformer-s" || norm.hasPrefix("managed-deformer-s-") {
             return .deformerS
+        }
+        switch norm {
         case "demucs-cli":
             return .demucsCLI
         case "audio-separator":
@@ -50,21 +53,27 @@ enum StemEstimateTarget: Equatable {
         }
     }
 
+    private static func matchesRegex(_ text: String, _ pattern: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return re.firstMatch(in: text, options: [], range: range) != nil
+    }
+
     static func fromCustomRunner(_ runner: CustomStemRunner) -> StemEstimateTarget {
-        let haystack = "\(runner.id) \(runner.name) \(runner.executable) \(runner.args.joined(separator: " "))"
-            .lowercased()
-        if haystack.contains("deformer-s") || haystack.contains("deformer_s") {
-            return .deformerS
-        }
-        if haystack.contains("deformer") {
-            return .deformerM
-        }
-        if haystack.contains("demucs") {
-            return .demucsCLI
-        }
-        if haystack.contains("audio-separator") || haystack.contains("audio_separator") {
-            return .audioSeparator
-        }
+        let sPattern = #"(?<![a-z0-9])deformer[_-]s(?![a-z0-9])"#
+        let mPattern = #"(?<![a-z0-9])deformer[_-]m(?![a-z0-9])"#
+        let argsText = runner.args.joined(separator: " ")
+        if matchesRegex(argsText, sPattern) { return .deformerS }
+        if matchesRegex(argsText, mPattern) { return .deformerM }
+
+        let idAndName = "\(runner.id) \(runner.name)"
+        if matchesRegex(idAndName, sPattern) { return .deformerS }
+        if matchesRegex(idAndName, mPattern) { return .deformerM }
+
+        let all = "\(runner.id) \(runner.name) \(runner.executable) \(argsText)".lowercased()
+        if all.contains("deformer") { return .deformerM }
+        if all.contains("demucs") { return .demucsCLI }
+        if all.contains("audio-separator") || all.contains("audio_separator") { return .audioSeparator }
         return .customGeneric
     }
 }
@@ -102,6 +111,12 @@ struct StemTimeEstimate: Equatable {
         usesReferenceSongDuration
             ? String(localized: "3분 곡 기준 예상 소요 시간: \(rangeText)")
             : String(localized: "현재 곡 예상 소요 시간: \(rangeText)")
+    }
+
+    func exceedsTimeoutWarning(timeoutSeconds: Int) -> String? {
+        guard timeoutSeconds > 0, maxSeconds > timeoutSeconds else { return nil }
+        let mins = max(1, (timeoutSeconds + 30) / 60)
+        return String(localized: "제한 시간(\(mins)분)을 넘길 수 있어요 · 설정에서 제한 시간을 늘려 주세요")
     }
 }
 
@@ -158,51 +173,76 @@ enum StemTimeEstimator {
         return required.allSatisfy { fileExists(cacheRoot.appendingPathComponent($0).path) }
     }
 
-    static func parseDeFormerOverrides(from args: [String]) -> (overlap: Double?, forcesCPU: Bool) {
-        let valueFlags: Set<String> = ["-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap"]
+    static func managedRunnersRoot(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let raw = environment["AFTERTAKE_RUNNER_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return Paths.stemRunnersURL.deletingLastPathComponent().appendingPathComponent("runners", isDirectory: true)
+    }
+
+    static func isManagedDeFormerExecutable(
+        _ executable: String?,
+        runnersRoot: URL = managedRunnersRoot()
+    ) -> Bool {
+        guard let raw = executable?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return false
+        }
+        let exeURL = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath()
+        var stem = exeURL.lastPathComponent.lowercased()
+        if stem.hasSuffix(".exe") { stem = String(stem.dropLast(4)) }
+        guard stem == "deformer-separate" else { return false }
+        let venvRoot = runnersRoot.appendingPathComponent("_venvs/deformer", isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        let prefix = venvRoot.hasSuffix("/") ? venvRoot : venvRoot + "/"
+        return exeURL.path.hasPrefix(prefix)
+    }
+
+    private static let deformerLongOpts = ["--ckpt", "--out", "--stems", "--overlap", "--batch-size", "--device", "--format", "--help"]
+
+    static func parseDeFormerOverrides(from args: [String]) -> (overlap: Double?, device: String?) {
         var overlap: Double? = nil
-        var forcesCPU = false
+        var device: String? = nil
         var i = 0
         while i < args.count {
             let tok = args[i].trimmingCharacters(in: .whitespacesAndNewlines)
             if tok == "--" { break }
-            if tok == "--device" {
-                if i + 1 < args.count {
-                    let val = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    forcesCPU = (val == "cpu")
-                }
+            if tok == "-o" {
                 i += 2
                 continue
             }
-            if tok.hasPrefix("--device=") {
-                let val = String(tok.dropFirst("--device=".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                forcesCPU = (val == "cpu")
+            if tok.hasPrefix("-o") && !tok.hasPrefix("--") && tok.count > 2 {
                 i += 1
                 continue
             }
-            if tok == "--overlap" {
-                if i + 1 < args.count, let parsed = Double(args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)),
-                   parsed >= 0.0, parsed < 0.96 {
-                    overlap = parsed
-                }
-                i += 2
-                continue
-            }
-            if tok.hasPrefix("--overlap=") {
-                let raw = String(tok.dropFirst("--overlap=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                if let parsed = Double(raw), parsed >= 0.0, parsed < 0.96 {
-                    overlap = parsed
-                }
+            if tok == "-h" || tok == "--help" {
                 i += 1
                 continue
             }
-            if valueFlags.contains(tok) {
-                i += 2
-                continue
+            if tok.hasPrefix("--") && tok.count > 2 {
+                let eqIdx = tok.firstIndex(of: "=")
+                let name = eqIdx.map { String(tok[..<$0]) } ?? tok
+                let matches = deformerLongOpts.filter { $0.hasPrefix(name) }
+                if matches.count == 1 {
+                    let canon = matches[0]
+                    let inlineVal = eqIdx.map { String(tok[tok.index(after: $0)...]).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    let val: String? = inlineVal ?? (i + 1 < args.count ? args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines) : nil)
+                    if canon == "--device", let val, !val.isEmpty {
+                        device = val.lowercased()
+                    } else if canon == "--overlap", let val, let parsed = Double(val), parsed >= 0.0, parsed < 1.0 {
+                        overlap = parsed
+                    }
+                    if canon != "--help" && eqIdx == nil {
+                        i += 2
+                        continue
+                    }
+                }
             }
             i += 1
         }
-        return (overlap, forcesCPU)
+        return (overlap, device)
     }
 
     static func estimate(
@@ -211,6 +251,7 @@ enum StemTimeEstimator {
         quality: String,
         isAppleSilicon: Bool,
         runnerArgs: [String] = [],
+        isManagedRunner: Bool = true,
         cacheRoot: URL = modelCacheRoot(),
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> StemTimeEstimate {
@@ -218,9 +259,17 @@ enum StemTimeEstimator {
         let dur = usesRef ? referenceSongDuration : max(15.0, songDuration!)
         let qMult: Double = (quality == "precise") ? 1.95 : 1.0
         let deformerOverrides = parseDeFormerOverrides(from: runnerArgs)
-        let deformerOverlap = deformerOverrides.overlap ?? 0.25
-        let overlapScale = (1.0 - 0.25) / max(0.05, 1.0 - deformerOverlap)
-        let deformerUsesMPS = isAppleSilicon && !deformerOverrides.forcesCPU
+        let seg = 176_400.0
+        let defaultOverlap = isManagedRunner ? 0.25 : 0.5
+        let deformerOverlap = min(0.9999999, max(0.0, deformerOverrides.overlap ?? defaultOverlap))
+        let effectiveHop = Double(max(1, Int((seg * (1.0 - deformerOverlap)).rounded())))
+        let refHop = seg * (1.0 - 0.25)
+        let overlapScale = refHop / effectiveHop
+        let deformerUsesMPS = isAppleSilicon && (
+            isManagedRunner
+                ? (deformerOverrides.device == nil || deformerOverrides.device == "mps")
+                : (deformerOverrides.device == "mps")
+        )
 
         let (lowRate, highRate, lowFixed, highFixed, appliesQuality): (Double, Double, Double, Double, Bool) = {
             switch target {
@@ -259,8 +308,9 @@ enum StemTimeEstimator {
         }()
 
         let mult = appliesQuality ? qMult : 1.0
-        let rawLow = dur * lowRate * mult + lowFixed
-        let rawHigh = max(rawLow + 10.0, dur * highRate * mult + highFixed)
+        let maxEstimateSeconds = 86_400.0 * 365.0
+        let rawLow = min(maxEstimateSeconds, dur * lowRate * mult + lowFixed)
+        let rawHigh = min(maxEstimateSeconds, max(rawLow + 10.0, dur * highRate * mult + highFixed))
         let low = roundEstimateSeconds(rawLow)
         let high = max(low, roundEstimateSeconds(rawHigh))
         let cached = areWeightsCached(for: target, isAppleSilicon: isAppleSilicon, cacheRoot: cacheRoot, fileExists: fileExists)

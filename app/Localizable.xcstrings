@@ -1708,6 +1708,28 @@
         }
       }
     },
+    "%lld초 (사용자 지정)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld s (custom)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld秒（カスタム）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 秒（自定义）"
+          }
+        }
+      }
+    },
     "'%@' 건반 코드를 피아노 롤로 풀기": {
       "localizations": {
         "en": {
@@ -2179,6 +2201,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "在 %lld 个 10 秒区间里以同一频率鸣响"
+          }
+        }
+      }
+    },
+    "120분 (최대 · 12스템 권장)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "120 min (max · recommended for 12 stems)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "120分（最大・12ステム推奨）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "120 分钟（最大 · 推荐用于 12 轨）"
           }
         }
       }
@@ -2713,6 +2757,28 @@
         }
       }
     },
+    "30분 (기본)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30 min (default)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30分（標準）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "30 分钟（默认）"
+          }
+        }
+      }
+    },
     "32분/래칫 스네어로 후렴 직전 텐션": {
       "localizations": {
         "en": {
@@ -3134,6 +3200,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已选中 50 ms 以下的范围。按 M 可创建标记。"
+          }
+        }
+      }
+    },
+    "60분": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "60 min"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "60分"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "60 分钟"
           }
         }
       }
@@ -32564,6 +32652,28 @@
         }
       }
     },
+    "실행 제한 시간": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timeout"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "実行の制限時間"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行超时限制"
+          }
+        }
+      }
+    },
     "실행 파일 / 명령": {
       "localizations": {
         "en": {
@@ -44928,6 +45038,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "重新显示此前忽略的所有检查结果"
+          }
+        }
+      }
+    },
+    "제한 시간(%lld분)을 넘길 수 있어요 · 설정에서 제한 시간을 늘려 주세요": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "May exceed the %lld-min timeout · Increase timeout in settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "制限時間（%lld分）を超える可能性があります・設定で延長してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可能超过 %lld 分钟超时限制 · 请在设置中延长"
           }
         }
       }

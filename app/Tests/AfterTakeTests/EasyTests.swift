@@ -1585,7 +1585,54 @@ final class EasyTests: ProjectTestCase {
         // Option value tokens (e.g. -o --overlap) are skipped properly.
         let overrides = StemTimeEstimator.parseDeFormerOverrides(from: ["-o", "--overlap", "--overlap=0.4", "--device", "mps"])
         XCTAssertEqual(overrides.overlap, 0.4)
-        XCTAssertFalse(overrides.forcesCPU)
+        XCTAssertEqual(overrides.device, "mps")
+
+        // Abbreviated argparse prefixes and attached -oVALUE are parsed identically to Python.
+        let abbrev = StemTimeEstimator.parseDeFormerOverrides(from: ["-oOUT", "--dev", "cpu", "--ov=0.5"])
+        XCTAssertEqual(abbrev.overlap, 0.5)
+        XCTAssertEqual(abbrev.device, "cpu")
+
+        // P2-1: Installed DeFormer-M runner with "deformer-separate" executable must classify as .deformerM, not .deformerS.
+        let runnersRoot = fm.temporaryDirectory.appendingPathComponent("aftertake-runners-\(UUID().uuidString)")
+        let managedExe = runnersRoot.appendingPathComponent("_venvs/deformer/bin/deformer-separate").path
+        let installedM = CustomStemRunner(
+            id: "deformer-m",
+            name: "DeFormer-M 12스템 (비상업·연구용)",
+            executable: managedExe,
+            args: ["--ckpt", runnersRoot.appendingPathComponent("checkpoints/deformer_m.pt").path, "--format", "wav", "{input}", "-o", "{output_dir}"],
+            sample_locked: "off",
+            timeout_seconds: 7200
+        )
+        XCTAssertEqual(StemEstimateTarget.fromCustomRunner(installedM), .deformerM)
+        XCTAssertTrue(StemTimeEstimator.isManagedDeFormerExecutable(managedExe, runnersRoot: runnersRoot))
+        XCTAssertFalse(StemTimeEstimator.isManagedDeFormerExecutable("deformer-separate", runnersRoot: runnersRoot))
+        let installedMEst = StemTimeEstimator.estimate(
+            target: .fromCustomRunner(installedM), songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: installedM.args, isManagedRunner: true, cacheRoot: emptyCache
+        )
+        XCTAssertEqual(installedMEst.minSeconds, defMDefault.minSeconds)
+        XCTAssertEqual(installedMEst.maxSeconds, defMDefault.maxSeconds)
+        XCTAssertNil(installedMEst.exceedsTimeoutWarning(timeoutSeconds: 7200))
+
+        // P2-2: Unmanaged DeFormer preset defaults to CPU + 0.5 overlap (strictly slower than managed MPS + 0.25).
+        let unmanagedEst = StemTimeEstimator.estimate(
+            target: .fromCustomRunner(.deformerPreset), songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: CustomStemRunner.deformerPreset.args, isManagedRunner: false, cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(unmanagedEst.minSeconds, defMOverlap05.minSeconds)
+        XCTAssertNotNil(unmanagedEst.exceedsTimeoutWarning(timeoutSeconds: 1800))
+
+        // P2-3: Overlap 0.96 stays valid (< 1.0) and scales monotonically above 0.95 without resetting.
+        let ov95 = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: ["--overlap=0.95"], cacheRoot: emptyCache
+        )
+        let ov96 = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: ["--overlap=0.96"], cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(ov96.minSeconds, ov95.minSeconds)
+        XCTAssertEqual(CustomStemRunner.deformerPreset.timeout_seconds, CustomStemRunnerStore.maxTimeoutSeconds)
     }
 
     func testStemProgressTimingLiveETAAndDownloadPhaseReset() throws {

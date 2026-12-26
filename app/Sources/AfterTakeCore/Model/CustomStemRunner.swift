@@ -91,7 +91,8 @@ public struct CustomStemRunner: Codable, Equatable, Identifiable, Sendable {
         ],
         sample_locked: "off",
         terms_url: "https://huggingface.co/facebook/DeFormer",
-        commercial_cleared: false
+        commercial_cleared: false,
+        timeout_seconds: CustomStemRunnerStore.maxTimeoutSeconds
     )
 }
 

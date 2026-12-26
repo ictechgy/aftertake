@@ -347,6 +347,8 @@ def test_deformer_sample_locked_off_and_honest_catalog(tmp_path: Path, monkeypat
     assert by_id["deformer-s"]["approx_size_mb"] == 900 and by_id["deformer-m"]["approx_size_mb"] == 1350
     assert by_id["demucs-cli"]["non_commercial_only"] is True
     assert by_id["demucs-cli"]["default_args"] == ["-n", "htdemucs", "-o", "{output_dir}", "{input}"]
+    assert installer._RUNNERS_BY_ID["deformer-m"]["default_timeout_seconds"] == 7200
+    assert installer._RUNNERS_BY_ID["deformer-s"]["default_timeout_seconds"] == 7200
     monkeypatch.setenv("AFTERTAKE_LANG", "en")
     en = {r["id"]: r for r in installer.list_managed_runners()}
     assert "lanes" in en["deformer-m"]["summary"] and "MPS" in en["deformer-m"]["summary"]

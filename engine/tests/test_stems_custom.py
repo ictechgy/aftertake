@@ -1276,6 +1276,21 @@ def test_managed_deformer_wrapper_auto_mps_overlap_override_and_cpu_fallback(tmp
     assert probe3["device"] == "mps"
     assert probe3["overlap"] == 0.25
 
+    # 4. Abbreviated argparse options (-oVALUE --dev cpu --ov=0.5) are respected.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o{output_dir}", "--dev", "cpu", "--ov=0.5", "{input}"],
+        "sample_locked": "off",
+    })
+    logs4: list[str] = []
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs4.append)
+    probe4 = json.loads(next(line[len("PROBE:"):] for line in logs4 if line.startswith("PROBE:")))
+    assert probe4["device"] == "cpu"
+    assert probe4["overlap"] == 0.5
+    assert probe4["attempts"] == ["cpu"]
+
 
 def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence():
     import contextlib
@@ -1335,7 +1350,11 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
 
     class _FakeRMSNorm:
         def forward(self, x):
-            return x
+            return ("orig_rmsnorm", x)
+
+    class _FakeJointAttention:
+        def forward(self, x, ids):
+            return ("orig_attn", x, ids)
 
     class _FakePerSlotReadout:
         def __init__(self, n_slots):
@@ -1345,7 +1364,11 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
 
     class _FakeDeFormer:
         def forward(self, mix_in, additivity_mask=None):
-            raise AssertionError("should be replaced")
+            return (
+                _FakeRMSNorm.forward,
+                _FakeJointAttention.forward,
+                additivity_mask is not None,
+            )
 
     fake_torch = types.SimpleNamespace(
         float16=np.float16,
@@ -1361,7 +1384,7 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
             np.pad(t.arr, [(0, 0)] * (t.arr.ndim - 1) + [(pad[0], pad[1])]), t.device.type
         ),
     )
-    fake_layers = types.SimpleNamespace(RMSNorm=_FakeRMSNorm)
+    fake_layers = types.SimpleNamespace(RMSNorm=_FakeRMSNorm, JointAttention=_FakeJointAttention)
     fake_dinf = types.SimpleNamespace(DeFormer=_FakeDeFormer)
 
     src = stems_custom._DEFORMER_PROGRESS_WRAPPER
@@ -1373,29 +1396,26 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
         "_dlayers": fake_layers,
         "_PerSlotReadout": _FakePerSlotReadout,
         "_dinf": fake_dinf,
-        "_VALUE_FLAGS": ("-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap"),
+        "_CLI_LONG_OPTS": ("--ckpt", "--out", "--stems", "--overlap", "--batch-size", "--device", "--format", "--help"),
     }
     exec(src[start:end], ns)
     ns["_install_deformer_accel"]()
 
     assert ns["_scan_cli_overrides"](["-o", "--overlap", "--", "--device", "cpu"]) == (False, False)
     assert ns["_scan_cli_overrides"](["--device=cpu", "--overlap", "0.5", "song.wav"]) == (True, True)
+    assert ns["_scan_cli_overrides"](["-oOUT", "--dev", "cpu", "--ov=0.5", "song.wav"]) == (True, True)
 
-    # _safe_rmsnorm keeps FP16 dtype even when scale is FP32.
-    norm_obj = types.SimpleNamespace(eps=1e-6, scale=_FakeTensor(np.full((4,), 2.0, dtype=np.float32), "mps"))
-    inp = _FakeTensor(np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float16), "mps")
-    out_norm = _FakeRMSNorm.forward(norm_obj, inp)
-    assert out_norm.dtype == np.float16
-    expected = (inp.arr.astype(np.float32) / np.sqrt(np.mean(inp.arr.astype(np.float32) ** 2) + 1e-6) * 2.0).astype(np.float16)
-    assert np.allclose(out_norm.arr, expected, rtol=1e-3, atol=1e-3)
+    # P1-1: Outside an active mps/cpu DeFormer forward (including CUDA & masked calls), original layers run untouched.
+    cuda_tensor = _FakeTensor(np.ones((1, 4), dtype=np.float16), "cuda")
+    assert _FakeRMSNorm.forward(None, cuda_tensor)[0] == "orig_rmsnorm"
+    assert _FakeJointAttention.forward(None, cuda_tensor, None)[0] == "orig_attn"
 
-    # Slot-chunked decoder ordering for B=2, K=12 matches [b*12 + k, ...].
     model = _FakeDeFormer()
     model.n_slots = 12
     model.cfg = types.SimpleNamespace(stft_padding=lambda: 0)
     model.fusions = [lambda xk, skip: xk + skip]
     model.upsamplers = [_FakePerSlotReadout(12)]
-    model.parameters = lambda: iter([_FakeTensor(np.zeros((1,), dtype=np.float32), "mps")])
+    model.parameters = lambda: iter([_FakeTensor(np.zeros((1,), dtype=np.float32), "cuda")])
     model._body_autocast = lambda _x: contextlib.nullcontext()
     model._stft = lambda w: _FakeTensor(w.arr[:, :, :2, None] if w.arr.ndim == 4 else np.broadcast_to(w.arr[:, :, None, :2], (w.shape[0], 2, 1, 2)).copy(), "cpu")
     model._encode = lambda spec: (spec, [(spec, None, None)])
@@ -1404,7 +1424,35 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
     )
     model._istft = lambda stems_spec, n_rows: stems_spec
     mix = _FakeTensor(np.zeros((2, 2, 2), dtype=np.float32), "cpu")
+
+    rms_fn, attn_fn, was_masked = model.forward(mix)
+    assert was_masked is False
+    assert rms_fn(None, cuda_tensor)[0] == "orig_rmsnorm"
+    assert attn_fn(None, cuda_tensor, None)[0] == "orig_attn"
+
+    # Switch to MPS: _safe_rmsnorm activates inside model.forward and keeps FP16 dtype with FP32 scale.
+    model.parameters = lambda: iter([_FakeTensor(np.zeros((1,), dtype=np.float32), "mps")])
+    norm_obj = types.SimpleNamespace(eps=1e-6, scale=_FakeTensor(np.full((4,), 2.0, dtype=np.float32), "mps"))
+    inp = _FakeTensor(np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float16), "mps")
+    captured_norm = {}
+    orig_encode = model._encode
+
+    def _encode_probe(spec):
+        captured_norm["out"] = _FakeRMSNorm.forward(norm_obj, inp)
+        return orig_encode(spec)
+
+    model._encode = _encode_probe
+    # Masked call still delegates untouched (depth stays 0).
+    rms_masked, attn_masked, was_masked = model.forward(mix, additivity_mask=inp)
+    assert was_masked is True
+    assert rms_masked(None, inp)[0] == "orig_rmsnorm"
+    assert attn_masked(None, inp, None)[0] == "orig_attn"
+
+    # Eligible MPS call runs chunked decode and FP16-preserving RMSNorm.
     res = model.forward(mix)
+    assert captured_norm["out"].dtype == np.float16
+    expected_norm = (inp.arr.astype(np.float32) / np.sqrt(np.mean(inp.arr.astype(np.float32) ** 2) + 1e-6) * 2.0).astype(np.float16)
+    assert np.allclose(captured_norm["out"].arr, expected_norm, rtol=1e-3, atol=1e-3)
     assert res.shape == (24, 2, 1, 2)
     ref_slots = model.bottleneck(None).arr
     for b in range(2):
@@ -1412,4 +1460,31 @@ def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence
             expected_bk = np.transpose(ref_slots[b, k], (2, 0, 1)) + float(k)
             assert np.allclose(res.arr[b * 12 + k], expected_bk)
 
+    # P1-2: Persistent NaN after final retry raises RuntimeError on both MPS and CPU.
+    model._encode = orig_encode
+    model._istft = lambda x, _b: _FakeTensor(np.full_like(x.arr, np.nan), "cpu")
+    with pytest.raises(RuntimeError, match="non-finite samples on MPS"):
+        model.forward(mix)
+    model.parameters = lambda: iter([_FakeTensor(np.zeros((1,), dtype=np.float32), "cpu")])
+    with pytest.raises(RuntimeError, match="non-finite samples on CPU"):
+        model.forward(mix)
+
+
+def test_import_stems_rejects_nan_and_inf_before_publishing(tmp_path):
+    p = _song(tmp_path, "nan-stems", sec=1.0)
+    stems_dir = tmp_path / "bad_stems"
+    stems_dir.mkdir()
+    bad_wav = decode(p.root / "truth_vocals.wav", SR, 2).copy()
+    bad_wav[100, 0] = np.nan
+    encode(bad_wav, stems_dir / "vocals.wav", SR, float32=True)
+    with pytest.raises(ProjectError, match="NaN/Inf"):
+        stems.import_stems(p, [stems_dir / "vocals.wav"], {"provider": "external", "tool": "bad"}, sample_locked=False)
+    assert not (p.root / "stems.json").exists()
+    assert not (p.root / "stems").exists()
+
+    bad_wav[100, 0] = np.inf
+    encode(bad_wav, stems_dir / "vocals.wav", SR, float32=True)
+    with pytest.raises(ProjectError, match="NaN/Inf"):
+        stems.import_stems(p, [stems_dir / "vocals.wav"], {"provider": "external", "tool": "bad"}, sample_locked=False)
+    assert not (p.root / "stems.json").exists()
 

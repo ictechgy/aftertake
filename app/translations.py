@@ -3248,4 +3248,10 @@ T: dict[str, tuple[str, str, str]] = {
     '이 Mac 캐시 폴더에 이미 준비되어 있어요': ('Already cached on this Mac and ready to run', 'この Mac のキャッシュに準備済みです', '已缓存在此 Mac 上，可直接运行'),
     '최초 1회 모델 다운로드(%@) 시간은 네트워크에 따라 추가돼요': ('First-time model download (%@) adds time depending on your network', '初回モデルダウンロード（%@）の時間は通信環境により追加されます', '首次下载模型（%@）的时间视网络情况另计'),
     '현재 곡 예상 소요 시간: %@': ('Estimated for current song: %@', '現在の曲の予想所要時間: %@', '当前歌曲预计用时：%@'),
+    '제한 시간(%lld분)을 넘길 수 있어요 · 설정에서 제한 시간을 늘려 주세요': ('May exceed the %lld-min timeout · Increase timeout in settings', '制限時間（%lld分）を超える可能性があります・設定で延長してください', '可能超过 %lld 分钟超时限制 · 请在设置中延长'),
+    '실행 제한 시간': ('Timeout', '実行の制限時間', '运行超时限制'),
+    '30분 (기본)': ('30 min (default)', '30分（標準）', '30 分钟（默认）'),
+    '60분': ('60 min', '60分', '60 分钟'),
+    '120분 (최대 · 12스템 권장)': ('120 min (max · recommended for 12 stems)', '120分（最大・12ステム推奨）', '120 分钟（最大 · 推荐用于 12 轨）'),
+    '%lld초 (사용자 지정)': ('%lld s (custom)', '%lld秒（カスタム）', '%lld 秒（自定义）'),
 }

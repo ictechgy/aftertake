@@ -1405,6 +1405,11 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "PyTorch ベースの Demucs CLI です。コードは MIT ですが、htdemucs などの公開重みは研究・非商用専用（#327、MUSDB18）のため、商用リリース曲には使えません。",
         "zh-Hans": "基于 PyTorch 的 Demucs CLI。代码为 MIT，但 htdemucs 等公开权重仅限研究和非商业用途（#327、MUSDB18），不能用于商业发行。",
     },
+    "스템 오디오에 손상된 샘플(NaN/Inf)이 있어요: {name}": {
+        "en": "Stem audio contains invalid samples (NaN/Inf): {name}",
+        "ja": "ステム音声に破損したサンプル（NaN/Inf）が含まれています: {name}",
+        "zh-Hans": "分轨音频包含损坏的采样（NaN/Inf）：{name}",
+    },
 }
 
 LANGS = ("en", "ja", "zh-Hans")

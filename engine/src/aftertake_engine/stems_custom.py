@@ -90,7 +90,7 @@ _loading_label = _LOADING_LABEL
 _sep_label = _SEP_LABEL
 _save_label = _SAVE_LABEL
 _DEFAULT_OVERLAP = 0.25
-_VALUE_FLAGS = ("-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap")
+_CLI_LONG_OPTS = ("--ckpt", "--out", "--stems", "--overlap", "--batch-size", "--device", "--format", "--help")
 sys.argv[0] = _exe
 
 
@@ -103,13 +103,28 @@ def _scan_cli_overrides(raw_argv):
         tok = str(args[i])
         if tok == "--":
             break
-        if tok == "--device" or tok.startswith("--device="):
-            user_set_device = True
-        if tok == "--overlap" or tok.startswith("--overlap="):
-            user_set_overlap = True
-        if tok in _VALUE_FLAGS:
+        if tok == "-o":
             i += 2
             continue
+        if tok.startswith("-o") and not tok.startswith("--") and len(tok) > 2:
+            i += 1
+            continue
+        if tok in ("-h", "--help"):
+            i += 1
+            continue
+        if tok.startswith("--") and len(tok) > 2:
+            has_eq = "=" in tok
+            name = tok.split("=", 1)[0] if has_eq else tok
+            matches = [opt for opt in _CLI_LONG_OPTS if opt.startswith(name)]
+            if len(matches) == 1:
+                canon = matches[0]
+                if canon == "--device":
+                    user_set_device = True
+                elif canon == "--overlap":
+                    user_set_overlap = True
+                if canon != "--help" and not has_eq:
+                    i += 2
+                    continue
         i += 1
     return user_set_device, user_set_overlap
 
@@ -121,14 +136,24 @@ def _install_deformer_accel():
     if deformer_cls is None or not hasattr(deformer_cls, "forward"):
         return
 
+    _accel_scope = {"depth": 0}
+
     if hasattr(_dlayers, "RMSNorm") and hasattr(_dlayers.RMSNorm, "forward"):
+        _orig_rmsnorm_forward = _dlayers.RMSNorm.forward
+
         def _safe_rmsnorm(self, x):
+            dev_t = getattr(getattr(x, "device", None), "type", None)
+            if _accel_scope["depth"] <= 0 or dev_t not in ("mps", "cpu"):
+                return _orig_rmsnorm_forward(self, x)
             xf = x.float()
             xf = xf * _torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.eps)
             return (xf * self.scale.float()).to(x.dtype)
+
         _dlayers.RMSNorm.forward = _safe_rmsnorm
 
     if hasattr(_dlayers, "JointAttention") and hasattr(_dlayers.JointAttention, "forward"):
+        _orig_attn_forward = _dlayers.JointAttention.forward
+
         def _safe_sdpa(q, k, v):
             B, H, L, _D = q.shape
             if q.device.type == "mps" and q.dtype in (_torch.float16, _torch.bfloat16):
@@ -146,6 +171,9 @@ def _install_deformer_accel():
             return out
 
         def _patched_attn_forward(self, x, ids):
+            dev_t = getattr(getattr(x, "device", None), "type", None)
+            if _accel_scope["depth"] <= 0 or dev_t not in ("mps", "cpu"):
+                return _orig_attn_forward(self, x, ids)
             B, L, C = x.shape
             H, D = self.num_heads, self.head_dim
             q, k, v = self.qkv(x).chunk(3, dim=-1)
@@ -211,11 +239,15 @@ def _install_deformer_accel():
             return _torch.cat(b_outs, dim=0)
 
         def _run_once(ac_ctx, slot_chunk):
-            with ac_ctx:
-                latent, levels = self._encode(spec)
-                slots = self.bottleneck(latent)
-                stems_spec = _decode_chunked(slots, levels, slot_chunk)
-            return self._istft(stems_spec.float().cpu(), B)[..., :L]
+            _accel_scope["depth"] += 1
+            try:
+                with ac_ctx:
+                    latent, levels = self._encode(spec)
+                    slots = self.bottleneck(latent)
+                    stems_spec = _decode_chunked(slots, levels, slot_chunk)
+                return self._istft(stems_spec.float().cpu(), B)[..., :L]
+            finally:
+                _accel_scope["depth"] -= 1
 
         if dev.type == "mps":
             stems = _run_once(_torch.autocast("mps", dtype=_torch.float16, enabled=True), 4)
@@ -223,8 +255,13 @@ def _install_deformer_accel():
                 stems = _run_once(_torch.autocast("mps", dtype=_torch.bfloat16, enabled=True), 4)
             if not bool(_torch.isfinite(stems).all()):
                 stems = _run_once(_torch.autocast("mps", enabled=False), 4)
+            if not bool(_torch.isfinite(stems).all()):
+                raise RuntimeError("DeFormer produced non-finite samples on MPS")
             return stems
-        return _run_once(_torch.autocast("cpu", enabled=False), 2)
+        stems = _run_once(_torch.autocast("cpu", enabled=False), 2)
+        if not bool(_torch.isfinite(stems).all()):
+            raise RuntimeError("DeFormer produced non-finite samples on CPU")
+        return stems
 
     deformer_cls.forward = _patched_deformer_forward
 
@@ -337,9 +374,19 @@ if _has_hooks:
                 handle = None
             instrumented = False
 
+        def _assert_finite_tensor(res):
+            if _torch is None or not hasattr(_torch, "isfinite") or res is None:
+                return
+            is_t = _torch.is_tensor(res) if hasattr(_torch, "is_tensor") else hasattr(res, "dtype")
+            if not is_t:
+                return
+            if not bool(_torch.isfinite(res).all()):
+                raise RuntimeError("DeFormer produced non-finite samples")
+
         try:
             try:
                 result = _orig_separate_tensor(self, wav)
+                _assert_finite_tensor(result)
             except RuntimeError:
                 model_obj = getattr(self, "model", None)
                 p0 = (
@@ -361,6 +408,7 @@ if _has_hooks:
                 if instrumented:
                     _emit(force=True)
                 result = _orig_separate_tensor(self, wav)
+                _assert_finite_tensor(result)
         finally:
             if handle is not None:
                 try:

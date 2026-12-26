@@ -85,6 +85,7 @@ MANAGED_RUNNERS: tuple[dict[str, Any], ...] = (
         "kind": "deformer",
         "sample_locked": "off",
         "checkpoint": ("deformer_m.pt", DEFORMER_M_SHA256),
+        "default_timeout_seconds": stems_custom.MAX_TIMEOUT,
         "terms_url": "https://huggingface.co/facebook/DeFormer",
         "source_url": "https://github.com/facebookresearch/DeFormer",
         "summary": "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12개 소리로 나누고, AfterTake에는 최대 10개 레인으로 들어와요(기타·건반 세부 파트는 한 레인으로 합쳐요). 샘플 단위로 맞춰지지 않아 리테이크·음정 수정에는 쓸 수 없고, Apple Silicon에서는 Metal(MPS) GPU 가속으로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
@@ -103,6 +104,7 @@ MANAGED_RUNNERS: tuple[dict[str, Any], ...] = (
         "kind": "deformer",
         "sample_locked": "off",
         "checkpoint": ("deformer_s.pt", DEFORMER_S_SHA256),
+        "default_timeout_seconds": stems_custom.MAX_TIMEOUT,
         "terms_url": "https://huggingface.co/facebook/DeFormer",
         "source_url": "https://github.com/facebookresearch/DeFormer",
         "summary": "DeFormer의 경량 모델(46M)이에요. M 모델과 같은 가상환경을 함께 쓰고, 12개 소리를 최대 10개 레인으로 가져와요. 리테이크·음정 수정에는 쓸 수 없고 Apple Silicon에서는 Metal(MPS) GPU 가속으로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.",
@@ -1393,7 +1395,7 @@ def install_managed_runner(
                 "sample_locked": spec["sample_locked"],
                 "terms_url": spec["terms_url"],
                 "commercial_cleared": False,
-                "timeout_seconds": stems_custom.DEFAULT_TIMEOUT,
+                "timeout_seconds": int(spec.get("default_timeout_seconds", stems_custom.DEFAULT_TIMEOUT)),
             })
             receipt = {
                 "schema_version": 1,

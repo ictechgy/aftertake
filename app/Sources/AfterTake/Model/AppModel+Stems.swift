@@ -636,13 +636,14 @@ extension AppModel {
         return trimmed
     }
 
-    func stemTimeEstimate(for target: StemEstimateTarget, quality: String? = nil, runnerArgs: [String] = []) -> StemTimeEstimate {
+    func stemTimeEstimate(for target: StemEstimateTarget, quality: String? = nil, runnerArgs: [String] = [], isManagedRunner: Bool = true) -> StemTimeEstimate {
         StemTimeEstimator.estimate(
             target: target,
             songDuration: meta?.duration,
             quality: quality ?? stemQuality,
             isAppleSilicon: SetupGuideSheet.isAppleSilicon,
-            runnerArgs: runnerArgs
+            runnerArgs: runnerArgs,
+            isManagedRunner: isManagedRunner
         )
     }
 
@@ -685,7 +686,11 @@ extension AppModel {
         splittingStems = true
         let shortName = Self.conciseStemRunnerTitle(runner.name)
         status = String(localized: "커스텀 러너 실행 중: \(shortName)")
-        let estimate = stemTimeEstimate(for: .fromCustomRunner(runner), runnerArgs: runner.args)
+        let estimate = stemTimeEstimate(
+            for: .fromCustomRunner(runner),
+            runnerArgs: runner.args,
+            isManagedRunner: StemTimeEstimator.isManagedDeFormerExecutable(runner.executable)
+        )
         let sl = (sampleLockedOverride?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).flatMap {
             $0.isEmpty ? nil : $0
         }

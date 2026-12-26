@@ -431,7 +431,8 @@ struct CustomStemRunnersSheet: View {
         let p = Self.presentation(for: runner)
         let estimate = model.stemTimeEstimate(
             for: .fromManagedRunner(id: runner.id),
-            runnerArgs: registered?.args ?? runner.default_args
+            runnerArgs: registered?.args ?? runner.default_args,
+            isManagedRunner: registered.map { StemTimeEstimator.isManagedDeFormerExecutable($0.executable) } ?? true
         )
         return EasyGroup {
             VStack(alignment: .leading, spacing: 8) {
@@ -472,6 +473,16 @@ struct CustomStemRunnersSheet: View {
                     }
                     .foregroundStyle(Color(Theme.sub))
                     .padding(.top, 2)
+                    if let reg = registered, let warn = estimate.exceedsTimeoutWarning(timeoutSeconds: reg.timeout_seconds) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(verbatim: warn)
+                                .font(.system(size: 11.5))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .foregroundStyle(Color(Theme.caution))
+                    }
                 }
             }
             .padding(14)
@@ -757,6 +768,38 @@ struct CustomStemRunnersSheet: View {
                             Text("검증 끄기 (off: 정렬만 확인)").tag("off")
                         }
                         .labelsHidden()
+                    }
+
+                    RowDivider()
+
+                    let draftArgs = Self.parsedArgs(argsText)
+                    let draftRunner = CustomStemRunner(
+                        id: selectedID,
+                        name: name.isEmpty ? "runner" : name,
+                        executable: executable.isEmpty ? "tool" : executable,
+                        args: draftArgs
+                    )
+                    let draftEst = model.stemTimeEstimate(
+                        for: .fromCustomRunner(draftRunner),
+                        runnerArgs: draftArgs,
+                        isManagedRunner: StemTimeEstimator.isManagedDeFormerExecutable(executable)
+                    )
+                    fieldBlock("실행 제한 시간") {
+                        Picker("", selection: $timeoutSeconds) {
+                            Text("30분 (기본)").tag(1800)
+                            Text("60분").tag(3600)
+                            Text("120분 (최대 · 12스템 권장)").tag(7200)
+                            if ![1800, 3600, 7200].contains(timeoutSeconds) {
+                                Text(String(localized: "\(timeoutSeconds)초 (사용자 지정)")).tag(timeoutSeconds)
+                            }
+                        }
+                        .labelsHidden()
+                        if !executable.isEmpty, let warn = draftEst.exceedsTimeoutWarning(timeoutSeconds: timeoutSeconds) {
+                            Label(warn, systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Color(Theme.caution))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
 
                     RowDivider()

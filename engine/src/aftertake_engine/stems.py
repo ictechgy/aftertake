@@ -689,6 +689,9 @@ def _publish(project: Project, sr: int, data: dict, audio: dict[str, np.ndarray]
             candidate = {part: stem_dir / f"{part}-{generation}.wav" for part in audio}
             if not any(path.exists() or path.is_symlink() for path in candidate.values()):
                 paths = candidate
+        for part_name, samples in audio.items():
+            if not np.isfinite(samples).all():
+                raise ProjectError(tr("스템 오디오에 손상된 샘플(NaN/Inf)이 있어요: {name}", name=part_name))
         written = []
         try:
             for entry in data["parts"]:
@@ -1068,6 +1071,8 @@ def _import_stem_files(
         all_measured: list[dict] = []
         for f, take, subpart in items:
             raw = decode(f, sr, ch)
+            if not np.isfinite(raw).all():
+                raise ProjectError(tr("스템 오디오에 손상된 샘플(NaN/Inf)이 있어요: {name}", name=f.name))
             m = measure(mix, raw, sr, part)
             m.update(part=part, take=take, source_file=f.name, level_db=round(db(raw) - mix_db, 1))
             by_sub.setdefault(subpart if complementary else None, []).append(m)
