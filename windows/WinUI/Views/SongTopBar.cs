@@ -322,7 +322,7 @@ public sealed partial class MainWindow
                 flyout.Hide();
                 _jobs.Cancel();
                 UpdateFooter();
-                UpdateStemsHud();
+                UpdateStemsHud(rebuild: false);
             });
             cancel.HorizontalAlignment = HorizontalAlignment.Stretch;
             body.Children.Add(cancel);
