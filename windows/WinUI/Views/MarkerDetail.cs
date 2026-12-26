@@ -183,6 +183,7 @@ public sealed partial class MainWindow
         {
             DirectEditSubpageBody(panel, mark, markId, open, cards, fixes, rendering, outside || canRetake);
             MaybeAddStandaloneNoteCard(panel, markId, show: _editingNoteMarkId == markId);
+            if (!_noteMountedThisPage) _note = null;
             return null;
         }
 
@@ -236,6 +237,7 @@ public sealed partial class MainWindow
             ManualPart(panel, mark, markId, open, cards, outside);
 
         MaybeAddStandaloneNoteCard(panel, markId, show: resolved || _editingNoteMarkId == markId);
+        if (!_noteMountedThisPage) _note = null;
         return ShouldHideDecisionBar(mark, markId, fixes.Length, shelved, cards) ? null : DecisionBar(mark, markId);
     }
 

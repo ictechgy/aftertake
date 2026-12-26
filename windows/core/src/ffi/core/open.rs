@@ -83,11 +83,14 @@ impl Core {
         if let Err(e) = app.open_with_force(dir, &mut transport, force) {
             // the song on screen stays: its screen goes back to it
             if let Some(old) = self.lock().session.as_mut() {
-                if let Some((_, active_render, queued)) = saved_old_renders {
-                    app.adopt_detached_renders(active_render.map(|(_, m)| m), queued);
-                }
                 let root = old.root.clone();
                 let _ = app.open_with_force(&root, &mut old.transport, true);
+                if let Some((_, active_render, queued)) = saved_old_renders {
+                    let active_mark = active_render
+                        .filter(|(id, _)| old.app_jobs.contains_key(id))
+                        .map(|(_, m)| m);
+                    app.adopt_detached_renders(active_mark, queued);
+                }
                 old.app = app;
             }
             self.drain_app();
@@ -116,7 +119,10 @@ impl Core {
         let (old, old_beat) = {
             let mut inner = self.lock();
             if let Some((old_root, active_render, queued)) = saved_old_renders {
-                Self::detach_render_state(&mut inner, &old_root, active_render, queued);
+                let live_active = active_render.filter(|(id, _)| {
+                    inner.session.as_ref().is_some_and(|old| old.app_jobs.contains_key(id))
+                });
+                Self::detach_render_state(&mut inner, &old_root, live_active, queued);
             }
             if let Some(pos) = inner.detached_renders.iter().position(|q| q.root == dir) {
                 let q = inner.detached_renders.remove(pos);

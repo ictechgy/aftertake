@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::{CoreError, Result};
-use crate::files::atomic::{replace, temp_path, to_json_text};
+use crate::files::atomic::{replace, temp_path, to_json_text, unlink};
 use crate::model::guard_schema_version;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,41 +99,41 @@ pub(crate) fn publish_json_if_unchanged<T: Serialize + ?Sized>(
         Ok(())
     })();
     if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
+        let _ = unlink(&tmp);
         return Err(err(e));
     }
 
     let current = match read_raw_optional(path) {
         Ok(c) => c,
         Err(e) => {
-            let _ = fs::remove_file(&tmp);
+            let _ = unlink(&tmp);
             return Err(e);
         }
     };
     if current.as_deref() != before {
-        let _ = fs::remove_file(&tmp);
+        let _ = unlink(&tmp);
         return Ok(PublishOutcome::Conflict);
     }
 
     match before {
         None => match fs::hard_link(&tmp, path) {
             Ok(()) => {
-                let _ = fs::remove_file(&tmp);
+                let _ = unlink(&tmp);
                 Ok(PublishOutcome::Published)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&tmp);
+                let _ = unlink(&tmp);
                 Ok(PublishOutcome::Conflict)
             }
             Err(_) => {
                 if path.exists() {
-                    let _ = fs::remove_file(&tmp);
+                    let _ = unlink(&tmp);
                     return Ok(PublishOutcome::Conflict);
                 }
                 match replace(&tmp, path) {
                     Ok(()) => Ok(PublishOutcome::Published),
                     Err(e) => {
-                        let _ = fs::remove_file(&tmp);
+                        let _ = unlink(&tmp);
                         Err(err(e))
                     }
                 }
@@ -152,14 +152,14 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
     let tmp_c = match CString::new(tmp.as_os_str().as_bytes()) {
         Ok(c) => c,
         Err(_) => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             return Err(CoreError::InvalidArgument { message: "invalid temp path".into() });
         }
     };
     let target_c = match CString::new(path.as_os_str().as_bytes()) {
         Ok(c) => c,
         Err(_) => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             return Err(CoreError::InvalidArgument { message: "invalid target path".into() });
         }
     };
@@ -170,7 +170,7 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
     if rc == 0 {
         let swapped = fs::read(tmp);
         if swapped.as_deref().ok() == Some(expected) {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             return Ok(PublishOutcome::Published);
         }
         // Competing external inode landed between check and swap: roll back atomically.
@@ -181,14 +181,14 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
         if back == 0 {
             let post = fs::read(tmp);
             if post.as_deref().ok() == Some(new_bytes) {
-                let _ = fs::remove_file(tmp);
+                let _ = unlink(tmp);
             } else {
                 // An even newer external write arrived during rollback; let it win.
                 let _ = replace(tmp, path);
-                let _ = fs::remove_file(tmp);
+                let _ = unlink(tmp);
             }
         } else {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
         }
         return Ok(PublishOutcome::Conflict);
     }
@@ -196,31 +196,31 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
     let os_err = io::Error::last_os_error();
     match os_err.raw_os_error() {
         Some(libc::ENOENT) => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             Ok(PublishOutcome::Conflict)
         }
         Some(libc::ENOTSUP | libc::EINVAL | libc::EXDEV) => {
             let again = match read_raw_optional(path) {
                 Ok(c) => c,
                 Err(e) => {
-                    let _ = fs::remove_file(tmp);
+                    let _ = unlink(tmp);
                     return Err(e);
                 }
             };
             if again.as_deref() != Some(expected) {
-                let _ = fs::remove_file(tmp);
+                let _ = unlink(tmp);
                 return Ok(PublishOutcome::Conflict);
             }
             match replace(tmp, path) {
                 Ok(()) => Ok(PublishOutcome::Published),
                 Err(e) => {
-                    let _ = fs::remove_file(tmp);
+                    let _ = unlink(tmp);
                     Err(err(e))
                 }
             }
         }
         _ => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             Err(err(os_err))
         }
     }
@@ -232,18 +232,18 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], _new_bytes:
     let again = match read_raw_optional(path) {
         Ok(c) => c,
         Err(e) => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             return Err(e);
         }
     };
     if again.as_deref() != Some(expected) {
-        let _ = fs::remove_file(tmp);
+        let _ = unlink(tmp);
         return Ok(PublishOutcome::Conflict);
     }
     match replace(tmp, path) {
         Ok(()) => Ok(PublishOutcome::Published),
         Err(e) => {
-            let _ = fs::remove_file(tmp);
+            let _ = unlink(tmp);
             Err(err(e))
         }
     }

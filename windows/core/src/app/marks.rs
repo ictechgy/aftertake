@@ -1070,6 +1070,7 @@ impl SongApp {
             return Ok(self.finish_deleted_marks(actual, was_open_id, deck));
         }
         if self.marks_unreadable {
+            self.reload_marks();
             self.push_mark_to_deck(deck);
             self.apply_band(deck);
             return Err("marks_changed");

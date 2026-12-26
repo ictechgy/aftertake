@@ -1593,6 +1593,77 @@ fn queued_render_survives_close_project_and_completes_both_jobs() {
 }
 
 #[test]
+fn reopening_or_switching_project_mid_render_preserves_queued_renders() {
+    let Some(py) = python() else { return };
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","250"],"poll_ms":0}).to_string()).unwrap();
+
+    // 1. Reopen the same project mid-render: active and queued renders re-adopt and finish cleanly.
+    let dir1 = TempDir::new("reopen-mid-render");
+    let root1 = &dir1.0;
+    make_project(root1);
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root1}));
+    let a1 = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b1 = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let j1 = ok(h, json!({"type":"SetCard","mark":a1,"kind":"denoise","on":true,"amount":0.5,"render":true}))["job"].as_u64().unwrap();
+    ok(h, json!({"type":"SetCard","mark":b1,"kind":"denoise","on":true,"amount":0.8,"render":true}));
+    ok(h, json!({"type":"OpenProject","dir":root1}));
+    assert_eq!(ok(h, json!({"type":"GetAppState"}))["rendering_mark"], json!(a1));
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 2);
+
+    let mut done1 = Vec::new();
+    let deadline1 = Instant::now() + Duration::from_secs(20);
+    while done1.len() < 2 && Instant::now() < deadline1 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done1.push((ev["job"].as_u64().unwrap(), ev["mark_id"].as_str().unwrap().to_string()));
+            }
+        }
+        if done1.len() < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert_eq!(done1.len(), 2, "reopened project must finish both renders: {done1:?}");
+    assert_eq!(done1[0], (j1, a1));
+    assert_eq!(done1[1].1, b1);
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
+
+    // 2. Switch to a second project mid-render: detached queue for project 1 finishes both jobs cleanly.
+    let dir2 = TempDir::new("switch-mid-render");
+    let root2 = &dir2.0;
+    make_project(root2);
+    let a2 = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b2 = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let j2 = ok(h, json!({"type":"SetCard","mark":a2,"kind":"denoise","on":true,"amount":0.5,"render":true}))["job"].as_u64().unwrap();
+    ok(h, json!({"type":"SetCard","mark":b2,"kind":"denoise","on":true,"amount":0.8,"render":true}));
+    ok(h, json!({"type":"OpenProject","dir":root2}));
+    assert!(ok(h, json!({"type":"GetAppState"}))["rendering_mark"].is_null());
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 2);
+
+    let mut done2 = Vec::new();
+    let deadline2 = Instant::now() + Duration::from_secs(20);
+    while done2.len() < 2 && Instant::now() < deadline2 {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done2.push((ev["job"].as_u64().unwrap(), ev["mark_id"].as_str().unwrap().to_string()));
+            }
+        }
+        if done2.len() < 2 {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert_eq!(done2.len(), 2, "detached project renders must finish after switching: {done2:?}");
+    assert_eq!(done2[0], (j2, a2));
+    assert_eq!(done2[1].1, b2);
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
 fn checked_delete_and_settings_never_lose_concurrent_external_writes() {
     // 1. Checked DeleteMarks with concurrent replacement on marks.json (with padding to widen publish window).
     for trial in 0..8 {

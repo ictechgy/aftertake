@@ -1439,6 +1439,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         {
             job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview, approvedPreviewStale));
         }
+        catch (CoreException e) when (e.Code == "stale_fixes")
+        {
+            await RefreshStateAsync();
+            string numbers = string.Join(", ", e.Marks);
+            await Alert(title,
+                Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", numbers));
+            return;
+        }
         catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
         {
             await RefreshStateAsync();
