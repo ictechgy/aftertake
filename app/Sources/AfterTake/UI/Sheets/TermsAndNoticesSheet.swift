@@ -109,7 +109,7 @@ struct TermsAndNoticesSheet: View {
                             Text("• SubRoformer 48k (4스템 고품질 · 약 207 MB MLX / ONNX): 코드·가중치 MIT(arXiv:2611.08130)이나 MUSDB18-HQ 100곡과 내부 500곡 학습 데이터 조건 안내 동의가 필요합니다.")
                             Text("• SCNet Base / SCNet-large (4스템 · 약 13 MB / 45 MB): 가중치는 MIT(#35)이나 MUSDB18-HQ(교육·비상업 데이터셋)로 학습되었습니다.")
                             Text("• HTDemucs / HTDemucs-6s (macOS 4·6스템 · 약 160 MB / 105 MB): 코드는 MIT이나 가중치는 연구·과학 목적 전용(#327, sigsep#87)이고, 6스템 모델은 Meta 내부 CC-BY-NC 데이터로도 학습됐습니다. 연구·시험용으로만 쓰고, 상업 음원에는 외부 무손실 WAV 스템을 쓰세요.")
-                            Text("• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, macOS에서는 CPU로 실행돼 시간이 걸립니다.")
+                            Text("• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, Apple Silicon에서는 MPS GPU 가속으로 실행되지만 12트랙 고연산 모델이라 시간이 걸립니다.")
                             Text("• 선택형 외부 러너 (audio-separator MIT · Demucs CLI 코드 MIT, htdemucs 가중치 연구·비상업 전용): 설치 파일에 포함되지 않으며, 동의 시 고정된 버전으로 격리 폴더에 별도 설치됩니다. Demucs CLI로 만든 스템은 항상 비상업·연구용으로 표시되고, audio-separator가 받는 개별 체크포인트 라이선스는 모델별로 직접 확인해야 합니다.")
                             Text("• 기타 온디맨드 모델: RMVPE(MIT · 약 177 MB), Basic Pitch(Apache-2.0 · 약 0.23 MB), Beat This!(MIT · 약 182 MB), LAION CLAP(Apache-2.0 · 약 590 MB) — 해당 분석/검색 기능 실행 시 자동 다운로드됩니다.")
                         }

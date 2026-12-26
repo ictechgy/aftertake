@@ -68,11 +68,168 @@ try:
 except Exception:
     _dinf = None
 
+try:
+    import torch as _torch
+except Exception:
+    _torch = None
+
+try:
+    import torch.nn.functional as _F
+except Exception:
+    _F = None
+
+try:
+    import deformer.model.layers as _dlayers
+    from deformer.model.blocks import PerSlotReadout as _PerSlotReadout
+except Exception:
+    _dlayers = None
+    _PerSlotReadout = None
+
 _exe = _EXE
 _loading_label = _LOADING_LABEL
 _sep_label = _SEP_LABEL
 _save_label = _SAVE_LABEL
+_DEFAULT_OVERLAP = 0.25
+_VALUE_FLAGS = ("-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap")
 sys.argv[0] = _exe
+
+
+def _scan_cli_overrides(raw_argv):
+    user_set_device = False
+    user_set_overlap = False
+    i = 0
+    args = list(raw_argv)
+    while i < len(args):
+        tok = str(args[i])
+        if tok == "--":
+            break
+        if tok == "--device" or tok.startswith("--device="):
+            user_set_device = True
+        if tok == "--overlap" or tok.startswith("--overlap="):
+            user_set_overlap = True
+        if tok in _VALUE_FLAGS:
+            i += 2
+            continue
+        i += 1
+    return user_set_device, user_set_overlap
+
+
+def _install_deformer_accel():
+    if _torch is None or _F is None or _dlayers is None or _PerSlotReadout is None or _dinf is None:
+        return
+    deformer_cls = getattr(_dinf, "DeFormer", None)
+    if deformer_cls is None or not hasattr(deformer_cls, "forward"):
+        return
+
+    if hasattr(_dlayers, "RMSNorm") and hasattr(_dlayers.RMSNorm, "forward"):
+        def _safe_rmsnorm(self, x):
+            xf = x.float()
+            xf = xf * _torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+            return (xf * self.scale.float()).to(x.dtype)
+        _dlayers.RMSNorm.forward = _safe_rmsnorm
+
+    if hasattr(_dlayers, "JointAttention") and hasattr(_dlayers.JointAttention, "forward"):
+        def _safe_sdpa(q, k, v):
+            B, H, L, _D = q.shape
+            if q.device.type == "mps" and q.dtype in (_torch.float16, _torch.bfloat16):
+                step = 256
+            else:
+                max_mat = 8 * 1024 * 1024
+                step = max(1, max_mat // max(1, H * L * L))
+            if step >= B:
+                return _F.scaled_dot_product_attention(q, k, v)
+            out = _torch.empty_like(q)
+            for i in range(0, B, step):
+                out[i:i + step] = _F.scaled_dot_product_attention(
+                    q[i:i + step], k[i:i + step], v[i:i + step]
+                )
+            return out
+
+        def _patched_attn_forward(self, x, ids):
+            B, L, C = x.shape
+            H, D = self.num_heads, self.head_dim
+            q, k, v = self.qkv(x).chunk(3, dim=-1)
+            q = q.view(B, L, H, D).transpose(1, 2)
+            k = k.view(B, L, H, D).transpose(1, 2)
+            v = v.view(B, L, H, D).transpose(1, 2)
+            dt = v.dtype
+            cache = getattr(self, "_at_rope_cache", None)
+            if cache is None or cache[0] != L or cache[1].device != x.device or cache[1].dtype != dt:
+                cos, sin = self.rope(ids)
+                cos = cos.to(dtype=dt, device=x.device)
+                sin = sin.to(dtype=dt, device=x.device)
+                self._at_rope_cache = (L, cos, sin)
+            else:
+                _, cos, sin = cache
+            q = self.rope.rotate(self.q_norm(q).to(dt), cos, sin)
+            k = self.rope.rotate(self.k_norm(k).to(dt), cos, sin)
+            o = _safe_sdpa(q, k, v)
+            return self.out(o.transpose(1, 2).reshape(B, L, C))
+
+        _dlayers.JointAttention.forward = _patched_attn_forward
+
+    _orig_deformer_forward = deformer_cls.forward
+    _required_attrs = ("_stft", "_istft", "_encode", "bottleneck", "fusions", "upsamplers", "_body_autocast", "cfg", "n_slots")
+
+    def _patched_deformer_forward(self, mix_in, additivity_mask=None):
+        if additivity_mask is not None or not all(hasattr(self, attr) for attr in _required_attrs):
+            return _orig_deformer_forward(self, mix_in, additivity_mask)
+        if len(self.fusions) != len(self.upsamplers):
+            return _orig_deformer_forward(self, mix_in, additivity_mask)
+        params = next(self.parameters(), None)
+        if params is None or params.device.type not in ("mps", "cpu"):
+            return _orig_deformer_forward(self, mix_in, additivity_mask)
+
+        dev = params.device
+        B, _, L = mix_in.shape
+        pad = self.cfg.stft_padding()
+        spec = self._stft(_F.pad(mix_in.float().cpu(), (0, pad))).to(device=dev)
+
+        def _decode_chunked(slots_5d, levels, slot_chunk):
+            b_outs = []
+            for b in range(B):
+                for k0 in range(0, self.n_slots, slot_chunk):
+                    k1 = min(self.n_slots, k0 + slot_chunk)
+                    r = k1 - k0
+                    xk = slots_5d[b, k0:k1].permute(0, 3, 1, 2).contiguous()
+                    for fusion, upsample, (skip, sizes, sizes_in) in zip(
+                        self.fusions, self.upsamplers, reversed(levels)
+                    ):
+                        xk = fusion(xk, skip[b:b + 1].expand(r, -1, -1, -1))
+                        if (
+                            isinstance(upsample, _PerSlotReadout)
+                            and hasattr(upsample, "slots")
+                            and len(upsample.slots) == self.n_slots
+                        ):
+                            xk = _torch.stack(
+                                [upsample.slots[k0 + j](xk[j:j + 1], sizes, sizes_in)[0] for j in range(r)],
+                                dim=0,
+                            )
+                        else:
+                            xk = upsample(xk, sizes, sizes_in)
+                    b_outs.append(xk)
+            return _torch.cat(b_outs, dim=0)
+
+        def _run_once(ac_ctx, slot_chunk):
+            with ac_ctx:
+                latent, levels = self._encode(spec)
+                slots = self.bottleneck(latent)
+                stems_spec = _decode_chunked(slots, levels, slot_chunk)
+            return self._istft(stems_spec.float().cpu(), B)[..., :L]
+
+        if dev.type == "mps":
+            stems = _run_once(_torch.autocast("mps", dtype=_torch.float16, enabled=True), 4)
+            if not bool(_torch.isfinite(stems).all()):
+                stems = _run_once(_torch.autocast("mps", dtype=_torch.bfloat16, enabled=True), 4)
+            if not bool(_torch.isfinite(stems).all()):
+                stems = _run_once(_torch.autocast("mps", enabled=False), 4)
+            return stems
+        return _run_once(_torch.autocast("cpu", enabled=False), 2)
+
+    deformer_cls.forward = _patched_deformer_forward
+
+
+_install_deformer_accel()
 
 _has_hooks = (
     _dinf is not None
@@ -84,15 +241,52 @@ _has_hooks = (
 
 if _has_hooks:
     print(_loading_label, flush=True)
-    _state = {"index": 0, "total_inputs": 1, "saved_for": None}
+    _state = {"index": 0, "total_inputs": 1, "saved_for": None, "auto_mps": False}
     _orig_parse_args = getattr(_dcli, "parse_args", None)
     if callable(_orig_parse_args):
         def _patched_parse_args(argv=None):
+            raw_argv = list(sys.argv[1:] if argv is None else argv)
+            user_set_device, user_set_overlap = _scan_cli_overrides(raw_argv)
             parsed = _orig_parse_args(argv)
             inputs = getattr(parsed, "inputs", None) or []
             _state["total_inputs"] = max(1, len(inputs))
+            if not user_set_overlap and hasattr(parsed, "overlap"):
+                parsed.overlap = _DEFAULT_OVERLAP
+            _state["auto_mps"] = False
+            if not user_set_device and hasattr(parsed, "device") and _torch is not None:
+                cuda_ok = False
+                try:
+                    cuda_ok = bool(_torch.cuda.is_available())
+                except Exception:
+                    cuda_ok = False
+                if not cuda_ok:
+                    mps_bk = getattr(getattr(_torch, "backends", None), "mps", None)
+                    mps_ok = False
+                    if mps_bk is not None and callable(getattr(mps_bk, "is_available", None)):
+                        try:
+                            mps_ok = bool(mps_bk.is_available())
+                        except Exception:
+                            mps_ok = False
+                    if mps_ok:
+                        parsed.device = "mps"
+                        _state["auto_mps"] = True
             return parsed
         _dcli.parse_args = _patched_parse_args
+
+    _orig_load_model = getattr(_dinf, "load_model", None) or getattr(_dcli, "load_model", None)
+    if callable(_orig_load_model):
+        def _patched_load_model(checkpoint, device="cpu"):
+            if _state.get("auto_mps") and str(device) == "mps":
+                try:
+                    return _orig_load_model(checkpoint, device)
+                except Exception:
+                    _state["auto_mps"] = False
+                    return _orig_load_model(checkpoint, "cpu")
+            return _orig_load_model(checkpoint, device)
+        if hasattr(_dinf, "load_model") and callable(_dinf.load_model):
+            _dinf.load_model = _patched_load_model
+        if hasattr(_dcli, "load_model") and callable(_dcli.load_model):
+            _dcli.load_model = _patched_load_model
 
     _orig_separate_tensor = _dinf.Separator.separate_tensor
 
@@ -144,7 +338,29 @@ if _has_hooks:
             instrumented = False
 
         try:
-            result = _orig_separate_tensor(self, wav)
+            try:
+                result = _orig_separate_tensor(self, wav)
+            except RuntimeError:
+                model_obj = getattr(self, "model", None)
+                p0 = (
+                    next(model_obj.parameters(), None)
+                    if (model_obj is not None and hasattr(model_obj, "parameters"))
+                    else None
+                )
+                if not (_state.get("auto_mps") and p0 is not None and p0.device.type == "mps"):
+                    raise
+                _state["auto_mps"] = False
+                model_obj.float().to("cpu")
+                if _torch is not None and hasattr(_torch, "mps") and hasattr(_torch.mps, "empty_cache"):
+                    try:
+                        _torch.mps.empty_cache()
+                    except Exception:
+                        pass
+                progress["done"] = 0
+                progress["last"] = None
+                if instrumented:
+                    _emit(force=True)
+                result = _orig_separate_tensor(self, wav)
         finally:
             if handle is not None:
                 try:
@@ -230,6 +446,8 @@ def _prepare_runner_argv_and_env(
         from .stems_runner_install import managed_tier_for_executable
 
         if managed_tier_for_executable(exe) is not None:
+            if _os.IS_MAC:
+                env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
             py_name = "python.exe" if _os.IS_WINDOWS else "python"
             venv_py = exe.with_name(py_name)
             if venv_py.is_file() and _venv_has_deformer(exe):

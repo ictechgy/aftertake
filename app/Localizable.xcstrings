@@ -2867,24 +2867,24 @@
         }
       }
     },
-    "4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. macOS에서는 CPU로 실행돼요.": {
+    "4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. 간편 설치 러너는 Apple Silicon GPU(MPS) 가속을 자동으로 켜요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. The 12 sounds come in as up to 10 lanes (the guitar and keys sub-parts each share a lane). They are not sample-locked, so they cannot be used for retakes or pitch edits. On macOS it runs on the CPU."
+            "value": "4. The 12 sounds come in as up to 10 lanes (the guitar and keys sub-parts each share a lane). They are not sample-locked, so they cannot be used for retakes or pitch edits. Managed installs turn on Apple silicon GPU (MPS) acceleration automatically."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. 12 の音は最大 10 レーンとして取り込まれます（ギター・鍵盤の細かいパートはそれぞれ 1 レーンにまとまります）。サンプル同期されないため、リテイクや音程修正には使えません。macOS では CPU で動作します。"
+            "value": "4. 12 の音は最大 10 レーンとして取り込まれます（ギター・鍵盤の細かいパートはそれぞれ 1 レーンにまとまります）。サンプル同期されないため、リテイクや音程修正には使えません。簡単インストールのランナーは Apple シリコンの GPU（MPS）アクセラレーションを自動で有効にします。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "4. 12 种声音最多以 10 条轨道导入（吉他、键盘的细分声部各合为一条）。由于没有采样同步，不能用于重录或音高修正。在 macOS 上使用 CPU 运行。"
+            "value": "4. 12 种声音最多以 10 条轨道导入（吉他、键盘的细分声部各合为一条）。由于没有采样同步，不能用于重录或音高修正。便捷安装的运行器会自动启用 Apple 芯片 GPU（MPS）加速。"
           }
         }
       }
@@ -4742,6 +4742,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "和 Apple Music 一样，用 Apple 的 AAC 编码器压缩成 256kbps"
+          }
+        }
+      }
+    },
+    "Apple Silicon GPU(MPS) 가속 · 고연산 모델 · 리테이크·음정 편집 미지원 · 상업 발매 불가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple silicon GPU (MPS) · Heavy model · No retake or pitch edit · Non-commercial only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple シリコン GPU（MPS）・高負荷モデル・リテイク／音程編集不可・商用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 芯片 GPU（MPS）· 高算力模型 · 不支持重录与音高编辑 · 不可商用"
+          }
+        }
+      }
+    },
+    "Apple Silicon GPU(MPS) 가속 · 빠른 경량 모델 · 리테이크·음정 편집 미지원 · 상업 발매 불가": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple silicon GPU (MPS) · Fast light model · No retake or pitch edit · Non-commercial only"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple シリコン GPU（MPS）・高速軽量モデル・リテイク／音程編集不可・商用不可"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple 芯片 GPU（MPS）· 快速轻量模型 · 不支持重录与音高编辑 · 不可商用"
           }
         }
       }
@@ -7852,28 +7896,6 @@
         }
       }
     },
-    "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "CPU only on macOS · No retake or pitch edit · Non-commercial only"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS は CPU 実行・リテイク／音程編集不可・商用不可"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "macOS 仅 CPU 运行 · 不支持重录与音高编辑 · 不可商用"
-          }
-        }
-      }
-    },
     "mark.decision.keepOriginal": {
       "comment": "Action button to keep the original audio without applying a fix",
       "extractionState": "extracted_with_value",
@@ -8354,24 +8376,24 @@
         }
       }
     },
-    "• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, macOS에서는 CPU로 실행돼 시간이 걸립니다.": {
+    "• DeFormer (12스템, 외부 러너): 코드·가중치가 CC-BY-NC-4.0(비상업·연구용)이라 설치 파일에 포함되지 않습니다. 무료 오픈소스 버전에서 비상업 조건에 직접 동의한 경우에만 공식 출처에서 사용자 격리 폴더(~/Library/Application Support/AfterTake/runners/)로 설치할 수 있으며, 결과 스템은 항상 비상업 조건으로 표시됩니다. 12개 소리는 최대 10개 레인으로 들어오고 원곡과 샘플 단위로 합이 맞지 않아 리테이크·음정 수정에는 쓸 수 없으며, Apple Silicon에서는 MPS GPU 가속으로 실행되지만 12트랙 고연산 모델이라 시간이 걸립니다.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer (12 stems, external runner): its code and weights are CC-BY-NC-4.0 (non-commercial, research), so they are not included in the installer. In the free open-source build, you can install it from official sources into an isolated folder (~/Library/Application Support/AfterTake/runners/) only after explicitly agreeing to the non-commercial terms; its stems are always marked non-commercial. Its 12 sounds come in as up to 10 lanes and do not add up to the song sample for sample, so they cannot be used for retakes or pitch edits; on macOS it runs on the CPU and takes a while."
+            "value": "• DeFormer (12 stems, external runner): its code and weights are CC-BY-NC-4.0 (non-commercial, research), so they are not included in the installer. In the free open-source build, you can install it from official sources into an isolated folder (~/Library/Application Support/AfterTake/runners/) only after explicitly agreeing to the non-commercial terms; its stems are always marked non-commercial. Its 12 sounds come in as up to 10 lanes and do not add up to the song sample for sample, so they cannot be used for retakes or pitch edits; on Apple silicon it runs with MPS GPU acceleration, though the 12-track model still takes a while."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12ステム、外部ランナー）：コードと重みが CC-BY-NC-4.0（非商用・研究用）のため、インストーラには含まれていません。無料のオープンソース版では、非商用条件に明示的に同意した場合にのみ、公式ソースから隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にインストールでき、生成されたステムは常に非商用条件付きとして表示されます。12 の音は最大 10 レーンとして取り込まれ、原曲とサンプル単位で合計が一致しないため、リテイクや音程修正には使えません。macOS では CPU で動作するため時間がかかります。"
+            "value": "• DeFormer（12ステム、外部ランナー）：コードと重みが CC-BY-NC-4.0（非商用・研究用）のため、インストーラには含まれていません。無料のオープンソース版では、非商用条件に明示的に同意した場合にのみ、公式ソースから隔離フォルダ（~/Library/Application Support/AfterTake/runners/）にインストールでき、生成されたステムは常に非商用条件付きとして表示されます。12 の音は最大 10 レーンとして取り込まれ、原曲とサンプル単位で合計が一致しないため、リテイクや音程修正には使えません。Apple シリコンでは MPS GPU アクセラレーションで動作しますが、12 トラックの高負荷モデルのため時間がかかります。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "• DeFormer（12 轨，外部运行器）：其代码和权重为 CC-BY-NC-4.0（非商业、研究用途），因此不包含在安装包中。在免费开源版本中，仅在您明确同意非商业条款后，才可从官方来源安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/），生成的分轨将始终标记为非商业条件。12 种声音最多以 10 条轨道导入，且与原曲在采样级别上无法相加吻合，因此不能用于重录或音高修正；在 macOS 上使用 CPU 运行，需要一些时间。"
+            "value": "• DeFormer（12 轨，外部运行器）：其代码和权重为 CC-BY-NC-4.0（非商业、研究用途），因此不包含在安装包中。在免费开源版本中，仅在您明确同意非商业条款后，才可从官方来源安装到隔离文件夹（~/Library/Application Support/AfterTake/runners/），生成的分轨将始终标记为非商业条件。12 种声音最多以 10 条轨道导入，且与原曲在采样级别上无法相加吻合，因此不能用于重录或音高修正；在 Apple 芯片上会启用 MPS GPU 加速，但 12 轨模型计算量较大，仍需要一些时间。"
           }
         }
       }

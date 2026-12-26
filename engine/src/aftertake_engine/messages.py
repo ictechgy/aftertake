@@ -1385,15 +1385,15 @@ TABLE: dict[str, dict[str, str]] = {
         "ja": "モデルごとに異なる（実行時に確認）",
         "zh-Hans": "因模型而异（运行时确认）",
     },
-    "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12개 소리로 나누고, AfterTake에는 최대 10개 레인으로 들어와요(기타·건반 세부 파트는 한 레인으로 합쳐요). 샘플 단위로 맞춰지지 않아 리테이크·음정 수정에는 쓸 수 없고, macOS에서는 CPU로 실행돼요(공식 CLI에 MPS 옵션이 아직 없어요). 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
-        "en": "Splits a song into 12 sounds such as drums, bass, vocals, piano, acoustic/electric guitar, winds, keys and strings; in AfterTake they arrive as up to 10 lanes (guitar and keyboard sub-parts share one lane). They are not sample-locked, so they cannot be used for retakes or pitch edits, and on macOS it runs on the CPU (the official CLI has no MPS option yet). Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
-        "ja": "ドラム・ベース・ボーカル・ピアノ・アコースティック/エレキギター・管楽器・鍵盤・弦楽器など 12 の音に分け、AfterTake には最大 10 レーンとして入ります（ギターと鍵盤の細かいパートは 1 レーンにまとめます）。サンプル単位で一致しないためリテイクや音程修正には使えず、macOS では CPU で動作します（公式 CLI にはまだ MPS オプションがありません）。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
-        "zh-Hans": "将歌曲分为鼓、贝斯、人声、钢琴、原声/电吉他、管乐、键盘、弦乐等 12 种声音，在 AfterTake 中最多显示为 10 条轨道（吉他和键盘的细分部分合并为一条）。由于不是采样级对齐，不能用于重录或音高修正；在 macOS 上使用 CPU 运行（官方 CLI 尚无 MPS 选项）。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
+    "드럼·베이스·보컬·피아노·어쿠스틱/일렉 기타·관악·건반·현악 등 12개 소리로 나누고, AfterTake에는 최대 10개 레인으로 들어와요(기타·건반 세부 파트는 한 레인으로 합쳐요). 샘플 단위로 맞춰지지 않아 리테이크·음정 수정에는 쓸 수 없고, Apple Silicon에서는 Metal(MPS) GPU 가속으로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
+        "en": "Splits a song into 12 sounds such as drums, bass, vocals, piano, acoustic/electric guitar, winds, keys and strings; in AfterTake they arrive as up to 10 lanes (guitar and keyboard sub-parts share one lane). They are not sample-locked, so they cannot be used for retakes or pitch edits, and on Apple silicon it runs with Metal (MPS) GPU acceleration. Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
+        "ja": "ドラム・ベース・ボーカル・ピアノ・アコースティック/エレキギター・管楽器・鍵盤・弦楽器など 12 の音に分け、AfterTake には最大 10 レーンとして入ります（ギターと鍵盤の細かいパートは 1 レーンにまとめます）。サンプル単位で一致しないためリテイクや音程修正には使えず、Apple シリコンでは Metal（MPS）GPU アクセラレーションで動作します。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
+        "zh-Hans": "将歌曲分为鼓、贝斯、人声、钢琴、原声/电吉他、管乐、键盘、弦乐等 12 种声音，在 AfterTake 中最多显示为 10 条轨道（吉他和键盘的细分部分合并为一条）。由于不是采样级对齐，不能用于重录或音高修正；在 Apple 芯片上会启用 Metal（MPS）GPU 加速。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
     },
-    "DeFormer의 경량 모델(46M)이에요. M 모델과 같은 가상환경을 함께 쓰고, 12개 소리를 최대 10개 레인으로 가져와요. 리테이크·음정 수정에는 쓸 수 없고 macOS에서는 CPU로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
-        "en": "DeFormer's light model (46M). It shares the M model's environment and brings 12 sounds in as up to 10 lanes. It cannot be used for retakes or pitch edits and runs on the CPU on macOS. Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
-        "ja": "DeFormer の軽量モデル（46M）です。M モデルと同じ仮想環境を共有し、12 の音を最大 10 レーンとして取り込みます。リテイクや音程修正には使えず、macOS では CPU で動作します。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
-        "zh-Hans": "DeFormer 的轻量模型（46M）。与 M 模型共用同一虚拟环境，将 12 种声音最多导入为 10 条轨道。不能用于重录或音高修正，在 macOS 上使用 CPU 运行。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
+    "DeFormer의 경량 모델(46M)이에요. M 모델과 같은 가상환경을 함께 쓰고, 12개 소리를 최대 10개 레인으로 가져와요. 리테이크·음정 수정에는 쓸 수 없고 Apple Silicon에서는 Metal(MPS) GPU 가속으로 실행돼요. 코드와 가중치 모두 CC-BY-NC-4.0 비상업·연구용입니다.": {
+        "en": "DeFormer's light model (46M). It shares the M model's environment and brings 12 sounds in as up to 10 lanes. It cannot be used for retakes or pitch edits, and on Apple silicon it runs with Metal (MPS) GPU acceleration. Code and weights are both CC-BY-NC-4.0, non-commercial research only.",
+        "ja": "DeFormer の軽量モデル（46M）です。M モデルと同じ仮想環境を共有し、12 の音を最大 10 レーンとして取り込みます。リテイクや音程修正には使えず、Apple シリコンでは Metal（MPS）GPU アクセラレーションで動作します。コードと重みはどちらも CC-BY-NC-4.0 の非商用・研究用です。",
+        "zh-Hans": "DeFormer 的轻量模型（46M）。与 M 模型共用同一虚拟环境，将 12 种声音最多导入为 10 条轨道。不能用于重录或音高修正，在 Apple 芯片上会启用 Metal（MPS）GPU 加速。代码和权重均为 CC-BY-NC-4.0，仅限非商业研究用途。",
     },
     "MIT 라이선스 외부 CLI예요. RoFormer·MDX 등 여러 체크포인트를 쓸 수 있고, 각 가중치의 라이선스는 모델마다 직접 확인해야 해요. 설치 중 diffq를 소스에서 빌드하므로 Xcode Command Line Tools가 필요해요.": {
         "en": "An MIT-licensed external CLI. It can use many checkpoints such as RoFormer and MDX; check each model's weights licence yourself. Installing it builds diffq from source, so it needs the Xcode Command Line Tools.",

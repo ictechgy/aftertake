@@ -370,7 +370,7 @@ struct CustomStemRunnersSheet: View {
                 licenseBadge: String(localized: "비상업 CC-BY-NC-4.0"),
                 isRestricted: true,
                 headline: String(localized: "드럼·베이스·보컬·기타·건반·관악·현악 등 12개 악기로 세밀하게 분리해요."),
-                footnote: String(localized: "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
+                footnote: String(localized: "Apple Silicon GPU(MPS) 가속 · 고연산 모델 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
             )
         case "deformer-s":
             return RunnerCardPresentation(
@@ -380,7 +380,7 @@ struct CustomStemRunnersSheet: View {
                 licenseBadge: String(localized: "비상업 CC-BY-NC-4.0"),
                 isRestricted: true,
                 headline: String(localized: "DeFormer의 빠른 경량 모델(46M)이에요. DeFormer-M과 가상환경을 함께 써요."),
-                footnote: String(localized: "macOS CPU 실행 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
+                footnote: String(localized: "Apple Silicon GPU(MPS) 가속 · 빠른 경량 모델 · 리테이크·음정 편집 미지원 · 상업 발매 불가")
             )
         case "audio-separator":
             return RunnerCardPresentation(
@@ -429,7 +429,10 @@ struct CustomStemRunnersSheet: View {
         let registered = Self.managedRegistration(runner, in: model.customStemRunners)
         let sizeGB = String(format: "%.1f GB", Double(runner.approx_size_mb) / 1000.0)
         let p = Self.presentation(for: runner)
-        let estimate = model.stemTimeEstimate(for: .fromManagedRunner(id: runner.id))
+        let estimate = model.stemTimeEstimate(
+            for: .fromManagedRunner(id: runner.id),
+            runnerArgs: registered?.args ?? runner.default_args
+        )
         return EasyGroup {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 6) {
@@ -783,7 +786,7 @@ struct CustomStemRunnersSheet: View {
                     Text("1. 간편 설치를 원하면 위 ‘간편 설치’ 탭에서 동의 후 설치할 수 있어요. 직접 설치한 환경이 있다면 아래 프리셋을 쓰세요.")
                     Text("2. ‘DeFormer 프리셋 채우기’를 누르고, 인자 목록의 /path/to/deformer_m.pt 를 본인 체크포인트 경로로 바꿔요.")
                     Text("3. 나온 스템은 항상 CC-BY-NC-4.0 비상업 조건이 붙은 스템으로 표시돼요. 상업 발매곡에는 쓰지 마세요.")
-                    Text("4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. macOS에서는 CPU로 실행돼요.")
+                    Text("4. 12개 소리는 최대 10개 레인으로 들어오고(기타·건반 세부 파트는 한 레인), 샘플 동기화가 안 되어 리테이크·음정 수정에는 쓸 수 없어요. 간편 설치 러너는 Apple Silicon GPU(MPS) 가속을 자동으로 켜요.")
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(Color(Theme.sub))

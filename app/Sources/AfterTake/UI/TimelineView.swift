@@ -1045,7 +1045,7 @@ struct StemsQuickPopover: View {
             PopoverActionRow(
                 symbol: "terminal",
                 verbatimTitle: String(localized: "\(shortName) 실행"),
-                trailingText: model.stemTimeEstimate(for: .fromCustomRunner(runner)).compactBadgeText,
+                trailingText: model.stemTimeEstimate(for: .fromCustomRunner(runner), runnerArgs: runner.args).compactBadgeText,
                 truncationMode: .tail
             ) {
                 close()

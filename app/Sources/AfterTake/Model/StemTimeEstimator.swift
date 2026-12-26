@@ -158,17 +158,69 @@ enum StemTimeEstimator {
         return required.allSatisfy { fileExists(cacheRoot.appendingPathComponent($0).path) }
     }
 
+    static func parseDeFormerOverrides(from args: [String]) -> (overlap: Double?, forcesCPU: Bool) {
+        let valueFlags: Set<String> = ["-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap"]
+        var overlap: Double? = nil
+        var forcesCPU = false
+        var i = 0
+        while i < args.count {
+            let tok = args[i].trimmingCharacters(in: .whitespacesAndNewlines)
+            if tok == "--" { break }
+            if tok == "--device" {
+                if i + 1 < args.count {
+                    let val = args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    forcesCPU = (val == "cpu")
+                }
+                i += 2
+                continue
+            }
+            if tok.hasPrefix("--device=") {
+                let val = String(tok.dropFirst("--device=".count)).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                forcesCPU = (val == "cpu")
+                i += 1
+                continue
+            }
+            if tok == "--overlap" {
+                if i + 1 < args.count, let parsed = Double(args[i + 1].trimmingCharacters(in: .whitespacesAndNewlines)),
+                   parsed >= 0.0, parsed < 0.96 {
+                    overlap = parsed
+                }
+                i += 2
+                continue
+            }
+            if tok.hasPrefix("--overlap=") {
+                let raw = String(tok.dropFirst("--overlap=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parsed = Double(raw), parsed >= 0.0, parsed < 0.96 {
+                    overlap = parsed
+                }
+                i += 1
+                continue
+            }
+            if valueFlags.contains(tok) {
+                i += 2
+                continue
+            }
+            i += 1
+        }
+        return (overlap, forcesCPU)
+    }
+
     static func estimate(
         target: StemEstimateTarget,
         songDuration: Double?,
         quality: String,
         isAppleSilicon: Bool,
+        runnerArgs: [String] = [],
         cacheRoot: URL = modelCacheRoot(),
         fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) -> StemTimeEstimate {
         let usesRef = (songDuration == nil || (songDuration ?? 0) <= 0)
         let dur = usesRef ? referenceSongDuration : max(15.0, songDuration!)
         let qMult: Double = (quality == "precise") ? 1.95 : 1.0
+        let deformerOverrides = parseDeFormerOverrides(from: runnerArgs)
+        let deformerOverlap = deformerOverrides.overlap ?? 0.25
+        let overlapScale = (1.0 - 0.25) / max(0.05, 1.0 - deformerOverlap)
+        let deformerUsesMPS = isAppleSilicon && !deformerOverrides.forcesCPU
 
         let (lowRate, highRate, lowFixed, highFixed, appliesQuality): (Double, Double, Double, Double, Bool) = {
             switch target {
@@ -188,9 +240,15 @@ enum StemTimeEstimator {
             case .localSix:
                 return (0.08, 0.16, 5.0, 8.0, true)
             case .deformerM:
-                return (1.35, 2.25, 8.0, 14.0, false)
+                let base: (Double, Double, Double, Double) = deformerUsesMPS
+                    ? (4.2, 7.5, 10.0, 20.0)
+                    : (14.0, 24.0, 15.0, 30.0)
+                return (base.0 * overlapScale, base.1 * overlapScale, base.2, base.3, false)
             case .deformerS:
-                return (0.70, 1.20, 6.0, 10.0, false)
+                let base: (Double, Double, Double, Double) = deformerUsesMPS
+                    ? (1.4, 2.6, 8.0, 15.0)
+                    : (4.5, 8.0, 10.0, 20.0)
+                return (base.0 * overlapScale, base.1 * overlapScale, base.2, base.3, false)
             case .demucsCLI:
                 return (0.40, 0.80, 5.0, 9.0, false)
             case .audioSeparator:

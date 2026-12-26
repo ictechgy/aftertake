@@ -1107,3 +1107,309 @@ def test_custom_runner_delayed_split_diagnostic_and_batch_cancel(tmp_path, monke
     assert delivered <= 12, delivered
     assert imported == 0
 
+
+def test_managed_deformer_wrapper_auto_mps_overlap_override_and_cpu_fallback(tmp_path, monkeypatch):
+    import os
+    import venv
+
+    runner_root = tmp_path / "app-support" / "runners"
+    cfg = tmp_path / "app-support" / "stem_runners.json"
+    monkeypatch.setenv("AFTERTAKE_RUNNER_ROOT", str(runner_root))
+    monkeypatch.setenv("AFTERTAKE_STEM_RUNNERS", str(cfg))
+    monkeypatch.setenv("AFTERTAKE_PROJECTS", str(tmp_path / "projects"))
+    p = _song(tmp_path, "deformer-mps", sec=1.0)
+
+    venv_dir = runner_root / "_venvs" / "deformer"
+    venv.EnvBuilder(with_pip=False, symlinks=(os.name != "nt")).create(venv_dir)
+    bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+    site_dir = (
+        (venv_dir / "Lib" / "site-packages")
+        if os.name == "nt"
+        else next((venv_dir / "lib").glob("python*/site-packages"))
+    )
+
+    torch_pkg = site_dir / "torch"
+    torch_pkg.mkdir(parents=True)
+    (torch_pkg / "__init__.py").write_text(
+        "class _MPSBackend:\n"
+        "    @staticmethod\n"
+        "    def is_available(): return True\n"
+        "class backends:\n"
+        "    mps = _MPSBackend()\n"
+        "class cuda:\n"
+        "    @staticmethod\n"
+        "    def is_available(): return False\n"
+        "class mps:\n"
+        "    cleared = 0\n"
+        "    @staticmethod\n"
+        "    def empty_cache(): mps.cleared += 1\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    pkg = site_dir / "deformer"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8", newline="\n")
+    (pkg / "inference.py").write_text(
+        "class _Device:\n"
+        "    def __init__(self, t): self.type = t\n"
+        "class _Param:\n"
+        "    def __init__(self, t): self.device = _Device(t)\n"
+        "class _Cfg:\n"
+        "    segment_samples = 4\n"
+        "class _Arr:\n"
+        "    def __init__(self, path): self.path = path; self.shape = (1, 2, 8)\n"
+        "class _Model:\n"
+        "    def __init__(self, dev):\n"
+        "        self.dev = dev\n"
+        "        self.floated = False\n"
+        "        self._hooks = []\n"
+        "    def parameters(self): return iter([_Param(self.dev)])\n"
+        "    def float(self): self.floated = True; return self\n"
+        "    def to(self, dev): self.dev = dev; return self\n"
+        "    def register_forward_hook(self, fn):\n"
+        "        self._hooks.append(fn)\n"
+        "        class _H:\n"
+        "            def __init__(self, o, f): self.o, self.f = o, f\n"
+        "            def remove(self):\n"
+        "                if self.f in self.o._hooks: self.o._hooks.remove(self.f)\n"
+        "        return _H(self, fn)\n"
+        "    def __call__(self, x):\n"
+        "        for fn in list(self._hooks): fn(self, (x,), None)\n"
+        "        return x\n"
+        "def load_model(ckpt, device='cpu'):\n"
+        "    return _Model(device)\n"
+        "class Separator:\n"
+        "    def __init__(self, model, overlap=0.5, batch_size=1):\n"
+        "        self.cfg = _Cfg(); self.model = model; self.overlap = overlap; self.batch_size = batch_size\n"
+        "        self.attempts = []\n"
+        "    def _window_starts(self, n): return [0, 2, 4, 6]\n"
+        "    def separate_tensor(self, wav):\n"
+        "        self.attempts.append(self.model.dev)\n"
+        "        if self.model.dev == 'mps':\n"
+        "            raise RuntimeError('MPS backend out of memory')\n"
+        "        for _ in range(4): self.model(_Arr(wav.path))\n"
+        "        return wav\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (pkg / "cli.py").write_text(
+        "import argparse, json, shutil\n"
+        "from pathlib import Path\n"
+        "from .inference import Separator, load_model, _Arr\n"
+        "def parse_args(argv=None):\n"
+        "    ap = argparse.ArgumentParser()\n"
+        "    ap.add_argument('inputs', nargs='+')\n"
+        "    ap.add_argument('-o', '--out', required=True)\n"
+        "    ap.add_argument('--device', default='cpu')\n"
+        "    ap.add_argument('--overlap', type=float, default=0.5)\n"
+        "    return ap.parse_args(argv)\n"
+        "def main(argv=None):\n"
+        "    args = parse_args(argv)\n"
+        "    model = load_model('m.pt', args.device)\n"
+        "    sep = Separator(model, overlap=args.overlap)\n"
+        "    sep.separate_tensor(_Arr(args.inputs[0]))\n"
+        "    out = Path(args.out); out.mkdir(parents=True, exist_ok=True)\n"
+        "    shutil.copyfile(args.inputs[0], out / 'vocals.wav')\n"
+        "    shutil.copyfile(args.inputs[0], out / 'drums.wav')\n"
+        "    print('PROBE:' + json.dumps({'device': args.device, 'overlap': args.overlap, 'attempts': sep.attempts, 'floated': model.floated, 'final_dev': model.dev}))\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    exe_name = "deformer-separate.exe" if os.name == "nt" else "deformer-separate"
+    fake_exe = bin_dir / exe_name
+    fake_exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8", newline="\n")
+    if os.name != "nt":
+        os.chmod(fake_exe, 0o755)
+
+    # 1. Default args: auto-selects MPS + overlap 0.25, then falls back cleanly to CPU on RuntimeError.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+        "commercial_cleared": True,
+    })
+    logs1: list[str] = []
+    res1 = stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs1.append)
+    probe1 = json.loads(next(line[len("PROBE:"):] for line in logs1 if line.startswith("PROBE:")))
+    assert probe1 == {
+        "device": "mps",
+        "overlap": 0.25,
+        "attempts": ["mps", "cpu"],
+        "floated": True,
+        "final_dev": "cpu",
+    }
+    assert any(line == "12스템 분리 중… 0% (0/4)" for line in logs1)
+    assert any("12스템 분리 중… 100% (4/4)" in line for line in logs1)
+    assert res1["source"]["license_tier"] == "author_restricted"
+    assert res1["source"]["commercial_safe"] is False
+
+    # 2. Explicit --device cpu and --overlap 0.5 override auto defaults.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["--device", "cpu", "--overlap", "0.5", "-o", "{output_dir}", "{input}"],
+        "sample_locked": "off",
+    })
+    logs2: list[str] = []
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs2.append)
+    probe2 = json.loads(next(line[len("PROBE:"):] for line in logs2 if line.startswith("PROBE:")))
+    assert probe2["device"] == "cpu"
+    assert probe2["overlap"] == 0.5
+    assert probe2["attempts"] == ["cpu"]
+
+    # 3. Value tokens and "--" end-of-options keep defaults untouched.
+    stems_custom.upsert_runner({
+        "id": "deformer-m",
+        "name": "DeFormer-M",
+        "executable": str(fake_exe),
+        "args": ["-o", "{output_dir}", "--", "{input}"],
+        "sample_locked": "off",
+    })
+    logs3: list[str] = []
+    stems_custom.run_custom_stem_runner(p, "deformer-m", log=logs3.append)
+    probe3 = json.loads(next(line[len("PROBE:"):] for line in logs3 if line.startswith("PROBE:")))
+    assert probe3["device"] == "mps"
+    assert probe3["overlap"] == 0.25
+
+
+def test_managed_deformer_wrapper_slot_chunked_attention_and_decoder_equivalence():
+    import contextlib
+    import types
+
+    # Run the real wrapper helpers in an isolated namespace backed by numpy tensors (works on Mac & Windows CI).
+    class _FakeTensor:
+        def __init__(self, arr, device_type="mps"):
+            self.arr = np.asarray(arr)
+            self.dtype = self.arr.dtype
+            self.shape = self.arr.shape
+            self.device = types.SimpleNamespace(type=device_type)
+
+        def float(self):
+            return _FakeTensor(self.arr.astype(np.float32), self.device.type)
+
+        def cpu(self):
+            return _FakeTensor(self.arr, "cpu")
+
+        def to(self, device=None, dtype=None):
+            if dtype is None and isinstance(device, (type, np.dtype)):
+                dtype = device
+                device = None
+            arr = self.arr if dtype is None else self.arr.astype(dtype)
+            dev = self.device.type if device is None else (device.type if hasattr(device, "type") else str(device))
+            return _FakeTensor(arr, dev)
+
+        def permute(self, *dims):
+            return _FakeTensor(np.transpose(self.arr, dims), self.device.type)
+
+        def contiguous(self):
+            return _FakeTensor(np.ascontiguousarray(self.arr), self.device.type)
+
+        def expand(self, *sizes):
+            resolved = tuple(self.arr.shape[i] if s == -1 else s for i, s in enumerate(sizes))
+            return _FakeTensor(np.broadcast_to(self.arr, resolved).copy(), self.device.type)
+
+        def pow(self, p):
+            return _FakeTensor(self.arr ** p, self.device.type)
+
+        def mean(self, dim=-1, keepdim=False):
+            return _FakeTensor(self.arr.mean(axis=dim, keepdims=keepdim), self.device.type)
+
+        def all(self):
+            return bool(np.all(self.arr))
+
+        def __mul__(self, other):
+            rhs = other.arr if isinstance(other, _FakeTensor) else other
+            return _FakeTensor(self.arr * rhs, self.device.type)
+
+        def __add__(self, other):
+            rhs = other.arr if isinstance(other, _FakeTensor) else other
+            return _FakeTensor(self.arr + rhs, self.device.type)
+
+        def __getitem__(self, item):
+            return _FakeTensor(self.arr[item], self.device.type)
+
+    class _FakeRMSNorm:
+        def forward(self, x):
+            return x
+
+    class _FakePerSlotReadout:
+        def __init__(self, n_slots):
+            self.slots = [
+                lambda xk, _sz, _szi, idx=k: xk + float(idx) for k in range(n_slots)
+            ]
+
+    class _FakeDeFormer:
+        def forward(self, mix_in, additivity_mask=None):
+            raise AssertionError("should be replaced")
+
+    fake_torch = types.SimpleNamespace(
+        float16=np.float16,
+        bfloat16=np.float32,
+        rsqrt=lambda t: _FakeTensor(1.0 / np.sqrt(t.arr), t.device.type),
+        cat=lambda ts, dim=0: _FakeTensor(np.concatenate([t.arr for t in ts], axis=dim), ts[0].device.type),
+        stack=lambda ts, dim=0: _FakeTensor(np.stack([t.arr for t in ts], axis=dim), ts[0].device.type),
+        autocast=lambda *_a, **_kw: contextlib.nullcontext(),
+        isfinite=lambda t: _FakeTensor(np.isfinite(t.arr), t.device.type),
+    )
+    fake_F = types.SimpleNamespace(
+        pad=lambda t, pad: _FakeTensor(
+            np.pad(t.arr, [(0, 0)] * (t.arr.ndim - 1) + [(pad[0], pad[1])]), t.device.type
+        ),
+    )
+    fake_layers = types.SimpleNamespace(RMSNorm=_FakeRMSNorm)
+    fake_dinf = types.SimpleNamespace(DeFormer=_FakeDeFormer)
+
+    src = stems_custom._DEFORMER_PROGRESS_WRAPPER
+    start = src.index("def _scan_cli_overrides(")
+    end = src.index("\n_install_deformer_accel()")
+    ns = {
+        "_torch": fake_torch,
+        "_F": fake_F,
+        "_dlayers": fake_layers,
+        "_PerSlotReadout": _FakePerSlotReadout,
+        "_dinf": fake_dinf,
+        "_VALUE_FLAGS": ("-o", "--out", "--ckpt", "--stems", "--format", "--batch-size", "--device", "--overlap"),
+    }
+    exec(src[start:end], ns)
+    ns["_install_deformer_accel"]()
+
+    assert ns["_scan_cli_overrides"](["-o", "--overlap", "--", "--device", "cpu"]) == (False, False)
+    assert ns["_scan_cli_overrides"](["--device=cpu", "--overlap", "0.5", "song.wav"]) == (True, True)
+
+    # _safe_rmsnorm keeps FP16 dtype even when scale is FP32.
+    norm_obj = types.SimpleNamespace(eps=1e-6, scale=_FakeTensor(np.full((4,), 2.0, dtype=np.float32), "mps"))
+    inp = _FakeTensor(np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float16), "mps")
+    out_norm = _FakeRMSNorm.forward(norm_obj, inp)
+    assert out_norm.dtype == np.float16
+    expected = (inp.arr.astype(np.float32) / np.sqrt(np.mean(inp.arr.astype(np.float32) ** 2) + 1e-6) * 2.0).astype(np.float16)
+    assert np.allclose(out_norm.arr, expected, rtol=1e-3, atol=1e-3)
+
+    # Slot-chunked decoder ordering for B=2, K=12 matches [b*12 + k, ...].
+    model = _FakeDeFormer()
+    model.n_slots = 12
+    model.cfg = types.SimpleNamespace(stft_padding=lambda: 0)
+    model.fusions = [lambda xk, skip: xk + skip]
+    model.upsamplers = [_FakePerSlotReadout(12)]
+    model.parameters = lambda: iter([_FakeTensor(np.zeros((1,), dtype=np.float32), "mps")])
+    model._body_autocast = lambda _x: contextlib.nullcontext()
+    model._stft = lambda w: _FakeTensor(w.arr[:, :, :2, None] if w.arr.ndim == 4 else np.broadcast_to(w.arr[:, :, None, :2], (w.shape[0], 2, 1, 2)).copy(), "cpu")
+    model._encode = lambda spec: (spec, [(spec, None, None)])
+    model.bottleneck = lambda _lat: _FakeTensor(
+        np.arange(2 * 12 * 1 * 2 * 2, dtype=np.float32).reshape(2, 12, 1, 2, 2), "mps"
+    )
+    model._istft = lambda stems_spec, n_rows: stems_spec
+    mix = _FakeTensor(np.zeros((2, 2, 2), dtype=np.float32), "cpu")
+    res = model.forward(mix)
+    assert res.shape == (24, 2, 1, 2)
+    ref_slots = model.bottleneck(None).arr
+    for b in range(2):
+        for k in range(12):
+            expected_bk = np.transpose(ref_slots[b, k], (2, 0, 1)) + float(k)
+            assert np.allclose(res.arr[b * 12 + k], expected_bk)
+
+

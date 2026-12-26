@@ -343,13 +343,13 @@ def test_deformer_sample_locked_off_and_honest_catalog(tmp_path: Path, monkeypat
     by_id = {r["id"]: r for r in installer.list_managed_runners()}
     assert by_id["deformer-m"]["sample_locked"] == "off" and by_id["deformer-s"]["sample_locked"] == "off"
     assert by_id["audio-separator"]["sample_locked"] == "auto" and by_id["demucs-cli"]["sample_locked"] == "auto"
-    assert "10" in by_id["deformer-m"]["summary"] and "CPU" in by_id["deformer-m"]["summary"]
+    assert "10" in by_id["deformer-m"]["summary"] and "MPS" in by_id["deformer-m"]["summary"]
     assert by_id["deformer-s"]["approx_size_mb"] == 900 and by_id["deformer-m"]["approx_size_mb"] == 1350
     assert by_id["demucs-cli"]["non_commercial_only"] is True
     assert by_id["demucs-cli"]["default_args"] == ["-n", "htdemucs", "-o", "{output_dir}", "{input}"]
     monkeypatch.setenv("AFTERTAKE_LANG", "en")
     en = {r["id"]: r for r in installer.list_managed_runners()}
-    assert "lanes" in en["deformer-m"]["summary"] and "CPU" in en["deformer-m"]["summary"]
+    assert "lanes" in en["deformer-m"]["summary"] and "MPS" in en["deformer-m"]["summary"]
     assert en["demucs-cli"]["name"].startswith("Demucs CLI (research")
 
 

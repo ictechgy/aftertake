@@ -1542,6 +1542,52 @@ final class EasyTests: ProjectTestCase {
         XCTAssertFalse(cachedEst.formSummaryText.contains("최초 다운로드"))
     }
 
+    func testDeFormerTimeEstimateReflectsMPSOverlapAndCPUArgs() throws {
+        let fm = FileManager.default
+        let emptyCache = fm.temporaryDirectory.appendingPathComponent("aftertake-def-est-\(UUID().uuidString)")
+        try fm.createDirectory(at: emptyCache, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: emptyCache) }
+
+        let defMDefault = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        let defSDefault = StemTimeEstimator.estimate(
+            target: .deformerS, songDuration: 232, quality: "fast", isAppleSilicon: true, cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThanOrEqual(defMDefault.minSeconds, 15 * 60)
+        XCTAssertLessThanOrEqual(defMDefault.maxSeconds, 35 * 60)
+        XCTAssertGreaterThanOrEqual(defSDefault.minSeconds, 5 * 60)
+        XCTAssertLessThan(defSDefault.maxSeconds, defMDefault.minSeconds)
+
+        let defMOverlap05 = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: ["--ckpt", "/tmp/m.pt", "--overlap", "0.5", "{input}", "-o", "{output_dir}"],
+            cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(defMOverlap05.minSeconds, Int(Double(defMDefault.minSeconds) * 1.35))
+
+        let defMCPU = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: ["--device=cpu", "{input}", "-o", "{output_dir}"],
+            cacheRoot: emptyCache
+        )
+        XCTAssertGreaterThan(defMCPU.minSeconds, defMDefault.maxSeconds)
+
+        // End-of-options "--" prevents filenames from being treated as flags.
+        let defMPosix = StemTimeEstimator.estimate(
+            target: .deformerM, songDuration: 232, quality: "fast", isAppleSilicon: true,
+            runnerArgs: ["--", "--device", "cpu", "--overlap", "0.5"],
+            cacheRoot: emptyCache
+        )
+        XCTAssertEqual(defMPosix.minSeconds, defMDefault.minSeconds)
+        XCTAssertEqual(defMPosix.maxSeconds, defMDefault.maxSeconds)
+
+        // Option value tokens (e.g. -o --overlap) are skipped properly.
+        let overrides = StemTimeEstimator.parseDeFormerOverrides(from: ["-o", "--overlap", "--overlap=0.4", "--device", "mps"])
+        XCTAssertEqual(overrides.overlap, 0.4)
+        XCTAssertFalse(overrides.forcesCPU)
+    }
+
     func testStemProgressTimingLiveETAAndDownloadPhaseReset() throws {
         let d = try makeProject("stems-eta")
         let model = AppModel()
