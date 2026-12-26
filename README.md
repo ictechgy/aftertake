@@ -59,18 +59,19 @@ Korean text in the code is the key. After adding or changing text, run `scripts/
 
 ```bash
 scripts/build-lgpl-ffmpeg-mac.sh           # once: build/ffmpeg-lgpl-arm64/bin/ffmpeg (LGPL-2.1+, from source)
-AFTERTAKE_BUILD=2 scripts/package-dmg.sh --version 0.1.0 \
-    --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg   # build/AfterTake-0.1.0-arm64.dmg
+AFTERTAKE_BUILD=6 scripts/package-dmg.sh --version 0.2.0 \
+    --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg   # build/AfterTake-0.2.0-arm64.dmg
 ```
 
 Update checks (Sparkle 2) need one EdDSA key pair, made once; the private key stays in your login keychain:
 
 ```bash
 scripts/make-appcast.sh --init-key          # prints the public key only (back the private key up in Keychain Access)
-scripts/package-dmg.sh --version 0.1.0 --build 5 --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg \
+scripts/package-dmg.sh --version 0.2.0 --build 6 --ffmpeg build/ffmpeg-lgpl-arm64/bin/ffmpeg --require-custom-ffmpeg \
     --sparkle-public-key <public key> --notarize --keychain-profile <profile>
-scripts/make-appcast.sh --dmg build/AfterTake-0.1.0-arm64.dmg \
-    --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v0.1.0/ --out build/appcast.xml
+scripts/make-appcast.sh --dmg build/AfterTake-0.2.0-arm64.dmg \
+    --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v0.2.0/ \
+    --release-notes build/release-notes-0.2.0.md --out build/appcast.xml
 ```
 
 `generate_appcast` signs only a DMG whose app carries the matching `SUPublicEDKey`, so a DMG built without `--sparkle-public-key` gets no appcast (`make-appcast.sh` stops and says so). Upload the DMG and `appcast.xml` to the same GitHub release: the app reads `releases/latest/download/appcast.xml` (`--sparkle-feed-url` changes it). Every build embeds `Sparkle.framework` in `Contents/Frameworks` (`build-app.sh` copies it with `ditto`, adds the `@executable_path/../Frameworks` rpath, drops the build folder's, and checks `otool -L`); Info.plist gets `SUFeedURL`, `SUPublicEDKey` (32-byte Base64, checked), `SUEnableAutomaticChecks`, `SUScheduledCheckInterval` 86400 and `SUEnableSystemProfile` false only when `AFTERTAKE_SPARKLE_FEED_URL` and `AFTERTAKE_SPARKLE_PUBLIC_KEY` are both set. `package-dmg.sh` signs Sparkle inside out (Downloader.xpc, Installer.xpc, Autoupdate, Updater.app, the framework) with the Developer ID, hardened runtime and timestamp, checks each one's TeamIdentifier, and checks that the `/tmp` copy loads Sparkle from its own bundle. `--notarize` refuses `--allow-dirty`, `--allow-gpl-ffmpeg`, `--allow-dev-sign`, `--skip-smoke` and a missing Sparkle key (`--allow-no-sparkle-key` for a release without update checks).

@@ -2687,12 +2687,26 @@ final class EasyTests: ProjectTestCase {
         XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "v0.1.0"))
         XCTAssertFalse(ReleaseNotesCatalog.hasNotes(for: "9.9.9"))
 
+        let all = ReleaseNotesCatalog.catalogEntries()
+        var seenIDs = Set<String>()
+        for entry in all {
+            XCTAssertFalse(entry.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            for item in entry.items {
+                XCTAssertFalse(item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                XCTAssertTrue(seenIDs.insert(item.id).inserted, "duplicate id \(item.id)")
+                XCTAssertFalse(item.symbol.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                XCTAssertFalse(item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                XCTAssertFalse(item.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+
         let v020 = ReleaseNotesCatalog.entries(currentVersion: "0.2.0")
         XCTAssertEqual(v020.primary.version, "0.2.0")
         XCTAssertEqual(
             v020.primary.items.map(\.id),
             ["right-panel", "bulk-and-band", "checkup-stems", "stems-hud-eta", "deformer-mps-runner", "consent-save-stage"]
         )
+        XCTAssertFalse(v020.primary.items.first(where: { $0.id == "stems-hud-eta" })?.detail.contains("상단") ?? true)
         XCTAssertEqual(v020.previous.map(\.version), ["0.1.0"])
 
         let devFallback = ReleaseNotesCatalog.entries(currentVersion: "0.1.0")
@@ -2701,6 +2715,12 @@ final class EasyTests: ProjectTestCase {
         // Never stamp an unauthored future bundle version onto 0.2.0's notes.
         let futureFallback = ReleaseNotesCatalog.entries(currentVersion: "9.9.9")
         XCTAssertEqual(futureFallback.primary.version, "0.2.0")
+
+        // Viewing an older version must list only entries after it, never future updates.
+        let futureEntry = ReleaseNoteEntry(version: "0.3.0", summary: "future", items: [])
+        let sliced = ReleaseNotesCatalog.entries(currentVersion: "0.2.0", catalog: [futureEntry] + all)
+        XCTAssertEqual(sliced.primary.version, "0.2.0")
+        XCTAssertEqual(sliced.previous.map(\.version), ["0.1.0"])
     }
 
     func testStemSeparationConsentSheetSpecsAndHostedRendering() {

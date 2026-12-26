@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 from urllib.parse import quote
@@ -30,6 +31,558 @@ PASS, FAIL, NOT_RUN = "pass", "fail", "not_run"
 EVIDENCE_VERSION = 2                                     # 2: the tree before and after the run, and what was skipped
 POLICY, ACKS = "contract/product/completion-policy.json", "contract/product/acks.json"
 RELEASE_NOTES_MAC = "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift"
+_CANONICAL_SEMVER = re.compile(r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\Z")
+_DECL_STARTERS = frozenset({"static", "enum", "struct", "class", "func", "let", "var", "private", "internal", "public", "fileprivate", "case", "typealias", "init", "extension"})
+
+
+def _is_blank(text: str) -> bool:
+    return not "".join(ch for ch in text if not ch.isspace() and unicodedata.category(ch) != "Cf")
+
+
+def _has_blank_or_cf(text: str) -> bool:
+    return any(ch.isspace() or unicodedata.category(ch) == "Cf" for ch in text)
+
+
+def _semver_tuple(version: str) -> tuple[int, int, int]:
+    a, b, c = version.split(".")
+    return (int(a), int(b), int(c))
+
+
+def _lex_swift(text: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """Character-level Swift lexer handling nested block comments, raw/multiline strings, and standard escapes."""
+    errors: list[str] = []
+    tokens: list[tuple[str, str]] = []
+    n = len(text)
+    i = 0
+
+    def skip_line_comment(pos: int) -> int:
+        nl = text.find("\n", pos + 2)
+        return n if nl < 0 else nl + 1
+
+    def skip_block_comment(pos: int) -> int:
+        depth = 1
+        pos += 2
+        while pos < n and depth > 0:
+            if text.startswith("/*", pos):
+                depth += 1
+                pos += 2
+            elif text.startswith("*/", pos):
+                depth -= 1
+                pos += 2
+            else:
+                pos += 1
+        if depth > 0:
+            errors.append("unclosed block comment")
+        return pos
+
+    def skip_interp(pos: int) -> int:
+        """Advance past balanced `(...)` starting right after `\\(`."""
+        depth = 1
+        while pos < n and depth > 0:
+            if text.startswith("//", pos):
+                pos = skip_line_comment(pos)
+            elif text.startswith("/*", pos):
+                pos = skip_block_comment(pos)
+            elif text[pos] == "#":
+                j = pos
+                while j < n and text[j] == "#":
+                    j += 1
+                if j < n and text[j] == '"':
+                    pos = skip_raw_string(j, j - pos)
+                else:
+                    pos += 1
+            elif text.startswith('"""', pos):
+                pos = skip_multiline_string(pos)
+            elif text[pos] == '"':
+                pos, _, _ = scan_standard_string(pos)
+            elif text[pos] == "(":
+                depth += 1
+                pos += 1
+            elif text[pos] == ")":
+                depth -= 1
+                pos += 1
+            else:
+                pos += 1
+        if depth > 0:
+            errors.append("unclosed string interpolation")
+        return pos
+
+    def skip_raw_string(quote_pos: int, hashes: int) -> int:
+        is_multi = text.startswith('"""', quote_pos)
+        pos = quote_pos + (3 if is_multi else 1)
+        close_delim = ('"""' if is_multi else '"') + ("#" * hashes)
+        esc_delim = "\\" + ("#" * hashes)
+        while pos < n:
+            if not is_multi and text[pos] in ("\n", "\r"):
+                errors.append("unclosed raw string literal")
+                return pos + 1
+            if text.startswith(close_delim, pos):
+                return pos + len(close_delim)
+            if text.startswith(esc_delim, pos):
+                pos += len(esc_delim)
+                if pos < n and text[pos] == "(":
+                    pos = skip_interp(pos + 1)
+                elif pos < n:
+                    pos += 1
+                continue
+            pos += 1
+        errors.append("unclosed raw string literal")
+        return pos
+
+    def skip_multiline_string(pos: int) -> int:
+        pos += 3
+        while pos < n:
+            if text.startswith('"""', pos):
+                return pos + 3
+            if text[pos] == "\\":
+                pos += 1
+                if pos >= n:
+                    break
+                if text[pos] == "(":
+                    pos = skip_interp(pos + 1)
+                else:
+                    pos += 1
+                continue
+            pos += 1
+        errors.append("unclosed multiline string literal")
+        return pos
+
+    def scan_standard_string(pos: int) -> tuple[int, str, bool]:
+        pos += 1
+        chars: list[str] = []
+        interp = False
+        simple = {"0": "\0", "\\": "\\", "t": "\t", "n": "\n", "r": "\r", '"': '"', "'": "'"}
+        while pos < n:
+            ch = text[pos]
+            if ch in ("\n", "\r"):
+                errors.append("unclosed string literal")
+                return pos + 1, "".join(chars), True
+            if ch == '"':
+                return pos + 1, "".join(chars), interp
+            if ch == "\\":
+                pos += 1
+                if pos >= n:
+                    errors.append("unclosed string literal")
+                    return pos, "".join(chars), True
+                esc = text[pos]
+                if esc == "(":
+                    interp = True
+                    pos = skip_interp(pos + 1)
+                    continue
+                if esc in simple:
+                    chars.append(simple[esc])
+                    pos += 1
+                    continue
+                if esc == "u" and pos + 1 < n and text[pos + 1] == "{":
+                    end_brace = text.find("}", pos + 2)
+                    hex_str = text[pos + 2:end_brace] if end_brace >= 0 else ""
+                    if end_brace < 0 or not (1 <= len(hex_str) <= 8) or not all(c in "0123456789abcdefABCDEF" for c in hex_str):
+                        errors.append("invalid \\u{...} escape in string literal")
+                        return (end_brace + 1 if end_brace >= 0 else n), "".join(chars), True
+                    cp = int(hex_str, 16)
+                    if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                        errors.append("invalid Unicode scalar in string literal")
+                    else:
+                        chars.append(chr(cp))
+                    pos = end_brace + 1
+                    continue
+                errors.append(f"unsupported escape sequence \\{esc} in string literal")
+                pos += 1
+                continue
+            chars.append(ch)
+            pos += 1
+        errors.append("unclosed string literal")
+        return pos, "".join(chars), True
+
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            i = skip_line_comment(i)
+        elif text.startswith("/*", i):
+            i = skip_block_comment(i)
+        elif ch == "#":
+            j = i
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                i = skip_raw_string(j, j - i)
+                tokens.append(("OTHER_STRING", ""))
+            else:
+                tokens.append(("OTHER", "#"))
+                i += 1
+        elif text.startswith('"""', i):
+            i = skip_multiline_string(i)
+            tokens.append(("OTHER_STRING", ""))
+        elif ch == '"':
+            i, val, interp = scan_standard_string(i)
+            tokens.append(("INTERP_STRING", "") if interp else ("STRING", val))
+        elif text.startswith("->", i):
+            tokens.append(("PUNCT", "->"))
+            i += 2
+        elif ch in "()[]{}:,=.":
+            tokens.append(("PUNCT", ch))
+            i += 1
+        elif ch == "`":
+            end_bt = text.find("`", i + 1)
+            if end_bt < 0 or end_bt == i + 1 or "\n" in text[i + 1:end_bt]:
+                errors.append("unclosed backtick identifier")
+                i = n if end_bt < 0 else end_bt + 1
+            else:
+                tokens.append(("IDENT", text[i + 1:end_bt]))
+                i = end_bt + 1
+        elif ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (text[j].isalnum() or text[j] == "_"):
+                j += 1
+            tokens.append(("IDENT", text[i:j]))
+            i = j
+        else:
+            tokens.append(("OTHER", ch))
+            i += 1
+    return errors, tokens
+
+
+def _balanced_index(tokens: list[tuple[str, str]], open_idx: int, open_ch: str, close_ch: str) -> int:
+    depth = 1
+    j = open_idx + 1
+    while j < len(tokens) and depth > 0:
+        tok = tokens[j]
+        if tok == ("PUNCT", open_ch):
+            depth += 1
+        elif tok == ("PUNCT", close_ch):
+            depth -= 1
+        j += 1
+    return j - 1 if depth == 0 else -1
+
+
+def _split_top_commas(tokens: list[tuple[str, str]]) -> tuple[Optional[list[list[tuple[str, str]]]], Optional[str]]:
+    if not tokens:
+        return [], None
+    parts: list[list[tuple[str, str]]] = []
+    cur: list[tuple[str, str]] = []
+    depth = 0
+    for tok in tokens:
+        if tok[0] == "PUNCT" and tok[1] in "([{":
+            depth += 1
+            cur.append(tok)
+        elif tok[0] == "PUNCT" and tok[1] in ")]}":
+            depth -= 1
+            cur.append(tok)
+        elif tok == ("PUNCT", ",") and depth == 0:
+            if not cur:
+                return None, "empty element before comma"
+            parts.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        parts.append(cur)
+    return parts, None
+
+
+def _parse_localized_arg(label: str, toks: list[tuple[str, str]]) -> Optional[str]:
+    if (
+        len(toks) == 8
+        and toks[0] == ("IDENT", label)
+        and toks[1] == ("PUNCT", ":")
+        and toks[2] == ("IDENT", "String")
+        and toks[3] == ("PUNCT", "(")
+        and toks[4] == ("IDENT", "localized")
+        and toks[5] == ("PUNCT", ":")
+        and toks[6][0] == "STRING"
+        and toks[7] == ("PUNCT", ")")
+    ):
+        val = toks[6][1]
+        return val if not _is_blank(val) else None
+    return None
+
+
+def _parse_plain_string_arg(label: str, toks: list[tuple[str, str]]) -> Optional[str]:
+    if len(toks) == 3 and toks[0] == ("IDENT", label) and toks[1] == ("PUNCT", ":") and toks[2][0] == "STRING":
+        return toks[2][1]
+    return None
+
+
+def parse_release_notes_catalog(text: Optional[str]) -> tuple[list[str], Optional[dict]]:
+    """Structurally parse ReleaseNotesCatalog from ReleaseNotesSheet.swift."""
+    prefix = f"{RELEASE_NOTES_MAC}: "
+    if text is None:
+        return [f"{prefix}is not there"], None
+    lex_errors, tokens = _lex_swift(text)
+    problems = [f"{prefix}{err}" for err in lex_errors]
+    if problems:
+        return problems, None
+
+    # Locate the unique enum ReleaseNotesCatalog { ... } block.
+    enum_spans: list[tuple[int, int]] = []
+    i = 0
+    while i + 1 < len(tokens):
+        if tokens[i] == ("IDENT", "enum") and tokens[i + 1] == ("IDENT", "ReleaseNotesCatalog"):
+            j = i + 2
+            while j < len(tokens) and tokens[j] != ("PUNCT", "{"):
+                if tokens[j] == ("PUNCT", "}"):
+                    break
+                j += 1
+            if j >= len(tokens) or tokens[j] != ("PUNCT", "{"):
+                return [f"{prefix}ReleaseNotesCatalog enum body is missing"], None
+            end_j = _balanced_index(tokens, j, "{", "}")
+            if end_j < 0:
+                return [f"{prefix}unclosed ReleaseNotesCatalog enum body"], None
+            enum_spans.append((j + 1, end_j))
+            i = end_j + 1
+            continue
+        i += 1
+    if len(enum_spans) != 1:
+        return [f"{prefix}expected exactly 1 enum ReleaseNotesCatalog (found {len(enum_spans)})"], None
+    cat_start, cat_end = enum_spans[0]
+
+    # Walk top-level declarations inside ReleaseNotesCatalog to extract baselineVersion, latestNotesVersion, and catalogEntries().
+    baselines: list[str] = []
+    latests: list[str] = []
+    fn_spans: list[tuple[int, int]] = []
+    p = cat_start
+    while p < cat_end:
+        if tokens[p] == ("PUNCT", "{"):
+            close = _balanced_index(tokens, p, "{", "}")
+            if close < 0 or close >= cat_end:
+                problems.append(f"{prefix}unclosed brace block inside ReleaseNotesCatalog")
+                break
+            p = close + 1
+            continue
+        if (
+            p + 3 < cat_end
+            and tokens[p] == ("IDENT", "static")
+            and tokens[p + 1] == ("IDENT", "let")
+            and tokens[p + 2][0] == "IDENT"
+            and tokens[p + 2][1] in ("baselineVersion", "latestNotesVersion")
+        ):
+            name = tokens[p + 2][1]
+            q = p + 3
+            if q + 1 < cat_end and tokens[q] == ("PUNCT", ":") and tokens[q + 1] == ("IDENT", "String"):
+                q += 2
+            if q + 1 >= cat_end or tokens[q] != ("PUNCT", "=") or tokens[q + 1][0] != "STRING":
+                problems.append(f"{prefix}{name} must be a canonical semver string literal")
+                p = min(q + 1, cat_end)
+                continue
+            val = tokens[q + 1][1]
+            after = tokens[q + 2] if q + 2 < cat_end else None
+            if after is not None and not (
+                after == ("OTHER", ";")
+                or after == ("OTHER", "@")
+                or (after[0] == "IDENT" and after[1] in _DECL_STARTERS)
+            ):
+                problems.append(f"{prefix}{name} must be a plain string literal with no trailing expression")
+                p = q + 2
+                continue
+            (baselines if name == "baselineVersion" else latests).append(val)
+            p = q + 2
+            continue
+        if (
+            p + 7 < cat_end
+            and tokens[p] == ("IDENT", "static")
+            and tokens[p + 1] == ("IDENT", "func")
+            and tokens[p + 2] == ("IDENT", "catalogEntries")
+        ):
+            expect = [("PUNCT", "("), ("PUNCT", ")"), ("PUNCT", "->"), ("PUNCT", "["), ("IDENT", "ReleaseNoteEntry"), ("PUNCT", "]"), ("PUNCT", "{")]
+            if tokens[p + 3:p + 10] != expect:
+                problems.append(f"{prefix}catalogEntries must have signature static func catalogEntries() -> [ReleaseNoteEntry]")
+                break
+            close_fn = _balanced_index(tokens, p + 9, "{", "}")
+            if close_fn < 0 or close_fn >= cat_end:
+                problems.append(f"{prefix}unclosed catalogEntries() body")
+                break
+            fn_spans.append((p + 10, close_fn))
+            p = close_fn + 1
+            continue
+        p += 1
+
+    if len(baselines) != 1 or not _CANONICAL_SEMVER.match(baselines[0]):
+        problems.append(f"{prefix}baselineVersion must be declared once as a canonical semver literal")
+    if len(latests) != 1 or not _CANONICAL_SEMVER.match(latests[0]):
+        problems.append(f"{prefix}latestNotesVersion must be declared once as a canonical semver literal")
+    if len(fn_spans) != 1:
+        problems.append(f"{prefix}expected exactly 1 catalogEntries() function (found {len(fn_spans)})")
+    if problems:
+        return problems, None
+
+    baseline, latest = baselines[0], latests[0]
+    if _semver_tuple(latest) <= _semver_tuple(baseline):
+        problems.append(f"{prefix}latestNotesVersion ({latest}) must be greater than baselineVersion ({baseline})")
+
+    fn_start, fn_end = fn_spans[0]
+    # Reject ReleaseNoteEntry(...) or ReleaseNoteItem(...) anywhere outside catalogEntries().
+    for idx in range(len(tokens) - 1):
+        if fn_start <= idx < fn_end:
+            continue
+        if tokens[idx][0] == "IDENT" and tokens[idx][1] in ("ReleaseNoteEntry", "ReleaseNoteItem") and tokens[idx + 1] == ("PUNCT", "("):
+            problems.append(f"{prefix}unexpected {tokens[idx][1]}(...) outside catalogEntries()")
+
+    seen_ids: set[str] = set()
+
+    def parse_entry_call(arg_tokens: list[tuple[str, str]], label: str) -> Optional[dict]:
+        args, err = _split_top_commas(arg_tokens)
+        if err or args is None or len(args) != 3:
+            problems.append(f"{prefix}{label} must pass exactly (version:, summary:, items:)")
+            return None
+        ver = _parse_plain_string_arg("version", args[0])
+        if ver is None or not _CANONICAL_SEMVER.match(ver):
+            problems.append(f"{prefix}{label} needs a canonical literal semver version")
+            return None
+        summary = _parse_localized_arg("summary", args[1])
+        if summary is None:
+            problems.append(f"{prefix}v{ver} summary must use non-empty String(localized: ...)")
+            return None
+        items_arg = args[2]
+        if len(items_arg) < 4 or items_arg[:3] != [("IDENT", "items"), ("PUNCT", ":"), ("PUNCT", "[")] or items_arg[-1] != ("PUNCT", "]"):
+            problems.append(f"{prefix}v{ver} items must be an array literal of ReleaseNoteItem(...)")
+            return None
+        raw_items, item_err = _split_top_commas(items_arg[3:-1])
+        if item_err or raw_items is None:
+            problems.append(f"{prefix}v{ver} items array is malformed ({item_err})")
+            return None
+        parsed_items: list[dict] = []
+        for idx_item, itoks in enumerate(raw_items, 1):
+            where = f"{prefix}v{ver} item {idx_item}"
+            if len(itoks) < 3 or itoks[0] != ("IDENT", "ReleaseNoteItem") or itoks[1] != ("PUNCT", "(") or itoks[-1] != ("PUNCT", ")"):
+                problems.append(f"{where} must be an explicit ReleaseNoteItem(...) call")
+                continue
+            iargs, ierr = _split_top_commas(itoks[2:-1])
+            if ierr or iargs is None or len(iargs) != 4:
+                problems.append(f"{where} must pass exactly (id:, symbol:, title:, detail:)")
+                continue
+            item_id = _parse_plain_string_arg("id", iargs[0])
+            symbol = _parse_plain_string_arg("symbol", iargs[1])
+            title = _parse_localized_arg("title", iargs[2])
+            detail = _parse_localized_arg("detail", iargs[3])
+            if item_id is None or _is_blank(item_id) or _has_blank_or_cf(item_id):
+                problems.append(f"{where} needs a non-empty id without whitespace")
+            elif item_id in seen_ids:
+                problems.append(f"{where} duplicates id {item_id!r}")
+            else:
+                seen_ids.add(item_id)
+            if symbol is None or _is_blank(symbol) or _has_blank_or_cf(symbol):
+                problems.append(f"{where} needs a non-empty symbol without whitespace")
+            if title is None:
+                problems.append(f"{where} title must use non-empty String(localized: ...)")
+            if detail is None:
+                problems.append(f"{where} detail must use non-empty String(localized: ...)")
+            if item_id and symbol and title is not None and detail is not None:
+                parsed_items.append({"id": item_id, "symbol": symbol, "title": title, "detail": detail})
+        return {"version": ver, "summary": summary, "items": parsed_items}
+
+    fn_tokens = tokens[fn_start:fn_end]
+    bindings: dict[str, dict] = {}
+    returned: Optional[list[dict]] = None
+    used_vars: set[str] = set()
+    q = 0
+    while q < len(fn_tokens):
+        if fn_tokens[q] == ("OTHER", ";"):
+            q += 1
+            continue
+        if fn_tokens[q] == ("IDENT", "let"):
+            if q + 1 >= len(fn_tokens) or fn_tokens[q + 1][0] != "IDENT":
+                problems.append(f"{prefix}invalid let binding inside catalogEntries()")
+                break
+            var_name = fn_tokens[q + 1][1]
+            if var_name in bindings:
+                problems.append(f"{prefix}duplicate binding {var_name!r} inside catalogEntries()")
+                break
+            r = q + 2
+            if r + 1 < len(fn_tokens) and fn_tokens[r] == ("PUNCT", ":") and fn_tokens[r + 1] == ("IDENT", "ReleaseNoteEntry"):
+                r += 2
+            if r + 2 >= len(fn_tokens) or fn_tokens[r] != ("PUNCT", "=") or fn_tokens[r + 1] != ("IDENT", "ReleaseNoteEntry") or fn_tokens[r + 2] != ("PUNCT", "("):
+                problems.append(f"{prefix}binding {var_name!r} must initialize ReleaseNoteEntry(...)")
+                break
+            close_call = _balanced_index(fn_tokens, r + 2, "(", ")")
+            if close_call < 0:
+                problems.append(f"{prefix}unclosed ReleaseNoteEntry(...) for {var_name!r}")
+                break
+            entry = parse_entry_call(fn_tokens[r + 3:close_call], f"entry {var_name}")
+            if entry is not None:
+                bindings[var_name] = entry
+            q = close_call + 1
+            continue
+        is_ret = fn_tokens[q] == ("IDENT", "return")
+        if is_ret or (fn_tokens[q] == ("PUNCT", "[") and not bindings):
+            arr_open = q + 1 if is_ret else q
+            if arr_open >= len(fn_tokens) or fn_tokens[arr_open] != ("PUNCT", "["):
+                problems.append(f"{prefix}catalogEntries() must return an array literal")
+                break
+            arr_close = _balanced_index(fn_tokens, arr_open, "[", "]")
+            if arr_close < 0:
+                problems.append(f"{prefix}unclosed array literal in catalogEntries()")
+                break
+            rest = [tok for tok in fn_tokens[arr_close + 1:] if tok != ("OTHER", ";")]
+            if rest:
+                problems.append(f"{prefix}unexpected tokens after return array in catalogEntries()")
+                break
+            elems, elem_err = _split_top_commas(fn_tokens[arr_open + 1:arr_close])
+            if elem_err or elems is None:
+                problems.append(f"{prefix}malformed return array in catalogEntries() ({elem_err})")
+                break
+            out_entries: list[dict] = []
+            for idx_e, etoks in enumerate(elems, 1):
+                if len(etoks) == 1 and etoks[0][0] == "IDENT":
+                    vname = etoks[0][1]
+                    if vname not in bindings:
+                        problems.append(f"{prefix}unknown entry variable {vname!r} in return array")
+                        continue
+                    if vname in used_vars:
+                        problems.append(f"{prefix}duplicate entry reference {vname!r} in return array")
+                        continue
+                    used_vars.add(vname)
+                    out_entries.append(bindings[vname])
+                elif len(etoks) >= 3 and etoks[0] == ("IDENT", "ReleaseNoteEntry") and etoks[1] == ("PUNCT", "(") and etoks[-1] == ("PUNCT", ")"):
+                    parsed = parse_entry_call(etoks[2:-1], f"entry {idx_e}")
+                    if parsed is not None:
+                        out_entries.append(parsed)
+                else:
+                    problems.append(f"{prefix}return array element {idx_e} must be a bound variable or ReleaseNoteEntry(...)")
+            returned = out_entries
+            break
+        problems.append(f"{prefix}unexpected statement inside catalogEntries()")
+        break
+
+    if returned is None:
+        if not problems:
+            problems.append(f"{prefix}catalogEntries() must return an array of ReleaseNoteEntry values")
+        return problems, None
+    unused = sorted(set(bindings) - used_vars)
+    if unused:
+        problems.append(f"{prefix}unused ReleaseNoteEntry binding(s): {', '.join(unused)}")
+    if len(returned) < 2:
+        problems.append(f"{prefix}need at least 2 ReleaseNoteEntry definitions")
+    for entry in returned:
+        min_items = 3 if entry["version"] == latest else 1
+        if len(entry["items"]) < min_items:
+            problems.append(f"{prefix}v{entry['version']} needs at least {min_items} ReleaseNoteItem entries (got {len(entry['items'])})")
+    for prev, curr in zip(returned, returned[1:]):
+        if _semver_tuple(prev["version"]) <= _semver_tuple(curr["version"]):
+            problems.append(f"{prefix}versions must be strictly descending without duplicates ({prev['version']} before {curr['version']})")
+    if returned and returned[0]["version"] != latest:
+        problems.append(f"{prefix}first entry ({returned[0]['version']}) must match latestNotesVersion ({latest})")
+    if returned and returned[-1]["version"] != baseline:
+        problems.append(f"{prefix}last entry ({returned[-1]['version']}) must match baselineVersion ({baseline})")
+    if problems:
+        return problems, None
+    return [], {"baseline": baseline, "latest": latest, "entries": returned}
+
+
+def release_notes_version_problem(root: Path, version: str, notarize: bool = False) -> Optional[str]:
+    """Validate ReleaseNotesSheet.swift contains a real entry for `version` (and matches latestNotesVersion under notarize)."""
+    path = root / RELEASE_NOTES_MAC
+    if not path.is_file():
+        return f"missing {path}"
+    problems, catalog = parse_release_notes_catalog(path.read_text(encoding="utf-8-sig"))
+    if problems or catalog is None:
+        return problems[0] if problems else f"{RELEASE_NOTES_MAC}: could not parse catalog"
+    if not any(entry["version"] == version for entry in catalog["entries"]):
+        return f"ReleaseNotesSheet.swift has no release notes entry for v{version}: update ReleaseNotesSheet.swift first"
+    if notarize and catalog["latest"] != version:
+        return f"--notarize: ReleaseNotesSheet.swift latestNotesVersion is {catalog['latest']}, not {version}"
+    return None
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # where a first commit began
 FIXED = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")     # the full name of a tree or a commit: it never means anything else later
 HASH = re.compile(r"(?!0+\Z)[0-9a-f]{64}\Z")             # of a file: nothing but zeros is what somebody types who has none
@@ -823,9 +1376,17 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     for gate, files in needed.items():
         forms = rules.forms(gate)
         if release and rules.said(gate, "at_release") == "hard":
-            if gate == "release-notes.mac" and RELEASE_NOTES_MAC not in change.changed:
-                hard.append({"gate": gate, "status": FAIL, "why": f"{change.began[:12]} 뒤에 앱이 바뀌었으나 {RELEASE_NOTES_MAC}가 바뀌지 않음"})
-                continue
+            if gate == "release-notes.mac":
+                new_notes = text_at(change.tree, RELEASE_NOTES_MAC, root)
+                problems, new_cat = parse_release_notes_catalog(new_notes)
+                if problems or new_cat is None:
+                    hard.append({"gate": gate, "status": FAIL, "why": problems[0] if problems else f"{RELEASE_NOTES_MAC}가 없음"})
+                    continue
+                old_notes = text_at(tree_of(change.began, root), RELEASE_NOTES_MAC, root)
+                _, old_cat = parse_release_notes_catalog(old_notes) if old_notes is not None else ([], None)
+                if RELEASE_NOTES_MAC not in change.changed or (old_cat is not None and new_cat == old_cat):
+                    hard.append({"gate": gate, "status": FAIL, "why": f"{change.began[:12]} 뒤에 앱이 바뀌었으나 {RELEASE_NOTES_MAC}의 릴리즈 노트 항목이 바뀌지 않음"})
+                    continue
             state, why = of_owner(gate, change, today, release)
             hard.append({"gate": gate, "status": PASS if state == "ACKED" else NOT_RUN, "why": why})
         elif rules.hard(gate):

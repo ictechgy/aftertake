@@ -3215,7 +3215,7 @@ T: dict[str, tuple[str, str, str]] = {
     '전체 릴리스 노트 (GitHub)…': ('All Release Notes (GitHub)…', 'すべてのリリースノート (GitHub)…', '全部发行说明 (GitHub)…'),
     '중앙 곡 점검 카드 & 빠른 스템 팝오버': ('Centered checkup card & quick Stems popover', '中央チェックカード＆クイック分離メニュー', '居中检查卡片与快捷分轨菜单'),
     '플로팅 스템 진행 카드 · 실시간 진행률과 예상 시간': ('Floating stem progress card · Live % and ETA', 'フローティング進行カード・リアルタイム進捗と予想時間', '悬浮分轨进度卡片 · 实时进度与预计时间'),
-    '화면이 밀리지 않는 상단 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.': ('Shows 0–100% live progress and remaining time in a non-shifting floating card, plus song-duration estimates before separation starts.', '画面がずれない上部の進行カードで 0〜100% の進捗と残り時間を表示し、分離開始前にも曲の長さに合わせた予想所要時間を案内します。', '在不挤占布局的顶部悬浮卡片中显示 0–100% 实时进度与剩余时间，并在开始前按歌曲时长预估用时。'),
+    '화면이 밀리지 않는 플로팅 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.': ('Shows 0–100% live progress and remaining time in a non-shifting floating card, plus song-duration estimates before separation starts.', '画面がずれないフローティング進行カードで 0〜100% の進捗と残り時間を表示し、分離開始前にも曲の長さに合わせた予想所要時間を案内します。', '在不挤占布局的悬浮进度卡片中显示 0–100% 实时进度与剩余时间，并在开始前按歌曲时长预估用时。'),
     'SubRoformer 라이선스 고지': ('SubRoformer license notice', 'SubRoformer ライセンス告知', 'SubRoformer 许可说明'),
     '최근 버전의 바뀐 내용과 새 기능을 다시 볼 수 있어요.': ('Review what changed and new features in recent versions.', '最近のバージョンの変更点と新機能をもう一度確認できます。', '可再次查看近期版本的更新内容与新功能。'),
     '최대 10레인': ('Up to 10 lanes', '最大10レーン', '最多 10 轨'),

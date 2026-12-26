@@ -191,6 +191,11 @@ class Product(Folder):
     def test_release_notes_catalog_is_held_to_versions_and_localized_items(self):
         self.assertEqual(h.check_release_notes(h.ROOT), [])
         good = '''// Reference: https://example.com
+/* outer /* ReleaseNoteEntry(version: "9.9.9", summary: String(localized: "ghost"), items: []) */ still comment */
+let rawDecoy = #"ReleaseNoteEntry(version: "8.8.8", summary: String(localized: "ghost"), items: [])"#
+let multiDecoy = """
+ReleaseNoteItem(id: "ghost", symbol: "x", title: String(localized: "x"), detail: String(localized: "x"))
+"""
 enum ReleaseNotesCatalog {
     static let baselineVersion = "0.1.0"
     static let latestNotesVersion = "0.2.0"
@@ -226,6 +231,13 @@ enum ReleaseNotesCatalog {
             ('                ReleaseNoteItem(id: "three", symbol: "bolt.fill", title: String(localized: "셋"), detail: String(localized: "설명 셋")),\n', "", "at least 3 ReleaseNoteItem"),
             ('id: "two"', 'id: "one"', "duplicates id"),
             ('title: String(localized: "하나 (A)")', 'title: "Raw text"', "title must use non-empty String(localized"),
+            ('ReleaseNoteItem(id: "v010-one"', '.init(id: "v010-one"', "explicit ReleaseNoteItem"),
+            ('return [v020, v010]', 'return [v010, v020]', "strictly descending"),
+            ('String(localized: "설명 둘")', r'String(localized: "\n\t")', "detail must use non-empty String(localized"),
+            ('String(localized: "설명 둘")', r'String(localized: "\u{200B}")', "detail must use non-empty String(localized"),
+            ('version: "0.2.0"', 'version: "0.02.0"', "canonical literal semver"),
+            ('version: "0.1.0"', 'version: baselineVersion', "canonical literal semver"),
+            ('*/ still comment */', 'still unclosed', "unclosed block comment"),
         ):
             self.put(path, good.replace(old, new, 1))
             self.assertFinds(h.check_release_notes(self.root), word)

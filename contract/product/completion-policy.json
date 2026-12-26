@@ -46,7 +46,7 @@
       "soft": ["eyes.mac"]
     },
     "mac-release-notes": {
-      "paths": ["app/Sources/**", "app/Resources/**", "engine/src/**"],
+      "paths": ["app/Sources/**", "app/Resources/**", "app/Localizable.xcstrings", "app/translations.py", "engine/src/**"],
       "not": ["app/Sources/CFFTConvolver/README.md"],
       "hard": [],
       "soft": ["release-notes.mac"]

@@ -99,6 +99,12 @@ WORK=""
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 trap cleanup EXIT
 
+[ -z "$NOTES" ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--release-notes and --allow-no-release-notes cannot be used together"
+[ "$MODE" = dmg ] || [ "$ALLOW_NO_NOTES" -eq 0 ] || die "--allow-no-release-notes is only for --dmg"
+SYS_PY="/usr/bin/python3"
+[ -x "$SYS_PY" ] || SYS_PY="$(command -v python3 || true)"
+[ -n "$SYS_PY" ] || die "python3 not found"
+
 if [ "$MODE" = dmg ]; then
     [ -n "$OUT" ] || die "--dmg needs --out FILE.xml"
     [ -f "$DMG" ] || die "--dmg: no such file: $DMG"
@@ -106,11 +112,19 @@ if [ "$MODE" = dmg ]; then
     case "$OUT" in *.xml) ;; *) die "--out must end in .xml: $OUT" ;; esac
     if [ -n "$NOTES" ]; then
         [ -f "$NOTES" ] || die "--release-notes: no such file: $NOTES"
-        grep -q '[^[:space:]]' "$NOTES" || die "--release-notes is empty: $NOTES"
         case "$NOTES" in
             *.md|*.html|*.txt) ;;
             *) die "--release-notes must be .md, .html or .txt: $NOTES" ;;
         esac
+        "$SYS_PY" -I -c 'import pathlib, sys, unicodedata
+p = pathlib.Path(sys.argv[1])
+try:
+    text = p.read_text(encoding="utf-8-sig")
+except UnicodeDecodeError:
+    sys.exit("make-appcast: --release-notes must be valid UTF-8: " + str(p))
+if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) != "Cf"):
+    sys.exit("make-appcast: --release-notes is empty: " + str(p))
+' "$NOTES"
     elif [ "$ALLOW_NO_NOTES" -ne 1 ]; then
         die "--dmg needs --release-notes FILE.md|.html|.txt (or --allow-no-release-notes for a test run)"
     fi
@@ -124,14 +138,38 @@ if [ "$MODE" = dmg ]; then
     mkdir -p "$ARCHIVES"
     cp "$DMG" "$ARCHIVES/"
     [ -z "$NOTES" ] || cp "$NOTES" "$ARCHIVES/$(basename "$DMG" .dmg).${NOTES##*.}"
-    # the appcast so far, so earlier releases stay listed
-    [ ! -f "$OUT" ] || cp "$OUT" "$ARCHIVES/appcast.xml"
+    # Preserve earlier releases while dropping any stale entry/link for this DMG so Sparkle embeds fresh notes.
+    if [ -f "$OUT" ]; then
+        "$SYS_PY" -I -c 'import pathlib, sys, xml.etree.ElementTree as ET
+src, dst, prefix, dmg_name = sys.argv[1:5]
+ET.register_namespace("sparkle", "http://www.andymatuschak.org/xml-namespaces/sparkle")
+ET.register_namespace("dc", "http://purl.org/dc/elements/1.1/")
+tree = ET.parse(src)
+channel = tree.getroot().find("channel")
+if channel is None:
+    sys.exit("make-appcast: existing appcast has no <channel>: " + src)
+target_url = prefix + dmg_name
+for item in list(channel.findall("item")):
+    enc = item.find("enclosure")
+    url = enc.attrib.get("url", "") if enc is not None else ""
+    if url == target_url or url.endswith("/" + dmg_name):
+        channel.remove(item)
+        continue
+    if url.startswith(prefix):
+        for child in list(item):
+            if child.tag.split("}", 1)[-1] == "releaseNotesLink":
+                item.remove(child)
+if channel.findall("item"):
+    tree.write(dst, encoding="utf-8", xml_declaration=True)
+' "$OUT" "$ARCHIVES/appcast.xml" "$PREFIX" "$(basename "$DMG")"
+    fi
 else
     [ -d "$ARCHIVES" ] || die "--archives-dir: no such folder: $ARCHIVES"
     [ -z "$NOTES" ] || die "--release-notes is for --dmg; in directory mode put <archive name>.md beside each archive"
 fi
 
 "$APPCAST_TOOL" ${account_args[@]+"${account_args[@]}"} ${key_args[@]+"${key_args[@]}"} \
+    --embed-release-notes \
     --download-url-prefix "$PREFIX" --link "https://github.com/ictechgy/aftertake" "$ARCHIVES" \
     || die "generate_appcast failed"
 RESULT="$ARCHIVES/appcast.xml"
@@ -153,6 +191,31 @@ if [ "$MODE" = dmg ]; then
             >/dev/null 2>&1 || die "the EdDSA signature in the appcast does not verify against $DMG"
         echo "sign_update --verify: the appcast's signature matches $DMG_NAME"
     fi
+    "$SYS_PY" -I -c 'import sys, unicodedata, xml.etree.ElementTree as ET
+result, prefix, dmg_name, require_notes = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+root = ET.parse(result).getroot()
+channel = root.find("channel")
+if channel is None:
+    sys.exit("make-appcast: appcast has no <channel>")
+target_url = prefix + dmg_name
+matched = None
+for item in channel.findall("item"):
+    enc = item.find("enclosure")
+    url = enc.attrib.get("url", "") if enc is not None else ""
+    if url == target_url or url.endswith("/" + dmg_name):
+        matched = item
+        break
+if matched is None:
+    sys.exit("make-appcast: appcast has no <item> for " + dmg_name)
+for child in matched:
+    if child.tag.split("}", 1)[-1] == "releaseNotesLink":
+        sys.exit("make-appcast: appcast item for " + dmg_name + " links to an external releaseNotesLink instead of embedding notes")
+if require_notes:
+    desc = matched.find("description")
+    text = desc.text if desc is not None and desc.text is not None else ""
+    if not "".join(c for c in text if not c.isspace() and unicodedata.category(c) != "Cf"):
+        sys.exit("make-appcast: appcast item for " + dmg_name + " has no embedded <description> release notes")
+' "$RESULT" "$PREFIX" "$DMG_NAME" "$([ "$ALLOW_NO_NOTES" -eq 1 ] && echo 0 || echo 1)"
 fi
 if [ -n "$OUT" ]; then
     mkdir -p "$(dirname "$OUT")"
@@ -161,5 +224,9 @@ if [ -n "$OUT" ]; then
 fi
 ITEMS="$(grep -c '<item>' "$RESULT" || true)"
 echo "appcast: $RESULT ($ITEMS item(s), EdDSA-signed enclosures under $PREFIX)"
-echo "Upload it to the GitHub release as appcast.xml beside the DMG; the app reads"
-echo "https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml"
+if [ "$MODE" = dmg ] && [ "$ALLOW_NO_NOTES" -eq 1 ]; then
+    echo "warning: --allow-no-release-notes: test-only appcast without release notes (do not publish)" >&2
+else
+    echo "Upload it to the GitHub release as appcast.xml beside the DMG; the app reads"
+    echo "https://github.com/ictechgy/aftertake/releases/latest/download/appcast.xml"
+fi

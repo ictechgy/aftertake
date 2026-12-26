@@ -1142,10 +1142,53 @@ class Release(Repository):
         self.assertNotEqual(head, empty["git_head"])
 
     def test_a_mac_release_needs_updated_and_freshly_acked_release_notes(self):
+        v020_notes = '''enum ReleaseNotesCatalog {
+    static let baselineVersion = "0.1.0"
+    static let latestNotesVersion = "0.2.0"
+    static func catalogEntries() -> [ReleaseNoteEntry] {
+        let v020 = ReleaseNoteEntry(
+            version: "0.2.0",
+            summary: String(localized: "v0.2.0 summary"),
+            items: [
+                ReleaseNoteItem(id: "a", symbol: "sparkles", title: String(localized: "A"), detail: String(localized: "desc A")),
+                ReleaseNoteItem(id: "b", symbol: "timer", title: String(localized: "B"), detail: String(localized: "desc B")),
+                ReleaseNoteItem(id: "c", symbol: "bolt", title: String(localized: "C"), detail: String(localized: "desc C")),
+            ]
+        )
+        let v010 = ReleaseNoteEntry(
+            version: "0.1.0",
+            summary: String(localized: "v0.1.0 summary"),
+            items: [
+                ReleaseNoteItem(id: "v010-a", symbol: "waveform", title: String(localized: "Base"), detail: String(localized: "desc base")),
+            ]
+        )
+        return [v020, v010]
+    }
+}
+'''
+        v030_notes = v020_notes.replace(
+            'latestNotesVersion = "0.2.0"', 'latestNotesVersion = "0.3.0"', 1
+        ).replace(
+            '        let v020 = ReleaseNoteEntry(',
+            '''        let v030 = ReleaseNoteEntry(
+            version: "0.3.0",
+            summary: String(localized: "v0.3.0 summary"),
+            items: [
+                ReleaseNoteItem(id: "d", symbol: "sparkles", title: String(localized: "D"), detail: String(localized: "desc D")),
+                ReleaseNoteItem(id: "e", symbol: "timer", title: String(localized: "E"), detail: String(localized: "desc E")),
+                ReleaseNoteItem(id: "f", symbol: "bolt", title: String(localized: "F"), detail: String(localized: "desc F")),
+            ]
+        )
+        let v020 = ReleaseNoteEntry(''',
+            1,
+        ).replace('return [v020, v010]', 'return [v030, v020, v010]', 1)
+
         self.policy(lambda p: (
             p["classes"].update({"mac-release-notes": {"paths": ["app/**", "engine/**"], "hard": [], "soft": ["release-notes.mac"]}}),
             p["gates"].update({"release-notes.mac": {"kind": "soft", "level": "OWNER_ACK", "at_release": "hard", "platform": "mac", "why_not_hard": "x"}}),
         ))
+        self.put(c.RELEASE_NOTES_MAC, v020_notes)
+        self.put("app/translations.py", "T = {}\n")
         self.commit()
         self.git("tag", "v0.1.0")
         self.put("app/View.swift", "struct V { var changed = true }\n")
@@ -1167,8 +1210,19 @@ class Release(Repository):
         self.assertEqual(mac_missing["verdict"], "FAIL")
         self.assertEqual(self.of(mac_missing, "release-notes.mac")["status"], "fail")
 
-        # Update ReleaseNotesSheet.swift and ack both gates on that tree.
-        self.put(c.RELEASE_NOTES_MAC, "// updated v0.2.0 notes\n")
+        # A comment-only edit still fails even with fresh ACKs.
+        self.put(c.RELEASE_NOTES_MAC, v020_notes + '// version: "0.3.0", latestNotesVersion = "0.3.0"\n')
+        self.commit()
+        self.acks(
+            c.ack("eyes.mac", "looked", self.tree(), TODAY),
+            c.ack("release-notes.mac", "acked comment only", self.tree(), TODAY),
+        )
+        mac_comment = self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")
+        self.assertEqual(mac_comment["verdict"], "FAIL")
+        self.assertEqual(self.of(mac_comment, "release-notes.mac")["status"], "fail")
+
+        # Update the real Swift catalog and ack both gates on that tree.
+        self.put(c.RELEASE_NOTES_MAC, v030_notes)
         self.commit()
         self.acks(
             c.ack("eyes.mac", "looked", self.tree(), TODAY),
@@ -1176,8 +1230,8 @@ class Release(Repository):
         )
         self.assertEqual(self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")["verdict"], "READY")
 
-        # Any later engine/app edit makes release-notes.mac stale until re-acked.
-        self.put("engine/src/lyrics.py", "a = 2\n")
+        # Any later translation edit makes release-notes.mac stale until re-acked.
+        self.put("app/translations.py", "T = {'k': ('en', 'ja', 'zh')}\n")
         self.commit()
         mac_stale = self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")
         self.assertEqual(mac_stale["verdict"], "INCOMPLETE")
@@ -1498,6 +1552,8 @@ class ThisCheckout(unittest.TestCase):
             ("engine/src/aftertake_engine/master.py", {"listening", "release-notes.mac"}, {"listening"}), ("engine/src/aftertake_engine/stems_local.py", {"listening", "release-notes.mac"}, {"listening", "win-gpu-stems"}),
             ("app/Sources/AfterTake/UI/Theme.swift", {"eyes.mac", "release-notes.mac"}, {"eyes.win"}),     # scripts/export-winui-theme.py makes the Windows colours from it
             ("app/Sources/AfterTake/Model/StemTimeEstimator.swift", {"release-notes.mac"}, set()),
+            ("app/translations.py", {"release-notes.mac"}, set()),
+            ("app/Localizable.xcstrings", {"release-notes.mac"}, set()),
         ):
             self.assertEqual((waits("mac", path), waits("windows", path), waits("all", path)), (mac, windows, mac | windows), path)
         for platform in ("mac", "windows", "all"):

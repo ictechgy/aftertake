@@ -126,7 +126,7 @@ enum ReleaseNotesCatalog {
                     id: "stems-hud-eta",
                     symbol: "timer",
                     title: String(localized: "플로팅 스템 진행 카드 · 실시간 진행률과 예상 시간"),
-                    detail: String(localized: "화면이 밀리지 않는 상단 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.")
+                    detail: String(localized: "화면이 밀리지 않는 플로팅 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.")
                 ),
                 ReleaseNoteItem(
                     id: "deformer-mps-runner",
@@ -171,15 +171,13 @@ enum ReleaseNotesCatalog {
         return [v020, v010]
     }
 
-    static func entries(currentVersion: String?) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
-        let all = catalogEntries()
+    static func entries(currentVersion: String?, catalog: [ReleaseNoteEntry] = catalogEntries()) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
+        let all = catalog.isEmpty ? catalogEntries() : catalog
         let normalizedCurrent = currentVersion.map(stripPrefix).flatMap { $0.isEmpty ? nil : $0 }
         if let normalizedCurrent,
            compareVersions(normalizedCurrent, baselineVersion) == .orderedDescending,
            let idx = all.firstIndex(where: { stripPrefix($0.version) == normalizedCurrent }) {
-            let primary = all[idx]
-            let rest = all.enumerated().compactMap { i, entry in i == idx ? nil : entry }
-            return (primary, rest)
+            return (all[idx], Array(all[(idx + 1)...]))
         }
         return (all[0], Array(all.dropFirst()))
     }

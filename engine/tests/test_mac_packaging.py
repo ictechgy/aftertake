@@ -643,3 +643,185 @@ def test_packaging_and_appcast_refuse_missing_release_notes(tmp_path):
     )
     assert empty.returncode == 1
     assert "--release-notes is empty" in empty.stderr.decode("utf-8")
+
+    bom_md = tmp_path / "bom.md"
+    bom_md.write_bytes(b"\xef\xbb\xbf  \n\t\n")
+    bom = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"), "--dmg", str(dummy_dmg),
+         "--download-url-prefix", "https://example.com/", "--out", str(out_xml),
+         "--release-notes", str(bom_md), "--sparkle-bin", str(sparkle_bin)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert bom.returncode == 1
+    assert "--release-notes is empty" in bom.stderr.decode("utf-8")
+
+    combo = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"), "--dmg", str(dummy_dmg),
+         "--download-url-prefix", "https://example.com/", "--out", str(out_xml),
+         "--release-notes", str(bom_md), "--allow-no-release-notes", "--sparkle-bin", str(sparkle_bin)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert combo.returncode == 1
+    assert "cannot be used together" in combo.stderr.decode("utf-8")
+
+    # Comment-only version mentions must never pass, while valid multi-line Swift syntax passes.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import completion as comp
+    fake_root = tmp_path / "repo"
+    notes_file = fake_root / comp.RELEASE_NOTES_MAC
+    notes_file.parent.mkdir(parents=True)
+    swift_base = '''enum ReleaseNotesCatalog {
+    static let baselineVersion = "0.1.0"
+    static let latestNotesVersion = "0.2.0"
+    static func catalogEntries() -> [ReleaseNoteEntry] {
+        let v020 = ReleaseNoteEntry(
+            version:
+                "0.2.0",
+            summary: String(localized: "summary"),
+            items: [
+                ReleaseNoteItem(id: "a", symbol: "sparkles", title: String(localized: "A"), detail: String(localized: "desc A")),
+                ReleaseNoteItem(id: "b", symbol: "timer", title: String(localized: "B"), detail: String(localized: "desc B")),
+                ReleaseNoteItem(id: "c", symbol: "bolt", title: String(localized: "C"), detail: String(localized: "desc C")),
+            ]
+        )
+        let v010 = ReleaseNoteEntry(
+            version: "0.1.0",
+            summary: String(localized: "base"),
+            items: [
+                ReleaseNoteItem(id: "v010-a", symbol: "waveform", title: String(localized: "Base"), detail: String(localized: "desc base")),
+            ]
+        )
+        return [v020, v010]
+    }
+}
+'''
+    notes_file.write_text(swift_base + '// version: "9.8.7", latestNotesVersion = "9.8.7"\n', encoding="utf-8")
+    assert comp.release_notes_version_problem(fake_root, "9.8.7", notarize=True) is not None
+    assert comp.release_notes_version_problem(fake_root, "0.2.0", notarize=True) is None
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin"
+    or os.uname().machine != "arm64"
+    or not (ROOT / "app/.build/artifacts/sparkle/Sparkle/bin/generate_appcast").is_file()
+    or shutil.which("ssh-keygen") is None,
+    reason="requires Apple silicon macOS with resolved Sparkle tools and ssh-keygen",
+)
+def test_make_appcast_embeds_release_notes_and_replaces_stale_link_on_regeneration(tmp_path):
+    import base64
+    import xml.etree.ElementTree as ET
+
+    def read_ssh_string(buf: bytes, off: int) -> tuple[bytes, int]:
+        ln = struct.unpack_from(">I", buf, off)[0]
+        return buf[off + 4:off + 4 + ln], off + 4 + ln
+
+    # Disposable Ed25519 key pair via built-in ssh-keygen (never touches login keychain).
+    ssh_key = tmp_path / "sparkle_ed25519"
+    subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "", "-f", str(ssh_key), "-q"], check=True)
+    pub_raw = base64.b64decode(ssh_key.with_suffix(".pub").read_text(encoding="ascii").split()[1])
+    ktype, off = read_ssh_string(pub_raw, 0)
+    assert ktype == b"ssh-ed25519"
+    pub_bytes, _ = read_ssh_string(pub_raw, off)
+    assert len(pub_bytes) == 32
+
+    priv_b64 = "".join(
+        line.strip()
+        for line in ssh_key.read_text(encoding="ascii").splitlines()
+        if line and not line.startswith("-----")
+    )
+    priv_raw = base64.b64decode(priv_b64)
+    assert priv_raw.startswith(b"openssh-key-v1\x00")
+    off = len(b"openssh-key-v1\x00")
+    _, off = read_ssh_string(priv_raw, off)  # ciphername
+    _, off = read_ssh_string(priv_raw, off)  # kdfname
+    _, off = read_ssh_string(priv_raw, off)  # kdfoptions
+    nkeys = struct.unpack_from(">I", priv_raw, off)[0]
+    assert nkeys == 1
+    off += 4
+    _, off = read_ssh_string(priv_raw, off)  # public blob
+    priv_blob, _ = read_ssh_string(priv_raw, off)
+    poff = 8  # checkint1 + checkint2
+    pktype, poff = read_ssh_string(priv_blob, poff)
+    assert pktype == b"ssh-ed25519"
+    priv_pub, poff = read_ssh_string(priv_blob, poff)
+    priv64, _ = read_ssh_string(priv_blob, poff)
+    assert priv_pub == pub_bytes and len(priv64) == 64 and priv64[32:] == pub_bytes
+    seed_b64 = base64.b64encode(priv64[:32]).decode("ascii")
+    pub_b64 = base64.b64encode(pub_bytes).decode("ascii")
+    key_file = tmp_path / "ed25519.key"
+    key_file.write_text(seed_b64 + "\n", encoding="utf-8")
+
+    # Minimal ad-hoc signed .app inside a DMG.
+    stage = tmp_path / "stage"
+    app = stage / "Review.app"
+    macos = app / "Contents" / "MacOS"
+    macos.mkdir(parents=True)
+    exe = macos / "Review"
+    exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    exe.chmod(0o755)
+    (app / "Contents" / "Info.plist").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+        '<plist version="1.0"><dict>'
+        '<key>CFBundleExecutable</key><string>Review</string>'
+        '<key>CFBundleIdentifier</key><string>com.example.Review</string>'
+        '<key>CFBundleName</key><string>Review</string>'
+        '<key>CFBundlePackageType</key><string>APPL</string>'
+        '<key>CFBundleShortVersionString</key><string>0.2.0</string>'
+        '<key>CFBundleVersion</key><string>6</string>'
+        '<key>LSMinimumSystemVersion</key><string>15.0</string>'
+        f'<key>SUPublicEDKey</key><string>{pub_b64}</string>'
+        '</dict></plist>\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+    dmg = tmp_path / "Review-0.2.0.dmg"
+    subprocess.run(
+        ["hdiutil", "create", "-volname", "Review", "-srcfolder", str(stage), "-ov", "-format", "UDZO", str(dmg)],
+        check=True, capture_output=True,
+    )
+    subprocess.run(["codesign", "--force", "--sign", "-", str(dmg)], check=True, capture_output=True)
+
+    # Stub only `xcrun stapler` so real Sparkle tools run against the ad-hoc DMG.
+    stub_bin = tmp_path / "stub-bin"
+    stub_bin.mkdir()
+    xcrun = stub_bin / "xcrun"
+    xcrun.write_text('#!/bin/sh\nif [ "$1" = stapler ]; then exit 0; fi\nexec /usr/bin/xcrun "$@"\n', encoding="utf-8")
+    xcrun.chmod(0o755)
+    env = {**os.environ, "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+    out_xml = tmp_path / "appcast.xml"
+    prefix = "https://example.invalid/releases/download/v0.2.0/"
+    notes1 = tmp_path / "notes1.md"
+    notes1.write_text("## First notes\n- Embedded item one\n", encoding="utf-8")
+    notes2 = tmp_path / "notes2.md"
+    notes2.write_text("## Updated notes\n- Embedded item two\n", encoding="utf-8")
+
+    # Seed an existing appcast with a stale releaseNotesLink for the same DMG before run 1.
+    out_xml.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">'
+        '<channel><title>Review</title><item>'
+        '<title>0.2.0</title>'
+        f'<sparkle:releaseNotesLink>{prefix}Review-0.2.0.md</sparkle:releaseNotesLink>'
+        f'<enclosure url="{prefix}Review-0.2.0.dmg" sparkle:version="6" sparkle:shortVersionString="0.2.0" length="1" type="application/octet-stream"/>'
+        '</item></channel></rss>\n',
+        encoding="utf-8",
+    )
+
+    for notes, expected in ((notes1, "Embedded item one"), (notes2, "Embedded item two")):
+        res = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"),
+             "--dmg", str(dmg), "--download-url-prefix", prefix,
+             "--release-notes", str(notes), "--ed-key-file", str(key_file),
+             "--out", str(out_xml)],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert res.returncode == 0, res.stderr.decode("utf-8") + res.stdout.decode("utf-8")
+        channel = ET.parse(out_xml).getroot().find("channel")
+        assert channel is not None
+        items = channel.findall("item")
+        assert len(items) == 1
+        assert not any(child.tag.split("}", 1)[-1] == "releaseNotesLink" for child in items[0])
+        desc = items[0].find("description")
+        assert desc is not None and desc.text and expected in desc.text
