@@ -684,6 +684,251 @@ def test_package_dmg_notary_api_key_validation_and_redaction(tmp_path):
     assert tuple(c.split(" ", 1)[0] for c in cmds) == RELEASE_WORDS
     assert good_id not in out and str(key_file) not in out
 
+    for idx, argv in enumerate((
+        ["--notary-key=" + str(key_file)],
+        ["--notary-key-id=" + good_id],
+        ["--notary-issuer=" + good_issuer],
+        ["-x" + good_id],
+        [good_id],
+        ["--notary-key", "--notary-key-id", good_id],
+        ["--notary-key-id", "--notary-issuer", good_issuer],
+    )):
+        folder = tmp_path / f"parser-redact-{idx}"
+        folder.mkdir()
+        done = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "package-dmg.sh"), *argv],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(folder), "TMPDIR": str(folder)},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert done.returncode == 2, (idx, done.returncode)
+        combined = (done.stdout + done.stderr).decode("utf-8")
+        assert good_id not in combined and good_issuer not in combined and str(key_file) not in combined
+
+    multi_id = f"{good_id}\nevil"
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", multi_id], "multi-id")
+    assert "--notary-key-id must be 4-32 ASCII letters or digits" in out and not cmds
+    assert good_id not in out and "evil" not in out
+
+    multi_issuer = f"{good_issuer}\nevil"
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", good_id, "--notary-issuer", multi_issuer], "multi-issuer")
+    assert "--notary-issuer must be a UUID" in out and not cmds
+    assert good_id not in out and good_issuer not in out and "evil" not in out
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
+def test_package_dmg_notarize_end_to_end_path_resolution_and_stream_redaction(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "app" / "Resources").mkdir(parents=True)
+    (repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets").mkdir(parents=True)
+    shutil.copy2(ROOT / "scripts" / "package-dmg.sh", repo / "scripts" / "package-dmg.sh")
+    (repo / "scripts" / "package-dmg.sh").chmod(0o755)
+    shutil.copy2(ROOT / "scripts" / "completion.py", repo / "scripts" / "completion.py")
+    shutil.copy2(ROOT / "scripts" / "fewer.py", repo / "scripts" / "fewer.py")
+    shutil.copy2(ROOT / "app" / "Resources" / "AfterTake.entitlements", repo / "app" / "Resources" / "AfterTake.entitlements")
+    shutil.copy2(ROOT / "app" / "Resources" / "AfterTakeEngine.entitlements", repo / "app" / "Resources" / "AfterTakeEngine.entitlements")
+    shutil.copy2(
+        ROOT / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift",
+        repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift",
+    )
+
+    (repo / "scripts" / "harness.py").write_text(
+        "import sys\n"
+        "if 'previous-release' in sys.argv:\n"
+        "    print('9' * 40)\n"
+        "elif 'completion-status' in sys.argv:\n"
+        "    print('completion=PASS')\n"
+        "else:\n"
+        "    print('READY')\n",
+        encoding="utf-8",
+    )
+    (repo / "scripts" / "build-app.sh").write_text(
+        "#!/bin/bash\nset -euo pipefail\nOUT=''\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  if [ \"$1\" = --out ]; then OUT=\"$2\"; shift 2; else shift; fi\n"
+        "done\n"
+        "mkdir -p \"$OUT/Contents/MacOS\" \"$OUT/Contents/Resources\" "
+        "\"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/Resources\" "
+        "\"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Downloader.xpc\" "
+        "\"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc\" "
+        "\"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app\"\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > \"$OUT/Contents/MacOS/AfterTake\"\n"
+        "chmod +x \"$OUT/Contents/MacOS/AfterTake\"\n"
+        "printf 'stub\\n' > \"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/Sparkle\"\n"
+        "printf 'stub\\n' > \"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate\"\n"
+        "printf 'ok\\n' > \"$OUT/Contents/Resources/LICENSE\"\n"
+        "printf 'ok\\n' > \"$OUT/Contents/Resources/THIRD_PARTY_NOTICES.md\"\n"
+        "cat > \"$OUT/Contents/Frameworks/Sparkle.framework/Versions/B/Resources/Info.plist\" << 'PLIST'\n"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>2.11.0</string></dict></plist>\n"
+        "PLIST\n"
+        "python3 -c 'import os, plistlib, sys; p = {"
+        "\"CFBundleIdentifier\": \"com.coden.AfterTake\", "
+        "\"CFBundleVersion\": \"6\", "
+        "\"AfterTakeBundledRelease\": True, "
+        "\"SUFeedURL\": os.environ[\"AFTERTAKE_SPARKLE_FEED_URL\"], "
+        "\"SUPublicEDKey\": os.environ[\"AFTERTAKE_SPARKLE_PUBLIC_KEY\"], "
+        "\"SUEnableSystemProfile\": False, "
+        "\"SUEnableAutomaticChecks\": True, "
+        "\"SUScheduledCheckInterval\": 86400}; "
+        "open(sys.argv[1], \"wb\").write(plistlib.dumps(p))' \"$OUT/Contents/Info.plist\"\n",
+        encoding="utf-8",
+    )
+    (repo / "scripts" / "build-app.sh").chmod(0o755)
+
+    (repo / "scripts" / "bundle-mac-engine.py").write_text(
+        "import json, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[0] == '--out':\n"
+        "    out = pathlib.Path(args[1])\n"
+        "    (out / 'python' / 'bin').mkdir(parents=True)\n"
+        "    (out / 'licenses' / 'ffmpeg').mkdir(parents=True)\n"
+        "    py = out / 'python' / 'bin' / 'python3.12'\n"
+        "    py.write_text('#!/bin/sh\\nexit 0\\n', encoding='utf-8'); py.chmod(0o755)\n"
+        "    (out / 'python' / 'bin' / 'python3').symlink_to('python3.12')\n"
+        "    lib = out / 'libfake.dylib'\n"
+        "    lib.write_bytes(b'stub')\n"
+        "    (out / 'licenses' / 'ffmpeg' / 'BUILDINFO.json').write_text('{}', encoding='utf-8')\n"
+        "    (out / 'licenses' / 'ffmpeg' / 'COPYING.LGPLv2.1').write_text('LGPL', encoding='utf-8')\n"
+        "    (out / 'THIRD_PARTY_PYTHON.md').write_text('ok', encoding='utf-8')\n"
+        "    (out / 'bundle-manifest.json').write_text(json.dumps({'ffmpeg_license': 'LGPL-2.1+', 'ffmpeg_version': '8.1.4', 'ffmpeg_custom': True, 'git_commit': 'abc', 'git_dirty': False}), encoding='utf-8')\n"
+        "elif args[0] == '--list-macho':\n"
+        "    out = pathlib.Path(args[1])\n"
+        "    sys.stdout.buffer.write(str(out / 'libfake.dylib').encode() + b'\\0' + str(out / 'python' / 'bin' / 'python3.12').encode() + b'\\0')\n"
+        "elif args[0] in ('--refresh-manifest', '--verify'):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    xcrun_log = tmp_path / "xcrun.log"
+    for name, body in {
+        "gh": "#!/bin/sh\nexit 0\n",
+        "git": "#!/bin/sh\nif [ \"$2\" = rev-parse ] || [ \"$3\" = rev-parse ]; then echo abcdef; fi\nexit 0\n",
+        "security": "#!/bin/sh\necho '  1) AAAA \"Developer ID Application: Test (TEAM123456)\"'\n",
+        "codesign": "#!/bin/sh\nif [ \"$1\" = -d ] && [ \"$2\" = --verbose=2 ]; then echo 'TeamIdentifier=TEAM123456'; echo 'flags=0x10000(runtime)'; exit 0; fi\nif [ \"$1\" = -d ]; then exit 0; fi\nexit 0\n",
+        "otool": "#!/bin/sh\nif [ \"$1\" = -L ]; then echo '\t@rpath/Sparkle.framework/Versions/B/Sparkle (compatibility version 1.0.0)'; else printf '          path @executable_path/../Frameworks (offset 12)\\n'; fi\n",
+        "spctl": "#!/bin/sh\nexit 0\n",
+    }.items():
+        tool = bins / name
+        tool.write_text(body, encoding="utf-8")
+        tool.chmod(0o755)
+
+    (bins / "hdiutil").write_text(
+        "#!/usr/bin/env python3\nimport pathlib, sys\n"
+        "if len(sys.argv) > 1 and sys.argv[1] == 'create':\n"
+        "    for i, a in enumerate(sys.argv):\n"
+        "        if a == '-format' and i + 2 < len(sys.argv):\n"
+        "            pathlib.Path(sys.argv[i + 2]).write_bytes(b'DMGDATA')\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    (bins / "hdiutil").chmod(0o755)
+
+    (bins / "xcrun").write_text(
+        "#!/usr/bin/env python3\nimport json, os, pathlib, sys\n"
+        "args = sys.argv[1:]\n"
+        f"with open({str(xcrun_log)!r}, 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(args) + '\\n')\n"
+        "if args[:2] == ['notarytool', 'submit']:\n"
+        "    mode = os.environ.get('STUB_NOTARY_MODE', 'accept')\n"
+        "    key = args[args.index('--key') + 1]\n"
+        "    kid = args[args.index('--key-id') + 1]\n"
+        "    iss = args[args.index('--issuer') + 1] if '--issuer' in args else ''\n"
+        "    leak = f'LEAK {os.environ.get(\"STUB_RAW_KEY\", \"\")} {key} {kid} {iss}'\n"
+        "    if mode == 'submit_fail':\n"
+        "        sys.stdout.write('stdout ' + leak + '\\n')\n"
+        "        sys.stderr.write('stderr ' + leak + '\\n')\n"
+        "        sys.exit(1)\n"
+        "    if mode == 'invalid':\n"
+        "        print(json.dumps({'status': 'Invalid', 'id': 'sub-bad-1'}))\n"
+        "        sys.exit(0)\n"
+        "    print(json.dumps({'status': 'Accepted', 'id': 'sub-ok-1'}))\n"
+        "    sys.exit(0)\n"
+        "if args[:2] == ['notarytool', 'log']:\n"
+        "    key = args[args.index('--key') + 1]\n"
+        "    kid = args[args.index('--key-id') + 1]\n"
+        "    iss = args[args.index('--issuer') + 1] if '--issuer' in args else ''\n"
+        "    leak = f'LOGLEAK {os.environ.get(\"STUB_RAW_KEY\", \"\")} {key} {kid} {iss}'\n"
+        "    sys.stdout.write('log-stdout ' + leak + '\\n')\n"
+        "    sys.stderr.write('log-stderr ' + leak + '\\n')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    (bins / "xcrun").chmod(0o755)
+
+    cwd = tmp_path / "cwd"
+    cdpath_dir = tmp_path / "cdpath_root"
+    real_dir = tmp_path / "real_target"
+    (real_dir / "sub").mkdir(parents=True)
+    cwd.mkdir()
+    (cdpath_dir / "link").mkdir(parents=True)
+    real_key = real_dir / "AuthKey.p8"
+    real_key.write_text("synthetic-real-key\n", encoding="utf-8")
+    decoy_key = cwd / "AuthKey.p8"
+    decoy_key.write_text("synthetic-decoy-key\n", encoding="utf-8")
+    (cwd / "link").symlink_to(real_dir / "sub")
+    raw_key = "link/../AuthKey.p8"
+    dummy_ffmpeg = tmp_path / "ffmpeg"
+    dummy_ffmpeg.write_bytes(b"ff")
+    good_id = "KEYID987654"
+    good_issuer = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    abs_key = str(cwd / raw_key)
+    resolved_key = str(real_key.resolve())
+    out_dmg = tmp_path / "out.dmg"
+
+    base_env = {
+        "PATH": f"{bins}:/usr/bin:/bin",
+        "HOME": str(tmp_path / "home"),
+        "TMPDIR": str(tmp_path / "tmp"),
+        "CDPATH": str(cdpath_dir),
+        "STUB_RAW_KEY": raw_key,
+    }
+    Path(base_env["HOME"]).mkdir()
+    Path(base_env["TMPDIR"]).mkdir()
+
+    def run_e2e(mode: str) -> subprocess.CompletedProcess[bytes]:
+        if xcrun_log.exists():
+            xcrun_log.unlink()
+        return subprocess.run(
+            ["/bin/bash", str(repo / "scripts" / "package-dmg.sh"),
+             "--version", "0.2.0", "--build", "6", "--ffmpeg", str(dummy_ffmpeg),
+             "--sparkle-public-key", "PUBKEYTEST", "--out", str(out_dmg),
+             "--notarize", "--notary-key", raw_key, "--notary-key-id", good_id, "--notary-issuer", good_issuer],
+            cwd=cwd, env={**base_env, "STUB_NOTARY_MODE": mode},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+
+    for secret_mode in ("submit_fail", "invalid"):
+        res = run_e2e(secret_mode)
+        assert res.returncode == 1, (secret_mode, res.stdout, res.stderr)
+        err = res.stderr.decode("utf-8")
+        combined = (res.stdout + res.stderr).decode("utf-8")
+        assert "[REDACTED]" in err
+        for needle in (raw_key, abs_key, resolved_key, str(decoy_key), good_id, good_issuer):
+            assert needle not in combined, (secret_mode, needle, combined)
+        calls = [json.loads(line) for line in xcrun_log.read_text(encoding="utf-8").splitlines()]
+        submit_call = next(c for c in calls if c[:2] == ["notarytool", "submit"])
+        assert submit_call[submit_call.index("--key") + 1] == resolved_key
+        if secret_mode == "invalid":
+            log_call = next(c for c in calls if c[:2] == ["notarytool", "log"])
+            assert log_call[2] == "sub-bad-1"
+            assert log_call[log_call.index("--key") + 1] == resolved_key
+            assert log_call[log_call.index("--key-id") + 1] == good_id
+            assert log_call[log_call.index("--issuer") + 1] == good_issuer
+
+    ok = run_e2e("accept")
+    assert ok.returncode == 0, (ok.stdout, ok.stderr)
+    ok_text = (ok.stdout + ok.stderr).decode("utf-8")
+    assert "notarized:    yes" in ok_text
+    for needle in (raw_key, abs_key, resolved_key, str(decoy_key), good_id, good_issuer):
+        assert needle not in ok_text, (needle, ok_text)
+    calls = [json.loads(line) for line in xcrun_log.read_text(encoding="utf-8").splitlines()]
+    submits = [c for c in calls if c[:2] == ["notarytool", "submit"]]
+    assert len(submits) == 2
+    assert all(c[c.index("--key") + 1] == resolved_key for c in submits)
+
 
 @pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
 def test_packaging_and_appcast_refuse_missing_release_notes(tmp_path):

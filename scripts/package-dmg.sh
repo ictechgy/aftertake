@@ -38,8 +38,10 @@
 #   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
 #                        (a profile saved with `xcrun notarytool store-credentials`) or --notary-key PATH
 #                        --notary-key-id ID [--notary-issuer UUID] (App Store Connect API .p8 key for headless
-#                        notarization without Keychain interaction; mutually exclusive with --keychain-profile;
-#                        --notary-issuer is optional for Individual API keys). Asks first, through gh, whether
+#                        notarytool authentication without a Keychain profile; Developer ID code signing still
+#                        uses the keychain; mutually exclusive with --keychain-profile; --notary-issuer is
+#                        required for Team API keys and omitted for Individual API keys where supported by
+#                        Apple's Notary API). Asks first, through gh, whether
 #                        ci.yml's `completion` passed for this commit on main, and whether the owner's checks since the
 #                        last release are there (scripts/harness.py verify-done --stage release --base <that commit>)
 #   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
@@ -55,6 +57,7 @@
 #   --allow-gpl-ffmpeg   package without --ffmpeg (imageio-ffmpeg's GPL build) or with a GPL one
 #   --allow-dev-sign     sign with an identity that is not "Developer ID Application" (Gatekeeper refuses it)
 set -euo pipefail
+unset CDPATH
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${AFTERTAKE_VERSION:-0.1.0}"
@@ -69,6 +72,9 @@ IDENTITY=""
 NOTARIZE=0
 PROFILE=""
 NOTARY_KEY=""
+NOTARY_KEY_RAW=""
+NOTARY_KEY_ABS=""
+NOTARY_KEY_REAL=""
 NOTARY_KEY_ID=""
 NOTARY_ISSUER=""
 SKIP_SMOKE=0
@@ -81,7 +87,10 @@ SPARKLE_PUBLIC_KEY="${AFTERTAKE_SPARKLE_PUBLIC_KEY:-}"
 ALLOW_NO_SPARKLE_KEY=0
 
 usage() { awk '/^# Usage:/ {f = 1} /^set -euo/ {exit} f {sub(/^# ?/, ""); print}' "$0" >&2; exit 2; }
-need_value() { [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "package-dmg: $1 needs a value" >&2; exit 2; }; }
+need_value() {
+    [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "package-dmg: $1 needs a value" >&2; exit 2; }
+    case "$2" in -*) echo "package-dmg: $1 needs a value" >&2; exit 2 ;; esac
+}
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) need_value "$@"; VERSION="$2"; shift 2 ;;
@@ -104,7 +113,9 @@ while [ "$#" -gt 0 ]; do
         --sparkle-public-key) need_value "$@"; SPARKLE_PUBLIC_KEY="$2"; shift 2 ;;
         --allow-no-sparkle-key) ALLOW_NO_SPARKLE_KEY=1; shift ;;
         -h|--help) usage ;;
-        *) echo "package-dmg: unknown option $1" >&2; usage ;;
+        --*=*) echo "package-dmg: unsupported --option=value syntax for ${1%%=*} (pass as two arguments)" >&2; usage ;;
+        -*) echo "package-dmg: unknown option" >&2; usage ;;
+        *) echo "package-dmg: unexpected argument" >&2; usage ;;
     esac
 done
 
@@ -131,19 +142,38 @@ retry() { local i; for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 1; done; "$@
 case "$VERSION" in ''|*[!0-9.]*|.*|*.|*..*) die "--version must look like 0.1.0: $VERSION" ;; esac
 case "$BUILD" in ''|*[!0-9.]*|.*|*.|*..*) die "--build must be a number like 2 or 2.1: $BUILD" ;; esac
 case "$ML_EXTRA" in all-ml|ml-mlx|ml-onnx|none) ;; *) die "--ml-extra must be all-ml, ml-mlx, ml-onnx or none" ;; esac
+valid_key_id() {
+    local LC_ALL=C v="$1"
+    [ "${#v}" -ge 4 ] && [ "${#v}" -le 32 ] || return 1
+    case "$v" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) return 1 ;; esac
+    return 0
+}
+valid_uuid() {
+    local LC_ALL=C v="$1" hex
+    [ "${#v}" -eq 36 ] || return 1
+    case "$v" in ????????-????-????-????-????????????) ;; *) return 1 ;; esac
+    hex="${v:0:8}${v:9:4}${v:14:4}${v:19:4}${v:24:12}"
+    case "$hex" in *[!0123456789ABCDEFabcdef]*) return 1 ;; esac
+    return 0
+}
 if [ -n "$PROFILE" ] && [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
     die "--keychain-profile cannot be combined with --notary-key, --notary-key-id or --notary-issuer"
 fi
 if [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
     [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] \
         || die "--notary-key and --notary-key-id must be given together"
+    NOTARY_KEY_RAW="$NOTARY_KEY"
+    case "$NOTARY_KEY" in
+        /*) ;;
+        *) NOTARY_KEY="$PWD/$NOTARY_KEY" ;;
+    esac
+    NOTARY_KEY_ABS="$NOTARY_KEY"
     [ -f "$NOTARY_KEY" ] && [ -r "$NOTARY_KEY" ] && [ -s "$NOTARY_KEY" ] \
         || die "--notary-key must be a readable non-empty file"
-    NOTARY_KEY="$(cd "$(dirname "$NOTARY_KEY")" && pwd)/$(basename "$NOTARY_KEY")"
-    printf '%s' "$NOTARY_KEY_ID" | grep -Eq '^[A-Za-z0-9]{4,32}$' \
+    valid_key_id "$NOTARY_KEY_ID" \
         || die "--notary-key-id must be 4-32 ASCII letters or digits"
     if [ -n "$NOTARY_ISSUER" ]; then
-        printf '%s' "$NOTARY_ISSUER" | grep -Eq '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' \
+        valid_uuid "$NOTARY_ISSUER" \
             || die "--notary-issuer must be a UUID"
     fi
 fi
@@ -155,7 +185,7 @@ if [ -n "$PROFILE" ]; then
     notary_auth=(--keychain-profile "$PROFILE")
     NOTARY_AUTH_LABEL="profile $PROFILE"
 elif [ -n "$NOTARY_KEY" ]; then
-    notary_auth=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID")
+    notary_auth=(--key "$NOTARY_KEY_ABS" --key-id "$NOTARY_KEY_ID")
     [ -z "$NOTARY_ISSUER" ] || notary_auth+=(--issuer "$NOTARY_ISSUER")
     NOTARY_AUTH_LABEL="App Store Connect API key"
 fi
@@ -190,6 +220,13 @@ OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 HOST_PY="$(command -v python3)" || die "python3 not found (the bundling script runs on Python 3.9+)"
 NOTES_PY="/usr/bin/python3"
 [ -x "$NOTES_PY" ] || NOTES_PY="$HOST_PY"
+if [ -n "$NOTARY_KEY_ABS" ]; then
+    NOTARY_KEY_REAL="$("$NOTES_PY" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$NOTARY_KEY_ABS")"
+    [ -f "$NOTARY_KEY_REAL" ] && [ -r "$NOTARY_KEY_REAL" ] && [ -s "$NOTARY_KEY_REAL" ] \
+        || die "--notary-key must be a readable non-empty file"
+    notary_auth=(--key "$NOTARY_KEY_REAL" --key-id "$NOTARY_KEY_ID")
+    [ -z "$NOTARY_ISSUER" ] || notary_auth+=(--issuer "$NOTARY_ISSUER")
+fi
 "$NOTES_PY" -I -c 'import pathlib, sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import completion; err = completion.release_notes_version_problem(pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"); sys.exit("package-dmg: " + err if err else 0)' "$ROOT" "$VERSION" "$NOTARIZE"
 BUNDLER="$ROOT/scripts/bundle-mac-engine.py"
 
@@ -406,17 +443,57 @@ codesign -d --verbose=2 "$COPY/Contents/Frameworks/Sparkle.framework" 2>&1 | gre
 echo "Sparkle resolves inside the copy: @rpath -> Contents/Frameworks/Sparkle.framework (TeamIdentifier=$TEAM)"
 
 # -- 8. notarizing the app first, so the copy inside the DMG opens offline ---------------------------------
+redact_notary() {
+    local file="$1"
+    [ -f "$file" ] && [ -s "$file" ] || return 0
+    "$NOTES_PY" -I -c 'import pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_bytes().decode("utf-8", errors="replace")
+secrets = sorted({s for s in sys.argv[2:] if s}, key=len, reverse=True)
+for s in secrets:
+    text = text.replace(s, "[REDACTED]")
+sys.stderr.write(text)
+if text and not text.endswith("\n"):
+    sys.stderr.write("\n")
+' "$file" "$NOTARY_KEY_RAW" "$NOTARY_KEY_ABS" "$NOTARY_KEY_REAL" "$NOTARY_KEY_ID" "$NOTARY_ISSUER"
+}
+redact_notary_str() {
+    "$NOTES_PY" -I -c 'import sys
+text = sys.argv[1]
+for s in sorted({x for x in sys.argv[2:] if x}, key=len, reverse=True):
+    text = text.replace(s, "[REDACTED]")
+print(text)
+' "$1" "$NOTARY_KEY_RAW" "$NOTARY_KEY_ABS" "$NOTARY_KEY_REAL" "$NOTARY_KEY_ID" "$NOTARY_ISSUER"
+}
 notarize() {   # <file> <what>: submit, wait, refuse anything but Accepted (the log is printed on refusal)
-    local file="$1" what="$2" result status id
+    local file="$1" what="$2" result errfile log_out parsed status id
     result="$WORK/notary-$what.json"
-    xcrun notarytool submit "$file" "${notary_auth[@]}" --wait --output-format json >"$result" \
-        || { cat "$result" >&2 2>/dev/null; die "notarytool submit failed for the $what"; }
-    status="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$result")"
-    id="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$result")"
-    echo "notary ($what): $status, submission $id"
+    errfile="$WORK/notary-$what.err"
+    log_out="$WORK/notary-$what-log.txt"
+    if ! xcrun notarytool submit "$file" "${notary_auth[@]}" --wait --output-format json >"$result" 2>"$errfile"; then
+        redact_notary "$result"
+        redact_notary "$errfile"
+        die "notarytool submit failed for the $what"
+    fi
+    if ! parsed="$("$HOST_PY" -I -c 'import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(d, dict):
+    sys.exit(1)
+print(str(d.get("status", "")).replace("\n", " ").replace("\r", " "))
+print(str(d.get("id", "")).replace("\n", " ").replace("\r", " "))
+' "$result" 2>/dev/null)"; then
+        redact_notary "$result"
+        redact_notary "$errfile"
+        die "notarytool submit returned invalid JSON for the $what"
+    fi
+    status="$(printf '%s\n' "$parsed" | sed -n '1p')"
+    id="$(printf '%s\n' "$parsed" | sed -n '2p')"
+    echo "notary ($what): $(redact_notary_str "$status"), submission $(redact_notary_str "$id")"
     if [ "$status" != "Accepted" ]; then
-        [ -z "$id" ] || xcrun notarytool log "$id" "${notary_auth[@]}" >&2 || true
-        die "the $what was not accepted by the notary service: $status"
+        if [ -n "$id" ]; then
+            xcrun notarytool log "$id" "${notary_auth[@]}" >"$log_out" 2>&1 || true
+            redact_notary "$log_out"
+        fi
+        die "the $what was not accepted by the notary service: $(redact_notary_str "$status")"
     fi
 }
 if [ "$NOTARIZE" -eq 1 ]; then
