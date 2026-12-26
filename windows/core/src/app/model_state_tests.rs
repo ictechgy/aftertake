@@ -953,6 +953,178 @@ fn set_master_settings_rolls_back_when_app_json_write_fails() {
 }
 
 #[test]
+fn multilevel_local_undo_redo_succeeds_across_updated_timestamps() {
+    let d = make_project("multilevel-redo-local");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_mark_timing("m2", 0.61, 0.81, &mut model.deck);
+    model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(model.app.undo_step(&mut model.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(model.app.undo_step(&mut model.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(model.app.redo_step(&mut model.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(model.app.redo_step(&mut model.deck));
+    assert_eq!(mark_ids(&model.app), ["m3"]);
+    assert!(!model.app.can_redo());
+
+    // Single delete variant too.
+    let d2 = make_project("multilevel-redo-single");
+    write_marks5(
+        &d2,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+    );
+    let mut m = Model::new();
+    m.open(&d2);
+    m.app.set_mark_timing("m2", 0.61, 0.81, &mut m.deck);
+    m.app.delete_mark("m2", &mut m.deck);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(m.app.undo_step(&mut m.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(m.app.undo_step(&mut m.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(m.app.redo_step(&mut m.deck));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    assert!(m.app.redo_step(&mut m.deck));
+    assert_eq!(mark_ids(&m.app), ["m1", "m3"]);
+    assert!(!m.app.can_redo());
+}
+
+#[test]
+fn duplicate_id_external_records_are_never_lost_by_redo_or_delete() {
+    for polled in [false, true] {
+        let d = make_project(if polled { "dup-id-polled" } else { "dup-id-unpolled" });
+        write_marks5(
+            &d,
+            &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+        );
+        let mut model = Model::new();
+        model.open(&d);
+        model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+        assert!(model.app.undo_step(&mut model.deck));
+
+        let mut disk = saved_marks(&d);
+        let mut dup = super::marks::blank_mark("m2", 0.76, 0.88, MarkKind::Noise);
+        dup.note = "external-duplicate".into();
+        disk.marks.push(dup);
+        d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+        if polled {
+            model.poll();
+        }
+        assert!(model.app.redo_step(&mut model.deck));
+        assert!(model.app.mark("m1").is_none());
+        let m2s: Vec<_> = model.app.marks().iter().filter(|m| m.id == "m2").collect();
+        assert_eq!(m2s.len(), 2);
+        assert!(m2s.iter().any(|m| m.note == "external-duplicate"));
+
+        // Direct delete on the ambiguous duplicate ID group must be a safe no-op.
+        assert!(model.app.delete_marks(&["m2".into()], &mut model.deck).is_none());
+        assert_eq!(model.app.marks().iter().filter(|m| m.id == "m2").count(), 2);
+
+        // Undo restores m1 while keeping both m2 entries.
+        assert!(model.app.undo_step(&mut model.deck));
+        assert!(model.app.mark("m1").is_some());
+        assert_eq!(model.app.marks().iter().filter(|m| m.id == "m2").count(), 2);
+    }
+}
+
+#[test]
+fn ordinary_delete_does_not_count_or_resurrect_unpolled_external_deletion() {
+    let d = make_project("ext-delete-delta");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+
+    let mut disk = saved_marks(&d);
+    disk.marks.retain(|m| m.id != "m2");
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+
+    let del = model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck).unwrap();
+    assert_eq!(del.count(), 1);
+    assert_eq!(mark_ids(&model.app), ["m3"]);
+
+    assert!(model.app.undo_step(&mut model.deck));
+    assert_eq!(mark_ids(&model.app), ["m1", "m3"]);
+}
+
+#[test]
+fn verify_master_settings_on_disk_detects_external_change_and_reloads() {
+    let d = make_project("master-verify-disk");
+    let mut model = Model::new();
+    model.open(&d);
+    let mut approved = model.app.master_settings();
+    approved.target = -14.0;
+    assert!(model.app.set_master_settings(approved.clone()));
+    assert!(model.app.verify_master_settings_on_disk(Some(&approved)).is_ok());
+
+    let mut disk_file = settings(&d);
+    let mut changed = approved.clone();
+    changed.target = -11.0;
+    disk_file.master = Some(changed);
+    d.write("app.json", &serde_json::to_string(&disk_file).unwrap());
+
+    assert_eq!(
+        model.app.verify_master_settings_on_disk(Some(&approved)),
+        Err("master_settings_changed")
+    );
+    assert_eq!(model.app.master_settings().target, -11.0);
+}
+
+#[test]
+fn deleting_marker_cancels_pending_spare_listen_and_undo_requeues_render() {
+    let d = make_project("spare-and-render");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    write_candidates(&d, &[("s1", None, Some("m2"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    // Queue a spare-slot listen for m2, then delete m2 before slot_loaded completes.
+    model.app.listen_to(Some("s1"), Some("m2"), Some(false), true, &mut model.deck);
+    model.app.delete_mark("m2", &mut model.deck);
+    assert!(model.app.spare_listen.is_none());
+    model.app.slot_loaded(SPARE_SLOT, "candidates/s1.wav", &mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+
+    // Queue a card render on m1 while busy, delete m1, then undo: render must be re-scheduled.
+    model.app.update_mark("m1", |m| {
+        m.chain = Some(vec![crate::model::ChainCard::new("denoise", true, 0.6)]);
+    });
+    model.app.rendering_mark_id = Some("other".into());
+    model.app.schedule_render("m1");
+    model.app.take_engine_requests();
+    assert!(model.app.render_again.iter().any(|x| x == "m1"));
+    model.app.delete_mark("m1", &mut model.deck);
+    assert!(!model.app.render_again.iter().any(|x| x == "m1"));
+    model.app.render_finished("other", true, "", &mut model.deck);
+    assert!(model.app.undo_step(&mut model.deck));
+    let reqs = model.app.take_engine_requests();
+    assert!(reqs.iter().any(|r| matches!(r, super::EngineRequest::Render { mark_id, .. } if mark_id == "m1")));
+}
+
+#[test]
+fn short_mark_range_clears_active_band_solo() {
+    let d = make_project("short-range-band");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_selection(Some((0.1, 0.5)), &mut model.deck);
+    model.app.set_selection_band(Some((900.0, 4000.0)), &mut model.deck);
+    model.app.toggle_band_solo(&mut model.deck);
+    assert!(model.app.band_solo);
+    model.app.mark_range(0.30, 0.32, &mut model.deck);
+    assert!(!model.app.band_solo);
+    assert!(model.app.solo_band().is_none());
+}
+
+#[test]
 fn the_list_counts_what_waits_and_opens_the_next_to_choose() {
     let d = make_project("counts");
     write_marks5(

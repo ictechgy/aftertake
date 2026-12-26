@@ -135,6 +135,8 @@ pub enum Command {
         allow_stale: bool,
         #[serde(default)]
         export_folder: Option<String>,
+        #[serde(default)]
+        expected_settings: Option<crate::model::MasterSettings>,
     },
     /// Starts an engine command and answers at once with its job number; its lines and its end come as events.
     RunEngine {
@@ -273,7 +275,9 @@ impl Core {
                 self.compute_spectrogram(slot, &analysis::spectrogram_options(fft_size, hop, rows, f_min, f_max, floor_db))
             }
             // the engine (engine.rs)
-            C::StartMaster { allow_stale, export_folder } => self.start_master(None, allow_stale, export_folder),
+            C::StartMaster { allow_stale, export_folder, expected_settings } => {
+                self.start_master(None, allow_stale, export_folder, expected_settings)
+            }
             C::RunEngine { args, stdin, timeout_seconds } => self.run_engine(args, stdin, timeout_seconds),
             C::CancelEngine { job } => self.cancel_engine(job),
             C::ListStemRunners => self.list_stem_runners(),

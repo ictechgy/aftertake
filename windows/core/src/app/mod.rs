@@ -785,6 +785,39 @@ impl SongApp {
         self.sync_take_fold();
     }
 
+    /// Verifies that `app.json` master settings match the snapshot the user approved before launching the engine.
+    pub(crate) fn verify_master_settings_on_disk(
+        &mut self,
+        expected: Option<&crate::model::MasterSettings>,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(files) = self.files.as_ref() else {
+            if let Some(exp) = expected {
+                if self.master_settings().normalized() != exp.normalized() {
+                    return Err("master_settings_changed");
+                }
+            }
+            return Ok(());
+        };
+        let disk = match files.read_checked::<AppSettingsFile>("app.json") {
+            Ok(d) => d,
+            Err(_) => return Err("app_json_unreadable"),
+        };
+        if let Some(exp) = expected {
+            let exp_norm = exp.normalized();
+            let disk_master = disk
+                .as_ref()
+                .and_then(|d| d.master.as_ref())
+                .cloned()
+                .unwrap_or_default()
+                .normalized();
+            if disk_master != exp_norm || self.master_settings().normalized() != exp_norm {
+                self.reload_settings();
+                return Err("master_settings_changed");
+            }
+        }
+        Ok(())
+    }
+
     /// app.json with what changed here; the rest as it was read.
     pub(crate) fn write_settings(&mut self) -> bool {
         self.link_revision += 1;

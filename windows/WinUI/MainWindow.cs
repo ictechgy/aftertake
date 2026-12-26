@@ -91,6 +91,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private int _manualCheckupFound;
     private bool _manualCheckupRequested;
     private bool _pendingCheckupResult;
+    private int _checkupResultEpoch;
     private long? _checkupJobId;
     private int _checkupJobProjectVersion;
     private int _checkupRunSerial;
@@ -129,17 +130,31 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _selectedMark = id;
     }
 
-    private void CancelStemsJob()
+    private void OnJobCancelled(long jobId)
     {
-        if (_stemsJobId is long id && _jobs.CancelJob(id))
+        if (_stemsJobId == jobId)
         {
             _stemsCancelling = true;
             _stemsProgressText = Strings.T("취소하는 중…");
             _stemsPercent = null;
             _stemsTracker.Reset(DateTimeOffset.UtcNow);
-            UpdateFooter();
             UpdateStemsHud(rebuild: true);
         }
+        if (_checkupJobId == jobId)
+        {
+            _checkupDismissTimer?.Stop();
+            _checkupRunSerial++;
+            _manualCheckupRequested = false;
+            _manualCheckupState = ManualCheckupState.None;
+            _checkupJobId = null;
+            UpdateCheckupHud();
+        }
+    }
+
+    private void CancelStemsJob()
+    {
+        if (_stemsJobId is long id && _jobs.CancelJob(id))
+            UpdateFooter();
     }
 
     private void CancelCheckupJob()
@@ -161,6 +176,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         _core = core;
         _jobs = new EngineJobs(core);
+        _jobs.JobCancelled += OnJobCancelled;
         _timeline = new TimelineCanvas(this);
         _pump = new EventPump(core, DispatcherQueue, this);
         Title = "AfterTake";
@@ -333,7 +349,19 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         if (type == "engine_done")
         {
             bool active = _jobs.Finished(ev);
-            if (active)
+            if (_jobs.Busy)
+            {
+                if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
+                if (_progressBar is not null)
+                {
+                    if (_jobs.Percent is double value)
+                    { _progressBar.IsIndeterminate = false; _progressBar.Value = value; }
+                    else _progressBar.IsIndeterminate = true;
+                    _progressBar.Visibility = Visibility.Visible;
+                }
+                if (_cancelButton is not null) _cancelButton.Visibility = _jobs.Job is null ? Visibility.Collapsed : Visibility.Visible;
+            }
+            else if (active)
             {
                 if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
                 if (_progressBar is not null)
@@ -351,7 +379,11 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             {
                 _checkupJobId = null;
                 _manualCheckupRequested = false;
-                if (success && !cancelled) _pendingCheckupResult = true;
+                if (success && !cancelled)
+                {
+                    _pendingCheckupResult = true;
+                    _checkupResultEpoch++;
+                }
                 else { _manualCheckupState = ManualCheckupState.None; UpdateCheckupHud(); }
             }
             if (_stemsJobId is long sid && job == sid)
@@ -402,6 +434,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     async Task EventPump.ISink.RefreshOnceAsync()
     {
         int version = _projectVersion;
+        int checkupEpoch = _checkupResultEpoch;
         try
         {
             bool beat = IsBeatProject;
@@ -414,7 +447,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _detailStage = state["detail_stage"]?.GetValue<bool>() ?? !(state["easy"]?.GetValue<bool>() ?? !_detailStage);
             SetSelectedMark(state["selected_mark"]?.GetValue<string>());
             if (_selectedMark != null && _selectedMark != _previousMark) _pane = Pane.Marks;
-            if (_pendingCheckupResult)
+            if (_pendingCheckupResult && checkupEpoch == _checkupResultEpoch && !_pump.RefreshPending)
             {
                 _pendingCheckupResult = false;
                 int foundCount = (state["checkup"]?["findings"] as JsonArray)?.Count ?? 0;
@@ -500,24 +533,23 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     // MARK: the dialogs (Views/Dialogs)
 
+    void IWorkbench.TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs) =>
+        TrackStemsJob(jobId, target, quality, runnerArgs);
+
     private async Task SeparateStemsAsync(string? initialMode = null)
     {
-        await new StemsDialog(this).SeparateAsync(initialMode, (jobId, target, quality) =>
-            TrackStemsJob(jobId, target, quality, null));
-        if (_jobs.Busy) Guide(ContextualGuide.StemsDownload);
+        await new StemsDialog(this).SeparateAsync(initialMode);
+        if (HasActiveStemsJob) Guide(ContextualGuide.StemsDownload);
     }
 
-    private async Task ImportExternalStemsAsync()
-    {
-        await new StemsDialog(this).ImportAsync(jobId => TrackStemsJob(jobId, null, "fast", null));
-    }
+    private Task ImportExternalStemsAsync() => new StemsDialog(this).ImportAsync();
 
-    private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync((jobId, target, quality, args) =>
-        TrackStemsJob(jobId, target, quality, args));
+    private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync();
 
     private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs)
     {
         if (jobId is not long id) return;
+        _jobs.TrackLive(id);
         _stemsJobId = id;
         _stemsJobProjectVersion = _projectVersion;
         _stemsDismissedJobId = null;
@@ -1311,9 +1343,9 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (_disposed || version != _projectVersion) return;
             SaveSongOutcome? outcome = await SaveSongDialog.ShowAsync(this, state);
             if (outcome is null || _disposed || version != _projectVersion) return;
-            if (outcome.UpdatedSettings is JsonObject updated)
+            if (outcome.SettingsEdited)
             {
-                try { _core.SetMasterSettings(updated); }
+                try { _core.SetMasterSettings(outcome.ApprovedSettings); }
                 catch (CoreException)
                 {
                     await RefreshStateAsync();
@@ -1321,11 +1353,25 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 }
             }
             string? targetFolder = outcome.SaveToFolder ? outcome.Destination : null;
-            var exportedJob = await BlockingCommandAsync(() => _core.StartMaster(outcome.AllowStale, targetFolder));
-            _jobs.Begin(Strings.T("완성본 만드는 중…"));
-            _jobs.Track(EngineJobs.JobOf(exportedJob));
-            _exportedFolder = null;
-            _exportJob = outcome.SaveToFolder ? _jobs.Job : null;
+            JsonObject exportedJob;
+            try
+            {
+                exportedJob = await BlockingCommandAsync(() =>
+                    _core.StartMaster(outcome.AllowStale, targetFolder, outcome.ApprovedSettings));
+            }
+            catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
+            {
+                await RefreshStateAsync();
+                await Alert(Strings.T("고친 곡 저장하기"), Strings.T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
+                return;
+            }
+            if (EngineJobs.JobOf(exportedJob) is long exportJobId)
+            {
+                _jobs.Begin(Strings.T("완성본 만드는 중…"));
+                _jobs.Track(exportJobId);
+                _exportedFolder = null;
+                _exportJob = outcome.SaveToFolder ? exportJobId : null;
+            }
             UpdateFooter();
             await RefreshStateAsync();
             return;
@@ -1353,11 +1399,25 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         };
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
-        var job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null));
-        _jobs.Begin(Strings.T("완성본 만드는 중…"));
-        _jobs.Track(EngineJobs.JobOf(job));
-        _exportedFolder = null;
-        _exportJob = null;
+        JsonObject? expectedPreview = previewState["master_settings"] as JsonObject;
+        JsonObject job;
+        try
+        {
+            job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null, expectedPreview));
+        }
+        catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
+        {
+            await RefreshStateAsync();
+            await Alert(title, Strings.T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
+            return;
+        }
+        if (EngineJobs.JobOf(job) is long previewJobId)
+        {
+            _jobs.Begin(Strings.T("완성본 만드는 중…"));
+            _jobs.Track(previewJobId);
+            _exportedFolder = null;
+            _exportJob = null;
+        }
         UpdateFooter();
         await RefreshStateAsync();
     }

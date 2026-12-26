@@ -689,6 +689,25 @@ impl SongApp {
 
     // MARK: delete and bring back
 
+    fn same_mark_content(a: &Mark, b: &Mark) -> bool {
+        if a.id != b.id {
+            return false;
+        }
+        let mut lhs = a.clone();
+        let mut rhs = b.clone();
+        lhs.updated.clear();
+        rhs.updated.clear();
+        lhs == rhs
+    }
+
+    fn id_counts(marks: &[Mark]) -> std::collections::HashMap<&str, usize> {
+        let mut counts = std::collections::HashMap::with_capacity(marks.len());
+        for m in marks {
+            *counts.entry(m.id.as_str()).or_insert(0) += 1;
+        }
+        counts
+    }
+
     fn cleanup_deleted_playback(&mut self, removed_ids: &BTreeSet<String>, was_open_id: Option<&str>, deck: &mut dyn Deck) {
         if was_open_id.is_some() {
             self.selected_mark_id = None;
@@ -713,32 +732,67 @@ impl SongApp {
         {
             self.auto_listen = None;
         }
+        let spare_hits_removed = self
+            .spare_listen
+            .as_ref()
+            .and_then(|w| w.mark_id.as_deref())
+            .is_some_and(|mid| removed_ids.contains(mid))
+            || self
+                .spare_loading_id
+                .as_deref()
+                .or_else(|| self.spare_candidate_id().as_deref().map(|_| ""))
+                .and_then(|id| {
+                    let cid = if id.is_empty() { self.spare_candidate_id()? } else { id.to_string() };
+                    self.candidate(&cid)?.mark_id.as_deref().map(str::to_string)
+                })
+                .is_some_and(|mid| removed_ids.contains(&mid));
+        if spare_hits_removed {
+            self.spare_listen = None;
+            self.spare_loading_id = None;
+            if self.loading.contains_key(&super::SPARE) || self.active_slot == super::SPARE {
+                self.clear_slot(super::SPARE, deck);
+            }
+        }
+        for id in removed_ids {
+            let gen = self.render_generation.entry(id.clone()).or_insert(0);
+            *gen = gen.wrapping_add(1);
+            self.render_again.retain(|x| x != id);
+            self.scheduled_renders.retain(|x| x != id);
+            self.render_after_stop.remove(id);
+        }
         self.push_mark_to_deck(deck);
         self.apply_band(deck);
     }
 
     fn delete_marks_internal(&mut self, ids: &[String], expected: Option<&[Mark]>, deck: &mut dyn Deck) -> Option<DeletedMark> {
-        if expected.is_some() {
-            // Redo must see unpolled external edits so exact-snapshot matching protects them.
-            // Normal deletes let save_marks() run three-way merge so unpolled external edits win.
-            self.reconcile_marks_from_disk();
-        }
-        let attempted: Vec<(usize, Mark)> = if let Some(snaps) = expected {
-            self.marks
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| snaps.iter().any(|s| s == *m))
-                .map(|(i, m)| (i + 1, m.clone()))
-                .collect()
+        let intended: Vec<Mark> = if let Some(snaps) = expected {
+            snaps.to_vec()
         } else {
             let seen: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            let pre_counts = Self::id_counts(&self.marks);
             self.marks
                 .iter()
-                .enumerate()
-                .filter(|(_, m)| seen.contains(m.id.as_str()))
-                .map(|(i, m)| (i + 1, m.clone()))
+                .filter(|m| seen.contains(m.id.as_str()) && pre_counts.get(m.id.as_str()) == Some(&1))
+                .cloned()
                 .collect()
         };
+        if intended.is_empty() {
+            return None;
+        }
+        // Always reconcile first while matching against the intended pre-reconcile snapshots:
+        // external edits fail content equality, external deletes drop out, and duplicate IDs become ambiguous and untouched.
+        self.reconcile_marks_from_disk();
+        let counts = Self::id_counts(&self.marks);
+        let attempted: Vec<(usize, Mark)> = self
+            .marks
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                counts.get(m.id.as_str()) == Some(&1)
+                    && intended.iter().any(|snap| Self::same_mark_content(snap, m))
+            })
+            .map(|(i, m)| (i + 1, m.clone()))
+            .collect();
         if attempted.is_empty() {
             return None;
         }
@@ -828,10 +882,21 @@ impl SongApp {
             self.save_marks();
             self.after_marks_changed();
         }
+        let post_counts = Self::id_counts(&self.marks);
         let actually_restored: Vec<Mark> = attempted
             .into_iter()
-            .filter(|m| self.marks.iter().any(|cur| cur == m))
+            .filter(|m| {
+                post_counts.get(m.id.as_str()) == Some(&1)
+                    && self.marks.iter().any(|cur| Self::same_mark_content(cur, m))
+            })
             .collect();
+        for m in &actually_restored {
+            if self.card_candidate(&m.id).is_none()
+                && m.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
+            {
+                self.schedule_render(&m.id);
+            }
+        }
         if self.deleted_mark.as_ref().is_some_and(|x| x.token == token) {
             self.deleted_mark = None;
         }
@@ -865,12 +930,18 @@ impl SongApp {
         }
         self.save_marks();
         self.after_marks_changed();
-        let restored = self.marks.iter().any(|cur| cur == &d.mark);
+        let restored = Self::id_counts(&self.marks).get(d.mark.id.as_str()) == Some(&1)
+            && self.marks.iter().any(|cur| Self::same_mark_content(cur, &d.mark));
         if self.deleted_mark.as_ref().is_some_and(|x| x.batch.is_empty() && x.mark.id == d.mark.id) {
             self.deleted_mark = None;
         }
         if !restored {
             return;
+        }
+        if self.card_candidate(&d.mark.id).is_none()
+            && d.mark.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
+        {
+            self.schedule_render(&d.mark.id);
         }
         // only as Ctrl+Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
         if self.undo.is_replaying() {

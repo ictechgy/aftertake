@@ -385,3 +385,17 @@ function Invoke-Button($btn) {
 $foundSpec = Require-SpectrumButton 1
 Assert (($null -ne $foundSpec) -and ($foundSpec.Current.Name -eq $S_SPECTRUM) -and (-not $script:clickedDetail)) 'delayed combined tree picks Spectrogram without folding Detail'
 Write-Host 'Live QA delayed Spectrogram routing passed.'
+
+# Detail-only appearing after the 5s window must be invoked, never returned as Spectrogram; throw if Spectrogram never appears.
+$script:lateDetailWatch = [System.Diagnostics.Stopwatch]::StartNew()
+$script:lateDetailInvoked = $false
+function Find-ElementsByType($ProcessId, $ControlType) {
+    if ($script:lateDetailWatch.ElapsedMilliseconds -lt 5100) { return @() }
+    return @([pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_DETAIL; AutomationId = 'DetailToggle' } })
+}
+function Invoke-Button($btn) {
+    if ($btn.Current.Name -eq $S_DETAIL) { $script:lateDetailInvoked = $true }
+}
+Assert-Throws { Require-SpectrumButton 1 | Out-Null } 'late Detail-only tree never returns Detail as Spectrogram'
+Assert $script:lateDetailInvoked 'late Detail-only tree invokes Detail before requiring Spectrogram'
+Write-Host 'Live QA late Detail-only rejection passed.'

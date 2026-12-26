@@ -786,7 +786,14 @@ function Require-SpectrumButton([int]$ProcessId) {
         Invoke-Button $detailSeen
         return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
     }
-    return Require-Button -ProcessId $ProcessId -ExactNames ($spectrum + $detail) -TimeoutMs 1000
+    $detailLate = Wait-Button -ProcessId $ProcessId -ExactNames $detail -TimeoutMs 500
+    if ($null -ne $detailLate) {
+        $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
+        if ($null -ne $specLate) { return $specLate }
+        Invoke-Button $detailLate
+        return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+    }
+    return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 1000
 }
 
 function Expand-ManualTools([int]$ProcessId) {

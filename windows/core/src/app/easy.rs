@@ -240,6 +240,7 @@ impl SongApp {
                 self.selection = Some((start, end));
                 self.selection_band = None;
                 deck.set_selection(self.selection);
+                self.apply_band(deck);
                 deck.seek(start);
                 self.session_dirty = true;
                 self.say_key("50ms 이하 구간은 선택만 했어요. 마커로 만들려면 M을 누르세요");

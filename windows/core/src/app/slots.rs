@@ -44,7 +44,11 @@ impl SongApp {
                 if self.spare_loading_id.as_deref() == Some(id.as_str()) {
                     self.spare_loading_id = None;
                     if let (Some(w), Some(c)) = (self.spare_listen.take(), self.candidate(&id).cloned()) {
-                        self.listen(Some(&c), w.mark_id.as_deref(), Some(w.removed), w.focus, deck);
+                        let mark_gone = w.mark_id.as_deref().is_some_and(|mid| self.mark(mid).is_none())
+                            || (w.mark_id.is_some() && c.mark_id.as_deref().is_some_and(|mid| self.mark(mid).is_none()));
+                        if !mark_gone {
+                            self.listen(Some(&c), w.mark_id.as_deref(), Some(w.removed), w.focus, deck);
+                        }
                     }
                 }
             }

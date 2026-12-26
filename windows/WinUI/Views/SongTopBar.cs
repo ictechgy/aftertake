@@ -390,7 +390,10 @@ public sealed partial class MainWindow
                 }
             }
         }
-        catch (CoreException) { }
+        catch (CoreException ex)
+        {
+            toolsCard.Children.Add(Caption(EngineJobs.ErrorMessage(ex), "AfterTakeAccentTextBrush"));
+        }
         body.Children.Add(Label(T("가져오기 · 외부 도구"), 12, true, "AfterTakeSubBrush"));
         body.Children.Add(StudioCard(toolsCard, 6));
 
@@ -414,7 +417,16 @@ public sealed partial class MainWindow
         }, Card(T("지금 스템"), now, stems), Card(T("되돌릴 스템"), kept, backup));
         if (!await ConfirmAsync(T("이전 스템으로 되돌리기"), body, T("이전 스템으로 되돌리기"))) return;
         if (_disposed || version != _projectVersion) return;
-        await ChangeSong(() => _core.RestoreStemsBackup());
+        await ChangeSong(() =>
+        {
+            JsonObject reply = _core.RestoreStemsBackup();
+            if (EngineJobs.JobOf(reply) is long jobId)
+            {
+                _jobs.Begin(T("이전 스템으로 되돌리기"));
+                _jobs.Track(jobId);
+                TrackStemsJob(jobId, null, "fast", null);
+            }
+        });
 
         static Border Card(string head, string source, JsonNode set)
         {

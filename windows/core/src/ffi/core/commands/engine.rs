@@ -37,7 +37,13 @@ impl Core {
         Ok(json!({"removed": removed}))
     }
 
-    pub(in crate::ffi::core) fn start_master(&self, asked: Option<&Path>, allow_stale: bool, export_folder: Option<String>) -> Result<Value> {
+    pub(in crate::ffi::core) fn start_master(
+        &self,
+        asked: Option<&Path>,
+        allow_stale: bool,
+        export_folder: Option<String>,
+        expected_settings: Option<crate::model::MasterSettings>,
+    ) -> Result<Value> {
         let id = self.next_job();
         let (generation, root) = self.begin_load(|s| {
             if asked.is_some_and(|dir| dir != s.root) { return Err(CoreError::NoProject); }
@@ -49,6 +55,13 @@ impl Core {
                 return Err(invalid("effect render in progress"));
             }
             if !s.app.marks_written() { return Err(invalid("marks.json could not be saved")); }
+            match s.app.verify_master_settings_on_disk(expected_settings.as_ref()) {
+                Ok(()) => {}
+                Err("app_json_unreadable") => {
+                    return Err(CoreError::io("app.json", std::io::Error::other("app.json could not be read")));
+                }
+                Err(_) => return Err(invalid("master_settings_changed")),
+            }
             let (missing, stale) = s.app.master_guards();
             if !missing.is_empty() { return Err(CoreError::MissingFixes(missing)); }
             if !allow_stale && !stale.is_empty() { return Err(CoreError::StaleFixes(stale)); }

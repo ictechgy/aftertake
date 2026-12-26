@@ -283,22 +283,17 @@ public sealed partial class MainWindow
         int version = _projectVersion;
         var fingerprints = targets.ToDictionary(
             m => m["id"]!.GetValue<string>(),
-            m => (
-                Name: Strings.Render(m["name"]) ?? Strings.Render(m["place"]) ?? "",
-                Start: m["start"]?.GetValue<double>() ?? 0.0,
-                End: m["end"]?.GetValue<double>() ?? 0.0));
+            m => m.ToJsonString());
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
         var current = Marks()
             .Where(m => m["id"]?.GetValue<string>() is string id && fingerprints.ContainsKey(id))
+            .GroupBy(m => m["id"]!.GetValue<string>())
             .ToDictionary(
-                m => m["id"]!.GetValue<string>(),
-                m => (
-                    Name: Strings.Render(m["name"]) ?? Strings.Render(m["place"]) ?? "",
-                    Start: m["start"]?.GetValue<double>() ?? 0.0,
-                    End: m["end"]?.GetValue<double>() ?? 0.0));
+                g => g.Key,
+                g => g.Count() == 1 ? g.First().ToJsonString() : "");
         bool unchanged = current.Count == fingerprints.Count
-            && fingerprints.All(kv => current.TryGetValue(kv.Key, out var cur) && cur == kv.Value);
+            && fingerprints.All(kv => current.TryGetValue(kv.Key, out string? cur) && cur == kv.Value);
         if (!unchanged)
         {
             Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
@@ -529,22 +524,27 @@ public sealed partial class MainWindow
 
     private async Task CheckupAsync()
     {
+        if (_checkupJobId is not null && _checkupJobProjectVersion == _projectVersion && _manualCheckupRequested)
+            return;
         _checkupDismissTimer?.Stop();
         _checkupRunSerial++;
         int version = _projectVersion;
         var job = _core.Command(new { type = "RunCheckup" });
         if (EngineJobs.JobOf(job) is not long jobId)
         {
-            _checkupJobId = null;
-            _manualCheckupRequested = false;
-            _manualCheckupState = ManualCheckupState.None;
-            UpdateCheckupHud();
+            if (_checkupJobId is null)
+            {
+                _manualCheckupRequested = false;
+                _manualCheckupState = ManualCheckupState.None;
+                UpdateCheckupHud();
+            }
             return;
         }
         _checkupJobId = jobId;
         _checkupJobProjectVersion = version;
         _manualCheckupRequested = true;
         _manualCheckupState = ManualCheckupState.Running;
+        _jobs.TrackLive(jobId);
         if (!_jobs.Busy)
         {
             _jobs.Begin(T("곡 점검 중…"));
@@ -646,12 +646,25 @@ public sealed partial class MainWindow
     /// <summary>What the finished song is made with. A change makes the one there is out of date, and says so.</summary>
     private void MasterSettings(StackPanel panel, JsonObject settings)
     {
-        void Set(string field, JsonNode value) => _ = Safe(() => ChangeSong(() =>
+        void Set(string field, JsonNode value) => _ = Safe(async () =>
         {
-            // Into the settings on screen too: a second change before the next read must keep the first.
-            settings[field] = value;
-            _core.SetMasterSettings((JsonObject)settings.DeepClone());
-        }));
+            var next = (JsonObject)settings.DeepClone();
+            next[field] = value.DeepClone();
+            try
+            {
+                await ChangeSong(() =>
+                {
+                    _core.SetMasterSettings(next);
+                    // Only update displayed JSON after persistence succeeds so failed writes never diverge.
+                    settings[field] = value;
+                });
+            }
+            catch (CoreException)
+            {
+                await RefreshStateAsync();
+                throw;
+            }
+        });
         bool On(string field) => settings[field]?.GetValue<bool>() == true;
         FrameworkElement Switch(string field, string title, string about)
         {

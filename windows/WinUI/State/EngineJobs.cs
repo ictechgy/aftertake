@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json.Nodes;
 using AfterTake.Core;
 
@@ -15,8 +16,11 @@ namespace AfterTake;
 internal sealed class EngineJobs
 {
     private readonly AfterTakeCoreClient _core;
+    private readonly HashSet<long> _liveJobs = [];
     private readonly HashSet<long> _cancelledJobs = [];
     private Action<JsonObject>? _retakeDone;
+
+    public event Action<long>? JobCancelled;
 
     public StemProgressTracker ProgressTracker { get; } = new();
 
@@ -29,6 +33,9 @@ internal sealed class EngineJobs
     public long? Job { get; private set; }
 
     public bool Busy { get; private set; }
+
+    /// <summary>True whenever any engine job is active on this core session (even if not shown in the footer).</summary>
+    public bool HasLiveJobs => _liveJobs.Count > 0 || Busy;
 
     /// <summary>The last progress line, or what the window said when it started or ended the job.</summary>
     public string Progress { get; private set; } = "";
@@ -44,8 +51,22 @@ internal sealed class EngineJobs
         ProgressTracker.Reset(DateTimeOffset.UtcNow);
     }
 
+    /// <summary>Registers a job ID as live on this core session without replacing the footer selection.</summary>
+    public void TrackLive(long? job)
+    {
+        if (job is long id) _liveJobs.Add(id);
+    }
+
     /// <summary>The job to follow from here on (null: whichever speaks next).</summary>
-    public void Track(long? job) => Job = job;
+    public void Track(long? job)
+    {
+        Job = job;
+        if (job is long id)
+        {
+            _liveJobs.Add(id);
+            Busy = true;
+        }
+    }
 
     public bool IsCancelled(long? jobId) => jobId is long id && _cancelledJobs.Contains(id);
 
@@ -55,11 +76,15 @@ internal sealed class EngineJobs
     {
         long? evJob = JobOf(ev);
         if (evJob is long id && _cancelledJobs.Contains(id)) return false;
-        if (!Busy && Job is null) return false;
+        if (!Busy && Job is null && (evJob is not long liveId || !_liveJobs.Contains(liveId))) return false;
         if (Job is long active && evJob != active) return false;
         Progress = ev["line"]?.GetValue<string>() ?? "";
         Busy = true;
-        Job = evJob ?? Job;
+        if (evJob is long j)
+        {
+            _liveJobs.Add(j);
+            Job = j;
+        }
         ProgressTracker.ObservePercent(StemProgressTracker.ParsePercent(Progress), DateTimeOffset.UtcNow);
         return true;
     }
@@ -69,22 +94,35 @@ internal sealed class EngineJobs
 
     public string? RemainingHint => ProgressTracker.RemainingHint;
 
-    /// <summary>An <c>engine_done</c> event. True when it ends the job followed (or the pending unnumbered job): the
-    /// footer goes quiet. Another job's end leaves the followed one as it is.</summary>
+    /// <summary>An <c>engine_done</c> event. True when the last tracked job finishes and the footer goes quiet.
+    /// If another live job remains on this core session, the footer switches to it and stays busy.</summary>
     public bool Finished(JsonObject ev)
     {
         long? evJob = JobOf(ev);
-        if (evJob is long id) _cancelledJobs.Remove(id);
-        bool active = Job is long followed ? evJob == followed : Busy;
-        if (active)
+        if (evJob is long id)
         {
+            _liveJobs.Remove(id);
+            _cancelledJobs.Remove(id);
+        }
+        bool followedEnded = Job is long followed ? evJob == followed : Busy;
+        if (followedEnded)
+        {
+            if (_liveJobs.Count > 0)
+            {
+                Job = _liveJobs.Max();
+                Busy = true;
+                ProgressTracker.Reset(DateTimeOffset.UtcNow);
+                Progress = "";
+                return false;
+            }
             Busy = false;
             Job = null;
             ProgressTracker.Reset(DateTimeOffset.UtcNow);
             Progress = ev["ok"]?.GetValue<bool>() == true ? Strings.T("작업이 끝났어요") :
                 ErrorMessage(ev["error"]?["code"]?.GetValue<string>());
+            return true;
         }
-        return active;
+        return false;
     }
 
     /// <summary>Asks the core to stop a specific job ID.</summary>
@@ -99,6 +137,7 @@ internal sealed class EngineJobs
                 Progress = Strings.T("취소하는 중…");
                 ProgressTracker.Reset(DateTimeOffset.UtcNow);
             }
+            JobCancelled?.Invoke(jobId);
         }
         return ok;
     }

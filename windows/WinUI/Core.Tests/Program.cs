@@ -337,7 +337,12 @@ internal static partial class Program
             foreach (string name in new[] { "project.json", "candidates.json", "stems.json", "../app.json" })
                 Check(Refuses(() => core.Command(new { type = "WriteJson", name, value = new { } }), "invalid_argument"),
                       "WriteJson protects " + name);
-            long job = core.StartMaster()["job"]!.GetValue<long>();
+            var approvedSettings = core.GetAppState()["master_settings"]!.AsObject().DeepClone().AsObject();
+            var staleSettings = approvedSettings.DeepClone().AsObject();
+            staleSettings["target"] = -11.0;
+            Check(Refuses(() => core.StartMaster(false, null, staleSettings), "invalid_argument"),
+                  "StartMaster rejects mismatched expected_settings");
+            long job = core.StartMaster(false, null, approvedSettings)["job"]!.GetValue<long>();
             Check(job > 0 && Refuses(core.StartMaster, "invalid_argument"), "StartMaster reserves one job per song");
             JsonObject? completion = null;
             bool received = System.Threading.SpinWait.SpinUntil(() =>

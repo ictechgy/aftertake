@@ -187,6 +187,7 @@ internal sealed class StemsDialog
             if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("로컬에서 스템 나누는 중…"));
             _jobs.Track(jobId);
+            _host.TrackStemsJob(jobId, target, how);
             onStarted?.Invoke(jobId, target, how);
             await _host.RefreshStateAsync();
         });
@@ -256,6 +257,7 @@ internal sealed class StemsDialog
             if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("외부 스템 가져오는 중…"));
             _jobs.Track(jobId);
+            _host.TrackStemsJob(jobId, null, "fast");
             onStarted?.Invoke(jobId);
             await _host.RefreshStateAsync();
         });
@@ -549,6 +551,7 @@ internal sealed class StemsDialog
             if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
             _jobs.Track(jobId);
+            _host.TrackStemsJob(jobId, target, "fast", runnerArgs);
             onStarted?.Invoke(jobId, target, "fast", runnerArgs);
             await _host.RefreshStateAsync();
         });

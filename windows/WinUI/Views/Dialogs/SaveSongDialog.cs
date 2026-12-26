@@ -16,7 +16,13 @@ using static AfterTake.StudioUi;
 
 namespace AfterTake;
 
-internal sealed record SaveSongOutcome(bool SaveToFolder, bool PreviewInApp, string? Destination, bool AllowStale, JsonObject? UpdatedSettings);
+internal sealed record SaveSongOutcome(
+    bool SaveToFolder,
+    bool PreviewInApp,
+    string? Destination,
+    bool AllowStale,
+    JsonObject ApprovedSettings,
+    bool SettingsEdited);
 
 internal static class SaveSongDialog
 {
@@ -34,7 +40,8 @@ internal static class SaveSongDialog
             ["loudness"] = true,
             ["target"] = -14.0,
             ["ceiling"] = -1.0,
-            ["loudness_mode"] = "loudnorm_dynamic",
+            ["loudness_mode"] = "gain",
+            ["lra"] = 11.0,
             ["denoise"] = false,
             ["soften"] = false,
             ["polish"] = false,
@@ -146,8 +153,8 @@ internal static class SaveSongDialog
             if (draft["loudness"]?.GetValue<bool>() != true) return 2;
             double target = draft["target"]?.GetValue<double>() ?? -14.0;
             double ceiling = draft["ceiling"]?.GetValue<double>() ?? -1.0;
-            string mode = draft["loudness_mode"]?.GetValue<string>() ?? "loudnorm_dynamic";
-            if (mode == "loudnorm_dynamic" && Math.Abs(ceiling - (-1.0)) < 0.05)
+            string mode = draft["loudness_mode"]?.GetValue<string>() ?? "gain";
+            if (mode == "gain" && Math.Abs(ceiling - (-1.0)) < 0.05)
             {
                 if (Math.Abs(target - (-14.0)) < 0.05) return 0;
                 if (Math.Abs(target - (-11.0)) < 0.05) return 1;
@@ -180,13 +187,13 @@ internal static class SaveSongDialog
                         draft["loudness"] = true;
                         draft["target"] = -14.0;
                         draft["ceiling"] = -1.0;
-                        draft["loudness_mode"] = "loudnorm_dynamic";
+                        draft["loudness_mode"] = "gain";
                         break;
                     case 1:
                         draft["loudness"] = true;
                         draft["target"] = -11.0;
                         draft["ceiling"] = -1.0;
-                        draft["loudness_mode"] = "loudnorm_dynamic";
+                        draft["loudness_mode"] = "gain";
                         break;
                     case 2:
                         draft["loudness"] = false;
@@ -255,9 +262,9 @@ internal static class SaveSongDialog
 
         ContentDialogResult answer = await host.ShowDialogAsync(dialog);
         if (answer == ContentDialogResult.Primary)
-            return new SaveSongOutcome(true, false, selectedFolder, allowStale, originalDiffers ? draft : null);
+            return new SaveSongOutcome(true, false, selectedFolder, allowStale, draft, originalDiffers);
         if (answer == ContentDialogResult.Secondary)
-            return new SaveSongOutcome(false, true, null, allowStale, originalDiffers ? draft : null);
+            return new SaveSongOutcome(false, true, null, allowStale, draft, originalDiffers);
         return null;
     }
 }

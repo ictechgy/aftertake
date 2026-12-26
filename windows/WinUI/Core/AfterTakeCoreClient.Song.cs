@@ -202,13 +202,13 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Save the open song's marks and start a master job that refuses stale fixes.</summary>
     public JsonObject StartMaster() => StartMaster(allowStale: false);
 
-    public JsonObject StartMaster(bool allowStale, string? exportFolder = null) =>
-        Command(new { type = "StartMaster", allow_stale = allowStale, export_folder = exportFolder });
+    public JsonObject StartMaster(bool allowStale, string? exportFolder = null, JsonObject? expectedSettings = null) =>
+        Command(new { type = "StartMaster", allow_stale = allowStale, export_folder = exportFolder, expected_settings = expectedSettings });
 
     // the checkup (곡 점검)
 
     /// <summary>Starts the engine's checkup. Its end is an engine_done event with "app": "checkup".</summary>
-    public void RunCheckup() => Command(new { type = "RunCheckup" });
+    public JsonObject RunCheckup() => Command(new { type = "RunCheckup" });
 
     public string? AcceptFinding(string id, string? note = null) => MarkId(Command(new { type = "AcceptFinding", id, note }));
 
@@ -249,21 +249,20 @@ public sealed partial class AfterTakeCoreClient
     /// (<c>subroformer</c>, <c>scnet</c>, <c>hybrid</c>, <c>htdemucs</c>). All local split modes need
     /// <paramref name="acceptResearchWeights"/> true, after the person agreed to the weights/dataset notice.
     /// Its progress comes as engine_progress lines, its end as an engine_done event with "app": "stems".</summary>
-    public void SeparateLocalStems(
+    public JsonObject SeparateLocalStems(
         string mode = "vocals",
         string quality = "fast",
         bool acceptResearchWeights = false,
         string? model = null)
     {
         if (string.IsNullOrWhiteSpace(model))
-            Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });
-        else
-            Command(new { type = "SeparateLocalStems", mode, quality, model, accept_research_weights = acceptResearchWeights });
+            return Command(new { type = "SeparateLocalStems", mode, quality, accept_research_weights = acceptResearchWeights });
+        return Command(new { type = "SeparateLocalStems", mode, quality, model, accept_research_weights = acceptResearchWeights });
     }
 
     /// <summary>Brings back the stems a local split kept (the state's <c>stems.can_restore_backup</c>); its end is
     /// an engine_done event with "app": "stems_restore".</summary>
-    public void RestoreStemsBackup() => Command(new { type = "RestoreStemsBackup" });
+    public JsonObject RestoreStemsBackup() => Command(new { type = "RestoreStemsBackup" });
 
     /// <summary>Imports external stem files, folders, or Suno ZIPs onto the open song (engine
     /// <c>import --attach-to --stems-only</c>); its end is an <c>engine_done</c> event with

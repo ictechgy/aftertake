@@ -457,6 +457,11 @@ T: "dict[str, tuple[str, str, str]]" = {
         "マーカー一覧が変更されたため削除を中止しました。もう一度確認してください。",
         "标记列表已发生变化，已取消删除。请重新确认。",
     ),
+    "마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요.": (
+        "Saving was cancelled because the master settings changed. Review the settings and try again.",
+        "マスター設定が変更されたため保存を中止しました。設定を確認してもう一度保存してください。",
+        "母带设置已发生变化，已取消保存。请确认设置后重试。",
+    ),
     "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
         "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
         "分離前のモデル・容量・ライセンスを要約カードに整理し、保存ダイアログと詳細ビュー切り替え時の揺れを整えました。",

@@ -154,12 +154,13 @@ public sealed partial class MainWindow
     // The v1 core accepts lang only at creation. Never tear down playback, an edit stack or an import.
     private void RenewIdleSession()
     {
-        if (App.CoreLanguage == App.LanguageTag() || _importJob != null || _jobs.Busy) return;
+        if (App.CoreLanguage == App.LanguageTag() || _importJob != null || _jobs.HasLiveJobs) return;
         _pump.Stop();
         try
         {
             _core = App.CreateSession();
             _jobs = new EngineJobs(_core);
+            _jobs.JobCancelled += OnJobCancelled;
         }
         finally
         {

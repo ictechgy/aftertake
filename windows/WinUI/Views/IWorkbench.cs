@@ -1,6 +1,7 @@
 // IWorkbench.cs: the window as its views, dialogs and shortcuts see it.
 
 using System;
+using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using AfterTake.Core;
@@ -19,6 +20,9 @@ internal interface IWorkbench
 
     /// <summary>The engine job the footer follows.</summary>
     EngineJobs Jobs { get; }
+
+    /// <summary>Registers an active stems/import/restore/runner job with the floating HUD and session tracker.</summary>
+    void TrackStemsJob(long jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs = null);
 
     /// <summary>The window's root: a dialog takes its XamlRoot, a drawing its theme.</summary>
     FrameworkElement Root { get; }
