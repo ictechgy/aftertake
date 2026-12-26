@@ -105,6 +105,17 @@
         "app/Tests/AfterTakeTests/LanguageTests.swift#testLanguageContract",
         "windows/WinUI/Core.Tests/UiLogicTests.cs#LanguageContract"
       ]
+    },
+    {
+      "id": "REL-NOTES-01",
+      "platform": "mac",
+      "rule": "Bundled Mac release notes hold strictly ordered semver entries with localized titles and details, never mislabel an unknown future version, and must be updated and freshly acked with non-empty appcast notes before a Mac release.",
+      "tests": [
+        "app/Tests/AfterTakeTests/EasyTests.swift#testReleaseNotesCatalogCoversVersionOrderAndV020Highlights",
+        "scripts/tests/test_harness.py#test_release_notes_catalog_is_held_to_versions_and_localized_items",
+        "scripts/tests/test_completion.py#test_a_mac_release_needs_updated_and_freshly_acked_release_notes",
+        "engine/tests/test_mac_packaging.py#test_packaging_and_appcast_refuse_missing_release_notes"
+      ]
     }
   ]
 }

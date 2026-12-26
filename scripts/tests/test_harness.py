@@ -188,6 +188,48 @@ class Product(Folder):
         self.put("app/Sources/AfterTake/UI/Theme.swift", "static let canvas = dyn(0xFFFFFF, 0x000000)\nstatic let well = dyn(0xF6F6F8, 0x2C2C2E)")
         self.assertFinds(h.check_theme(self.root), "dark canvas")
 
+    def test_release_notes_catalog_is_held_to_versions_and_localized_items(self):
+        self.assertEqual(h.check_release_notes(h.ROOT), [])
+        good = '''// Reference: https://example.com
+enum ReleaseNotesCatalog {
+    static let baselineVersion = "0.1.0"
+    static let latestNotesVersion = "0.2.0"
+    static func catalogEntries() -> [ReleaseNoteEntry] {
+        let v020 = ReleaseNoteEntry(
+            version: "0.2.0",
+            summary: String(localized: "요약 (GPU FP16) https://example.com"),
+            items: [
+                ReleaseNoteItem(id: "one", symbol: "sparkles", title: String(localized: "하나 (A)"), detail: String(localized: "설명 하나")),
+                ReleaseNoteItem(id: "two", symbol: "timer", title: String(localized: "둘"), detail: String(localized: "설명 둘")),
+                ReleaseNoteItem(id: "three", symbol: "bolt.fill", title: String(localized: "셋"), detail: String(localized: "설명 셋")),
+            ]
+        )
+        let v010 = ReleaseNoteEntry(
+            version: "0.1.0",
+            summary: String(localized: "첫 릴리스"),
+            items: [
+                ReleaseNoteItem(id: "v010-one", symbol: "waveform", title: String(localized: "기본"), detail: String(localized: "기본 설명")),
+            ]
+        )
+        return [v020, v010]
+    }
+}
+'''
+        path = h.RELEASE_NOTES_SWIFT
+        self.put(path, good)
+        self.assertEqual(h.check_release_notes(self.root), [])
+        for old, new, word in (
+            ('latestNotesVersion = "0.2.0"', 'latestNotesVersion = "0.1.0"', "must be greater than baselineVersion"),
+            ('latestNotesVersion = "0.2.0"', 'latestNotesVersion = "0.3.0"', "must match latestNotesVersion"),
+            ('baselineVersion = "0.1.0"', 'baselineVersion = "0.0.9"', "must match baselineVersion"),
+            ('version: "0.2.0"', 'version: "0.0.5"', "strictly descending"),
+            ('                ReleaseNoteItem(id: "three", symbol: "bolt.fill", title: String(localized: "셋"), detail: String(localized: "설명 셋")),\n', "", "at least 3 ReleaseNoteItem"),
+            ('id: "two"', 'id: "one"', "duplicates id"),
+            ('title: String(localized: "하나 (A)")', 'title: "Raw text"', "title must use non-empty String(localized"),
+        ):
+            self.put(path, good.replace(old, new, 1))
+            self.assertFinds(h.check_release_notes(self.root), word)
+
     def test_the_table_has_every_feature(self):
         features = h.load(h.ROOT, "features")
         table = h.parity_table(features)

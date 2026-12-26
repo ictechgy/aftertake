@@ -602,3 +602,44 @@ def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
     folder.mkdir()
     said, commands = _notarize(folder, fine, gh=False)
     assert "install gh" in said and not commands
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
+def test_packaging_and_appcast_refuse_missing_release_notes(tmp_path):
+    dummy_ffmpeg = tmp_path / "ffmpeg"
+    dummy_ffmpeg.write_bytes(b"")
+    pkg = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "package-dmg.sh"), "--version", "9.8.7", "--ffmpeg", str(dummy_ffmpeg)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert pkg.returncode == 1
+    assert "ReleaseNotesSheet.swift has no release notes entry for v9.8.7" in pkg.stderr.decode("utf-8")
+
+    sparkle_bin = tmp_path / "sparkle-bin"
+    sparkle_bin.mkdir()
+    for tool in ("generate_keys", "sign_update", "generate_appcast"):
+        t = sparkle_bin / tool
+        t.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        t.chmod(0o755)
+    dummy_dmg = tmp_path / "AfterTake-0.2.0-arm64.dmg"
+    dummy_dmg.write_bytes(b"")
+    out_xml = tmp_path / "appcast.xml"
+
+    missing = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"), "--dmg", str(dummy_dmg),
+         "--download-url-prefix", "https://example.com/", "--out", str(out_xml), "--sparkle-bin", str(sparkle_bin)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert missing.returncode == 1
+    assert "--dmg needs --release-notes" in missing.stderr.decode("utf-8")
+
+    empty_md = tmp_path / "empty.md"
+    empty_md.write_text("   \n\t\n", encoding="utf-8")
+    empty = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts" / "make-appcast.sh"), "--dmg", str(dummy_dmg),
+         "--download-url-prefix", "https://example.com/", "--out", str(out_xml),
+         "--release-notes", str(empty_md), "--sparkle-bin", str(sparkle_bin)],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert empty.returncode == 1
+    assert "--release-notes is empty" in empty.stderr.decode("utf-8")

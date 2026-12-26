@@ -2681,6 +2681,28 @@ final class EasyTests: ProjectTestCase {
         XCTAssertFalse(model.releaseNotesOpenedFromUpdate)
     }
 
+    func testReleaseNotesCatalogCoversVersionOrderAndV020Highlights() {
+        XCTAssertEqual(ReleaseNotesCatalog.latestNotesVersion, "0.2.0")
+        XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "0.2.0"))
+        XCTAssertTrue(ReleaseNotesCatalog.hasNotes(for: "v0.1.0"))
+        XCTAssertFalse(ReleaseNotesCatalog.hasNotes(for: "9.9.9"))
+
+        let v020 = ReleaseNotesCatalog.entries(currentVersion: "0.2.0")
+        XCTAssertEqual(v020.primary.version, "0.2.0")
+        XCTAssertEqual(
+            v020.primary.items.map(\.id),
+            ["right-panel", "bulk-and-band", "checkup-stems", "stems-hud-eta", "deformer-mps-runner", "consent-save-stage"]
+        )
+        XCTAssertEqual(v020.previous.map(\.version), ["0.1.0"])
+
+        let devFallback = ReleaseNotesCatalog.entries(currentVersion: "0.1.0")
+        XCTAssertEqual(devFallback.primary.version, "0.2.0")
+
+        // Never stamp an unauthored future bundle version onto 0.2.0's notes.
+        let futureFallback = ReleaseNotesCatalog.entries(currentVersion: "9.9.9")
+        XCTAssertEqual(futureFallback.primary.version, "0.2.0")
+    }
+
     func testStemSeparationConsentSheetSpecsAndHostedRendering() {
         let model = AppModel()
         XCTAssertNil(StemConsentSpec.spec(for: .restoreBackup, fourStemModel: "subroformer"))

@@ -476,6 +476,109 @@ def check_theme(root: Path) -> Problems:
     return found
 
 
+RELEASE_NOTES_SWIFT = "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift"
+_SWIFT_SEMVER = re.compile(r"^\d+\.\d+\.\d+\Z")
+_SWIFT_STR = r'"((?:\\.|[^"\\\n])*)"'
+_SWIFT_LOCALIZED_STR = rf'String\(\s*localized:\s*{_SWIFT_STR}\s*\)'
+
+
+def _strip_swift_comments(text: str) -> str:
+    """Remove Swift line/block comments without altering string literals (e.g. https://...)."""
+    return re.sub(rf'{_SWIFT_STR}|//[^\n]*|/\*.*?\*/', lambda m: m[0] if m[0].startswith('"') else " ", text, flags=re.S)
+
+
+def _swift_calls(text: str, name: str) -> list[str]:
+    """Extract balanced parenthesized argument lists for `name(...)` outside string literals."""
+    found: list[str] = []
+    token = re.compile(rf'{_SWIFT_STR}|\b{re.escape(name)}\s*\(')
+    pos = 0
+    while True:
+        match = token.search(text, pos)
+        if not match:
+            break
+        if match[0].startswith('"'):
+            pos = match.end()
+            continue
+        start = match.end()
+        i, depth = start, 1
+        while i < len(text) and depth > 0:
+            ch = text[i]
+            if ch == '"':
+                i += 1
+                while i < len(text):
+                    if text[i] == "\\":
+                        i += 2
+                        continue
+                    if text[i] == '"':
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            i += 1
+        if depth == 0:
+            found.append(text[start:i - 1])
+            pos = i
+        else:
+            pos = start
+    return found
+
+
+def check_release_notes(root: Path) -> Problems:
+    """Validate ReleaseNotesSheet.swift has strictly ordered semver entries and localized items."""
+    found = Problems()
+    path = root / RELEASE_NOTES_SWIFT
+    if not found.need(path.is_file(), f"{RELEASE_NOTES_SWIFT} is not there"):
+        return found
+    text = _strip_swift_comments(path.read_text(encoding="utf-8-sig"))
+    base_m = re.search(rf'\bstatic\s+let\s+baselineVersion\s*=\s*{_SWIFT_STR}', text)
+    latest_m = re.search(rf'\bstatic\s+let\s+latestNotesVersion\s*=\s*{_SWIFT_STR}', text)
+    if not found.need(base_m and _SWIFT_SEMVER.match(base_m[1]), f"{RELEASE_NOTES_SWIFT}: baselineVersion must be a semver literal"):
+        return found
+    if not found.need(latest_m and _SWIFT_SEMVER.match(latest_m[1]), f"{RELEASE_NOTES_SWIFT}: latestNotesVersion must be a semver literal"):
+        return found
+    baseline, latest = base_m[1], latest_m[1]
+    semver = lambda v: tuple(int(part) for part in v.split("."))
+    found.need(semver(latest) > semver(baseline), f"{RELEASE_NOTES_SWIFT}: latestNotesVersion ({latest}) must be greater than baselineVersion ({baseline})")
+    entries = _swift_calls(text, "ReleaseNoteEntry")
+    if not found.need(len(entries) >= 2, f"{RELEASE_NOTES_SWIFT}: need at least 2 ReleaseNoteEntry definitions"):
+        return found
+    versions: list[str] = []
+    seen_ids: set[str] = set()
+    for idx, body in enumerate(entries, 1):
+        ver_m = re.search(rf'\bversion\s*:\s*{_SWIFT_STR}', body)
+        if not found.need(ver_m and _SWIFT_SEMVER.match(ver_m[1]), f"{RELEASE_NOTES_SWIFT}: entry {idx} needs a literal semver version"):
+            continue
+        ver = ver_m[1]
+        versions.append(ver)
+        sum_m = re.search(rf'\bsummary\s*:\s*{_SWIFT_LOCALIZED_STR}', body)
+        found.need(sum_m and sum_m[1].strip(), f"{RELEASE_NOTES_SWIFT}: v{ver} summary must use non-empty String(localized: ...)")
+        items = _swift_calls(body, "ReleaseNoteItem")
+        min_items = 3 if ver == latest else 1
+        found.need(len(items) >= min_items, f"{RELEASE_NOTES_SWIFT}: v{ver} needs at least {min_items} ReleaseNoteItem entries (got {len(items)})")
+        for item_idx, item in enumerate(items, 1):
+            id_m = re.search(rf'\bid\s*:\s*{_SWIFT_STR}', item)
+            sym_m = re.search(rf'\bsymbol\s*:\s*{_SWIFT_STR}', item)
+            title_m = re.search(rf'\btitle\s*:\s*{_SWIFT_LOCALIZED_STR}', item)
+            detail_m = re.search(rf'\bdetail\s*:\s*{_SWIFT_LOCALIZED_STR}', item)
+            where = f"{RELEASE_NOTES_SWIFT}: v{ver} item {item_idx}"
+            if found.need(id_m and id_m[1].strip(), f"{where} needs a non-empty id"):
+                found.need(id_m[1] not in seen_ids, f"{where} duplicates id {id_m[1]!r}")
+                seen_ids.add(id_m[1])
+            found.need(sym_m and sym_m[1].strip(), f"{where} needs a non-empty symbol")
+            found.need(title_m and title_m[1].strip(), f"{where} title must use non-empty String(localized: ...)")
+            found.need(detail_m and detail_m[1].strip(), f"{where} detail must use non-empty String(localized: ...)")
+    if len(versions) == len(entries):
+        for prev, curr in zip(versions, versions[1:]):
+            found.need(semver(prev) > semver(curr), f"{RELEASE_NOTES_SWIFT}: versions must be strictly descending without duplicates ({prev} before {curr})")
+        found.need(versions[0] == latest, f"{RELEASE_NOTES_SWIFT}: first entry ({versions[0]}) must match latestNotesVersion ({latest})")
+        found.need(versions[-1] == baseline, f"{RELEASE_NOTES_SWIFT}: last entry ({versions[-1]}) must match baselineVersion ({baseline})")
+    return found
+
+
 def product_step(root: Path = ROOT) -> Outcome:
     found = Problems()
     specs = {}
@@ -494,6 +597,7 @@ def product_step(root: Path = ROOT) -> Outcome:
         except (KeyError, TypeError, AttributeError) as e:
             found.append(f"{name}.json: not in the expected shape ({type(e).__name__}: {e})")
     found += check_theme(root)
+    found += check_release_notes(root)
     ids = sum(len(v) for v in specs["ui-ids"]["windows"].values())
     return found.outcome(f"{len(specs['features']['features'])} features, {ids} AutomationIds, {len(specs['invariants']['invariants'])} invariants")
 

@@ -30,7 +30,7 @@
       "when": "a release or a milestone, by the owner. A release waits for its own platform's steps and for the shared ones",
       "where": "the owner's own Windows PC (NVIDIA GPU) and Mac. Never a self-hosted runner: this repository is public, and a pull request could then run code on that machine",
       "command": "scripts/qa-win-live.ps1, and listening",
-      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "listening", "eyes.mac", "eyes.win"]
+      "steps": ["win-live-qa", "win-gpu-stems", "mac-release-dmg", "release-notes.mac", "listening", "eyes.mac", "eyes.win"]
     }
   ],
   "environment": {

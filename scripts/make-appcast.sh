@@ -6,8 +6,8 @@
 #
 # Usage: scripts/make-appcast.sh --init-key [--account NAME] [--sparkle-bin DIR]
 #        scripts/make-appcast.sh --dmg PATH --download-url-prefix URL --out FILE.xml
-#                                [--release-notes FILE.md|.html] [--account NAME] [--ed-key-file FILE]
-#                                [--sparkle-bin DIR]
+#                                --release-notes FILE.md|.html|.txt [--account NAME] [--ed-key-file FILE]
+#                                [--sparkle-bin DIR] [--allow-no-release-notes]
 #        scripts/make-appcast.sh --archives-dir DIR --download-url-prefix URL [--out FILE.xml]
 #                                [--account NAME] [--ed-key-file FILE] [--sparkle-bin DIR]
 #   --init-key             make the EdDSA key pair once (or find the one already there). The private key stays in the
@@ -20,7 +20,8 @@
 #                          does it; the appcast is copied to --out when given
 #   --download-url-prefix  where the DMG is downloaded from, e.g.
 #                          https://github.com/ictechgy/aftertake/releases/download/v0.1.0/
-#   --release-notes FILE   release notes (.md or .html) shown in the update window, for --dmg
+#   --release-notes FILE   release notes (.md, .html or .txt) shown in the update window; required for --dmg
+#   --allow-no-release-notes  test-only: allow --dmg without --release-notes
 #   --account NAME         the keychain account of the key (default: Sparkle's ed25519)
 #   --ed-key-file FILE     read the private key from FILE instead of the keychain (CI; "-" reads standard input)
 #   --sparkle-bin DIR      the folder holding Sparkle's generate_keys, sign_update and generate_appcast
@@ -33,6 +34,7 @@ ARCHIVES=""
 PREFIX=""
 OUT=""
 NOTES=""
+ALLOW_NO_NOTES=0
 ACCOUNT=""
 KEY_FILE=""
 SPARKLE_BIN="${SPARKLE_BIN:-$ROOT/app/.build/artifacts/sparkle/Sparkle/bin}"
@@ -49,6 +51,7 @@ while [ "$#" -gt 0 ]; do
         --download-url-prefix) need_value "$@"; PREFIX="$2"; shift 2 ;;
         --out) need_value "$@"; OUT="$2"; shift 2 ;;
         --release-notes) need_value "$@"; NOTES="$2"; shift 2 ;;
+        --allow-no-release-notes) ALLOW_NO_NOTES=1; shift ;;
         --account) need_value "$@"; ACCOUNT="$2"; shift 2 ;;
         --ed-key-file) need_value "$@"; KEY_FILE="$2"; shift 2 ;;
         --sparkle-bin) need_value "$@"; SPARKLE_BIN="$2"; shift 2 ;;
@@ -101,6 +104,16 @@ if [ "$MODE" = dmg ]; then
     [ -f "$DMG" ] || die "--dmg: no such file: $DMG"
     case "$DMG" in *.dmg) ;; *) die "--dmg must be a .dmg: $DMG" ;; esac
     case "$OUT" in *.xml) ;; *) die "--out must end in .xml: $OUT" ;; esac
+    if [ -n "$NOTES" ]; then
+        [ -f "$NOTES" ] || die "--release-notes: no such file: $NOTES"
+        grep -q '[^[:space:]]' "$NOTES" || die "--release-notes is empty: $NOTES"
+        case "$NOTES" in
+            *.md|*.html|*.txt) ;;
+            *) die "--release-notes must be .md, .html or .txt: $NOTES" ;;
+        esac
+    elif [ "$ALLOW_NO_NOTES" -ne 1 ]; then
+        die "--dmg needs --release-notes FILE.md|.html|.txt (or --allow-no-release-notes for a test run)"
+    fi
     # Sparkle installs only what Gatekeeper would open: refuse a DMG whose signature does not verify
     codesign --verify --strict "$DMG" 2>/dev/null || die "the DMG's signature does not verify: $DMG"
     if ! xcrun stapler validate "$DMG" >/dev/null 2>&1; then
@@ -110,13 +123,7 @@ if [ "$MODE" = dmg ]; then
     ARCHIVES="$WORK/archives"
     mkdir -p "$ARCHIVES"
     cp "$DMG" "$ARCHIVES/"
-    if [ -n "$NOTES" ]; then
-        [ -f "$NOTES" ] || die "--release-notes: no such file: $NOTES"
-        case "$NOTES" in
-            *.md|*.html|*.txt) cp "$NOTES" "$ARCHIVES/$(basename "$DMG" .dmg).${NOTES##*.}" ;;
-            *) die "--release-notes must be .md, .html or .txt: $NOTES" ;;
-        esac
-    fi
+    [ -z "$NOTES" ] || cp "$NOTES" "$ARCHIVES/$(basename "$DMG" .dmg).${NOTES##*.}"
     # the appcast so far, so earlier releases stay listed
     [ ! -f "$OUT" ] || cp "$OUT" "$ARCHIVES/appcast.xml"
 else

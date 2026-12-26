@@ -2227,6 +2227,28 @@
         }
       }
     },
+    "12스템 Metal(MPS) GPU 가속 & 외부 러너 이어받기": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12-stem Metal (MPS) GPU acceleration & runner download resume"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12ステム Metal (MPS) GPU 高速化＆外部ランナーのレジューム"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "12 分轨 Metal (MPS) GPU 加速与外部运行器断点续传"
+          }
+        }
+      }
+    },
     "12스템 · 경량": {
       "localizations": {
         "en": {
@@ -4830,6 +4852,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "和 Apple Music 一样，用 Apple 的 AAC 编码器压缩成 256kbps"
+          }
+        }
+      }
+    },
+    "Apple Silicon GPU(FP16) 가속과 오버랩 최적화로 DeFormer 12스템 분리 속도를 크게 높였고, 대용량 외부 러너 다운로드가 끊겨도 자동으로 이어받아요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speeds up DeFormer 12-stem separation significantly on Apple Silicon GPUs (FP16) with tuned overlap, and automatically resumes interrupted external runner downloads."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Silicon GPU (FP16) 高速化とオーバーラップ最適化で DeFormer 12ステム分離を大幅に短縮し、外部ランナーのダウンロード中断時も自動で再開します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通过 Apple Silicon GPU (FP16) 加速与重叠率优化大幅提升 DeFormer 12 分轨速度，并在外部运行器下载中断时自动续传。"
           }
         }
       }
@@ -18749,28 +18793,6 @@
         }
       }
     },
-    "로컬 스템 분리 전 모델·학습 데이터·용량을 요약 카드로 한눈에 정리하고, 업데이트 후 새 기능을 바로 안내해요.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Summarizes model, dataset, and size in a scannable card before splitting stems, and highlights new features after updates."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ローカル分離前にモデル・学習データ・容量をカードで見やすく確認でき、アップデート後には新機能を紹介します。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本地分轨前以卡片清晰呈现模型、训练数据与大小，并在更新后自动介绍新功能。"
-          }
-        }
-      }
-    },
     "로컬 스템 분리 환경이 아직 준비되지 않았어요": {
       "localizations": {
         "en": {
@@ -20397,6 +20419,28 @@
         }
       }
     },
+    "마커 다중 삭제 & 스펙트로그램 영역 마커 바": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bulk marker delete & spectrogram band bar"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "マーカー一括削除＆スペクトログラム領域バー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标记批量删除与频谱图选区工具栏"
+          }
+        }
+      }
+    },
     "마커 대역에서 세게 튀는 순간만 부드럽게": {
       "localizations": {
         "en": {
@@ -20481,28 +20525,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "标记列表"
-          }
-        }
-      }
-    },
-    "마커 목록 편집 · 다중 삭제": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Marker list editing & bulk delete"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "マーカー一覧の編集・一括削除"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "标记列表编辑与批量删除"
           }
         }
       }
@@ -20837,24 +20859,24 @@
         }
       }
     },
-    "마커 편집, 스템 분리 안내, 점검 화면을 더 직관적으로 다듬었어요.": {
+    "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Apple Silicon 12스템 GPU 가속을 더했어요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refined marker editing, stem separation consent, and checkup status for a clearer workflow."
+            "value": "Refined marker editing and live stem progress, and added Apple Silicon GPU acceleration for 12-stem separation."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "マーカー編集、ステム分離の案内、曲チェック表示をより直感的に整えました。"
+            "value": "マーカー編集とステム分離の進行表示をより直感的に整え、Apple Silicon 向けの 12ステム GPU 高速化を追加しました。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "进一步优化了标记编辑、分轨说明和歌曲检查界面，操作更直观。"
+            "value": "优化了标记编辑与分轨进度提示，并新增 Apple Silicon 12 分轨 GPU 加速。"
           }
         }
       }
@@ -22251,24 +22273,24 @@
         }
       }
     },
-    "목록 헤더의 ‘편집’ 버튼으로 여러 마커를 한 번에 골라 확인 후 삭제하고, ‘되돌리기’나 ⌘Z로 한꺼번에 복구해요.": {
+    "목록 ‘편집’으로 여러 마커를 한 번에 지우거나 ⌘Z로 복구하고, 스펙트로그램에서 네모 영역을 고르면 ‘이 영역 마커 만들기’ 바가 바로 떠요.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Use Edit in the list header to select multiple markers, confirm deletion, and restore them all at once with Undo or ⌘Z."
+            "value": "Use Edit in the marker list to delete multiple markers at once (with ⌘Z undo), and drag a box on the spectrogram to mark or solo that band right away."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "一覧ヘッダーの「編集」ボタンで複数マーカーを選んで確認後に削除し、「元に戻す」や ⌘Z でまとめて復元できます。"
+            "value": "一覧の「編集」で複数マーカーの一括削除と ⌘Z 復元ができ、スペクトログラムで範囲を囲むと「この領域をマーカー化」バーがすぐ表示されます。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点击列表顶部的“编辑”按钮可多选标记并确认删除，并可通过“撤销”或 ⌘Z 一次恢复。"
+            "value": "通过列表“编辑”可多选删除标记并用 ⌘Z 恢复；在频谱图框选区域后会立即显示“标记此区域”操作栏。"
           }
         }
       }
@@ -31602,6 +31624,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "分轨指引"
+          }
+        }
+      }
+    },
+    "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 시트 버튼과 정밀 보기 전환 시 파형 잔상·흔들림을 깔끔하게 다듬었어요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Summarizes model, size, and license in scannable cards before splitting stems, refines Save Song controls, and eliminates waveform ghosts and button wobble when toggling detail view."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分離前にモデル・容量・ライセンスを要約カードで整理し、保存シートのボタンや精密表示切り替え時の波形残像・揺れを解消しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分轨前以摘要卡片清晰展示模型、大小与许可，优化保存面板按钮，并消除切换精细视图时的波形残影与按钮抖动。"
           }
         }
       }
@@ -42560,24 +42604,24 @@
         }
       }
     },
-    "읽기 쉬운 스템 안내 & 업데이트 알림": {
+    "읽기 쉬운 스템·저장 시트 & 정밀 보기 안정화": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clearer stem consent & update notes"
+            "value": "Clearer stem & save sheets, plus smoother detail view"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "見やすいステム案内と更新通知"
+            "value": "見やすいステム・保存シートと精密表示の安定化"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "更清晰的分轨说明与更新提示"
+            "value": "更清晰的分轨与保存面板，以及精细视图稳定化"
           }
         }
       }
@@ -51516,6 +51560,28 @@
         }
       }
     },
+    "플로팅 스템 진행 카드 · 실시간 진행률과 예상 시간": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Floating stem progress card · Live % and ETA"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フローティング進行カード・リアルタイム進捗と予想時間"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "悬浮分轨进度卡片 · 实时进度与预计时间"
+          }
+        }
+      }
+    },
     "플루트": {
       "localizations": {
         "en": {
@@ -52376,6 +52442,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换主题（系统 · 浅色 · 深色）"
+          }
+        }
+      }
+    },
+    "화면이 밀리지 않는 상단 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shows 0–100% live progress and remaining time in a non-shifting floating card, plus song-duration estimates before separation starts."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画面がずれない上部の進行カードで 0〜100% の進捗と残り時間を表示し、分離開始前にも曲の長さに合わせた予想所要時間を案内します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在不挤占布局的顶部悬浮卡片中显示 0–100% 实时进度与剩余时间，并在开始前按歌曲时长预估用时。"
           }
         }
       }

@@ -29,6 +29,7 @@ from fewer import TEST_FILE, beside, fewer_tests, is_test
 PASS, FAIL, NOT_RUN = "pass", "fail", "not_run"
 EVIDENCE_VERSION = 2                                     # 2: the tree before and after the run, and what was skipped
 POLICY, ACKS = "contract/product/completion-policy.json", "contract/product/acks.json"
+RELEASE_NOTES_MAC = "app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # where a first commit began
 FIXED = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?\Z")     # the full name of a tree or a commit: it never means anything else later
 HASH = re.compile(r"(?!0+\Z)[0-9a-f]{64}\Z")             # of a file: nothing but zeros is what somebody types who has none
@@ -822,6 +823,9 @@ def verify(change: Change, *, records: Iterable[dict] = (), author: str = "", ti
     for gate, files in needed.items():
         forms = rules.forms(gate)
         if release and rules.said(gate, "at_release") == "hard":
+            if gate == "release-notes.mac" and RELEASE_NOTES_MAC not in change.changed:
+                hard.append({"gate": gate, "status": FAIL, "why": f"{change.began[:12]} 뒤에 앱이 바뀌었으나 {RELEASE_NOTES_MAC}가 바뀌지 않음"})
+                continue
             state, why = of_owner(gate, change, today, release)
             hard.append({"gate": gate, "status": PASS if state == "ACKED" else NOT_RUN, "why": why})
         elif rules.hard(gate):

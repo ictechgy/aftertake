@@ -138,6 +138,15 @@ case "$SPARKLE_FEED_URL" in https://?*) ;; *) die "--sparkle-feed-url must be an
     die "pass --ffmpeg PATH: an LGPL-2.1+ arm64 build (scripts/build-lgpl-ffmpeg-mac.sh makes build/ffmpeg-lgpl-arm64/bin/ffmpeg)"
 [ -z "$FFMPEG" ] || [ -f "$FFMPEG" ] || die "--ffmpeg: no such file: $FFMPEG"
 [ -z "$FFMPEG" ] || FFMPEG="$(cd "$(dirname "$FFMPEG")" && pwd)/$(basename "$FFMPEG")"
+NOTES_SWIFT="$ROOT/app/Sources/AfterTake/UI/Sheets/ReleaseNotesSheet.swift"
+[ -f "$NOTES_SWIFT" ] || die "missing $NOTES_SWIFT"
+VER_ESC="$(printf '%s' "$VERSION" | sed 's/\./\\./g')"
+grep -Eq "version:[[:space:]]*\"$VER_ESC\"" "$NOTES_SWIFT" || \
+    die "ReleaseNotesSheet.swift has no release notes entry for v$VERSION: update ReleaseNotesSheet.swift first"
+if [ "$NOTARIZE" -eq 1 ]; then
+    grep -Eq "latestNotesVersion[[:space:]]*=[[:space:]]*\"$VER_ESC\"" "$NOTES_SWIFT" || \
+        die "--notarize: ReleaseNotesSheet.swift latestNotesVersion is not $VERSION"
+fi
 for ent in "$APP_ENTITLEMENTS" "$ENGINE_ENTITLEMENTS"; do
     [ -f "$ent" ] || die "entitlements not found: $ent"
     plutil -lint "$ent" >/dev/null || die "entitlements are not a valid plist: $ent"
@@ -437,7 +446,7 @@ else
     echo "(stapling changes the file: the SHA-256 above is the unnotarized DMG's)"
 fi
 if [ -n "$SPARKLE_PUBLIC_KEY" ]; then
-    echo "appcast:      after notarizing, scripts/make-appcast.sh --dmg $OUT --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v$VERSION/ --out build/appcast.xml"
+    echo "appcast:      after notarizing, scripts/make-appcast.sh --dmg $OUT --download-url-prefix https://github.com/ictechgy/aftertake/releases/download/v$VERSION/ --release-notes <notes.md> --out build/appcast.xml"
     echo "              then upload the DMG and appcast.xml to the v$VERSION GitHub release (the feed is $SPARKLE_FEED_URL)"
 else
     # generate_appcast signs only an app whose SUPublicEDKey matches the private key: this DMG has none

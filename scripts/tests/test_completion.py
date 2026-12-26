@@ -1141,6 +1141,55 @@ class Release(Repository):
         self.assertEqual((empty["verdict"], empty["exit_code"], [(r["gate"], r["status"]) for r in empty["hard"]]), ("INCOMPLETE", 3, [("base", "not_run")]))
         self.assertNotEqual(head, empty["git_head"])
 
+    def test_a_mac_release_needs_updated_and_freshly_acked_release_notes(self):
+        self.policy(lambda p: (
+            p["classes"].update({"mac-release-notes": {"paths": ["app/**", "engine/**"], "hard": [], "soft": ["release-notes.mac"]}}),
+            p["gates"].update({"release-notes.mac": {"kind": "soft", "level": "OWNER_ACK", "at_release": "hard", "platform": "mac", "why_not_hard": "x"}}),
+        ))
+        self.commit()
+        self.git("tag", "v0.1.0")
+        self.put("app/View.swift", "struct V { var changed = true }\n")
+        self.commit()
+
+        # Normal done and Windows release are not blocked by missing Mac release notes.
+        done = self.verify(base="v0.1.0")
+        self.assertEqual(done["verdict"], "READY")
+        self.assertEqual(self.of(done, "release-notes.mac")["status"], "NEEDS_OWNER_ACK")
+        win_rel = self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "windows"), stage="release")
+        self.assertEqual(win_rel["verdict"], "READY")
+
+        # Even with an owner ack, Mac release fails until ReleaseNotesSheet.swift changes.
+        self.acks(
+            c.ack("eyes.mac", "looked", self.tree(), TODAY),
+            c.ack("release-notes.mac", "acked too early", self.tree(), TODAY),
+        )
+        mac_missing = self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")
+        self.assertEqual(mac_missing["verdict"], "FAIL")
+        self.assertEqual(self.of(mac_missing, "release-notes.mac")["status"], "fail")
+
+        # Update ReleaseNotesSheet.swift and ack both gates on that tree.
+        self.put(c.RELEASE_NOTES_MAC, "// updated v0.2.0 notes\n")
+        self.commit()
+        self.acks(
+            c.ack("eyes.mac", "looked", self.tree(), TODAY),
+            c.ack("release-notes.mac", "checked notes", self.tree(), TODAY),
+        )
+        self.assertEqual(self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")["verdict"], "READY")
+
+        # Any later engine/app edit makes release-notes.mac stale until re-acked.
+        self.put("engine/src/lyrics.py", "a = 2\n")
+        self.commit()
+        mac_stale = self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")
+        self.assertEqual(mac_stale["verdict"], "INCOMPLETE")
+        self.assertEqual(self.of(mac_stale, "release-notes.mac"), {"gate": "release-notes.mac", "status": "not_run", "why": "확인한 뒤에 바뀜"})
+
+        # Re-acking the final tree unblocks the Mac release.
+        self.acks(
+            c.ack("eyes.mac", "looked", self.tree(), TODAY),
+            c.ack("release-notes.mac", "re-checked notes", self.tree(), TODAY),
+        )
+        self.assertEqual(self.verify(change=c.Change(self.root, c.start_of("v0.1.0", self.root), "mac"), stage="release")["verdict"], "READY")
+
     def test_a_release_says_since_when(self):
         """origin/main is the commit that is released, as it is on the day: without --base there would be nothing to look at."""
         self.put("engine/src/master.py", "a = 2\n")
@@ -1445,14 +1494,16 @@ class ThisCheckout(unittest.TestCase):
         def waits(platform: str, *paths: str) -> set:
             return {g for g in rules.plan(paths) if rules.said(g, "at_release") == "hard" and rules.concerns(g, platform)}
         for path, mac, windows in (
-            ("app/Sources/AfterTake/UI/TimelineView.swift", {"eyes.mac"}, set()), ("windows/WinUI/Views/LibraryView.cs", set(), {"eyes.win", "win-live-qa"}),
-            ("engine/src/aftertake_engine/master.py", {"listening"}, {"listening"}), ("engine/src/aftertake_engine/stems_local.py", {"listening"}, {"listening", "win-gpu-stems"}),
-            ("app/Sources/AfterTake/UI/Theme.swift", {"eyes.mac"}, {"eyes.win"}),     # scripts/export-winui-theme.py makes the Windows colours from it
+            ("app/Sources/AfterTake/UI/TimelineView.swift", {"eyes.mac", "release-notes.mac"}, set()), ("windows/WinUI/Views/LibraryView.cs", set(), {"eyes.win", "win-live-qa"}),
+            ("engine/src/aftertake_engine/master.py", {"listening", "release-notes.mac"}, {"listening"}), ("engine/src/aftertake_engine/stems_local.py", {"listening", "release-notes.mac"}, {"listening", "win-gpu-stems"}),
+            ("app/Sources/AfterTake/UI/Theme.swift", {"eyes.mac", "release-notes.mac"}, {"eyes.win"}),     # scripts/export-winui-theme.py makes the Windows colours from it
+            ("app/Sources/AfterTake/Model/StemTimeEstimator.swift", {"release-notes.mac"}, set()),
         ):
             self.assertEqual((waits("mac", path), waits("windows", path), waits("all", path)), (mac, windows, mac | windows), path)
         for platform in ("mac", "windows", "all"):
             self.assertTrue(rules.concerns("review", platform) and rules.concerns("listening", platform))
         self.assertEqual((rules.concerns("mac-release-dmg", "mac"), rules.concerns("mac-release-dmg", "windows")), (True, False))
+        self.assertEqual((rules.concerns("release-notes.mac", "mac"), rules.concerns("release-notes.mac", "windows")), (True, False))
 
     def test_words_and_rules(self):
         self.assertEqual(self.asked("README.md", "windows/README.md", "SECURITY.md"), {"tier0"})

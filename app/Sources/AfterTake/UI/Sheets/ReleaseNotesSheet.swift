@@ -18,8 +18,16 @@ struct ReleaseNoteEntry: Equatable, Identifiable {
 /// Bundled release notes and post-update launch policy.
 enum ReleaseNotesCatalog {
     static let baselineVersion = "0.1.0"
-    static let upcomingFallbackVersion = "0.2.0"
+    static let latestNotesVersion = "0.2.0"
+    static let upcomingFallbackVersion = latestNotesVersion
     static let lastSeenDefaultsKey = "lastSeenReleaseNotesVersion"
+
+    static func hasNotes(for version: String?) -> Bool {
+        guard let raw = version?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return false }
+        let normalized = stripPrefix(raw)
+        return !normalized.isEmpty && catalogEntries().contains(where: { stripPrefix($0.version) == normalized })
+    }
 
     enum LaunchDecision: Equatable {
         case none
@@ -91,18 +99,10 @@ enum ReleaseNotesCatalog {
         return .none
     }
 
-    static func entries(currentVersion: String?) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
-        let normalizedCurrent = currentVersion.map(stripPrefix).flatMap { $0.isEmpty ? nil : $0 }
-        let primaryVersion: String = {
-            if let normalizedCurrent, compareVersions(normalizedCurrent, baselineVersion) == .orderedDescending {
-                return normalizedCurrent
-            }
-            return upcomingFallbackVersion
-        }()
-
-        let primary = ReleaseNoteEntry(
-            version: primaryVersion,
-            summary: String(localized: "마커 편집, 스템 분리 안내, 점검 화면을 더 직관적으로 다듬었어요."),
+    static func catalogEntries() -> [ReleaseNoteEntry] {
+        let v020 = ReleaseNoteEntry(
+            version: "0.2.0",
+            summary: String(localized: "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Apple Silicon 12스템 GPU 가속을 더했어요."),
             items: [
                 ReleaseNoteItem(
                     id: "right-panel",
@@ -111,10 +111,10 @@ enum ReleaseNotesCatalog {
                     detail: String(localized: "마커를 열면 AI 요청 카드와 소리 다듬기 칩이 바로 보이고, 이펙트 직접 수정에서 원본·수정본 비교와 되돌아가기가 쉬워졌어요.")
                 ),
                 ReleaseNoteItem(
-                    id: "bulk-edit",
+                    id: "bulk-and-band",
                     symbol: "checklist",
-                    title: String(localized: "마커 목록 편집 · 다중 삭제"),
-                    detail: String(localized: "목록 헤더의 ‘편집’ 버튼으로 여러 마커를 한 번에 골라 확인 후 삭제하고, ‘되돌리기’나 ⌘Z로 한꺼번에 복구해요.")
+                    title: String(localized: "마커 다중 삭제 & 스펙트로그램 영역 마커 바"),
+                    detail: String(localized: "목록 ‘편집’으로 여러 마커를 한 번에 지우거나 ⌘Z로 복구하고, 스펙트로그램에서 네모 영역을 고르면 ‘이 영역 마커 만들기’ 바가 바로 떠요.")
                 ),
                 ReleaseNoteItem(
                     id: "checkup-stems",
@@ -123,16 +123,28 @@ enum ReleaseNotesCatalog {
                     detail: String(localized: "곡 점검 상태를 화면 가운데 카드로 또렷하게 보여 주고, 상단 ‘스템 분리’ 팝오버에서 2·4·6스템과 파일 가져오기를 바로 실행해요.")
                 ),
                 ReleaseNoteItem(
-                    id: "consent-notes",
+                    id: "stems-hud-eta",
+                    symbol: "timer",
+                    title: String(localized: "플로팅 스템 진행 카드 · 실시간 진행률과 예상 시간"),
+                    detail: String(localized: "화면이 밀리지 않는 상단 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.")
+                ),
+                ReleaseNoteItem(
+                    id: "deformer-mps-runner",
+                    symbol: "bolt.fill",
+                    title: String(localized: "12스템 Metal(MPS) GPU 가속 & 외부 러너 이어받기"),
+                    detail: String(localized: "Apple Silicon GPU(FP16) 가속과 오버랩 최적화로 DeFormer 12스템 분리 속도를 크게 높였고, 대용량 외부 러너 다운로드가 끊겨도 자동으로 이어받아요.")
+                ),
+                ReleaseNoteItem(
+                    id: "consent-save-stage",
                     symbol: "checkmark.shield",
-                    title: String(localized: "읽기 쉬운 스템 안내 & 업데이트 알림"),
-                    detail: String(localized: "로컬 스템 분리 전 모델·학습 데이터·용량을 요약 카드로 한눈에 정리하고, 업데이트 후 새 기능을 바로 안내해요.")
+                    title: String(localized: "읽기 쉬운 스템·저장 시트 & 정밀 보기 안정화"),
+                    detail: String(localized: "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 시트 버튼과 정밀 보기 전환 시 파형 잔상·흔들림을 깔끔하게 다듬었어요.")
                 ),
             ]
         )
 
         let v010 = ReleaseNoteEntry(
-            version: baselineVersion,
+            version: "0.1.0",
             summary: String(localized: "AfterTake 첫 공개 릴리스"),
             items: [
                 ReleaseNoteItem(
@@ -156,7 +168,20 @@ enum ReleaseNotesCatalog {
             ]
         )
 
-        return (primary, [v010])
+        return [v020, v010]
+    }
+
+    static func entries(currentVersion: String?) -> (primary: ReleaseNoteEntry, previous: [ReleaseNoteEntry]) {
+        let all = catalogEntries()
+        let normalizedCurrent = currentVersion.map(stripPrefix).flatMap { $0.isEmpty ? nil : $0 }
+        if let normalizedCurrent,
+           compareVersions(normalizedCurrent, baselineVersion) == .orderedDescending,
+           let idx = all.firstIndex(where: { stripPrefix($0.version) == normalizedCurrent }) {
+            let primary = all[idx]
+            let rest = all.enumerated().compactMap { i, entry in i == idx ? nil : entry }
+            return (primary, rest)
+        }
+        return (all[0], Array(all.dropFirst()))
     }
 }
 
@@ -214,7 +239,7 @@ struct ReleaseNotesSheet: View {
                 }
                 .padding(.bottom, 2)
             }
-            .frame(maxHeight: 380)
+            .frame(maxHeight: 420)
 
             HStack(spacing: 10) {
                 Button("전체 릴리스 노트 (GitHub)…") {

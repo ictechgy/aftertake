@@ -45,6 +45,12 @@
       "hard": [],
       "soft": ["eyes.mac"]
     },
+    "mac-release-notes": {
+      "paths": ["app/Sources/**", "app/Resources/**", "engine/src/**"],
+      "not": ["app/Sources/CFFTConvolver/README.md"],
+      "hard": [],
+      "soft": ["release-notes.mac"]
+    },
     "shared-look": {
       "paths": ["app/Sources/AfterTake/UI/Theme.swift"],
       "hard": [],
@@ -268,6 +274,14 @@
       "platform": "mac",
       "why_not_hard": "보기 좋은지는 취향이고 기계가 못 정한다. 화면이 뜨고 도는지는 스모크가 이미 막는다.",
       "leaves_open": "찍지 않은 화면과 상태"
+    },
+    "release-notes.mac": {
+      "kind": "soft",
+      "level": "OWNER_ACK",
+      "at_release": "hard",
+      "platform": "mac",
+      "why_not_hard": "릴리즈 노트는 출시 직전에 그 버전의 사용자 변화를 모아 확인한다. 커밋마다 막으면 자잘한 수정마다 노트를 고치고 주인을 불러야 한다.",
+      "leaves_open": "번역 문구의 자연스러움, GitHub 출시 페이지 본문"
     },
     "eyes.win": {
       "kind": "soft",
