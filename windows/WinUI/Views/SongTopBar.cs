@@ -305,25 +305,25 @@ public sealed partial class MainWindow
         body.Width = 304;
         body.Padding = new Thickness(2);
 
-        if (_stemsJobId is not null && _jobs.Busy)
+        if (HasActiveStemsJob)
         {
-            double? pct = _jobs.Percent;
+            double? pct = _stemsCancelling ? null : _stemsPercent;
             body.Children.Add(Across(8,
                 (new ProgressRing { IsActive = true, Width = 16, Height = 16 }, 0),
                 (Label(T("스템 나누는 중…"), 13.5, true), -1),
                 (pct is double p ? Label($"{p:0}%", 12.5, true, "AfterTakeWaveNowBrush") : new Border(), 0)));
             body.Children.Add(new ProgressBar { Height = 5, IsIndeterminate = pct is null, Value = pct ?? 0 });
-            if (!string.IsNullOrEmpty(_jobs.Progress))
-                body.Children.Add(Caption(_jobs.Progress));
-            if (_jobs.RemainingHint is string eta)
-                body.Children.Add(Caption(eta));
-            var cancel = OutlineButton(T("분리 취소"), () =>
+            if (!string.IsNullOrEmpty(_stemsProgressText))
+                body.Children.Add(Caption(_stemsProgressText));
+            string etaText = StemsTimeHintText();
+            if (!string.IsNullOrEmpty(etaText))
+                body.Children.Add(Caption(etaText));
+            var cancel = OutlineButton(T(_stemsCancelling ? "취소하는 중…" : "분리 취소"), () =>
             {
                 flyout.Hide();
-                _jobs.Cancel();
-                UpdateFooter();
-                UpdateStemsHud(rebuild: false);
+                CancelStemsJob();
             });
+            cancel.IsEnabled = !_stemsCancelling;
             cancel.HorizontalAlignment = HorizontalAlignment.Stretch;
             body.Children.Add(cancel);
             return body;
@@ -380,9 +380,11 @@ public sealed partial class MainWindow
                     string capturedName = rname;
                     toolsCard.Children.Add(ActionRow("\uE756", rname, null, rEta, async () =>
                     {
-                        _jobs.Begin(T("커스텀 러너 실행 중: %@", capturedName));
                         JsonObject job = _core.RunCustomStemRunner(capturedId);
-                        TrackStemsJob(EngineJobs.JobOf(job), StemEstimateTarget.FromCustomRunner(capturedId, capturedName, exe, args), "fast", args);
+                        if (EngineJobs.JobOf(job) is not long jobId) return;
+                        _jobs.Begin(T("커스텀 러너 실행 중: %@", capturedName));
+                        _jobs.Track(jobId);
+                        TrackStemsJob(jobId, StemEstimateTarget.FromCustomRunner(capturedId, capturedName, exe, args), "fast", args);
                         await RefreshStateAsync();
                     }));
                 }

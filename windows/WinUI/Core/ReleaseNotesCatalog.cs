@@ -92,7 +92,7 @@ public static class ReleaseNotesCatalog
     [
         new(
             "0.2.0",
-            Strings.T("마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Windows GPU 가속 안내와 이어받기를 더했어요."),
+            Strings.T("마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, 외부 러너 이어받기와 오류 안내를 보강했어요."),
             [
                 new("right-panel", "\uE945",
                     Strings.T("우측 마커 패널 · AI 요청 개편"),
@@ -107,8 +107,8 @@ public static class ReleaseNotesCatalog
                     Strings.T("플로팅 스템 진행 카드 · 실시간 진행률과 예상 시간"),
                     Strings.T("화면이 밀리지 않는 플로팅 진행 카드에서 0~100% 실시간 진행률과 남은 시간을 보여 주고, 분리 시작 전에도 곡 길이에 맞춘 예상 소요 시간을 안내해요.")),
                 new("directml-runner-resume", "\uE945",
-                    Strings.T("DirectML GPU 스템 분리 & 외부 러너 이어받기"),
-                    Strings.T("실시간 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해, 긴 분리 작업도 안정적으로 확인하고 재시도할 수 있어요.")),
+                    Strings.T("실시간 스템 진행률 · 외부 러너 이어받기"),
+                    Strings.T("분리 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해요. DirectML GPU 가속은 선택 ml-win 빌드에서 사용할 수 있어요.")),
                 new("consent-save-stage", "\uE73E",
                     Strings.T("읽기 쉬운 스템·저장 시트 & 정밀 보기 안정화"),
                     Strings.T("스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.")),

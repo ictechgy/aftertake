@@ -92,9 +92,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private bool _manualCheckupRequested;
     private bool _pendingCheckupResult;
     private long? _checkupJobId;
+    private int _checkupJobProjectVersion;
+    private int _checkupRunSerial;
     private DispatcherQueueTimer? _checkupDismissTimer;
     private long? _stemsJobId;
+    private int _stemsJobProjectVersion;
     private long? _stemsDismissedJobId;
+    private bool _stemsCancelling;
+    private string _stemsProgressText = "";
+    private double? _stemsPercent;
+    private readonly StemProgressTracker _stemsTracker = new();
     private string? _stemsEstimateHint;
     private TextBlock? _stemsHudTitle;
     private TextBlock? _stemsHudPct;
@@ -102,6 +109,53 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private TextBlock? _stemsHudEta;
     private ProgressBar? _stemsHudBar;
     private int _speedIndex = 3;
+
+    private bool HasActiveStemsJob => _stemsJobId is not null && _stemsJobProjectVersion == _projectVersion;
+
+    private string StemsTimeHintText() => StemProgressTracker.ResolveDisplayTimeHint(
+        _stemsCancelling, _stemsTracker.RemainingHint, _stemsTracker.EnteredPostProgressPhase, _stemsEstimateHint);
+
+    private void SetSelectedMark(string? id)
+    {
+        if (_selectedMark != id)
+        {
+            _directEditSubpageMarkId = null;
+            _soundPickerMarkId = null;
+            _showManualTools = false;
+            _compareAiOpen = false;
+            _compareDirectOpen = false;
+            _workingDirectOpen = false;
+        }
+        _selectedMark = id;
+    }
+
+    private void CancelStemsJob()
+    {
+        if (_stemsJobId is long id && _jobs.CancelJob(id))
+        {
+            _stemsCancelling = true;
+            _stemsProgressText = Strings.T("취소하는 중…");
+            _stemsPercent = null;
+            _stemsTracker.Reset(DateTimeOffset.UtcNow);
+            UpdateFooter();
+            UpdateStemsHud(rebuild: true);
+        }
+    }
+
+    private void CancelCheckupJob()
+    {
+        _checkupDismissTimer?.Stop();
+        _checkupRunSerial++;
+        _manualCheckupRequested = false;
+        _manualCheckupState = ManualCheckupState.None;
+        if (_checkupJobId is long id)
+        {
+            _checkupJobId = null;
+            _jobs.CancelJob(id);
+        }
+        UpdateFooter();
+        UpdateCheckupHud();
+    }
 
     public MainWindow(AfterTakeCoreClient core)
     {
@@ -164,20 +218,28 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         _timeline.ClearSpectrum();
     }
 
-    private void ResetSongShell()
+    private void ResetSongShell(bool preserveJobs = false)
     {
         _previousMark = null;
         _previousDetail = _previousSpectrum = _previousStems = null;
-        _checkupDismissTimer?.Stop();
-        _checkupDismissTimer = null;
-        _manualCheckupState = ManualCheckupState.None;
-        _manualCheckupFound = 0;
-        _manualCheckupRequested = false;
-        _pendingCheckupResult = false;
-        _checkupJobId = null;
-        _stemsJobId = null;
-        _stemsDismissedJobId = null;
-        _stemsEstimateHint = null;
+        if (!preserveJobs)
+        {
+            _checkupDismissTimer?.Stop();
+            _checkupDismissTimer = null;
+            _checkupRunSerial++;
+            _manualCheckupState = ManualCheckupState.None;
+            _manualCheckupFound = 0;
+            _manualCheckupRequested = false;
+            _pendingCheckupResult = false;
+            _checkupJobId = null;
+            _stemsJobId = null;
+            _stemsDismissedJobId = null;
+            _stemsCancelling = false;
+            _stemsProgressText = "";
+            _stemsPercent = null;
+            _stemsTracker.Reset(DateTimeOffset.UtcNow);
+            _stemsEstimateHint = null;
+        }
         _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
         _stemsHudBar = null;
         _songLayout = null;
@@ -245,6 +307,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         if (type == "engine_progress")
         {
+            long? evJob = EngineJobs.JobOf(ev);
+            bool updatedStems = false;
+            if (HasActiveStemsJob && evJob == _stemsJobId && !_stemsCancelling && !_jobs.IsCancelled(evJob))
+            {
+                _stemsProgressText = ev["line"]?.GetValue<string>() ?? "";
+                _stemsPercent = StemProgressTracker.ParsePercent(_stemsProgressText);
+                _stemsTracker.ObservePercent(_stemsPercent, DateTimeOffset.UtcNow);
+                UpdateStemsHud(rebuild: false);
+                updatedStems = true;
+            }
             if (!_jobs.Progressed(ev)) return Task.FromResult(false);
             if (_progressLabel is not null) _progressLabel.Text = _jobs.Progress;
             if (_progressBar is not null)
@@ -255,7 +327,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 _progressBar.Visibility = Visibility.Visible;
             }
             if (_cancelButton is not null) _cancelButton.Visibility = _jobs.Job is null ? Visibility.Collapsed : Visibility.Visible;
-            if (_stemsJobId is not null && EngineJobs.JobOf(ev) == _stemsJobId) UpdateStemsHud(rebuild: false);
+            if (!updatedStems && HasActiveStemsJob && evJob == _stemsJobId && !_stemsCancelling) UpdateStemsHud(rebuild: false);
             return Task.FromResult(false);
         }
         if (type == "engine_done")
@@ -273,20 +345,23 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             }
             _jobs.RetakeFinished(ev);
             long? job = EngineJobs.JobOf(ev);
-            string? appKind = ev["app"]?.GetValue<string>();
             bool success = ev["ok"]?.GetValue<bool>() == true;
             bool cancelled = ev["error"]?["code"]?.GetValue<string>() == "engine_cancelled";
-            if (appKind == "checkup" && _manualCheckupRequested && (_checkupJobId is null || job == _checkupJobId))
+            if (_manualCheckupRequested && _checkupJobProjectVersion == _projectVersion && _checkupJobId is long cid && job == cid)
             {
                 _checkupJobId = null;
                 _manualCheckupRequested = false;
                 if (success && !cancelled) _pendingCheckupResult = true;
                 else { _manualCheckupState = ManualCheckupState.None; UpdateCheckupHud(); }
             }
-            if (_stemsJobId is not null && (job == _stemsJobId || appKind is "stems" or "stems_import" or "stems_restore"))
+            if (_stemsJobId is long sid && job == sid)
             {
                 _stemsJobId = null;
                 _stemsDismissedJobId = null;
+                _stemsCancelling = false;
+                _stemsProgressText = "";
+                _stemsPercent = null;
+                _stemsTracker.Reset(DateTimeOffset.UtcNow);
                 _stemsEstimateHint = null;
                 UpdateStemsHud(rebuild: true);
             }
@@ -337,7 +412,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _state = state;
             if (beat) { if (!_pump.RefreshPending) ShowBeatWorkbench(); return; }
             _detailStage = state["detail_stage"]?.GetValue<bool>() ?? !(state["easy"]?.GetValue<bool>() ?? !_detailStage);
-            _selectedMark = state["selected_mark"]?.GetValue<string>();
+            SetSelectedMark(state["selected_mark"]?.GetValue<string>());
             if (_selectedMark != null && _selectedMark != _previousMark) _pane = Pane.Marks;
             if (_pendingCheckupResult)
             {
@@ -345,7 +420,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 int foundCount = (state["checkup"]?["findings"] as JsonArray)?.Count ?? 0;
                 _manualCheckupFound = foundCount;
                 _manualCheckupState = foundCount > 0 ? ManualCheckupState.Found : ManualCheckupState.Clean;
-                ScheduleCheckupDismiss(foundCount > 0 ? 10 : 4);
+                ScheduleCheckupDismiss(foundCount > 0 ? 10 : 4, _checkupRunSerial);
             }
             if (!_pump.RefreshPending) ShowWorkbench();
             _ = LoadTakeWaveformsAsync();
@@ -382,7 +457,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     bool IWorkbench.OverlayOpen => _tour.IsOpen;
     bool IWorkbench.IsClosed => _disposed;
     bool IWorkbench.IsBusy => _blockingCommand;
-    void IWorkbench.SelectMark(string? id) => _selectedMark = id;
+    void IWorkbench.SelectMark(string? id) => SetSelectedMark(id);
     void IWorkbench.Report(string status) => _status = status;
     void IWorkbench.ShowStatus(string status)
     {
@@ -396,6 +471,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     Task IWorkbench.SaveSongAsync() => MasterAsync(true);
     Task IWorkbench.StepBackAsync() => ChangeSong(() =>
     {
+        if (_directEditSubpageMarkId is not null && _directEditSubpageMarkId != _selectedMark)
+            _directEditSubpageMarkId = null;
         if (_directEditSubpageMarkId is not null)
         {
             CommitNoteDraft();
@@ -432,9 +509,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private async Task ImportExternalStemsAsync()
     {
-        await new StemsDialog(this).ImportAsync();
-        if (_jobs.Busy && _stemsJobId is null)
-            TrackStemsJob(_jobs.Job, null, "fast", null);
+        await new StemsDialog(this).ImportAsync(jobId => TrackStemsJob(jobId, null, "fast", null));
     }
 
     private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync((jobId, target, quality, args) =>
@@ -442,8 +517,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
     private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs)
     {
-        _stemsJobId = jobId ?? _jobs.Job;
+        if (jobId is not long id) return;
+        _stemsJobId = id;
+        _stemsJobProjectVersion = _projectVersion;
         _stemsDismissedJobId = null;
+        _stemsCancelling = false;
+        _stemsProgressText = "";
+        _stemsPercent = null;
+        _stemsTracker.Reset(DateTimeOffset.UtcNow);
         double? duration = _state?["project"]?["duration"]?.GetValue<double>();
         _stemsEstimateHint = target is null ? null : StemTimeEstimator.Estimate(target, duration, quality, runnerArgs).HudInitialHintText;
         UpdateStemsHud(rebuild: true);
@@ -584,7 +665,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void ShowLibrary()
     {
         _projectDir = null;
-        _selectedMark = null;
+        SetSelectedMark(null);
         _state = null;
         _exportJob = null;
         _exportedFolder = null;
@@ -750,7 +831,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _projectDir = folder;
             SendNoteWords();
             _pane = Pane.Marks;
-            _selectedMark = _state["selected_mark"]?.GetValue<string>();
+            SetSelectedMark(_state["selected_mark"]?.GetValue<string>());
             ShowWorkbench();
             _ = LoadTakeWaveformsAsync();
             StartTour(false);
@@ -945,14 +1026,16 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         ObserveGuides();
     }
 
-    private void ScheduleCheckupDismiss(int seconds)
+    private void ScheduleCheckupDismiss(int seconds, int runSerial)
     {
         _checkupDismissTimer?.Stop();
+        int version = _projectVersion;
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(seconds);
         timer.IsRepeating = false;
         timer.Tick += (_, _) =>
         {
+            if (_disposed || _checkupRunSerial != runSerial || _projectVersion != version) return;
             _manualCheckupState = ManualCheckupState.None;
             UpdateCheckupHud();
         };
@@ -1001,14 +1084,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
 
         if (_manualCheckupState == ManualCheckupState.Running)
         {
-            var cancel = StudioUi.OutlineButton(Strings.T("점검 취소"), () =>
-            {
-                _checkupDismissTimer?.Stop();
-                _manualCheckupRequested = false;
-                _manualCheckupState = ManualCheckupState.None;
-                _jobs.Cancel();
-                UpdateCheckupHud();
-            });
+            var cancel = StudioUi.OutlineButton(Strings.T("점검 취소"), CancelCheckupJob);
             cancel.HorizontalAlignment = HorizontalAlignment.Center;
             cancel.Margin = new Thickness(0, 6, 0, 0);
             content.Children.Add(cancel);
@@ -1060,7 +1136,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private void UpdateStemsHud(bool rebuild)
     {
         if (_stemsHudHost is null) return;
-        if (_viewKind != WorkbenchView.Song || _stemsJobId is null || !_jobs.Busy || _stemsDismissedJobId == _stemsJobId)
+        if (_viewKind != WorkbenchView.Song || !HasActiveStemsJob || _stemsDismissedJobId == _stemsJobId)
         {
             _stemsHudHost.Child = null;
             _stemsHudHost.Visibility = Visibility.Collapsed;
@@ -1086,11 +1162,8 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _stemsHudDetail.TextWrapping = TextWrapping.NoWrap;
             _stemsHudEta = StudioUi.Label("", 11.5, color: "AfterTakeSubBrush");
             _stemsHudEta.TextWrapping = TextWrapping.NoWrap;
-            var cancel = StudioUi.OutlineButton(Strings.T("분리 취소"), () =>
-            {
-                _jobs.Cancel();
-                UpdateFooter();
-            });
+            var cancel = StudioUi.OutlineButton(Strings.T(_stemsCancelling ? "취소하는 중…" : "분리 취소"), CancelStemsJob);
+            cancel.IsEnabled = !_stemsCancelling;
             cancel.MinHeight = 28;
             cancel.Padding = new Thickness(12, 3, 12, 4);
             var card = new Border
@@ -1113,7 +1186,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             };
             _stemsHudHost.Child = card;
         }
-        double? pct = _jobs.Percent;
+        double? pct = _stemsCancelling ? null : _stemsPercent;
         if (_stemsHudPct is not null) _stemsHudPct.Text = pct is double p ? $"{p:0}%" : "";
         if (_stemsHudBar is not null)
         {
@@ -1121,16 +1194,18 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             if (pct is double value) _stemsHudBar.Value = value;
         }
         if (_stemsHudDetail is not null)
-            _stemsHudDetail.Text = string.IsNullOrWhiteSpace(_jobs.Progress) ? Strings.T("나누는 중") : _jobs.Progress;
+            _stemsHudDetail.Text = string.IsNullOrWhiteSpace(_stemsProgressText) ? Strings.T("나누는 중") : _stemsProgressText;
         if (_stemsHudEta is not null)
-            _stemsHudEta.Text = _jobs.RemainingHint ?? _stemsEstimateHint ?? "";
+            _stemsHudEta.Text = StemsTimeHintText();
         _stemsHudHost.Visibility = Visibility.Visible;
     }
 
     private void UpdateBandBar()
     {
         if (_bandBarHost is null) return;
+        bool spectrumVisible = _detailStage && _state?["folds"]?["show_spectrum"]?.GetValue<bool>() == true;
         if (_viewKind != WorkbenchView.Song
+            || !spectrumVisible
             || _state?["selection"] is not JsonArray { Count: 2 } sel
             || _state?["selection_band"] is not JsonArray { Count: 2 } band
             || !(sel[1]!.GetValue<double>() > sel[0]!.GetValue<double>()))
@@ -1141,7 +1216,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         }
         string hz = $"{band[0]!.GetValue<double>():0}–{band[1]!.GetValue<double>():0} Hz";
         bool solo = _state?["band_solo"]?.GetValue<bool>() == true;
-        var create = StudioUi.PrimaryButton("+ " + Strings.T("이 영역 마커 만들기"), () => _ = Safe(() => ChangeSong(() => _selectedMark = _core.AddMark())));
+        var create = StudioUi.PrimaryButton("+ " + Strings.T("이 영역 마커 만들기"), () => _ = Safe(() => ChangeSong(() => SetSelectedMark(_core.AddMark()))));
         create.MinHeight = 30;
         create.Padding = new Thickness(10, 3, 10, 4);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(create, "CreateBandMark");
@@ -1237,7 +1312,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             SaveSongOutcome? outcome = await SaveSongDialog.ShowAsync(this, state);
             if (outcome is null || _disposed || version != _projectVersion) return;
             if (outcome.UpdatedSettings is JsonObject updated)
-                _core.SetMasterSettings(updated);
+            {
+                try { _core.SetMasterSettings(updated); }
+                catch (CoreException)
+                {
+                    await RefreshStateAsync();
+                    throw;
+                }
+            }
             string? targetFolder = outcome.SaveToFolder ? outcome.Destination : null;
             var exportedJob = await BlockingCommandAsync(() => _core.StartMaster(outcome.AllowStale, targetFolder));
             _jobs.Begin(Strings.T("완성본 만드는 중…"));

@@ -371,12 +371,12 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             json!({"mark_id": app.selected_mark_id()})
         }
         C::DeleteMark { id } => {
-            app.delete_mark(&id, deck);
-            json!({"deleted": app.deleted_mark().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
+            let deleted = app.delete_mark(&id, deck);
+            json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::DeleteMarks { ids } => {
-            app.delete_marks(&ids, deck);
-            json!({"deleted": app.deleted_mark().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
+            let deleted = app.delete_marks(&ids, deck);
+            json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::UndoDelete => {
             app.undo_delete(deck);
@@ -713,7 +713,9 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             json!({})
         }
         C::SetMasterSettings { settings } => {
-            app.set_master_settings(settings);
+            if !app.set_master_settings(settings) {
+                return Err(CoreError::io("app.json", std::io::Error::other("app.json could not be saved")));
+            }
             json!({"out_of_date": app.master_out_of_date()})
         }
         C::NudgeLyrics { delta } => {

@@ -201,7 +201,7 @@ public sealed partial class MainWindow
     private void OpenMark(string id)
     {
         _pane = Pane.Marks;
-        _selectedMark = _core.SelectMark(id);
+        SetSelectedMark(_core.SelectMark(id));
     }
 
     /// <summary>The marker just deleted, with its way back, for eight seconds (the Mac's DeletedBar).</summary>
@@ -280,8 +280,31 @@ public sealed partial class MainWindow
             CloseButtonText = T("취소"),
             DefaultButton = ContentDialogButton.Close,
         };
+        int version = _projectVersion;
+        var fingerprints = targets.ToDictionary(
+            m => m["id"]!.GetValue<string>(),
+            m => (
+                Name: Strings.Render(m["name"]) ?? Strings.Render(m["place"]) ?? "",
+                Start: m["start"]?.GetValue<double>() ?? 0.0,
+                End: m["end"]?.GetValue<double>() ?? 0.0));
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
-        string[] removeIds = targets.Select(m => m["id"]!.GetValue<string>()).ToArray();
+        if (_disposed || version != _projectVersion) return;
+        var current = Marks()
+            .Where(m => m["id"]?.GetValue<string>() is string id && fingerprints.ContainsKey(id))
+            .ToDictionary(
+                m => m["id"]!.GetValue<string>(),
+                m => (
+                    Name: Strings.Render(m["name"]) ?? Strings.Render(m["place"]) ?? "",
+                    Start: m["start"]?.GetValue<double>() ?? 0.0,
+                    End: m["end"]?.GetValue<double>() ?? 0.0));
+        bool unchanged = current.Count == fingerprints.Count
+            && fingerprints.All(kv => current.TryGetValue(kv.Key, out var cur) && cur == kv.Value);
+        if (!unchanged)
+        {
+            Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
+            return;
+        }
+        string[] removeIds = fingerprints.Keys.ToArray();
         await ChangeSong(() =>
         {
             CommitNoteDraft();
@@ -334,7 +357,7 @@ public sealed partial class MainWindow
             var left = Row(6);
             int choices = _state?["counts"]?["to_choose"]?.GetValue<int>() ?? 0;
             if (choices > 0)
-                left.Children.Add(Button(T("선택 필요 %lld", choices), () => ChangeSong(() => _selectedMark = _core.OpenNextToChoose())));
+                left.Children.Add(Button(T("선택 필요 %lld", choices), () => ChangeSong(() => SetSelectedMark(_core.OpenNextToChoose()))));
             var right = Row(10);
             if (marks.Length > 0)
             {
@@ -348,7 +371,7 @@ public sealed partial class MainWindow
                 ToolTipService.SetToolTip(edit, T("마커를 여러 개 골라 한 번에 삭제해요"));
                 right.Children.Add(edit);
             }
-            var add = Button("+ " + T("마커 추가"), () => ChangeSong(() => _selectedMark = _core.AddMark()));
+            var add = Button("+ " + T("마커 추가"), () => ChangeSong(() => SetSelectedMark(_core.AddMark())));
             AutomationProperties.SetAutomationId(add, "AddMark");
             ToolTipService.SetToolTip(add, "M");
             right.Children.Add(add);
@@ -388,7 +411,7 @@ public sealed partial class MainWindow
             {
                 string? next = await _core.SelectMarkAsync(id);
                 if (_projectVersion != opened) return;
-                _selectedMark = next;
+                SetSelectedMark(next);
                 await RefreshStateAsync();
             });
         }
@@ -506,11 +529,27 @@ public sealed partial class MainWindow
 
     private async Task CheckupAsync()
     {
+        _checkupDismissTimer?.Stop();
+        _checkupRunSerial++;
+        int version = _projectVersion;
+        var job = _core.Command(new { type = "RunCheckup" });
+        if (EngineJobs.JobOf(job) is not long jobId)
+        {
+            _checkupJobId = null;
+            _manualCheckupRequested = false;
+            _manualCheckupState = ManualCheckupState.None;
+            UpdateCheckupHud();
+            return;
+        }
+        _checkupJobId = jobId;
+        _checkupJobProjectVersion = version;
         _manualCheckupRequested = true;
         _manualCheckupState = ManualCheckupState.Running;
-        var job = _core.Command(new { type = "RunCheckup" });
-        _checkupJobId = EngineJobs.JobOf(job);
-        _jobs.Track(_checkupJobId ?? _jobs.Job);
+        if (!_jobs.Busy)
+        {
+            _jobs.Begin(T("곡 점검 중…"));
+            _jobs.Track(jobId);
+        }
         UpdateCheckupHud();
         await RefreshStateAsync();
         Guide(ContextualGuide.CheckupTab);
@@ -544,7 +583,7 @@ public sealed partial class MainWindow
                 double end = item["end"]?.GetValue<double>() ?? start;
                 actions.Children.Add(Button("들어 보기", () => ChangeSong(() => _core.ListenAt(start, end))));
                 actions.Children.Add(Button(item["fixable"]?.GetValue<bool>() == true ? "수정본 만들기" : "마커로 남기기",
-                    () => ChangeSong(() => _selectedMark = _core.EasyAccept(id))));
+                    () => ChangeSong(() => SetSelectedMark(_core.EasyAccept(id)))));
             }
             actions.Children.Add(QuietButton(T("괜찮아요"), () => _ = Safe(() => ChangeSong(() => _core.DismissFinding(id)))));
             panel.Children.Add(StudioCard(Column(5, Label(Strings.Render(item["easy_title"]) ?? Strings.Render(item["title"]) ?? id, 14, true),

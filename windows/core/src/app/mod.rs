@@ -974,6 +974,34 @@ impl SongApp {
         f
     }
 
+    /// Reconcile any unpolled external edits in marks.json into memory before mutating or replaying steps.
+    pub(crate) fn reconcile_marks_from_disk(&mut self) {
+        if self.files.is_none() || self.marks_unreadable {
+            return;
+        }
+        let disk = match self.files.as_ref().expect("checked").read_checked::<MarksFile>("marks.json") {
+            Ok(file) => file,
+            Err(_) => {
+                self.reload_marks();
+                return;
+            }
+        };
+        if let Some(disk) = disk {
+            let mut changed = false;
+            if disk.marks != self.marks_on_disk {
+                self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                self.marks_on_disk = disk.marks;
+                changed = true;
+            }
+            for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                self.taken_ai_marks.entry(key).or_insert(value);
+            }
+            if changed {
+                self.after_marks_changed();
+            }
+        }
+    }
+
     /// Saves the marks (the Mac app waits 0.25 s; here it is written at once, which the next read sees the same).
     pub(crate) fn save_marks(&mut self) {
         self.marks_dirty = true;

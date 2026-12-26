@@ -367,3 +367,21 @@ foreach ($labels in @($ko, $en)) {
     }
 }
 Write-Host 'Live QA matchers passed with Korean and English WinUI resources.'
+
+# Delayed combined tree: Detail and Spectrogram appear together after 1.6s; Require-SpectrumButton must not click Detail.
+$script:delayedPolls = 0
+$script:clickedDetail = $false
+function Find-ElementsByType($ProcessId, $ControlType) {
+    $script:delayedPolls++
+    if ($script:delayedPolls -le 14) { return @() }
+    return @(
+        [pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_DETAIL; AutomationId = 'DetailToggle' } },
+        [pscustomobject]@{ Current = [pscustomobject]@{ Name = $S_SPECTRUM; AutomationId = 'SpectrumToggle' } }
+    )
+}
+function Invoke-Button($btn) {
+    if ($btn.Current.Name -eq $S_DETAIL) { $script:clickedDetail = $true; throw 'Clicked Detail while Spectrogram was present' }
+}
+$foundSpec = Require-SpectrumButton 1
+Assert (($null -ne $foundSpec) -and ($foundSpec.Current.Name -eq $S_SPECTRUM) -and (-not $script:clickedDetail)) 'delayed combined tree picks Spectrogram without folding Detail'
+Write-Host 'Live QA delayed Spectrogram routing passed.'

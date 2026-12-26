@@ -52,16 +52,55 @@ internal static class SaveSongDialog
         bool missingBlocked = missingNums.Length > 0;
         bool staleBlocked = staleNums.Length > 0;
 
-        var checklistBtn = OutlineButton(T("발매 전 점검표…"), () => _ = host.Safe(() => new ChecklistDialog(host).ShowAsync()));
+        var checklistHost = new Border { Visibility = Visibility.Collapsed };
+        bool checklistLoading = false;
+        Button? checklistBtn = null;
+        checklistBtn = OutlineButton(T("발매 전 점검표…"));
+        checklistBtn.Click += async (_, _) =>
+        {
+            if (checklistHost.Visibility == Visibility.Visible)
+            {
+                checklistHost.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (checklistLoading) return;
+            checklistLoading = true;
+            if (checklistBtn is not null) checklistBtn.IsEnabled = false;
+            try
+            {
+                JsonObject sheet = await Task.Run(() => host.Core.ReleaseChecklist());
+                var rows = new StackPanel { Spacing = 6 };
+                foreach (JsonNode? row in sheet["rows"]?.AsArray() ?? [])
+                {
+                    rows.Children.Add(Label($"{Strings.Render(row?["title"])} · {Strings.Render(row?["state_label"] ?? row?["state"])}", 12, true));
+                    if (Strings.Render(row?["detail"]) is string detail)
+                        rows.Children.Add(Label(detail, 11.5, color: "AfterTakeSubBrush"));
+                    if (Strings.Render(row?["caution"]) is string caution)
+                        rows.Children.Add(Label(caution, 11.5, color: "AfterTakeAccentTextBrush"));
+                }
+                checklistHost.Child = StudioCard(rows, 10);
+                checklistHost.Visibility = Visibility.Visible;
+            }
+            catch (Exception ex)
+            {
+                checklistHost.Child = StudioCard(Label(EngineJobs.ErrorMessage(ex), 11.5, color: "AfterTakeAccentTextBrush"), 10);
+                checklistHost.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                checklistLoading = false;
+                if (checklistBtn is not null) checklistBtn.IsEnabled = true;
+            }
+        };
         var head = Across(8,
             (Label(T("고친 곡 저장하기"), 17, true), -1),
             (checklistBtn, 0));
 
         var intro = Label(chosenCount > 0
-            ? T("마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 프로젝트는 바뀌지 않아요.", chosenCount)
-            : T("원곡에 아래 전체 다듬기와 음량을 적용해 새 파일로 저장해요. 원본 프로젝트는 바뀌지 않아요."), 12.5, color: "AfterTakeSubBrush");
+            ? T("마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요.", chosenCount)
+            : T("원곡에 아래 전체 다듬기와 음량을 적용해 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요."), 12.5, color: "AfterTakeSubBrush");
 
-        var content = Column(12, head, intro);
+        var content = Column(12, head, intro, checklistHost);
         content.MinWidth = 460;
 
         if (missingBlocked)

@@ -21,6 +21,8 @@ pub struct DeletedMark {
     pub number: usize,
     pub title: Text,
     pub was_open: bool,
+    /// Exact ID of the deleted marker that was open (single or batch), if any.
+    pub open_id: Option<String>,
     /// which delete this is (the panel dismisses only its own)
     pub token: u64,
     /// Ctrl+Z still brings it back first. False once something else was done after it (AI marks came in, a
@@ -54,10 +56,10 @@ pub enum Step {
     Restore(Box<DeletedMark>),
     /// a batch of deleted markers comes back together
     RestoreBatch { items: Vec<(usize, Mark)>, was_open_id: Option<String>, token: u64 },
-    /// a marker put back goes again
-    Delete { id: String },
-    /// markers put back by a batch undo go again together
-    DeleteBatch { ids: Vec<String> },
+    /// a marker put back goes again if it still matches the restored snapshot
+    Delete { snapshot: Mark },
+    /// markers put back by a batch undo go again together when unchanged from the restored snapshots
+    DeleteBatch { snapshots: Vec<Mark> },
     /// AI marks that came in go (their receipts stay)
     RemoveAIMarks { ids: BTreeSet<String> },
     /// AI marks taken back come in again

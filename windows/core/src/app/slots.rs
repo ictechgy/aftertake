@@ -771,10 +771,19 @@ impl SongApp {
     }
 
     /// 완성본 settings changed: saved for the engine (the defaults are not written). The 완성본 there now may be
-    /// out of date then ([`SongApp::master_out_of_date`]).
-    pub fn set_master_settings(&mut self, settings: crate::model::MasterSettings) {
+    /// out of date then ([`SongApp::master_out_of_date`]). Returns false and rolls back memory if saving fails.
+    pub fn set_master_settings(&mut self, settings: crate::model::MasterSettings) -> bool {
+        if self.files.is_none() {
+            self.settings.master = Some(settings);
+            return true;
+        }
+        let prev = self.settings.master.clone();
         self.settings.master = Some(settings);
-        self.write_settings();
+        let ok = self.write_settings();
+        if !ok {
+            self.settings.master = prev;
+        }
+        ok
     }
 
     pub(crate) fn reload_master(&mut self, deck: &mut dyn Deck) {

@@ -157,6 +157,7 @@ public sealed partial class MainWindow
         int shelved = (open?["archived"] as JsonArray)?.Count ?? 0;
         JsonObject[] cards = (open?["cards"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
         bool hasComparable = fixes.Length > 0 || shelved > 0 || resolved;
+        bool hasAnswers = (mark["answers"]?.GetValue<int>() ?? 0) > 0;
         bool inDirectSubpage = _directEditSubpageMarkId == markId;
         bool isChosenMissing = mark["state"]?.GetValue<string>() == "chosen_missing";
         bool rendering = _state?["rendering_mark"]?.GetValue<string>() == markId;
@@ -190,7 +191,7 @@ public sealed partial class MainWindow
                 SoundChipBlock(panel, mark, markId, again: true);
             else
                 StrengthPart(panel, mark, markId, open);
-            CompareDrawers(panel, mark, markId, open, cards, fixes.Length > 0, resolved, isChosenMissing, outside || canRetake);
+            CompareDrawers(panel, mark, markId, open, cards, hasAnswers, resolved, isChosenMissing, outside || canRetake);
         }
         else if (outside)
         {
@@ -270,8 +271,7 @@ public sealed partial class MainWindow
             var step = SymbolButton(glyph, T(name).Replace(arrow, keys), () => _ = Safe(() => ChangeSong(() =>
             {
                 CommitNoteDraft();
-                _directEditSubpageMarkId = null;
-                _selectedMark = _core.OpenAdjacentMark(direction);
+                SetSelectedMark(_core.OpenAdjacentMark(direction));
             })));
             step.IsEnabled = allMarks.Length > 1;
             AutomationProperties.SetAutomationId(step, direction < 0 ? "PreviousMark" : "NextMark");
@@ -744,7 +744,7 @@ public sealed partial class MainWindow
         }
         if (chosen is not null && _state?["next_to_choose"]?.GetValue<string>() is string next && next != markId
             && Marks().FirstOrDefault(m => m["id"]?.GetValue<string>() == next)?["number"]?.GetValue<int>() is int number)
-            panel.Children.Add(Button(T("다음 고를 곳 · %lld", number), () => ChangeSong(() => _selectedMark = _core.OpenNextToChoose())));
+            panel.Children.Add(Button(T("다음 고를 곳 · %lld", number), () => ChangeSong(() => SetSelectedMark(_core.OpenNextToChoose()))));
 
         if (open?["archived"] is not JsonArray { Count: > 0 } archived) return;
         panel.Children.Add(Heading(T("보관한 수정본 %lld개", archived.Count)));

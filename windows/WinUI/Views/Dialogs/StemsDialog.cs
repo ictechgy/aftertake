@@ -157,7 +157,7 @@ internal sealed class StemsDialog
             sizeBadgeText.Text = $"~{model.Megabytes} MB";
             cacheNote.Text = est.WeightsCached
                 ? T("이 PC 캐시 폴더에 이미 준비되어 있어요")
-                : T("처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@", model.Megabytes, @"%LOCALAPPDATA%\AfterTake\models\");
+                : T("처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@", model.Megabytes, StemTimeEstimator.DisplayModelCacheRoot());
             etaTitle.Text = est.ConsentPrimaryText;
             etaNote.Text = est.WeightsCached
                 ? T("모델이 이미 이 PC에 캐시되어 바로 시작해요")
@@ -184,15 +184,15 @@ internal sealed class StemsDialog
             JsonObject job = Chosen().Id is string model
                 ? _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, model, accept_research_weights = true })
                 : _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, accept_research_weights = true });
+            if (EngineJobs.JobOf(job) is not long jobId) return;
             _jobs.Begin(T("로컬에서 스템 나누는 중…"));
-            long? jobId = EngineJobs.JobOf(job) ?? _jobs.Job;
             _jobs.Track(jobId);
             onStarted?.Invoke(jobId, target, how);
             await _host.RefreshStateAsync();
         });
     }
 
-    public async Task ImportAsync()
+    public async Task ImportAsync(Action<long>? onStarted = null)
     {
         var picked = new List<string>();
         var selected = Label(T("선택한 파일·폴더가 없어요"), 13, color: "AfterTakeSubBrush");
@@ -247,14 +247,16 @@ internal sealed class StemsDialog
         if (await _host.ShowDialogAsync(dialog) != ContentDialogResult.Primary || picked.Count == 0) return;
         await _host.Safe(async () =>
         {
-            _jobs.Begin(T("외부 스템 가져오는 중…"));
             JsonObject job = _core.ImportStems(
                 picked,
                 tool: string.IsNullOrWhiteSpace(tool.Text) ? null : tool.Text.Trim(),
                 termsUrl: string.IsNullOrWhiteSpace(terms.Text) ? null : terms.Text.Trim(),
                 commercialCleared: cleared.IsChecked == true,
                 sampleLocked: locked.IsChecked == true);
-            _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
+            if (EngineJobs.JobOf(job) is not long jobId) return;
+            _jobs.Begin(T("외부 스템 가져오는 중…"));
+            _jobs.Track(jobId);
+            onStarted?.Invoke(jobId);
             await _host.RefreshStateAsync();
         });
     }
@@ -543,9 +545,9 @@ internal sealed class StemsDialog
         {
             string[] runnerArgs = Typed(argsBox).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
             var target = StemEstimateTarget.FromCustomRunner(runId, nameBox.Text.Trim(), exeBox.Text.Trim(), runnerArgs);
-            _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
             JsonObject job = _core.RunCustomStemRunner(runId);
-            long? jobId = EngineJobs.JobOf(job) ?? _jobs.Job;
+            if (EngineJobs.JobOf(job) is not long jobId) return;
+            _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
             _jobs.Track(jobId);
             onStarted?.Invoke(jobId, target, "fast", runnerArgs);
             await _host.RefreshStateAsync();

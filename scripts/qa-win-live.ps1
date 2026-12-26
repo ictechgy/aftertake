@@ -761,18 +761,32 @@ function Require-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$Conta
     return $b
 }
 
-# Detail toggle keeps its label when open, so look for Spectrogram first before opening Detail.
+# Detail toggle keeps its label when open, so poll Spectrogram and Detail together and always prefer Spectrogram.
 function Require-SpectrumButton([int]$ProcessId) {
     $spectrum = @($S_SPECTRUM, 'Spectrogram')
     $detail = @($S_DETAIL, 'Detail')
-    $button = Wait-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 1500
-    if ($null -ne $button) { return $button }
-    $button = Require-Button -ProcessId $ProcessId -ExactNames ($spectrum + $detail)
-    if ($detail -contains (Get-SafeName $button)) {
-        Invoke-Button $button
-        $button = Require-Button -ProcessId $ProcessId -ExactNames $spectrum
+    $timer = [System.Diagnostics.Stopwatch]::StartNew()
+    $detailSeen = $null
+    while ($timer.ElapsedMilliseconds -lt 5000) {
+        $specFound = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
+        if ($null -ne $specFound) { return $specFound }
+        $detailSeen = Find-Button -ProcessId $ProcessId -ExactNames $detail
+        if ($null -ne $detailSeen -and $timer.ElapsedMilliseconds -ge 1500) {
+            # Re-check Spectrogram immediately before toggling Detail so a late-arriving button is not folded shut.
+            $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
+            if ($null -ne $specLate) { return $specLate }
+            Invoke-Button $detailSeen
+            return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+        }
+        Start-Sleep -Milliseconds 100
     }
-    return $button
+    if ($null -ne $detailSeen) {
+        $specLate = Find-Button -ProcessId $ProcessId -ExactNames $spectrum
+        if ($null -ne $specLate) { return $specLate }
+        Invoke-Button $detailSeen
+        return Require-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 5000
+    }
+    return Require-Button -ProcessId $ProcessId -ExactNames ($spectrum + $detail) -TimeoutMs 1000
 }
 
 function Expand-ManualTools([int]$ProcessId) {
@@ -987,11 +1001,23 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $markersBefore = Get-SafeName (Require-ShellControl $proc.Id 'Pane.Marks')
             Invoke-Button $markBtn 450
             $noteBox = $null
-            foreach ($item in (Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit))) {
-                if ((Get-SafeAutomationId $item) -eq 'MarkNote') { $noteBox = $item; break }
+            $manualClosed = @("$([char]9656) $S_MANUAL", "$([char]9656) Manual")
+            $waitNote = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($waitNote.ElapsedMilliseconds -lt 2500) {
+                foreach ($item in (Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit))) {
+                    if ((Get-SafeAutomationId $item) -eq 'MarkNote') { $noteBox = $item; break }
+                }
+                if ($null -ne $noteBox) { break }
+                if ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames $manualClosed) -and $waitNote.ElapsedMilliseconds -ge 1000) {
+                    Expand-ManualTools $proc.Id
+                    break
+                }
+                Start-Sleep -Milliseconds 100
             }
             if ($null -eq $noteBox) {
-                Expand-ManualTools $proc.Id
+                if ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames $manualClosed)) {
+                    Expand-ManualTools $proc.Id
+                }
                 $noteBox = Require-Edit $proc.Id 'MarkNote'
             }
             [QaUtil]::ForceForeground($hwnd)
@@ -1074,13 +1100,26 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $retakeMarkBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:01') -TimeoutMs 6000
             Invoke-Button $retakeMarkBtn 400
             # Some markers expose Retake directly. For the rest it lives inside DirectEdit or Manual.
-            if ($null -eq (Find-Button -ProcessId $proc.Id -ExactNames $RetakeNames)) {
+            $manualClosed = @("$([char]9656) $S_MANUAL", "$([char]9656) Manual")
+            $waitRetake = [System.Diagnostics.Stopwatch]::StartNew()
+            while ($waitRetake.ElapsedMilliseconds -lt 2500) {
+                if ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames $RetakeNames)) { break }
                 $directBtn = $null
                 foreach ($item in (Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button))) {
                     if ((Get-SafeAutomationId $item) -eq 'DirectEdit') { $directBtn = $item; break }
                 }
-                if ($null -ne $directBtn) { Invoke-Button $directBtn 350 }
-                else { Expand-ManualTools $proc.Id }
+                if ($null -ne $directBtn) {
+                    Invoke-Button $directBtn 350
+                    break
+                }
+                if ($null -ne (Find-Button -ProcessId $proc.Id -ExactNames $manualClosed) -and $waitRetake.ElapsedMilliseconds -ge 1000) {
+                    Expand-ManualTools $proc.Id
+                    break
+                }
+                Start-Sleep -Milliseconds 100
+            }
+            if ($null -eq (Find-Button -ProcessId $proc.Id -ExactNames $RetakeNames) -and $null -ne (Find-Button -ProcessId $proc.Id -ExactNames $manualClosed)) {
+                Expand-ManualTools $proc.Id
             }
             $openRetakeBtn = Require-Button -ProcessId $proc.Id -ExactNames $RetakeNames -TimeoutMs 5000
             Invoke-Button $openRetakeBtn 500

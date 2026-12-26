@@ -81,7 +81,7 @@ public sealed partial class MainWindow
         {
             case WorkbenchView.Library: ShowLibrary(); break;
             case WorkbenchView.Beat: ResetBeatShell(); ShowBeatWorkbench(); break;
-            case WorkbenchView.Song: ResetSongShell(); ShowWorkbench(); break;
+            case WorkbenchView.Song: ResetSongShell(preserveJobs: true); ShowWorkbench(); break;
         }
         if (_availableUpdate != null) SetAvailableUpdate(_availableUpdate);
         if (_tour.IsOpen) DrawTour();

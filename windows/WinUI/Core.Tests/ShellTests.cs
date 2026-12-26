@@ -70,7 +70,23 @@ internal static partial class Program
             File.WriteAllBytes(Path.Combine(cacheRoot, "kim-melband-roformer-onnx", "mel-roformer.fp16.onnx"), [1]);
             File.WriteAllBytes(Path.Combine(cacheRoot, "kim-melband-roformer-onnx", "LICENSE"), [1]);
             Check(StemTimeEstimator.AreWeightsCached(StemEstimateTarget.LocalVocals, cacheRoot), "StemTimeEstimator detects cached ONNX vocals weights");
+            string customRoot = Path.Combine(root, "custom-models");
+            Check(StemTimeEstimator.ModelCacheRoot(k => k == "AFTERTAKE_MODEL_CACHE" ? customRoot : null) == customRoot, "ModelCacheRoot respects AFTERTAKE_MODEL_CACHE");
+            Check(StemTimeEstimator.DisplayModelCacheRoot(k => k == "AFTERTAKE_MODEL_CACHE" ? customRoot : null).StartsWith(customRoot, StringComparison.Ordinal), "DisplayModelCacheRoot shows custom root");
+            string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(homeDir))
+                Check(StemTimeEstimator.ModelCacheRoot(k => k == "AFTERTAKE_MODEL_CACHE" ? "~/models" : null) == Path.Combine(homeDir, "models"), "ModelCacheRoot expands leading tilde");
+            Check(StemTimeEstimator.DisplayModelCacheRoot(_ => null) == @"%LOCALAPPDATA%\AfterTake\models\", "DisplayModelCacheRoot defaults to LocalAppData");
             Check(StemProgressTracker.ParsePercent("12스텝 분리 중... 42.5%, (50/116)") == 42.5, "StemProgressTracker parses percent followed by comma");
+            Check(StemProgressTracker.ParsePercent("1,5%") is null, "ParsePercent rejects comma-decimal token");
+            Check(StemProgressTracker.ParsePercent("-5%") is null, "ParsePercent rejects negative token");
+            Check(StemProgressTracker.ParsePercent("song100%.wav") is null, "ParsePercent rejects filename token");
+            Check(StemProgressTracker.ParsePercent("200%") is null, "ParsePercent rejects out-of-range token");
+            Check(StemProgressTracker.ParsePercent("42% then 200%") == 42.0, "ParsePercent falls back to last valid token");
+            Check(StemProgressTracker.ResolveDisplayTimeHint(false, null, true, "약 3분") == "", "Post-progress phase hides initial estimate");
+            Check(StemProgressTracker.ResolveDisplayTimeHint(true, "약 10초 남음", false, "약 3분") == "", "Cancelling hides all ETA hints");
+            Check(StemProgressTracker.ResolveDisplayTimeHint(false, "약 10초 남음", false, "약 3분") == "약 10초 남음", "Live ETA beats initial estimate");
+            Check(StemProgressTracker.ResolveDisplayTimeHint(false, null, false, "약 3분") == "약 3분", "Initial estimate shows before progress ETA");
             var tracker = new StemProgressTracker();
             var t0 = new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero);
             tracker.Reset(t0);

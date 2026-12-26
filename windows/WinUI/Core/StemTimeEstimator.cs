@@ -98,8 +98,34 @@ public static class StemTimeEstimator
     {
         getEnv ??= Environment.GetEnvironmentVariable;
         string? raw = getEnv("AFTERTAKE_MODEL_CACHE");
-        if (!string.IsNullOrWhiteSpace(raw)) return raw.Trim();
+        if (!string.IsNullOrWhiteSpace(raw)) return ExpandHome(raw.Trim());
         return Path.Combine(UserFolders.Local, "AfterTake", "models");
+    }
+
+    public static string DisplayModelCacheRoot(Func<string, string?>? getEnv = null)
+    {
+        getEnv ??= Environment.GetEnvironmentVariable;
+        string? raw = getEnv("AFTERTAKE_MODEL_CACHE");
+        if (string.IsNullOrWhiteSpace(raw)) return @"%LOCALAPPDATA%\AfterTake\models\";
+        string root = ExpandHome(raw.Trim());
+        char sep = Path.DirectorySeparatorChar;
+        return root.EndsWith('/') || root.EndsWith('\\') ? root : root + sep;
+    }
+
+    private static string ExpandHome(string path)
+    {
+        if (path == "~")
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return string.IsNullOrWhiteSpace(home) ? path : home;
+        }
+        if (path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(home))
+                return Path.Combine(home, path[2..]);
+        }
+        return path;
     }
 
     // Exact relative paths matching engine/src/aftertake_engine/models.py (_local_candidate + extra_files).
@@ -249,7 +275,7 @@ public static class StemTimeEstimator
 
 public sealed class StemProgressTracker
 {
-    private static readonly Regex PercentRegex = new(@"(?<![0-9.])(?<value>\d{1,3}(?:\.\d+)?)\s*%(?![A-Za-z0-9])", RegexOptions.Compiled);
+    private static readonly Regex PercentRegex = new(@"(?<![0-9A-Za-z_,./\\-])(?<value>\d{1,3}(?:\.\d+)?)\s*%(?![0-9A-Za-z_/\\-]|,[0-9]|\.[0-9A-Za-z_])", RegexOptions.Compiled);
 
     private DateTimeOffset _baselineAt;
     private double _baselineFraction;
@@ -265,12 +291,27 @@ public sealed class StemProgressTracker
     {
         if (string.IsNullOrEmpty(line)) return null;
         MatchCollection matches = PercentRegex.Matches(line);
-        if (matches.Count == 0) return null;
-        Match last = matches[^1];
-        if (double.TryParse(last.Groups["value"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
-            && double.IsFinite(value))
-            return Math.Clamp(value, 0.0, 100.0);
+        for (int i = matches.Count - 1; i >= 0; i--)
+        {
+            if (double.TryParse(matches[i].Groups["value"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && double.IsFinite(value)
+                && value >= 0.0
+                && value <= 100.0)
+                return value;
+        }
         return null;
+    }
+
+    public static string ResolveDisplayTimeHint(
+        bool cancelling,
+        string? liveRemainingHint,
+        bool enteredPostProgressPhase,
+        string? initialEstimateHint)
+    {
+        if (cancelling) return "";
+        if (!string.IsNullOrEmpty(liveRemainingHint)) return liveRemainingHint;
+        if (enteredPostProgressPhase) return "";
+        return initialEstimateHint ?? "";
     }
 
     public void Reset(DateTimeOffset now)

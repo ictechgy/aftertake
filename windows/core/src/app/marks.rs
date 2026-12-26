@@ -288,6 +288,16 @@ impl SongApp {
         }
     }
 
+    /// Fixed versions for a mark created at or after the latest request (zero means no answer yet).
+    pub fn answers_to(&self, m: &Mark) -> usize {
+        let Some(asked) = m.requested.as_deref().and_then(iso::parse) else { return 0 };
+        self.shown_candidates(Some(&m.id))
+            .into_iter()
+            .filter(|c| c.created.as_deref().and_then(iso::parse).is_some_and(|t| t >= asked))
+            .count()
+    }
+
+    /// What a marker is waiting for (the list on the right).
     pub fn state_of(&self, m: &Mark) -> MarkState {
         if m.status == "resolved" {
             if m.chosen_candidate_id.as_deref() == Some("original") {
@@ -679,106 +689,157 @@ impl SongApp {
 
     // MARK: delete and bring back
 
-    /// Delete a marker. It can come back (Ctrl+Z, or 되돌리기 on the panel) with everything it had: the memo,
-    /// band, effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
-    pub fn delete_mark(&mut self, id: &str, deck: &mut dyn Deck) {
-        let Some(i) = self.marks.iter().position(|m| m.id == id) else { return };
-        let title = self.mark_name(&self.marks[i]);
-        let m = self.marks.remove(i);
-        let was_open = self.selected_mark_id.as_deref() == Some(id);
-        if was_open {
-            self.selected_mark_id = None;
-            self.mark_focused = false;
-            // it was looping this marker's range
-            if deck.looping() && self.selection.is_none() {
-                deck.set_looping(false);
-            }
-            self.push_mark_to_deck(deck);
-        }
-        self.save_marks();
-        self.after_marks_changed();
-        self.status_serial += 1;
-        let d = DeletedMark { mark: m, number: i + 1, title, was_open, token: self.status_serial, command_z: true, batch: Vec::new() };
-        self.deleted_mark = Some(d.clone());
-        self.undo.register("마커 삭제", Step::Restore(Box::new(d)));
-    }
-
-    /// Delete one or more markers atomically as a single undo step and single save.
-    pub fn delete_marks(&mut self, ids: &[String], deck: &mut dyn Deck) {
-        let seen: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-        let items: Vec<(usize, Mark)> = self
-            .marks
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| seen.contains(m.id.as_str()))
-            .map(|(i, m)| (i + 1, m.clone()))
-            .collect();
-        if items.is_empty() {
-            return;
-        }
-        if items.len() == 1 {
-            let single_id = items[0].1.id.clone();
-            self.delete_mark(&single_id, deck);
-            return;
-        }
-        let remove_ids: BTreeSet<String> = items.iter().map(|(_, m)| m.id.clone()).collect();
-        let was_open_id = self.selected_mark_id.clone().filter(|id| remove_ids.contains(id));
-        self.marks.retain(|m| !remove_ids.contains(&m.id));
+    fn cleanup_deleted_playback(&mut self, removed_ids: &BTreeSet<String>, was_open_id: Option<&str>, deck: &mut dyn Deck) {
         if was_open_id.is_some() {
             self.selected_mark_id = None;
             self.mark_focused = false;
             if deck.looping() && self.selection.is_none() {
                 deck.set_looping(false);
             }
-            self.push_mark_to_deck(deck);
         }
+        if self.active_slot != 0
+            && self
+                .candidate_in(self.active_slot)
+                .and_then(|c| c.mark_id.as_deref())
+                .is_some_and(|mid| removed_ids.contains(mid))
+        {
+            self.set_active(0, deck);
+        }
+        if self
+            .auto_listen
+            .as_ref()
+            .and_then(|a| a.mark_id.as_deref())
+            .is_some_and(|mid| removed_ids.contains(mid))
+        {
+            self.auto_listen = None;
+        }
+        self.push_mark_to_deck(deck);
+        self.apply_band(deck);
+    }
+
+    fn delete_marks_internal(&mut self, ids: &[String], expected: Option<&[Mark]>, deck: &mut dyn Deck) -> Option<DeletedMark> {
+        if expected.is_some() {
+            // Redo must see unpolled external edits so exact-snapshot matching protects them.
+            // Normal deletes let save_marks() run three-way merge so unpolled external edits win.
+            self.reconcile_marks_from_disk();
+        }
+        let attempted: Vec<(usize, Mark)> = if let Some(snaps) = expected {
+            self.marks
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| snaps.iter().any(|s| s == *m))
+                .map(|(i, m)| (i + 1, m.clone()))
+                .collect()
+        } else {
+            let seen: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+            self.marks
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| seen.contains(m.id.as_str()))
+                .map(|(i, m)| (i + 1, m.clone()))
+                .collect()
+        };
+        if attempted.is_empty() {
+            return None;
+        }
+        let attempted_ids: BTreeSet<String> = attempted.iter().map(|(_, m)| m.id.clone()).collect();
+        let was_open_id = self.selected_mark_id.clone().filter(|id| attempted_ids.contains(id));
+        self.marks.retain(|m| !attempted_ids.contains(&m.id));
         self.save_marks();
         self.after_marks_changed();
+
+        let actual: Vec<(usize, Mark)> = attempted
+            .into_iter()
+            .filter(|(_, m)| !self.marks.iter().any(|cur| cur.id == m.id))
+            .collect();
+        if actual.is_empty() {
+            self.push_mark_to_deck(deck);
+            self.apply_band(deck);
+            return None;
+        }
+        let actual_ids: BTreeSet<String> = actual.iter().map(|(_, m)| m.id.clone()).collect();
+        let actual_open_id = was_open_id.filter(|id| actual_ids.contains(id));
+        self.cleanup_deleted_playback(&actual_ids, actual_open_id.as_deref(), deck);
+
         self.status_serial += 1;
         let token = self.status_serial;
-        let (first_num, first_mark) = items[0].clone();
+        let (first_num, first_mark) = actual[0].clone();
         let title = self.mark_name(&first_mark);
-        self.deleted_mark = Some(DeletedMark {
+        if actual.len() == 1 {
+            let d = DeletedMark {
+                mark: first_mark,
+                number: first_num,
+                title,
+                was_open: actual_open_id.is_some(),
+                open_id: actual_open_id,
+                token,
+                command_z: true,
+                batch: Vec::new(),
+            };
+            self.deleted_mark = Some(d.clone());
+            self.undo.register("마커 삭제", Step::Restore(Box::new(d.clone())));
+            return Some(d);
+        }
+        let d = DeletedMark {
             mark: first_mark,
             number: first_num,
             title,
-            was_open: was_open_id.is_some(),
+            was_open: actual_open_id.is_some(),
+            open_id: actual_open_id.clone(),
             token,
             command_z: true,
-            batch: items.clone(),
-        });
-        self.undo.register("마커 삭제", Step::RestoreBatch { items, was_open_id, token });
+            batch: actual.clone(),
+        };
+        self.deleted_mark = Some(d.clone());
+        self.undo.register("마커 삭제", Step::RestoreBatch { items: actual, was_open_id: actual_open_id, token });
+        Some(d)
     }
 
-    /// Put a batch of deleted markers back where they were, skipping IDs already present so externally
-    /// re-added or updated markers are never overwritten or queued for redo deletion.
+    /// Delete a marker. It can come back (Ctrl+Z, or 되돌리기 on the panel) with everything it had: the memo,
+    /// band, effect cards, request and choice. Its fixes never left candidates.json, so they rejoin it by its id.
+    pub fn delete_mark(&mut self, id: &str, deck: &mut dyn Deck) -> Option<DeletedMark> {
+        self.delete_marks_internal(&[id.to_string()], None, deck)
+    }
+
+    /// Delete one or more markers atomically as a single undo step and single save.
+    pub fn delete_marks(&mut self, ids: &[String], deck: &mut dyn Deck) -> Option<DeletedMark> {
+        self.delete_marks_internal(ids, None, deck)
+    }
+
+    /// Put a batch of deleted markers back where they were, skipping IDs already present and recording
+    /// only exact post-merge snapshots so redo never deletes an externally modified marker.
     pub fn restore_batch(&mut self, items: &[(usize, Mark)], was_open_id: Option<&str>, token: u64, deck: &mut dyn Deck) {
+        self.reconcile_marks_from_disk();
         let mut sorted: Vec<(usize, Mark)> = items.to_vec();
         sorted.sort_by_key(|(num, _)| *num);
-        let mut actually_restored = Vec::new();
+        let mut attempted: Vec<Mark> = Vec::new();
         for (num, mark) in sorted {
             if self.marks.iter().any(|m| m.id == mark.id) {
                 continue;
             }
             let at = num.saturating_sub(1).min(self.marks.len());
-            actually_restored.push(mark.id.clone());
+            attempted.push(mark.clone());
             self.marks.insert(at, mark);
         }
-        if !actually_restored.is_empty() {
+        if !attempted.is_empty() {
             if !self.marks.windows(2).all(|w| w[0].start <= w[1].start) {
                 self.sort_marks_stable();
             }
             self.save_marks();
             self.after_marks_changed();
         }
+        let actually_restored: Vec<Mark> = attempted
+            .into_iter()
+            .filter(|m| self.marks.iter().any(|cur| cur == m))
+            .collect();
         if self.deleted_mark.as_ref().is_some_and(|x| x.token == token) {
             self.deleted_mark = None;
         }
         if self.undo.is_replaying() && !actually_restored.is_empty() {
-            self.undo.register("마커 삭제", Step::DeleteBatch { ids: actually_restored.clone() });
+            self.undo.register("마커 삭제", Step::DeleteBatch { snapshots: actually_restored.clone() });
         }
         if let Some(open_id) = was_open_id {
-            if actually_restored.iter().any(|id| id == open_id) {
+            if actually_restored.iter().any(|m| m.id == open_id) {
                 self.select_mark(Some(open_id), deck);
             }
         }
@@ -789,7 +850,11 @@ impl SongApp {
 
     /// Put a deleted marker back where it was (in time order), and reopen it if it was open.
     pub fn restore_mark(&mut self, d: &DeletedMark, deck: &mut dyn Deck) {
+        self.reconcile_marks_from_disk();
         if self.marks.iter().any(|m| m.id == d.mark.id) {
+            if self.deleted_mark.as_ref().is_some_and(|x| x.batch.is_empty() && x.mark.id == d.mark.id) {
+                self.deleted_mark = None;
+            }
             return;
         }
         // back at its number: a marker sharing its start must not swap places with it
@@ -800,12 +865,16 @@ impl SongApp {
         }
         self.save_marks();
         self.after_marks_changed();
-        if self.deleted_mark.as_ref().is_some_and(|x| x.mark.id == d.mark.id) {
+        let restored = self.marks.iter().any(|cur| cur == &d.mark);
+        if self.deleted_mark.as_ref().is_some_and(|x| x.batch.is_empty() && x.mark.id == d.mark.id) {
             self.deleted_mark = None;
+        }
+        if !restored {
+            return;
         }
         // only as Ctrl+Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
         if self.undo.is_replaying() {
-            self.undo.register("마커 삭제", Step::Delete { id: d.mark.id.clone() });
+            self.undo.register("마커 삭제", Step::Delete { snapshot: d.mark.clone() });
         }
         if d.was_open {
             self.select_mark(Some(&d.mark.id), deck);
@@ -827,8 +896,7 @@ impl SongApp {
             if d.command_z && self.undo.undo_name() != Some("AI 마커 추가") {
                 self.undo.clear();
             }
-            let open_id = d.was_open.then(|| d.mark.id.as_str());
-            self.restore_batch(&d.batch, open_id, d.token, deck);
+            self.restore_batch(&d.batch, d.open_id.as_deref(), d.token, deck);
             return;
         }
         if self.undo.undo_name() == Some("마커 삭제") {
@@ -1370,8 +1438,14 @@ impl SongApp {
             Step::Findings { dismissed } => self.restore_dismissed_findings(dismissed, name),
             Step::Restore(d) => self.restore_mark(&d, deck),
             Step::RestoreBatch { items, was_open_id, token } => self.restore_batch(&items, was_open_id.as_deref(), token, deck),
-            Step::Delete { id } => self.delete_mark(&id, deck),
-            Step::DeleteBatch { ids } => self.delete_marks(&ids, deck),
+            Step::Delete { snapshot } => {
+                let id = snapshot.id.clone();
+                self.delete_marks_internal(&[id], Some(&[snapshot]), deck);
+            }
+            Step::DeleteBatch { snapshots } => {
+                let ids: Vec<String> = snapshots.iter().map(|m| m.id.clone()).collect();
+                self.delete_marks_internal(&ids, Some(&snapshots), deck);
+            }
             Step::RemoveAIMarks { ids } => self.remove_ai_marks(&ids, deck),
             Step::PutBackAIMarks { marks } => self.put_back_ai_marks(marks),
             Step::Archive { ids, archive } => {

@@ -809,6 +809,150 @@ fn batch_redo_skips_externally_readded_mark() {
 }
 
 #[test]
+fn batch_redo_preserves_unpolled_disk_readd_and_post_undo_edit() {
+    // Timing A: disk re-adds m2 with external note before Undo runs (no poll beforehand).
+    let d1 = make_project("batch-redo-disk-a");
+    write_marks5(
+        &d1,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.3, 0.4, "open", None), ("m3", 0.5, 0.6, "open", None)],
+    );
+    let mut m = Model::new();
+    m.open(&d1);
+    m.app.delete_marks(&["m1".into(), "m2".into()], &mut m.deck);
+    let mut ext = saved_marks(&d1);
+    let mut readded = super::marks::blank_mark("m2", 0.3, 0.4, MarkKind::Noise);
+    readded.note = "external-B".into();
+    ext.marks.insert(0, readded);
+    d1.write("marks.json", &serde_json::to_string(&ext).unwrap());
+
+    assert!(m.app.undo_step(&mut m.deck));
+    assert_eq!(m.app.mark("m2").map(|x| x.note.as_str()), Some("external-B"));
+    assert!(m.app.mark("m1").is_some());
+    assert!(m.app.redo_step(&mut m.deck));
+    assert!(m.app.mark("m1").is_none());
+    assert_eq!(m.app.mark("m2").map(|x| x.note.as_str()), Some("external-B"));
+    assert!(m.app.mark("m3").is_some());
+
+    // Timing B: Undo runs first, then disk edits m2 before Redo (both unpolled and polled).
+    for polled in [false, true] {
+        let d2 = make_project(if polled { "batch-redo-disk-b-polled" } else { "batch-redo-disk-b-unpolled" });
+        write_marks5(
+            &d2,
+            &[("m1", 0.1, 0.2, "open", None), ("m2", 0.3, 0.4, "open", None), ("m3", 0.5, 0.6, "open", None)],
+        );
+        let mut model = Model::new();
+        model.open(&d2);
+        model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+        assert!(model.app.undo_step(&mut model.deck));
+        let mut disk = saved_marks(&d2);
+        disk.marks.iter_mut().find(|x| x.id == "m2").unwrap().note = "post-undo-edit".into();
+        d2.write("marks.json", &serde_json::to_string(&disk).unwrap());
+        if polled {
+            model.poll();
+        }
+        assert!(model.app.redo_step(&mut model.deck));
+        assert!(model.app.mark("m1").is_none());
+        assert_eq!(model.app.mark("m2").map(|x| x.note.as_str()), Some("post-undo-edit"));
+        assert!(model.app.mark("m3").is_some());
+    }
+}
+
+#[test]
+fn batch_delete_undo_bar_reopens_actual_open_mark_and_reports_true_delta() {
+    let d = make_project("batch-delta-open");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.3, 0.4, "open", None), ("m3", 0.5, 0.6, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m2"));
+    let first = model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck).unwrap();
+    assert_eq!(first.count(), 2);
+    assert_eq!(first.open_id.as_deref(), Some("m2"));
+
+    // No-op deletes return None without reusing the previous delete result.
+    assert!(model.app.delete_marks(&[], &mut model.deck).is_none());
+    assert!(model.app.delete_marks(&["missing".into()], &mut model.deck).is_none());
+
+    // An intervening field edit drops Ctrl+Z priority; UndoDelete banner still reopens m2 (not m1).
+    model.app.set_mark_timing("m3", 0.55, 0.65, &mut model.deck);
+    model.app.undo_delete(&mut model.deck);
+    assert_eq!(model.app.selected_mark_id(), Some("m2"));
+
+    // Unpolled external edit of m2 before DeleteMarks([m1, m2]) leaves m2 surviving and reports count=1.
+    let mut disk = saved_marks(&d);
+    disk.marks.iter_mut().find(|x| x.id == "m2").unwrap().note = "kept-external".into();
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+    let second = model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck).unwrap();
+    assert_eq!(second.count(), 1);
+    assert!(model.app.mark("m1").is_none());
+    assert_eq!(model.app.mark("m2").map(|x| x.note.as_str()), Some("kept-external"));
+}
+
+#[test]
+fn delete_marks_clears_band_solo_and_active_fix_playback() {
+    let d = make_project("delete-playback");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.4, 0.6, "open", None)]);
+    write_candidates(&d, &[("b1", Some(1), Some("m2"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    // Band solo on deleted marker clears app band state (and pushes None to deck via apply_band).
+    model.app.update_mark("m2", |m| {
+        m.fmin = Some(900.0);
+        m.fmax = Some(4000.0);
+    });
+    model.select(Some("m2"));
+    model.app.toggle_band_solo(&mut model.deck);
+    assert!(model.app.band_solo);
+    assert!(model.app.solo_band().is_some());
+    model.app.press_digit(1, &mut model.deck);
+    assert_eq!(model.app.active_slot(), 1);
+    model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+    assert!(!model.app.band_solo);
+    assert!(model.app.solo_band().is_none());
+    assert_eq!(model.app.active_slot(), 0);
+}
+
+#[test]
+fn answers_to_counts_only_fixes_created_at_or_after_request() {
+    let d = make_project("answers-to");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None)]);
+    write_candidates(&d, &[("old", Some(1), Some("m1"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.update_mark("m1", |m| m.requested = Some("2026-12-01T00:00:00.000+09:00".into()));
+    assert_eq!(model.app.answers_to(&model.app.marks()[0]), 0);
+
+    let mut fresh = model.app.candidates[0].clone();
+    fresh.id = "new".into();
+    fresh.created = Some("2026-12-01T00:00:00.000+09:00".into());
+    model.app.candidates.push(fresh);
+    assert_eq!(model.app.answers_to(&model.app.marks()[0]), 1);
+}
+
+#[test]
+fn set_master_settings_rolls_back_when_app_json_write_fails() {
+    let d = make_project("master-settings-fail");
+    let mut model = Model::new();
+    model.open(&d);
+    let mut initial = model.app.master_settings();
+    initial.target = -14.0;
+    assert!(model.app.set_master_settings(initial));
+    // Replace app.json with a directory so atomic write rename fails across platforms without root privileges.
+    let app_json = d.join("app.json");
+    std::fs::remove_file(&app_json).unwrap();
+    std::fs::create_dir(&app_json).unwrap();
+
+    let mut next = model.app.master_settings();
+    next.target = -11.0;
+    assert!(!model.app.set_master_settings(next));
+    assert_eq!(model.app.master_settings().target, -14.0);
+    std::fs::remove_dir(&app_json).unwrap();
+}
+
+#[test]
 fn the_list_counts_what_waits_and_opens_the_next_to_choose() {
     let d = make_project("counts");
     write_marks5(
@@ -928,9 +1072,14 @@ fn opening_a_marker_leaves_another_markers_fix() {
     model.select(Some("mA"));
     assert_eq!(model.app.active_slot(), 0);
 
-    // a fix whose marker was deleted is a fix without a marker: opening another marker leaves it playing
+    // deleting a marker stops playing its hidden fix and returns to the original; if the user explicitly plays
+    // the orphaned fix later, opening another marker leaves it playing in the spare slot (Mac parity)
     model.app.press_digit(1, &mut model.deck);
-    model.app.delete_mark("mA", &mut model.deck); // the page closes; its fix still plays
+    model.app.delete_mark("mA", &mut model.deck);
+    assert_eq!(model.app.active_slot(), 0);
+    assert!(heard(&model).is_none());
+    model.app.listen_to(Some("a1"), None, None, true, &mut model.deck);
+    model.pump();
     assert_eq!(heard(&model).as_deref(), Some("a1"));
     model.select(Some("mB"));
     assert_eq!(heard(&model).as_deref(), Some("a1"));

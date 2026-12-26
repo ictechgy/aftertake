@@ -111,6 +111,7 @@ impl SongApp {
             "source": m.source,
             "state": state.raw(),
             "fixes": fixes,
+            "answers": self.answers_to(m),
             "stale": self.stale_chosen_marks.contains(&m.id) || self.chosen_card_fix_is_stale(m),
             "name": text_json(&self.mark_name(m)),
             "place": text_json(&self.describe(m)),

@@ -476,6 +476,7 @@ internal static partial class Program
                 string m3 = core.MarkRange(1.4, 1.6)!;
                 JsonObject batchDel = core.DeleteMarks([id!, m2, m3]);
                 Check(batchDel["deleted"]?["count"]?.GetValue<int>() == 3 && core.GetAppState()["marks"]!.AsArray().Count == 0, "DeleteMarks removes all 3 marks atomically");
+                Check(core.DeleteMarks(["nonexistent"])["deleted"] is null, "No-op DeleteMarks returns null instead of reusing prior delete");
                 Check(core.Undo() && core.GetAppState()["marks"]!.AsArray().Count == 3, "Undo restores batch DeleteMarks in one step");
                 Check(core.Redo() && core.GetAppState()["marks"]!.AsArray().Count == 0, "Redo re-deletes batch DeleteMarks in one step");
                 Check(core.Undo() && core.GetAppState()["marks"]!.AsArray().Count == 3, "Undo restores batch again");

@@ -1402,7 +1402,11 @@ internal sealed class TimelineCanvas
                 if (hit is not null && hit != Read().Selected) _host.SelectMark(_core.SelectMark(hit));
                 else _core.SongClickTo(sung ?? _dragEnd);
             }
-            else if (zone == DragZone.Ruler) _core.SongSetSelection(lo, hi);
+            else if (zone == DragZone.Ruler)
+            {
+                _core.SongSetSelection(lo, hi);
+                _core.SongSetSelectionBand(null, null);
+            }
             else if (box)
             {
                 _core.SongSetSelection(lo, hi);

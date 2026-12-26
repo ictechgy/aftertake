@@ -1,9 +1,10 @@
 // EngineJobs.cs: the engine job the window follows, and who waits for one to end.
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Text.Json.Nodes;
 using AfterTake.Core;
-using System.IO;
 
 namespace AfterTake;
 
@@ -14,6 +15,7 @@ namespace AfterTake;
 internal sealed class EngineJobs
 {
     private readonly AfterTakeCoreClient _core;
+    private readonly HashSet<long> _cancelledJobs = [];
     private Action<JsonObject>? _retakeDone;
 
     public StemProgressTracker ProgressTracker { get; } = new();
@@ -45,13 +47,19 @@ internal sealed class EngineJobs
     /// <summary>The job to follow from here on (null: whichever speaks next).</summary>
     public void Track(long? job) => Job = job;
 
-    /// <summary>An <c>engine_progress</c> event. False when it is of another job than the one followed.</summary>
+    public bool IsCancelled(long? jobId) => jobId is long id && _cancelledJobs.Contains(id);
+
+    /// <summary>An <c>engine_progress</c> event. False when it is of another job than the one followed,
+    /// when no job is running, or after cancellation was accepted for that job.</summary>
     public bool Progressed(JsonObject ev)
     {
-        if (Job is long active && ev["job"]?.GetValue<long>() != active) return false;
+        long? evJob = JobOf(ev);
+        if (evJob is long id && _cancelledJobs.Contains(id)) return false;
+        if (!Busy && Job is null) return false;
+        if (Job is long active && evJob != active) return false;
         Progress = ev["line"]?.GetValue<string>() ?? "";
         Busy = true;
-        Job = ev["job"]?.GetValue<long>() ?? Job;
+        Job = evJob ?? Job;
         ProgressTracker.ObservePercent(StemProgressTracker.ParsePercent(Progress), DateTimeOffset.UtcNow);
         return true;
     }
@@ -61,11 +69,13 @@ internal sealed class EngineJobs
 
     public string? RemainingHint => ProgressTracker.RemainingHint;
 
-    /// <summary>An <c>engine_done</c> event. True when it ends the job followed (or none was followed): the
+    /// <summary>An <c>engine_done</c> event. True when it ends the job followed (or the pending unnumbered job): the
     /// footer goes quiet. Another job's end leaves the followed one as it is.</summary>
     public bool Finished(JsonObject ev)
     {
-        bool active = Job is null || ev["job"]?.GetValue<long>() == Job;
+        long? evJob = JobOf(ev);
+        if (evJob is long id) _cancelledJobs.Remove(id);
+        bool active = Job is long followed ? evJob == followed : Busy;
         if (active)
         {
             Busy = false;
@@ -77,11 +87,26 @@ internal sealed class EngineJobs
         return active;
     }
 
+    /// <summary>Asks the core to stop a specific job ID.</summary>
+    public bool CancelJob(long jobId)
+    {
+        bool ok = _core.Command(new { type = "CancelEngine", job = jobId })["cancelled"]?.GetValue<bool>() == true;
+        if (ok)
+        {
+            _cancelledJobs.Add(jobId);
+            if (Job == jobId)
+            {
+                Progress = Strings.T("취소하는 중…");
+                ProgressTracker.Reset(DateTimeOffset.UtcNow);
+            }
+        }
+        return ok;
+    }
+
     /// <summary>Asks the core to stop the job followed.</summary>
     public void Cancel()
     {
-        if (Job is long jobId && _core.Command(new { type = "CancelEngine", job = jobId })["cancelled"]?.GetValue<bool>() == true)
-            Progress = Strings.T("취소하는 중…");
+        if (Job is long jobId) CancelJob(jobId);
     }
 
     public static string ErrorMessage(Exception error) => error switch

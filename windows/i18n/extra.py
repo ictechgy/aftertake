@@ -417,10 +417,10 @@ T: "dict[str, tuple[str, str, str]]" = {
         "モデルはこのPCにキャッシュ済みのため、すぐに開始します",
         "模型已缓存在此电脑上，可立即开始",
     ),
-    "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Windows GPU 가속 안내와 이어받기를 더했어요.": (
-        "Streamlined marker editing and stem separation progress, with Windows GPU guidance and resumable external runner downloads.",
-        "マーカー編集とステム分離の進捗表示をより分かりやすく整え、Windows GPU 案内とレジューム対応を追加しました。",
-        "优化了标记编辑与分轨进度提示，并新增 Windows GPU 说明与外部工具断点续传。",
+    "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, 외부 러너 이어받기와 오류 안내를 보강했어요.": (
+        "Streamlined marker editing and stem separation progress, with resumable external runner downloads and clearer errors.",
+        "マーカー編集とステム分離の進捗表示をより分かりやすく整え、外部ランナーのレジューム対応とエラー案内を強化しました。",
+        "优化了标记编辑与分轨进度提示，并增强了外部工具断点续传与错误说明。",
     ),
     "목록 ‘편집’으로 여러 마커를 한 번에 지우거나 Ctrl+Z로 복구하고, 스펙트로그램에서 네모 영역을 고르면 ‘이 영역 마커 만들기’ 바가 바로 떠요.": (
         "Use Edit in the marker list to delete multiple markers at once or restore with Ctrl+Z, and drag a box on the spectrogram to reveal the Create Marker bar.",
@@ -432,15 +432,30 @@ T: "dict[str, tuple[str, str, str]]" = {
         "曲チェックの状態を画面中央のカードで見やすく表示し、上部の「ステム分離」メニューからボーカル・4ステム分離や読み込みをすぐ実行できます。",
         "在画面中央卡片中清晰展示歌曲检查状态，并可通过顶部“分轨分离”菜单直接发起人声/四分轨分离与导入。",
     ),
-    "DirectML GPU 스템 분리 & 외부 러너 이어받기": (
-        "DirectML GPU stems & resumable runner downloads",
-        "DirectML GPU ステム分離と外部ランナーのレジューム対応",
-        "DirectML GPU 分轨与外部工具断点续传",
+    "실시간 스템 진행률 · 외부 러너 이어받기": (
+        "Live stem progress & resumable runner downloads",
+        "リアルタイム進捗表示と外部ランナーのレジューム対応",
+        "实时分轨进度与外部工具断点续传",
     ),
-    "실시간 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해, 긴 분리 작업도 안정적으로 확인하고 재시도할 수 있어요.": (
-        "Live progress, clearer errors, and automatic HTTP Range resume keep long stem separations reliable and easy to retry.",
-        "リアルタイム進捗・分かりやすいエラー案内・大容量外部ランナーの自動レジュームにより、長時間の分離も安定して確認・再試行できます。",
-        "支持实时进度、清晰的错误提示与大型外部工具自动断点续传，让长时间分轨更稳定易重试。",
+    "분리 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해요. DirectML GPU 가속은 선택 ml-win 빌드에서 사용할 수 있어요.": (
+        "Supports live progress, clearer errors, and automatic HTTP Range resume for large external runners. DirectML GPU acceleration is available in optional ml-win builds.",
+        "進捗・分かりやすいエラー案内・大容量外部ランナーの自動レジュームに対応しています。DirectML GPU 高速化は任意の ml-win ビルドで利用できます。",
+        "支持实时进度、清晰的错误提示与大型外部工具自动断点续传。DirectML GPU 加速可在可选的 ml-win 构建中使用。",
+    ),
+    "마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요.": (
+        "Blends the %lld chosen marker fix(es) naturally with the song and saves a new file. Your original audio stays unchanged.",
+        "マーカーで選んだ修正 %lld か所を原曲と自然になじませて新しいファイルに保存します。元のオーディオは変わりません。",
+        "将标记中选择的 %lld 处修复与原曲自然融合并保存为新文件。原始音频不会被修改。",
+    ),
+    "원곡에 아래 전체 다듬기와 음량을 적용해 새 파일로 저장해요. 원본 오디오는 바뀌지 않아요.": (
+        "Applies the whole-song polish and loudness settings below and saves a new file. Your original audio stays unchanged.",
+        "原曲に下の全体仕上げと音量を適用して新しいファイルに保存します。元のオーディオは変わりません。",
+        "将下方的整曲润色与响度设置应用到原曲并保存为新文件。原始音频不会被修改。",
+    ),
+    "마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요.": (
+        "Deletion was cancelled because the marker list changed. Please check again.",
+        "マーカー一覧が変更されたため削除を中止しました。もう一度確認してください。",
+        "标记列表已发生变化，已取消删除。请重新确认。",
     ),
     "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
         "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
