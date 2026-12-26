@@ -248,6 +248,7 @@ impl Core {
         }
         let cancel = CancelHandle::new();
         self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, cancel.clone());
+        self.shared.push(json!({"type": "engine_started", "job": id}));
         let shared = self.shared.clone();
         let spawned = std::thread::Builder::new().name(format!("aftertake-engine-{id}")).spawn(move || {
             let lines = shared.clone();
@@ -267,6 +268,10 @@ impl Core {
             }
             Err(e) => {
                 self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                let mut q = self.shared.events.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pos) = q.iter().rposition(|ev| ev["type"] == "engine_started" && ev["job"] == id) {
+                    q.remove(pos);
+                }
                 Err(CoreError::io("a thread for the engine", e))
             }
         }

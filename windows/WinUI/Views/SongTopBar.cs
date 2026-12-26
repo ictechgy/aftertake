@@ -392,7 +392,10 @@ public sealed partial class MainWindow
         }
         catch (CoreException ex)
         {
-            toolsCard.Children.Add(Caption(EngineJobs.ErrorMessage(ex), "AfterTakeAccentTextBrush"));
+            string msg = ex.Code is "decode" or "unsupported_schema_version" or "io"
+                ? T("외부 스템 러너 목록을 읽지 못했어요. ‘12스템 외부 러너…’에서 설정을 확인해 주세요.")
+                : EngineJobs.ErrorMessage(ex);
+            toolsCard.Children.Add(Caption(msg, "AfterTakeAccentTextBrush"));
         }
         body.Children.Add(Label(T("가져오기 · 외부 도구"), 12, true, "AfterTakeSubBrush"));
         body.Children.Add(StudioCard(toolsCard, 6));

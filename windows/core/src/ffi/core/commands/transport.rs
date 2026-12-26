@@ -150,9 +150,22 @@ impl Core {
 
     pub(super) fn get_state(&self) -> Result<Value> {
         let inner = self.lock();
-        Ok(if let Some(beat) = &inner.beat { beat.state_json() } else {
+        let active_handles = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let retake_handles = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let (session_jobs, has_pending_renders) = inner
+            .session
+            .as_ref()
+            .map_or((0, false), |s| (s.app_jobs.len(), s.app.has_pending_renders()));
+        let live_jobs = active_handles.max(retake_handles).max(session_jobs) + usize::from(has_pending_renders);
+        let mut state = if let Some(beat) = &inner.beat {
+            beat.state_json()
+        } else {
             match &inner.session { Some(s) => s.state(), None => json!({"project": null}) }
-        })
+        };
+        if let Some(map) = state.as_object_mut() {
+            map.insert("live_jobs".into(), json!(live_jobs));
+        }
+        Ok(state)
     }
 
     pub(super) fn pump(&self, frames: usize) -> Result<Value> {

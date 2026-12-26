@@ -328,6 +328,10 @@ impl Core {
             if let Some(map) = reply.as_object_mut() {
                 map.entry("job").or_insert_with(|| json!(jobs[0]));
             }
+        } else if jobs.len() > 1 {
+            if let Some(map) = reply.as_object_mut() {
+                map.entry("jobs").or_insert_with(|| json!(jobs));
+            }
         }
         self.sync_link();
         Ok(reply)

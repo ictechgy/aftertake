@@ -119,6 +119,8 @@ impl SongApp {
             "easy_sound": self.easy_sound_of(m).map(|s| s.raw()),
             "easy_outside": self.easy_outside(m).map(|s| s.raw()),
             "making": self.easy_making(m),
+            "has_chain": m.chain.is_some(),
+            "revision": super::marks::mark_revision(m),
         })
     }
 

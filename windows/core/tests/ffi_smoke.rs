@@ -1078,7 +1078,7 @@ fn the_built_library_exports_the_functions_and_they_answer() {
         let reply = command(handle, ask.as_ptr());
         let text = CStr::from_ptr(reply).to_str().unwrap().to_string();
         free_string(reply); // by the library that made it
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"ok": true, "project": null}));
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"ok": true, "project": null, "live_jobs": 0}));
         let mut s = AfterTakeTransportSnapshot::default();
         assert_eq!(take_snapshot(handle, &mut s), 0);
         assert_eq!((s.snapshot_seq, s.project_open), (1, 0));
@@ -1314,5 +1314,78 @@ fn stale_consent_is_explicit_and_never_overrides_missing_audio() {
     assert_eq!(ok(h, json!({"type":"GetAppState"}))["missing_chosen_marks"], json!([1]));
     refused(h, json!({"type":"StartMaster","allow_stale":true}), "missing_fixes");
     refused(h, json!({"type":"StartMaster","allow_stale":true,"export_folder":root}), "missing_fixes");
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn external_marks_change_emits_files_changed_and_start_master_passes_expected_settings() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("ext-marks-and-master-args");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake],"poll_ms":1}).to_string()).unwrap();
+    // SAFETY: headless handle is used until destroy below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let mark = ok(h, json!({"type":"MarkRange","start":0.2,"end":0.4}))["mark_id"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(!events(h).iter().any(|e| e["type"] == "files_changed"), "own write must stay quiet");
+
+    let mut marks_doc: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    marks_doc["marks"][0]["note"] = json!("external memo");
+    std::fs::write(root.join("marks.json"), serde_json::to_vec(&marks_doc).unwrap()).unwrap();
+    let seen = wait_for(h, 5, |e| e["type"] == "files_changed");
+    assert!(seen.iter().any(|e| e["files"].as_array().is_some_and(|fs| fs.contains(&json!("marks.json")))), "{seen:?}");
+
+    let expected = json!({"denoise":false,"soften":false,"polish":false,"loudness":true,"target":-14.0,"ceiling":-1.0,"loudness_mode":"gain","lra":11.0});
+    ok(h, json!({"type":"StartMaster","expected_settings":expected}));
+    assert!(until_done(h, 30).iter().any(|e| e["app"] == "master" && e["ok"] == true));
+    let master_args: Vec<String> = serde_json::from_slice(&std::fs::read(root.join("master-args.json")).unwrap()).unwrap();
+    let flag = master_args.iter().position(|a| a == "--expected-settings-json").expect("missing flag");
+    let passed: Value = serde_json::from_str(&master_args[flag + 1]).unwrap();
+    assert_eq!(passed["target"], json!(-14.0));
+    let _ = mark;
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn set_card_emits_engine_started_and_live_jobs_survives_close_project() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("live-jobs-render");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","400"],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle is used until destroy below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let mark = ok(h, json!({"type":"MarkRange","start":0.2,"end":0.4}))["mark_id"].as_str().unwrap().to_string();
+    let started = ok(h, json!({"type":"SetCard","mark":mark,"kind":"denoise","on":true,"amount":0.6,"render":true}));
+    let job_id = started["job"].as_u64().expect("SetCard must return launched render job id");
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
+    ok(h, json!({"type":"CloseProject"}));
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
+    let mut saw_started = false;
+    let mut saw_done = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !saw_done && Instant::now() < deadline {
+        for ev in events(h) {
+            if ev["type"] == "engine_started" && ev["job"] == job_id {
+                saw_started = true;
+            }
+            if ev["type"] == "engine_done" && ev["job"] == job_id {
+                saw_done = true;
+            }
+        }
+        if !saw_done {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    assert!(saw_started, "expected engine_started for render job {job_id}");
+    assert!(saw_done, "expected engine_done for render job {job_id}");
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64(), Some(0));
     unsafe { aftertake_core_destroy(h) };
 }

@@ -138,6 +138,9 @@ public sealed partial class AfterTakeCoreClient : IDisposable
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = null };
     private readonly CoreSafeHandle _handle;
 
+    /// <summary>Raised whenever a core command reply reports one or more newly launched engine job IDs.</summary>
+    public event Action<long>? JobStarted;
+
     /// <param name="config">An object serialised to the configuration JSON (see aftertake_core.h), or null for
     /// the defaults: <c>new { output = "device", lang = "ko", playhead_offset_ms = 0 }</c>.</param>
     public unsafe AfterTakeCoreClient(object? config = null)
@@ -177,9 +180,30 @@ public sealed partial class AfterTakeCoreClient : IDisposable
             : JsonNode.Parse(reply) as JsonObject ?? throw new CoreException("internal", "the core's reply is not an object");
         if (parsed["ok"]?.GetValue<bool>() == true)
         {
+            if (parsed["job"] is JsonValue single && single.TryGetValue(out long jobId))
+                JobStarted?.Invoke(jobId);
+            if (parsed["jobs"] is JsonArray many)
+            {
+                foreach (JsonNode? item in many)
+                    if (item is JsonValue v && v.TryGetValue(out long id))
+                        JobStarted?.Invoke(id);
+            }
             return parsed;
         }
         throw Failure(parsed["error"]?.ToJsonString(), "the command failed");
+    }
+
+    /// <summary>Returns true when the native core reports any active, retake, or pending-render jobs.</summary>
+    public bool HasLiveJobs()
+    {
+        try
+        {
+            return (Command(new { type = "GetState" })["live_jobs"]?.GetValue<int>() ?? 0) > 0;
+        }
+        catch (CoreException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A command that takes time (OpenProject, LoadAudioSlot, ComputeSpectrogram…), off the UI thread.</summary>

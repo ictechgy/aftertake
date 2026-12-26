@@ -877,3 +877,91 @@ def test_mcp_make_master_refuses_stale_unless_allowed(song):
     with pytest.raises(Exception, match="마커 1"):
         mcp_server.make_master("p")
     assert mcp_server.make_master("p", allow_stale=True)["master"]["exists"]
+
+
+def test_expected_settings_rejects_drift_before_build_and_reuse(song, tmp_path):
+    approved = {**M.DEFAULTS, "target": -14.0}
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": approved})
+    built = M.build(song, expected_settings=approved)
+    assert built["inputs"]["settings"]["target"] == -14.0
+
+    drifted = {**approved, "target": -11.0}
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": drifted})
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ProjectError, match="master_settings_changed"):
+        M.build(song, expected_settings=approved)
+    with pytest.raises(ProjectError, match="master_settings_changed"):
+        M.export(song, dest, expected_settings=approved)
+    assert list(dest.iterdir()) == []
+
+    # Even when an existing master matches the drifted disk target, export refuses the stale expectation.
+    M.build(song, expected_settings=drifted)
+    with pytest.raises(ProjectError, match="master_settings_changed"):
+        M.export(song, dest, expected_settings=approved)
+    assert list(dest.iterdir()) == []
+
+
+def test_frozen_snapshot_ignores_settings_change_after_capture(song, tmp_path, monkeypatch):
+    approved = {**M.DEFAULTS, "target": -14.0}
+    drifted = {**approved, "target": -11.0}
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": approved})
+
+    orig_composite = M._composite
+    swapped = {"done": False}
+
+    def mutate_after_capture(frozen):
+        if not swapped["done"]:
+            swapped["done"] = True
+            write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": drifted})
+        return orig_composite(frozen)
+
+    monkeypatch.setattr(M, "_composite", mutate_after_capture)
+    built = M.build(song, expected_settings=approved)
+    assert swapped["done"] is True
+    assert built["inputs"]["settings"]["target"] == -14.0
+    assert read_json(song.root / "master.json")["inputs"]["settings"]["target"] == -14.0
+
+    # Export also freezes before status() and keeps -14.0 when disk mutates during status().
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": approved})
+    orig_status = M.status
+    swapped_export = {"done": False}
+
+    def mutate_during_status(frozen):
+        if not swapped_export["done"]:
+            swapped_export["done"] = True
+            write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": drifted})
+        return orig_status(frozen)
+
+    monkeypatch.setattr(M, "status", mutate_during_status)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    res = M.export(song, dest, expected_settings=approved)
+    assert swapped_export["done"] is True
+    assert read_json(Path(res["folder"]) / "aftertake.json")["inputs"]["settings"]["target"] == -14.0
+
+
+def test_cli_master_and_export_enforce_expected_settings_json(song, tmp_path, capsys):
+    import json as _json
+    from aftertake_engine import cli
+
+    approved = {**M.DEFAULTS, "target": -14.0}
+    drifted = {**approved, "target": -11.0}
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": approved})
+    assert cli.main(["master", "p", "--expected-settings-json", _json.dumps(approved)]) == 0
+
+    write_json(song.root / "app.json", {"schema_version": 1, "lyrics_offset": 0.0, "master": drifted})
+    capsys.readouterr()
+    assert cli.main(["master", "p", "--expected-settings-json", _json.dumps(approved)]) == 1
+    assert "master_settings_changed" in capsys.readouterr().err
+
+    dest = tmp_path / "out"
+    dest.mkdir()
+    assert cli.main(["export-master", "p", str(dest), "--expected-settings-json", _json.dumps(approved)]) == 1
+    assert "master_settings_changed" in capsys.readouterr().err
+    assert list(dest.iterdir()) == []
+
+    assert cli.main(["master", "p", "--expected-settings-json", "{"]) == 1
+    assert "valid JSON" in capsys.readouterr().err
+    assert cli.main(["master", "p", "--expected-settings-json", "[]"]) == 1
+    assert "JSON object" in capsys.readouterr().err

@@ -56,7 +56,11 @@ pub enum SongCommand {
     /// 다음 고를 곳.
     OpenNextToChoose,
     DeleteMark { id: String },
-    DeleteMarks { ids: Vec<String> },
+    DeleteMarks {
+        ids: Vec<String>,
+        #[serde(default)]
+        expected_revisions: Option<BTreeMap<String, String>>,
+    },
     /// 되돌리기 on the deleted-marker panel.
     UndoDelete,
     /// The deleted-marker panel timed out (only its own delete).
@@ -285,7 +289,11 @@ pub enum SongCommand {
     ResetCards { mark: String },
 
     // the 완성본, lyrics, the release checklist, the AI
-    SetMasterSettings { settings: MasterSettings },
+    SetMasterSettings {
+        settings: MasterSettings,
+        #[serde(default)]
+        expected_settings: Option<MasterSettings>,
+    },
     NudgeLyrics { delta: f64 },
     ResetLyricsOffset,
     /// 발매 전 점검표: optional number of similar passages found, independent of audio slots.
@@ -374,8 +382,10 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             let deleted = app.delete_mark(&id, deck);
             json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
-        C::DeleteMarks { ids } => {
-            let deleted = app.delete_marks(&ids, deck);
+        C::DeleteMarks { ids, expected_revisions } => {
+            let deleted = app
+                .delete_marks_checked(&ids, expected_revisions.as_ref(), deck)
+                .map_err(|_| invalid("marks_changed"))?;
             json!({"deleted": deleted.map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::UndoDelete => {
@@ -712,9 +722,11 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.reset_cards(&mark);
             json!({})
         }
-        C::SetMasterSettings { settings } => {
-            if !app.set_master_settings(settings) {
-                return Err(CoreError::io("app.json", std::io::Error::other("app.json could not be saved")));
+        C::SetMasterSettings { settings, expected_settings } => {
+            match app.set_master_settings_checked(settings, expected_settings.as_ref()) {
+                Ok(()) => {}
+                Err("master_settings_changed") => return Err(invalid("master_settings_changed")),
+                Err(_) => return Err(CoreError::io("app.json", std::io::Error::other("app.json could not be saved"))),
             }
             json!({"out_of_date": app.master_out_of_date()})
         }

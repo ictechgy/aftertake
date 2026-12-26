@@ -583,6 +583,9 @@ impl SongApp {
         if to_spare && self.files.is_none() {
             return;
         }
+        if mark_id.is_some() && (self.selection.is_some() || self.selection_band.is_some()) {
+            self.set_selection(None, deck);
+        }
         let mode = |s: &SongApp| removed.unwrap_or(s.hearing_removed && s.active_slot != 0);
         if let Some(c) = c.as_ref().filter(|_| to_spare && self.active_slot != SPARE) {
             // no number key here: read into the spare slot first; this runs again once it is in
@@ -594,11 +597,6 @@ impl SongApp {
         }
         if mark_id.is_some() && focus && !to_spare {
             self.mark_focused = true;
-        }
-        if mark_id.is_some() && self.selection.is_some() {
-            self.selection = None;
-            self.selection_band = None;
-            deck.set_selection(None);
         }
         // at a marker, listening means its loop: playback outside it moves to its start first
         if mark_id.is_some() {
@@ -777,17 +775,7 @@ impl SongApp {
     /// 완성본 settings changed: saved for the engine (the defaults are not written). The 완성본 there now may be
     /// out of date then ([`SongApp::master_out_of_date`]). Returns false and rolls back memory if saving fails.
     pub fn set_master_settings(&mut self, settings: crate::model::MasterSettings) -> bool {
-        if self.files.is_none() {
-            self.settings.master = Some(settings);
-            return true;
-        }
-        let prev = self.settings.master.clone();
-        self.settings.master = Some(settings);
-        let ok = self.write_settings();
-        if !ok {
-            self.settings.master = prev;
-        }
-        ok
+        self.set_master_settings_checked(settings, None).is_ok()
     }
 
     pub(crate) fn reload_master(&mut self, deck: &mut dyn Deck) {

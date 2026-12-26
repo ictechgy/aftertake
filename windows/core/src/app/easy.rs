@@ -378,8 +378,24 @@ impl SongApp {
         baseline: Option<StrengthBaseline>,
         render: bool,
         action_name: &'static str,
+        expected: Option<(MarkKind, MarkAmount, Option<Vec<ChainCard>>, String, u64)>,
     ) {
-        let Some(cur) = self.mark(mark_id).cloned() else { return };
+        let cur = if let Some((exp_kind, exp_amount, exp_chain, exp_note, exp_epoch)) = expected {
+            self.reconcile_marks_from_disk();
+            if super::marks::id_counts(&self.marks).get(mark_id) != Some(&1)
+                || self.mark_external_epoch(mark_id) != exp_epoch
+            {
+                return;
+            }
+            let Some(m) = self.mark(mark_id).cloned() else { return };
+            if m.kind != exp_kind || m.amount != exp_amount || m.chain != exp_chain || m.note != exp_note {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(mark_id).cloned() else { return };
+            m
+        };
         let prev_baseline = self.strength_baselines.get(mark_id).cloned();
         if cur.kind == kind && cur.amount == amount && cur.chain == chain && cur.note == note && prev_baseline == baseline {
             return;
@@ -393,11 +409,12 @@ impl SongApp {
             self.strength_baselines.remove(mark_id);
         }
         let next_chain = chain.clone();
+        let next_note = note.clone();
         self.update_mark(mark_id, |m| {
             m.kind = kind;
             m.amount = amount;
-            m.chain = next_chain;
-            m.note = note;
+            m.chain = next_chain.clone();
+            m.note = next_note.clone();
         });
         if self.selected_mark_id.as_deref() == Some(mark_id) {
             self.session_dirty = true;
@@ -407,6 +424,7 @@ impl SongApp {
         }
         let prev_render = cur.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
             || (self.card_candidate(mark_id).is_some() && cur.chain != chain);
+        let expected_epoch = self.mark_external_epoch(mark_id);
         self.register_field_undo(
             action_name,
             Step::EasyMark {
@@ -417,6 +435,11 @@ impl SongApp {
                 note: cur.note,
                 baseline: prev_baseline,
                 render: prev_render,
+                expected_kind: kind,
+                expected_amount: amount,
+                expected_chain: next_chain,
+                expected_note: next_note,
+                expected_epoch,
             },
         );
     }
@@ -434,7 +457,7 @@ impl SongApp {
         };
         if sound.outside() {
             let kind = if sound == EasySound::Melody { MarkKind::Melody } else { MarkKind::Other };
-            self.apply_easy_snapshot(mark_id, kind, m.amount, None, next_note, None, false, "소리 바꾸기");
+            self.apply_easy_snapshot(mark_id, kind, m.amount, None, next_note, None, false, "소리 바꾸기", None);
             return;
         }
         let base = easy_preset_baseline(&m, sound);
@@ -444,7 +467,7 @@ impl SongApp {
             harmonics: m.harmonics.clone(),
             stem: m.stem.clone(),
         };
-        self.apply_easy_snapshot(mark_id, MarkKind::Noise, MarkAmount::Normal, Some(base), next_note, Some(baseline), true, "소리 바꾸기");
+        self.apply_easy_snapshot(mark_id, MarkKind::Noise, MarkAmount::Normal, Some(base), next_note, Some(baseline), true, "소리 바꾸기", None);
     }
 
     /// 약하게 / 알맞게 / 세게: recomputed directly from the marker's baseline chain (zero drift).
@@ -463,7 +486,7 @@ impl SongApp {
         });
         let Some(baseline) = baseline else { return };
         let chain = scaled_chain(&baseline.chain, baseline.base_amount, level);
-        self.apply_easy_snapshot(mark_id, m.kind, level, Some(chain), m.note, Some(baseline), true, "강도 바꾸기");
+        self.apply_easy_snapshot(mark_id, m.kind, level, Some(chain), m.note, Some(baseline), true, "강도 바꾸기", None);
     }
 
     /// The card a marker's own fixed version was made with (the first one on), for saying what it did.

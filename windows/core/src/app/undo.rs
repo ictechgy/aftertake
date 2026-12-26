@@ -30,6 +30,8 @@ pub struct DeletedMark {
     pub command_z: bool,
     /// All `(1-based number, Mark)` pairs when 2+ markers were deleted together; empty for a single delete.
     pub batch: Vec<(usize, Mark)>,
+    /// Markers that had a queued, scheduled, or active render when deleted so Undo re-schedules them.
+    pub pending_renders: BTreeSet<String>,
 }
 
 impl DeletedMark {
@@ -42,12 +44,45 @@ impl DeletedMark {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
     /// a marker's start and end
-    Timing { id: String, start: f64, end: f64 },
-    Kind { id: String, kind: MarkKind },
+    Timing {
+        id: String,
+        start: f64,
+        end: f64,
+        expected_start: f64,
+        expected_end: f64,
+        expected_epoch: u64,
+    },
+    Kind {
+        id: String,
+        kind: MarkKind,
+        expected_kind: MarkKind,
+        expected_epoch: u64,
+    },
     /// a choice (`status`, `chosen_candidate_id`), with the toast the change back says
-    Choice { id: String, status: String, chosen: Option<String>, toast: Option<Text> },
-    Band { id: String, fmin: Option<f64>, fmax: Option<f64>, toast: Option<Text> },
-    Chain { id: String, chain: Option<Vec<ChainCard>> },
+    Choice {
+        id: String,
+        status: String,
+        chosen: Option<String>,
+        toast: Option<Text>,
+        expected_status: String,
+        expected_chosen: Option<String>,
+        expected_epoch: u64,
+    },
+    Band {
+        id: String,
+        fmin: Option<f64>,
+        fmax: Option<f64>,
+        toast: Option<Text>,
+        expected_fmin: Option<f64>,
+        expected_fmax: Option<f64>,
+        expected_epoch: u64,
+    },
+    Chain {
+        id: String,
+        chain: Option<Vec<ChainCard>>,
+        expected_chain: Option<Vec<ChainCard>>,
+        expected_epoch: u64,
+    },
     /// one 곡 점검 place dismissed or shown again
     FindingDismissed { id: String, dismissed: bool },
     /// the dismissed places as a whole (제외한 항목 다시 보기)
@@ -55,11 +90,16 @@ pub enum Step {
     /// a deleted marker comes back
     Restore(Box<DeletedMark>),
     /// a batch of deleted markers comes back together
-    RestoreBatch { items: Vec<(usize, Mark)>, was_open_id: Option<String>, token: u64 },
-    /// a marker put back goes again if it still matches the restored snapshot
-    Delete { snapshot: Mark },
+    RestoreBatch {
+        items: Vec<(usize, Mark)>,
+        was_open_id: Option<String>,
+        token: u64,
+        pending_renders: BTreeSet<String>,
+    },
+    /// a marker put back goes again if it still matches the restored snapshot and external epoch
+    Delete { snapshot: Mark, expected_epoch: u64 },
     /// markers put back by a batch undo go again together when unchanged from the restored snapshots
-    DeleteBatch { snapshots: Vec<Mark> },
+    DeleteBatch { snapshots: Vec<(Mark, u64)> },
     /// AI marks that came in go (their receipts stay)
     RemoveAIMarks { ids: BTreeSet<String> },
     /// AI marks taken back come in again
@@ -75,6 +115,11 @@ pub enum Step {
         note: String,
         baseline: Option<super::StrengthBaseline>,
         render: bool,
+        expected_kind: MarkKind,
+        expected_amount: MarkAmount,
+        expected_chain: Option<Vec<ChainCard>>,
+        expected_note: String,
+        expected_epoch: u64,
     },
 }
 

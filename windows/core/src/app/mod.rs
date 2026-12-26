@@ -278,6 +278,8 @@ pub struct SongApp {
     pub(crate) note_words: BTreeMap<String, String>,
     /// A marker being dragged on the timeline: where it was when the drag began (one undo step per drag).
     pub(crate) mark_drag_start: BTreeMap<String, (f64, f64)>,
+    /// Incremented per mark ID whenever an external disk read changes that mark's content or multiplicity.
+    pub(crate) mark_external_epoch: BTreeMap<String, u64>,
 }
 
 impl Default for SongApp {
@@ -376,6 +378,7 @@ impl SongApp {
             session_dirty: false,
             note_words: BTreeMap::new(),
             mark_drag_start: BTreeMap::new(),
+            mark_external_epoch: BTreeMap::new(),
         }
     }
 
@@ -506,15 +509,18 @@ impl SongApp {
                 self.write_session(deck, false);
             }
         }
+        let same_root = self.shown_root.as_deref() == Some(dir);
+        let prev_on_disk = if same_root { self.marks_on_disk.clone() } else { Vec::new() };
         self.files = Some(f);
         self.root = Some(dir.to_path_buf());
         self.meta = Some(meta);
         self.reset_view();
         // a deleted marker belongs to the project it came from: never bring it back into another one
-        let another = self.shown_root.as_deref() != Some(dir);
+        let another = !same_root;
         if another {
             self.deleted_mark = None;
             self.undo.clear();
+            self.mark_external_epoch.clear();
             self.reset_folds();
             self.pad_short_loop = true;
             self.user_disabled_loop = false;
@@ -536,7 +542,12 @@ impl SongApp {
             self.load_source(0, &audio, None);
         }
         self.reload_lyrics();
-        self.reload_marks();
+        if same_root {
+            self.marks_on_disk = prev_on_disk;
+            self.reload_marks();
+        } else {
+            self.reload_marks_inner(true);
+        }
         self.reload_settings();
         self.reload_candidates(deck);
         self.reload_checkup();
@@ -675,6 +686,7 @@ impl SongApp {
         self.user_disabled_loop = false;
         self.auto_checkup_tried_root = None;
         self.undo.clear();
+        self.mark_external_epoch.clear();
         self.files = None;
         self.meta = None;
         self.root = None;
@@ -783,6 +795,55 @@ impl SongApp {
         self.rebuild_words();
         self.sync_spectrum_preference();
         self.sync_take_fold();
+    }
+
+    /// Updates `self.settings.master` atomically against the current `app.json` on disk.
+    /// Preserves unrelated fields from disk, never overwrites an unreadable file, and refuses
+    /// when `expected` does not match the current master settings.
+    pub(crate) fn set_master_settings_checked(
+        &mut self,
+        settings: crate::model::MasterSettings,
+        expected: Option<&crate::model::MasterSettings>,
+    ) -> std::result::Result<(), &'static str> {
+        let Some(files) = self.files.as_ref() else {
+            if let Some(exp) = expected {
+                if self.master_settings().normalized() != exp.normalized() {
+                    return Err("master_settings_changed");
+                }
+            }
+            self.settings.master = Some(settings);
+            return Ok(());
+        };
+        let disk_opt = match files.read_checked::<AppSettingsFile>("app.json") {
+            Ok(d) => d,
+            Err(_) => return Err("app_json_unreadable"),
+        };
+        let mut disk = disk_opt.unwrap_or_default();
+        if let Some(exp) = expected {
+            let exp_norm = exp.normalized();
+            let disk_master = disk.master.clone().unwrap_or_default().normalized();
+            if disk_master != exp_norm || self.master_settings().normalized() != exp_norm {
+                self.reload_settings();
+                return Err("master_settings_changed");
+            }
+        }
+        disk.master = (settings.normalized() != crate::model::MasterSettings::default()).then_some(settings);
+        let Some(files_mut) = self.files.as_mut() else {
+            return Err("app_json_write_failed");
+        };
+        if files_mut.write("app.json", &disk).is_err() {
+            return Err("app_json_write_failed");
+        }
+        self.link_revision += 1;
+        self.lyrics_offset = disk.lyrics_offset;
+        self.dismissed_findings = disk.dismissed_findings.iter().flatten().cloned().collect();
+        self.dismissed_suggestions = disk.dismissed_suggestions.iter().flatten().cloned().collect();
+        self.archived = disk.archived_candidates.iter().flatten().cloned().collect();
+        self.settings = disk;
+        self.rebuild_words();
+        self.sync_spectrum_preference();
+        self.sync_take_fold();
+        Ok(())
     }
 
     /// Verifies that `app.json` master settings match the snapshot the user approved before launching the engine.
@@ -938,7 +999,49 @@ impl SongApp {
         })
     }
 
+    pub(crate) fn mark_external_epoch(&self, id: &str) -> u64 {
+        self.mark_external_epoch.get(id).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn note_external_mark_changes(&mut self, disk_marks: &[Mark]) {
+        let prev_counts = marks::id_counts(&self.marks_on_disk);
+        let disk_counts = marks::id_counts(disk_marks);
+        let mut prev_by_id: std::collections::HashMap<&str, &Mark> = std::collections::HashMap::new();
+        for m in &self.marks_on_disk {
+            if prev_counts.get(m.id.as_str()) == Some(&1) {
+                prev_by_id.insert(m.id.as_str(), m);
+            }
+        }
+        let mut changed_ids: BTreeSet<String> = BTreeSet::new();
+        for (id, &disk_count) in &disk_counts {
+            if disk_count > 1 {
+                changed_ids.insert((*id).to_string());
+                continue;
+            }
+            let Some(disk_m) = disk_marks.iter().find(|m| m.id == *id) else { continue };
+            match prev_by_id.get(id) {
+                Some(prev_m) if prev_counts.get(id) == Some(&1) && marks::same_mark_content(prev_m, disk_m) => {}
+                _ => {
+                    changed_ids.insert((*id).to_string());
+                }
+            }
+        }
+        for id in prev_counts.keys() {
+            if !disk_counts.contains_key(id) {
+                changed_ids.insert((*id).to_string());
+            }
+        }
+        for id in changed_ids {
+            let entry = self.mark_external_epoch.entry(id).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+
     fn reload_marks(&mut self) {
+        self.reload_marks_inner(false);
+    }
+
+    fn reload_marks_inner(&mut self, initial: bool) {
         self.link_revision += 1;
         let Some(f) = self.files.as_mut() else { return };
         f.changed("marks.json");
@@ -952,6 +1055,9 @@ impl SongApp {
                 return;
             }
             if !self.marks_unreadable {
+                if !initial && !self.marks_on_disk.is_empty() {
+                    self.note_external_mark_changes(&[]);
+                }
                 self.marks.clear();
                 self.marks_on_disk.clear();
                 self.after_marks_changed();
@@ -959,6 +1065,7 @@ impl SongApp {
             }
             // the file that did not read was moved away: the marks kept meanwhile are the only copy
             self.marks_unreadable = false;
+            self.marks_on_disk.clear();
             self.marks_dirty = true;
             if !self.write_marks() {
                 return;
@@ -968,6 +1075,9 @@ impl SongApp {
             return;
         };
         let recovered = self.marks_unreadable;
+        if !initial && file.marks != self.marks_on_disk {
+            self.note_external_mark_changes(&file.marks);
+        }
         let merged = if recovered { merge_after_stop(&self.marks_on_disk, &self.marks, &file.marks) } else { file.marks.clone() };
         self.marks_unreadable = false;
         self.marks = merged;
@@ -1019,18 +1129,29 @@ impl SongApp {
                 return;
             }
         };
-        if let Some(disk) = disk {
-            let mut changed = false;
-            if disk.marks != self.marks_on_disk {
-                self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                self.marks_on_disk = disk.marks;
-                changed = true;
+        match disk {
+            Some(disk) => {
+                let mut changed = false;
+                if disk.marks != self.marks_on_disk {
+                    self.note_external_mark_changes(&disk.marks);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                    self.marks_on_disk = disk.marks;
+                    changed = true;
+                }
+                for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                    self.taken_ai_marks.entry(key).or_insert(value);
+                }
+                if changed {
+                    self.after_marks_changed();
+                }
             }
-            for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                self.taken_ai_marks.entry(key).or_insert(value);
-            }
-            if changed {
-                self.after_marks_changed();
+            None => {
+                if !self.marks_on_disk.is_empty() {
+                    self.note_external_mark_changes(&[]);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                    self.marks_on_disk.clear();
+                    self.after_marks_changed();
+                }
             }
         }
     }
@@ -1062,15 +1183,26 @@ impl SongApp {
             }
         };
         let mut extra = Default::default();
-        if let Some(disk) = disk {
-            if disk.marks != self.marks_on_disk {
-                self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
-                self.after_marks_changed();
+        match disk {
+            Some(disk) => {
+                if disk.marks != self.marks_on_disk {
+                    self.note_external_mark_changes(&disk.marks);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &disk.marks);
+                    self.after_marks_changed();
+                }
+                for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
+                    self.taken_ai_marks.entry(key).or_insert(value);
+                }
+                extra = disk.extra;
             }
-            for (key, value) in disk.taken_ai_marks.unwrap_or_default() {
-                self.taken_ai_marks.entry(key).or_insert(value);
+            None => {
+                if !self.marks_on_disk.is_empty() {
+                    self.note_external_mark_changes(&[]);
+                    self.marks = merge_after_stop(&self.marks_on_disk, &self.marks, &[]);
+                    self.marks_on_disk.clear();
+                    self.after_marks_changed();
+                }
             }
-            extra = disk.extra;
         }
         let mut file = self.marks_file();
         file.extra = extra;

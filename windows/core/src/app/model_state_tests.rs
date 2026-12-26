@@ -1125,6 +1125,274 @@ fn short_mark_range_clears_active_band_solo() {
 }
 
 #[test]
+fn mixed_timing_replay_preserves_externally_edited_mark_and_blocks_subsequent_delete() {
+    for polled in [false, true] {
+        let d = make_project(if polled { "mixed-replay-polled" } else { "mixed-replay-unpolled" });
+        write_marks5(
+            &d,
+            &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+        );
+        let mut model = Model::new();
+        model.open(&d);
+        model.app.set_mark_timing("m2", 0.61, 0.81, &mut model.deck);
+        model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+        assert!(model.app.undo_step(&mut model.deck));
+        assert!(model.app.undo_step(&mut model.deck));
+
+        let mut disk = saved_marks(&d);
+        let b = disk.marks.iter_mut().find(|m| m.id == "m2").unwrap();
+        b.start = 0.75;
+        b.end = 0.95;
+        b.updated = "2099-01-01T00:00:00.000+09:00".into();
+        d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+        if polled {
+            model.poll();
+        }
+        assert!(model.app.redo_step(&mut model.deck));
+        let b_after_timing = model.app.mark("m2").unwrap();
+        close(b_after_timing.start, 0.75, 1e-6);
+        close(b_after_timing.end, 0.95, 1e-6);
+
+        assert!(model.app.redo_step(&mut model.deck));
+        assert!(model.app.mark("m1").is_none());
+        let b_after_del = model.app.mark("m2").unwrap();
+        close(b_after_del.start, 0.75, 1e-6);
+        close(b_after_del.end, 0.95, 1e-6);
+        assert!(model.app.mark("m3").is_some());
+    }
+
+    // External note-only change also blocks timing replay from overwriting range.
+    let d_note = make_project("mixed-replay-note");
+    write_marks5(&d_note, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d_note);
+    model.app.set_mark_timing("m2", 0.61, 0.81, &mut model.deck);
+    assert!(model.app.undo_step(&mut model.deck));
+    let mut disk = saved_marks(&d_note);
+    disk.marks.iter_mut().find(|m| m.id == "m2").unwrap().note = "external-note".into();
+    d_note.write("marks.json", &serde_json::to_string(&disk).unwrap());
+    model.poll();
+    assert!(model.app.redo_step(&mut model.deck));
+    let b = model.app.mark("m2").unwrap();
+    close(b.start, 0.5, 1e-6);
+    assert_eq!(b.note, "external-note");
+
+    // Local non-undo SetNote before Undo still allows timing Undo to succeed.
+    let d_local = make_project("mixed-replay-local-note");
+    write_marks5(&d_local, &[("m2", 0.5, 0.6, "open", None)]);
+    let mut m = Model::new();
+    m.open(&d_local);
+    m.app.set_mark_timing("m2", 0.61, 0.81, &mut m.deck);
+    m.app.set_note("m2", "local note");
+    assert!(m.app.undo_step(&mut m.deck));
+    close(m.app.mark("m2").unwrap().start, 0.5, 1e-6);
+    assert_eq!(m.app.mark("m2").unwrap().note, "local note");
+}
+
+#[test]
+fn set_master_settings_checked_rejects_conflict_preserves_unrelated_fields_and_unreadable_file() {
+    let d = make_project("master-settings-checked");
+    let mut model = Model::new();
+    model.open(&d);
+    let mut initial = model.app.master_settings();
+    initial.target = -14.0;
+    assert!(model.app.set_master_settings_checked(initial.clone(), None).is_ok());
+
+    // External writer changes master.target, lyrics_offset, and adds an extra extension field.
+    let raw_conflict = serde_json::json!({
+        "schema_version": 1,
+        "lyrics_offset": 2.4,
+        "master": {
+            "denoise": false, "soften": false, "polish": false,
+            "loudness": true, "target": -11.0, "ceiling": -1.0,
+            "loudness_mode": "gain", "lra": 11.0
+        },
+        "custom_ext": {"keep": true}
+    });
+    d.write("app.json", &raw_conflict.to_string());
+    let mut edited = initial.clone();
+    edited.denoise = true;
+    assert_eq!(
+        model.app.set_master_settings_checked(edited.clone(), Some(&initial)),
+        Err("master_settings_changed")
+    );
+    let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("app.json")).unwrap()).unwrap();
+    assert_eq!(on_disk["master"]["target"], -11.0);
+    assert_eq!(on_disk["lyrics_offset"], 2.4);
+    assert_eq!(on_disk["custom_ext"]["keep"], true);
+
+    // Matching expected preserves unrelated fields added externally on disk.
+    let raw_match = serde_json::json!({
+        "schema_version": 1,
+        "lyrics_offset": 2.4,
+        "master": {
+            "denoise": false, "soften": false, "polish": false,
+            "loudness": true, "target": -14.0, "ceiling": -1.0,
+            "loudness_mode": "gain", "lra": 11.0
+        },
+        "custom_ext": {"keep": true}
+    });
+    d.write("app.json", &raw_match.to_string());
+    model.poll();
+    assert!(model.app.set_master_settings_checked(edited, Some(&initial)).is_ok());
+    let saved_json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("app.json")).unwrap()).unwrap();
+    assert_eq!(saved_json["master"]["denoise"], true);
+    assert_eq!(saved_json["lyrics_offset"], 2.4);
+    assert_eq!(saved_json["custom_ext"]["keep"], true);
+
+    // Corrupt app.json is refused without overwriting.
+    d.write("app.json", "{broken");
+    assert_eq!(
+        model.app.set_master_settings_checked(initial.clone(), Some(&initial)),
+        Err("app_json_unreadable")
+    );
+    assert_eq!(std::fs::read_to_string(d.join("app.json")).unwrap(), "{broken");
+}
+
+#[test]
+fn delete_marks_checked_rejects_stale_revision_including_keep_and_chain() {
+    let d = make_project("delete-checked-rev");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let rev = super::marks::mark_revision(model.app.mark("m2").unwrap());
+    let mut revs = std::collections::BTreeMap::new();
+    revs.insert("m2".into(), rev.clone());
+
+    let mut disk = saved_marks(&d);
+    disk.marks.iter_mut().find(|m| m.id == "m2").unwrap().keep = vec!["timing".into()];
+    d.write("marks.json", &serde_json::to_string(&disk).unwrap());
+    assert_eq!(
+        model.app.delete_marks_checked(&["m2".into()], Some(&revs), &mut model.deck),
+        Err("marks_changed")
+    );
+    assert!(model.app.mark("m2").is_some());
+
+    let rev_after_keep = super::marks::mark_revision(model.app.mark("m2").unwrap());
+    revs.insert("m2".into(), rev_after_keep);
+    let mut disk2 = saved_marks(&d);
+    disk2.marks.iter_mut().find(|m| m.id == "m2").unwrap().chain = Some(vec![crate::model::ChainCard::new("denoise", true, 0.4)]);
+    d.write("marks.json", &serde_json::to_string(&disk2).unwrap());
+    assert_eq!(
+        model.app.delete_marks_checked(&["m2".into()], Some(&revs), &mut model.deck),
+        Err("marks_changed")
+    );
+    assert!(model.app.mark("m2").is_some());
+
+    let rev_after_chain = super::marks::mark_revision(model.app.mark("m2").unwrap());
+    revs.insert("m2".into(), rev_after_chain);
+    let deleted = model.app.delete_marks_checked(&["m2".into()], Some(&revs), &mut model.deck).unwrap();
+    assert_eq!(deleted.map(|x| x.count()), Some(1));
+    assert!(model.app.mark("m2").is_none());
+}
+
+#[test]
+fn reconcile_missing_marks_file_treats_marks_as_deleted_without_recreating_file() {
+    let d = make_project("missing-marks-file");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    std::fs::remove_file(d.join("marks.json")).unwrap();
+    assert!(model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck).is_none());
+    assert!(!d.join("marks.json").exists());
+    assert!(model.app.marks().is_empty());
+
+    // Moving away an unreadable marks.json still recovers the in-memory marks.
+    let d2 = make_project("recover-unreadable-marks");
+    write_marks5(&d2, &[("m1", 0.1, 0.2, "open", None)]);
+    let mut m2 = Model::new();
+    m2.open(&d2);
+    d2.write("marks.json", "{corrupt");
+    m2.poll();
+    assert!(m2.app.marks_unreadable);
+    std::fs::remove_file(d2.join("marks.json")).unwrap();
+    m2.poll();
+    assert!(!m2.app.marks_unreadable);
+    assert!(d2.join("marks.json").exists());
+    assert_eq!(mark_ids(&m2.app), ["m1"]);
+}
+
+#[test]
+fn undo_reschedules_queued_replacement_render_even_when_old_candidate_exists() {
+    let d = make_project("requeue-replacement-render");
+    write_marks5(&d, &[("m1", 0.1, 0.2, "open", None), ("m2", 0.5, 0.6, "open", None), ("m3", 1.0, 1.1, "open", None)]);
+    write_candidates(&d, &[("cards-m2", Some(1), Some("m2"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+
+    model.app.update_mark("m2", |m| {
+        m.chain = Some(vec![crate::model::ChainCard::new("denoise", true, 0.8)]);
+    });
+    model.app.rendering_mark_id = Some("m1".into());
+    model.app.schedule_render("m2");
+    model.app.take_engine_requests();
+    assert!(model.app.render_again.iter().any(|x| x == "m2"));
+
+    model.app.delete_marks(&["m2".into(), "m3".into()], &mut model.deck);
+    assert!(!model.app.render_again.iter().any(|x| x == "m2"));
+    model.app.render_finished("m1", true, "", &mut model.deck);
+
+    assert!(model.app.undo_step(&mut model.deck));
+    let reqs = model.app.take_engine_requests();
+    assert!(reqs.iter().any(|r| matches!(r, super::EngineRequest::Render { mark_id, .. } if mark_id == "m2")));
+
+    // All-off queued removal render also re-schedules on Undo.
+    model.app.render_finished("m2", true, "", &mut model.deck);
+    model.app.update_mark("m2", |m| {
+        m.chain = Some(vec![crate::model::ChainCard::new("denoise", false, 0.8)]);
+    });
+    model.app.rendering_mark_id = Some("m1".into());
+    model.app.schedule_render("m2");
+    model.app.take_engine_requests();
+    model.app.delete_mark("m2", &mut model.deck);
+    model.app.render_finished("m1", true, "", &mut model.deck);
+    assert!(model.app.undo_step(&mut model.deck));
+    let reqs2 = model.app.take_engine_requests();
+    assert!(reqs2.iter().any(|r| matches!(r, super::EngineRequest::Render { mark_id, .. } if mark_id == "m2")));
+}
+
+#[test]
+fn listening_to_already_open_mark_resets_deck_band_solo() {
+    let d = make_project("listen-resets-band");
+    write_marks5(&d, &[("m2", 0.5, 0.6, "open", None)]);
+    write_candidates(&d, &[("fix1", Some(1), Some("m2"))], &[]);
+    let mut model = Model::new();
+    model.open(&d);
+    model.select(Some("m2"));
+    model.app.set_selection(Some((0.1, 0.4)), &mut model.deck);
+    model.app.set_selection_band(Some((900.0, 4000.0)), &mut model.deck);
+    model.app.toggle_band_solo(&mut model.deck);
+    assert!(model.app.band_solo);
+    assert!(model.deck.player().soloed_band().is_some());
+
+    model.app.listen_to(Some("fix1"), Some("m2"), None, true, &mut model.deck);
+    assert!(!model.app.band_solo);
+    assert!(model.app.solo_band().is_none());
+    assert!(model.deck.player().soloed_band().is_none());
+}
+
+#[test]
+fn fresh_noise_mark_reports_has_chain_false_despite_default_declick_card() {
+    let d = make_project("has-chain-state");
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.set_selection(Some((0.2, 0.3)), &mut model.deck);
+    model.app.add_mark(&mut model.deck);
+    let state = model.app.state_json(&model.deck);
+    assert_eq!(state["marks"][0]["has_chain"], serde_json::json!(false));
+    let cards = state["open_mark"]["cards"].as_array().unwrap();
+    assert!(cards.iter().any(|c| c["kind"] == "declick" && c["active"] == true));
+
+    let id = state["marks"][0]["id"].as_str().unwrap().to_string();
+    model.app.set_card(&id, CardKind::Denoise, &super::marks::CardChange { on: Some(true), ..Default::default() }, false);
+    let updated = model.app.state_json(&model.deck);
+    assert_eq!(updated["marks"][0]["has_chain"], serde_json::json!(true));
+}
+
+#[test]
 fn the_list_counts_what_waits_and_opens_the_next_to_choose() {
     let d = make_project("counts");
     write_marks5(

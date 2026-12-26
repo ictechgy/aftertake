@@ -251,9 +251,33 @@ public sealed partial class MainWindow
 
     private async Task ConfirmDeleteMarksAsync(IReadOnlyList<string> ids)
     {
-        var marks = Marks();
-        var targets = marks.Where(m => m["id"]?.GetValue<string>() is string id && ids.Contains(id)).ToArray();
-        if (targets.Length == 0) return;
+        CommitNoteDraft();
+        await RefreshStateAsync();
+        string[] requested = ids.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).ToArray();
+        if (requested.Length == 0) return;
+        var requestedSet = requested.ToHashSet(StringComparer.Ordinal);
+        var grouped = Marks()
+            .Where(m => m["id"]?.GetValue<string>() is string id && requestedSet.Contains(id))
+            .GroupBy(m => m["id"]!.GetValue<string>(), StringComparer.Ordinal)
+            .ToArray();
+        if (grouped.Length != requested.Length || grouped.Any(g => g.Count() > 1))
+        {
+            Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
+            return;
+        }
+        var targets = grouped.Select(g => g.First()).ToArray();
+        var expectedRevisions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var target in targets)
+        {
+            string id = target["id"]!.GetValue<string>();
+            string? rev = target["revision"]?.GetValue<string>();
+            if (string.IsNullOrEmpty(rev))
+            {
+                Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
+                return;
+            }
+            expectedRevisions[id] = rev;
+        }
         string title;
         string message;
         string primary;
@@ -281,33 +305,25 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
         };
         int version = _projectVersion;
-        var fingerprints = targets.ToDictionary(
-            m => m["id"]!.GetValue<string>(),
-            m => m.ToJsonString());
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
-        var current = Marks()
-            .Where(m => m["id"]?.GetValue<string>() is string id && fingerprints.ContainsKey(id))
-            .GroupBy(m => m["id"]!.GetValue<string>())
-            .ToDictionary(
-                g => g.Key,
-                g => g.Count() == 1 ? g.First().ToJsonString() : "");
-        bool unchanged = current.Count == fingerprints.Count
-            && fingerprints.All(kv => current.TryGetValue(kv.Key, out string? cur) && cur == kv.Value);
-        if (!unchanged)
+        string[] removeIds = expectedRevisions.Keys.ToArray();
+        try
         {
-            Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
-            return;
+            await ChangeSong(() =>
+            {
+                CommitNoteDraft();
+                _directEditSubpageMarkId = null;
+                _core.DeleteMarks(removeIds, expectedRevisions);
+                _selectingMarks = false;
+                _selectedMarkIds.Clear();
+            });
         }
-        string[] removeIds = fingerprints.Keys.ToArray();
-        await ChangeSong(() =>
+        catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("marks_changed", StringComparison.Ordinal))
         {
-            CommitNoteDraft();
-            _directEditSubpageMarkId = null;
-            _core.DeleteMarks(removeIds);
-            _selectingMarks = false;
-            _selectedMarkIds.Clear();
-        });
+            await RefreshStateAsync();
+            Notify(T("마커 목록이 바뀌어서 삭제를 취소했어요. 다시 확인해 주세요."));
+        }
     }
 
     private void MarkList(StackPanel panel, JsonObject[] marks)
@@ -528,6 +544,8 @@ public sealed partial class MainWindow
             return;
         _checkupDismissTimer?.Stop();
         _checkupRunSerial++;
+        _pendingCheckupResult = false;
+        _checkupResultEpoch++;
         int version = _projectVersion;
         var job = _core.Command(new { type = "RunCheckup" });
         if (EngineJobs.JobOf(job) is not long jobId)
@@ -648,16 +666,22 @@ public sealed partial class MainWindow
     {
         void Set(string field, JsonNode value) => _ = Safe(async () =>
         {
+            var prev = (JsonObject)settings.DeepClone();
             var next = (JsonObject)settings.DeepClone();
             next[field] = value.DeepClone();
             try
             {
                 await ChangeSong(() =>
                 {
-                    _core.SetMasterSettings(next);
+                    _core.SetMasterSettings(next, prev);
                     // Only update displayed JSON after persistence succeeds so failed writes never diverge.
                     settings[field] = value;
                 });
+            }
+            catch (CoreException e) when (e.Code == "invalid_argument" && e.Message.Contains("master_settings_changed", StringComparison.Ordinal))
+            {
+                await RefreshStateAsync();
+                Notify(T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요."));
             }
             catch (CoreException)
             {

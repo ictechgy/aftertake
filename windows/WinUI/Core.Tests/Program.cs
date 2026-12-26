@@ -342,7 +342,28 @@ internal static partial class Program
             staleSettings["target"] = -11.0;
             Check(Refuses(() => core.StartMaster(false, null, staleSettings), "invalid_argument"),
                   "StartMaster rejects mismatched expected_settings");
-            long job = core.StartMaster(false, null, approvedSettings)["job"]!.GetValue<long>();
+            var editedDraft = approvedSettings.DeepClone().AsObject();
+            editedDraft["denoise"] = true;
+            File.WriteAllText(Path.Combine(root, "app.json"),
+                "{\"schema_version\":1,\"lyrics_offset\":2.4,\"master\":{\"denoise\":false,\"soften\":false,\"polish\":false,\"loudness\":true,\"target\":-11.0,\"ceiling\":-1.0,\"loudness_mode\":\"gain\",\"lra\":11.0},\"custom_ext\":{\"keep\":true}}",
+                new UTF8Encoding(false));
+            Check(Refuses(() => { core.SetMasterSettings(editedDraft, approvedSettings); return new JsonObject(); }, "invalid_argument"),
+                  "SetMasterSettings rejects stale initial snapshot without overwriting disk");
+            JsonNode? preserved = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "app.json")));
+            Check(preserved?["master"]?["target"]?.GetValue<double>() == -11.0
+                  && preserved?["lyrics_offset"]?.GetValue<double>() == 2.4
+                  && preserved?["custom_ext"]?["keep"]?.GetValue<bool>() == true,
+                  "SetMasterSettings preserves external target, lyrics_offset, and extension fields on conflict");
+            File.WriteAllText(Path.Combine(root, "app.json"),
+                "{\"schema_version\":1,\"lyrics_offset\":2.4,\"master\":{\"denoise\":false,\"soften\":false,\"polish\":false,\"loudness\":true,\"target\":-14.0,\"ceiling\":-1.0,\"loudness_mode\":\"gain\",\"lra\":11.0},\"custom_ext\":{\"keep\":true}}",
+                new UTF8Encoding(false));
+            core.SetMasterSettings(editedDraft, approvedSettings);
+            JsonNode? merged = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "app.json")));
+            Check(merged?["master"]?["denoise"]?.GetValue<bool>() == true
+                  && merged?["lyrics_offset"]?.GetValue<double>() == 2.4
+                  && merged?["custom_ext"]?["keep"]?.GetValue<bool>() == true,
+                  "SetMasterSettings preserves unrelated disk fields on valid update");
+            long job = core.StartMaster(false, null, editedDraft)["job"]!.GetValue<long>();
             Check(job > 0 && Refuses(core.StartMaster, "invalid_argument"), "StartMaster reserves one job per song");
             JsonObject? completion = null;
             bool received = System.Threading.SpinWait.SpinUntil(() =>
@@ -465,6 +486,8 @@ internal static partial class Program
                 state = core.GetAppState();
                 JsonArray marks = state["marks"]!.AsArray();
                 Check(marks.Count == 1 && marks[0]!["id"]!.GetValue<string>() == id, "GetAppState shows it");
+                Check(marks[0]!["has_chain"]?.GetValue<bool>() == false, "Fresh noise mark reports has_chain=false");
+                Check(marks[0]!["revision"]?.GetValue<string>() is { Length: > 0 }, "Mark exposes canonical revision hash");
                 Check(marks[0]!["start"]!.GetValue<double>() == 0.5 && marks[0]!["end"]!.GetValue<double>() == 0.9, "from 0.5 to 0.9 s");
                 Check(state["selected_mark"]?.GetValue<string>() == id, "and opens it");
                 bool foldable = state["folds"]!["can_fold_takes"]!.GetValue<bool>();
@@ -479,7 +502,17 @@ internal static partial class Program
                 Check(state["undo"]!["can_redo"]!.GetValue<bool>(), "and Redo can bring it again");
                 string m2 = core.MarkRange(1.0, 1.2)!;
                 string m3 = core.MarkRange(1.4, 1.6)!;
-                JsonObject batchDel = core.DeleteMarks([id!, m2, m3]);
+                string staleRev = core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == m3)!["revision"]!.GetValue<string>();
+                core.SetKeep(m3, ["timing"]);
+                Check(Refused(() => core.DeleteMarks([m3], new Dictionary<string, string> { [m3] = staleRev })),
+                      "DeleteMarks rejects stale keep revision");
+                string freshRev = core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == m3)!["revision"]!.GetValue<string>();
+                JsonObject batchDel = core.DeleteMarks([id!, m2, m3], new Dictionary<string, string>
+                {
+                    [id!] = core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == id)!["revision"]!.GetValue<string>(),
+                    [m2] = core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == m2)!["revision"]!.GetValue<string>(),
+                    [m3] = freshRev,
+                });
                 Check(batchDel["deleted"]?["count"]?.GetValue<int>() == 3 && core.GetAppState()["marks"]!.AsArray().Count == 0, "DeleteMarks removes all 3 marks atomically");
                 Check(core.DeleteMarks(["nonexistent"])["deleted"] is null, "No-op DeleteMarks returns null instead of reusing prior delete");
                 Check(core.Undo() && core.GetAppState()["marks"]!.AsArray().Count == 3, "Undo restores batch DeleteMarks in one step");
@@ -642,6 +675,32 @@ internal static partial class Program
                 Check(events.All(e => e["type"]?.GetValue<string>() != "files_changed"), $"PollEvents: {events.Count} events, no files_changed for the screen's own marks.json");
                 string saved = File.ReadAllText(Path.Combine(root, "marks.json"), Encoding.UTF8);
                 Check(saved.Contains(id!, StringComparison.Ordinal), "marks.json holds the marker");
+                JsonObject extMarksDoc = JsonNode.Parse(saved)!.AsObject();
+                extMarksDoc["marks"]![0]!["note"] = "external poll check";
+                File.WriteAllText(Path.Combine(root, "marks.json"), extMarksDoc.ToJsonString(), new UTF8Encoding(false));
+                bool sawMarksChanged = System.Threading.SpinWait.SpinUntil(() =>
+                    core.PollEvents().Any(e => e["type"]?.GetValue<string>() == "files_changed"
+                        && e["files"] is JsonArray arr && arr.Any(x => x?.GetValue<string>() == "marks.json")),
+                    TimeSpan.FromSeconds(5));
+                Check(sawMarksChanged, "External marks.json edit emits files_changed");
+                long? startedJob = null;
+                void OnStarted(long j) => startedJob = j;
+                core.JobStarted += OnStarted;
+                try
+                {
+                    core.SetCard(id!, "denoise", on: true, amount: 0.5, render: true);
+                }
+                catch (CoreException)
+                {
+                    // Missing bundled engine in standalone Core.Tests is fine; we verify HasLiveJobs and JobStarted contract below.
+                }
+                finally
+                {
+                    core.JobStarted -= OnStarted;
+                }
+                Check(core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == id)!["has_chain"]?.GetValue<bool>() == true,
+                      "SetCard flips has_chain to true");
+                Check(!core.HasLiveJobs() || startedJob is not null, "HasLiveJobs matches native live job state");
 
                 // vocal retake: inactive before start, eligible with sample-locked stems, import/update/preview/delete/close
                 Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState inactive before start");

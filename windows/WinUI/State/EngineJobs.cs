@@ -16,6 +16,7 @@ namespace AfterTake;
 internal sealed class EngineJobs
 {
     private readonly AfterTakeCoreClient _core;
+    private readonly object _sync = new();
     private readonly HashSet<long> _liveJobs = [];
     private readonly HashSet<long> _cancelledJobs = [];
     private Action<JsonObject>? _retakeDone;
@@ -27,7 +28,12 @@ internal sealed class EngineJobs
     public EngineJobs(AfterTakeCoreClient core)
     {
         _core = core;
+        _core.JobStarted += OnCoreJobStarted;
     }
+
+    public void Detach() => _core.JobStarted -= OnCoreJobStarted;
+
+    private void OnCoreJobStarted(long jobId) => TrackLive(jobId);
 
     /// <summary>The job followed, or null: none, or one started whose number is not known yet.</summary>
     public long? Job { get; private set; }
@@ -35,7 +41,14 @@ internal sealed class EngineJobs
     public bool Busy { get; private set; }
 
     /// <summary>True whenever any engine job is active on this core session (even if not shown in the footer).</summary>
-    public bool HasLiveJobs => _liveJobs.Count > 0 || Busy;
+    public bool HasLiveJobs
+    {
+        get
+        {
+            lock (_sync)
+                return _liveJobs.Count > 0 || Busy;
+        }
+    }
 
     /// <summary>The last progress line, or what the window said when it started or ended the job.</summary>
     public string Progress { get; private set; } = "";
@@ -54,7 +67,11 @@ internal sealed class EngineJobs
     /// <summary>Registers a job ID as live on this core session without replacing the footer selection.</summary>
     public void TrackLive(long? job)
     {
-        if (job is long id) _liveJobs.Add(id);
+        if (job is long id)
+        {
+            lock (_sync)
+                _liveJobs.Add(id);
+        }
     }
 
     /// <summary>The job to follow from here on (null: whichever speaks next).</summary>
@@ -63,26 +80,38 @@ internal sealed class EngineJobs
         Job = job;
         if (job is long id)
         {
-            _liveJobs.Add(id);
+            lock (_sync)
+                _liveJobs.Add(id);
             Busy = true;
         }
     }
 
-    public bool IsCancelled(long? jobId) => jobId is long id && _cancelledJobs.Contains(id);
+    public bool IsCancelled(long? jobId)
+    {
+        if (jobId is not long id) return false;
+        lock (_sync)
+            return _cancelledJobs.Contains(id);
+    }
 
     /// <summary>An <c>engine_progress</c> event. False when it is of another job than the one followed,
     /// when no job is running, or after cancellation was accepted for that job.</summary>
     public bool Progressed(JsonObject ev)
     {
         long? evJob = JobOf(ev);
-        if (evJob is long id && _cancelledJobs.Contains(id)) return false;
-        if (!Busy && Job is null && (evJob is not long liveId || !_liveJobs.Contains(liveId))) return false;
+        bool knownLive;
+        lock (_sync)
+        {
+            if (evJob is long id && _cancelledJobs.Contains(id)) return false;
+            knownLive = evJob is long liveId && _liveJobs.Contains(liveId);
+        }
+        if (!Busy && Job is null && !knownLive) return false;
         if (Job is long active && evJob != active) return false;
         Progress = ev["line"]?.GetValue<string>() ?? "";
         Busy = true;
         if (evJob is long j)
         {
-            _liveJobs.Add(j);
+            lock (_sync)
+                _liveJobs.Add(j);
             Job = j;
         }
         ProgressTracker.ObservePercent(StemProgressTracker.ParsePercent(Progress), DateTimeOffset.UtcNow);
@@ -96,20 +125,30 @@ internal sealed class EngineJobs
 
     /// <summary>An <c>engine_done</c> event. True when the last tracked job finishes and the footer goes quiet.
     /// If another live job remains on this core session, the footer switches to it and stays busy.</summary>
-    public bool Finished(JsonObject ev)
+    public bool Finished(JsonObject ev) => Finished(ev, out _);
+
+    public bool Finished(JsonObject ev, out bool owned)
     {
         long? evJob = JobOf(ev);
-        if (evJob is long id)
+        bool inLive = false;
+        long? fallbackJob = null;
+        lock (_sync)
         {
-            _liveJobs.Remove(id);
-            _cancelledJobs.Remove(id);
+            if (evJob is long id)
+            {
+                inLive = _liveJobs.Remove(id);
+                _cancelledJobs.Remove(id);
+            }
+            if (_liveJobs.Count > 0)
+                fallbackJob = _liveJobs.Max();
         }
         bool followedEnded = Job is long followed ? evJob == followed : Busy;
+        owned = inLive || followedEnded;
         if (followedEnded)
         {
-            if (_liveJobs.Count > 0)
+            if (fallbackJob is long nextJob)
             {
-                Job = _liveJobs.Max();
+                Job = nextJob;
                 Busy = true;
                 ProgressTracker.Reset(DateTimeOffset.UtcNow);
                 Progress = "";
@@ -131,7 +170,8 @@ internal sealed class EngineJobs
         bool ok = _core.Command(new { type = "CancelEngine", job = jobId })["cancelled"]?.GetValue<bool>() == true;
         if (ok)
         {
-            _cancelledJobs.Add(jobId);
+            lock (_sync)
+                _cancelledJobs.Add(jobId);
             if (Job == jobId)
             {
                 Progress = Strings.T("취소하는 중…");
@@ -175,6 +215,8 @@ internal sealed class EngineJobs
         string said = ev["error"]?["message"]?.GetValue<string>() ?? "";
         int at = said.LastIndexOf('✗');
         string line = at < 0 ? "" : said[(at + 1)..].Split('\n')[0].Trim();
+        if (line == "master_settings_changed")
+            return Strings.T("마스터 설정이 바뀌어 저장을 취소했어요. 설정을 확인한 뒤 다시 저장해 주세요.");
         return line.Length == 0 ? ErrorMessage(ev["error"]?["code"]?.GetValue<string>()) : line;
     }
 

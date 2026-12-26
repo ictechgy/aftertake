@@ -62,7 +62,7 @@ public sealed partial class MainWindow
         bool outside = mark["easy_outside"] is not null;
         bool hasDirectState = mark["band"] is not null || mark["pitch"] is not null || mark["stem"] is not null
             || mark["harmonics"] is not null || mark["kind"]?.GetValue<string>() == "ending"
-            || cards.Any(c => c["active"]?.GetValue<bool>() == true);
+            || mark["has_chain"]?.GetValue<bool>() == true;
         return !outside && !hasDirectState;
     }
 
@@ -207,7 +207,7 @@ public sealed partial class MainWindow
         }
         else if (_soundPickerMarkId == markId)
         {
-            SoundChipBlock(panel, mark, markId, again: cards.Any(c => c["active"]?.GetValue<bool>() == true));
+            SoundChipBlock(panel, mark, markId, again: mark["has_chain"]?.GetValue<bool>() == true);
         }
         else if (mark["requested"]?.GetValue<string>() is not null)
         {
@@ -421,7 +421,7 @@ public sealed partial class MainWindow
         }
         else if (mark["requested"]?.GetValue<string>() is null)
         {
-            bool hasChain = (_state?["open_mark"]?["cards"] as JsonArray)?.OfType<JsonObject>().Any(c => c["active"]?.GetValue<bool>() == true) == true;
+            bool hasChain = mark["has_chain"]?.GetValue<bool>() == true;
             if (showHeader)
             {
                 var head = Across(8, (Label(T("AI에게 요청"), 15, true), -1));

@@ -21,6 +21,7 @@ internal sealed record SaveSongOutcome(
     bool PreviewInApp,
     string? Destination,
     bool AllowStale,
+    JsonObject InitialSettings,
     JsonObject ApprovedSettings,
     bool SettingsEdited);
 
@@ -46,6 +47,7 @@ internal static class SaveSongDialog
             ["soften"] = false,
             ["polish"] = false,
         };
+        var initialSettings = (JsonObject)draft.DeepClone();
         bool originalDiffers = false;
 
         string defaultFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
@@ -262,9 +264,9 @@ internal static class SaveSongDialog
 
         ContentDialogResult answer = await host.ShowDialogAsync(dialog);
         if (answer == ContentDialogResult.Primary)
-            return new SaveSongOutcome(true, false, selectedFolder, allowStale, draft, originalDiffers);
+            return new SaveSongOutcome(true, false, selectedFolder, allowStale, initialSettings, draft, originalDiffers);
         if (answer == ContentDialogResult.Secondary)
-            return new SaveSongOutcome(false, true, null, allowStale, draft, originalDiffers);
+            return new SaveSongOutcome(false, true, null, allowStale, initialSettings, draft, originalDiffers);
         return null;
     }
 }

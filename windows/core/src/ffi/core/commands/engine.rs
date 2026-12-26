@@ -76,6 +76,13 @@ impl Core {
             None => vec!["master".into(), path],
         };
         if allow_stale { args.push("--allow-stale".into()); }
+        if let Some(ref exp) = expected_settings {
+            let normalized = exp.normalized();
+            let serialized = serde_json::to_string(&normalized)
+                .map_err(|e| invalid(format!("expected_settings could not be serialized: {e}")))?;
+            args.push("--expected-settings-json".into());
+            args.push(serialized);
+        }
         self.spawn_registered(generation, id, args)
     }
 }

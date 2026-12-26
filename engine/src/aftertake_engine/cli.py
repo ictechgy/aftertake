@@ -33,6 +33,18 @@ def _add_external_stem_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--sample-locked", action="store_true", help="무손실 WAV 합산·지연 검증 후 샘플 동기화 허용")
 
 
+def _parse_expected_settings(raw: str | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ProjectError(f"expected_settings must be valid JSON: {e}") from e
+    if not isinstance(value, dict):
+        raise ProjectError("expected_settings must be a JSON object")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     _os.utf8_stdio()           # before argparse prints its Korean help: a Windows pipe is cp949 otherwise
     ap = argparse.ArgumentParser(prog="aftertake-engine")
@@ -210,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     ms.add_argument("project")
     ms.add_argument("--allow-stale", action="store_true",
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
+    ms.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
     cd = sub.add_parser("codec", help="완성본을 음원 사이트의 압축(AAC, Opus, Vorbis)으로 들어 보기 (코덱 미리듣기)")
     cd.add_argument("project")
     ex = sub.add_parser("export", aliases=["export-master"], help="완성본을 폴더로 내보내기 (WAV, 가사, 만든 과정)")
@@ -221,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="추가 Apple 전달 포맷 함께 저장 (alac: 24-bit 무손실, aac: ADM 256kbps)")
     ex.add_argument("--allow-stale", action="store_true",
                     help="마커를 옮기거나 바꾼 뒤 다시 만들지 않은 이펙트 수정본도 예전 그대로 넣기")
+    ex.add_argument("--expected-settings-json", help="승인한 완성본 설정 JSON (불일치 시 거부)")
 
     mp = sub.add_parser("mcp", help="stdio MCP 서버 실행")
     mp.add_argument("--profile", choices=["full", "core", "beat", "studio"], default="full")
@@ -498,7 +512,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "master":
             from .master import build
 
-            m = build(_song(args.project), allow_stale=args.allow_stale)
+            m = build(_song(args.project), allow_stale=args.allow_stale,
+                      expected_settings=_parse_expected_settings(args.expected_settings_json))
             L = m["loudness"]
             print(f"완성본: {m['duration']:.2f}초, {L['after']['i']} LUFS, 최대 {L['after']['tp']} dBTP "
                   f"(음량 {L['gain_db']:+.2f} dB), 주의 {len(m['warnings'])}개")
@@ -516,7 +531,8 @@ def main(argv: list[str] | None = None) -> int:
             from .master import export
 
             r = export(_song(args.project), args.folder, export_daw=args.daw, export_format=args.format,
-                       allow_stale=args.allow_stale)
+                       allow_stale=args.allow_stale,
+                       expected_settings=_parse_expected_settings(args.expected_settings_json))
             print(json.dumps({"folder": r["folder"]}, ensure_ascii=False) if args.json else f"내보냄: {r['folder']}")
         elif args.cmd == "mcp":
             from .mcp_server import run

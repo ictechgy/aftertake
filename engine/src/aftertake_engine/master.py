@@ -95,7 +95,18 @@ class _Frozen:
         self.candidates = p.candidates
         self.app_settings = p.app_settings
         self.lyrics = p.lyrics
-        self.lyrics_offset = p.lyrics_offset
+        self.lyrics_offset = float(self.app_settings.get("lyrics_offset", 0.0)) if isinstance(self.app_settings, dict) else 0.0
+
+
+def _require_expected_settings(frozen: _Frozen, expected_settings: dict | None) -> None:
+    if expected_settings is None:
+        return
+    if not isinstance(expected_settings, dict):
+        raise ProjectError("master_settings_changed")
+    if not isinstance(frozen.app_settings, dict):
+        raise ProjectError("app_json_unreadable")
+    if settings(frozen) != _settings(expected_settings):
+        raise ProjectError("master_settings_changed")
 
 
 
@@ -730,20 +741,22 @@ def status(project: Project) -> dict | None:
     return {**m, "out_of_date": recorded != now}
 
 
-def build(project: Project, allow_stale: bool = False) -> dict:
+def build(project: Project, allow_stale: bool = False, expected_settings: dict | None = None) -> dict:
     """Make the 완성본 from the chosen fixes and the app's settings (read once, at the start): master-<id>.wav
     (24-bit), then master.json. The previous one is removed after. A chosen card fix whose mark moved or changed
     since it was made (stale_chosen_marks) is refused unless `allow_stale` (the user chose to keep the old fix
     as made; the 완성본 then notes it as `stale`)."""
     with _building(project):
-        require_chosen_files(chosen(project))
-        refuse_stale(project, allow_stale)
-        return _build(project)
+        frozen = _Frozen(project)
+        _require_expected_settings(frozen, expected_settings)
+        require_chosen_files(chosen(frozen))
+        refuse_stale(frozen, allow_stale)
+        return _build(frozen)
 
 
-def make_master(project: Project, allow_stale: bool = False) -> dict:
+def make_master(project: Project, allow_stale: bool = False, expected_settings: dict | None = None) -> dict:
     """build() by the name the app and the MCP tool use."""
-    return build(project, allow_stale=allow_stale)
+    return build(project, allow_stale=allow_stale, expected_settings=expected_settings)
 
 
 def _stem_part_of(c: dict) -> str | None:
@@ -756,9 +769,9 @@ def _stem_part_of(c: dict) -> str | None:
     return None
 
 
-def _build(live: Project) -> dict:
+def _build(live: Project | _Frozen) -> dict:
     """build() under the lock."""
-    project = _Frozen(live)
+    project = live if isinstance(live, _Frozen) else _Frozen(live)
     sr = int(project.meta["sample_rate"])
     inp = inputs(project)
     s = inp["settings"]
@@ -1197,7 +1210,8 @@ def _encode_export_audio(wav_src: Path, folder: Path, name: str, sr: int, ch: in
 
 
 def export(project: Project, dest: str | Path, export_daw: str | None = None,
-           export_format: str | None = None, allow_stale: bool = False) -> dict:
+           export_format: str | None = None, allow_stale: bool = False,
+           expected_settings: dict | None = None) -> dict:
     """Write `<dest>/<title>-<date>/`: the 완성본 WAV (plus optional ALAC/AAC Apple delivery copy), lyrics
     (TXT, LRC, TTML; none without lyrics) and how it was made (README.md, aftertake.json). Makes the 완성본
     first when there is none or it is out of date. `export_daw="reaper"` adds a REAPER project with markers,
@@ -1212,17 +1226,21 @@ def export(project: Project, dest: str | Path, export_daw: str | None = None,
     if not base.is_dir():
         raise ProjectError(tr("폴더가 없어요: {path}", path=base))
     with _building(project):
-        require_chosen_files(chosen(project))
-        refuse_stale(project, allow_stale)
-        st = status(project)
-        m = _build(project) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}
-        return _export(project, base, m, export_daw, export_format)
+        frozen = _Frozen(project)
+        _require_expected_settings(frozen, expected_settings)
+        require_chosen_files(chosen(frozen))
+        refuse_stale(frozen, allow_stale)
+        st = status(frozen)
+        m = _build(frozen) if st is None or st["out_of_date"] else {k: v for k, v in st.items() if k != "out_of_date"}
+        return _export(frozen, base, m, export_daw, export_format)
 
 
 def export_master(project: Project, dest: str | Path, export_daw: str | None = None,
-                  export_format: str | None = None, allow_stale: bool = False) -> dict:
+                  export_format: str | None = None, allow_stale: bool = False,
+                  expected_settings: dict | None = None) -> dict:
     """export() by the name the app and the MCP tool use."""
-    return export(project, dest, export_daw=export_daw, export_format=export_format, allow_stale=allow_stale)
+    return export(project, dest, export_daw=export_daw, export_format=export_format,
+                  allow_stale=allow_stale, expected_settings=expected_settings)
 
 
 def _export(project: Project, base: Path, m: dict, export_daw: str | None,

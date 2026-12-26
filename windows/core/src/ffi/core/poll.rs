@@ -85,11 +85,10 @@ impl Core {
             if let Some(s) = inner.session.as_mut().filter(|s| s.looked.elapsed() >= Duration::from_millis(interval)) {
                 s.looked = Instant::now();
                 self.last_file_poll_us.store(now_us, std::sync::atomic::Ordering::Relaxed);
+                let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| s.files.changed(name)).collect();
                 s.app.poll_files(&mut s.transport);
                 s.app.write_session_if_needed(&s.transport);
                 s.absorb_own_writes();
-                let files = &mut s.files;
-                let changed: Vec<&str> = WATCHED_FILES.into_iter().filter(|name| files.changed(name)).collect();
                 if !changed.is_empty() {
                     self.shared.push(json!({"type": "files_changed", "dir": s.root.to_string_lossy(), "files": changed}));
                 }

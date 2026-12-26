@@ -61,9 +61,16 @@ def write_json(path, data):
 
 def main(argv):
     retake_delay_ms = 0
-    if argv[:1] == ["--retake-delay-ms"]:
-        retake_delay_ms = int(argv[1])
-        argv = argv[2:]
+    render_delay_ms = 0
+    while argv:
+        if argv[:1] == ["--retake-delay-ms"]:
+            retake_delay_ms = int(argv[1])
+            argv = argv[2:]
+        elif argv[:1] == ["--render-delay-ms"]:
+            render_delay_ms = int(argv[1])
+            argv = argv[2:]
+        else:
+            break
     mode = argv[0] if argv else ""
     if mode == "progress":
         print("프로젝트: /p/가상의-노래", flush=True)
@@ -131,9 +138,15 @@ def main(argv):
         replace(path + ".tmp", path)
         print("점검 끝: 1곳", flush=True)
         return 0
+    if mode == "render" and render_delay_ms > 0:
+        print("render-start", flush=True)
+        time.sleep(render_delay_ms / 1000)
+        print("render-done", flush=True)
+        return 0
     if mode == "master":
         # 완성본: the song copied as master-fake.wav, then master.json (WAV before JSON, as the engine writes)
         project = argv[1]
+        write_json(os.path.join(project, "master-args.json"), argv)
         with open(os.path.join(project, "project.json"), encoding="utf-8") as f:
             meta = json.load(f)
         with open(os.path.join(project, meta["audio"]), "rb") as f:

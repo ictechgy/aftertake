@@ -47,7 +47,13 @@ public sealed partial class AfterTakeCoreClient
     public JsonObject DeleteMark(string id) => Command(new { type = "DeleteMark", id });
 
     /// <summary>Deletes one or more markers atomically as a single undo step.</summary>
-    public JsonObject DeleteMarks(IEnumerable<string> ids) => Command(new { type = "DeleteMarks", ids = new List<string>(ids) });
+    public JsonObject DeleteMarks(IEnumerable<string> ids, IReadOnlyDictionary<string, string>? expectedRevisions = null) =>
+        Command(new
+        {
+            type = "DeleteMarks",
+            ids = new List<string>(ids),
+            expected_revisions = expectedRevisions is null ? null : new Dictionary<string, string>(expectedRevisions),
+        });
 
     public void UndoDelete() => Command(new { type = "UndoDelete" });
 
@@ -307,7 +313,8 @@ public sealed partial class AfterTakeCoreClient
 
     /// <summary>app.json's <c>master</c> (denoise, soften, loudness, target, ceiling…). Returns whether the
     /// finished song is out of date now.</summary>
-    public bool SetMasterSettings(JsonObject settings) => Command(new { type = "SetMasterSettings", settings })["out_of_date"]?.GetValue<bool>() == true;
+    public bool SetMasterSettings(JsonObject settings, JsonObject? expectedSettings = null) =>
+        Command(new { type = "SetMasterSettings", settings, expected_settings = expectedSettings })["out_of_date"]?.GetValue<bool>() == true;
 
     public double NudgeLyrics(double delta) => Command(new { type = "NudgeLyrics", delta })["offset"]?.GetValue<double>() ?? 0;
 

@@ -462,6 +462,11 @@ T: "dict[str, tuple[str, str, str]]" = {
         "マスター設定が変更されたため保存を中止しました。設定を確認してもう一度保存してください。",
         "母带设置已发生变化，已取消保存。请确认设置后重试。",
     ),
+    "외부 스템 러너 목록을 읽지 못했어요. ‘12스템 외부 러너…’에서 설정을 확인해 주세요.": (
+        "Couldn't read the external stem runner list. Check its settings in ‘12-stem external runner…’.",
+        "外部ステムランナー一覧を読み込めませんでした。「12ステム外部ランナー…」で設定を確認してください。",
+        "无法读取外部运行器列表。请在“12 轨外部运行器…”中检查设置。",
+    ),
     "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
         "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
         "分離前のモデル・容量・ライセンスを要約カードに整理し、保存ダイアログと詳細ビュー切り替え時の揺れを整えました。",

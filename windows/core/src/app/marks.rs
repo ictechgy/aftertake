@@ -2,7 +2,7 @@
 //! adding, moving, deleting and bringing back a marker, choosing among its fixes, its effect cards and band,
 //! 곡 점검's places, and the undo steps all of these make.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::undo::{DeletedMark, Mode, Step};
 use super::{round_to, Deck, EngineRequest, SongApp};
@@ -206,6 +206,31 @@ pub fn missing_card(k: CardKind) -> ChainCard {
 pub fn cards_for(m: &Mark) -> Vec<ChainCard> {
     let mine = m.chain.clone().unwrap_or_else(|| default_chain(m));
     CardKind::ALL.iter().map(|k| mine.iter().find(|c| c.kind == k.raw()).cloned().unwrap_or_else(|| missing_card(*k))).collect()
+}
+
+/// Canonical content hash covering every field of a mark for optimistic delete confirmation.
+pub fn mark_revision(m: &Mark) -> String {
+    let bytes = serde_json::to_vec(m).unwrap_or_default();
+    crate::link::crypto::hex(&crate::link::crypto::sha256(&bytes))
+}
+
+pub(crate) fn same_mark_content(a: &Mark, b: &Mark) -> bool {
+    if a.id != b.id {
+        return false;
+    }
+    let mut lhs = a.clone();
+    let mut rhs = b.clone();
+    lhs.updated.clear();
+    rhs.updated.clear();
+    lhs == rhs
+}
+
+pub(crate) fn id_counts(marks: &[Mark]) -> std::collections::HashMap<&str, usize> {
+    let mut counts = std::collections::HashMap::with_capacity(marks.len());
+    for m in marks {
+        *counts.entry(m.id.as_str()).or_insert(0) += 1;
+    }
+    counts
 }
 
 /// One card changed (`AppModel.setCard`); `None` leaves that part as it is.
@@ -608,30 +633,80 @@ impl SongApp {
     /// The drag ended: one "마커 이동" step back to where it began (none when it did not move).
     pub fn end_mark_drag(&mut self, id: &str) {
         let Some((start, end)) = self.mark_drag_start.remove(id) else { return };
-        let Some(cur) = self.mark(id) else { return };
+        let Some(cur) = self.mark(id).cloned() else { return };
         if (cur.start - start).abs() <= 1e-6 && (cur.end - end).abs() <= 1e-6 {
             return;
         }
-        self.register_field_undo("마커 이동", Step::Timing { id: id.to_string(), start, end });
+        let expected_epoch = self.mark_external_epoch(id);
+        self.register_field_undo(
+            "마커 이동",
+            Step::Timing {
+                id: id.to_string(),
+                start,
+                end,
+                expected_start: cur.start,
+                expected_end: cur.end,
+                expected_epoch,
+            },
+        );
     }
 
     /// Sets a marker's start and end as one undo step ("마커 이동").
     pub fn set_mark_timing(&mut self, id: &str, start: f64, end: f64, deck: &mut dyn Deck) {
-        self.set_mark_timing_named(id, start, end, "마커 이동", deck);
+        self.set_mark_timing_named(id, start, end, "마커 이동", None, deck);
     }
 
-    fn set_mark_timing_named(&mut self, id: &str, start: f64, end: f64, name: &'static str, deck: &mut dyn Deck) {
-        let Some(cur) = self.mark(id).cloned() else { return };
+    fn can_replay_mark(&mut self, id: &str, expected_epoch: u64) -> Option<Mark> {
+        self.reconcile_marks_from_disk();
+        if id_counts(&self.marks).get(id) != Some(&1) {
+            return None;
+        }
+        if self.mark_external_epoch(id) != expected_epoch {
+            return None;
+        }
+        self.mark(id).cloned()
+    }
+
+    fn set_mark_timing_named(
+        &mut self,
+        id: &str,
+        start: f64,
+        end: f64,
+        name: &'static str,
+        expected: Option<(f64, f64, u64)>,
+        deck: &mut dyn Deck,
+    ) {
+        let cur = if let Some((exp_s, exp_e, exp_epoch)) = expected {
+            let Some(m) = self.can_replay_mark(id, exp_epoch) else { return };
+            if (m.start - exp_s).abs() > 1e-6 || (m.end - exp_e).abs() > 1e-6 {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(id).cloned() else { return };
+            m
+        };
         self.update_mark(id, |m| {
             m.start = start;
             m.end = end;
         });
         self.push_mark_to_deck(deck);
-        let Some(updated) = self.mark(id) else { return };
+        let Some(updated) = self.mark(id).cloned() else { return };
         if (updated.start - cur.start).abs() <= 1e-6 && (updated.end - cur.end).abs() <= 1e-6 {
             return;
         }
-        self.register_field_undo(name, Step::Timing { id: id.to_string(), start: cur.start, end: cur.end });
+        let expected_epoch = self.mark_external_epoch(id);
+        self.register_field_undo(
+            name,
+            Step::Timing {
+                id: id.to_string(),
+                start: cur.start,
+                end: cur.end,
+                expected_start: updated.start,
+                expected_end: updated.end,
+                expected_epoch,
+            },
+        );
     }
 
     /// Arrow keys: move the selected mark by `delta` seconds (both edges), or one edge of a range.
@@ -663,14 +738,32 @@ impl SongApp {
 
     pub fn set_kind(&mut self, id: &str, kind: MarkKind) {
         self.last_kind = kind;
-        self.restore_kind(id, kind, "마커 유형 변경");
+        self.restore_kind(id, kind, "마커 유형 변경", None);
     }
 
-    fn restore_kind(&mut self, id: &str, kind: MarkKind, name: &'static str) {
-        let Some(cur) = self.mark(id).filter(|m| m.kind != kind).cloned() else { return };
+    fn restore_kind(&mut self, id: &str, kind: MarkKind, name: &'static str, expected: Option<(MarkKind, u64)>) {
+        let cur = if let Some((exp_kind, exp_epoch)) = expected {
+            let Some(m) = self.can_replay_mark(id, exp_epoch) else { return };
+            if m.kind != exp_kind || m.kind == kind {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(id).filter(|m| m.kind != kind).cloned() else { return };
+            m
+        };
         self.last_kind = kind;
         self.update_mark(id, |m| m.kind = kind);
-        self.register_field_undo(name, Step::Kind { id: id.to_string(), kind: cur.kind });
+        let expected_epoch = self.mark_external_epoch(id);
+        self.register_field_undo(
+            name,
+            Step::Kind {
+                id: id.to_string(),
+                kind: cur.kind,
+                expected_kind: kind,
+                expected_epoch,
+            },
+        );
     }
 
     pub fn set_amount(&mut self, id: &str, amount: MarkAmount) {
@@ -690,22 +783,11 @@ impl SongApp {
     // MARK: delete and bring back
 
     fn same_mark_content(a: &Mark, b: &Mark) -> bool {
-        if a.id != b.id {
-            return false;
-        }
-        let mut lhs = a.clone();
-        let mut rhs = b.clone();
-        lhs.updated.clear();
-        rhs.updated.clear();
-        lhs == rhs
+        same_mark_content(a, b)
     }
 
     fn id_counts(marks: &[Mark]) -> std::collections::HashMap<&str, usize> {
-        let mut counts = std::collections::HashMap::with_capacity(marks.len());
-        for m in marks {
-            *counts.entry(m.id.as_str()).or_insert(0) += 1;
-        }
-        counts
+        id_counts(marks)
     }
 
     fn cleanup_deleted_playback(&mut self, removed_ids: &BTreeSet<String>, was_open_id: Option<&str>, deck: &mut dyn Deck) {
@@ -764,23 +846,28 @@ impl SongApp {
         self.apply_band(deck);
     }
 
-    fn delete_marks_internal(&mut self, ids: &[String], expected: Option<&[Mark]>, deck: &mut dyn Deck) -> Option<DeletedMark> {
-        let intended: Vec<Mark> = if let Some(snaps) = expected {
-            snaps.to_vec()
+    fn delete_marks_internal(
+        &mut self,
+        ids: &[String],
+        expected: Option<&[(Mark, u64)]>,
+        deck: &mut dyn Deck,
+    ) -> Option<DeletedMark> {
+        let intended: Vec<(Mark, Option<u64>)> = if let Some(snaps) = expected {
+            snaps.iter().map(|(m, ep)| (m.clone(), Some(*ep))).collect()
         } else {
             let seen: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
             let pre_counts = Self::id_counts(&self.marks);
             self.marks
                 .iter()
                 .filter(|m| seen.contains(m.id.as_str()) && pre_counts.get(m.id.as_str()) == Some(&1))
-                .cloned()
+                .map(|m| (m.clone(), None))
                 .collect()
         };
         if intended.is_empty() {
             return None;
         }
         // Always reconcile first while matching against the intended pre-reconcile snapshots:
-        // external edits fail content equality, external deletes drop out, and duplicate IDs become ambiguous and untouched.
+        // external edits fail content/epoch equality, external deletes drop out, and duplicate IDs become ambiguous and untouched.
         self.reconcile_marks_from_disk();
         let counts = Self::id_counts(&self.marks);
         let attempted: Vec<(usize, Mark)> = self
@@ -789,7 +876,10 @@ impl SongApp {
             .enumerate()
             .filter(|(_, m)| {
                 counts.get(m.id.as_str()) == Some(&1)
-                    && intended.iter().any(|snap| Self::same_mark_content(snap, m))
+                    && intended.iter().any(|(snap, exp_epoch)| {
+                        exp_epoch.is_none_or(|ep| self.mark_external_epoch(&m.id) == ep)
+                            && Self::same_mark_content(snap, m)
+                    })
             })
             .map(|(i, m)| (i + 1, m.clone()))
             .collect();
@@ -812,6 +902,16 @@ impl SongApp {
             return None;
         }
         let actual_ids: BTreeSet<String> = actual.iter().map(|(_, m)| m.id.clone()).collect();
+        let pending_renders: BTreeSet<String> = actual_ids
+            .iter()
+            .filter(|id| {
+                self.rendering_mark_id.as_deref() == Some(id.as_str())
+                    || self.render_again.iter().any(|x| x == *id)
+                    || self.scheduled_renders.iter().any(|x| x == *id)
+                    || self.render_after_stop.contains(*id)
+            })
+            .cloned()
+            .collect();
         let actual_open_id = was_open_id.filter(|id| actual_ids.contains(id));
         self.cleanup_deleted_playback(&actual_ids, actual_open_id.as_deref(), deck);
 
@@ -829,6 +929,7 @@ impl SongApp {
                 token,
                 command_z: true,
                 batch: Vec::new(),
+                pending_renders,
             };
             self.deleted_mark = Some(d.clone());
             self.undo.register("마커 삭제", Step::Restore(Box::new(d.clone())));
@@ -843,9 +944,18 @@ impl SongApp {
             token,
             command_z: true,
             batch: actual.clone(),
+            pending_renders: pending_renders.clone(),
         };
         self.deleted_mark = Some(d.clone());
-        self.undo.register("마커 삭제", Step::RestoreBatch { items: actual, was_open_id: actual_open_id, token });
+        self.undo.register(
+            "마커 삭제",
+            Step::RestoreBatch {
+                items: actual,
+                was_open_id: actual_open_id,
+                token,
+                pending_renders,
+            },
+        );
         Some(d)
     }
 
@@ -860,9 +970,51 @@ impl SongApp {
         self.delete_marks_internal(ids, None, deck)
     }
 
+    /// Deletes markers only after verifying full canonical revisions against the reconciled disk state.
+    pub fn delete_marks_checked(
+        &mut self,
+        ids: &[String],
+        expected_revisions: Option<&BTreeMap<String, String>>,
+        deck: &mut dyn Deck,
+    ) -> std::result::Result<Option<DeletedMark>, &'static str> {
+        let Some(revs) = expected_revisions else {
+            return Ok(self.delete_marks(ids, deck));
+        };
+        let unique_ids: BTreeSet<&str> = ids.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+        if unique_ids.is_empty() || revs.len() != unique_ids.len() || unique_ids.iter().any(|id| !revs.contains_key(*id)) {
+            return Err("marks_changed");
+        }
+        self.reconcile_marks_from_disk();
+        if self.marks_unreadable {
+            return Err("marks_changed");
+        }
+        let counts = Self::id_counts(&self.marks);
+        let mut verified: Vec<(Mark, u64)> = Vec::with_capacity(revs.len());
+        for (id, expected_rev) in revs {
+            if counts.get(id.as_str()) != Some(&1) {
+                return Err("marks_changed");
+            }
+            let Some(cur) = self.mark(id) else {
+                return Err("marks_changed");
+            };
+            if mark_revision(cur) != *expected_rev {
+                return Err("marks_changed");
+            }
+            verified.push((cur.clone(), self.mark_external_epoch(id)));
+        }
+        Ok(self.delete_marks_internal(ids, Some(&verified), deck))
+    }
+
     /// Put a batch of deleted markers back where they were, skipping IDs already present and recording
     /// only exact post-merge snapshots so redo never deletes an externally modified marker.
-    pub fn restore_batch(&mut self, items: &[(usize, Mark)], was_open_id: Option<&str>, token: u64, deck: &mut dyn Deck) {
+    pub fn restore_batch(
+        &mut self,
+        items: &[(usize, Mark)],
+        was_open_id: Option<&str>,
+        token: u64,
+        pending_renders: &BTreeSet<String>,
+        deck: &mut dyn Deck,
+    ) {
         self.reconcile_marks_from_disk();
         let mut sorted: Vec<(usize, Mark)> = items.to_vec();
         sorted.sort_by_key(|(num, _)| *num);
@@ -891,8 +1043,9 @@ impl SongApp {
             })
             .collect();
         for m in &actually_restored {
-            if self.card_candidate(&m.id).is_none()
-                && m.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
+            if pending_renders.contains(&m.id)
+                || (self.card_candidate(&m.id).is_none()
+                    && m.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active)))
             {
                 self.schedule_render(&m.id);
             }
@@ -901,7 +1054,11 @@ impl SongApp {
             self.deleted_mark = None;
         }
         if self.undo.is_replaying() && !actually_restored.is_empty() {
-            self.undo.register("마커 삭제", Step::DeleteBatch { snapshots: actually_restored.clone() });
+            let snapshots: Vec<(Mark, u64)> = actually_restored
+                .iter()
+                .map(|m| (m.clone(), self.mark_external_epoch(&m.id)))
+                .collect();
+            self.undo.register("마커 삭제", Step::DeleteBatch { snapshots });
         }
         if let Some(open_id) = was_open_id {
             if actually_restored.iter().any(|m| m.id == open_id) {
@@ -938,14 +1095,16 @@ impl SongApp {
         if !restored {
             return;
         }
-        if self.card_candidate(&d.mark.id).is_none()
-            && d.mark.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active))
+        if d.pending_renders.contains(&d.mark.id)
+            || (self.card_candidate(&d.mark.id).is_none()
+                && d.mark.chain.as_ref().is_some_and(|c| c.iter().any(ChainCard::is_active)))
         {
             self.schedule_render(&d.mark.id);
         }
         // only as Ctrl+Z's step: its redo deletes again. Put back from the panel, nothing is left to undo.
         if self.undo.is_replaying() {
-            self.undo.register("마커 삭제", Step::Delete { snapshot: d.mark.clone() });
+            let expected_epoch = self.mark_external_epoch(&d.mark.id);
+            self.undo.register("마커 삭제", Step::Delete { snapshot: d.mark.clone(), expected_epoch });
         }
         if d.was_open {
             self.select_mark(Some(&d.mark.id), deck);
@@ -967,7 +1126,7 @@ impl SongApp {
             if d.command_z && self.undo.undo_name() != Some("AI 마커 추가") {
                 self.undo.clear();
             }
-            self.restore_batch(&d.batch, d.open_id.as_deref(), d.token, deck);
+            self.restore_batch(&d.batch, d.open_id.as_deref(), d.token, &d.pending_renders, deck);
             return;
         }
         if self.undo.undo_name() == Some("마커 삭제") {
@@ -1011,7 +1170,7 @@ impl SongApp {
             Some(c) => ("수정본 선택", Text::with("선택됨: %@", vec![Arg::Text(text::candidate_label(c))])),
             None => ("원본 유지", Text::key("원본 유지로 선택함")),
         };
-        self.set_mark_choice(&id, "resolved", Some(target), name, Some(toast.clone()));
+        self.set_mark_choice(&id, "resolved", Some(target), name, Some(toast.clone()), None);
         self.say(toast);
     }
 
@@ -1022,12 +1181,29 @@ impl SongApp {
 
     /// 선택 취소: the marker waits for a choice again.
     pub fn clear_choice(&mut self, id: &str) {
-        self.set_mark_choice(id, "open", None, "선택 취소", Some(Text::key("선택 취소됨")));
+        self.set_mark_choice(id, "open", None, "선택 취소", Some(Text::key("선택 취소됨")), None);
         self.say_key("선택 취소됨");
     }
 
-    fn set_mark_choice(&mut self, id: &str, status: &str, chosen: Option<String>, name: &'static str, toast: Option<Text>) {
-        let Some(cur) = self.mark(id).cloned() else { return };
+    fn set_mark_choice(
+        &mut self,
+        id: &str,
+        status: &str,
+        chosen: Option<String>,
+        name: &'static str,
+        toast: Option<Text>,
+        expected: Option<(&str, Option<&str>, u64)>,
+    ) {
+        let cur = if let Some((exp_status, exp_chosen, exp_epoch)) = expected {
+            let Some(m) = self.can_replay_mark(id, exp_epoch) else { return };
+            if m.status != exp_status || m.chosen_candidate_id.as_deref() != exp_chosen {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(id).cloned() else { return };
+            m
+        };
         // choosing its own card fix again does not make an old render fit the marker's new place or settings:
         // only a new render (or another choice) clears it (Mac `setMarkChoice`)
         if chosen.as_deref() != Some(format!("cards-{id}").as_str()) {
@@ -1037,15 +1213,28 @@ impl SongApp {
             return;
         }
         let new_status = status.to_string();
+        let new_chosen = chosen.clone();
         self.update_mark(id, |m| {
-            m.status = new_status;
+            m.status = new_status.clone();
             m.chosen_candidate_id = chosen;
         });
         if let Some(t) = toast {
             self.say(t);
         }
         let revert_toast = (cur.status == "open").then(|| Text::key("선택 취소됨"));
-        self.register_field_undo(name, Step::Choice { id: id.to_string(), status: cur.status, chosen: cur.chosen_candidate_id, toast: revert_toast });
+        let expected_epoch = self.mark_external_epoch(id);
+        self.register_field_undo(
+            name,
+            Step::Choice {
+                id: id.to_string(),
+                status: cur.status,
+                chosen: cur.chosen_candidate_id,
+                toast: revert_toast,
+                expected_status: new_status,
+                expected_chosen: new_chosen,
+                expected_epoch,
+            },
+        );
     }
 
     /// 고쳐 달라고 하기: the mark is flagged in marks.json; an AI finds it with get_requests.
@@ -1133,7 +1322,26 @@ impl SongApp {
     }
 
     pub(crate) fn set_mark_chain(&mut self, mark_id: &str, chain: Option<Vec<ChainCard>>, name: &'static str) {
-        let Some(cur) = self.mark(mark_id).cloned() else { return };
+        self.set_mark_chain_checked(mark_id, chain, name, None);
+    }
+
+    fn set_mark_chain_checked(
+        &mut self,
+        mark_id: &str,
+        chain: Option<Vec<ChainCard>>,
+        name: &'static str,
+        expected: Option<(Option<&[ChainCard]>, u64)>,
+    ) {
+        let cur = if let Some((exp_chain, exp_epoch)) = expected {
+            let Some(m) = self.can_replay_mark(mark_id, exp_epoch) else { return };
+            if m.chain.as_deref() != exp_chain {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(mark_id).cloned() else { return };
+            m
+        };
         if cur.chain == chain {
             return;
         }
@@ -1141,19 +1349,46 @@ impl SongApp {
             self.stale_chosen_marks.insert(mark_id.to_string());
         }
         self.strength_baselines.remove(mark_id);
+        let next_chain = chain.clone();
         self.update_mark(mark_id, |m| m.chain = chain);
         self.schedule_render(mark_id);
-        self.register_field_undo(name, Step::Chain { id: mark_id.to_string(), chain: cur.chain });
+        let expected_epoch = self.mark_external_epoch(mark_id);
+        self.register_field_undo(
+            name,
+            Step::Chain {
+                id: mark_id.to_string(),
+                chain: cur.chain,
+                expected_chain: next_chain,
+                expected_epoch,
+            },
+        );
     }
 
     /// 대역 지우기 (a band comes onto a marker only with it: a box on the spectrogram, then M).
     pub fn clear_band(&mut self, id: &str, deck: &mut dyn Deck) {
-        self.set_mark_band(id, None, None, "대역 지우기", Some(Text::key("대역 지움")));
+        self.set_mark_band(id, None, None, "대역 지우기", Some(Text::key("대역 지움")), None);
         self.apply_band(deck);
     }
 
-    fn set_mark_band(&mut self, id: &str, fmin: Option<f64>, fmax: Option<f64>, name: &'static str, toast: Option<Text>) {
-        let Some(cur) = self.mark(id).cloned() else { return };
+    fn set_mark_band(
+        &mut self,
+        id: &str,
+        fmin: Option<f64>,
+        fmax: Option<f64>,
+        name: &'static str,
+        toast: Option<Text>,
+        expected: Option<(Option<f64>, Option<f64>, u64)>,
+    ) {
+        let cur = if let Some((exp_fmin, exp_fmax, exp_epoch)) = expected {
+            let Some(m) = self.can_replay_mark(id, exp_epoch) else { return };
+            if m.fmin != exp_fmin || m.fmax != exp_fmax {
+                return;
+            }
+            m
+        } else {
+            let Some(m) = self.mark(id).cloned() else { return };
+            m
+        };
         if cur.fmin == fmin && cur.fmax == fmax {
             return;
         }
@@ -1171,7 +1406,19 @@ impl SongApp {
             }
         }
         let back = if cur.fmin.is_some() { Text::key("대역 복원됨") } else { Text::key("대역 지움") };
-        self.register_field_undo(name, Step::Band { id: id.to_string(), fmin: cur.fmin, fmax: cur.fmax, toast: Some(back) });
+        let expected_epoch = self.mark_external_epoch(id);
+        self.register_field_undo(
+            name,
+            Step::Band {
+                id: id.to_string(),
+                fmin: cur.fmin,
+                fmax: cur.fmax,
+                toast: Some(back),
+                expected_fmin: fmin,
+                expected_fmax: fmax,
+                expected_epoch,
+            },
+        );
     }
 
     // MARK: rendering a marker's cards
@@ -1497,24 +1744,34 @@ impl SongApp {
 
     fn apply_step(&mut self, name: &'static str, step: Step, deck: &mut dyn Deck) {
         match step {
-            Step::Timing { id, start, end } => self.set_mark_timing_named(&id, start, end, name, deck),
-            Step::Kind { id, kind } => self.restore_kind(&id, kind, name),
-            Step::Choice { id, status, chosen, toast } => self.set_mark_choice(&id, &status, chosen, name, toast),
-            Step::Band { id, fmin, fmax, toast } => {
-                self.set_mark_band(&id, fmin, fmax, name, toast);
+            Step::Timing { id, start, end, expected_start, expected_end, expected_epoch } => {
+                self.set_mark_timing_named(&id, start, end, name, Some((expected_start, expected_end, expected_epoch)), deck);
+            }
+            Step::Kind { id, kind, expected_kind, expected_epoch } => {
+                self.restore_kind(&id, kind, name, Some((expected_kind, expected_epoch)));
+            }
+            Step::Choice { id, status, chosen, toast, expected_status, expected_chosen, expected_epoch } => {
+                self.set_mark_choice(&id, &status, chosen, name, toast, Some((&expected_status, expected_chosen.as_deref(), expected_epoch)));
+            }
+            Step::Band { id, fmin, fmax, toast, expected_fmin, expected_fmax, expected_epoch } => {
+                self.set_mark_band(&id, fmin, fmax, name, toast, Some((expected_fmin, expected_fmax, expected_epoch)));
                 self.apply_band(deck);
             }
-            Step::Chain { id, chain } => self.set_mark_chain(&id, chain, name),
+            Step::Chain { id, chain, expected_chain, expected_epoch } => {
+                self.set_mark_chain_checked(&id, chain, name, Some((expected_chain.as_deref(), expected_epoch)));
+            }
             Step::FindingDismissed { id, dismissed } => self.set_finding_dismissed(&id, dismissed, name),
             Step::Findings { dismissed } => self.restore_dismissed_findings(dismissed, name),
             Step::Restore(d) => self.restore_mark(&d, deck),
-            Step::RestoreBatch { items, was_open_id, token } => self.restore_batch(&items, was_open_id.as_deref(), token, deck),
-            Step::Delete { snapshot } => {
+            Step::RestoreBatch { items, was_open_id, token, pending_renders } => {
+                self.restore_batch(&items, was_open_id.as_deref(), token, &pending_renders, deck);
+            }
+            Step::Delete { snapshot, expected_epoch } => {
                 let id = snapshot.id.clone();
-                self.delete_marks_internal(&[id], Some(&[snapshot]), deck);
+                self.delete_marks_internal(&[id], Some(&[(snapshot, expected_epoch)]), deck);
             }
             Step::DeleteBatch { snapshots } => {
-                let ids: Vec<String> = snapshots.iter().map(|m| m.id.clone()).collect();
+                let ids: Vec<String> = snapshots.iter().map(|(m, _)| m.id.clone()).collect();
                 self.delete_marks_internal(&ids, Some(&snapshots), deck);
             }
             Step::RemoveAIMarks { ids } => self.remove_ai_marks(&ids, deck),
@@ -1526,8 +1783,31 @@ impl SongApp {
                     self.unarchive(&ids)
                 }
             }
-            Step::EasyMark { id, kind, amount, chain, note, baseline, render } => {
-                self.apply_easy_snapshot(&id, kind, amount, chain, note, baseline, render, name);
+            Step::EasyMark {
+                id,
+                kind,
+                amount,
+                chain,
+                note,
+                baseline,
+                render,
+                expected_kind,
+                expected_amount,
+                expected_chain,
+                expected_note,
+                expected_epoch,
+            } => {
+                self.apply_easy_snapshot(
+                    &id,
+                    kind,
+                    amount,
+                    chain,
+                    note,
+                    baseline,
+                    render,
+                    name,
+                    Some((expected_kind, expected_amount, expected_chain, expected_note, expected_epoch)),
+                );
             }
         }
     }
