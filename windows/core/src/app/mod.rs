@@ -562,6 +562,9 @@ impl SongApp {
             self.marks_on_disk = prev_on_disk;
             self.taken_ai_marks = if force { prev_taken_on_disk.clone() } else { prev_taken };
             self.taken_ai_marks_on_disk = prev_taken_on_disk;
+            if !force && (self.marks != self.marks_on_disk || self.taken_ai_marks != self.taken_ai_marks_on_disk) {
+                self.marks_dirty = true;
+            }
             self.reload_marks();
         } else {
             self.reload_marks_inner(true);
@@ -1378,7 +1381,6 @@ impl SongApp {
 
     /// Writes marks.json now. False when nothing was written (saving stopped: the file there does not read).
     pub(crate) fn write_marks(&mut self) -> bool {
-        self.link_revision += 1;
         if self.files.is_none() { return false; }
         if self.marks_unreadable {
             self.reload_marks();
@@ -1416,6 +1418,7 @@ impl SongApp {
                             self.note_vanished_marks(&before_marks);
                             if self.marks != before_marks {
                                 self.deck_needs_sync = true;
+                                self.link_revision += 1;
                             }
                             self.after_marks_changed();
                         }
@@ -1432,6 +1435,7 @@ impl SongApp {
                             self.note_vanished_marks(&before_marks);
                             if self.marks != before_marks {
                                 self.deck_needs_sync = true;
+                                self.link_revision += 1;
                             }
                             self.after_marks_changed();
                         }
@@ -1445,6 +1449,7 @@ impl SongApp {
                         self.marks_on_disk = self.marks.clone();
                         self.taken_ai_marks_on_disk = self.taken_ai_marks.clone();
                         self.marks_dirty = false;
+                        self.link_revision += 1;
                         if let Some(f) = self.files.as_mut() {
                             f.mark_seen("marks.json");
                         }
@@ -1523,7 +1528,15 @@ impl SongApp {
                 return;
             }
         }
-        if !self.render_after_stop.is_empty() && (!self.has_unsaved_marks() || self.write_marks()) {
+        if !self.render_after_stop.is_empty() {
+            if self.has_unsaved_marks() {
+                let (prev_status, prev_serial) = (self.status.clone(), self.status_serial);
+                if !self.write_marks() {
+                    self.status = prev_status;
+                    self.status_serial = prev_serial;
+                    return;
+                }
+            }
             self.render_waiting();
         }
     }
