@@ -1,0 +1,359 @@
+// StemTimeEstimator.cs: advisory pre-separation duration estimates and live ETA smoothing for Windows.
+// Cache filenames match engine/src/aftertake_engine/models.py. No WinUI types, so Core.Tests runs it directly.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+
+namespace AfterTake.Core;
+
+public enum StemEstimateKind
+{
+    LocalVocals,
+    LocalFour,
+    LocalSix,
+    DeformerM,
+    DeformerS,
+    DemucsCli,
+    AudioSeparator,
+    CustomGeneric,
+}
+
+public sealed record StemEstimateTarget(StemEstimateKind Kind, string? Model = null)
+{
+    public static readonly StemEstimateTarget LocalVocals = new(StemEstimateKind.LocalVocals);
+    public static StemEstimateTarget LocalFour(string? model) => new(StemEstimateKind.LocalFour, string.IsNullOrWhiteSpace(model) ? "subroformer" : model.Trim().ToLowerInvariant());
+    public static readonly StemEstimateTarget LocalSix = new(StemEstimateKind.LocalSix);
+    public static readonly StemEstimateTarget DeformerM = new(StemEstimateKind.DeformerM);
+    public static readonly StemEstimateTarget DeformerS = new(StemEstimateKind.DeformerS);
+    public static readonly StemEstimateTarget DemucsCli = new(StemEstimateKind.DemucsCli);
+    public static readonly StemEstimateTarget AudioSeparator = new(StemEstimateKind.AudioSeparator);
+    public static readonly StemEstimateTarget CustomGeneric = new(StemEstimateKind.CustomGeneric);
+
+    private static readonly Regex DeformerSRegex = new(@"(?<![a-z0-9])deformer[_-]s(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DeformerMRegex = new(@"(?<![a-z0-9])deformer[_-]m(?![a-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static StemEstimateTarget FromCustomRunner(string id, string name, string executable, IEnumerable<string> args)
+    {
+        string argsText = string.Join(" ", args);
+        if (DeformerSRegex.IsMatch(argsText)) return DeformerS;
+        if (DeformerMRegex.IsMatch(argsText)) return DeformerM;
+        string idAndName = $"{id} {name}";
+        if (DeformerSRegex.IsMatch(idAndName)) return DeformerS;
+        if (DeformerMRegex.IsMatch(idAndName)) return DeformerM;
+        string all = $"{id} {name} {executable} {argsText}".ToLowerInvariant();
+        if (all.Contains("deformer", StringComparison.Ordinal)) return DeformerM;
+        if (all.Contains("demucs", StringComparison.Ordinal)) return DemucsCli;
+        if (all.Contains("audio-separator", StringComparison.Ordinal) || all.Contains("audio_separator", StringComparison.Ordinal))
+            return AudioSeparator;
+        return CustomGeneric;
+    }
+}
+
+public sealed record StemTimeEstimate(
+    int MinSeconds,
+    int MaxSeconds,
+    bool WeightsCached,
+    bool UsesReferenceSongDuration,
+    string RangeText)
+{
+    public string CompactBadgeText => RangeText;
+    public string HudInitialHintText => Strings.T("예상 %@", RangeText);
+
+    public string FormSummaryText
+    {
+        get
+        {
+            if (!WeightsCached) return Strings.T("예상 소요 시간 %@ · 최초 다운로드 별도", RangeText);
+            return UsesReferenceSongDuration
+                ? Strings.T("예상 소요 시간 %@ (3분 곡 기준)", RangeText)
+                : Strings.T("예상 소요 시간 %@", RangeText);
+        }
+    }
+
+    public string ConsentPrimaryText => UsesReferenceSongDuration
+        ? Strings.T("예상 소요 시간 %@ (3분 곡 기준)", RangeText)
+        : RangeText;
+
+    public string RunnerCardText => UsesReferenceSongDuration
+        ? Strings.T("3분 곡 기준 예상 소요 시간: %@", RangeText)
+        : Strings.T("현재 곡 예상 소요 시간: %@", RangeText);
+
+    public string? ExceedsTimeoutWarning(int timeoutSeconds)
+    {
+        if (timeoutSeconds <= 0 || MaxSeconds <= timeoutSeconds) return null;
+        int mins = Math.Max(1, (timeoutSeconds + 30) / 60);
+        return Strings.T("제한 시간(%lld분)을 넘길 수 있어요 · 설정에서 제한 시간을 늘려 주세요", mins);
+    }
+}
+
+public static class StemTimeEstimator
+{
+    public const double ReferenceSongDuration = 180.0;
+
+    public static string ModelCacheRoot(Func<string, string?>? getEnv = null)
+    {
+        getEnv ??= Environment.GetEnvironmentVariable;
+        string? raw = getEnv("AFTERTAKE_MODEL_CACHE");
+        if (!string.IsNullOrWhiteSpace(raw)) return raw.Trim();
+        return Path.Combine(UserFolders.Local, "AfterTake", "models");
+    }
+
+    // Exact relative paths matching engine/src/aftertake_engine/models.py (_local_candidate + extra_files).
+    public static string[] RequiredCacheRelativePaths(StemEstimateTarget target) => target.Kind switch
+    {
+        StemEstimateKind.LocalVocals =>
+        [
+            "kim-melband-roformer-onnx/mel-roformer.fp16.onnx",
+            "kim-melband-roformer-onnx/LICENSE",
+        ],
+        StemEstimateKind.LocalFour => target.Model switch
+        {
+            "subroformer" =>
+            [
+                "subroformer/subroformer_base_4stem_1400000_ema_perceptual_finetuned_200000_fp16.safetensors",
+                "subroformer/LICENSE",
+            ],
+            "scnet" =>
+            [
+                "scnet-onnx/scnet.int8.onnx",
+                "scnet-onnx/LICENSE",
+            ],
+            "hybrid" =>
+            [
+                "kim-melband-roformer-onnx/mel-roformer.fp16.onnx",
+                "kim-melband-roformer-onnx/LICENSE",
+                "scnet-large-onnx/scnet-large.int8.onnx",
+                "scnet-large-onnx/LICENSE",
+            ],
+            _ => [],
+        },
+        _ => [],
+    };
+
+    public static bool AreWeightsCached(
+        StemEstimateTarget target,
+        string? cacheRoot = null,
+        Func<string, bool>? fileExists = null)
+    {
+        string[] required = RequiredCacheRelativePaths(target);
+        if (required.Length == 0) return true;
+        string root = string.IsNullOrWhiteSpace(cacheRoot) ? ModelCacheRoot() : cacheRoot;
+        fileExists ??= File.Exists;
+        return required.All(rel => fileExists(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar))));
+    }
+
+    public static StemTimeEstimate Estimate(
+        StemEstimateTarget target,
+        double? songDuration,
+        string quality,
+        IReadOnlyList<string>? runnerArgs = null,
+        bool isManagedRunner = false,
+        string? cacheRoot = null,
+        Func<string, bool>? fileExists = null)
+    {
+        bool usesRef = songDuration is null or <= 0 || !double.IsFinite(songDuration.Value);
+        double dur = usesRef ? ReferenceSongDuration : Math.Max(15.0, songDuration!.Value);
+        double qMult = string.Equals(quality, "precise", StringComparison.OrdinalIgnoreCase) ? 1.95 : 1.0;
+
+        double? overlapOverride = ParseDeFormerOverlap(runnerArgs);
+        const double seg = 176_400.0;
+        double defaultOverlap = isManagedRunner ? 0.25 : 0.5;
+        double overlap = Math.Clamp(overlapOverride ?? defaultOverlap, 0.0, 0.9999999);
+        double overlapScale = (seg * (1.0 - 0.25)) / Math.Max(1.0, Math.Round(seg * (1.0 - overlap)));
+
+        var (lowRate, highRate, lowFixed, highFixed, appliesQuality) = target.Kind switch
+        {
+            StemEstimateKind.LocalVocals => (0.75, 1.15, 5.0, 9.0, true),
+            StemEstimateKind.LocalFour => target.Model switch
+            {
+                "subroformer" => (0.90, 1.45, 6.0, 10.0, true),
+                "scnet" => (0.45, 0.75, 5.0, 8.0, true),
+                "hybrid" => (1.50, 2.20, 8.0, 12.0, true),
+                _ => (0.90, 1.45, 6.0, 10.0, true),
+            },
+            StemEstimateKind.LocalSix => (0.08, 0.16, 5.0, 8.0, true),
+            StemEstimateKind.DeformerM => (14.0 * overlapScale, 24.0 * overlapScale, 15.0, 30.0, false),
+            StemEstimateKind.DeformerS => (4.5 * overlapScale, 8.0 * overlapScale, 10.0, 20.0, false),
+            StemEstimateKind.DemucsCli => (0.40, 0.80, 5.0, 9.0, false),
+            StemEstimateKind.AudioSeparator => (0.55, 1.30, 6.0, 10.0, false),
+            _ => (0.45, 1.35, 5.0, 10.0, false),
+        };
+
+        double mult = appliesQuality ? qMult : 1.0;
+        const double maxSeconds = 86_400.0 * 365.0;
+        double rawLow = Math.Min(maxSeconds, dur * lowRate * mult + lowFixed);
+        double rawHigh = Math.Min(maxSeconds, Math.Max(rawLow + 10.0, dur * highRate * mult + highFixed));
+        int low = RoundEstimateSeconds(rawLow);
+        int high = Math.Max(low, RoundEstimateSeconds(rawHigh));
+        bool cached = AreWeightsCached(target, cacheRoot, fileExists);
+        return new StemTimeEstimate(low, high, cached, usesRef, FormatRange(low, high));
+    }
+
+    private static double? ParseDeFormerOverlap(IReadOnlyList<string>? args)
+    {
+        if (args is null || args.Count == 0) return null;
+        for (int i = 0; i < args.Count; i++)
+        {
+            string tok = args[i].Trim();
+            if (tok == "--") break;
+            if (tok.StartsWith("--overlap=", StringComparison.OrdinalIgnoreCase))
+            {
+                string val = tok["--overlap=".Length..].Trim();
+                if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) && parsed is >= 0.0 and < 1.0)
+                    return parsed;
+            }
+            else if (string.Equals(tok, "--overlap", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Count)
+            {
+                string val = args[i + 1].Trim();
+                if (double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) && parsed is >= 0.0 and < 1.0)
+                    return parsed;
+                i++;
+            }
+        }
+        return null;
+    }
+
+    public static int RoundEstimateSeconds(double seconds)
+    {
+        if (seconds < 60.0) return Math.Max(10, (int)Math.Round(seconds / 5.0) * 5);
+        if (seconds < 180.0) return (int)Math.Round(seconds / 30.0) * 30;
+        return (int)Math.Round(seconds / 60.0) * 60;
+    }
+
+    public static string FormatToken(int seconds)
+    {
+        if (seconds < 60) return Strings.T("%lld초", seconds);
+        int m = seconds / 60;
+        int rem = seconds % 60;
+        return rem == 0 ? Strings.T("%lld분", m) : Strings.T("%lld분 %lld초", m, rem);
+    }
+
+    public static string FormatRange(int low, int high)
+    {
+        if (low == high)
+        {
+            if (low < 60) return Strings.T("약 %lld초", low);
+            int m = low / 60;
+            int rem = low % 60;
+            return rem == 0 ? Strings.T("약 %lld분", m) : Strings.T("약 %lld분 %lld초", m, rem);
+        }
+        if (low < 60 && high < 60) return Strings.T("약 %lld~%lld초", low, high);
+        if (low >= 60 && low % 60 == 0 && high % 60 == 0) return Strings.T("약 %lld~%lld분", low / 60, high / 60);
+        return Strings.T("약 %@~%@", FormatToken(low), FormatToken(high));
+    }
+}
+
+public sealed class StemProgressTracker
+{
+    private static readonly Regex PercentRegex = new(@"(?<![0-9.])(?<value>\d{1,3}(?:\.\d+)?)\s*%(?![A-Za-z0-9])", RegexOptions.Compiled);
+
+    private DateTimeOffset _baselineAt;
+    private double _baselineFraction;
+    private double _lastFraction;
+    private DateTimeOffset _lastSampleAt;
+    private bool _started;
+
+    public double? SmoothedRemainingSeconds { get; private set; }
+    public bool EnteredPostProgressPhase { get; private set; }
+    public double? LastPercent { get; private set; }
+
+    public static double? ParsePercent(string? line)
+    {
+        if (string.IsNullOrEmpty(line)) return null;
+        MatchCollection matches = PercentRegex.Matches(line);
+        if (matches.Count == 0) return null;
+        Match last = matches[^1];
+        if (double.TryParse(last.Groups["value"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+            && double.IsFinite(value))
+            return Math.Clamp(value, 0.0, 100.0);
+        return null;
+    }
+
+    public void Reset(DateTimeOffset now)
+    {
+        _baselineAt = now;
+        _baselineFraction = 0.0;
+        _lastFraction = 0.0;
+        _lastSampleAt = now;
+        _started = true;
+        SmoothedRemainingSeconds = null;
+        EnteredPostProgressPhase = false;
+        LastPercent = null;
+    }
+
+    public void ObservePercent(double? percent, DateTimeOffset now)
+    {
+        if (!_started) Reset(now);
+        if (percent is null)
+        {
+            if (_lastFraction >= 0.90)
+            {
+                SmoothedRemainingSeconds = null;
+                EnteredPostProgressPhase = true;
+            }
+            return;
+        }
+        double clamped = Math.Clamp(percent.Value / 100.0, 0.0, 1.0);
+        LastPercent = clamped * 100.0;
+        EnteredPostProgressPhase = false;
+        if (clamped <= 0.005 || clamped < _lastFraction - 0.04)
+        {
+            _baselineAt = now;
+            _baselineFraction = clamped;
+            _lastFraction = clamped;
+            _lastSampleAt = now;
+            SmoothedRemainingSeconds = null;
+            return;
+        }
+        if (clamped >= 0.995)
+        {
+            _lastFraction = clamped;
+            _lastSampleAt = now;
+            SmoothedRemainingSeconds = 0.0;
+            return;
+        }
+        double elapsed = (now - _baselineAt).TotalSeconds;
+        double delta = clamped - _baselineFraction;
+        if (elapsed >= 2.0 && delta >= 0.02)
+        {
+            double raw = Math.Clamp(elapsed * (1.0 - clamped) / delta, 0.0, 7200.0);
+            if (SmoothedRemainingSeconds is double prev)
+            {
+                double dt = Math.Max(0.0, (now - _lastSampleAt).TotalSeconds);
+                double aged = Math.Max(0.0, prev - dt);
+                SmoothedRemainingSeconds = 0.65 * aged + 0.35 * raw;
+            }
+            else
+            {
+                SmoothedRemainingSeconds = raw;
+            }
+        }
+        _lastFraction = Math.Max(_lastFraction, clamped);
+        _lastSampleAt = now;
+    }
+
+    public string? RemainingHint => SmoothedRemainingSeconds is double s ? FormatRemaining(s) : null;
+
+    public static string FormatRemaining(double seconds)
+    {
+        if (seconds < 6.0) return Strings.T("곧 완료");
+        if (seconds < 57.5)
+        {
+            int s = Math.Max(5, (int)Math.Round(seconds / 5.0) * 5);
+            return Strings.T("약 %lld초 남음", s);
+        }
+        if (seconds < 180.0)
+        {
+            int total = Math.Max(60, (int)Math.Round(seconds / 15.0) * 15);
+            int m = total / 60;
+            int rem = total % 60;
+            return rem == 0 ? Strings.T("약 %lld분 남음", m) : Strings.T("약 %lld분 %lld초 남음", m, rem);
+        }
+        int mins = Math.Max(3, (int)Math.Round(seconds / 60.0));
+        return Strings.T("약 %lld분 남음", mins);
+    }
+}

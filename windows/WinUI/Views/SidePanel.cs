@@ -5,6 +5,7 @@
 // marker's page is Views/MarkerDetail.cs.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -32,10 +33,14 @@ public sealed partial class MainWindow
     private bool _sideOwed, _looseOpen;
     private ulong? _deletedToken;
     private DateTime _deletedUntil;
+    private bool _selectingMarks;
+    private readonly HashSet<string> _selectedMarkIds = [];
 
     private void SwitchPane(Pane pane)
     {
         _pane = pane;
+        _selectingMarks = false;
+        _selectedMarkIds.Clear();
         ShowWorkbench();
         if (pane != Pane.Marks) Guide(pane == Pane.Checkup ? ContextualGuide.CheckupTab : ContextualGuide.MasterTab);
     }
@@ -56,6 +61,10 @@ public sealed partial class MainWindow
         _note = null;
         _pitchDraft = null;
         _deletedToken = null;
+        _selectingMarks = false;
+        _selectedMarkIds.Clear();
+        _directEditSubpageMarkId = null;
+        _compareAiOpen = _compareDirectOpen = _workingDirectOpen = false;
     }
 
     private JsonObject[] Marks() => (_state?["marks"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
@@ -215,9 +224,13 @@ public sealed partial class MainWindow
         undo.BorderBrush = Ui.Brush("AfterTakeHudInkBrush");
         undo.BorderThickness = new Thickness(1);
         AutomationProperties.SetAutomationId(undo, "UndoDelete");
+        int count = deleted["count"]?.GetValue<int>() ?? 1;
+        string heading = count > 1
+            ? T("마커 %lld개 삭제됨", count)
+            : T("마커 %lld 삭제됨", deleted["number"]?.GetValue<int>() ?? 0);
         var bar = new Border
         {
-            Child = Across(10, (Column(1, Label(T("마커 %lld 삭제됨", deleted["number"]?.GetValue<int>() ?? 0), 12, true, "AfterTakeHudInkBrush"), title), -1), (undo, 0)),
+            Child = Across(10, (Column(1, Label(heading, 12, true, "AfterTakeHudInkBrush"), title), -1), (undo, 0)),
             Background = Ui.Brush("AfterTakeHudBrush"), CornerRadius = Ui.Radius("AfterTakeRadiusControl"),
             Padding = new Thickness(12, 8, 10, 9), Margin = new Thickness(12),
         };
@@ -236,21 +249,111 @@ public sealed partial class MainWindow
 
     // MARK: the markers
 
+    private async Task ConfirmDeleteMarksAsync(IReadOnlyList<string> ids)
+    {
+        var marks = Marks();
+        var targets = marks.Where(m => m["id"]?.GetValue<string>() is string id && ids.Contains(id)).ToArray();
+        if (targets.Length == 0) return;
+        string title;
+        string message;
+        string primary;
+        if (targets.Length == 1)
+        {
+            var single = targets[0];
+            int num = single["number"]?.GetValue<int>() ?? 1;
+            string name = Strings.Render(single["name"]) ?? Strings.Render(single["place"]) ?? T("마커");
+            title = T("마커 %lld번을 삭제할까요?", num);
+            message = Ui.Keys(T("‘%@’ 마커를 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 복구할 수 있어요.", name));
+            primary = T("마커 삭제");
+        }
+        else
+        {
+            title = T("선택한 마커 %lld개를 삭제할까요?", targets.Length);
+            message = Ui.Keys(T("선택한 마커 %lld개를 한 번에 삭제해요. 삭제한 뒤에도 ‘되돌리기’나 ⌘Z로 한꺼번에 복구할 수 있어요.", targets.Length));
+            primary = T("마커 %lld개 삭제", targets.Length);
+        }
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = primary,
+            CloseButtonText = T("취소"),
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+        string[] removeIds = targets.Select(m => m["id"]!.GetValue<string>()).ToArray();
+        await ChangeSong(() =>
+        {
+            CommitNoteDraft();
+            _directEditSubpageMarkId = null;
+            _core.DeleteMarks(removeIds);
+            _selectingMarks = false;
+            _selectedMarkIds.Clear();
+        });
+    }
+
     private void MarkList(StackPanel panel, JsonObject[] marks)
     {
         if (marks.Length == 0)
         {
+            _selectingMarks = false;
+            _selectedMarkIds.Clear();
             panel.Children.Add(StudioCard(Column(12, Label(T("파형에서 거슬리는 부분을 끌어 표시하세요."), 15, true),
                 Button("곡 점검 시작", CheckupAsync))));
         }
-        var actions = Row(6);
-        int choices = _state?["counts"]?["to_choose"]?.GetValue<int>() ?? 0;
-        if (choices > 0)
-            actions.Children.Add(Button(T("선택 필요 %lld", choices), () => ChangeSong(() => _selectedMark = _core.OpenNextToChoose())));
-        var add = Button("+ " + T("마커 추가"), () => ChangeSong(() => _selectedMark = _core.AddMark()));
-        ToolTipService.SetToolTip(add, "M");
-        actions.Children.Add(add);
-        panel.Children.Add(actions);
+        var liveIds = marks.Select(m => m["id"]?.GetValue<string>()).OfType<string>().ToHashSet();
+        _selectedMarkIds.IntersectWith(liveIds);
+
+        if (_selectingMarks && marks.Length > 0)
+        {
+            bool allSelected = _selectedMarkIds.Count == marks.Length;
+            var selectAll = OutlineButton(T(allSelected ? "전체 해제" : "전체 선택"), () =>
+            {
+                if (allSelected) _selectedMarkIds.Clear();
+                else foreach (var id in liveIds) _selectedMarkIds.Add(id);
+                RefreshSidePanel();
+            });
+            AutomationProperties.SetAutomationId(selectAll, "SelectAllMarks");
+            var del = OutlineButton(_selectedMarkIds.Count > 0 ? T("삭제 (%lld)", _selectedMarkIds.Count) : T("삭제"),
+                () => _ = Safe(() => ConfirmDeleteMarksAsync(_selectedMarkIds.ToArray())));
+            del.IsEnabled = _selectedMarkIds.Count > 0;
+            del.Foreground = Ui.Brush("AfterTakeAccentTextBrush");
+            AutomationProperties.SetAutomationId(del, "DeleteSelectedMarks");
+            var done = OutlineButton(T("완료"), () =>
+            {
+                _selectingMarks = false;
+                _selectedMarkIds.Clear();
+                RefreshSidePanel();
+            });
+            AutomationProperties.SetAutomationId(done, "DoneEditMarks");
+            ToolTipService.SetToolTip(done, T("마커 편집 끝내기 (Esc)"));
+            panel.Children.Add(Across(8, (selectAll, 0), (new Border(), -1), (Row(8, del, done), 0)));
+        }
+        else
+        {
+            var left = Row(6);
+            int choices = _state?["counts"]?["to_choose"]?.GetValue<int>() ?? 0;
+            if (choices > 0)
+                left.Children.Add(Button(T("선택 필요 %lld", choices), () => ChangeSong(() => _selectedMark = _core.OpenNextToChoose())));
+            var right = Row(10);
+            if (marks.Length > 0)
+            {
+                var edit = OutlineButton(T("편집"), () =>
+                {
+                    _selectingMarks = true;
+                    _selectedMarkIds.Clear();
+                    RefreshSidePanel();
+                });
+                AutomationProperties.SetAutomationId(edit, "EditMarks");
+                ToolTipService.SetToolTip(edit, T("마커를 여러 개 골라 한 번에 삭제해요"));
+                right.Children.Add(edit);
+            }
+            var add = Button("+ " + T("마커 추가"), () => ChangeSong(() => _selectedMark = _core.AddMark()));
+            AutomationProperties.SetAutomationId(add, "AddMark");
+            ToolTipService.SetToolTip(add, "M");
+            right.Children.Add(add);
+            panel.Children.Add(Across(6, (left, -1), (right, 0)));
+        }
 
         var rows = Column(2);
         foreach (JsonObject mark in marks)
@@ -259,7 +362,7 @@ public sealed partial class MainWindow
         LooseFixes(panel);
     }
 
-    private Button MarkRow(JsonObject mark, string id)
+    private FrameworkElement MarkRow(JsonObject mark, string id)
     {
         int opened = _projectVersion;
         string name = Strings.Render(mark["name"]) ?? Strings.Render(mark["place"]) ?? T("마커");
@@ -271,21 +374,79 @@ public sealed partial class MainWindow
         at.FontFamily = new FontFamily("Consolas");
         var words = Row(6, at);
         if (mark["source"]?.GetValue<string>() == "ai") words.Children.Add(Caption("AI"));
-        var row = QuietButton("", () => _ = Safe(async () =>
+        bool checkedForDelete = _selectingMarks && _selectedMarkIds.Contains(id);
+
+        void OnRowClick()
         {
-            string? next = await _core.SelectMarkAsync(id);
-            if (_projectVersion != opened) return;
-            _selectedMark = next;
-            await RefreshStateAsync();
-        }));
-        row.Content = Across(9, (NumberChip(mark), 0), (Column(1, title, words), -1), (status is null ? new Border() : StatusPill(status, tone), 0));
+            if (_selectingMarks)
+            {
+                if (!_selectedMarkIds.Remove(id)) _selectedMarkIds.Add(id);
+                RefreshSidePanel();
+                return;
+            }
+            _ = Safe(async () =>
+            {
+                string? next = await _core.SelectMarkAsync(id);
+                if (_projectVersion != opened) return;
+                _selectedMark = next;
+                await RefreshStateAsync();
+            });
+        }
+
+        var row = QuietButton("", OnRowClick);
+        var lead = _selectingMarks
+            ? (FrameworkElement)Row(7,
+                new FontIcon
+                {
+                    Glyph = checkedForDelete ? "\uE73A" : "\uE739",
+                    FontSize = 14,
+                    Foreground = Ui.Brush(checkedForDelete ? "AfterTakeInkBrush" : "AfterTakeSubBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+                NumberChip(mark))
+            : NumberChip(mark);
+        row.Content = Across(9, (lead, 0), (Column(1, title, words), -1), (status is null ? new Border() : StatusPill(status, tone), 0));
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.Padding = new Thickness(8, 6, 8, 7);
         row.MinHeight = 46;
+        if (checkedForDelete) row.Background = Ui.Brush("AfterTakeSelectedBrush");
         AutomationProperties.SetName(row, string.Join(", ", new[] { T("마커 %lld", mark["number"]?.GetValue<int>() ?? 0), name, time, status }.Where(s => !string.IsNullOrEmpty(s))));
+
+        var flyout = new MenuFlyout();
+        if (_selectingMarks)
+        {
+            flyout.Items.Add(MenuItem(T(checkedForDelete ? "선택 해제" : "선택"), () => { OnRowClick(); return Task.CompletedTask; }));
+            if (_selectedMarkIds.Count > 0)
+            {
+                flyout.Items.Add(new MenuFlyoutSeparator());
+                flyout.Items.Add(MenuItem(
+                    _selectedMarkIds.Count == 1 ? T("선택한 마커 삭제…") : T("선택한 마커 %lld개 삭제…", _selectedMarkIds.Count),
+                    () => ConfirmDeleteMarksAsync(_selectedMarkIds.ToArray())));
+            }
+        }
+        else
+        {
+            flyout.Items.Add(MenuItem(T("마커 열기"), () => { OnRowClick(); return Task.CompletedTask; }));
+            if (Marks().Length > 1)
+                flyout.Items.Add(MenuItem(T("여러 개 선택…"), () =>
+                {
+                    _selectingMarks = true;
+                    _selectedMarkIds.Clear();
+                    _selectedMarkIds.Add(id);
+                    RefreshSidePanel();
+                    return Task.CompletedTask;
+                }));
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            flyout.Items.Add(MenuItem(T("마커 삭제…"), () => ConfirmDeleteMarksAsync([id])));
+        }
+        row.ContextFlyout = flyout;
         _sideFirst ??= row;
-        return row;
+
+        if (_selectingMarks) return row;
+        var trash = SymbolButton("\uE74D", T("마커 삭제…"), () => _ = Safe(() => ConfirmDeleteMarksAsync([id])));
+        trash.Opacity = 0.65;
+        return Across(2, (row, -1), (trash, 30));
     }
 
     /// <summary>Where a marker stands, in a word, and the colour of the word.</summary>
@@ -345,9 +506,12 @@ public sealed partial class MainWindow
 
     private async Task CheckupAsync()
     {
-        _pane = Pane.Checkup;
+        _manualCheckupRequested = true;
+        _manualCheckupState = ManualCheckupState.Running;
         var job = _core.Command(new { type = "RunCheckup" });
-        _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
+        _checkupJobId = EngineJobs.JobOf(job);
+        _jobs.Track(_checkupJobId ?? _jobs.Job);
+        UpdateCheckupHud();
         await RefreshStateAsync();
         Guide(ContextualGuide.CheckupTab);
     }

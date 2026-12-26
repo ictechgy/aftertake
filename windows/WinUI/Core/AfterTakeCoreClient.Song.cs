@@ -46,6 +46,9 @@ public sealed partial class AfterTakeCoreClient
     /// <summary>Deletes a marker; the reply's <c>deleted</c> has its id, number and the panel's token.</summary>
     public JsonObject DeleteMark(string id) => Command(new { type = "DeleteMark", id });
 
+    /// <summary>Deletes one or more markers atomically as a single undo step.</summary>
+    public JsonObject DeleteMarks(IEnumerable<string> ids) => Command(new { type = "DeleteMarks", ids = new List<string>(ids) });
+
     public void UndoDelete() => Command(new { type = "UndoDelete" });
 
     public void DismissDeleted(ulong token) => Command(new { type = "DismissDeleted", token });

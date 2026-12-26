@@ -83,6 +83,24 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     private Border? _songTransportHost;
     private Border? _songBannerHost;
     private Border? _songSidePanelHost;
+    private Border? _checkupHudHost;
+    private Border? _stemsHudHost;
+    private Border? _bandBarHost;
+    private enum ManualCheckupState { None, Running, Clean, Found }
+    private ManualCheckupState _manualCheckupState;
+    private int _manualCheckupFound;
+    private bool _manualCheckupRequested;
+    private bool _pendingCheckupResult;
+    private long? _checkupJobId;
+    private DispatcherQueueTimer? _checkupDismissTimer;
+    private long? _stemsJobId;
+    private long? _stemsDismissedJobId;
+    private string? _stemsEstimateHint;
+    private TextBlock? _stemsHudTitle;
+    private TextBlock? _stemsHudPct;
+    private TextBlock? _stemsHudDetail;
+    private TextBlock? _stemsHudEta;
+    private ProgressBar? _stemsHudBar;
     private int _speedIndex = 3;
 
     public MainWindow(AfterTakeCoreClient core)
@@ -150,10 +168,25 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         _previousMark = null;
         _previousDetail = _previousSpectrum = _previousStems = null;
+        _checkupDismissTimer?.Stop();
+        _checkupDismissTimer = null;
+        _manualCheckupState = ManualCheckupState.None;
+        _manualCheckupFound = 0;
+        _manualCheckupRequested = false;
+        _pendingCheckupResult = false;
+        _checkupJobId = null;
+        _stemsJobId = null;
+        _stemsDismissedJobId = null;
+        _stemsEstimateHint = null;
+        _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
+        _stemsHudBar = null;
         _songLayout = null;
         _songTransportHost = null;
         _songBannerHost = null;
         _songSidePanelHost = null;
+        _checkupHudHost = null;
+        _stemsHudHost = null;
+        _bandBarHost = null;
         ResetSidePanel();
     }
 
@@ -222,6 +255,7 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
                 _progressBar.Visibility = Visibility.Visible;
             }
             if (_cancelButton is not null) _cancelButton.Visibility = _jobs.Job is null ? Visibility.Collapsed : Visibility.Visible;
+            if (_stemsJobId is not null && EngineJobs.JobOf(ev) == _stemsJobId) UpdateStemsHud(rebuild: false);
             return Task.FromResult(false);
         }
         if (type == "engine_done")
@@ -239,8 +273,23 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             }
             _jobs.RetakeFinished(ev);
             long? job = EngineJobs.JobOf(ev);
+            string? appKind = ev["app"]?.GetValue<string>();
             bool success = ev["ok"]?.GetValue<bool>() == true;
             bool cancelled = ev["error"]?["code"]?.GetValue<string>() == "engine_cancelled";
+            if (appKind == "checkup" && _manualCheckupRequested && (_checkupJobId is null || job == _checkupJobId))
+            {
+                _checkupJobId = null;
+                _manualCheckupRequested = false;
+                if (success && !cancelled) _pendingCheckupResult = true;
+                else { _manualCheckupState = ManualCheckupState.None; UpdateCheckupHud(); }
+            }
+            if (_stemsJobId is not null && (job == _stemsJobId || appKind is "stems" or "stems_import" or "stems_restore"))
+            {
+                _stemsJobId = null;
+                _stemsDismissedJobId = null;
+                _stemsEstimateHint = null;
+                UpdateStemsHud(rebuild: true);
+            }
             if (job is not null && job == _importJob)
             {
                 _importJob = null;
@@ -290,6 +339,14 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _detailStage = state["detail_stage"]?.GetValue<bool>() ?? !(state["easy"]?.GetValue<bool>() ?? !_detailStage);
             _selectedMark = state["selected_mark"]?.GetValue<string>();
             if (_selectedMark != null && _selectedMark != _previousMark) _pane = Pane.Marks;
+            if (_pendingCheckupResult)
+            {
+                _pendingCheckupResult = false;
+                int foundCount = (state["checkup"]?["findings"] as JsonArray)?.Count ?? 0;
+                _manualCheckupFound = foundCount;
+                _manualCheckupState = foundCount > 0 ? ManualCheckupState.Found : ManualCheckupState.Clean;
+                ScheduleCheckupDismiss(foundCount > 0 ? 10 : 4);
+            }
             if (!_pump.RefreshPending) ShowWorkbench();
             _ = LoadTakeWaveformsAsync();
         }
@@ -339,27 +396,58 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     Task IWorkbench.SaveSongAsync() => MasterAsync(true);
     Task IWorkbench.StepBackAsync() => ChangeSong(() =>
     {
-        if (_soundPickerMarkId is null && !_showManualTools) CloseOpenMark();
-        else
+        if (_directEditSubpageMarkId is not null)
+        {
+            CommitNoteDraft();
+            _directEditSubpageMarkId = null;
+        }
+        else if (_selectingMarks)
+        {
+            _selectingMarks = false;
+            _selectedMarkIds.Clear();
+        }
+        else if (_soundPickerMarkId is not null || _showManualTools)
         {
             _soundPickerMarkId = null;
             _showManualTools = false;
         }
+        else if (_selectedMark is null && _state?["selection_band"] is JsonArray)
+        {
+            _core.SongSetSelection(null, null);
+            _core.SongSetSelectionBand(null, null);
+        }
+        else CloseOpenMark();
     });
     Button IWorkbench.Button(string label, Func<Task> action) => Button(label, action);
     Task IWorkbench.RefreshStateAsync() => RefreshStateAsync();
 
     // MARK: the dialogs (Views/Dialogs)
 
-    private async Task SeparateStemsAsync()
+    private async Task SeparateStemsAsync(string? initialMode = null)
     {
-        await new StemsDialog(this).SeparateAsync();
+        await new StemsDialog(this).SeparateAsync(initialMode, (jobId, target, quality) =>
+            TrackStemsJob(jobId, target, quality, null));
         if (_jobs.Busy) Guide(ContextualGuide.StemsDownload);
     }
 
-    private Task ImportExternalStemsAsync() => new StemsDialog(this).ImportAsync();
+    private async Task ImportExternalStemsAsync()
+    {
+        await new StemsDialog(this).ImportAsync();
+        if (_jobs.Busy && _stemsJobId is null)
+            TrackStemsJob(_jobs.Job, null, "fast", null);
+    }
 
-    private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync();
+    private Task ShowCustomStemRunnersAsync() => new StemsDialog(this).CustomRunnersAsync((jobId, target, quality, args) =>
+        TrackStemsJob(jobId, target, quality, args));
+
+    private void TrackStemsJob(long? jobId, StemEstimateTarget? target, string quality, IReadOnlyList<string>? runnerArgs)
+    {
+        _stemsJobId = jobId ?? _jobs.Job;
+        _stemsDismissedJobId = null;
+        double? duration = _state?["project"]?["duration"]?.GetValue<double>();
+        _stemsEstimateHint = target is null ? null : StemTimeEstimator.Estimate(target, duration, quality, runnerArgs).HudInitialHintText;
+        UpdateStemsHud(rebuild: true);
+    }
 
     private Task ShowVocalRetakeAsync(string markId, JsonObject selected) => new RetakeDialog(this).ShowAsync(markId, selected);
 
@@ -793,6 +881,36 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
             _waveform = _timeline.Attach();
             Grid.SetRow(_waveform, 1);
             stage.Children.Add(_waveform);
+
+            _checkupHudHost = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed,
+            };
+            Grid.SetRow(_checkupHudHost, 1);
+            stage.Children.Add(_checkupHudHost);
+
+            _stemsHudHost = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 16, 16),
+                Visibility = Visibility.Collapsed,
+            };
+            Grid.SetRow(_stemsHudHost, 1);
+            stage.Children.Add(_stemsHudHost);
+
+            _bandBarHost = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 16),
+                Visibility = Visibility.Collapsed,
+            };
+            Grid.SetRow(_bandBarHost, 1);
+            stage.Children.Add(_bandBarHost);
+
             body.Children.Add(stage);
 
             _songSidePanelHost = new Border();
@@ -821,7 +939,230 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
         KeepFocus(_stageHost, () => _stageHost.Child = BuildStageControls());
         RefreshSidePanel();
         ShowTimeline();
+        UpdateCheckupHud();
+        UpdateStemsHud(rebuild: _stemsHudTitle is null);
+        UpdateBandBar();
         ObserveGuides();
+    }
+
+    private void ScheduleCheckupDismiss(int seconds)
+    {
+        _checkupDismissTimer?.Stop();
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(seconds);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            _manualCheckupState = ManualCheckupState.None;
+            UpdateCheckupHud();
+        };
+        _checkupDismissTimer = timer;
+        timer.Start();
+    }
+
+    private void UpdateCheckupHud()
+    {
+        if (_checkupHudHost is null) return;
+        if (_viewKind != WorkbenchView.Song || _manualCheckupState == ManualCheckupState.None)
+        {
+            _checkupHudHost.Child = null;
+            _checkupHudHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var content = new StackPanel { Spacing = 8, Width = 292, HorizontalAlignment = HorizontalAlignment.Center };
+        UIElement icon;
+        string heading;
+        string subtitle;
+        switch (_manualCheckupState)
+        {
+            case ManualCheckupState.Running:
+                icon = new ProgressRing { IsActive = true, Width = 28, Height = 28, HorizontalAlignment = HorizontalAlignment.Center };
+                heading = Strings.T("곡 전체를 점검하고 있어요");
+                subtitle = Strings.T("계속 듣거나 작업해도 돼요");
+                break;
+            case ManualCheckupState.Clean:
+                icon = new FontIcon { Glyph = "\uE73E", FontSize = 26, Foreground = Ui.Brush("AfterTakeWaveNowBrush"), HorizontalAlignment = HorizontalAlignment.Center };
+                heading = Strings.T("찾은 문제가 없어요");
+                subtitle = Strings.T("거슬리는 곳은 파형을 끌어 표시하세요");
+                break;
+            default:
+                icon = new FontIcon { Glyph = "\uE721", FontSize = 26, Foreground = Ui.Brush("AfterTakeWaveNowBrush"), HorizontalAlignment = HorizontalAlignment.Center };
+                heading = Strings.T("확인할 곳 %lld개를 찾았어요", _manualCheckupFound);
+                subtitle = Strings.T("하나씩 들어 보고 고칠지 정하세요");
+                break;
+        }
+        var titleBlock = StudioUi.Label(heading, 17, true);
+        titleBlock.HorizontalTextAlignment = TextAlignment.Center;
+        var subBlock = StudioUi.Label(subtitle, 12.5, color: "AfterTakeSubBrush");
+        subBlock.HorizontalTextAlignment = TextAlignment.Center;
+        content.Children.Add(icon);
+        content.Children.Add(titleBlock);
+        content.Children.Add(subBlock);
+
+        if (_manualCheckupState == ManualCheckupState.Running)
+        {
+            var cancel = StudioUi.OutlineButton(Strings.T("점검 취소"), () =>
+            {
+                _checkupDismissTimer?.Stop();
+                _manualCheckupRequested = false;
+                _manualCheckupState = ManualCheckupState.None;
+                _jobs.Cancel();
+                UpdateCheckupHud();
+            });
+            cancel.HorizontalAlignment = HorizontalAlignment.Center;
+            cancel.Margin = new Thickness(0, 6, 0, 0);
+            content.Children.Add(cancel);
+        }
+        else if (_manualCheckupState == ManualCheckupState.Found)
+        {
+            var close = StudioUi.OutlineButton(Strings.T("닫기"), () =>
+            {
+                _checkupDismissTimer?.Stop();
+                _manualCheckupState = ManualCheckupState.None;
+                UpdateCheckupHud();
+            });
+            close.HorizontalAlignment = HorizontalAlignment.Stretch;
+            var view = StudioUi.PrimaryButton(Strings.T("결과 보기"), () =>
+            {
+                _checkupDismissTimer?.Stop();
+                _manualCheckupState = ManualCheckupState.None;
+                UpdateCheckupHud();
+                SwitchPane(Pane.Checkup);
+            });
+            view.HorizontalAlignment = HorizontalAlignment.Stretch;
+            var actions = StudioUi.Across(8, (close, -1), (view, -1));
+            actions.Margin = new Thickness(0, 8, 0, 0);
+            content.Children.Add(actions);
+        }
+
+        var card = new Border
+        {
+            Child = content,
+            Padding = new Thickness(24, 22, 24, _manualCheckupState == ManualCheckupState.Clean ? 24 : 20),
+            CornerRadius = new CornerRadius(14),
+            Background = Ui.Brush("AfterTakeElevatedBrush"),
+            BorderBrush = Ui.Brush("AfterTakeEdgeBrush"),
+            BorderThickness = new Thickness(1),
+        };
+        if (_manualCheckupState == ManualCheckupState.Clean)
+        {
+            card.Tapped += (_, _) =>
+            {
+                _checkupDismissTimer?.Stop();
+                _manualCheckupState = ManualCheckupState.None;
+                UpdateCheckupHud();
+            };
+        }
+        _checkupHudHost.Child = card;
+        _checkupHudHost.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateStemsHud(bool rebuild)
+    {
+        if (_stemsHudHost is null) return;
+        if (_viewKind != WorkbenchView.Song || _stemsJobId is null || !_jobs.Busy || _stemsDismissedJobId == _stemsJobId)
+        {
+            _stemsHudHost.Child = null;
+            _stemsHudHost.Visibility = Visibility.Collapsed;
+            _stemsHudTitle = _stemsHudPct = _stemsHudDetail = _stemsHudEta = null;
+            _stemsHudBar = null;
+            return;
+        }
+        if (rebuild || _stemsHudBar is null)
+        {
+            _stemsHudTitle = StudioUi.Label(Strings.T("스템 나누는 중…"), 12.5, true);
+            _stemsHudTitle.TextWrapping = TextWrapping.NoWrap;
+            _stemsHudPct = StudioUi.Label("", 12, true, "AfterTakeWaveNowBrush");
+            _stemsHudPct.TextWrapping = TextWrapping.NoWrap;
+            var dismiss = StudioUi.SymbolButton("\uE711", Strings.T("닫기"), () =>
+            {
+                _stemsDismissedJobId = _stemsJobId;
+                UpdateStemsHud(rebuild: false);
+            });
+            dismiss.MinWidth = 24;
+            dismiss.MinHeight = 24;
+            _stemsHudBar = new ProgressBar { Height = 5 };
+            _stemsHudDetail = StudioUi.Label("", 11.5, color: "AfterTakeSubBrush");
+            _stemsHudDetail.TextWrapping = TextWrapping.NoWrap;
+            _stemsHudEta = StudioUi.Label("", 11.5, color: "AfterTakeSubBrush");
+            _stemsHudEta.TextWrapping = TextWrapping.NoWrap;
+            var cancel = StudioUi.OutlineButton(Strings.T("분리 취소"), () =>
+            {
+                _jobs.Cancel();
+                UpdateFooter();
+            });
+            cancel.MinHeight = 28;
+            cancel.Padding = new Thickness(12, 3, 12, 4);
+            var card = new Border
+            {
+                Width = 316,
+                Padding = new Thickness(13),
+                CornerRadius = new CornerRadius(12),
+                Background = Ui.Brush("AfterTakeElevatedBrush"),
+                BorderBrush = Ui.Brush("AfterTakeEdgeBrush"),
+                BorderThickness = new Thickness(1),
+                Child = StudioUi.Column(8,
+                    StudioUi.Across(6,
+                        (new ProgressRing { IsActive = true, Width = 14, Height = 14 }, 0),
+                        (_stemsHudTitle, -1),
+                        (_stemsHudPct, 0),
+                        (dismiss, 0)),
+                    _stemsHudBar,
+                    _stemsHudDetail,
+                    StudioUi.Across(8, (_stemsHudEta, -1), (cancel, 0))),
+            };
+            _stemsHudHost.Child = card;
+        }
+        double? pct = _jobs.Percent;
+        if (_stemsHudPct is not null) _stemsHudPct.Text = pct is double p ? $"{p:0}%" : "";
+        if (_stemsHudBar is not null)
+        {
+            _stemsHudBar.IsIndeterminate = pct is null;
+            if (pct is double value) _stemsHudBar.Value = value;
+        }
+        if (_stemsHudDetail is not null)
+            _stemsHudDetail.Text = string.IsNullOrWhiteSpace(_jobs.Progress) ? Strings.T("나누는 중") : _jobs.Progress;
+        if (_stemsHudEta is not null)
+            _stemsHudEta.Text = _jobs.RemainingHint ?? _stemsEstimateHint ?? "";
+        _stemsHudHost.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateBandBar()
+    {
+        if (_bandBarHost is null) return;
+        if (_viewKind != WorkbenchView.Song
+            || _state?["selection"] is not JsonArray { Count: 2 } sel
+            || _state?["selection_band"] is not JsonArray { Count: 2 } band
+            || !(sel[1]!.GetValue<double>() > sel[0]!.GetValue<double>()))
+        {
+            _bandBarHost.Child = null;
+            _bandBarHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        string hz = $"{band[0]!.GetValue<double>():0}–{band[1]!.GetValue<double>():0} Hz";
+        bool solo = _state?["band_solo"]?.GetValue<bool>() == true;
+        var create = StudioUi.PrimaryButton("+ " + Strings.T("이 영역 마커 만들기"), () => _ = Safe(() => ChangeSong(() => _selectedMark = _core.AddMark())));
+        create.MinHeight = 30;
+        create.Padding = new Thickness(10, 3, 10, 4);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(create, "CreateBandMark");
+        var soloBtn = StudioUi.OutlineButton(Strings.T(solo ? "대역 듣는 중" : "대역만 듣기"), () => _ = Safe(() => ChangeSong(_core.ToggleBandSolo)));
+        soloBtn.MinHeight = 30;
+        if (solo) soloBtn.Background = Ui.Brush("AfterTakeSelectedBrush");
+        var clear = StudioUi.SymbolButton("\uE711", Strings.T("영역 선택 해제 (Esc)"), () => _ = Safe(() => ChangeSong(() =>
+        {
+            _core.SongSetSelection(null, null);
+            _core.SongSetSelectionBand(null, null);
+        })));
+        clear.MinWidth = 26;
+        clear.MinHeight = 26;
+        _bandBarHost.Child = new Border
+        {
+            Background = Ui.Brush("AfterTakeHudBrush"),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 6, 8, 6),
+            Child = StudioUi.Row(8, StudioUi.Label(hz, 12, true, "AfterTakeHudInkBrush"), create, soloBtn, clear),
+        };
+        _bandBarHost.Visibility = Visibility.Visible;
     }
 
     private void ShowTimeline()
@@ -889,46 +1230,52 @@ public sealed partial class MainWindow : Window, IDisposable, IWorkbench, EventP
     {
         if (_projectDir is null || _jobs.Busy) return;
         int version = _projectVersion;
-        string? destination = null;
         if (export)
         {
-            var picker = new FolderPicker();
-            picker.FileTypeFilter.Add("*");
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-            destination = (await picker.PickSingleFolderAsync())?.Path;
-            if (destination is null) return;
+            JsonObject state = await _core.GetAppStateAsync();
+            if (_disposed || version != _projectVersion) return;
+            SaveSongOutcome? outcome = await SaveSongDialog.ShowAsync(this, state);
+            if (outcome is null || _disposed || version != _projectVersion) return;
+            if (outcome.UpdatedSettings is JsonObject updated)
+                _core.SetMasterSettings(updated);
+            string? targetFolder = outcome.SaveToFolder ? outcome.Destination : null;
+            var exportedJob = await BlockingCommandAsync(() => _core.StartMaster(outcome.AllowStale, targetFolder));
+            _jobs.Begin(Strings.T("완성본 만드는 중…"));
+            _jobs.Track(EngineJobs.JobOf(exportedJob));
+            _exportedFolder = null;
+            _exportJob = outcome.SaveToFolder ? _jobs.Job : null;
+            UpdateFooter();
+            await RefreshStateAsync();
+            return;
         }
-        JsonObject state = await _core.GetAppStateAsync();
+        JsonObject previewState = await _core.GetAppStateAsync();
         if (_disposed || version != _projectVersion) return;
-        string title = Strings.T(export ? "완성본 저장" : "완성본 만들기");
-        string missing = MarkNumbers(state, "missing_chosen_marks");
+        string title = Strings.T("완성본 만들기");
+        string missing = MarkNumbers(previewState, "missing_chosen_marks");
         if (missing.Length > 0)
         {
             await Alert(title, Strings.T("마커 %@의 수정본 파일이 없어요. 다시 만들거나 원본으로 대체해야 저장할 수 있어요.", missing));
             return;
         }
-        string stale = MarkNumbers(state, "stale_chosen_marks");
+        string stale = MarkNumbers(previewState, "stale_chosen_marks");
         bool keepOld = stale.Length > 0;
-        if (keepOld || !export)
+        var dialog = new ContentDialog
         {
-            var dialog = new ContentDialog
-            {
-                Title = title,
-                Content = keepOld
-                    ? Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", stale)
-                    : Strings.T("이 곡의 완성본을 만들까요?"),
-                PrimaryButtonText = Strings.T(keepOld ? "예전 위치/설정으로 만든 수정본 그대로 저장" : "만들기"),
-                CloseButtonText = Strings.T(keepOld ? "취소하고 다시 만들기" : "취소"),
-                DefaultButton = ContentDialogButton.Close,
-            };
-            if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
-        }
+            Title = title,
+            Content = keepOld
+                ? Strings.T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", stale)
+                : Strings.T("이 곡의 완성본을 만들까요?"),
+            PrimaryButtonText = Strings.T(keepOld ? "예전 위치/설정으로 만든 수정본 그대로 저장" : "만들기"),
+            CloseButtonText = Strings.T(keepOld ? "취소하고 다시 만들기" : "취소"),
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
         if (_disposed || version != _projectVersion) return;
-        var job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, destination));
+        var job = await BlockingCommandAsync(() => _core.StartMaster(keepOld, null));
         _jobs.Begin(Strings.T("완성본 만드는 중…"));
         _jobs.Track(EngineJobs.JobOf(job));
         _exportedFolder = null;
-        _exportJob = export ? _jobs.Job : null;
+        _exportJob = null;
         UpdateFooter();
         await RefreshStateAsync();
     }

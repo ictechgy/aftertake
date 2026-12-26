@@ -97,8 +97,27 @@ public sealed partial class MainWindow
         _aiTimer.Start();
         await Safe(async () =>
         {
-            if (_tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0))
+            bool showingLang = _tour.ShouldShowFirstLaunchLanguage(_catalog.Length != 0);
+            if (showingLang)
                 SwitchLanguage(AppLanguages.FirstChoice(await FirstLaunchLanguageDialog.ShowAsync(this), App.SystemLanguage));
+            var (currentVersion, _) = UpdateChecker.ReadAssemblyVersion();
+            bool hasHistory = _prefs.LanguagePromptSeen || _prefs.LibraryTourSeen || _prefs.SpotlightTourSeen
+                || _prefs.OnboardingSkipped || _catalog.Length != 0;
+            bool suppressed = OnboardingLogic.Suppressed(
+                Environment.GetCommandLineArgs().Contains("--self-check"), Environment.GetEnvironmentVariable);
+            var notesDecision = ReleaseNotesCatalog.EvaluateLaunch(
+                currentVersion, _prefs.LastSeenReleaseNotesVersion, hasHistory, showingLang, suppressed);
+            if (notesDecision.Kind == ReleaseNotesLaunchKind.RecordSilently && notesDecision.Version is string silentVer)
+            {
+                _prefs.LastSeenReleaseNotesVersion = silentVer;
+                SavePreferences();
+            }
+            else if (notesDecision.Kind == ReleaseNotesLaunchKind.PresentAndRecord && notesDecision.Version is string showVer)
+            {
+                _prefs.LastSeenReleaseNotesVersion = showVer;
+                SavePreferences();
+                await ReleaseNotesDialog.ShowAsync(this, openedFromUpdate: true);
+            }
             if (!_disposed) StartTour(true);
         });
     }
@@ -220,6 +239,7 @@ public sealed partial class MainWindow
         }
         menu.Items.Add(MenuItem(T("휴대폰 앱 연결 준비 중"), ShowLinkAsync, "Phone"));
         menu.Items.Add(MenuItem(T("이용 안내 · 고지"), ShowNoticesAsync, "Notices"));
+        menu.Items.Add(MenuItem(T("릴리즈 노트…"), () => ReleaseNotesDialog.ShowAsync(this), "ReleaseNotes"));
         menu.Items.Add(MenuItem(T("업데이트 확인…"), () => ShowUpdateDialogAsync(true)));
         if (!library) menu.Items.Add(MenuItem(T("폴더 열기"), OpenOutputFolderAsync));
         b.Flyout = menu;

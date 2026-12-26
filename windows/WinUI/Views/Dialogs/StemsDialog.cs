@@ -33,25 +33,33 @@ internal sealed class StemsDialog
         _jobs = host.Jobs;
     }
 
-    private sealed record Model(string? Id, string Name, string Notice, int Megabytes, (string Text, string Url)[] Links);
+    private sealed record Model(string? Id, string Name, string ModelTitle, string DatasetSummary, string CommercialSummary, string Notice, int Megabytes, (string Text, string Url)[] Links);
 
     private static readonly (string, string) KimCard = ("Kim 모델 카드", "https://huggingface.co/mlx-community/mel-roformer-kim-vocal-2-mlx"),
         KimData = ("Kim #3 데이터셋 공지", "https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model/issues/3"),
         ScnetLicence = ("SCNet #35 라이선스", "https://github.com/starrytong/SCNet/issues/35");
 
-    private static readonly Model Vocals = new(null, "보컬 · 반주 분리",
+    private static readonly Model Vocals = new(null, "보컬 · 반주 분리", "Kim MelBand RoFormer",
+        "MUSDB18·MoisesDB(비상업·연구용) 포함 약 1,400곡 학습",
+        "결과물 이용 조건은 직접 확인해야 해요. 필요 시 외부 무손실 WAV를 가져오세요.",
         "Kim MelBand RoFormer 가중치는 MIT지만 원저자가 MUSDB18·MoisesDB(비상업·연구용) 포함 학습을 밝혔어요. 모델 가중치는 제3자 저장소(Hugging Face)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다. 기존 스템은 보관해 두며, 상업 발매용으로는 DAW 등 무손실 외부 WAV 스템 가져오기도 쓸 수 있어요.",
         464, [KimCard, KimData]);
 
     private static readonly Model[] FourStems =
     [
-        new("subroformer", "SubRoformer 48k (고품질 · 207 MB)",
+        new("subroformer", "SubRoformer 48k (고품질 · 207 MB)", "SubRoformer 48k",
+            "MUSDB18-HQ 100곡과 내부 500곡 포함 학습",
+            "결과물 이용 조건은 직접 확인해야 해요. 필요 시 외부 무손실 WAV를 가져오세요.",
             "SubRoformer(arXiv:2611.08130 · 48 kHz 네이티브)는 MIT 가중치이지만, MUSDB18-HQ 100곡과 내부 500곡이 학습 데이터에 포함되어 있어요. 제3자 저장소(Hugging Face, 약 207 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
             207, [("SubRoformer 카드", "https://huggingface.co/archimickey/SubRoformer"), ("체크포인트 · 라이선스 고지", "https://github.com/ArchiMickey/SubRoformer/blob/main/docs/checkpoints.md")]),
-        new("scnet", "SCNet Base (빠름 · 13 MB)",
+        new("scnet", "SCNet Base (빠름 · 13 MB)", "SCNet Base",
+            "MUSDB18-HQ(교육·비상업 데이터셋)로만 학습",
+            "결과물 이용 조건은 직접 확인해야 해요. 필요 시 외부 무손실 WAV를 가져오세요.",
             "SCNet Base ONNX는 MIT 가중치(starrytong/SCNet#35)이지만 MUSDB18-HQ(교육·비상업 데이터셋)로만 학습되었어요. 제3자 저장소(Hugging Face, 약 13 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
             13, [("SCNet Base 카드", "https://huggingface.co/audiojs/scnet"), ScnetLicence]),
-        new("hybrid", "Kim + SCNet-large (하이브리드)",
+        new("hybrid", "Kim + SCNet-large (하이브리드)", "Kim + SCNet-large",
+            "MUSDB18·MoisesDB·MUSDB18-HQ(연구·비상업) 포함 학습",
+            "결과물 이용 조건은 직접 확인해야 해요. 필요 시 외부 무손실 WAV를 가져오세요.",
             "Kim + SCNet-large 하이브리드는 MIT 가중치이지만 학습 데이터에 연구용·비상업용 음원(MUSDB18·MoisesDB·MUSDB18-HQ)이 포함되어 있어요. 제3자 저장소(Hugging Face, 약 509 MB)에서 사용자 선택으로 내려받으며, 결과물의 상업적 이용 적법성 확인 책임은 사용자에게 있습니다.",
             509, [KimCard, KimData, ScnetLicence]),
     ];
@@ -63,17 +71,51 @@ internal sealed class StemsDialog
         return box;
     }
 
-    public async Task SeparateAsync()
+    public async Task SeparateAsync(string? initialMode = null, Action<long?, StemEstimateTarget, string>? onStarted = null)
     {
         var mode = Choice(T("분리 옵션"), T(Vocals.Name), T("4스템 분리"));
+        if (string.Equals(initialMode, "4stems", StringComparison.OrdinalIgnoreCase)) mode.SelectedIndex = 1;
         var four = Choice(T("4스템 모델"), FourStems.Select(m => T(m.Name)).ToArray());
         var fourPart = Column(5, Label(T("4스템 모델"), 13, true), four);
         var quality = Choice(T("품질"), T("빠르게"), T("정밀하게"));
-        var notice = Label("");
-        var size = Label("", 12, color: "AfterTakeSubBrush");
+        double? duration = _host.State?["project"]?["duration"]?.GetValue<double>();
+
+        var modelTitle = Label("", 13, true);
+        var sizeBadgeText = Label("", 11, true, "AfterTakeSoftBrush");
+        var cacheNote = Label("", 11.5, color: "AfterTakeSubBrush");
+        var etaTitle = Label("", 12.5, true);
+        var etaNote = Label("", 11.5, color: "AfterTakeSubBrush");
+        var datasetSummary = Label("", 12.5);
+        var commercialSummary = Label("", 12.5);
+        var notice = Label("", 12, color: "AfterTakeSubBrush");
         var links = Row(14);
         var agree = new CheckBox { Content = Label(T("안내를 확인했고, 결과물의 이용 조건은 제가 확인할게요"), 13, true) };
         AutomationProperties.SetAutomationId(agree, "StemsConsent");
+
+        FrameworkElement SummaryRow(string glyph, string heading, UIElement detail) =>
+            Across(10,
+                (new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Ui.Brush("AfterTakeSubBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) }, 0),
+                (Column(2, Label(T(heading), 11.5, true, "AfterTakeSubBrush"), detail), -1));
+
+        var summaryCard = StudioCard(Column(10,
+            SummaryRow("\uE950", "사용 모델", Column(2,
+                Row(6, modelTitle, StudioWell(sizeBadgeText, 4)),
+                cacheNote)),
+            new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+            SummaryRow("\uE916", "예상 시간", Column(2, etaTitle, etaNote)),
+            new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+            SummaryRow("\uE73E", "학습 데이터", datasetSummary),
+            new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+            SummaryRow("\uE8D6", "상업 발매", commercialSummary)), 14);
+
+        var detailExpander = new Expander
+        {
+            Header = Label(T("모델 출처 · 데이터셋 상세 고지"), 12.5, true),
+            Content = Column(10, notice, links),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = false,
+        };
 
         // Splitting waits for the box: a button that did nothing without it would look broken.
         var dialog = new ContentDialog
@@ -81,10 +123,14 @@ internal sealed class StemsDialog
             Title = T("스템 분리"),
             Content = new ScrollViewer
             {
-                MaxHeight = 540,
-                Content = Column(14, Column(5, Label(T("분리 옵션"), 13, true), mode), fourPart,
+                MaxHeight = 560,
+                Content = Column(12,
+                    Column(5, Label(T("분리 옵션"), 13, true), mode),
+                    fourPart,
                     Column(5, Label(T("품질"), 13, true), quality, Label(T("정밀하게는 곡을 더 촘촘히 겹쳐 나눠 경계가 매끄럽지만, 시간이 두 배쯤 걸려요"), 12, color: "AfterTakeSubBrush")),
-                    StudioCard(Column(9, Label(T("데이터셋 안내"), 13, true), notice, links, size), 14), agree),
+                    summaryCard,
+                    detailExpander,
+                    agree),
             },
             PrimaryButtonText = T("동의하고 나누기"),
             SecondaryButtonText = T("이용 안내 · 고지"),
@@ -95,20 +141,37 @@ internal sealed class StemsDialog
         agree.Unchecked += (_, _) => dialog.IsPrimaryButtonEnabled = false;
 
         Model Chosen() => mode.SelectedIndex == 1 ? FourStems[Math.Max(0, four.SelectedIndex)] : Vocals;
+        StemEstimateTarget Target() => mode.SelectedIndex == 1
+            ? StemEstimateTarget.LocalFour(Chosen().Id)
+            : StemEstimateTarget.LocalVocals;
+
         void ShowNotice()
         {
             var model = Chosen();
+            string q = quality.SelectedIndex == 1 ? "precise" : "fast";
+            var est = StemTimeEstimator.Estimate(Target(), duration, q);
             // Agreed to for one model's terms, not for the next one's.
             agree.IsChecked = false;
             fourPart.Visibility = mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            modelTitle.Text = model.ModelTitle;
+            sizeBadgeText.Text = $"~{model.Megabytes} MB";
+            cacheNote.Text = est.WeightsCached
+                ? T("이 PC 캐시 폴더에 이미 준비되어 있어요")
+                : T("처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@", model.Megabytes, @"%LOCALAPPDATA%\AfterTake\models\");
+            etaTitle.Text = est.ConsentPrimaryText;
+            etaNote.Text = est.WeightsCached
+                ? T("모델이 이미 이 PC에 캐시되어 바로 시작해요")
+                : T("최초 1회 모델 다운로드(%@) 시간은 네트워크에 따라 추가돼요", $"~{model.Megabytes} MB");
+            datasetSummary.Text = T(model.DatasetSummary);
+            commercialSummary.Text = T(model.CommercialSummary);
             notice.Text = T(model.Notice);
-            size.Text = T("처음 한 번만 내려받아요 (약 %lld MB). 저장 위치: %@", model.Megabytes, @"%LOCALAPPDATA%\AfterTake\models\");
             links.Children.Clear();
             foreach (var (text, url) in model.Links)
                 links.Children.Add(new HyperlinkButton { Content = T(text), NavigateUri = new Uri(url), Padding = new Thickness(0) });
         }
         mode.SelectionChanged += (_, _) => ShowNotice();
         four.SelectionChanged += (_, _) => ShowNotice();
+        quality.SelectionChanged += (_, _) => ShowNotice();
         ShowNotice();
 
         ContentDialogResult answer;
@@ -117,11 +180,14 @@ internal sealed class StemsDialog
         await _host.Safe(async () =>
         {
             string kind = mode.SelectedIndex == 1 ? "4stems" : "vocals", how = quality.SelectedIndex == 1 ? "precise" : "fast";
+            var target = Target();
             JsonObject job = Chosen().Id is string model
                 ? _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, model, accept_research_weights = true })
                 : _core.Command(new { type = "SeparateLocalStems", mode = kind, quality = how, accept_research_weights = true });
             _jobs.Begin(T("로컬에서 스템 나누는 중…"));
-            _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
+            long? jobId = EngineJobs.JobOf(job) ?? _jobs.Job;
+            _jobs.Track(jobId);
+            onStarted?.Invoke(jobId, target, how);
             await _host.RefreshStateAsync();
         });
     }
@@ -193,7 +259,7 @@ internal sealed class StemsDialog
         });
     }
 
-    public async Task CustomRunnersAsync()
+    public async Task CustomRunnersAsync(Action<long?, StemEstimateTarget, string, IReadOnlyList<string>?>? onStarted = null)
     {
         var runners = new List<JsonObject>();
         string? currentId = null;
@@ -360,12 +426,16 @@ internal sealed class StemsDialog
         }
 
         var pSep = OutlineButton("audio-separator");
+        pSep.MinHeight = 32; pSep.MinWidth = 110;
         pSep.Click += (_, _) => ApplyPreset("audio-separator", "audio-separator", new[] { "--output_format", "WAV", "--output_dir", "{output_dir}", "{input}" });
         var pDemucs = OutlineButton("Demucs CLI");
+        pDemucs.MinHeight = 32; pDemucs.MinWidth = 110;
         pDemucs.Click += (_, _) => ApplyPreset("Demucs CLI", "demucs", new[] { "-o", "{output_dir}", "{input}" });
         var pPy = OutlineButton(T("Python 스크립트"));
+        pPy.MinHeight = 32; pPy.MinWidth = 110;
         pPy.Click += (_, _) => ApplyPreset(T("Python 스크립트"), "python", new[] { @"C:\path\to\my_split.py", "{input}", "{output_dir}" });
         var pDeformer = OutlineButton(T("DeFormer CLI (비상업)"));
+        pDeformer.MinHeight = 32; pDeformer.MinWidth = 140;
         pDeformer.Click += (_, _) => ApplyPreset(
             T("DeFormer CLI (비상업)"),
             "pixi",
@@ -471,9 +541,13 @@ internal sealed class StemsDialog
         if (await _host.ShowDialogAsync(dialog) != ContentDialogResult.Primary || string.IsNullOrEmpty(runId)) return;
         await _host.Safe(async () =>
         {
+            string[] runnerArgs = Typed(argsBox).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
+            var target = StemEstimateTarget.FromCustomRunner(runId, nameBox.Text.Trim(), exeBox.Text.Trim(), runnerArgs);
             _jobs.Begin(T("커스텀 러너 실행 중: %@", nameBox.Text.Trim()));
             JsonObject job = _core.RunCustomStemRunner(runId);
-            _jobs.Track(EngineJobs.JobOf(job) ?? _jobs.Job);
+            long? jobId = EngineJobs.JobOf(job) ?? _jobs.Job;
+            _jobs.Track(jobId);
+            onStarted?.Invoke(jobId, target, "fast", runnerArgs);
             await _host.RefreshStateAsync();
         });
     }

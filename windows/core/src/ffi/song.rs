@@ -56,6 +56,7 @@ pub enum SongCommand {
     /// 다음 고를 곳.
     OpenNextToChoose,
     DeleteMark { id: String },
+    DeleteMarks { ids: Vec<String> },
     /// 되돌리기 on the deleted-marker panel.
     UndoDelete,
     /// The deleted-marker panel timed out (only its own delete).
@@ -371,7 +372,11 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
         }
         C::DeleteMark { id } => {
             app.delete_mark(&id, deck);
-            json!({"deleted": app.deleted_mark().map(|d| json!({"id": d.mark.id, "number": d.number, "token": d.token}))})
+            json!({"deleted": app.deleted_mark().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
+        }
+        C::DeleteMarks { ids } => {
+            app.delete_marks(&ids, deck);
+            json!({"deleted": app.deleted_mark().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "token": d.token}))})
         }
         C::UndoDelete => {
             app.undo_delete(deck);

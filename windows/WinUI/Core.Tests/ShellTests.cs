@@ -40,13 +40,49 @@ internal static partial class Program
             }
             p.Theme = "light"; p.Save(file);
             p.Theme = "dark"; p.Language = "ja"; p.LibrarySort = "name"; p.LanguagePromptSeen = true;
+            p.LastSeenReleaseNotesVersion = "0.2.0";
             p.Save(file);
             var loaded = AppPreferences.Load(file);
             Check(loaded.Theme == "dark" && loaded.LibrarySort == "name" && loaded.Language == "ja" && loaded.GuidesSeen.Count == 1 &&
-                loaded.LibraryTourSeen && loaded.SpotlightTourSeen && loaded.LanguagePromptSeen, "Atomic replace and round trip");
-            Check(File.ReadAllText(file).Contains("\"library_tour_seen\"") && Directory.GetFiles(root).Length == 1, "Wire keys and temp cleanup");
-            File.WriteAllText(file, """{"theme":"blue","language":"bad","guides_seen":null}""");
-            Check(AppPreferences.Load(file) is { Language: "system", Theme: "system", GuidesSeen.Count: 0 }, "Invalid settings");
+                loaded.LibraryTourSeen && loaded.SpotlightTourSeen && loaded.LanguagePromptSeen &&
+                loaded.LastSeenReleaseNotesVersion == "0.2.0", "Atomic replace and round trip");
+            Check(File.ReadAllText(file).Contains("\"library_tour_seen\"") && File.ReadAllText(file).Contains("\"last_seen_release_notes_version\"") && Directory.GetFiles(root).Length == 1, "Wire keys and temp cleanup");
+            File.WriteAllText(file, """{"theme":"blue","language":"bad","guides_seen":null,"last_seen_release_notes_version":"  "}""");
+            Check(AppPreferences.Load(file) is { Language: "system", Theme: "system", GuidesSeen.Count: 0, LastSeenReleaseNotesVersion: null }, "Invalid settings");
+
+            // ReleaseNotesCatalog launch policy
+            Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", null, hasExistingUserHistory: false, isShowingFirstLaunchLanguage: false, suppressed: false).Kind == ReleaseNotesLaunchKind.RecordSilently, "Fresh install records release notes silently");
+            Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", null, hasExistingUserHistory: true, isShowingFirstLaunchLanguage: false, suppressed: false) is { Kind: ReleaseNotesLaunchKind.PresentAndRecord, Version: "0.2.0" }, "Existing user upgrading from 0.1.0 sees 0.2.0 notes");
+            Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", "0.2.0", hasExistingUserHistory: true, isShowingFirstLaunchLanguage: false, suppressed: false).Kind == ReleaseNotesLaunchKind.None, "Same version skips release notes");
+            Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", "0.1.0", hasExistingUserHistory: true, isShowingFirstLaunchLanguage: false, suppressed: true).Kind == ReleaseNotesLaunchKind.None, "Suppressed test/self-check never shows release notes");
+            Check(ReleaseNotesCatalog.EvaluateLaunch("0.2.0", "0.1.0", hasExistingUserHistory: true, isShowingFirstLaunchLanguage: true, suppressed: false).Kind == ReleaseNotesLaunchKind.PresentAndRecord, "Upgrading with seen version shows notes");
+            Check(ReleaseNotesCatalog.CompareVersions("0.10.0", "0.2.0") > 0 && ReleaseNotesCatalog.HasNotes("v0.2.0") && !ReleaseNotesCatalog.HasNotes("9.9.9"), "ReleaseNotesCatalog version helpers");
+            var notesEntries = ReleaseNotesCatalog.Entries("0.2.0");
+            Check(notesEntries.Primary.Version == "0.2.0" && notesEntries.Primary.Items.Count == 6 && notesEntries.Previous.Count == 1 && notesEntries.Previous[0].Version == "0.1.0", "ReleaseNotesCatalog v0.2.0 has 6 items and v0.1.0 previous entry");
+
+            // StemTimeEstimator and StemProgressTracker
+            string cacheRoot = Directory.CreateDirectory(Path.Combine(root, "models")).FullName;
+            var voxEst = StemTimeEstimator.Estimate(StemEstimateTarget.LocalVocals, 180.0, "fast", cacheRoot: cacheRoot);
+            var voxPrecise = StemTimeEstimator.Estimate(StemEstimateTarget.LocalVocals, 180.0, "precise", cacheRoot: cacheRoot);
+            var refEst = StemTimeEstimator.Estimate(StemEstimateTarget.LocalFour("scnet"), null, "fast", cacheRoot: cacheRoot);
+            Check(!voxEst.WeightsCached && voxEst.MinSeconds > 0 && voxPrecise.MaxSeconds > voxEst.MaxSeconds && refEst.UsesReferenceSongDuration, "StemTimeEstimator uncached, precise > fast, reference duration");
+            Directory.CreateDirectory(Path.Combine(cacheRoot, "kim-melband-roformer-onnx"));
+            File.WriteAllBytes(Path.Combine(cacheRoot, "kim-melband-roformer-onnx", "mel-roformer.fp16.onnx"), [1]);
+            File.WriteAllBytes(Path.Combine(cacheRoot, "kim-melband-roformer-onnx", "LICENSE"), [1]);
+            Check(StemTimeEstimator.AreWeightsCached(StemEstimateTarget.LocalVocals, cacheRoot), "StemTimeEstimator detects cached ONNX vocals weights");
+            Check(StemProgressTracker.ParsePercent("12스텝 분리 중... 42.5%, (50/116)") == 42.5, "StemProgressTracker parses percent followed by comma");
+            var tracker = new StemProgressTracker();
+            var t0 = new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero);
+            tracker.Reset(t0);
+            tracker.ObservePercent(20.0, t0.AddSeconds(10));
+            Check(tracker.SmoothedRemainingSeconds is double rem && rem > 35 && rem < 45, "StemProgressTracker estimates remaining seconds");
+            tracker.ObservePercent(null, t0.AddSeconds(12));
+            Check(!tracker.EnteredPostProgressPhase, "StemProgressTracker stays in progress below 90%");
+            tracker.ObservePercent(95.0, t0.AddSeconds(40));
+            tracker.ObservePercent(null, t0.AddSeconds(42));
+            Check(tracker.EnteredPostProgressPhase && tracker.SmoothedRemainingSeconds is null, "StemProgressTracker clears ETA in post-progress phase");
+            tracker.ObservePercent(10.0, t0.AddSeconds(45));
+            Check(tracker.SmoothedRemainingSeconds is null && !tracker.EnteredPostProgressPhase, "StemProgressTracker resets cleanly on percentage drop");
             File.WriteAllText(file, "{");
             Check(AppPreferences.Load(file).LibrarySort == "recent", "Corrupt settings");
 

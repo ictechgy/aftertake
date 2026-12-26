@@ -761,10 +761,12 @@ function Require-Button([int]$ProcessId, [string[]]$ExactNames, [string[]]$Conta
     return $b
 }
 
-# Phase 1 can open a song in Easy mode. Never toggle an already open detail or manual section.
+# Detail toggle keeps its label when open, so look for Spectrogram first before opening Detail.
 function Require-SpectrumButton([int]$ProcessId) {
     $spectrum = @($S_SPECTRUM, 'Spectrogram')
     $detail = @($S_DETAIL, 'Detail')
+    $button = Wait-Button -ProcessId $ProcessId -ExactNames $spectrum -TimeoutMs 1500
+    if ($null -ne $button) { return $button }
     $button = Require-Button -ProcessId $ProcessId -ExactNames ($spectrum + $detail)
     if ($detail -contains (Get-SafeName $button)) {
         Invoke-Button $button
@@ -984,8 +986,14 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             $markBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:02') -TimeoutMs 4000
             $markersBefore = Get-SafeName (Require-ShellControl $proc.Id 'Pane.Marks')
             Invoke-Button $markBtn 450
-            Expand-ManualTools $proc.Id
-            $noteBox = Require-Edit $proc.Id 'MarkNote'
+            $noteBox = $null
+            foreach ($item in (Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Edit))) {
+                if ((Get-SafeAutomationId $item) -eq 'MarkNote') { $noteBox = $item; break }
+            }
+            if ($null -eq $noteBox) {
+                Expand-ManualTools $proc.Id
+                $noteBox = Require-Edit $proc.Id 'MarkNote'
+            }
             [QaUtil]::ForceForeground($hwnd)
             Start-Sleep -Milliseconds 150
             try { $noteBox.SetFocus() } catch { }
@@ -1065,9 +1073,14 @@ function Run-LiveGuiQA([string]$ExePath, $Environment) {
             Invoke-Button $retakeSongBtn 600
             $retakeMarkBtn = Require-Button -ProcessId $proc.Id -ExactNames @() -ContainsNames @('00:01') -TimeoutMs 6000
             Invoke-Button $retakeMarkBtn 400
-            # Some markers expose Retake directly. For the rest it lives inside Manual.
+            # Some markers expose Retake directly. For the rest it lives inside DirectEdit or Manual.
             if ($null -eq (Find-Button -ProcessId $proc.Id -ExactNames $RetakeNames)) {
-                Expand-ManualTools $proc.Id
+                $directBtn = $null
+                foreach ($item in (Find-ElementsByType $proc.Id ([System.Windows.Automation.ControlType]::Button))) {
+                    if ((Get-SafeAutomationId $item) -eq 'DirectEdit') { $directBtn = $item; break }
+                }
+                if ($null -ne $directBtn) { Invoke-Button $directBtn 350 }
+                else { Expand-ManualTools $proc.Id }
             }
             $openRetakeBtn = Require-Button -ProcessId $proc.Id -ExactNames $RetakeNames -TimeoutMs 5000
             Invoke-Button $openRetakeBtn 500

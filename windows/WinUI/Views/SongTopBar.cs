@@ -232,15 +232,20 @@ public sealed partial class MainWindow
 
     private FrameworkElement BuildStageControls()
     {
-        var detail = OutlineButton(T(_detailStage ? "정밀 닫기" : "정밀 보기"), () => _ = Safe(ToggleDetailStageAsync));
+        var detail = OutlineButton(T("정밀 보기"), () => _ = Safe(ToggleDetailStageAsync));
+        if (_detailStage)
+        {
+            detail.Background = Ui.Brush("AfterTakeSelectedBrush");
+            detail.BorderBrush = Ui.Brush("AfterTakeInkBrush");
+            detail.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        }
+        AutomationProperties.SetAutomationId(detail, "DetailToggle");
         ToolTipService.SetToolTip(detail, "Ctrl+0");
-        var menu = new MenuFlyout();
-        menu.Items.Add(MenuItem(T("스템 분리"), SeparateStemsAsync));
-        menu.Items.Add(MenuItem(T("외부 스템 가져오기"), ImportExternalStemsAsync));
-        menu.Items.Add(MenuItem(T("커스텀 스템 러너…"), ShowCustomStemRunnersAsync));
-        if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
-            menu.Items.Add(MenuItem(T("이전 스템 되돌리기 (%@)", BackupLabel(_state["stems"]!["backup"])), RestoreStemsAsync));
-        _stemsButton = MenuButton(T("스템 분리"), menu);
+
+        var flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+        flyout.Opening += (_, _) => flyout.Content = BuildStemsQuickContent(flyout);
+        _stemsButton = MenuButton(T("스템 분리"), flyout);
+        AutomationProperties.SetAutomationId(_stemsButton, "StemsButton");
         var row = Row(6, detail, _stemsButton);
         if (_state?["stems"]?["has_stems"]?.GetValue<bool>() == true) row.Children.Add(PillBadge(StemProvenance(_state["stems"]!)));
         if (_detailStage)
@@ -292,6 +297,107 @@ public sealed partial class MainWindow
     }
 
     private Button? _stemsButton;
+
+    private FrameworkElement BuildStemsQuickContent(Flyout flyout)
+    {
+        double? duration = _state?["project"]?["duration"]?.GetValue<double>();
+        var body = Column(10);
+        body.Width = 304;
+        body.Padding = new Thickness(2);
+
+        if (_stemsJobId is not null && _jobs.Busy)
+        {
+            double? pct = _jobs.Percent;
+            body.Children.Add(Across(8,
+                (new ProgressRing { IsActive = true, Width = 16, Height = 16 }, 0),
+                (Label(T("스템 나누는 중…"), 13.5, true), -1),
+                (pct is double p ? Label($"{p:0}%", 12.5, true, "AfterTakeWaveNowBrush") : new Border(), 0)));
+            body.Children.Add(new ProgressBar { Height = 5, IsIndeterminate = pct is null, Value = pct ?? 0 });
+            if (!string.IsNullOrEmpty(_jobs.Progress))
+                body.Children.Add(Caption(_jobs.Progress));
+            if (_jobs.RemainingHint is string eta)
+                body.Children.Add(Caption(eta));
+            var cancel = OutlineButton(T("분리 취소"), () =>
+            {
+                flyout.Hide();
+                _jobs.Cancel();
+                UpdateFooter();
+                UpdateStemsHud();
+            });
+            cancel.HorizontalAlignment = HorizontalAlignment.Stretch;
+            body.Children.Add(cancel);
+            return body;
+        }
+
+        Button ActionRow(string glyph, string title, string? subtitle, string? badge, Func<Task> action, bool enabled = true)
+        {
+            var texts = subtitle is null ? Column(0, Label(title, 13, true)) : Column(1, Label(title, 13, true), Caption(subtitle));
+            var btn = QuietButton("", () =>
+            {
+                flyout.Hide();
+                _ = Safe(action);
+            });
+            btn.IsEnabled = enabled;
+            btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+            btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            btn.Padding = new Thickness(8, 6, 8, 6);
+            btn.Content = Across(10,
+                (new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Ui.Brush(enabled ? "AfterTakeInkBrush" : "AfterTakeSubBrush") }, 0),
+                (texts, -1),
+                (badge is null ? new Border() : Caption(badge), 0));
+            return btn;
+        }
+
+        body.Children.Add(Column(2,
+            Label(T("스템 분리"), 14, true),
+            Caption(T("보컬·악기를 따로 듣고 한 파트만 다듬어요"))));
+
+        var localCard = Column(2);
+        string voxEta = StemTimeEstimator.Estimate(StemEstimateTarget.LocalVocals, duration, "fast").CompactBadgeText;
+        string fourEta = StemTimeEstimator.Estimate(StemEstimateTarget.LocalFour("subroformer"), duration, "fast").CompactBadgeText;
+        localCard.Children.Add(ActionRow("\uE720", T("보컬 · 반주 분리"), T("목소리와 반주 2개로 빠르게 나눠요"), voxEta, () => SeparateStemsAsync("vocals")));
+        localCard.Children.Add(ActionRow("\uE81E", T("4스템 분리"), T("보컬 · 드럼 · 베이스 · 그 밖"), fourEta, () => SeparateStemsAsync("4stems")));
+        localCard.Children.Add(ActionRow("\uE81E", T("6스템 분리"), T("Apple Silicon Mac에서만 나눌 수 있어요"), T("연구용"), () => Task.CompletedTask, enabled: false));
+        body.Children.Add(Label(T("이 PC에서 나누기"), 12, true, "AfterTakeSubBrush"));
+        body.Children.Add(StudioCard(localCard, 6));
+
+        var toolsCard = Column(2);
+        toolsCard.Children.Add(ActionRow("\uE838", T("스템 가져오기…"), T("WAV · 폴더 · Suno ZIP"), null, ImportExternalStemsAsync));
+        toolsCard.Children.Add(ActionRow("\uE80A", T("12스템 외부 러너…"), T("커스텀 스템 러너…"), null, ShowCustomStemRunnersAsync));
+        try
+        {
+            if (_core.ListStemRunners()["runners"] is JsonArray runners)
+            {
+                foreach (JsonObject runner in runners.OfType<JsonObject>().Take(3))
+                {
+                    string? rid = runner["id"]?.GetValue<string>();
+                    if (string.IsNullOrWhiteSpace(rid)) continue;
+                    string rname = runner["name"]?.GetValue<string>() ?? rid;
+                    string exe = runner["executable"]?.GetValue<string>() ?? "";
+                    string[] args = (runner["args"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToArray() ?? [];
+                    string rEta = StemTimeEstimator.Estimate(StemEstimateTarget.FromCustomRunner(rid, rname, exe, args), duration, "fast", args).CompactBadgeText;
+                    string capturedId = rid;
+                    string capturedName = rname;
+                    toolsCard.Children.Add(ActionRow("\uE756", rname, null, rEta, async () =>
+                    {
+                        _jobs.Begin(T("커스텀 러너 실행 중: %@", capturedName));
+                        JsonObject job = _core.RunCustomStemRunner(capturedId);
+                        TrackStemsJob(EngineJobs.JobOf(job), StemEstimateTarget.FromCustomRunner(capturedId, capturedName, exe, args), "fast", args);
+                        await RefreshStateAsync();
+                    }));
+                }
+            }
+        }
+        catch (CoreException) { }
+        body.Children.Add(Label(T("가져오기 · 외부 도구"), 12, true, "AfterTakeSubBrush"));
+        body.Children.Add(StudioCard(toolsCard, 6));
+
+        if (_state?["stems"]?["can_restore_backup"]?.GetValue<bool>() == true)
+            body.Children.Add(ActionRow("\uE7A7", T("이전 스템 되돌리기 (%@)", BackupLabel(_state["stems"]!["backup"])), null, null, RestoreStemsAsync));
+
+        body.Children.Add(Caption(T("무료 · 실행 전 데이터셋 안내")));
+        return body;
+    }
 
     /// <summary>The kept set comes back over the one in use, so both are shown before it does.</summary>
     private async Task RestoreStemsAsync()

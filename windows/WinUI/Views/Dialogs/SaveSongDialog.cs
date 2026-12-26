@@ -1,0 +1,224 @@
+// SaveSongDialog.cs: clean save/export dialog matching Mac v0.2.0 SaveSongSheet.
+
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using AfterTake.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+using static AfterTake.Core.Strings;
+using static AfterTake.StudioUi;
+
+namespace AfterTake;
+
+internal sealed record SaveSongOutcome(bool SaveToFolder, bool PreviewInApp, string? Destination, bool AllowStale, JsonObject? UpdatedSettings);
+
+internal static class SaveSongDialog
+{
+    public static async Task<SaveSongOutcome?> ShowAsync(IWorkbench host, JsonObject state)
+    {
+        var marks = (state["marks"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+        int chosenCount = marks.Count(m => m["chosen"]?.GetValue<string>() is { Length: > 0 } c && c != "original");
+        string missingNums = string.Join(", ", (state["missing_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
+        string staleNums = string.Join(", ", (state["stale_chosen_marks"] as JsonArray ?? []).Select(n => n!.GetValue<int>()));
+        string unchosenNums = string.Join(", ", marks.Where(m => m["state"]?.GetValue<string>() == "fixes").Select(m => m["number"]?.GetValue<int>()));
+        string songTitle = Strings.Render(state["project"]?["title"]) ?? "AfterTake";
+
+        var draft = (state["master_settings"] as JsonObject)?.DeepClone().AsObject() ?? new JsonObject
+        {
+            ["loudness"] = true,
+            ["target"] = -14.0,
+            ["ceiling"] = -1.0,
+            ["loudness_mode"] = "loudnorm_dynamic",
+            ["denoise"] = false,
+            ["soften"] = false,
+            ["polish"] = false,
+        };
+        bool originalDiffers = false;
+
+        string defaultFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
+        if (string.IsNullOrWhiteSpace(defaultFolder) || !Directory.Exists(defaultFolder))
+            defaultFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrWhiteSpace(defaultFolder) || !Directory.Exists(defaultFolder))
+            defaultFolder = UserFolders.Roaming;
+        string selectedFolder = defaultFolder;
+
+        bool allowStale = false;
+        bool missingBlocked = missingNums.Length > 0;
+        bool staleBlocked = staleNums.Length > 0;
+
+        var checklistBtn = OutlineButton(T("발매 전 점검표…"), () => _ = host.Safe(() => new ChecklistDialog(host).ShowAsync()));
+        var head = Across(8,
+            (Label(T("고친 곡 저장하기"), 17, true), -1),
+            (checklistBtn, 0));
+
+        var intro = Label(chosenCount > 0
+            ? T("마커에서 고른 수정 %lld곳을 원곡과 자연스럽게 합친 뒤 새 파일로 저장해요. 원본 프로젝트는 바뀌지 않아요.", chosenCount)
+            : T("원곡에 아래 전체 다듬기와 음량을 적용해 새 파일로 저장해요. 원본 프로젝트는 바뀌지 않아요."), 12.5, color: "AfterTakeSubBrush");
+
+        var content = Column(12, head, intro);
+        content.MinWidth = 460;
+
+        if (missingBlocked)
+        {
+            content.Children.Add(StudioCard(Label(
+                T("마커 %@의 수정본 파일이 없어요. 다시 만들거나 원본으로 대체해야 저장할 수 있어요.", missingNums),
+                12, true, "AfterTakeAccentTextBrush"), 10));
+        }
+
+        ContentDialog? dialog = null;
+        void RefreshButtons()
+        {
+            if (dialog is null) return;
+            bool blocked = missingBlocked || (staleBlocked && !allowStale);
+            dialog.IsPrimaryButtonEnabled = !blocked;
+            dialog.IsSecondaryButtonEnabled = !blocked;
+        }
+
+        if (staleBlocked)
+        {
+            var allowCheck = new CheckBox
+            {
+                Content = Label(T("예전 위치/설정으로 만든 수정본 그대로 저장"), 12),
+                IsChecked = false,
+            };
+            allowCheck.Checked += (_, _) => { allowStale = true; RefreshButtons(); };
+            allowCheck.Unchecked += (_, _) => { allowStale = false; RefreshButtons(); };
+            content.Children.Add(StudioCard(Column(8,
+                Label(T("마커 %@의 위치나 설정이 바뀐 뒤 이펙트 수정본을 다시 만들지 않았어요. 지금 저장하면 예전 위치·설정의 소리가 들어가요. 다시 만들거나, 예전 수정본 그대로 저장한다고 골라야 저장할 수 있어요.", staleNums),
+                    12, true, "AfterTakeAccentTextBrush"),
+                allowCheck), 10));
+        }
+
+        if (unchosenNums.Length > 0)
+        {
+            content.Children.Add(Label(T("수정본을 아직 고르지 않은 마커(%@)는 원본 그대로 저장돼요.", unchosenNums), 12, color: "AfterTakeAccentTextBrush"));
+        }
+
+        // Loudness & polish card
+        var hintText = Label("", 11.5, color: "AfterTakeSubBrush");
+        int CurrentPreset()
+        {
+            if (draft["loudness"]?.GetValue<bool>() != true) return 2;
+            double target = draft["target"]?.GetValue<double>() ?? -14.0;
+            double ceiling = draft["ceiling"]?.GetValue<double>() ?? -1.0;
+            string mode = draft["loudness_mode"]?.GetValue<string>() ?? "loudnorm_dynamic";
+            if (mode == "loudnorm_dynamic" && Math.Abs(ceiling - (-1.0)) < 0.05)
+            {
+                if (Math.Abs(target - (-14.0)) < 0.05) return 0;
+                if (Math.Abs(target - (-11.0)) < 0.05) return 1;
+            }
+            return 3;
+        }
+        void UpdateLoudnessHint()
+        {
+            hintText.Text = CurrentPreset() switch
+            {
+                0 => T("YouTube·Spotify·Apple Music에 알맞은 크기(-14 LUFS)로 맞춰요"),
+                1 => T("소리를 조금 더 또렷하고 크게(-11 LUFS) 키워요"),
+                2 => T("음량 크기는 건드리지 않고 원래 볼륨 그대로 저장해요"),
+                _ => string.Create(CultureInfo.InvariantCulture, $"{draft["target"]?.GetValue<double>() ?? -14.0:0.0} LUFS · {draft["ceiling"]?.GetValue<double>() ?? -1.0:0.0} dBTP"),
+            };
+        }
+
+        var presetHost = new Border();
+        void RebuildPresets()
+        {
+            int idx = CurrentPreset();
+            string[] items = idx == 3
+                ? [T("음원 사이트 표준"), T("조금 크게"), T("원곡 크기 유지"), T("직접 설정됨")]
+                : [T("음원 사이트 표준"), T("조금 크게"), T("원곡 크기 유지")];
+            presetHost.Child = SegmentedControl(items, idx, chosen =>
+            {
+                switch (chosen)
+                {
+                    case 0:
+                        draft["loudness"] = true;
+                        draft["target"] = -14.0;
+                        draft["ceiling"] = -1.0;
+                        draft["loudness_mode"] = "loudnorm_dynamic";
+                        break;
+                    case 1:
+                        draft["loudness"] = true;
+                        draft["target"] = -11.0;
+                        draft["ceiling"] = -1.0;
+                        draft["loudness_mode"] = "loudnorm_dynamic";
+                        break;
+                    case 2:
+                        draft["loudness"] = false;
+                        break;
+                    default:
+                        return;
+                }
+                originalDiffers = true;
+                UpdateLoudnessHint();
+                RebuildPresets();
+            });
+        }
+        UpdateLoudnessHint();
+        RebuildPresets();
+
+        CheckBox PolishBox(string field, string label)
+        {
+            var cb = new CheckBox { Content = T(label), IsChecked = draft[field]?.GetValue<bool>() == true };
+            cb.Checked += (_, _) => { draft[field] = true; originalDiffers = true; };
+            cb.Unchecked += (_, _) => { draft[field] = false; originalDiffers = true; };
+            return cb;
+        }
+        content.Children.Add(StudioCard(Column(10,
+            Label(T("음량 크기"), 12.5, true),
+            Horizontal(presetHost),
+            hintText,
+            new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+            Column(4,
+                PolishBox("denoise", "전체 배경 잡음 정리"),
+                PolishBox("soften", "날카로운 고음 부드럽게"),
+                PolishBox("polish", "차가운 쇠맛·기계음 다듬기"))), 12));
+
+        // Format & destination folder card
+        var folderTitle = Label(T("저장 위치: %@", Path.GetFileName(selectedFolder) is { Length: > 0 } n ? n : selectedFolder), 12, true);
+        var folderPath = Label(selectedFolder, 11, color: "AfterTakeSubBrush");
+        folderPath.TextWrapping = TextWrapping.NoWrap;
+        var changeFolder = OutlineButton(T("폴더 바꾸기…"));
+        changeFolder.Click += async (_, _) =>
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, host.WindowHandle);
+            if (await picker.PickSingleFolderAsync() is { Path.Length: > 0 } picked)
+            {
+                selectedFolder = picked.Path;
+                folderTitle.Text = T("저장 위치: %@", Path.GetFileName(selectedFolder) is { Length: > 0 } fn ? fn : selectedFolder);
+                folderPath.Text = selectedFolder;
+            }
+        };
+        content.Children.Add(StudioCard(Column(10,
+            Across(8, (Label(T("기본 파일: 고음질 WAV (24비트)"), 12.5, true), -1), (PillBadge(T("항상 저장")), 0)),
+            new Border { Height = 1, Background = Ui.Brush("AfterTakeHairlineBrush") },
+            Across(8, (Column(2, folderTitle, folderPath), -1), (changeFolder, 0)),
+            Label(T("고른 폴더 안에 새 폴더(%@-날짜)를 만들어 오디오, 가사, 작업 기록을 함께 저장해요.", songTitle), 11.5, color: "AfterTakeSubBrush")), 12));
+
+        dialog = new ContentDialog
+        {
+            Title = T("고친 곡 저장하기"),
+            Content = new ScrollViewer { Content = content, MaxHeight = 560 },
+            PrimaryButtonText = T("이 폴더에 저장"),
+            SecondaryButtonText = T("앱 안에서 먼저 들어보기"),
+            CloseButtonText = T("취소"),
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        RefreshButtons();
+
+        ContentDialogResult answer = await host.ShowDialogAsync(dialog);
+        if (answer == ContentDialogResult.Primary)
+            return new SaveSongOutcome(true, false, selectedFolder, allowStale, originalDiffers ? draft : null);
+        if (answer == ContentDialogResult.Secondary)
+            return new SaveSongOutcome(false, true, null, allowStale, originalDiffers ? draft : null);
+        return null;
+    }
+}

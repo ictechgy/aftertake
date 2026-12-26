@@ -1,9 +1,7 @@
 // EngineJobs.cs: the engine job the window follows, and who waits for one to end.
 
 using System;
-using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using AfterTake.Core;
 using System.IO;
 
@@ -17,6 +15,8 @@ internal sealed class EngineJobs
 {
     private readonly AfterTakeCoreClient _core;
     private Action<JsonObject>? _retakeDone;
+
+    public StemProgressTracker ProgressTracker { get; } = new();
 
     public EngineJobs(AfterTakeCoreClient core)
     {
@@ -39,6 +39,7 @@ internal sealed class EngineJobs
     {
         Progress = progress;
         Busy = true;
+        ProgressTracker.Reset(DateTimeOffset.UtcNow);
     }
 
     /// <summary>The job to follow from here on (null: whichever speaks next).</summary>
@@ -51,20 +52,14 @@ internal sealed class EngineJobs
         Progress = ev["line"]?.GetValue<string>() ?? "";
         Busy = true;
         Job = ev["job"]?.GetValue<long>() ?? Job;
+        ProgressTracker.ObservePercent(StemProgressTracker.ParsePercent(Progress), DateTimeOffset.UtcNow);
         return true;
     }
 
     /// <summary>The percentage in the progress line ("… 42.5% …"), when it has one.</summary>
-    public double? Percent
-    {
-        get
-        {
-            Match percent = Regex.Match(Progress, @"(?<value>\d+(?:\.\d+)?)%");
-            if (percent.Success && double.TryParse(percent.Groups["value"].Value, CultureInfo.InvariantCulture, out double value))
-                return Math.Clamp(value, 0, 100);
-            return null;
-        }
-    }
+    public double? Percent => StemProgressTracker.ParsePercent(Progress);
+
+    public string? RemainingHint => ProgressTracker.RemainingHint;
 
     /// <summary>An <c>engine_done</c> event. True when it ends the job followed (or none was followed): the
     /// footer goes quiet. Another job's end leaves the followed one as it is.</summary>
@@ -75,6 +70,7 @@ internal sealed class EngineJobs
         {
             Busy = false;
             Job = null;
+            ProgressTracker.Reset(DateTimeOffset.UtcNow);
             Progress = ev["ok"]?.GetValue<bool>() == true ? Strings.T("작업이 끝났어요") :
                 ErrorMessage(ev["error"]?["code"]?.GetValue<string>());
         }

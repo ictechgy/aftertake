@@ -19,6 +19,7 @@
       "Shortcuts": "the shortcut list",
       "Phone": "the phone link notice",
       "Notices": "terms and licences",
+      "ReleaseNotes": "release notes dialog",
       "AiSetup": "connect an AI tool"
     },
     "windows/WinUI/Views/SongTopBar.cs": {
@@ -26,6 +27,8 @@
       "Play": "play or pause",
       "AbSwitch": "original or fix",
       "Save": "save the fixed song",
+      "DetailToggle": "toggle detail stage",
+      "StemsButton": "open stems quick popover",
       "FoldTakes": "show every fix of the open marker on the timeline, or only the one being compared",
       "Notes": "show the notes on the timeline",
       "NotePart": "choose whose notes are shown"
@@ -39,7 +42,12 @@
       "MasterStatus": "how the finished song is coming along",
       "MakeMaster": "make the finished song",
       "Master.": "one switch for each setting of the finished song",
-      "MakeCodecs": "make the streaming previews"
+      "MakeCodecs": "make the streaming previews",
+      "EditMarks": "enter bulk marker delete mode",
+      "AddMark": "add a marker",
+      "SelectAllMarks": "select or clear all markers in edit mode",
+      "DeleteSelectedMarks": "delete selected markers in edit mode",
+      "DoneEditMarks": "exit bulk marker delete mode"
     },
     "windows/WinUI/Views/MarkerDetail.cs": {
       "BackToMarks": "close the marker",
@@ -56,7 +64,8 @@
       "AddRequest": "leave a request for the AI tool",
       "CopyRequest": "copy the request",
       "CancelRequest": "take the request back",
-      "RequestStatus": "whether the request was read"
+      "RequestStatus": "whether the request was read",
+      "DirectEdit": "open direct effect edit subpage"
     },
     "windows/WinUI/Views/Notices.cs": {
       "SavingStopped": "saving stopped, and why"
@@ -74,6 +83,9 @@
     },
     "windows/WinUI/Views/BeatPianoRoll.cs": {
       "Beat.Clip": "which clip the piano roll shows"
+    },
+    "windows/WinUI/MainWindow.cs": {
+      "CreateBandMark": "create marker from spectrogram band selection"
     }
   }
 }

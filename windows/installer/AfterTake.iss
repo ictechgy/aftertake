@@ -3,7 +3,7 @@
 ; Keep this file 7-bit ASCII so ISCC compiles it consistently across code pages.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.0"
 #endif
 #ifndef MyAppBuild
   #define MyAppBuild "1"

@@ -472,6 +472,15 @@ internal static partial class Program
                 state = core.GetAppState();
                 Check(state["marks"]![0]!["kind"]!.GetValue<string>() == "noise", "Undo puts the kind back");
                 Check(state["undo"]!["can_redo"]!.GetValue<bool>(), "and Redo can bring it again");
+                string m2 = core.MarkRange(1.0, 1.2)!;
+                string m3 = core.MarkRange(1.4, 1.6)!;
+                JsonObject batchDel = core.DeleteMarks([id!, m2, m3]);
+                Check(batchDel["deleted"]?["count"]?.GetValue<int>() == 3 && core.GetAppState()["marks"]!.AsArray().Count == 0, "DeleteMarks removes all 3 marks atomically");
+                Check(core.Undo() && core.GetAppState()["marks"]!.AsArray().Count == 3, "Undo restores batch DeleteMarks in one step");
+                Check(core.Redo() && core.GetAppState()["marks"]!.AsArray().Count == 0, "Redo re-deletes batch DeleteMarks in one step");
+                Check(core.Undo() && core.GetAppState()["marks"]!.AsArray().Count == 3, "Undo restores batch again");
+                core.DeleteMarks([m2, m3]);
+                Check(core.GetAppState()["marks"]!.AsArray().Count == 1, "Cleanup extra test marks");
                 JsonObject sheet = core.ReleaseChecklist();
                 JsonArray rows = sheet["rows"]!.AsArray();
                 Check(rows.Count == 6, $"ReleaseChecklist: {rows.Count} rows");

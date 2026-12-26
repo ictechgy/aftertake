@@ -405,4 +405,51 @@ T: "dict[str, tuple[str, str, str]]" = {
         "用“详细视图 (⌘0)”展开放大波形、对比轨和频谱图。收起后所有操作都会保留，随时点同一个按钮即可恢复。旁的“分离分轨”用于拆分人声和乐器。",
     ),
     "파일 가져오기…": ("Import files…", "ファイルを取り込む…", "导入文件…"),
+    # Windows v0.2.0 UI parity: Windows-specific release notes, PC cache wording, and quick stems popover heading.
+    "이 PC에서 나누기": ("Split on this PC", "このPCで分離", "在此电脑上分离"),
+    "이 PC 캐시 폴더에 이미 준비되어 있어요": (
+        "Already cached on this PC",
+        "このPCのキャッシュフォルダーに準備済みです",
+        "已缓存在此电脑中",
+    ),
+    "모델이 이미 이 PC에 캐시되어 바로 시작해요": (
+        "The model is already cached on this PC and starts right away",
+        "モデルはこのPCにキャッシュ済みのため、すぐに開始します",
+        "模型已缓存在此电脑上，可立即开始",
+    ),
+    "마커 편집과 스템 분리 진행 안내를 더 직관적으로 다듬고, Windows GPU 가속 안내와 이어받기를 더했어요.": (
+        "Streamlined marker editing and stem separation progress, with Windows GPU guidance and resumable external runner downloads.",
+        "マーカー編集とステム分離の進捗表示をより分かりやすく整え、Windows GPU 案内とレジューム対応を追加しました。",
+        "优化了标记编辑与分轨进度提示，并新增 Windows GPU 说明与外部工具断点续传。",
+    ),
+    "목록 ‘편집’으로 여러 마커를 한 번에 지우거나 Ctrl+Z로 복구하고, 스펙트로그램에서 네모 영역을 고르면 ‘이 영역 마커 만들기’ 바가 바로 떠요.": (
+        "Use Edit in the marker list to delete multiple markers at once or restore with Ctrl+Z, and drag a box on the spectrogram to reveal the Create Marker bar.",
+        "一覧の「編集」で複数マーカーを一括削除したり Ctrl+Z で復元でき、スペクトログラム上で範囲を囲むと「この範囲でマーカー作成」バーが表示されます。",
+        "在标记列表点击“编辑”可批量删除标记或用 Ctrl+Z 恢复，在频谱图框选区域后会直接显示“为此区域创建标记”工具条。",
+    ),
+    "곡 점검 상태를 화면 가운데 카드로 또렷하게 보여 주고, 상단 ‘스템 분리’ 메뉴에서 보컬·4스템과 파일 가져오기를 바로 실행해요.": (
+        "Shows song checkup status in a centered card and lets you launch vocal/4-stem splits and imports straight from the top Stems menu.",
+        "曲チェックの状態を画面中央のカードで見やすく表示し、上部の「ステム分離」メニューからボーカル・4ステム分離や読み込みをすぐ実行できます。",
+        "在画面中央卡片中清晰展示歌曲检查状态，并可通过顶部“分轨分离”菜单直接发起人声/四分轨分离与导入。",
+    ),
+    "DirectML GPU 스템 분리 & 외부 러너 이어받기": (
+        "DirectML GPU stems & resumable runner downloads",
+        "DirectML GPU ステム分離と外部ランナーのレジューム対応",
+        "DirectML GPU 分轨与外部工具断点续传",
+    ),
+    "실시간 진행률·오류 안내와 대용량 외부 러너 자동 이어받기를 지원해, 긴 분리 작업도 안정적으로 확인하고 재시도할 수 있어요.": (
+        "Live progress, clearer errors, and automatic HTTP Range resume keep long stem separations reliable and easy to retry.",
+        "リアルタイム進捗・分かりやすいエラー案内・大容量外部ランナーの自動レジュームにより、長時間の分離も安定して確認・再試行できます。",
+        "支持实时进度、清晰的错误提示与大型外部工具自动断点续传，让长时间分轨更稳定易重试。",
+    ),
+    "스템 분리 전 모델·용량·라이선스를 요약 카드로 정리하고, 고친 곡 저장 대화상자와 정밀 보기 전환 시 흔들림을 깔끔하게 다듬었어요.": (
+        "Summarizes stem model, size, and license before splitting, refreshes the Save Song dialog, and stabilizes the Detail view toggle.",
+        "分離前のモデル・容量・ライセンスを要約カードに整理し、保存ダイアログと詳細ビュー切り替え時の揺れを整えました。",
+        "在分轨前用摘要卡片展示模型、大小与许可，优化保存歌曲弹窗并消除切换详细视图时的抖动。",
+    ),
+    "보컬·4스템 로컬 분리, 외부 무손실 스템 가져오기, Claude Code·Codex 등 AI 도구 연동을 지원해요.": (
+        "Supports local vocal and 4-stem separation, lossless external stem import, and AI tool integration with Claude Code and Codex.",
+        "ローカルのボーカル・4ステム分離、外部ロスレスステム読み込み、Claude Code・Codex などの AI ツール連携に対応しています。",
+        "支持本地人声与四分轨分离、无损外部分轨导入，以及 Claude Code 和 Codex 等 AI 工具联动。",
+    ),
 }

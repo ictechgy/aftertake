@@ -19,6 +19,7 @@ public sealed class AppPreferences
     public bool LibraryTourSeen { get; set; }
     public bool SpotlightTourSeen { get; set; }
     public bool OnboardingSkipped { get; set; }
+    public string? LastSeenReleaseNotesVersion { get; set; }
     public Dictionary<string, bool> GuidesSeen { get; set; } = new();
 
     public static AppPreferences Load(string? path = null)
@@ -29,6 +30,8 @@ public sealed class AppPreferences
             if (p.Theme is not ("light" or "dark")) p.Theme = "system";
             if (!AppLanguages.Supported.Contains(p.Language)) p.Language = AppLanguages.System;
             if (p.LibrarySort != "name") p.LibrarySort = "recent";
+            p.LastSeenReleaseNotesVersion = string.IsNullOrWhiteSpace(p.LastSeenReleaseNotesVersion)
+                ? null : p.LastSeenReleaseNotesVersion.Trim();
             p.GuidesSeen ??= new();
             return p;
         }

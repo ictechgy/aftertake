@@ -1407,7 +1407,6 @@ internal sealed class TimelineCanvas
             {
                 _core.SongSetSelection(lo, hi);
                 _core.SongSetSelectionBand(Frequency(Math.Max(_dragY, _dragEndY), lanes), Frequency(Math.Min(_dragY, _dragEndY), lanes));
-                _host.SelectMark(_core.AddMark());
             }
             else _host.SelectMark(_core.MarkRange(lo, hi));
             await _host.RefreshStateAsync();

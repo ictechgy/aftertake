@@ -752,6 +752,63 @@ fn a_deleted_marker_comes_back_with_everything_it_had() {
 }
 
 #[test]
+fn batch_delete_marks_undo_and_redo_in_one_step() {
+    let d = make_project("batch-del");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.3, 0.4, "open", None), ("m3", 0.5, 0.6, "open", None), ("m4", 0.7, 0.8, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    let original = mark_ids(&model.app);
+    model.select(Some("m2"));
+    model.app.delete_marks(&["m3".into(), "m2".into(), "m2".into(), "missing".into()], &mut model.deck);
+    assert_eq!(mark_ids(&model.app), ["m1", "m4"]);
+    assert_eq!(model.app.selected_mark_id(), None);
+    assert_eq!(model.app.deleted_mark().map(|x| x.count()), Some(2));
+    assert_eq!(model.app.undo_name(), Some("마커 삭제"));
+
+    assert!(model.app.undo_step(&mut model.deck));
+    assert_eq!(mark_ids(&model.app), original);
+    assert!(model.app.deleted_mark().is_none());
+
+    assert!(model.app.redo_step(&mut model.deck));
+    assert_eq!(mark_ids(&model.app), ["m1", "m4"]);
+
+    model.app.undo_delete(&mut model.deck);
+    assert_eq!(mark_ids(&model.app), original);
+}
+
+#[test]
+fn batch_redo_skips_externally_readded_mark() {
+    let d = make_project("batch-redo-skip");
+    write_marks5(
+        &d,
+        &[("m1", 0.1, 0.2, "open", None), ("m2", 0.3, 0.4, "open", None), ("m3", 0.5, 0.6, "open", None)],
+    );
+    let mut model = Model::new();
+    model.open(&d);
+    model.app.delete_marks(&["m1".into(), "m2".into()], &mut model.deck);
+    assert_eq!(mark_ids(&model.app), ["m3"]);
+
+    // Externally re-add m2 with updated note before Undo runs.
+    let mut readded = super::marks::blank_mark("m2", 0.35, 0.45, MarkKind::Beat);
+    readded.note = "external update".into();
+    model.app.marks.insert(0, readded);
+    model.app.save_marks();
+
+    assert!(model.app.undo_step(&mut model.deck));
+    assert_eq!(model.app.mark("m2").map(|m| m.note.as_str()), Some("external update"));
+    assert!(model.app.mark("m1").is_some());
+
+    // Redo must delete only m1 (actually restored by Undo), never the externally updated m2.
+    assert!(model.app.redo_step(&mut model.deck));
+    assert!(model.app.mark("m1").is_none());
+    assert_eq!(model.app.mark("m2").map(|m| m.note.as_str()), Some("external update"));
+    assert!(model.app.mark("m3").is_some());
+}
+
+#[test]
 fn the_list_counts_what_waits_and_opens_the_next_to_choose() {
     let d = make_project("counts");
     write_marks5(

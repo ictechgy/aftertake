@@ -370,6 +370,7 @@ impl SongApp {
             "has_lyrics": self.has_lyrics(),
         });
         let (missing, stale) = self.master_guards();
+        let deleted_mark = self.deleted_mark.as_ref().map(|d| json!({"id": d.mark.id, "number": d.number, "count": d.count(), "title": text_json(&d.title), "token": d.token, "command_z": d.command_z}));
         let mut state = json!({
             "open": true,
             "project": {
@@ -414,7 +415,7 @@ impl SongApp {
             "can_undo_accept_all": !self.last_accepted_all.is_empty(),
             "rendering_mark": self.rendering_mark_id,
             "undo": {"can_undo": self.can_undo(), "can_redo": self.can_redo(), "undo_name": self.undo_name(), "redo_name": self.redo_name()},
-            "deleted_mark": self.deleted_mark.as_ref().map(|d| json!({"id": d.mark.id, "number": d.number, "title": text_json(&d.title), "token": d.token, "command_z": d.command_z})),
+            "deleted_mark": deleted_mark,
             "master": self.master.as_ref().map(|m| json!({"file": m.file, "loaded": self.loaded.contains(&MASTER_SLOT), "out_of_date": self.master_out_of_date()})),
             "codec": codec,
             "marks_unreadable": self.marks_unreadable,

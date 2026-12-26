@@ -26,6 +26,14 @@ pub struct DeletedMark {
     /// Ctrl+Z still brings it back first. False once something else was done after it (AI marks came in, a
     /// field changed): Ctrl+Z takes that back first.
     pub command_z: bool,
+    /// All `(1-based number, Mark)` pairs when 2+ markers were deleted together; empty for a single delete.
+    pub batch: Vec<(usize, Mark)>,
+}
+
+impl DeletedMark {
+    pub fn count(&self) -> usize {
+        if self.batch.is_empty() { 1 } else { self.batch.len() }
+    }
 }
 
 /// What a step does when it is undone (or redone): the state it brings back.
@@ -44,8 +52,12 @@ pub enum Step {
     Findings { dismissed: BTreeSet<String> },
     /// a deleted marker comes back
     Restore(Box<DeletedMark>),
+    /// a batch of deleted markers comes back together
+    RestoreBatch { items: Vec<(usize, Mark)>, was_open_id: Option<String>, token: u64 },
     /// a marker put back goes again
     Delete { id: String },
+    /// markers put back by a batch undo go again together
+    DeleteBatch { ids: Vec<String> },
     /// AI marks that came in go (their receipts stay)
     RemoveAIMarks { ids: BTreeSet<String> },
     /// AI marks taken back come in again
