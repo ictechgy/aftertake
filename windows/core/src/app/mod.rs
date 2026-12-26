@@ -822,7 +822,7 @@ impl SongApp {
         if let Some(exp) = expected {
             let exp_norm = exp.normalized();
             let disk_master = disk.master.clone().unwrap_or_default().normalized();
-            if disk_master != exp_norm || self.master_settings().normalized() != exp_norm {
+            if disk_master != exp_norm {
                 self.reload_settings();
                 return Err("master_settings_changed");
             }

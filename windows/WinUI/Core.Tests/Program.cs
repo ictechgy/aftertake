@@ -354,17 +354,33 @@ internal static partial class Program
                   && preserved?["lyrics_offset"]?.GetValue<double>() == 2.4
                   && preserved?["custom_ext"]?["keep"]?.GetValue<bool>() == true,
                   "SetMasterSettings preserves external target, lyrics_offset, and extension fields on conflict");
-            File.WriteAllText(Path.Combine(root, "app.json"),
-                "{\"schema_version\":1,\"lyrics_offset\":2.4,\"master\":{\"denoise\":false,\"soften\":false,\"polish\":false,\"loudness\":true,\"target\":-14.0,\"ceiling\":-1.0,\"loudness_mode\":\"gain\",\"lra\":11.0},\"custom_ext\":{\"keep\":true}}",
-                new UTF8Encoding(false));
-            core.SetMasterSettings(editedDraft, approvedSettings);
+            Check(core.GetAppState()["master_settings"]?["target"]?.GetValue<double>() == -11.0,
+                  "SetMasterSettings conflict reloads disk target into memory");
+            var reloadedBaseline = core.GetAppState()["master_settings"]!.AsObject().DeepClone().AsObject();
+            var editedOnReloaded = reloadedBaseline.DeepClone().AsObject();
+            editedOnReloaded["denoise"] = true;
+            core.SetMasterSettings(editedOnReloaded, reloadedBaseline);
             JsonNode? merged = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "app.json")));
-            Check(merged?["master"]?["denoise"]?.GetValue<bool>() == true
+            Check(merged?["master"]?["target"]?.GetValue<double>() == -11.0
+                  && merged?["master"]?["denoise"]?.GetValue<bool>() == true
                   && merged?["lyrics_offset"]?.GetValue<double>() == 2.4
                   && merged?["custom_ext"]?["keep"]?.GetValue<bool>() == true,
                   "SetMasterSettings preserves unrelated disk fields on valid update");
-            long job = core.StartMaster(false, null, editedDraft)["job"]!.GetValue<long>();
-            Check(job > 0 && Refuses(core.StartMaster, "invalid_argument"), "StartMaster reserves one job per song");
+            var startedJobs = new List<long>();
+            void OnJobStarted(long j) => startedJobs.Add(j);
+            core.JobStarted += OnJobStarted;
+            long job;
+            try
+            {
+                job = core.StartMaster(false, null, editedOnReloaded)["job"]!.GetValue<long>();
+            }
+            finally
+            {
+                core.JobStarted -= OnJobStarted;
+            }
+            Check(job > 0 && startedJobs.Contains(job) && core.HasLiveJobs(),
+                  "StartMaster fires JobStarted and reports HasLiveJobs=true while active");
+            Check(Refuses(core.StartMaster, "invalid_argument"), "StartMaster reserves one job per song");
             JsonObject? completion = null;
             bool received = System.Threading.SpinWait.SpinUntil(() =>
             {
@@ -374,6 +390,7 @@ internal static partial class Program
             }, TimeSpan.FromSeconds(10));
             Check(received && completion?["app"]?.GetValue<string>() == "master" && completion["ok"]?.GetValue<bool>() == false,
                   "a fast failing master is correlated and released");
+            Check(!core.HasLiveJobs(), "HasLiveJobs returns false after master completion is drained");
             File.WriteAllText(Path.Combine(root, "marks.json"), "{");
             Check(Refuses(core.StartMaster, "invalid_argument") && File.ReadAllText(Path.Combine(root, "marks.json")) == "{",
                   "StartMaster preserves unreadable marks");
@@ -683,24 +700,9 @@ internal static partial class Program
                         && e["files"] is JsonArray arr && arr.Any(x => x?.GetValue<string>() == "marks.json")),
                     TimeSpan.FromSeconds(5));
                 Check(sawMarksChanged, "External marks.json edit emits files_changed");
-                long? startedJob = null;
-                void OnStarted(long j) => startedJob = j;
-                core.JobStarted += OnStarted;
-                try
-                {
-                    core.SetCard(id!, "denoise", on: true, amount: 0.5, render: true);
-                }
-                catch (CoreException)
-                {
-                    // Missing bundled engine in standalone Core.Tests is fine; we verify HasLiveJobs and JobStarted contract below.
-                }
-                finally
-                {
-                    core.JobStarted -= OnStarted;
-                }
+                core.SetCard(id!, "denoise", on: true, amount: 0.5, render: false);
                 Check(core.GetAppState()["marks"]!.AsArray().First(x => x!["id"]!.GetValue<string>() == id)!["has_chain"]?.GetValue<bool>() == true,
                       "SetCard flips has_chain to true");
-                Check(!core.HasLiveJobs() || startedJob is not null, "HasLiveJobs matches native live job state");
 
                 // vocal retake: inactive before start, eligible with sample-locked stems, import/update/preview/delete/close
                 Check(core.RetakeGetState()["active"]?.GetValue<bool>() == false, "RetakeGetState inactive before start");
