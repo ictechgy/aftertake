@@ -727,9 +727,33 @@ def test_package_dmg_notarize_end_to_end_path_resolution_and_stream_redaction(tm
     shutil.copy2(ROOT / "scripts" / "fewer.py", repo / "scripts" / "fewer.py")
     shutil.copy2(ROOT / "app" / "Resources" / "AfterTake.entitlements", repo / "app" / "Resources" / "AfterTake.entitlements")
     shutil.copy2(ROOT / "app" / "Resources" / "AfterTakeEngine.entitlements", repo / "app" / "Resources" / "AfterTakeEngine.entitlements")
-    shutil.copy2(
-        ROOT / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift",
-        repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift",
+    (repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift").write_text(
+        "enum ReleaseNotesCatalog {\n"
+        "    static let baselineVersion = \"0.1.0\"\n"
+        "    static let latestNotesVersion = \"0.2.0\"\n"
+        "    static func catalogEntries() -> [ReleaseNoteEntry] {\n"
+        "        let v020 = ReleaseNoteEntry(\n"
+        "            version: \"0.2.0\",\n"
+        "            summary: String(localized: \"Synthetic 0.2.0 summary\"),\n"
+        "            items: [\n"
+        "                ReleaseNoteItem(id: \"s1\", symbol: \"sparkles\", title: String(localized: \"Item 1\"), detail: String(localized: \"Detail 1\")),\n"
+        "                ReleaseNoteItem(id: \"s2\", symbol: \"timer\", title: String(localized: \"Item 2\"), detail: String(localized: \"Detail 2\")),\n"
+        "                ReleaseNoteItem(id: \"s3\", symbol: \"bolt\", title: String(localized: \"Item 3\"), detail: String(localized: \"Detail 3\")),\n"
+        "            ]\n"
+        "        )\n"
+        "        let v010 = ReleaseNoteEntry(\n"
+        "            version: \"0.1.0\",\n"
+        "            summary: String(localized: \"Synthetic 0.1.0 summary\"),\n"
+        "            items: [\n"
+        "                ReleaseNoteItem(id: \"b1\", symbol: \"waveform\", title: String(localized: \"Base 1\"), detail: String(localized: \"Base detail 1\")),\n"
+        "                ReleaseNoteItem(id: \"b2\", symbol: \"cpu\", title: String(localized: \"Base 2\"), detail: String(localized: \"Base detail 2\")),\n"
+        "                ReleaseNoteItem(id: \"b3\", symbol: \"dial.medium\", title: String(localized: \"Base 3\"), detail: String(localized: \"Base detail 3\")),\n"
+        "            ]\n"
+        "        )\n"
+        "        return [v020, v010]\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
     )
 
     (repo / "scripts" / "harness.py").write_text(
@@ -841,8 +865,10 @@ def test_package_dmg_notarize_end_to_end_path_resolution_and_stream_redaction(tm
         "        sys.stderr.write('stderr ' + leak + '\\n')\n"
         "        sys.exit(1)\n"
         "    if mode == 'invalid':\n"
+        "        sys.stderr.write('WARN_SUBMIT_INVALID ' + leak + '\\n')\n"
         "        print(json.dumps({'status': 'Invalid', 'id': 'sub-bad-1'}))\n"
         "        sys.exit(0)\n"
+        "    sys.stderr.write('WARN_SUBMIT_OK ' + leak + '\\n')\n"
         "    print(json.dumps({'status': 'Accepted', 'id': 'sub-ok-1'}))\n"
         "    sys.exit(0)\n"
         "if args[:2] == ['notarytool', 'log']:\n"
@@ -912,6 +938,7 @@ def test_package_dmg_notarize_end_to_end_path_resolution_and_stream_redaction(tm
         submit_call = next(c for c in calls if c[:2] == ["notarytool", "submit"])
         assert submit_call[submit_call.index("--key") + 1] == resolved_key
         if secret_mode == "invalid":
+            assert "WARN_SUBMIT_INVALID" in err and "[REDACTED]" in err
             log_call = next(c for c in calls if c[:2] == ["notarytool", "log"])
             assert log_call[2] == "sub-bad-1"
             assert log_call[log_call.index("--key") + 1] == resolved_key
@@ -920,14 +947,221 @@ def test_package_dmg_notarize_end_to_end_path_resolution_and_stream_redaction(tm
 
     ok = run_e2e("accept")
     assert ok.returncode == 0, (ok.stdout, ok.stderr)
+    ok_err = ok.stderr.decode("utf-8")
     ok_text = (ok.stdout + ok.stderr).decode("utf-8")
     assert "notarized:    yes" in ok_text
+    assert "WARN_SUBMIT_OK" in ok_err and "[REDACTED]" in ok_err
     for needle in (raw_key, abs_key, resolved_key, str(decoy_key), good_id, good_issuer):
         assert needle not in ok_text, (needle, ok_text)
     calls = [json.loads(line) for line in xcrun_log.read_text(encoding="utf-8").splitlines()]
     submits = [c for c in calls if c[:2] == ["notarytool", "submit"]]
     assert len(submits) == 2
     assert all(c[c.index("--key") + 1] == resolved_key for c in submits)
+
+    # A symlink targeting a filename ending in LF is refused instead of truncating to its sibling.
+    lf_dir = tmp_path / "lf_dir"
+    lf_dir.mkdir()
+    lf_key = lf_dir / "AuthKey.p8\n"
+    lf_key.write_text("synthetic-lf-key\n", encoding="utf-8")
+    sibling_key = lf_dir / "AuthKey.p8"
+    sibling_key.write_text("synthetic-sibling-key\n", encoding="utf-8")
+    lf_link = tmp_path / "link_to_lf.p8"
+    lf_link.symlink_to(lf_key)
+    if xcrun_log.exists():
+        xcrun_log.unlink()
+    lf_res = subprocess.run(
+        ["/bin/bash", str(repo / "scripts" / "package-dmg.sh"),
+         "--version", "0.2.0", "--build", "6", "--ffmpeg", str(dummy_ffmpeg),
+         "--sparkle-public-key", "PUBKEYTEST", "--out", str(out_dmg),
+         "--notarize", "--notary-key", str(lf_link), "--notary-key-id", good_id, "--notary-issuer", good_issuer],
+        cwd=cwd, env={**base_env, "STUB_NOTARY_MODE": "accept"},
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+    )
+    assert lf_res.returncode == 1
+    lf_text = (lf_res.stdout + lf_res.stderr).decode("utf-8")
+    assert "--notary-key path must not contain line breaks" in lf_text
+    assert str(lf_link) not in lf_text and str(sibling_key) not in lf_text and good_id not in lf_text
+    assert not xcrun_log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
+def test_package_dmg_refuses_in_tree_notary_key_before_git_object_retention(tmp_path):
+    git_bin = shutil.which("git")
+    assert git_bin
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "contract" / "product").mkdir(parents=True)
+    (repo / "engine").mkdir(parents=True)
+    (repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets").mkdir(parents=True)
+    for name in ("package-dmg.sh", "harness.py", "completion.py", "fewer.py", "render.py"):
+        shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
+    (repo / "scripts" / "package-dmg.sh").chmod(0o755)
+    for name in ("completion-policy.json", "gates.json", "invariants.json", "features.json"):
+        shutil.copy2(ROOT / "contract" / "product" / name, repo / "contract" / "product" / name)
+    (repo / "contract" / "product" / "acks.json").write_text(json.dumps({"schema_version": 1, "acks": []}), encoding="utf-8")
+    (repo / ".gitignore").write_text("build/\n__pycache__/\n*.pyc\n", encoding="utf-8")
+    (repo / "engine" / ".keep").write_text("keep\n", encoding="utf-8")
+    rn = repo / "app" / "Sources" / "AfterTake" / "UI" / "Sheets" / "ReleaseNotesSheet.swift"
+    rn.write_text(
+        "enum ReleaseNotesCatalog {\n"
+        "    static let baselineVersion = \"0.1.0\"\n"
+        "    static let latestNotesVersion = \"0.1.0\"\n"
+        "    static func catalogEntries() -> [ReleaseNoteEntry] {\n"
+        "        let v010 = ReleaseNoteEntry(\n"
+        "            version: \"0.1.0\",\n"
+        "            summary: String(localized: \"Base\"),\n"
+        "            items: [\n"
+        "                ReleaseNoteItem(id: \"b1\", symbol: \"waveform\", title: String(localized: \"T1\"), detail: String(localized: \"D1\")),\n"
+        "                ReleaseNoteItem(id: \"b2\", symbol: \"cpu\", title: String(localized: \"T2\"), detail: String(localized: \"D2\")),\n"
+        "                ReleaseNoteItem(id: \"b3\", symbol: \"dial.medium\", title: String(localized: \"T3\"), detail: String(localized: \"D3\")),\n"
+        "            ]\n"
+        "        )\n"
+        "        return [v010]\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    def git(*args: str) -> str:
+        res = subprocess.run([git_bin, "-C", str(repo), *args], check=True, capture_output=True, text=True)
+        return res.stdout.strip()
+
+    git("init", "-b", "main")
+    git("config", "user.name", "author")
+    git("config", "user.email", "author@example.com")
+    git("add", ".")
+    git("commit", "-m", "base")
+    base_sha = git("rev-parse", "HEAD")
+    git("tag", "v0.1.0")
+
+    rn.write_text(
+        "enum ReleaseNotesCatalog {\n"
+        "    static let baselineVersion = \"0.1.0\"\n"
+        "    static let latestNotesVersion = \"0.2.0\"\n"
+        "    static func catalogEntries() -> [ReleaseNoteEntry] {\n"
+        "        let v020 = ReleaseNoteEntry(\n"
+        "            version: \"0.2.0\",\n"
+        "            summary: String(localized: \"Next\"),\n"
+        "            items: [\n"
+        "                ReleaseNoteItem(id: \"n1\", symbol: \"sparkles\", title: String(localized: \"N1\"), detail: String(localized: \"DN1\")),\n"
+        "                ReleaseNoteItem(id: \"n2\", symbol: \"timer\", title: String(localized: \"N2\"), detail: String(localized: \"DN2\")),\n"
+        "                ReleaseNoteItem(id: \"n3\", symbol: \"bolt\", title: String(localized: \"N3\"), detail: String(localized: \"DN3\")),\n"
+        "            ]\n"
+        "        )\n"
+        "        let v010 = ReleaseNoteEntry(\n"
+        "            version: \"0.1.0\",\n"
+        "            summary: String(localized: \"Base\"),\n"
+        "            items: [\n"
+        "                ReleaseNoteItem(id: \"b1\", symbol: \"waveform\", title: String(localized: \"T1\"), detail: String(localized: \"D1\")),\n"
+        "                ReleaseNoteItem(id: \"b2\", symbol: \"cpu\", title: String(localized: \"T2\"), detail: String(localized: \"D2\")),\n"
+        "                ReleaseNoteItem(id: \"b3\", symbol: \"dial.medium\", title: String(localized: \"T3\"), detail: String(localized: \"D3\")),\n"
+        "            ]\n"
+        "        )\n"
+        "        return [v020, v010]\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "v0.2.0 notes")
+    reviewed_tree = git("rev-parse", "HEAD^{tree}")
+    for gate in ("eyes.mac", "listening", "release-notes.mac"):
+        ack_res = subprocess.run(
+            [sys.executable, "-B", str(repo / "scripts" / "harness.py"), "ack", gate, "--note", "ok", "--base", "v0.1.0"],
+            cwd=repo, capture_output=True, text=True,
+        )
+        assert ack_res.returncode == 0, (gate, ack_res.stdout, ack_res.stderr)
+    git("add", "contract/product/acks.json")
+    git("commit", "-m", "acks")
+    git("commit", "--allow-empty", "-m", "review", "-m", f"Reviewed-Tree: {reviewed_tree} approve by=reviewer author=author")
+    head_sha = git("rev-parse", "HEAD")
+
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    (bins / "gh").write_text(
+        "#!/usr/bin/env python3\nimport json, sys\n"
+        "path = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+        "if 'actions/workflows/ci.yml/runs' in path:\n"
+        f"    print(json.dumps({{'workflow_runs': [{{'id': 1, 'head_sha': {head_sha!r}, 'event': 'push', 'head_branch': 'main'}}]}}))\n"
+        "elif 'actions/runs/1/jobs' in path:\n"
+        "    print(json.dumps({'jobs': [{'name': 'completion', 'conclusion': 'success'}]}))\n"
+        "elif 'releases?' in path:\n"
+        "    print(json.dumps([{'tag_name': 'v0.1.0', 'draft': False, 'published_at': '2026-12-20T00:00:00Z', 'assets': [{'name': 'AfterTake-0.1.0-arm64.dmg', 'state': 'uploaded', 'size': 123}]}]))\n"
+        "elif 'commits/tags/v0.1.0' in path:\n"
+        f"    print(json.dumps({{'sha': {base_sha!r}}}))\n"
+        "else:\n"
+        "    sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    (bins / "gh").chmod(0o755)
+    (bins / "python3").symlink_to(sys.executable)
+
+    def blob_sha(data: bytes) -> str:
+        return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+
+    def blob_exists(sha: str) -> bool:
+        return subprocess.run([git_bin, "-C", str(repo), "cat-file", "-e", sha], capture_output=True).returncode == 0
+
+    def invoke(key_arg: Path, key_id: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            ["/bin/bash", str(repo / "scripts" / "package-dmg.sh"),
+             "--version", "0.2.0", "--notarize", "--notary-key", str(key_arg),
+             "--notary-key-id", key_id, "--sparkle-public-key", "PUBKEYTEST", "--sparkle-feed-url", "not-a-url"],
+            cwd=tmp_path, env={"PATH": f"{bins}:/usr/bin:/bin", "HOME": str(tmp_path), "TMPDIR": str(tmp_path)},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+
+    # 1-4: refused before require_done, zero blob retention, zero filename/ID leakage
+    outside_ok_id = "OUTSIDEOK1"
+    outside_ok = tmp_path / f"AuthKey_{outside_ok_id}.p8"
+    outside_ok_bytes = b"synthetic-outside-ok-key\n"
+    outside_ok.write_bytes(outside_ok_bytes)
+
+    cases = [
+        ("root", repo / "AuthKey_ROOTKEY111.p8", None, b"synthetic-root-key-1\n", "ROOTKEY111"),
+        ("engine", repo / "engine" / "AuthKey_ENGKEY2222.p8", None, b"synthetic-engine-key-2\n", "ENGKEY2222"),
+        ("outside-link", tmp_path / "ext_to_engine.p8", repo / "engine" / "AuthKey_LINKKEY333.p8", b"synthetic-link-key-3\n", "LINKKEY333"),
+        ("intree-link", repo / "engine" / "inlink_INLINK4444.p8", outside_ok, outside_ok_bytes, "INLINK4444"),
+    ]
+    for label, arg_path, real_target, payload, key_id in cases:
+        if real_target is None:
+            arg_path.write_bytes(payload)
+        else:
+            if not real_target.exists():
+                real_target.write_bytes(payload)
+            arg_path.symlink_to(real_target)
+        res = invoke(arg_path, key_id)
+        out = (res.stdout + res.stderr).decode("utf-8")
+        assert res.returncode == 1, (label, out)
+        assert "--notary-key must be outside the repository (or inside a git-ignored folder)" in out, (label, out)
+        assert key_id not in out and arg_path.name not in out, (label, out)
+        if real_target is not None:
+            assert real_target.name not in out, (label, out)
+        if label != "intree-link":
+            assert not blob_exists(blob_sha(payload)), (label, "blob retained in .git/objects")
+        arg_path.unlink()
+        if real_target is not None and real_target != outside_ok:
+            real_target.unlink()
+
+    # 5: ignored under build/ passes guard and real release checks (no blob retained)
+    ignored_id = "IGNORED555"
+    (repo / "build").mkdir(exist_ok=True)
+    ignored_key = repo / "build" / f"AuthKey_{ignored_id}.p8"
+    ignored_bytes = b"synthetic-ignored-key-5\n"
+    ignored_key.write_bytes(ignored_bytes)
+    res_ign = invoke(ignored_key, ignored_id)
+    out_ign = (res_ign.stdout + res_ign.stderr).decode("utf-8")
+    assert res_ign.returncode == 1 and "must be an https URL" in out_ign, out_ign
+    assert "READY" in out_ign and not blob_exists(blob_sha(ignored_bytes))
+    assert ignored_id not in out_ign and ignored_key.name not in out_ign
+    ignored_key.unlink()
+
+    # 6: outside checkout passes guard and real release checks (no blob retained)
+    res_out = invoke(outside_ok, outside_ok_id)
+    out_out = (res_out.stdout + res_out.stderr).decode("utf-8")
+    assert res_out.returncode == 1 and "must be an https URL" in out_out, out_out
+    assert "READY" in out_out and not blob_exists(blob_sha(outside_ok_bytes))
+    assert outside_ok_id not in out_out and outside_ok.name not in out_out
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")

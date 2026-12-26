@@ -156,20 +156,96 @@ valid_uuid() {
     case "$hex" in *[!0123456789ABCDEFabcdef]*) return 1 ;; esac
     return 0
 }
+SYS_PY="/usr/bin/python3"
+[ -x "$SYS_PY" ] || SYS_PY="$(command -v python3 || true)"
 if [ -n "$PROFILE" ] && [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
     die "--keychain-profile cannot be combined with --notary-key, --notary-key-id or --notary-issuer"
 fi
 if [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
     [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] \
         || die "--notary-key and --notary-key-id must be given together"
+    [ -n "$SYS_PY" ] || die "python3 not found"
     NOTARY_KEY_RAW="$NOTARY_KEY"
     case "$NOTARY_KEY" in
         /*) ;;
         *) NOTARY_KEY="$PWD/$NOTARY_KEY" ;;
     esac
     NOTARY_KEY_ABS="$NOTARY_KEY"
-    [ -f "$NOTARY_KEY" ] && [ -r "$NOTARY_KEY" ] && [ -s "$NOTARY_KEY" ] \
-        || die "--notary-key must be a readable non-empty file"
+    KEY_CHECK_OUT="$("$SYS_PY" -I -c 'import os, pathlib, subprocess, sys
+root_arg, raw_arg, abs_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+if any(c in s for s in (raw_arg, abs_arg) for c in ("\n", "\r")):
+    print("ERR:newline"); sys.exit(0)
+candidates = set()
+def walk_path(p: str, depth: int = 0) -> str:
+    if depth > 40:
+        return "ERR:unreadable"
+    if any(c in p for c in ("\n", "\r")):
+        return "ERR:newline"
+    candidates.add(p)
+    parts = pathlib.Path(p).parts
+    cur = ""
+    for idx, part in enumerate(parts):
+        cur = part if idx == 0 else os.path.join(cur, part)
+        if os.path.islink(cur):
+            candidates.add(cur)
+            try:
+                target = os.readlink(cur)
+            except OSError:
+                return "ERR:unreadable"
+            if any(c in target for c in ("\n", "\r")):
+                return "ERR:newline"
+            prefix = target if os.path.isabs(target) else os.path.join(os.path.dirname(cur), target)
+            rest = os.path.join(prefix, *parts[idx + 1:]) if idx + 1 < len(parts) else prefix
+            return walk_path(rest, depth + 1)
+    return ""
+err = walk_path(abs_arg)
+if err:
+    print(err); sys.exit(0)
+real_key = os.path.realpath(abs_arg)
+if any(c in real_key for c in ("\n", "\r")):
+    print("ERR:newline"); sys.exit(0)
+candidates.add(real_key)
+if not (os.path.isfile(real_key) and os.access(real_key, os.R_OK) and os.path.getsize(real_key) > 0):
+    print("ERR:unreadable"); sys.exit(0)
+root_abs = os.path.abspath(root_arg)
+root_real = os.path.realpath(root_arg)
+if os.path.exists(os.path.join(root_real, ".git")) or os.path.exists(os.path.join(root_abs, ".git")):
+    in_repo_rel = set()
+    for cand in candidates:
+        abs_c = os.path.abspath(cand)
+        for base in (root_abs, root_real):
+            norm_c = os.path.normpath(abs_c)
+            try:
+                if os.path.commonpath([base, norm_c]) == base and norm_c != base:
+                    in_repo_rel.add(os.path.relpath(norm_c, base))
+            except ValueError:
+                pass
+        parent_real = os.path.realpath(os.path.dirname(abs_c))
+        leaf = os.path.join(parent_real, os.path.basename(abs_c))
+        try:
+            if os.path.commonpath([root_real, leaf]) == root_real and leaf != root_real:
+                in_repo_rel.add(os.path.relpath(leaf, root_real))
+        except ValueError:
+            pass
+    if in_repo_rel:
+        git_bin = "/usr/bin/git" if os.path.isfile("/usr/bin/git") else "git"
+        for rel in sorted(in_repo_rel):
+            tr = subprocess.run([git_bin, "-C", root_real, "ls-files", "--error-unmatch", "--", rel],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if tr.returncode == 0:
+                print("ERR:in_repo"); sys.exit(0)
+            ig = subprocess.run([git_bin, "-C", root_real, "check-ignore", "-q", "--", rel],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if ig.returncode != 0:
+                print("ERR:in_repo"); sys.exit(0)
+print("OK:" + real_key)
+' "$ROOT" "$NOTARY_KEY_RAW" "$NOTARY_KEY_ABS")"
+    case "$KEY_CHECK_OUT" in
+        OK:*) NOTARY_KEY_REAL="${KEY_CHECK_OUT#OK:}" ;;
+        ERR:newline) die "--notary-key path must not contain line breaks" ;;
+        ERR:in_repo) die "--notary-key must be outside the repository (or inside a git-ignored folder)" ;;
+        *) die "--notary-key must be a readable non-empty file" ;;
+    esac
     valid_key_id "$NOTARY_KEY_ID" \
         || die "--notary-key-id must be 4-32 ASCII letters or digits"
     if [ -n "$NOTARY_ISSUER" ]; then
@@ -177,15 +253,15 @@ if [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
             || die "--notary-issuer must be a UUID"
     fi
 fi
-[ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || [ -n "$NOTARY_KEY" ] \
+[ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || [ -n "$NOTARY_KEY_REAL" ] \
     || die "--notarize needs --keychain-profile PROFILE or --notary-key PATH --notary-key-id ID [--notary-issuer UUID]"
 notary_auth=()
 NOTARY_AUTH_LABEL=""
 if [ -n "$PROFILE" ]; then
     notary_auth=(--keychain-profile "$PROFILE")
     NOTARY_AUTH_LABEL="profile $PROFILE"
-elif [ -n "$NOTARY_KEY" ]; then
-    notary_auth=(--key "$NOTARY_KEY_ABS" --key-id "$NOTARY_KEY_ID")
+elif [ -n "$NOTARY_KEY_REAL" ]; then
+    notary_auth=(--key "$NOTARY_KEY_REAL" --key-id "$NOTARY_KEY_ID")
     [ -z "$NOTARY_ISSUER" ] || notary_auth+=(--issuer "$NOTARY_ISSUER")
     NOTARY_AUTH_LABEL="App Store Connect API key"
 fi
@@ -218,15 +294,7 @@ case "$OUT" in *.dmg) ;; *) die "--out must end in .dmg: $OUT" ;; esac
 mkdir -p "$(dirname "$OUT")"
 OUT="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
 HOST_PY="$(command -v python3)" || die "python3 not found (the bundling script runs on Python 3.9+)"
-NOTES_PY="/usr/bin/python3"
-[ -x "$NOTES_PY" ] || NOTES_PY="$HOST_PY"
-if [ -n "$NOTARY_KEY_ABS" ]; then
-    NOTARY_KEY_REAL="$("$NOTES_PY" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$NOTARY_KEY_ABS")"
-    [ -f "$NOTARY_KEY_REAL" ] && [ -r "$NOTARY_KEY_REAL" ] && [ -s "$NOTARY_KEY_REAL" ] \
-        || die "--notary-key must be a readable non-empty file"
-    notary_auth=(--key "$NOTARY_KEY_REAL" --key-id "$NOTARY_KEY_ID")
-    [ -z "$NOTARY_ISSUER" ] || notary_auth+=(--issuer "$NOTARY_ISSUER")
-fi
+NOTES_PY="${SYS_PY:-$HOST_PY}"
 "$NOTES_PY" -I -c 'import pathlib, sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import completion; err = completion.release_notes_version_problem(pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"); sys.exit("package-dmg: " + err if err else 0)' "$ROOT" "$VERSION" "$NOTARIZE"
 BUNDLER="$ROOT/scripts/bundle-mac-engine.py"
 
@@ -235,7 +303,17 @@ GIT_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 DIRTY="$(git -C "$ROOT" status --porcelain -- . ':(exclude)RESEARCH*' 2>/dev/null || echo "not a git checkout")"
 if [ -n "$DIRTY" ]; then
     if [ "$ALLOW_DIRTY" -eq 0 ]; then
-        printf '%s\n' "$DIRTY" | head -20 >&2
+        "$NOTES_PY" -I -c 'import re, sys
+lines = sys.argv[1].splitlines()[:20]
+secrets = sorted({s for s in sys.argv[2:] if s}, key=len, reverse=True)
+out = []
+for line in lines:
+    for s in secrets:
+        line = line.replace(s, "[REDACTED]")
+    line = re.sub(r"\S*\.p8\b", "[REDACTED.p8]", line)
+    out.append(line)
+sys.stderr.write("\n".join(out) + ("\n" if out else ""))
+' "$DIRTY" "$NOTARY_KEY_RAW" "$NOTARY_KEY_ABS" "$NOTARY_KEY_REAL" "$NOTARY_KEY_ID" "$NOTARY_ISSUER"
         die "the tree has uncommitted changes (above): commit them first, or pass --allow-dirty for a test build"
     fi
     echo "warning: --allow-dirty: packaging uncommitted changes on top of $GIT_COMMIT" >&2
@@ -487,6 +565,7 @@ print(str(d.get("id", "")).replace("\n", " ").replace("\r", " "))
     fi
     status="$(printf '%s\n' "$parsed" | sed -n '1p')"
     id="$(printf '%s\n' "$parsed" | sed -n '2p')"
+    redact_notary "$errfile"
     echo "notary ($what): $(redact_notary_str "$status"), submission $(redact_notary_str "$id")"
     if [ "$status" != "Accepted" ]; then
         if [ -n "$id" ]; then
