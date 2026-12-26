@@ -152,8 +152,10 @@ impl SongApp {
         f.changed("ai_marks.json");
         // receipts could not be saved (marks.json does not read, or just broke): the entries wait for it to read again
         if self.marks_unreadable || self.marks_broke_unseen() {
+            self.ai_marks_waiting = true;
             return;
         }
+        self.ai_marks_waiting = false;
         let Some(entries) = self.files.as_ref().and_then(|f| f.read::<AIMarksFile>("ai_marks.json")).map(|a| a.marks) else { return };
         let now = iso::now();
         let mut made: Vec<Mark> = Vec::new();

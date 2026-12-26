@@ -2028,17 +2028,17 @@ fn transient_marks_write_block_never_strands_queued_render_or_allows_master() {
     let root = &dir.0;
     make_project(root);
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
-    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150"],"poll_ms":0}).to_string()).unwrap();
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
     // SAFETY: headless handle destroyed below.
     let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
     ok(h, json!({"type":"OpenProject","dir":root}));
     let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
     let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
-    let original = std::fs::read(root.join("marks.json")).unwrap();
 
-    // Queue B behind active render A, then transiently break marks.json so B defers on A completion.
+    // Queue B behind active render A, capture committed bytes AFTER both SetCard edits, then transiently break marks.json.
     ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.4,"render":true}));
     ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.7,"render":true}));
+    let original = std::fs::read(root.join("marks.json")).unwrap();
     std::fs::write(root.join("marks.json"), b"{broken").unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -2075,6 +2075,182 @@ fn transient_marks_write_block_never_strands_queued_render_or_allows_master() {
         }
     }
     assert!(saw_b, "deferred render B must resume after marks.json becomes writable");
+    let cands: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+    let cand_b = cands["candidates"].as_array().unwrap().iter().find(|c| c["mark_id"] == b).expect("candidate B");
+    assert_eq!(cand_b["chain"].as_array().unwrap().iter().find(|c| c["kind"] == "denoise").unwrap()["amount"], json!(0.7));
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn detached_deferred_render_waits_for_marks_repair_across_close_and_switch() {
+    let Some(py) = python() else { return };
+    for do_switch in [false, true] {
+        let dir = TempDir::new(if do_switch { "r7-p1-03-switch" } else { "r7-p1-03-close" });
+        let root = &dir.0;
+        let other = dir.0.join("other");
+        make_project(root);
+        if do_switch {
+            make_project(&other);
+        }
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+        let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
+        // SAFETY: headless handle destroyed below.
+        let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+        ok(h, json!({"type":"OpenProject","dir":root}));
+        let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+        let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+        ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.55,"render":true}));
+        ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.80,"render":true}));
+        let saved = std::fs::read(root.join("marks.json")).unwrap();
+        std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut saw_a = false;
+        while !saw_a && Instant::now() < deadline {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == a {
+                    saw_a = true;
+                }
+            }
+            if !saw_a {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        assert!(saw_a);
+
+        // Close or switch while marks.json is still corrupt: detached B must wait, not fail.
+        if do_switch {
+            ok(h, json!({"type":"OpenProject","dir":&other}));
+        } else {
+            ok(h, json!({"type":"CloseProject"}));
+        }
+        for _ in 0..3 {
+            let evs = events(h);
+            assert!(
+                !evs.iter().any(|ev| ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b),
+                "detached render B must not launch against corrupt marks.json: {evs:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
+        // Repair marks.json; B must resume and produce its candidate.
+        std::fs::write(root.join("marks.json"), &saved).unwrap();
+        let mut saw_b = false;
+        let deadline2 = Instant::now() + Duration::from_secs(15);
+        while !saw_b && Instant::now() < deadline2 {
+            for ev in events(h) {
+                if ev["type"] == "engine_done" && ev["app"] == "render" && ev["mark_id"] == b {
+                    assert_eq!(ev["ok"], true, "{ev}");
+                    saw_b = true;
+                }
+            }
+            if !saw_b {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+        assert!(saw_b, "detached B must complete after repair (switch={do_switch})");
+        let cands: Value = serde_json::from_slice(&std::fs::read(root.join("candidates.json")).unwrap()).unwrap();
+        let cand_b = cands["candidates"].as_array().unwrap().iter().find(|c| c["mark_id"] == b).expect("candidate B");
+        assert_eq!(cand_b["chain"].as_array().unwrap().iter().find(|c| c["kind"] == "denoise").unwrap()["amount"], json!(0.8));
+        unsafe { aftertake_core_destroy(h) };
+    }
+}
+
+#[test]
+fn force_close_and_reopen_preserves_active_and_committed_queued_renders() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r7-p1-04-force-close");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","250"],"poll_ms":0}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let c = ok(h, json!({"type":"MarkRange","start":0.8,"end":0.9}))["mark_id"].as_str().unwrap().to_string();
+    ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.4,"render":true}));
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.8,"render":true}));
+    let saved = std::fs::read(root.join("marks.json")).unwrap();
+
+    // Break marks.json and create an unrelated unsaved draft on C, then force close and reopen.
+    std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+    ok(h, json!({"type":"SetNote","id":c,"note":"unsaved C"}));
+    assert_eq!(command(h, json!({"type":"CloseProject"}))["ok"], false);
+    ok(h, json!({"type":"CloseProject","force":true}));
+
+    std::fs::write(root.join("marks.json"), &saved).unwrap();
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let st = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(st["rendering_mark"], json!(a), "reopened song must keep active render A");
+    assert_eq!(command(h, json!({"type":"StartMaster"}))["ok"], false);
+
+    let mut done = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while done.len() < 2 && Instant::now() < deadline {
+        for ev in events(h) {
+            if ev["type"] == "engine_done" && ev["app"] == "render" {
+                assert_eq!(ev["ok"], true, "{ev}");
+                done.push(ev["mark_id"].as_str().unwrap().to_string());
+            }
+        }
+        if done.len() < 2 {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    assert_eq!(done, vec![a, b]);
+    unsafe { aftertake_core_destroy(h) };
+}
+
+#[test]
+fn fast_deferred_recovery_imports_waiting_ai_cleans_playback_and_notifies() {
+    let Some(py) = python() else { return };
+    let dir = TempDir::new("r7-p2-01-fast-recovery");
+    let root = &dir.0;
+    make_project(root);
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","100"],"poll_ms":500}).to_string()).unwrap();
+    // SAFETY: headless handle destroyed below.
+    let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
+    ok(h, json!({"type":"OpenProject","dir":root}));
+    let a = ok(h, json!({"type":"MarkRange","start":0.1,"end":0.2}))["mark_id"].as_str().unwrap().to_string();
+    let b = ok(h, json!({"type":"MarkRange","start":0.5,"end":0.6}))["mark_id"].as_str().unwrap().to_string();
+    let wav = std::fs::read(root.join("audio.wav")).unwrap();
+    std::fs::create_dir_all(root.join("candidates")).unwrap();
+    std::fs::write(root.join("candidates/ca.wav"), &wav).unwrap();
+    let cands = json!({"schema_version":1,"candidates":[{"id":"ca","mark_id":a,"file":"candidates/ca.wav","label":"Fix A","created":"2026-12-20T00:00:00Z"}]});
+    std::fs::write(root.join("candidates.json"), serde_json::to_vec(&cands).unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(550));
+    let _ = events(h);
+    ok(h, json!({"type":"SelectMark","id":a}));
+    ok(h, json!({"type":"ListenTo","candidate":"ca","mark":a,"removed":false,"focus":true}));
+    assert_ne!(ok(h, json!({"type":"GetAppState"}))["audio"]["active_slot"], json!(0));
+
+    // Break marks.json and write a waiting AI entry X, then poll after regular interval.
+    let mut repaired: Value = serde_json::from_slice(&std::fs::read(root.join("marks.json")).unwrap()).unwrap();
+    repaired["marks"].as_array_mut().unwrap().retain(|m| m["id"] != a);
+    std::fs::write(root.join("marks.json"), b"{broken").unwrap();
+    let ai = json!({"schema_version":1,"marks":[{"id":"ai-x","start":1.35,"end":1.45,"kind":"noise","note":"from ai"}]});
+    std::fs::write(root.join("ai_marks.json"), serde_json::to_vec(&ai).unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(550));
+    let _ = events(h);
+    assert_eq!(ok(h, json!({"type":"GetAppState"}))["marks_unreadable"], true);
+
+    // Queue B (defers under marks_unreadable), repair marks.json removing A, then poll at 80 ms (< 500 ms).
+    ok(h, json!({"type":"SetCard","mark":b,"kind":"denoise","on":true,"amount":0.6,"render":true}));
+    std::fs::write(root.join("marks.json"), serde_json::to_vec(&repaired).unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    let evs = events(h);
+    assert!(
+        evs.iter().any(|ev| ev["type"] == "files_changed"
+            && ev["files"].as_array().is_some_and(|arr| arr.iter().any(|f| f == "marks.json"))),
+        "fast recovery must emit files_changed for marks.json: {evs:?}"
+    );
+    let st = ok(h, json!({"type":"GetAppState"}));
+    assert_eq!(st["audio"]["active_slot"], json!(0), "removed A must stop playing on fast recovery");
+    assert!(st["marks"].as_array().unwrap().iter().any(|m| m["id"] == "ai-x"), "waiting AI mark must import on fast recovery: {st}");
     unsafe { aftertake_core_destroy(h) };
 }
 
@@ -2145,7 +2321,7 @@ fn settings_write_failures_propagate_errors_and_retry_unarchive() {
     let root = &dir.0;
     make_project(root);
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/helpers/fake_engine.py");
-    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150"],"poll_ms":0}).to_string()).unwrap();
+    let config = CString::new(json!({"output":"headless","engine_program":py,"engine_args":[fake,"--render-delay-ms","150","--render-write-candidate"],"poll_ms":0}).to_string()).unwrap();
     // SAFETY: headless handle destroyed below.
     let h = unsafe { aftertake_core_create(config.as_ptr(), std::ptr::null_mut()) };
     ok(h, json!({"type":"OpenProject","dir":root}));
@@ -2158,6 +2334,7 @@ fn settings_write_failures_propagate_errors_and_retry_unarchive() {
     assert_eq!(command(h, json!({"type":"Archive","ids":[cand_a]}))["ok"], false);
     assert_eq!(command(h, json!({"type":"NudgeLyrics","delta":0.1}))["ok"], false);
     assert_eq!(command(h, json!({"type":"DismissFinding","id":"sib-1"}))["ok"], false);
+    assert_eq!(command(h, json!({"type":"Undo"}))["ok"], false);
 
     // Start render while app.json is broken -> unarchive fails and queues retry, reporting unarchive_error.
     ok(h, json!({"type":"SetCard","mark":a,"kind":"denoise","on":true,"amount":0.5,"render":true}));
@@ -2176,10 +2353,15 @@ fn settings_write_failures_propagate_errors_and_retry_unarchive() {
     }
     assert!(saw_err);
 
+    // Pending unarchive keeps live_jobs >= 1 even after CloseProject so idle renewal cannot drop it.
+    ok(h, json!({"type":"CloseProject"}));
+    assert!(ok(h, json!({"type":"GetState"}))["live_jobs"].as_u64().unwrap() >= 1);
+
     // Repair app.json with cards-a still archived; next poll must retry and unarchive it.
     let repaired = json!({"schema_version":1,"lyrics_offset":0.0,"archived_candidates":[cand_a]});
     std::fs::write(root.join("app.json"), serde_json::to_vec(&repaired).unwrap()).unwrap();
     let _ = events(h);
+    assert_eq!(ok(h, json!({"type":"GetState"}))["live_jobs"], json!(0));
     let disk: Value = serde_json::from_slice(&std::fs::read(root.join("app.json")).unwrap()).unwrap();
     assert!(disk.get("archived_candidates").is_none(), "pending unarchive must retry on poll: {disk}");
     unsafe { aftertake_core_destroy(h) };

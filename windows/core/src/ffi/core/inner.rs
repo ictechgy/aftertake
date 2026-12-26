@@ -107,6 +107,8 @@ pub(super) struct DetachedRenderQueue {
     pub(super) active_job: Option<u64>,
     pub(super) active_mark_id: Option<String>,
     pub(super) pending_marks: VecDeque<String>,
+    pub(super) blocked_marks: bool,
+    pub(super) last_retry: Instant,
 }
 
 pub(super) struct Inner {

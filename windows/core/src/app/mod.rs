@@ -286,6 +286,7 @@ pub struct SongApp {
     pub(crate) pending_vanished_marks: BTreeSet<String>,
     pub(crate) pending_vanished_open_id: Option<String>,
     pub(crate) pending_unarchive: BTreeSet<String>,
+    pub(crate) ai_marks_waiting: bool,
     pub(crate) deck_needs_sync: bool,
 }
 
@@ -390,6 +391,7 @@ impl SongApp {
             pending_vanished_marks: BTreeSet::new(),
             pending_vanished_open_id: None,
             pending_unarchive: BTreeSet::new(),
+            ai_marks_waiting: false,
             deck_needs_sync: false,
         }
     }
@@ -522,6 +524,7 @@ impl SongApp {
             }
         }
         let same_root = self.shown_root.as_deref() == Some(dir);
+        let prev_unreadable = same_root && self.marks_unreadable;
         let prev_marks = if same_root { self.marks.clone() } else { Vec::new() };
         let prev_on_disk = if same_root { self.marks_on_disk.clone() } else { Vec::new() };
         let prev_taken = if same_root { self.taken_ai_marks.clone() } else { BTreeMap::new() };
@@ -562,6 +565,7 @@ impl SongApp {
             self.marks_on_disk = prev_on_disk;
             self.taken_ai_marks = if force { prev_taken_on_disk.clone() } else { prev_taken };
             self.taken_ai_marks_on_disk = prev_taken_on_disk;
+            self.marks_unreadable = prev_unreadable;
             if !force && (self.marks != self.marks_on_disk || self.taken_ai_marks != self.taken_ai_marks_on_disk) {
                 self.marks_dirty = true;
             }
@@ -648,6 +652,7 @@ impl SongApp {
         self.pending_vanished_marks.clear();
         self.pending_vanished_open_id = None;
         self.pending_unarchive.clear();
+        self.ai_marks_waiting = false;
         self.deck_needs_sync = false;
     }
 
@@ -724,6 +729,22 @@ impl SongApp {
 
     /// On quit and on leaving the project: marks.json and session.json (saying it is closed) now.
     pub fn flush(&mut self, deck: &dyn Deck) -> bool {
+        if self.marks_unreadable {
+            let absent = self.files.as_ref().is_some_and(|f| !f.exists("marks.json"));
+            if absent {
+                self.marks_unreadable = false;
+                self.marks_on_disk.clear();
+                self.taken_ai_marks_on_disk.clear();
+                self.marks_dirty = true;
+                if !self.write_marks() {
+                    return false;
+                }
+                self.say_key("marks.json 저장을 다시 시작했어요");
+                self.render_waiting();
+                self.write_session(deck, false);
+                return true;
+            }
+        }
         if self.has_unsaved_marks() {
             if !self.write_marks() {
                 return false;
@@ -747,8 +768,9 @@ impl SongApp {
             self.reload(name, deck);
         }
         // last, as on the Mac: AI marks that waited while saving was stopped come in once marks.json reads again
-        if !changed.contains(&"ai_marks.json") && stopped && !self.marks_unreadable {
+        if !changed.contains(&"ai_marks.json") && (stopped || self.ai_marks_waiting) && !self.marks_unreadable {
             self.reload_ai_marks();
+            self.sync_deck(deck);
         }
         if !self.pending_unarchive.is_empty() {
             self.retry_pending_unarchives();
@@ -1511,22 +1533,28 @@ impl SongApp {
         !self.render_after_stop.is_empty()
     }
 
-    pub(crate) fn retry_deferred_renders(&mut self) {
+    pub(crate) fn retry_deferred_renders(&mut self, deck: &mut dyn Deck) -> bool {
         if self.render_after_stop.is_empty() {
-            return;
+            return false;
         }
+        let mut recovered = false;
         if self.marks_unreadable {
             let can_retry = self
                 .files
                 .as_ref()
                 .is_some_and(|f| !f.exists("marks.json") || f.read::<MarksFile>("marks.json").is_some());
             if !can_retry {
-                return;
+                return false;
             }
             self.reload_marks();
             if self.marks_unreadable {
-                return;
+                return false;
             }
+            recovered = true;
+            if self.ai_marks_waiting || self.files.as_ref().is_some_and(|f| f.exists("ai_marks.json")) {
+                self.reload_ai_marks();
+            }
+            self.sync_deck(deck);
         }
         if !self.render_after_stop.is_empty() {
             if self.has_unsaved_marks() {
@@ -1534,11 +1562,12 @@ impl SongApp {
                 if !self.write_marks() {
                     self.status = prev_status;
                     self.status_serial = prev_serial;
-                    return;
+                    return recovered;
                 }
             }
             self.render_waiting();
         }
+        recovered
     }
 
     pub(crate) fn reload_candidates(&mut self, deck: &mut dyn Deck) {
@@ -1866,9 +1895,14 @@ pub fn merge_after_stop(base: &[Mark], mine: &[Mark], file: &[Mark]) -> Vec<Mark
             _ => out.push(f.clone()),
         }
     }
+    let external_additions: Vec<&Mark> = file
+        .iter()
+        .filter(|f| !before.contains_key(f.id.as_str()))
+        .collect();
     for m in mine {
         if before.contains_key(m.id.as_str())
-            || out.iter().any(|o| o.id == m.id || (!before.contains_key(o.id.as_str()) && marks::is_same_spot(o, m)))
+            || out.iter().any(|o| o.id == m.id)
+            || external_additions.iter().any(|ext| marks::is_same_spot(ext, m))
         {
             continue;
         }

@@ -2597,3 +2597,165 @@ fn poll_vanished_selection_cleanup_never_clears_next_selected_mark() {
     model.select(Some("b"));
     assert_eq!(model.app.selected_mark_id(), Some("b"));
 }
+
+#[test]
+fn two_distinct_nearby_local_additions_survive_merge_with_external_edit() {
+    use std::collections::BTreeMap;
+    let d = make_project("r7-p1-01-two-nearby");
+    write_marks5(&d, &[("a", 0.05, 0.10, "open", None), ("b", 0.15, 0.20, "open", None), ("c", 0.30, 0.35, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    let rev_a = crate::app::marks::mark_revision(model.app.mark("a").unwrap());
+    let rev_b = crate::app::marks::mark_revision(model.app.mark("b").unwrap());
+
+    // Block writes with malformed marks.json while adding D and E locally.
+    let valid_original = saved_marks(&d);
+    std::fs::write(d.path().join("marks.json"), b"{broken").unwrap();
+    model.app.poll_files(&mut model.deck);
+    assert!(model.app.marks_unreadable);
+
+    model.app.mark_range(0.50, 0.55, &mut model.deck);
+    let d_id = model.app.selected_mark_id().unwrap().to_string();
+    model.app.mark_range(0.70, 0.75, &mut model.deck);
+    let e_id = model.app.selected_mark_id().unwrap().to_string();
+    model.app.set_note(&d_id, "draft D");
+    model.app.set_note(&e_id, "draft E");
+    model.app.update_mark(&e_id, |m| {
+        m.start = 0.506;
+        m.end = 0.556;
+    });
+    assert_eq!(model.app.marks().len(), 5);
+
+    // Repair marks.json with an unrelated external edit on C.
+    let mut edited = valid_original;
+    edited.marks.iter_mut().find(|m| m.id == "c").unwrap().note = "external C".into();
+    d.write("marks.json", &serde_json::to_string(&edited).unwrap());
+    model.app.poll_files(&mut model.deck);
+    assert!(!model.app.marks_unreadable);
+
+    let revs = BTreeMap::from([("a".to_string(), rev_a), ("b".to_string(), rev_b)]);
+    model.app.delete_marks_checked(&["a".to_string(), "b".to_string()], Some(&revs), &mut model.deck).unwrap();
+    let ids: Vec<&str> = model.app.marks().iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["c", d_id.as_str(), e_id.as_str()]);
+    assert_eq!(model.app.mark(&d_id).unwrap().note, "draft D");
+    assert_eq!(model.app.mark(&e_id).unwrap().note, "draft E");
+    assert_eq!(model.app.mark("c").unwrap().note, "external C");
+
+    assert!(model.app.undo_step(&mut model.deck));
+    let ids_after_undo: Vec<&str> = model.app.marks().iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids_after_undo, vec!["a", "b", "c", d_id.as_str(), e_id.as_str()]);
+}
+
+#[test]
+fn moving_broken_marks_aside_before_close_or_reopen_preserves_retained_marks() {
+    for mode in 0..3 {
+        let d = make_project(&format!("r7-p1-05-broken-moved-{mode}"));
+        write_marks5(&d, &[("a", 0.1, 0.2, "open", None), ("b", 0.5, 0.6, "open", None), ("c", 1.0, 1.1, "open", None)]);
+        let mut model = Model::new();
+        model.open(&d);
+        model.app.set_note("c", "kept C");
+        assert_eq!(model.app.marks().len(), 3);
+
+        std::fs::write(d.path().join("marks.json"), b"{broken").unwrap();
+        model.app.poll_files(&mut model.deck);
+        assert!(model.app.marks_unreadable);
+
+        // Move the broken file aside before the next poll.
+        std::fs::rename(d.path().join("marks.json"), d.path().join("marks.broken.json")).unwrap();
+        match mode {
+            0 => model.app.close_project(&mut model.deck, false).unwrap(),
+            1 => {
+                model.app.release_with_force(&model.deck, true).unwrap();
+                model.app.open_with_force(d.path(), &mut model.deck, false).unwrap();
+                assert!(!model.app.marks_unreadable);
+            }
+            _ => {
+                let other = make_project("r7-p1-05-other");
+                model.app.open_with_force(other.path(), &mut model.deck, false).unwrap();
+            }
+        }
+        let disk = saved_marks(&d);
+        let ids: Vec<&str> = disk.marks.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"], "mode {mode}: moved broken marks.json must recover retained copy");
+        assert_eq!(disk.marks.iter().find(|m| m.id == "c").unwrap().note, "kept C");
+    }
+
+    // Control: normal external deletion when marks.json was NOT unreadable stays deleted.
+    let d = make_project("r7-p1-05-normal-delete");
+    write_marks5(&d, &[("a", 0.1, 0.2, "open", None)]);
+    let mut model = Model::new();
+    model.open(&d);
+    std::fs::remove_file(d.path().join("marks.json")).unwrap();
+    model.app.close_project(&mut model.deck, false).unwrap();
+    assert!(!d.path().join("marks.json").exists(), "clean external deletion must not resurrect marks");
+}
+
+#[test]
+fn explicit_archive_retires_stale_pending_unarchive_retry() {
+    let d = make_project("r7-p2-02-archive-retires-retry");
+    let mut model = Model::new();
+    model.open(&d);
+    let cand = "cards-b".to_string();
+
+    // Queue pending unarchive via malformed app.json.
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.unarchive_candidate_for_render(&cand).is_err());
+    assert!(model.app.pending_unarchive.contains(&cand));
+
+    // Repair settings empty and explicitly archive cards-b before any poll.
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0}"#).unwrap();
+    assert!(model.app.try_archive(&[cand.clone()]).unwrap());
+    assert!(!model.app.pending_unarchive.contains(&cand));
+
+    let s: crate::model::AppSettingsFile =
+        serde_json::from_str(&std::fs::read_to_string(d.path().join("app.json")).unwrap()).unwrap();
+    assert_eq!(s.archived_candidates, Some(vec![cand]));
+}
+
+#[test]
+fn failed_settings_undo_and_redo_preserve_history_stack() {
+    let d = make_project("r7-p2-03-settings-undo-fail");
+    let mut model = Model::new();
+    model.open(&d);
+    let valid = br#"{"schema_version":1,"lyrics_offset":0.0}"#;
+
+    // 1. Archive undo/redo failure keeps entry on stack.
+    std::fs::write(d.path().join("app.json"), valid).unwrap();
+    model.app.try_archive(&["c1".into()]).unwrap();
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.undo_name(), Some("보관"));
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"]}"#).unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).unwrap());
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.redo_name(), Some("보관"));
+    std::fs::write(d.path().join("app.json"), valid).unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).unwrap());
+
+    // 2. DismissFinding undo/redo failure keeps entry on stack.
+    model.app.try_dismiss_finding("f1").unwrap();
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.undo_name(), Some("점검 항목 제외"));
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"],"dismissed_findings":["f1"]}"#).unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).unwrap());
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.redo_name(), Some("점검 항목 제외"));
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"]}"#).unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).unwrap());
+
+    // 3. ResetDismissedFindings undo/redo failure keeps entry on stack.
+    model.app.try_reset_dismissed_findings().unwrap();
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.undo_name(), Some("제외한 항목 다시 보기"));
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"]}"#).unwrap();
+    assert!(model.app.try_undo_step(&mut model.deck).unwrap());
+    std::fs::write(d.path().join("app.json"), b"{broken").unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).is_err());
+    assert_eq!(model.app.redo_name(), Some("제외한 항목 다시 보기"));
+    std::fs::write(d.path().join("app.json"), br#"{"schema_version":1,"lyrics_offset":0.0,"archived_candidates":["c1"],"dismissed_findings":["f1"]}"#).unwrap();
+    assert!(model.app.try_redo_step(&mut model.deck).unwrap());
+}

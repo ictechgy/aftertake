@@ -123,8 +123,13 @@ impl Core {
             if let Some(s) = inner.session.as_mut() {
                 if s.app.has_deferred_renders() && s.last_deferred_retry.elapsed() >= Duration::from_millis(50) {
                     s.last_deferred_retry = Instant::now();
-                    s.app.retry_deferred_renders();
+                    let recovered = s.app.retry_deferred_renders(&mut s.transport);
                     let r = Self::reserve_engine_requests(s, || self.next_job());
+                    if recovered {
+                        s.files.changed("marks.json");
+                        s.app.write_session_if_needed(&s.transport);
+                        self.shared.push(json!({"type": "files_changed", "dir": s.root.to_string_lossy(), "files": ["marks.json"]}));
+                    }
                     s.absorb_own_writes();
                     if !r.is_empty() {
                         match polled_reserved.as_mut() {

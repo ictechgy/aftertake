@@ -65,15 +65,17 @@ impl Core {
             let mut inner = self.lock();
             let extracted = match inner.session.as_mut() {
                 Some(old) => {
-                    let keep_renders = !force || !old.app.has_unsaved_marks();
+                    let keep_all_queued = !force || !old.app.has_unsaved_marks();
                     old.app.release_with_force(&old.transport, force)?;
-                    let active_render = keep_renders.then(|| {
-                        old.app_jobs.iter().find_map(|(id, job)| match job {
-                            AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
-                            _ => None,
-                        })
-                    }).flatten();
-                    let queued = if keep_renders { old.app.take_pending_render_queue() } else { Vec::new() };
+                    let active_render = old.app_jobs.iter().find_map(|(id, job)| match job {
+                        AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
+                        _ => None,
+                    });
+                    let queued = if keep_all_queued {
+                        old.app.take_pending_render_queue()
+                    } else {
+                        old.app.take_committed_pending_render_queue()
+                    };
                     let pending_unarchive = old.app.take_pending_unarchives();
                     let old_root = old.root.clone();
                     Some((std::mem::take(&mut old.app), old_root, active_render, queued, pending_unarchive))
@@ -223,14 +225,16 @@ impl Core {
             let detached = inner.session.as_mut().and_then(|s| {
                 let pending_unarchive = s.app.take_pending_unarchives();
                 let old_root = s.root.clone();
-                if force && s.app.has_unsaved_marks() {
-                    return (!pending_unarchive.is_empty()).then_some((old_root, None, Vec::new(), pending_unarchive));
-                }
+                let keep_all_queued = !force || !s.app.has_unsaved_marks();
                 let active_render = s.app_jobs.iter().find_map(|(id, job)| match job {
                     AppJob::Render { mark_id } => Some((*id, mark_id.clone())),
                     _ => None,
                 });
-                let queued = s.app.take_pending_render_queue();
+                let queued = if keep_all_queued {
+                    s.app.take_pending_render_queue()
+                } else {
+                    s.app.take_committed_pending_render_queue()
+                };
                 (active_render.is_some() || !queued.is_empty() || !pending_unarchive.is_empty())
                     .then_some((old_root, active_render, queued, pending_unarchive))
             });

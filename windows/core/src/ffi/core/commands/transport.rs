@@ -152,10 +152,12 @@ impl Core {
         let inner = self.lock();
         let mut live_ids = std::collections::HashSet::<u64>::new();
         let mut session_queued_renders = 0usize;
+        let mut session_pending_unarchives = 0usize;
         let mut rendering_active = false;
         if let Some(s) = inner.session.as_ref() {
             live_ids.extend(s.app_jobs.keys().copied());
             session_queued_renders = s.app.queued_render_count();
+            session_pending_unarchives = s.app.pending_unarchive.len();
             rendering_active = s.app.rendering_mark_id().is_some();
         }
         let mut detached_pending_marks = 0usize;
@@ -165,6 +167,7 @@ impl Core {
             }
             detached_pending_marks += q.pending_marks.len();
         }
+        let pending_unarchives = inner.pending_unarchive.len() + session_pending_unarchives;
         // Strict lock order: inner -> (retake_jobs | shared.jobs), never held together.
         {
             let retake = self.retake_jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -174,7 +177,10 @@ impl Core {
             let jobs = self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner());
             live_ids.extend(jobs.keys().copied());
         }
-        let live_jobs = live_ids.len().max(usize::from(rendering_active)) + session_queued_renders + detached_pending_marks;
+        let live_jobs = live_ids.len().max(usize::from(rendering_active))
+            + session_queued_renders
+            + detached_pending_marks
+            + pending_unarchives;
         let mut state = if let Some(beat) = &inner.beat {
             beat.state_json()
         } else {

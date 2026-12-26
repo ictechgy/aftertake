@@ -1497,8 +1497,13 @@ impl SongApp {
         if candidates.is_empty() {
             return Ok(false);
         }
+        let retired: Vec<String> = candidates
+            .iter()
+            .filter(|id| self.pending_unarchive.remove(id.as_str()))
+            .cloned()
+            .collect();
         let mut added: Vec<String> = Vec::new();
-        let wrote = self.mutate_settings(|disk| {
+        let wrote = match self.mutate_settings(|disk| {
             added.clear();
             let list = disk.archived_candidates.get_or_insert_with(Vec::new);
             for id in &candidates {
@@ -1511,7 +1516,13 @@ impl SongApp {
                 disk.archived_candidates = None;
             }
             !added.is_empty()
-        })?;
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                self.pending_unarchive.extend(retired);
+                return Err(e);
+            }
+        };
         if wrote && !added.is_empty() {
             self.say_key("보관함으로 옮겼어요");
             self.register_field_undo("보관", Step::Archive { ids: added, archive: false });
@@ -1530,8 +1541,13 @@ impl SongApp {
             return Ok(false);
         }
         let candidates: Vec<String> = ids.to_vec();
+        let retired: Vec<String> = candidates
+            .iter()
+            .filter(|id| self.pending_unarchive.remove(id.as_str()))
+            .cloned()
+            .collect();
         let mut removed: Vec<String> = Vec::new();
-        let wrote = self.mutate_settings(|disk| {
+        let wrote = match self.mutate_settings(|disk| {
             removed.clear();
             let Some(list) = disk.archived_candidates.as_mut() else {
                 return false;
@@ -1546,7 +1562,13 @@ impl SongApp {
                 disk.archived_candidates = None;
             }
             !removed.is_empty()
-        })?;
+        }) {
+            Ok(w) => w,
+            Err(e) => {
+                self.pending_unarchive.extend(retired);
+                return Err(e);
+            }
+        };
         if wrote && !removed.is_empty() {
             self.say_key("보관함에서 꺼냈어요");
             self.register_field_undo("보관", Step::Archive { ids: removed, archive: true });
@@ -1832,6 +1854,29 @@ impl SongApp {
         out
     }
 
+    /// Takes queued/scheduled/deferred renders whose mark matches the committed `marks_on_disk` snapshot.
+    pub(crate) fn take_committed_pending_render_queue(&mut self) -> Vec<String> {
+        let queued = self.take_pending_render_queue();
+        queued
+            .into_iter()
+            .filter(|id| {
+                let Some(m) = self.mark(id) else { return false };
+                self.marks_on_disk.iter().any(|d| {
+                    d.id == *id
+                        && (d.start - m.start).abs() <= 1e-9
+                        && (d.end - m.end).abs() <= 1e-9
+                        && d.fmin == m.fmin
+                        && d.fmax == m.fmax
+                        && d.chain == m.chain
+                        && d.harmonics == m.harmonics
+                        && d.stem == m.stem
+                        && d.pitch == m.pitch
+                        && d.pitch_part == m.pitch_part
+                })
+            })
+            .collect()
+    }
+
     /// Re-adopts detached render state when the same project is reopened before its queue drains.
     pub(crate) fn adopt_detached_renders(&mut self, active_mark: Option<String>, pending: Vec<String>) {
         if let Some(id) = active_mark {
@@ -1842,7 +1887,9 @@ impl SongApp {
             if !self.marks.iter().any(|m| m.id == id) {
                 continue;
             }
-            if self.rendering_mark_id.is_some() {
+            if self.marks_unreadable {
+                self.render_after_stop.insert(id);
+            } else if self.rendering_mark_id.is_some() {
                 if !self.render_again.iter().any(|x| x == &id) {
                     self.render_again.push(id);
                 }
@@ -2157,22 +2204,40 @@ impl SongApp {
         self.undo.can_redo()
     }
 
-    /// Ctrl+Z.
-    pub fn undo_step(&mut self, deck: &mut dyn Deck) -> bool {
-        let Some(e) = self.undo.pop_undo() else { return false };
+    /// Ctrl+Z (propagating disk errors without consuming the entry).
+    pub fn try_undo_step(&mut self, deck: &mut dyn Deck) -> crate::error::Result<bool> {
+        let Some(e) = self.undo.pop_undo() else { return Ok(false) };
+        let saved = e.clone();
         self.undo.mode = Mode::Undoing;
-        self.apply_step(e.name, e.step, deck);
+        let res = self.apply_step(e.name, e.step, deck);
         self.undo.mode = Mode::Normal;
-        true
+        if let Err(err) = res {
+            self.undo.restore_popped_undo(saved);
+            return Err(err);
+        }
+        Ok(true)
     }
 
-    /// Ctrl+Y / Ctrl+Shift+Z.
-    pub fn redo_step(&mut self, deck: &mut dyn Deck) -> bool {
-        let Some(e) = self.undo.pop_redo() else { return false };
+    pub fn undo_step(&mut self, deck: &mut dyn Deck) -> bool {
+        self.try_undo_step(deck).unwrap_or(false)
+    }
+
+    /// Ctrl+Y / Ctrl+Shift+Z (propagating disk errors without consuming the entry).
+    pub fn try_redo_step(&mut self, deck: &mut dyn Deck) -> crate::error::Result<bool> {
+        let Some(e) = self.undo.pop_redo() else { return Ok(false) };
+        let saved = e.clone();
         self.undo.mode = Mode::Redoing;
-        self.apply_step(e.name, e.step, deck);
+        let res = self.apply_step(e.name, e.step, deck);
         self.undo.mode = Mode::Normal;
-        true
+        if let Err(err) = res {
+            self.undo.restore_popped_redo(saved);
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    pub fn redo_step(&mut self, deck: &mut dyn Deck) -> bool {
+        self.try_redo_step(deck).unwrap_or(false)
     }
 
     pub fn undo_name(&self) -> Option<&'static str> {
@@ -2183,7 +2248,7 @@ impl SongApp {
         self.undo.redo_name()
     }
 
-    fn apply_step(&mut self, name: &'static str, step: Step, deck: &mut dyn Deck) {
+    fn apply_step(&mut self, name: &'static str, step: Step, deck: &mut dyn Deck) -> crate::error::Result<()> {
         match step {
             Step::Timing { id, start, end, expected_start, expected_end, expected_epoch } => {
                 self.set_mark_timing_named(&id, start, end, name, Some((expected_start, expected_end, expected_epoch)), deck);
@@ -2202,10 +2267,10 @@ impl SongApp {
                 self.set_mark_chain_checked(&id, chain, name, Some((expected_chain.as_deref(), expected_epoch)));
             }
             Step::FindingDismissed { id, dismissed } => {
-                let _ = self.set_finding_dismissed(&id, dismissed, name);
+                self.set_finding_dismissed(&id, dismissed, name)?;
             }
             Step::FindingsDelta { ids, dismissed } => {
-                let _ = self.apply_dismissed_findings_delta(ids, dismissed, name);
+                self.apply_dismissed_findings_delta(ids, dismissed, name)?;
             }
             Step::Restore(d) => self.restore_mark(&d, deck),
             Step::RestoreBatch { items, was_open_id, token, pending_renders } => {
@@ -2223,9 +2288,9 @@ impl SongApp {
             Step::PutBackAIMarks { marks } => self.put_back_ai_marks(marks, deck),
             Step::Archive { ids, archive } => {
                 if archive {
-                    self.archive(&ids)
+                    self.try_archive(&ids)?;
                 } else {
-                    self.unarchive(&ids)
+                    self.try_unarchive(&ids)?;
                 }
             }
             Step::EasyMark {
@@ -2256,6 +2321,7 @@ impl SongApp {
             }
         }
         self.sync_deck_if_needed(deck);
+        Ok(())
     }
 }
 

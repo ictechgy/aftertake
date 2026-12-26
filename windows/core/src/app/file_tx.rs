@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::error::{CoreError, Result};
 use crate::files::atomic::{temp_path, to_json_text, unlink};
 #[cfg(windows)]
-use crate::files::atomic::{replace, TRIES, WAIT};
+use crate::files::atomic::{TRIES, WAIT};
 use crate::model::{guard_schema_version, AppSettingsFile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,6 +282,14 @@ fn publish_create_exclusive(path: &Path, tmp: &Path) -> Result<PublishOutcome> {
     }
 }
 
+fn check_nested_swap_backup(bak: &Path, expected_bak: &[u8]) -> io::Result<()> {
+    match fs::read(bak) {
+        Ok(after_fwd) if after_fwd == expected_bak => Ok(()),
+        Ok(_) => Err(io::Error::other("nested rollback conflicted with a newer concurrent write")),
+        Err(e) => Err(e),
+    }
+}
+
 fn recovery_backup_err(path: &Path, bak: &Path, detail: impl std::fmt::Display) -> CoreError {
     CoreError::io(path, io::Error::other(format!("{detail}; competing copy preserved at {}", bak.display())))
 }
@@ -428,6 +436,7 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
             }
         },
         |bak, _dst, expected_new| {
+            let bak_bytes = fs::read(bak)?;
             // SAFETY: both pointers remain valid NUL-terminated paths.
             let back = unsafe {
                 libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
@@ -443,11 +452,10 @@ fn publish_replace_checked(path: &Path, tmp: &Path, expected: &[u8], new_bytes: 
                     let fwd = unsafe {
                         libc::renameatx_np(libc::AT_FDCWD, tmp_c.as_ptr(), libc::AT_FDCWD, target_c.as_ptr(), libc::RENAME_SWAP)
                     };
-                    if fwd == 0 {
-                        Ok(())
-                    } else {
-                        Err(io::Error::last_os_error())
+                    if fwd != 0 {
+                        return Err(io::Error::last_os_error());
                     }
+                    check_nested_swap_backup(bak, &bak_bytes)
                 }
                 Err(e) => Err(e),
             }
@@ -598,7 +606,86 @@ mod win32 {
         }
     }
 
+    fn replace_if_exact(src: &Path, dst: &Path, expected_dst: &[u8]) -> io::Result<()> {
+        for attempt in 0..TRIES {
+            match read_raw_optional_io(dst) {
+                Ok(Some(cur)) if cur.as_slice() == expected_dst => {}
+                Ok(Some(_)) => {
+                    return Err(io::Error::other(format!(
+                        "nested rollback superseded by newer write; copy preserved at {}",
+                        src.display()
+                    )));
+                }
+                Ok(None) => match move_exclusive(src, dst) {
+                    Ok(()) => return Ok(()),
+                    Err(e) if is_exists(&e) => continue,
+                    Err(e) => return Err(e),
+                },
+                Err(e) if is_held_replace(&e) && attempt + 1 < TRIES => {
+                    std::thread::sleep(WAIT);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            let rb2 = temp_path(dst);
+            let dst_w = wide(dst);
+            let src_w = wide(src);
+            let rb2_w = wide(&rb2);
+            // SAFETY: all three slices are NUL-terminated UTF-16 buffers valid for the call.
+            let ok = unsafe {
+                ReplaceFileW(
+                    dst_w.as_ptr(),
+                    src_w.as_ptr(),
+                    rb2_w.as_ptr(),
+                    REPLACEFILE_IGNORE_MERGE_ERRORS,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                if fs::read(&rb2).as_deref().ok() == Some(expected_dst) {
+                    let _ = unlink(&rb2);
+                    return Ok(());
+                }
+                return Err(io::Error::other(format!(
+                    "nested rollback conflicted with newer write; copy preserved at {}",
+                    rb2.display()
+                )));
+            }
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2) {
+                if rb2.exists() && !dst.exists() {
+                    if let Err(move_err) = move_exclusive(&rb2, dst) {
+                        return Err(io::Error::other(format!(
+                            "nested rollback failed ({err}) and restoring backup failed ({move_err}); copy preserved at {}",
+                            rb2.display()
+                        )));
+                    }
+                    return Err(err);
+                }
+                if rb2.exists() {
+                    return Err(io::Error::other(format!(
+                        "nested rollback failed ({err}); copy preserved at {}",
+                        rb2.display()
+                    )));
+                }
+            } else {
+                let _ = unlink(&rb2);
+            }
+            if matches!(err.raw_os_error(), Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)) {
+                continue;
+            }
+            if is_held_replace(&err) && attempt + 1 < TRIES {
+                std::thread::sleep(WAIT);
+                continue;
+            }
+            return Err(err);
+        }
+        Err(io::Error::other("nested rollback retries exhausted"))
+    }
+
     pub(super) fn rollback_from_backup(bak: &Path, dst: &Path, expected_new: &[u8]) -> io::Result<()> {
+        let bak_bytes = fs::read(bak)?;
         for attempt in 0..TRIES {
             let cur = read_raw_optional_io(dst);
             match cur {
@@ -637,16 +724,8 @@ mod win32 {
                         return Ok(());
                     }
                     Ok(_) => {
-                        // An even newer external write landed during rollback; restore it.
-                        match replace(&rb_bak, dst) {
-                            Ok(()) => return Ok(()),
-                            Err(e) => {
-                                return Err(io::Error::other(format!(
-                                    "nested rollback restore failed ({e}); newer copy preserved at {}",
-                                    rb_bak.display()
-                                )));
-                            }
-                        }
+                        // An even newer external write landed during rollback; restore only if dst still holds bak_bytes.
+                        return replace_if_exact(&rb_bak, dst, &bak_bytes);
                     }
                     Err(e) => {
                         return Err(io::Error::other(format!(
@@ -840,6 +919,44 @@ mod tests {
         assert!(msg.contains(&bak.display().to_string()), "error must preserve backup path: {msg}");
         assert_eq!(fs::read(&bak).unwrap(), b"other-save");
         fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn nested_rollback_fourth_write_preserves_backup_and_returns_error() {
+        let dir = TestDir::new("file-tx-nested-fourth");
+        let path = dir.path().join("marks.json");
+        let tmp = temp_path(&path);
+        let bak = temp_path(&path);
+        fs::write(&path, b"orig").unwrap();
+        fs::write(&tmp, b"mine").unwrap();
+
+        let err = publish_replace_with_ops(
+            &path,
+            &tmp,
+            b"orig",
+            b"mine",
+            1,
+            Duration::ZERO,
+            |_| false,
+            |src, dst| {
+                fs::write(&bak, b"other-save").unwrap();
+                fs::rename(src, dst)?;
+                Ok(SwapOutcome::Swapped(bak.clone()))
+            },
+            |backup, dst, _expected_new| {
+                let bak_bytes = fs::read(backup)?;
+                // Simulate third arriving before reverse swap and fourth arriving before forward swap.
+                fs::write(dst, b"third")?;
+                fs::write(backup, b"fourth")?;
+                check_nested_swap_backup(backup, &bak_bytes)
+            },
+        )
+        .unwrap_err();
+
+        let msg = err.to_string();
+        assert!(msg.contains(&bak.display().to_string()), "error must preserve backup path: {msg}");
+        assert_eq!(fs::read(&bak).unwrap(), b"fourth");
+        assert_eq!(fs::read(&path).unwrap(), b"third");
     }
 
     #[cfg(windows)]

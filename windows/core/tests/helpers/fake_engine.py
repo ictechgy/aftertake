@@ -62,6 +62,7 @@ def write_json(path, data):
 def main(argv):
     retake_delay_ms = 0
     render_delay_ms = 0
+    render_write_candidate = False
     while argv:
         if argv[:1] == ["--retake-delay-ms"]:
             retake_delay_ms = int(argv[1])
@@ -69,6 +70,9 @@ def main(argv):
         elif argv[:1] == ["--render-delay-ms"]:
             render_delay_ms = int(argv[1])
             argv = argv[2:]
+        elif argv[:1] == ["--render-write-candidate"]:
+            render_write_candidate = True
+            argv = argv[1:]
         else:
             break
     mode = argv[0] if argv else ""
@@ -138,9 +142,44 @@ def main(argv):
         replace(path + ".tmp", path)
         print("점검 끝: 1곳", flush=True)
         return 0
-    if mode == "render" and render_delay_ms > 0:
+    if mode == "render" and (render_delay_ms > 0 or render_write_candidate):
         print("render-start", flush=True)
-        time.sleep(render_delay_ms / 1000)
+        if render_delay_ms > 0:
+            time.sleep(render_delay_ms / 1000)
+        if render_write_candidate:
+            project, mark_id = argv[1], argv[2]
+            try:
+                with open(os.path.join(project, "marks.json"), encoding="utf-8") as f:
+                    marks_doc = json.load(f)
+            except Exception as exc:
+                print(f"marks.json read failed: {exc}", file=sys.stderr, flush=True)
+                return 2
+            mark = next((m for m in marks_doc.get("marks", []) if m.get("id") == mark_id), None)
+            if mark is None:
+                print(f"mark missing: {mark_id}", file=sys.stderr, flush=True)
+                return 2
+            cdir = os.path.join(project, "candidates")
+            os.makedirs(cdir, exist_ok=True)
+            rel = f"candidates/cards-{mark_id}.wav"
+            with open(os.path.join(project, "audio.wav"), "rb") as src, open(os.path.join(project, rel), "wb") as dst:
+                dst.write(src.read())
+            cpath = os.path.join(project, "candidates.json")
+            if os.path.exists(cpath):
+                with open(cpath, encoding="utf-8") as f:
+                    cdoc = json.load(f)
+            else:
+                cdoc = {"schema_version": 1, "candidates": []}
+            cid = f"cards-{mark_id}"
+            cdoc["candidates"] = [c for c in cdoc.get("candidates", []) if c.get("id") != cid]
+            cdoc["candidates"].append({
+                "id": cid,
+                "mark_id": mark_id,
+                "file": rel,
+                "label": f"fx-{mark_id}",
+                "created": "2026-12-27T00:00:00Z",
+                "chain": mark.get("chain"),
+            })
+            write_json(cpath, cdoc)
         print("render-done", flush=True)
         return 0
     if mode == "master":

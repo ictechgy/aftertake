@@ -484,8 +484,8 @@ pub fn run(app: &mut SongApp, deck: &mut dyn Deck, command: SongCommand) -> Resu
             app.try_unarchive(&ids)?;
             json!({})
         }
-        C::Undo => json!({"done": app.undo_step(deck)}),
-        C::Redo => json!({"done": app.redo_step(deck)}),
+        C::Undo => json!({"done": app.try_undo_step(deck)?}),
+        C::Redo => json!({"done": app.try_redo_step(deck)?}),
         C::PressDigit { digit } => {
             if digit > 9 {
                 return Err(invalid(format!("digit {digit} (0 to 9)")));

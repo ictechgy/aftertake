@@ -193,6 +193,14 @@ impl UndoStack {
         self.redo.pop()
     }
 
+    pub(crate) fn restore_popped_undo(&mut self, entry: Entry) {
+        self.undo.push(entry);
+    }
+
+    pub(crate) fn restore_popped_redo(&mut self, entry: Entry) {
+        self.redo.push(entry);
+    }
+
     fn entry_matches_restore_token(e: &Entry, token: u64) -> bool {
         match &e.step {
             Step::Restore(d) => d.token == token,

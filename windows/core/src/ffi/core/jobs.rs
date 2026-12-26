@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -172,28 +172,79 @@ impl Core {
                 active_job,
                 active_mark_id,
                 pending_marks: queued.into_iter().collect(),
+                blocked_marks: false,
+                last_retry: Instant::now() - Duration::from_secs(1),
             });
         }
     }
 
     pub(super) fn drain_detached_renders(&self) {
+        let mut checked_roots: Vec<PathBuf> = Vec::new();
         loop {
-            let next = {
+            let candidate = {
                 let mut inner = self.lock();
                 inner.detached_renders.retain(|q| q.active_job.is_some() || !q.pending_marks.is_empty());
-                let Some(q) = inner.detached_renders.iter_mut().find(|q| q.active_job.is_none()) else {
+                let Some(q) = inner.detached_renders.iter().find(|q| {
+                    q.active_job.is_none()
+                        && !q.pending_marks.is_empty()
+                        && !checked_roots.iter().any(|r| r == &q.root)
+                        && (!q.blocked_marks || q.last_retry.elapsed() >= Duration::from_millis(50))
+                }) else {
                     break;
                 };
-                let Some(mark_id) = q.pending_marks.pop_front() else {
+                let Some(mark_id) = q.pending_marks.front().cloned() else {
                     continue;
                 };
-                let id = self.next_job();
-                q.active_job = Some(id);
-                q.active_mark_id = Some(mark_id.clone());
-                let root = q.root.clone();
-                (id, root, mark_id)
+                (q.root.clone(), mark_id)
             };
-            let (id, root, mark_id) = next;
+            let (root, mark_id) = candidate;
+            if !root.exists() {
+                let mut inner = self.lock();
+                inner.detached_renders.retain(|q| q.root != root || q.active_job.is_some());
+                continue;
+            }
+            let check = crate::files::ProjectFiles::new(&root).read_checked::<crate::model::MarksFile>("marks.json");
+            let next = {
+                let mut inner = self.lock();
+                let Some(q) = inner.detached_renders.iter_mut().find(|q| q.root == root && q.active_job.is_none()) else {
+                    continue;
+                };
+                match check {
+                    Err(_) => {
+                        q.blocked_marks = true;
+                        q.last_retry = Instant::now();
+                        checked_roots.push(root);
+                        None
+                    }
+                    Ok(None) => {
+                        if q.blocked_marks {
+                            q.last_retry = Instant::now();
+                            checked_roots.push(root);
+                        } else {
+                            q.pending_marks.clear();
+                        }
+                        None
+                    }
+                    Ok(Some(file)) => {
+                        q.blocked_marks = false;
+                        if !file.marks.iter().any(|m| m.id == mark_id) {
+                            q.pending_marks.retain(|x| x != &mark_id);
+                            None
+                        } else if q.pending_marks.front().map(String::as_str) == Some(mark_id.as_str()) {
+                            let popped = q.pending_marks.pop_front().expect("checked front");
+                            let id = self.next_job();
+                            q.active_job = Some(id);
+                            q.active_mark_id = Some(popped.clone());
+                            Some((id, root, popped))
+                        } else {
+                            None
+                        }
+                    }
+                }
+            };
+            let Some((id, root, mark_id)) = next else {
+                continue;
+            };
             let cid = format!("cards-{mark_id}");
             match crate::app::file_tx::unarchive_candidate_on_disk(&root, &cid) {
                 Ok(_) => {
