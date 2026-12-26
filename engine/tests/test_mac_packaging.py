@@ -605,6 +605,87 @@ def test_a_dmg_is_notarized_only_from_a_commit_that_is_done(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
+def test_package_dmg_notary_api_key_validation_and_redaction(tmp_path):
+    last = "9" * 40
+    fine = {"completion-status": (0, "completion=PASS"), "previous-release": (0, last), "verify-done": (0, "READY")}
+    key_file = tmp_path / "AuthKey_TEST123456.p8"
+    key_file.write_text("dummy-test-key-material\n", encoding="utf-8")
+    empty_key = tmp_path / "empty.p8"
+    empty_key.write_bytes(b"")
+    missing_key = tmp_path / "missing.p8"
+    good_id = "ABCD123456"
+    good_issuer = "11111111-2222-3333-4444-555555555555"
+
+    def run_pkg(extra: list[str], folder_name: str) -> tuple[str, list[str]]:
+        folder = tmp_path / folder_name
+        folder.mkdir()
+        bins = folder / "bin"
+        bins.mkdir()
+        asked = folder / "asked.txt"
+        cases = "".join(f'  {word}) echo "{said}"; exit {code} ;;\n' for word, (code, said) in fine.items())
+        (bins / "python3").write_text(f'#!/bin/sh\necho "$@" >> "{asked}"\ncase "$2" in\n{cases}esac\nexit 9\n', encoding="utf-8")
+        (bins / "gh").write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
+        for tool in ("python3", "gh"):
+            (bins / tool).chmod(0o755)
+        done = subprocess.run(
+            ["/bin/bash", str(ROOT / "scripts" / "package-dmg.sh"), "--version", "9.8.7", "--notarize",
+             "--sparkle-public-key", "none", "--sparkle-feed-url", "not-a-url", *extra],
+            env={"PATH": f"{bins}:/usr/bin:/bin", "HOME": str(folder), "TMPDIR": str(folder)},
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+        assert done.returncode == 1
+        out = (done.stdout + done.stderr).decode("utf-8")
+        lines = asked.read_text(encoding="utf-8").splitlines() if asked.is_file() else []
+        return out, [line.split("harness.py ", 1)[1] for line in lines]
+
+    out, cmds = run_pkg([], "no-auth")
+    assert "--notarize needs --keychain-profile PROFILE or --notary-key PATH --notary-key-id ID" in out and not cmds
+
+    for idx, combo in enumerate((
+        ["--keychain-profile", "prof", "--notary-key", str(key_file)],
+        ["--keychain-profile", "prof", "--notary-key-id", good_id],
+        ["--keychain-profile", "prof", "--notary-issuer", good_issuer],
+    )):
+        out, cmds = run_pkg(combo, f"mix-{idx}")
+        assert "--keychain-profile cannot be combined" in out and not cmds
+        assert good_id not in out and good_issuer not in out
+
+    for idx, bad_pair in enumerate((
+        ["--notary-key", str(key_file)],
+        ["--notary-key-id", good_id],
+        ["--notary-issuer", good_issuer],
+    )):
+        out, cmds = run_pkg(bad_pair, f"incomplete-{idx}")
+        assert "--notary-key and --notary-key-id must be given together" in out and not cmds
+        assert good_id not in out and good_issuer not in out
+
+    for idx, bad_file in enumerate((missing_key, empty_key)):
+        out, cmds = run_pkg(["--notary-key", str(bad_file), "--notary-key-id", good_id], f"badfile-{idx}")
+        assert "--notary-key must be a readable non-empty file" in out and not cmds
+        assert good_id not in out
+
+    bad_id = "bad id!"
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", bad_id], "bad-id")
+    assert "--notary-key-id must be 4-32 ASCII letters or digits" in out and not cmds
+    assert bad_id not in out
+
+    bad_issuer = "not-a-uuid"
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", good_id, "--notary-issuer", bad_issuer], "bad-issuer")
+    assert "--notary-issuer must be a UUID" in out and not cmds
+    assert good_id not in out and bad_issuer not in out
+
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", good_id, "--notary-issuer", good_issuer], "valid-team")
+    assert "must be an https URL" in out
+    assert tuple(c.split(" ", 1)[0] for c in cmds) == RELEASE_WORDS
+    assert good_id not in out and good_issuer not in out and str(key_file) not in out
+
+    out, cmds = run_pkg(["--notary-key", str(key_file), "--notary-key-id", good_id], "valid-individual")
+    assert "must be an https URL" in out
+    assert tuple(c.split(" ", 1)[0] for c in cmds) == RELEASE_WORDS
+    assert good_id not in out and str(key_file) not in out
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or os.uname().machine != "arm64", reason="package-dmg.sh runs on an Apple silicon Mac")
 def test_packaging_and_appcast_refuse_missing_release_notes(tmp_path):
     dummy_ffmpeg = tmp_path / "ffmpeg"
     dummy_ffmpeg.write_bytes(b"")

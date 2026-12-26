@@ -24,7 +24,8 @@
 #
 # Usage: scripts/package-dmg.sh [--version 0.1.0] [--build N] [--ml-extra all-ml|ml-mlx|ml-onnx|none]
 #                               --ffmpeg PATH [--require-custom-ffmpeg] [--identity NAME|SHA1]
-#                               [--notarize --keychain-profile PROFILE] [--out FILE.dmg]
+#                               [--notarize (--keychain-profile PROFILE | --notary-key PATH --notary-key-id ID [--notary-issuer UUID])]
+#                               [--out FILE.dmg]
 #                               [--sparkle-feed-url URL] [--sparkle-public-key KEY] [--allow-no-sparkle-key]
 #                               [--skip-smoke] [--allow-dirty] [--allow-gpl-ffmpeg] [--allow-dev-sign]
 #   --version            CFBundleShortVersionString and the file name (default: AFTERTAKE_VERSION or 0.1.0)
@@ -35,7 +36,10 @@
 #   --require-custom-ffmpeg  the default (kept so older commands still read the same)
 #   --identity           the signing identity (default: the first "Developer ID Application" in the keychain)
 #   --notarize           notarize and staple the app, then the DMG; needs --keychain-profile
-#                        (a profile saved with `xcrun notarytool store-credentials`). Asks first, through gh, whether
+#                        (a profile saved with `xcrun notarytool store-credentials`) or --notary-key PATH
+#                        --notary-key-id ID [--notary-issuer UUID] (App Store Connect API .p8 key for headless
+#                        notarization without Keychain interaction; mutually exclusive with --keychain-profile;
+#                        --notary-issuer is optional for Individual API keys). Asks first, through gh, whether
 #                        ci.yml's `completion` passed for this commit on main, and whether the owner's checks since the
 #                        last release are there (scripts/harness.py verify-done --stage release --base <that commit>)
 #   --out FILE.dmg       where the DMG goes (default build/AfterTake-<version>-arm64.dmg)
@@ -64,6 +68,9 @@ REQUIRE_CUSTOM=1
 IDENTITY=""
 NOTARIZE=0
 PROFILE=""
+NOTARY_KEY=""
+NOTARY_KEY_ID=""
+NOTARY_ISSUER=""
 SKIP_SMOKE=0
 ALLOW_DIRTY=0
 ALLOW_DEV_SIGN=0
@@ -86,6 +93,9 @@ while [ "$#" -gt 0 ]; do
         --identity) need_value "$@"; IDENTITY="$2"; shift 2 ;;
         --notarize) NOTARIZE=1; shift ;;
         --keychain-profile) need_value "$@"; PROFILE="$2"; shift 2 ;;
+        --notary-key) need_value "$@"; NOTARY_KEY="$2"; shift 2 ;;
+        --notary-key-id) need_value "$@"; NOTARY_KEY_ID="$2"; shift 2 ;;
+        --notary-issuer) need_value "$@"; NOTARY_ISSUER="$2"; shift 2 ;;
         --skip-smoke) SKIP_SMOKE=1; shift ;;
         --allow-dirty) ALLOW_DIRTY=1; shift ;;
         --allow-dev-sign) ALLOW_DEV_SIGN=1; shift ;;
@@ -121,7 +131,34 @@ retry() { local i; for i in 1 2 3 4 5 6; do "$@" && return 0; sleep 1; done; "$@
 case "$VERSION" in ''|*[!0-9.]*|.*|*.|*..*) die "--version must look like 0.1.0: $VERSION" ;; esac
 case "$BUILD" in ''|*[!0-9.]*|.*|*.|*..*) die "--build must be a number like 2 or 2.1: $BUILD" ;; esac
 case "$ML_EXTRA" in all-ml|ml-mlx|ml-onnx|none) ;; *) die "--ml-extra must be all-ml, ml-mlx, ml-onnx or none" ;; esac
-[ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || die "--notarize needs --keychain-profile PROFILE"
+if [ -n "$PROFILE" ] && [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
+    die "--keychain-profile cannot be combined with --notary-key, --notary-key-id or --notary-issuer"
+fi
+if [ -n "$NOTARY_KEY$NOTARY_KEY_ID$NOTARY_ISSUER" ]; then
+    [ -n "$NOTARY_KEY" ] && [ -n "$NOTARY_KEY_ID" ] \
+        || die "--notary-key and --notary-key-id must be given together"
+    [ -f "$NOTARY_KEY" ] && [ -r "$NOTARY_KEY" ] && [ -s "$NOTARY_KEY" ] \
+        || die "--notary-key must be a readable non-empty file"
+    NOTARY_KEY="$(cd "$(dirname "$NOTARY_KEY")" && pwd)/$(basename "$NOTARY_KEY")"
+    printf '%s' "$NOTARY_KEY_ID" | grep -Eq '^[A-Za-z0-9]{4,32}$' \
+        || die "--notary-key-id must be 4-32 ASCII letters or digits"
+    if [ -n "$NOTARY_ISSUER" ]; then
+        printf '%s' "$NOTARY_ISSUER" | grep -Eq '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$' \
+            || die "--notary-issuer must be a UUID"
+    fi
+fi
+[ "$NOTARIZE" -eq 0 ] || [ -n "$PROFILE" ] || [ -n "$NOTARY_KEY" ] \
+    || die "--notarize needs --keychain-profile PROFILE or --notary-key PATH --notary-key-id ID [--notary-issuer UUID]"
+notary_auth=()
+NOTARY_AUTH_LABEL=""
+if [ -n "$PROFILE" ]; then
+    notary_auth=(--keychain-profile "$PROFILE")
+    NOTARY_AUTH_LABEL="profile $PROFILE"
+elif [ -n "$NOTARY_KEY" ]; then
+    notary_auth=(--key "$NOTARY_KEY" --key-id "$NOTARY_KEY_ID")
+    [ -z "$NOTARY_ISSUER" ] || notary_auth+=(--issuer "$NOTARY_ISSUER")
+    NOTARY_AUTH_LABEL="App Store Connect API key"
+fi
 # a notarized DMG leaves this Mac: none of the test-only switches may shape it
 if [ "$NOTARIZE" -eq 1 ]; then
     [ "$ALLOW_DIRTY" -eq 0 ] || die "--notarize refuses --allow-dirty: notarize a committed tree"
@@ -133,7 +170,7 @@ if [ "$NOTARIZE" -eq 1 ]; then
     require_done
 fi
 case "$SPARKLE_FEED_URL" in https://?*) ;; *) die "--sparkle-feed-url must be an https URL: $SPARKLE_FEED_URL" ;; esac
-[ -n "$PROFILE" ] && [ "$NOTARIZE" -eq 0 ] && echo "note: --keychain-profile is used only with --notarize" >&2
+[ -n "$PROFILE$NOTARY_KEY" ] && [ "$NOTARIZE" -eq 0 ] && echo "note: notarization credentials are used only with --notarize" >&2
 [ "$REQUIRE_CUSTOM" -eq 0 ] || [ -n "$FFMPEG" ] || \
     die "pass --ffmpeg PATH: an LGPL-2.1+ arm64 build (scripts/build-lgpl-ffmpeg-mac.sh makes build/ffmpeg-lgpl-arm64/bin/ffmpeg)"
 [ -z "$FFMPEG" ] || [ -f "$FFMPEG" ] || die "--ffmpeg: no such file: $FFMPEG"
@@ -372,18 +409,18 @@ echo "Sparkle resolves inside the copy: @rpath -> Contents/Frameworks/Sparkle.fr
 notarize() {   # <file> <what>: submit, wait, refuse anything but Accepted (the log is printed on refusal)
     local file="$1" what="$2" result status id
     result="$WORK/notary-$what.json"
-    xcrun notarytool submit "$file" --keychain-profile "$PROFILE" --wait --output-format json >"$result" \
+    xcrun notarytool submit "$file" "${notary_auth[@]}" --wait --output-format json >"$result" \
         || { cat "$result" >&2 2>/dev/null; die "notarytool submit failed for the $what"; }
     status="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("status", ""))' "$result")"
     id="$("$HOST_PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("id", ""))' "$result")"
     echo "notary ($what): $status, submission $id"
     if [ "$status" != "Accepted" ]; then
-        [ -z "$id" ] || xcrun notarytool log "$id" --keychain-profile "$PROFILE" >&2 || true
+        [ -z "$id" ] || xcrun notarytool log "$id" "${notary_auth[@]}" >&2 || true
         die "the $what was not accepted by the notary service: $status"
     fi
 }
 if [ "$NOTARIZE" -eq 1 ]; then
-    say "8/9 notarizing the app (profile $PROFILE)"
+    say "8/9 notarizing the app ($NOTARY_AUTH_LABEL)"
     ditto -c -k --keepParent "$APP" "$WORK/AfterTake-app.zip"
     notarize "$WORK/AfterTake-app.zip" app
     retry xcrun stapler staple "$APP"
@@ -408,7 +445,7 @@ codesign --verify --strict --verbose=2 "$OUT"
 hdiutil verify "$OUT" >/dev/null 2>&1 || die "hdiutil verify failed for $OUT"
 echo "hdiutil verify: ok"
 if [ "$NOTARIZE" -eq 1 ]; then
-    say "notarizing the DMG (profile $PROFILE)"
+    say "notarizing the DMG ($NOTARY_AUTH_LABEL)"
     notarize "$OUT" dmg
     xcrun stapler staple "$OUT"
     xcrun stapler validate "$OUT"
